@@ -179,6 +179,13 @@ export function toBytes(payload: unknown): Uint8Array {
 }
 
 const tauriCore: Core = {
+  reviewerStatus: (project, context) => invoke("reviewer_status", { project, context }),
+  reviewerConfigure: (project, change) => invoke("reviewer_configure", { project, change }),
+  reviewerServices: (project) => invoke("reviewer_services", { project }),
+  reviewerServiceAdd: (project, service, key) => invoke("reviewer_service_add", { project, service, key }),
+  reviewerServiceChange: (project, id, service, key, removeKey) =>
+    invoke("reviewer_service_change", { project, id, service, key, removeKey }),
+  reviewerServiceRemove: (project, id) => invoke("reviewer_service_remove", { project, id }),
   harnesses: (path) => invoke<HarnessDescriptor[]>("agent_harnesses", { path: path ?? null }),
   detect: (agent) => invoke<DetectReport>("agent_detect", { id: agent }),
   setupChecks: (fresh, path) => invoke<Setup>("setup_checks", { fresh: fresh ?? false, path: path ?? null }),
@@ -293,8 +300,8 @@ const tauriCore: Core = {
   integratedTrust: (options) => invoke<void>("integrated_trust", { ...options }),
   signIn: (options) => invoke<SignInOutcome>("sign_in", { ...options }),
   signInCancel: (id) => invoke<boolean>("sign_in_cancel", { id }),
-  integratedSend: (id, message, text, images, answering, sender) =>
-    invoke<void>("integrated_send", { id, message, text, images: images ?? [], answering: answering ?? [], ...(sender === undefined ? {} : { sender }) }),
+  integratedSend: (id, message, text, images, answering, sender, userRequest) =>
+    invoke<void>("integrated_send", { id, message, text, userRequest, images: images ?? [], answering: answering ?? [], ...(sender === undefined ? {} : { sender }) }),
   integratedInterrupt: (id) => invoke<void>("integrated_interrupt", { id }),
   integratedSendNow: (id) => invoke<IntegratedSentNow>("integrated_send_now", { id }),
   integratedWithdraw: (id, message) => invoke<void>("integrated_withdraw", { id, message }),
@@ -941,6 +948,12 @@ const tauriCore: Core = {
 
 /** What the app does when there is no core behind it: say so, do nothing. */
 const detachedCore: Core = {
+  reviewerStatus: async () => ({ supported: false }),
+  reviewerServices: async () => [],
+  reviewerConfigure: async () => { throw new Error("No core to choose a reviewer."); },
+  reviewerServiceAdd: async () => { throw new Error("No core to add a reviewer."); },
+  reviewerServiceChange: async () => { throw new Error("No core to edit a reviewer."); },
+  reviewerServiceRemove: async () => { throw new Error("No core to remove a reviewer."); },
   async harnesses() {
     return [];
   },

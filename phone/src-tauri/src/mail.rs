@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edge::Failure;
 use crate::handover::{name, named, Beside, Folder, Life, Stood};
+use crate::not_sent::{Asks, Plan, Told};
 use crate::pairing::{Account, Pairing};
 
 /// The folder of the files, in the app's no-backup folder.
@@ -109,6 +110,12 @@ pub enum Ask {
         /// It has images.
         #[serde(default)]
         images: bool,
+        /// Some of those are here no more.
+        #[serde(default)]
+        missing: bool,
+        /// How often its words were sent on.
+        #[serde(default)]
+        hops: u32,
     },
     Deposit {
         message: String,
@@ -138,6 +145,10 @@ pub enum Ask {
     Forget {
         messages: Vec<String>,
     },
+    /// The user sees in their conversation that the messages were not sent.
+    Seen {
+        messages: Vec<String>,
+    },
     /// Forgets those `gone` and those too old to be kept, and answers what is
     /// sealed here and is not one of `messages`, which the page then no longer knows of: its own copy
     /// could not be written.
@@ -158,10 +169,66 @@ impl Ask {
     }
 }
 
+/// How often words are sent on by themselves, so that computers that each
+/// name the other do not pass them round for ever.
+const MOST_HOPS: u32 = 5;
+
+/// What decides whether a message goes on to the computer `to`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Further {
+    pub to: Id,
+    /// It has images.
+    pub images: bool,
+    /// Some of those are here no more.
+    pub missing: bool,
+    /// How often its words were sent on.
+    pub hops: u32,
+}
+
+impl Further {
+    /// Whether it goes nowhere, whatever the account says of the computer.
+    fn stays(&self) -> bool {
+        self.missing || self.hops >= MOST_HOPS
+    }
+
+    /// Whether it goes on, by what is `known` and what the account says of
+    /// the computer.
+    fn goes(
+        &self,
+        known: &Known,
+        says: &Result<Computer, chord_link::account_api::Error>,
+    ) -> Onward {
+        match says {
+            _ if self.stays() => Onward::CollectsNone,
+            Ok(Computer::Collects { images }) => {
+                let pictured = known.images && *images;
+                match known.on && (!self.images || pictured) {
+                    true => Onward::Collects,
+                    false => Onward::CollectsNone,
+                }
+            }
+            Ok(Computer::CollectsNone) => Onward::CollectsNone,
+            Ok(Computer::Gone) => Onward::Gone,
+            Ok(Computer::Withheld) | Err(_) => Onward::Later,
+        }
+    }
+}
+
+/// Whether the page would send a message on, asked while it may be closed.
+/// Nothing of what the account says is kept.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn onward(folder: &Folder, client: &Client, further: &Further) -> Onward {
+    if further.stays() {
+        return Onward::CollectsNone;
+    }
+    let says = account_mail::computer(client, &further.to);
+    further.goes(&Known::of(folder), &says)
+}
+
 /// Whether a message may be sent on to a computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Onward {
+pub enum Onward {
     /// The account holds such messages for it, and its certificate is
     /// verified.
     Collects,
@@ -190,6 +257,12 @@ struct Known {
 }
 
 impl Known {
+    fn of(folder: &Folder) -> Known {
+        let kept = folder.known();
+        kept.and_then(|kept| serde_json::from_slice(&kept).ok())
+            .unwrap_or_default()
+    }
+
     /// Whether a message to the computer is left in the account.
     fn leaves(&self, to: &Id, images: bool) -> bool {
         let one = self.on && self.collect.contains(to);
@@ -201,6 +274,10 @@ impl Known {
 /// app was closed. Answers whether the system stored that.
 pub type Later = Box<dyn Fn() -> bool + Send + Sync>;
 
+/// Has the system look at a time for messages that were not sent, and take
+/// away the notices of others. Answers whether the system stored that.
+pub type Looks = Box<dyn Fn(&Plan) -> bool + Send + Sync>;
+
 /// The files, while the phone is in an account.
 #[derive(Default)]
 pub struct Mail {
@@ -208,6 +285,7 @@ pub struct Mail {
     later: OnceLock<Later>,
     /// The system did not store the last of what was asked of it.
     owed: AtomicBool,
+    looks: OnceLock<Looks>,
 }
 
 /// The folder of the sealed messages in the no-backup folder `folder`.
@@ -235,6 +313,48 @@ impl Mail {
         let _ = self.later.set(later);
     }
 
+    /// Tells the user of messages that were not sent by `looks` from here on.
+    /// Without it nothing is told while the app is closed.
+    #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
+    pub fn tell_by(&self, looks: Looks) {
+        let _ = self.looks.set(looks);
+    }
+
+    /// What the user is told by in the files' `life`, where the system can
+    /// look.
+    fn told(&self, life: Option<Life>) -> Option<(Told, impl Fn(&Plan) -> bool + '_)> {
+        let looks = self.looks.get()?;
+        Some((Told::of(self.files()?, life?), |plan: &Plan| looks(plan)))
+    }
+
+    /// Runs `save`, which writes the page's words or reads them and answers
+    /// them as they are on the disk then, and takes in what `words` reads of
+    /// that.
+    pub fn saves<T, E>(
+        &self,
+        save: impl FnOnce() -> Result<T, E>,
+        words: impl FnOnce(&T) -> Option<serde_json::Value>,
+    ) -> Result<T, E> {
+        // Before `save` finds out that the account is the page's still.
+        let Some((told, looks)) = self.told(self.life()) else {
+            return save();
+        };
+        let looks: Asks = &looks;
+        let save = || {
+            let saved = save()?;
+            let words = words(&saved);
+            Ok((saved, words))
+        };
+        told.save(save, now_millis(), looks)
+    }
+
+    /// The user sees that `ids`, of the files' `life`, were not sent.
+    fn seen(&self, ids: impl IntoIterator<Item = Id>, life: Option<Life>) {
+        if let Some((told, looks)) = self.told(life) {
+            told.seen(ids, &looks);
+        }
+    }
+
     fn later(&self) {
         if let Some(later) = self.later.get() {
             self.owed.store(!later(), Ordering::SeqCst);
@@ -243,6 +363,9 @@ impl Mail {
 
     /// Asks again for what the system did not store, while something waits.
     fn later_again(&self, now: u64) {
+        if let Some((told, looks)) = self.told(self.life()) {
+            told.owes(&looks);
+        }
         let waits = || self.files().is_some_and(|folder| folder.waits(now));
         if self.owed.swap(false, Ordering::SeqCst) && waits() {
             self.later();
@@ -307,8 +430,7 @@ impl Mail {
 
     fn known(&self) -> Known {
         self.files()
-            .and_then(|folder| folder.known())
-            .and_then(|kept| serde_json::from_slice(&kept).ok())
+            .map(|folder| Known::of(&folder))
             .unwrap_or_default()
     }
 
@@ -321,44 +443,43 @@ impl Mail {
         }
     }
 
-    /// Whether a message, with `images` or without, may be sent on to
-    /// `machine`, as the account says
+    /// Whether a message may be sent on to `machine`, as the account says
     /// now. One that may be is known from then on to collect messages, and
     /// one that is gone no more.
-    fn onward(&self, account: &Account, life: Option<Life>, machine: &str, images: bool) -> Onward {
+    fn onward(
+        &self,
+        account: &Account,
+        life: Option<Life>,
+        machine: &str,
+        of: impl FnOnce(Id) -> Further,
+    ) -> Onward {
         let Ok(to) = machine.parse::<Id>() else {
             return Onward::Gone;
         };
-        match account_mail::computer(&account.client, &to) {
-            Ok(Computer::Collects { images: also }) => {
-                let mut known = self.known();
-                if !known.on {
-                    return Onward::CollectsNone;
-                }
-                let new = known.collect.insert(to);
-                let changed = match also {
+        let further = of(to);
+        if further.stays() {
+            return Onward::CollectsNone;
+        }
+        let says = account_mail::computer(&account.client, &to);
+        let before = self.known();
+        let mut known = before.clone();
+        match &says {
+            Ok(Computer::Collects { images }) if known.on => {
+                known.collect.insert(to);
+                match images {
                     true => known.collect_images.insert(to),
                     false => known.collect_images.remove(&to),
                 };
-                if new || changed {
-                    self.keep(&known, life);
-                }
-                match known.leaves(&to, images) {
-                    true => Onward::Collects,
-                    false => Onward::CollectsNone,
-                }
             }
-            Ok(Computer::CollectsNone) => Onward::CollectsNone,
-            Ok(Computer::Gone) => {
-                let mut known = self.known();
+            Ok(Computer::Gone) if known.collect.remove(&to) => {
                 known.collect_images.remove(&to);
-                if known.collect.remove(&to) {
-                    self.keep(&known, life);
-                }
-                Onward::Gone
             }
-            Ok(Computer::Withheld) | Err(_) => Onward::Later,
+            _ => {}
         }
+        if known != before {
+            self.keep(&known, life);
+        }
+        further.goes(&known, &says)
     }
 
     /// Forgets the messages `gone`.
@@ -540,9 +661,17 @@ impl Mail {
                     "written": ready.deposit.written,
                 })))
             }
-            Ask::Onward { machine, images } => {
-                serde_json::json!(self.onward(&account, life, &machine, images))
-            }
+            Ask::Onward {
+                machine,
+                images,
+                missing,
+                hops,
+            } => serde_json::json!(self.onward(&account, life, &machine, |to| Further {
+                to,
+                images,
+                missing,
+                hops,
+            })),
             Ask::Deposit { message } => {
                 let stood = self.of(&message, |folder, id| {
                     folder.deposit(id, &account.api.asking_once(), now)
@@ -578,6 +707,10 @@ impl Mail {
             Ask::Stands { messages } => self.stands(&account, &messages),
             Ask::Forget { messages } => {
                 self.forget(page_ids(&messages).keys());
+                serde_json::Value::Null
+            }
+            Ask::Seen { messages } => {
+                self.seen(page_ids(&messages).into_keys(), life);
                 serde_json::Value::Null
             }
             Ask::Orphans { messages, gone } => {
@@ -650,7 +783,7 @@ fn page_ids(messages: &[String]) -> BTreeMap<Id, &str> {
 }
 
 /// The account's id of the message the page calls by the UUID `message`.
-fn page_id(message: &str) -> Option<Id> {
+pub(crate) fn page_id(message: &str) -> Option<Id> {
     named(&message.replace('-', ""))
 }
 

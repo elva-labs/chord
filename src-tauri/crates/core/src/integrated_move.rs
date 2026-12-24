@@ -135,6 +135,13 @@ pub(crate) fn freeze(
             let sent = entry["message"]
                 .as_str()
                 .and_then(|id| machine.sent.get(id));
+            if let Some(request) = entry["message"]
+                .as_str()
+                .and_then(|id| machine.wrote.get(id))
+                .and_then(|wrote| wrote.request.as_deref())
+            {
+                entry["userRequest"] = request.into();
+            }
             if entry["written"].is_null() {
                 entry["written"] = sent.copied().into();
             }
@@ -158,6 +165,7 @@ pub(crate) fn freeze(
 
 /// Replaying a queued message is not a reply to a restored request. It
 /// keeps the time `written` it was first sent, where that is known.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn replay(
     sessions: &Sessions,
     id: &str,
@@ -166,8 +174,21 @@ pub(crate) fn replay(
     images: &[Image],
     sender: Option<MessageSender>,
     written: Option<u64>,
+    request: Option<&str>,
 ) -> Result<(), String> {
-    deliver_as(sessions, id, message, text, images, &[], None, sender, None)?;
+    let request = request.filter(|_| sender.is_none());
+    deliver_as(
+        sessions,
+        id,
+        message,
+        text,
+        images,
+        &[],
+        None,
+        sender,
+        request,
+        None,
+    )?;
     if let (Some(at), Ok(live)) = (written, sessions.get(id)) {
         let mut machine = live.machine.lock().expect("machine lock");
         if let Some(sent) = machine.sent.get_mut(message) {
@@ -185,6 +206,7 @@ pub(crate) fn warn(sessions: &Sessions, id: &str, message: String) {
             live.emit(&[Event::Notice {
                 level: NoticeLevel::Warning,
                 message,
+                reviewer_outage: None,
             }]);
         }
     }

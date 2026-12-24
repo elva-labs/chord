@@ -124,7 +124,7 @@ impl Bench {
         id
     }
 
-    fn put_session(&self, token: &str, version: u64, project: &str, last_turn: u64) {
+    pub(crate) fn put_session(&self, token: &str, version: u64, project: &str, last_turn: u64) {
         self.put(self.sealed(
             SESSION,
             &self.ids().id(SESSION, token),

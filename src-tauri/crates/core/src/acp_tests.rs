@@ -242,7 +242,7 @@ fn an_answer_to_a_prompt_too_long_to_read_with_its_id_last_ends_the_turn() {
     assert!(driver.turn.is_none());
 }
 
-fn update(driver: &mut AcpDriver, update: &str) -> Reading {
+pub(super) fn update(driver: &mut AcpDriver, update: &str) -> Reading {
     driver.read(&format!(
         r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{update}}}}}"#
     ))
@@ -605,7 +605,7 @@ fn a_mode_the_agent_raises_itself_to_is_not_kept_and_one_it_lowers_to_is() {
     assert_eq!(driver.wanted_mode.as_deref(), Some("default"));
 }
 
-fn run_held(label: &str) -> crate::scratch::Scratch {
+pub(super) fn run_held(label: &str) -> crate::scratch::Scratch {
     run_held_in(label).0
 }
 
@@ -1890,7 +1890,10 @@ fn conversation_policy_opening_without_a_mode_rpc_releases_paused_cards() {
     assert!(driver.paused.is_empty());
 }
 
-fn permission_driver(root: &Path, mode: Option<crate::conversation_policy::Policy>) -> AcpDriver {
+pub(super) fn permission_driver(
+    root: &Path,
+    mode: Option<crate::conversation_policy::Policy>,
+) -> AcpDriver {
     static ADDED: Profile = Profile {
         own_tools: None,
         ..MODELESS
@@ -1910,11 +1913,11 @@ fn permission_driver(root: &Path, mode: Option<crate::conversation_policy::Polic
     driver
 }
 
-fn permission_request(call: Value) -> Value {
+pub(super) fn permission_request(call: Value) -> Value {
     json!({"sessionId":"s","toolCall":call,"options":[{"optionId":"remember","kind":"allow_always","name":"Always"},{"optionId":"one","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]})
 }
 
-fn decide_request(driver: &mut AcpDriver, params: &Value) -> Reading {
+pub(super) fn decide_request(driver: &mut AcpDriver, params: &Value) -> Reading {
     let mut out = Reading::default();
     driver.permission(json!(42), params, &mut out);
     out

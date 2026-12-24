@@ -22,21 +22,23 @@ npm run phone:tauri -- ios build --ci --debug --target aarch64-sim \
 app="$apple/build/arm64-sim/Chord.app"
 bundle=com.elvalabs.chord.dev
 test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$bundle"
+# Simulator entitlements live in the executable. Read the arm64 words
+# in byte order to check what Xcode actually embedded.
+xcrun otool -X -s __TEXT __entitlements "$app/Chord" | python3 -c '
+import plistlib, sys
+data = b"".join(bytes.fromhex(word)[::-1] for line in sys.stdin for word in line.split()[1:])
+if plistlib.loads(data)["aps-environment"] != "development":
+    sys.exit("The simulator needs the APNs sandbox")
+'
 for key in CFBundleShortVersionString CFBundleVersion; do
   expected=$(plutil -extract "$key" raw "$apple/chord-phone_iOS/Info.plist")
   test "$(plutil -extract "$key" raw "$app/Info.plist")" = "$expected"
 done
 
-# The runner's available runtimes can differ from its installed SDKs, and some
-# support a single other model.
-model=com.apple.CoreSimulator.SimDeviceType.iPhone-17
-runtime=$(xcrun simctl list runtimes -j | jq -er --arg model "$model" '
-  [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-"))
-    and any(.supportedDeviceTypes[]; .identifier == $model))]
-  | max_by(.version | split(".") | map(tonumber)) | .identifier')
+. scripts/iphone-boot.sh
+name="Chord $$"
 screen=
 answering=
-device=$(xcrun simctl create "Chord $$" "$model" "$runtime")
 stop_answering() {
   if [ -n "$answering" ]; then
     kill "$answering" || true
@@ -49,29 +51,30 @@ cleanup() {
   stop_answering
   if [ "$status" -ne 0 ] && [ -n "${screen:-}" ]; then
     echo "What the system said of the prompt:"
-    xcrun simctl spawn "$device" log show --last 15m --style compact \
+    simctl 60 spawn "$device" log show --last 15m --style compact \
       --predicate 'subsystem == "com.apple.LocalAuthentication" AND (process == "Chord" OR process == "coreauthd")' |
       grep -iE 'cancel|error|fail|interactive|evaluat' | tail -n 60 || true
   fi
-  xcrun simctl shutdown "$device" || true
-  xcrun simctl delete "$device"
+  remove_iphone "$name"
   if [ -n "${screen:-}" ]; then
     rm -f "$screen/page.png" "$screen/read"
     rmdir "$screen"
   fi
 }
 trap cleanup EXIT
-xcrun simctl bootstatus "$device" -b
-xcrun simctl install "$device" "$app"
+start_iphone "$name"
+simctl 300 install "$device" "$app"
 
 screen=$(mktemp -d)
+xcrun swiftc phone/src-tauri/ios/Sources/NoticeState.swift scripts/iphone-notices.swift -o "$screen/read"
+"$screen/read"
 xcrun swiftc scripts/iphone-screen.swift -o "$screen/read"
 # Waits for the first text, failing if any of the others shows meanwhile.
 check_screen() {
   "$screen/read" "$device" "$screen/page.png" "$@"
 }
 face() {
-  xcrun simctl spawn "$device" notifyutil "$@"
+  simctl 60 spawn "$device" notifyutil "$@"
 }
 # Shows the prompt a face until the screen has the text. A face shown as the
 # prompt comes up is lost, so it is shown again.
@@ -85,12 +88,12 @@ answer() {
   stop_answering
 }
 leave() {
-  xcrun simctl launch "$device" com.apple.Preferences
+  simctl 60 launch "$device" com.apple.Preferences
   check_screen Settings
 }
 # A different PID means the app restarted instead of returning.
 return_to_app() {
-  test "$(xcrun simctl launch "$device" "$bundle")" = "$launch"
+  test "$(simctl 60 launch "$device" "$bundle")" = "$launch"
 }
 
 # The prompt's title is a line of its own. Chord's lock page names Face ID too,
@@ -109,7 +112,7 @@ done
 
 face -s com.apple.BiometricKit.enrollmentChanged 1
 face -p com.apple.BiometricKit.enrollmentChanged
-launch=$(xcrun simctl launch "$device" "$bundle")
+launch=$(simctl 300 launch "$device" "$bundle")
 echo "$launch"
 
 echo "It starts locked, and the page is covered while the scene is inactive."
@@ -136,7 +139,7 @@ fi
 
 echo "A pairing code reaches the app, which refuses it as it talks to no account."
 # Nothing can type on a simulator, so the app's debug build enters the code.
-xcrun simctl terminate "$device" "$bundle"
-SIMCTL_CHILD_CHORD_PROBE_CODE=HX4F9KQ2 xcrun simctl launch "$device" "$bundle"
+simctl 60 terminate "$device" "$bundle"
+SIMCTL_CHILD_CHORD_PROBE_CODE=HX4F9KQ2 simctl 60 launch "$device" "$bundle"
 check_screen "$prompt" "$open"
 answer match "Refused: This build of Chord talks to no account"

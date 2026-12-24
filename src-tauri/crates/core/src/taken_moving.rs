@@ -51,6 +51,9 @@ fn name(entry: &mut Value, row: &Row, body: &Body) -> Result<(), String> {
         Sender::NotKept => return Ok(()),
     };
     entry[DEVICE] = device.into();
+    if let Some(request) = &body.user_request {
+        entry["userRequest"] = request.as_str().into();
+    }
     entry["written"] = row.written.into();
     entry["by"] = serde_json::to_value(&body.by).map_err(|error| error.to_string())?;
     if !body.answering.is_empty() {
@@ -253,13 +256,16 @@ impl Taken {
 
     /// The session goes on on another machine. What still waits for it here
     /// did not go along and is given to no agent, which its sender is told.
-    pub(crate) fn stays_behind(&self, session: &str) -> Result<(), String> {
+    /// Answers what that is.
+    pub(crate) fn stays_behind(&self, session: &str) -> Result<Vec<Row>, String> {
+        let mut behind = vec![];
         for row in self.left(session)? {
             if row.state == State::Held && self.claim(&row.message) {
-                self.settle(&row.message, State::Refused);
+                self.settle_untold(&row.message, State::Refused, crate::mailbox::STAYED);
+                behind.push(row);
             }
         }
-        Ok(())
+        Ok(behind)
     }
 
     /// Writes down the message of `entry`, which came along with the
@@ -277,6 +283,7 @@ impl Taken {
         };
         let read = |error: serde_json::Error| error.to_string();
         let body = Body {
+            user_request: entry["userRequest"].as_str().map(str::to_owned),
             text: entry["text"].as_str().ok_or("it has no text")?.to_string(),
             images: serde_json::from_value(entry["images"].clone()).map_err(read)?,
             answering: serde_json::from_value(entry[ANSWERING].clone()).unwrap_or_default(),

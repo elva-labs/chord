@@ -139,10 +139,24 @@ export type PolicyRule = "read" | "write" | "delete" | "move" | "execute" | "pub
   | "push" | "tests" | "invalid" | "nativeMode" | "tooLong" | "queueFull";
 export interface PermissionDecision {
   mode: Policy;
-  outcome: "allowed" | "refused";
+  /** `asked`: a reviewer left it to the user. */
+  outcome: "allowed" | "refused" | "asked";
   rule: PolicyRule;
   targets: string[];
   elapsedMs: number;
+  /** The review it rests on, absent where the rules decided. */
+  review?: CommandReview;
+}
+/** Who reviewed a command in Auto, and what came of it. */
+export interface CommandReview {
+  route: HarnessId;
+  account: string | null;
+  model: string;
+  reason: string;
+  /** The verdict was one the turn had already, which took no model. */
+  cached: boolean;
+  /** The tokens it took, each absent where the harness did not say. */
+  usage?: { input?: number; output?: number; total?: number };
 }
 export interface PolicyState {
   selected: Policy;
@@ -1010,6 +1024,11 @@ export type MessageSender =
     requests carry `parent`: the tool call that started the subagent they
     belong to, or null in the main conversation. */
 export type IntegratedEventBody =
+  /** A reviewer is asked about the call's command and has not answered at
+      once. The call's decision or its card ends it, or `permissionChecked`. */
+  | { type: "permissionChecking"; call: string }
+  /** No reviewer is asked about the call any more, and nothing was decided. */
+  | { type: "permissionChecked"; call: string }
   | { type: "permissionDecision"; call: string; modeLabel: string; decision: PermissionDecision }
   | { type: "conversationPolicy"; policy: PolicyState }
   /** Sent once, before anything else. `sessionId` is the agent's id for
@@ -1182,7 +1201,7 @@ export type IntegratedEventBody =
   /** Answered with `integratedAnswer` and one of `choices`. */
   | {
       type: "permissionAsked";
-      review?: { mode: Policy; modeLabel: string; rule: PolicyRule; project: string; branch: string | null; harness: string; reason: string };
+      review?: { mode: Policy; modeLabel: string; rule: PolicyRule; project: string; branch: string | null; harness: string; reason: string; reviewed?: CommandReview };
       request: string;
       call: string | null;
       parent: string | null;
@@ -1345,7 +1364,7 @@ export type IntegratedEventBody =
   | { type: "limitReached"; reviewTakeover?: boolean; window: IntegratedLimitWindow["kind"] | null; resetsAt: number | null }
   /** Something the agent says that is neither an error nor part of a
       turn. */
-  | { type: "notice"; level: "info" | "warning"; message: string }
+  | { type: "notice"; level: "info" | "warning"; message: string; reviewerOutage?: string }
   /** Where signing in again to an MCP server the agent uses stands:
       `needed` until the user signs in with `integratedSignIn`, then
       `signingIn` while the page is out in the browser, and `done` or
@@ -4461,7 +4480,63 @@ export interface AccountKeySaid {
   error: boolean;
 }
 
+export interface ReviewerContext {
+  route: string;
+  account: string | null;
+}
+
+export interface ReviewerPin extends ReviewerContext {
+  model: string;
+  binding?: string | null;
+}
+
+export interface ReviewerGrant extends ReviewerContext {
+  identity: string;
+}
+
+export interface ReviewerRoute extends ReviewerContext {
+  name: string;
+  models: string[];
+  local: boolean;
+  localModels: string[];
+  binding: string | null;
+  unavailable: string | null;
+  failure: string | null;
+  recommended: string[];
+  grant: ReviewerGrant | null;
+  order: number | null;
+  limited: string[];
+}
+
+export type ReviewerChoice = { kind: "rules" | "automatic" } | { kind: "pinned"; pin: ReviewerPin };
+export interface ReviewerStatus {
+  supported: true;
+  choice: ReviewerChoice;
+  routes: ReviewerRoute[];
+  hosted: ReviewerGrant[];
+  inactive: ReviewerGrant[];
+  pending: boolean;
+  automatic: { pin: ReviewerPin | null; reason: string };
+  outage: ReviewerPin | null;
+  pause?: { failure: string; reason: string } | null;
+}
+
+export type ReviewerService = { name: string; models?: string[] } & (
+  | { kind: "ollama" | "openai"; url: string; plainHttp?: boolean }
+  | { kind: "bridge"; program: string; args?: string[]; modelArg?: string }
+);
+export type ListedReviewer = ReviewerService & { id: string; route: string; keyed: boolean };
+
 export interface Core {
+  reviewerStatus(project: string, context?: ReviewerContext | { cached: true }): Promise<ReviewerStatus | { supported: false }>;
+  reviewerConfigure(project: string, change: { choice: ReviewerChoice } | {
+    hosted: ReviewerGrant[];
+    hosted_before: ReviewerGrant[];
+  }): Promise<void>;
+  reviewerServices(project: string): Promise<ListedReviewer[]>;
+  reviewerServiceAdd(project: string, service: ReviewerService, key?: string): Promise<ListedReviewer>;
+  reviewerServiceChange(project: string, id: string, service: ReviewerService, key?: string, removeKey?: boolean): Promise<ListedReviewer>;
+  reviewerServiceRemove(project: string, id: string): Promise<void>;
   /** The current desktop document and any one-time recovery from its predecessor. */
   pageRecovery(): Promise<[string, [string[], string, string?] | null]>;
   pageWatch(document: string, revision: number, live: string[], snapshot: string, images?: string): Promise<void>;
@@ -4597,6 +4672,7 @@ export interface Core {
     images?: IntegratedImage[],
     answering?: string[],
     sender?: MessageSender | null,
+    userRequest?: string,
   ): Promise<void>;
   /** Stops the running turn. Queued messages stay queued. The turn's end
       arrives as an event afterwards. */

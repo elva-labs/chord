@@ -10,8 +10,8 @@ const modes: HarnessDescriptor["conversationPolicies"] = [
   { id: "allowInProject", standing: 5, label: "Allow in project", description: "Allow project work including network and publishing. Ask about secrets and outside paths." },
 ];
 
-async function open(page: Page, policies: typeof modes | null = modes) {
-  await installFakeCore(page, { open: [PROJECT], agents: ["opencode"], integrable: ["opencode"], policies, settings: { integrated: ["opencode"] } });
+async function open(page: Page, policies: typeof modes | null = modes, settings: object = {}) {
+  await installFakeCore(page, { open: [PROJECT], agents: ["opencode"], integrable: ["opencode"], policies, settings: { integrated: ["opencode"], ...settings } });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
   await startNew(page);
@@ -137,6 +137,57 @@ test("shows the full proposal and only the one-shot answers", async ({ page }) =
   await page.getByTestId("choice-deny").click();
   await expect(dock).toHaveCount(0);
 });
+
+for (const look of ["modern", "terminal"] as const)
+  for (const theme of ["light", "dark"] as const)
+    test(`shows who reviewed a command in Auto, ${look} ${theme}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await open(page, modes, { look });
+      await page.getByTestId("mode-chip").click();
+      await page.getByTestId("mode-option").nth(3).click();
+      const review = { route: "opencode", account: null, model: "ollama/qwen3-coder", cached: false };
+      await page.evaluate((review) => {
+        const f = (window as unknown as { __integrated: import("../fakeIntegrated").FakeIntegrated }).__integrated;
+        const id = "int-1";
+        f.send(id, crypto.randomUUID(), "Fix the retry timer and run the unit tests.");
+        f.startTurn(id);
+        const call = f.startTool(id, "Bash", { command: "jq -r '.scripts.test' package.json" }, { kind: "command" });
+        f.emit(id, { type: "permissionDecision", call, modeLabel: "Auto", decision: { mode: "auto", outcome: "allowed", rule: "unknown", targets: [], elapsedMs: 640,
+          review: { ...review, reason: "Reads the project's test script without running it.", usage: { input: 412, output: 21, total: 433 } } } });
+        f.finishTool(id, call, "vitest run");
+        const next = f.startTool(id, "Bash", { command: "./scripts/seed.sh" }, { kind: "command" });
+        f.emit(id, { type: "permissionChecking", call: next });
+        (window as unknown as { __next: string }).__next = next;
+      }, review);
+      const rows = page.getByTestId("step");
+      await page.getByTestId("work-line").last().click();
+      await expect(rows.first().getByTestId("tool-permission-line")).toHaveText("Auto allowed · qwen3-coder");
+      await expect(rows.last().getByTestId("step-status")).toHaveText("Checking command…");
+      await rows.first().getByTestId("step-row").click();
+      const detail = rows.first().getByTestId("tool-permission-detail");
+      await expect(detail).toContainText("Reads the project's test script without running it.");
+      await expect(detail).toContainText("OpenCode · ");
+      await expect(detail).toContainText("ollama/qwen3-coder · 640 ms · 412 in, 21 out tokens");
+      await shot(page, `reviewed-${look}-${theme}`);
+      await page.evaluate((review) => {
+        const f = (window as unknown as { __integrated: import("../fakeIntegrated").FakeIntegrated }).__integrated;
+        const id = "int-1";
+        const call = (window as unknown as { __next: string }).__next;
+        const reviewed = { ...review, reason: "The script may change data outside the project." };
+        f.emit(id, { type: "permissionDecision", call, modeLabel: "Auto", decision: { mode: "auto", outcome: "asked", rule: "unknown", targets: [], elapsedMs: 910, review: reviewed } });
+        f.emit(id, { type: "permissionAsked", request: "seed", call, tool: "Bash", parent: null, input: { command: "./scripts/seed.sh" },
+          truncated: false, description: null, path: null, readsOnly: false,
+          review: { mode: "auto", modeLabel: "Auto", rule: "unknown", harness: "OpenCode", project: "atlas", branch: "main", reason: reviewed.reason, reviewed },
+          choices: [{ choice: "allow", remembers: null, message: false }, { choice: "deny", remembers: null, message: false }] });
+      }, review);
+      await expect(page.getByTestId("policy-reason")).toHaveText("The script may change data outside the project.");
+      await expect(page.getByTestId("policy-context")).toHaveText("atlas · main · Reviewer: qwen3-coder");
+      await expect(rows.last().getByTestId("step-status")).not.toHaveText("Checking command…");
+      const line = rows.last().getByTestId("tool-permission-line");
+      await expect(line).toHaveText("Auto asked you · qwen3-coder");
+      await expect(line).not.toHaveClass(/refused/);
+      await shot(page, `review-asks-${look}-${theme}`);
+    });
 
 test("shows a held push without answers", async ({ page }) => {
   await open(page);

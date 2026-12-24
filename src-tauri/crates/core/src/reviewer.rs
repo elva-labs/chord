@@ -15,21 +15,34 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[path = "reviewer_automatic.rs"]
+pub mod automatic;
+#[path = "reviewer_bridge.rs"]
+mod bridge;
+#[path = "reviewer_http.rs"]
+mod http;
 #[path = "reviewer_opencode.rs"]
 pub(crate) mod opencode;
+#[path = "reviewer_services.rs"]
+pub mod services;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
     pub route: String,
     pub account: Option<String>,
     pub model: String,
+    /// What an endpoint or a bridge was when it was chosen, as its route
+    /// told it. It reviews only while it is still that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
 }
 
 impl Pin {
     pub(crate) fn check(&self) -> Result<(), String> {
-        for id in [Some(&self.route), self.account.as_ref(), Some(&self.model)]
+        for id in [Some(&self.route), Some(&self.model)]
             .into_iter()
+            .chain([self.account.as_ref(), self.binding.as_ref()])
             .flatten()
         {
             if id.is_empty() || id.trim() != id || id.chars().any(char::is_control) {
@@ -41,13 +54,26 @@ impl Pin {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Route {
     pub route: String,
+    /// What the user calls it.
+    pub name: String,
     pub account: Option<String>,
+    /// Whether every model listed is known to run on this machine. A route
+    /// that could not be checked is not local.
     pub local: bool,
     /// Discovery is advisory. A manual id need not be listed.
     pub models: Vec<String>,
+    /// The listed models known to run on this machine.
+    pub local_models: Vec<String>,
+    #[serde(skip)]
+    pub(crate) ollama: Option<HashMap<String, String>>,
+    /// What a pin on an endpoint or a bridge holds as its binding.
+    pub binding: Option<String>,
     pub unavailable: Option<String>,
+    /// Which kind of failure `unavailable` tells of.
+    pub failure: Option<Failure>,
 }
 
 pub struct Request<'a> {
@@ -55,6 +81,20 @@ pub struct Request<'a> {
     pub input: &'a Value,
     pub schema: &'a Value,
     pub deadline: Instant,
+    /// Set once nobody waits for the answer: the reviewer is then ended.
+    pub(crate) cancel: Option<crate::short_lived::Cancel>,
+}
+
+impl Request<'_> {
+    /// Whether nobody waits for the answer any more, or its time is over.
+    /// Nothing is sent from then on.
+    pub(crate) fn is_over(&self) -> bool {
+        Instant::now() >= self.deadline
+            || self
+                .cancel
+                .as_ref()
+                .is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::SeqCst))
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -64,14 +104,103 @@ pub struct Response {
     pub usage: Option<Value>,
 }
 
-#[derive(Debug, PartialEq)]
-pub struct AskUser(pub String);
+/// Why a review has no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Failure {
+    /// Nothing answers at the reviewer's address.
+    Offline,
+    /// The key or login is missing or was refused.
+    SignedOut,
+    UnknownModel,
+    /// Another model than the pinned one answered.
+    AnotherModel,
+    /// The endpoint or bridge is no longer what was chosen, so the user has
+    /// to choose again.
+    Changed,
+    TimedOut,
+    /// The reply is not what was asked for.
+    Malformed,
+    /// A quota or a rate is used up.
+    Limited,
+    /// Anything else, which the reason tells.
+    Unavailable,
+}
+
+impl Failure {
+    /// A runner can keep retrying a quota error until our deadline.
+    pub(crate) fn stops_hosted(self) -> bool {
+        matches!(self, Self::Limited | Self::Unavailable | Self::TimedOut)
+    }
+}
+
+/// No verdict: the user is asked, and told the reason. It holds no key and
+/// nothing a server or a program wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskUser {
+    pub failure: Failure,
+    pub reason: String,
+}
+
+impl AskUser {
+    pub(crate) fn new(failure: Failure, reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        Self { failure, reason }
+    }
+
+    pub(crate) fn timed_out() -> Self {
+        Self::new(Failure::TimedOut, "review timed out")
+    }
+
+    fn malformed(reason: impl Into<String>) -> Self {
+        Self::new(Failure::Malformed, reason)
+    }
+}
+
+pub(crate) const QUOTA: &str = "The reviewer reached its usage limit";
+pub(crate) fn quota(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "quota",
+        "usage limit",
+        "rate limit",
+        "rate_limit",
+        "usage_limit",
+        "too many requests",
+        "429",
+        "limit reached",
+        "credit balance",
+        "out of credits",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+}
+
+impl From<String> for AskUser {
+    fn from(reason: String) -> Self {
+        if reason == QUOTA {
+            return Self::new(Failure::Limited, reason);
+        }
+        Self::new(Failure::Unavailable, reason)
+    }
+}
+
+impl From<&str> for AskUser {
+    fn from(reason: &str) -> Self {
+        reason.to_owned().into()
+    }
+}
 
 /// The transport receives the exact pin even when discovery is unavailable.
 pub trait Transport {
     fn routes(&self) -> Vec<Route>;
-    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, String>;
+    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser>;
 }
+
+/// The most a reviewer may write for one verdict, in tokens, where the way
+/// it is reached takes a limit. A verdict needs under a hundred. The rest is
+/// for a model that thinks before it answers.
+pub(crate) const OUTPUT_TOKENS: u32 = 1024;
 
 /// Maximum encoded size of a review reply, including any result envelope.
 pub(crate) const REPLY_BYTES: usize = 8192;
@@ -81,6 +210,11 @@ pub fn text_reply(text: &str) -> Result<Value, String> {
     if text.len() > REPLY_BYTES {
         return Err("review reply too large".into());
     }
+    document(text)
+}
+
+/// Exactly one JSON document, in which no object repeats a key.
+fn document(text: &str) -> Result<Value, String> {
     // Value alone keeps the last occurrence of a repeated key. Check
     // the original document before a conflicting verdict can be lost.
     struct Unique;
@@ -154,25 +288,30 @@ pub fn review(
     pin: &Pin,
     request: &Request,
 ) -> Result<Response, AskUser> {
-    pin.check().map_err(AskUser)?;
-    let schema = jsonschema::validator_for(request.schema)
-        .map_err(|_| AskUser("invalid reviewer schema".into()))?;
+    pin.check()?;
+    let schema =
+        jsonschema::validator_for(request.schema).map_err(|_| "invalid reviewer schema")?;
     let in_time = || {
         if Instant::now() >= request.deadline {
-            Err(AskUser("review timed out".into()))
+            Err(AskUser::timed_out())
         } else {
             Ok(())
         }
     };
-    in_time()?;
+    if request.is_over() {
+        return Err(AskUser::timed_out());
+    }
     let response = transport.send(pin, request);
     in_time()?;
-    let response = response.map_err(AskUser)?;
+    let response = response?;
     if response.model != pin.model {
-        return Err(AskUser("another model answered the review".into()));
+        return Err(AskUser::new(
+            Failure::AnotherModel,
+            "another model answered the review",
+        ));
     }
     if !schema.is_valid(&response.answer) {
-        return Err(AskUser("review did not match the schema".into()));
+        return Err(AskUser::malformed("review did not match the schema"));
     }
     in_time()?;
     Ok(response)
@@ -186,8 +325,21 @@ pub(crate) struct Harnesses<'a> {
     pub managed: fn(&HashMap<String, String>) -> bool,
 }
 
+/// A finished digest as text.
+pub(crate) fn digest(hash: sha2::Sha256) -> String {
+    use sha2::Digest;
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 impl Harnesses<'_> {
-    fn directory(&self, id: &str, name: Option<&str>) -> Result<Option<PathBuf>, String> {
+    pub(crate) fn directory(
+        &self,
+        id: &str,
+        name: Option<&str>,
+    ) -> Result<Option<PathBuf>, String> {
         let Some(name) = name else { return Ok(None) };
         let dir = self
             .accounts
@@ -217,17 +369,20 @@ impl Harnesses<'_> {
         id: &str,
         dir: Option<&Path>,
         vars: &HashMap<String, String>,
-    ) -> Result<judge::Chosen<'a>, String> {
+    ) -> Result<judge::Chosen<'a>, AskUser> {
         let harness = self
             .registry
             .adapter_for(id)
             .filter(|h| h.source().is_none())
             .ok_or("reviewer is unavailable")?;
         if harness.judge().is_none() {
-            return Err("no isolated reviewer invocation".into());
+            return Err(AskUser::new(
+                Failure::Offline,
+                "no isolated reviewer invocation",
+            ));
         }
         if harness.detect(vars).is_none() {
-            return Err("reviewer is not installed".into());
+            return Err(AskUser::new(Failure::Offline, "reviewer is not installed"));
         }
         let signed_in = harness.signed_in(&AccountCtx {
             home: self.home,
@@ -235,7 +390,10 @@ impl Harnesses<'_> {
             keychain: &crate::setup::keychain_holds,
         });
         if signed_in != Some(true) {
-            return Err("reviewer is not signed in".into());
+            return Err(AskUser::new(
+                Failure::SignedOut,
+                "reviewer is not signed in",
+            ));
         }
         // With no cross-harness directories choose can only return this route.
         judge::choose(
@@ -248,6 +406,93 @@ impl Harnesses<'_> {
             },
             self.home,
             &|h, _| h.id() == id,
+        )
+        // The runner cannot carry the login into its isolated home.
+        .map_err(|_| {
+            AskUser::new(
+                Failure::SignedOut,
+                "the reviewer has no usable login for an isolated review",
+            )
+        })
+    }
+
+    /// Bind consent to the effective login, excluding unrelated changes
+    /// to the shell environment and executable.
+    pub(crate) fn identity(&self, pin: &Pin) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let h = self.registry.adapter_for(&pin.route)?;
+        let dir = self.directory(&pin.route, pin.account.as_deref()).ok()?;
+        let vars = self.environment(h, dir.as_deref());
+        let ctx = AccountCtx {
+            home: self.home,
+            vars: &vars,
+            keychain: &crate::setup::keychain_holds,
+        };
+        if h.signed_in(&ctx) != Some(true) {
+            return None;
+        }
+        let login = h.reviewer_account(&ctx)?;
+        let mut hash = Sha256::new();
+        hash.update(format!("{dir:?} {login}"));
+        for key in h.reviewer_login_vars() {
+            hash.update(format!("{key} {:?}", vars.get(*key)));
+        }
+        Some(digest(hash))
+    }
+
+    /// A digest of what a review for a built-in harness's `pin` runs as: its
+    /// binary, environment and login. It changes as the user signs in as
+    /// another or changes the harness, and not as a login renews itself.
+    pub(crate) fn standing(&self, pin: &Pin) -> Result<String, AskUser> {
+        use sha2::{Digest, Sha256};
+        let dir = self.directory(&pin.route, pin.account.as_deref())?;
+        let harness = self
+            .registry
+            .adapter_for(&pin.route)
+            .ok_or("unknown reviewer route")?;
+        let vars = self.environment(harness, dir.as_deref());
+        let binary = harness
+            .detect(&vars)
+            .ok_or_else(|| AskUser::new(Failure::Offline, "reviewer is not installed"))?;
+        let ctx = AccountCtx {
+            home: self.home,
+            vars: &vars,
+            keychain: &crate::setup::keychain_holds,
+        };
+        let meta = std::fs::metadata(&binary).ok();
+        let ordered: std::collections::BTreeMap<_, _> = vars.iter().collect();
+        let mut hash = Sha256::new();
+        hash.update(format!(
+            "{pin:?} {binary:?} {:?} {:?} {:?} {ordered:?} {}",
+            meta.as_ref().map(|meta| meta.len()),
+            meta.as_ref().and_then(|meta| meta.modified().ok()),
+            harness.signed_in(&ctx),
+            harness.reviewer_login(&ctx),
+        ));
+        Ok(digest(hash))
+    }
+
+    /// The isolated profile an added route's reviewer runs with.
+    pub(crate) fn isolated(
+        &self,
+        pin: &Pin,
+        scratch: &Path,
+        cwd: &Path,
+        request: &Request,
+    ) -> Result<opencode::Prepared, String> {
+        let dir = self.directory(&pin.route, pin.account.as_deref())?;
+        let harness = self
+            .registry
+            .adapter_for(&pin.route)
+            .ok_or("unknown reviewer route")?;
+        opencode::prepare(
+            self,
+            harness,
+            dir.as_deref(),
+            scratch,
+            cwd,
+            Some((&pin.model, request)),
+            None,
         )
     }
 
@@ -265,7 +510,13 @@ impl Harnesses<'_> {
         run(cmd, &cwd)
     }
 
-    fn route(&self, h: &dyn Harness, account: Option<String>, dir: Option<&Path>) -> Route {
+    fn route(
+        &self,
+        h: &dyn Harness,
+        account: Option<String>,
+        dir: Option<&Path>,
+        cancel: &crate::short_lived::Cancel,
+    ) -> Route {
         if h.source().is_some() {
             let mut models = h
                 .describe()
@@ -273,45 +524,97 @@ impl Harnesses<'_> {
                 .iter()
                 .map(|m| m.id.to_string())
                 .collect();
-            let unavailable = self
-                .added(h, dir, None, |cmd, cwd| cmd.discover(cwd, &mut models))
-                .err();
+            let unavailable = (|| -> Result<(), String> {
+                let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+                let cwd = scratch.path().join("work");
+                std::fs::create_dir(&cwd).map_err(|e| e.to_string())?;
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("Discovery cancelled".into());
+                }
+                opencode::prepare(
+                    self,
+                    h,
+                    dir,
+                    scratch.path(),
+                    &cwd,
+                    None,
+                    Some(cancel.clone()),
+                )?
+                .verified()?
+                .discover(&cwd, &mut models)
+            })()
+            .err();
             return Route {
                 route: h.id().to_owned(),
+                name: h.describe().name.to_string(),
                 account,
                 local: false,
                 models,
+                ollama: None,
+                local_models: Vec::new(),
+                binding: None,
+                failure: unavailable
+                    .as_ref()
+                    .map(|why| AskUser::from(why.clone()).failure),
                 unavailable,
             };
         }
         let vars = self.environment(h, dir);
+        let refused = self.choose(h.id(), dir, &vars).err();
         let mut route = Route {
             route: h.id().to_owned(),
+            name: h.describe().name.to_string(),
             account,
             local: false,
             models: vec![],
-            unavailable: self.choose(h.id(), dir, &vars).err(),
+            ollama: None,
+            local_models: Vec::new(),
+            binding: None,
+            failure: refused.as_ref().map(|why| why.failure),
+            unavailable: refused.map(|why| why.reason),
         };
         if h.detect(&vars).is_none() {
             return route;
         }
         let Ok(folder) = tempfile::tempdir() else {
             route.unavailable = Some("could not create the reviewer scratch directory".into());
+            route.failure = Some(Failure::Unavailable);
             return route;
         };
-        let models = h.reviewer_models(&crate::models::ModelsCtx {
-            home: Some(self.home),
-            env: &vars,
-            project: folder.path(),
-            config_dir: dir.and_then(Path::to_str),
-        });
-        route.models = models.unwrap_or_default();
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return route;
+        }
+        let models = h.reviewer_models(
+            &crate::models::ModelsCtx {
+                home: Some(self.home),
+                env: &vars,
+                project: folder.path(),
+                config_dir: dir.and_then(Path::to_str),
+            },
+            cancel,
+        );
+        match models {
+            Ok(models) => route.models = models,
+            Err(why) if route.failure.is_none() => {
+                route.failure = Some(if quota(&why) {
+                    Failure::Limited
+                } else {
+                    Failure::Unavailable
+                });
+                route.unavailable = Some("The model list is unavailable.".into());
+            }
+            Err(_) => {}
+        }
         route
     }
 }
 
-impl Transport for Harnesses<'_> {
-    fn routes(&self) -> Vec<Route> {
+impl Harnesses<'_> {
+    pub(crate) fn scan(
+        &self,
+        cancel: &crate::short_lived::Cancel,
+        include: impl Fn(&str, Option<&str>) -> bool,
+    ) -> Vec<Route> {
         let mut result = Vec::new();
         for h in self.registry.adapters() {
             let id = h.id();
@@ -321,17 +624,22 @@ impl Transport for Harnesses<'_> {
                     accounts.push((Some(name.clone()), Some(dir)));
                 }
             }
+            accounts.retain(|(account, _)| {
+                include(id, account.as_deref()) && !cancel.load(std::sync::atomic::Ordering::SeqCst)
+            });
             if h.source().is_none() {
                 result.extend(
                     accounts
                         .into_iter()
-                        .map(|(name, dir)| self.route(h, name, dir.as_deref())),
+                        .map(|(name, dir)| self.route(h, name, dir.as_deref(), cancel)),
                 );
             } else {
                 std::thread::scope(|scope| {
                     let jobs: Vec<_> = accounts
                         .into_iter()
-                        .map(|(name, dir)| scope.spawn(move || self.route(h, name, dir.as_deref())))
+                        .map(|(name, dir)| {
+                            scope.spawn(move || self.route(h, name, dir.as_deref(), cancel))
+                        })
                         .collect();
                     result.extend(jobs.into_iter().map(|job| job.join().unwrap()));
                 });
@@ -339,20 +647,26 @@ impl Transport for Harnesses<'_> {
         }
         result
     }
+}
+impl Transport for Harnesses<'_> {
+    fn routes(&self) -> Vec<Route> {
+        self.scan(&Default::default(), |_, _| true)
+    }
 
-    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, String> {
+    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser> {
         let dir = self.directory(&pin.route, pin.account.as_deref())?;
         let harness = self
             .registry
             .adapter_for(&pin.route)
             .ok_or("unknown reviewer route")?;
         if harness.source().is_some() {
-            return self.added(
+            let sent = self.added(
                 harness,
                 dir.as_deref(),
                 Some((&pin.model, request)),
                 |cmd, cwd| crate::acp::reviewer::send(cmd.command, cwd, &pin.model, request),
             );
+            return sent.map_err(AskUser::from);
         }
         if pin.model.starts_with('-') {
             return Err("a reviewer model cannot be a command line option".into());
@@ -368,9 +682,10 @@ impl Transport for Harnesses<'_> {
             deadline: request.deadline,
             models: &[Cow::Owned(pin.model.clone())],
             exact: true,
+            cancel: request.cancel.clone(),
         };
-        if Instant::now() >= ctx.deadline {
-            return Err("review timed out".into());
+        if request.is_over() {
+            return Err(AskUser::timed_out());
         }
         let ran = chosen.runner.answer(
             &ctx,
@@ -417,8 +732,8 @@ mod tests {
         fn describe(&self) -> &crate::adapter::Description {
             &crate::codex_harness::CODEX_HARNESS
         }
-        fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
-            Some("fake".into())
+        fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
+            (!vars.contains_key("MISSING")).then(|| "fake".into())
         }
         fn launch(
             &self,
@@ -463,6 +778,17 @@ mod tests {
         }
     }
     impl judge::Runner for StandIn {
+        fn usable(
+            &self,
+            _: &std::path::Path,
+            _: Option<&std::path::Path>,
+            vars: &HashMap<String, String>,
+        ) -> Result<(), String> {
+            if vars.contains_key("NO_FILE") {
+                return Err("no usable login file".into());
+            }
+            Ok(())
+        }
         fn answer(
             &self,
             ctx: &RunCtx,
@@ -482,6 +808,30 @@ mod tests {
                 usage: None,
             })
         }
+    }
+
+    #[test]
+    fn consent_boundary_known_causes_are_distinct_from_unknown_provider_errors() {
+        let registry = Registry::for_test(vec![std::sync::Arc::new(StandIn)]);
+        let home = tempfile::tempdir().unwrap();
+        let routes = Harnesses {
+            managed: |_| false,
+            home: home.path(),
+            registry: &registry,
+            vars: &HashMap::new(),
+            accounts: &Default::default(),
+        };
+        let failure = |reason: &str| {
+            let vars = HashMap::from([
+                (reason.into(), "yes".into()),
+                ("CODEX_HOME".into(), "fixture".into()),
+            ]);
+            routes.choose("codex", None, &vars).err().unwrap().failure
+        };
+        assert_eq!(
+            (failure("MISSING"), failure("NO_FILE")),
+            (Failure::Offline, Failure::SignedOut)
+        );
     }
 
     #[test]
@@ -520,12 +870,14 @@ mod tests {
             route: "codex".into(),
             account: Some("work".into()),
             model: "custom".into(),
+            binding: None,
         };
         let request = Request {
             policy: "policy",
             input: &json!({}),
             schema: &json!(true),
             deadline: Instant::now() + std::time::Duration::from_secs(60),
+            cancel: None,
         };
         let first = review(&transport, &pin, &request).unwrap();
         assert!(!Path::new(first.answer.as_str().unwrap()).exists());
@@ -549,7 +901,7 @@ mod tests {
         fn routes(&self) -> Vec<Route> {
             vec![]
         }
-        fn send(&self, pin: &Pin, _: &Request) -> Result<Response, String> {
+        fn send(&self, pin: &Pin, _: &Request) -> Result<Response, AskUser> {
             assert_eq!(pin.model, "manual");
             Ok(Response {
                 model: self.0.into(),
@@ -565,6 +917,7 @@ mod tests {
             route: "fake".into(),
             account: None,
             model: "manual".into(),
+            binding: None,
         };
         let schema = json!({"type":"object","required":["choice"],"properties":{"choice":{"enum":["yes","no"]}},"additionalProperties":false});
         let mut req = Request {
@@ -572,6 +925,7 @@ mod tests {
             input: &Value::Null,
             schema: &schema,
             deadline: Instant::now() + std::time::Duration::from_secs(60),
+            cancel: None,
         };
         let good = r#"{"choice":"yes"}"#;
         assert_eq!(

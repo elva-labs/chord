@@ -37,6 +37,9 @@ pub mod ios_storage;
 mod mail;
 #[cfg(mobile)]
 mod mobile;
+// Only Android looks at messages beside the app.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod not_sent;
 mod outgoing;
 pub mod pairing;
 pub mod platform;
@@ -331,15 +334,19 @@ async fn outgoing(
     let words = words.map(Zeroizing::new);
     if let Some(words) = words.as_ref() {
         let gate = Arc::clone(&phone.gate);
+        let mail = Arc::clone(&sessions.mail);
         let words = words.clone();
         return blocking("outgoing", move || {
-            gate.keep_outbox(account, &words)?;
+            let keep = || gate.keep_outbox(account, &words);
+            mail.saves(keep, |()| outgoing::metadata(&words))?;
             Ok(None)
         })
         .await;
     }
     guarded(&phone, "outgoing", || {
-        let words = phone.gate.outbox(account)?;
+        let read = || phone.gate.outbox(account);
+        let saved = |words: &Option<String>| words.as_deref().and_then(outgoing::metadata);
+        let words = sessions.mail.saves(read, saved)?;
         if let Some(saved) = words.as_ref().and_then(|words| outgoing::metadata(words)) {
             if let Some(boxes) = saved["boxes"].as_array() {
                 for entry in boxes {
@@ -452,7 +459,10 @@ async fn conversation_call(
         return guarded(&phone, "conversation_call", || {
             app.state::<Pairing>().in_account(account, || {
                 let sessions = app.state::<sessions::Sessions>();
-                if sessions.watch().following(&machine, &token).is_none() {
+                // The user may look at a conversation that nothing follows,
+                // as while its computer is away.
+                let front = params["front"] == true;
+                if !front && sessions.watch().following(&machine, &token).is_none() {
                     return Err(Failure::new(conversation::NOT_OPEN));
                 }
                 sessions
@@ -870,7 +880,20 @@ async fn phone_notifications(
     event: Option<String>,
 ) -> Result<serde_json::Value, Failure> {
     guarded_blocking(&phone, "phone_notifications", move || {
-        app.state::<Pairing>().notifications(account, save, event)
+        #[cfg(target_os = "ios")]
+        let changed = save.is_some();
+        let result = app.state::<Pairing>().notifications(account, save, event);
+        #[cfg(target_os = "ios")]
+        if changed {
+            if let Some(on) = result
+                .as_ref()
+                .ok()
+                .and_then(|saved| saved["choices"]["on"].as_bool())
+            {
+                ios::notices::changed(&app, Some((account, on)));
+            }
+        }
+        result
     })
     .await
 }
@@ -966,6 +989,10 @@ impl pairing::Follower for ListFollower {
         let emit = sessions_emitter(self.0.clone());
         let app = self.0.clone();
         let account = app.state::<Pairing>().seen().account;
+        #[cfg(target_os = "ios")]
+        if let Some(generation) = account {
+            ios::notices::follow(&app, generation);
+        }
         let changed = Arc::new(move || {
             if app.state::<Phone>().gate.is_open()
                 && app.state::<Pairing>().seen().account == account
@@ -979,6 +1006,8 @@ impl pairing::Follower for ListFollower {
     }
 
     fn stop(&self) -> bool {
+        #[cfg(target_os = "ios")]
+        ios::notices::changed(&self.0, None);
         let stopped = self.0.state::<sessions::Sessions>().stop();
         let cleared = self.0.state::<Phone>().gate.clear_outgoing().is_ok();
         sessions_emitter(self.0.clone())(&sessions::List::signed_out());
@@ -1253,6 +1282,10 @@ pub fn run() {
             app.state::<sessions::Sessions>()
                 .mail
                 .hand_over_by(Box::new(background_android::mail));
+            #[cfg(target_os = "android")]
+            app.state::<sessions::Sessions>()
+                .mail
+                .tell_by(Box::new(background_android::looks));
             #[cfg(target_os = "ios")]
             if let Err(error) = uploads_ios::begin(app.handle()) {
                 eprintln!("chord-phone: iOS sends no messages by itself: {error}");

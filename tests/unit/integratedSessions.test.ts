@@ -1,3 +1,4 @@
+import { dismissedOutages, reviewerOutages } from "$lib/reviewers.svelte";
 import { pluginMark } from "$lib/pluginStarts.svelte";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { Conversation, type Part } from "$lib/conversation.svelte";
@@ -3526,6 +3527,88 @@ describe("a session the core still runs after a reload", () => {
 });
 
 describe("a session read again when its machine is back", () => {
+  it("checks a session starting in Auto once even when its policy is repeated", async () => {
+    const seam = window.__CHORD_CORE__!;
+    const start = seam.integratedStart;
+    const policy = { type: "conversationPolicy", policy: {
+      selected: "auto", effective: "auto", readsOnly: false, parentStanding: null,
+    } } as const;
+    seam.integratedStart = async options => {
+      const row = await start(options);
+      fake.emit(row.id, policy);
+      return row;
+    };
+    seam.reviewerStatus = vi.fn(async () => ({ supported: false as const }));
+    const { handle } = await started();
+    expect(seam.reviewerStatus).toHaveBeenCalledExactlyOnceWith(PROJECT, { cached: true });
+    fake.emit(handle, policy);
+    expect(seam.reviewerStatus).toHaveBeenCalledTimes(1);
+    fake.emit(handle, { type: "conversationPolicy", policy: { ...policy.policy, selected: "askFirst", effective: "askFirst" } });
+    fake.emit(handle, policy);
+    expect(seam.reviewerStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("restores Auto outages once per machine without scanning on each attach", async () => {
+    const seam = window.__CHORD_CORE__!;
+    const first = await started();
+    const second = await started();
+    const snapshot = seam.integratedSnapshot;
+    seam.integratedSnapshot = async handle => {
+      const row = await snapshot(handle);
+      if (row) row.settings.policy = { selected: "auto", effective: "auto", readsOnly: false, parentStanding: null };
+      return row;
+    };
+    const pin = { route: "opencode", account: "Work", model: "small" };
+    const read = vi.fn(async () => ({
+      supported: true as const, routes: [], pending: false, hosted: [], inactive: [], choice: { kind: "automatic" as const },
+      automatic: { pin: null, reason: "Unavailable" }, outage: pin,
+    }));
+    seam.reviewerStatus = read;
+    onTestFinished(() => reviewerOutages.clear());
+    for (const { key, handle } of [first, second]) expect(await readAgain(key, handle, null)).toBe("up");
+    expect(read).toHaveBeenCalledExactlyOnceWith(PROJECT, { cached: true });
+    expect(reviewerOutages.get(null)).toEqual(pin);
+  });
+
+  it("checks a review on another login before clearing a replayed outage", async () => {
+    const { key, handle } = await started({ prompt: "Count the files" });
+    const pin = { route: "opencode", account: "Work", model: "small" };
+    const notice = { type: "notice", level: "warning", message: "Unavailable", reviewerOutage: "first" } as const;
+    const seam = window.__CHORD_CORE__!;
+    let recovered = false;
+    const read = vi.fn(async () => ({
+      supported: true as const, routes: [], pending: false, hosted: [], inactive: [], choice: { kind: "automatic" as const },
+      automatic: { pin: recovered ? pin : null, reason: "Unavailable" }, outage: recovered ? null : pin,
+    }));
+    seam.reviewerStatus = read;
+    onTestFinished(() => {
+      reviewerOutages.clear();
+      dismissedOutages.clear();
+    });
+
+    fake.emit(handle, notice);
+    await vi.waitFor(() => expect(reviewerOutages.get(null)).toEqual(pin));
+    fake.emit(handle, { type: "permissionDecision", call: "other", modeLabel: "Auto", decision: {
+      mode: "auto", outcome: "allowed", rule: "execute", targets: [], elapsedMs: 1,
+      review: { ...pin, account: "Personal", cached: false, reason: "Allowed" },
+    } });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(PROJECT, { cached: true });
+    expect(reviewerOutages.get(null)).toEqual(pin);
+
+    dismissedOutages.add(notice.reviewerOutage);
+    recovered = true;
+    seam.integratedHistory = async () => ({ items: [{ at: 1, event: notice }], cut: false });
+    expect(await readAgain(key, handle, null)).toBe("up");
+    await vi.waitFor(() => expect(reviewerOutages.has(null)).toBe(false));
+    const replay = conversationOf(key).entries.find(entry => entry.kind === "note");
+    expect(replay?.reviewerOutage).toBe(notice.reviewerOutage);
+    expect(dismissedOutages.has(replay!.reviewerOutage!)).toBe(true);
+    const restarted = new Conversation();
+    restarted.lay({ items: [{ at: 1, event: notice }], cut: false }, null);
+    expect(reviewerOutages.has(null)).toBe(false);
+  });
+
   it("keeps its handle and its thread when the read does not reach the machine, and reads again next time", async () => {
     const { key, handle } = await started({ prompt: "Count the files" });
     const thread = conversationOf(key);
@@ -3663,7 +3746,7 @@ describe("conversations taken up after their machine restarted", () => {
       await wonByTerminal(null);
       const link = linkFor(key);
       link.restarting = true;
-      expect(send(key, "And the tests", [], null, [], true)).not.toBeNull();
+      expect(send(key, "And the tests", [], null, [], { words: "And the tests" })).not.toBeNull();
       link.restarting = false;
       fake.end(handle, true);
       const had = link.queued.length;
@@ -5527,7 +5610,7 @@ describe("a running Claude Code session whose figure to compact at changed", () 
     vi.useFakeTimers();
     try {
       compactAt.own = 400_000;
-      const mine = send(key, "next", [], null, [], true)!;
+      const mine = send(key, "next", [], null, [], { words: "next" })!;
       const theirs = send(key, "from the starter", [], "Starter")!;
       await vi.advanceTimersByTimeAsync(19_000);
       expect(linkFor(key).restarting).toBe(true);
@@ -5640,7 +5723,7 @@ describe("a running Claude Code session whose figure to compact at changed", () 
       throw new Error("resume refused");
     }) as never;
     compactAt.own = 400_000;
-    const mine = send(key, "next", [], null, [], true)!;
+    const mine = send(key, "next", [], null, [], { words: "next" })!;
     const theirs = send(key, "from the starter", [], "Starter")!;
     await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
     const conversation = conversationOf(key);

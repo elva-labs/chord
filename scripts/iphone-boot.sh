@@ -1,0 +1,38 @@
+# shellcheck shell=bash
+# Sourced by the iPhone checks: a simulator that has started, within limits.
+
+# simctl can hang with a simulator that does not answer.
+simctl() {
+  local seconds=$1
+  shift
+  perl -e 'alarm shift; exec @ARGV' "$seconds" xcrun simctl "$@"
+}
+
+device=
+
+# By name, since a device may be there whose making was cut off.
+remove_iphone() {
+  simctl 60 shutdown "$1" 2> /dev/null || true
+  simctl 60 delete "$1" || true
+}
+
+# Sets device to a fresh iPhone of this name. A first start can hang for good
+# on a virtual Mac, so one that takes too long gives way to another.
+start_iphone() {
+  local name=$1 model=com.apple.CoreSimulator.SimDeviceType.iPhone-17 runtime attempt
+  # The runner's available runtimes can differ from its installed SDKs, and
+  # some support a single other model.
+  runtime=$(simctl 60 list runtimes -j | jq -er --arg model "$model" '
+    [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-"))
+      and any(.supportedDeviceTypes[]; .identifier == $model))]
+    | max_by(.version | split(".") | map(tonumber)) | .identifier') || return 1
+  for attempt in 1 2 3; do
+    if device=$(simctl 60 create "$name" "$model" "$runtime") &&
+      simctl "${CHORD_BOOT_SECONDS:-300}" bootstatus "$device" -b; then
+      return 0
+    fi
+    echo "The simulator did not start (attempt $attempt of 3)" >&2
+    remove_iphone "$name"
+  done
+  return 1
+}

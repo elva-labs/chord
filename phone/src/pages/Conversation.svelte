@@ -13,7 +13,7 @@
    * The conversation stays followed while the app is locked over it, and
    * catches up once the screen is back.
    */
-  import { onDestroy, setContext, untrack } from "svelte";
+  import { onDestroy, setContext, tick, untrack } from "svelte";
   import { innerWidth } from "svelte/reactivity/window";
   import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
@@ -52,7 +52,7 @@
 
   import { followPresence } from "../presence.svelte";
   import {message,type Destination} from "../notifications.svelte";
-  let { machine, token, notice }: { notice?:Destination; machine: string; token: string } = $props();
+  let { machine, token, notice, unsent }: { notice?:Destination; machine: string; token: string; unsent?: string } = $props();
 
   const listed = $derived(display.retained(machine, token) ?? following.list?.sessions.find((s) => s.machine === machine && s.token === token));
   // Once the machine confirms this session, normal conversation recovery
@@ -157,6 +157,42 @@
     }
     return actions;
   });
+
+  let visibility = $state<DocumentVisibilityState>(document.visibilityState);
+  const told = new Set<string>();
+  // Reading here that a message was not sent takes its notice away, or
+  // keeps it from coming.
+  $effect(() => {
+    if (visibility !== "visible" || conversation === null || terminal) return;
+    const messages = outbox.unsent.filter(({ id, state, doubtful }) => state === "dropped" && !doubtful && !told.has(id)).map(({ id }) => id);
+    if (messages.length === 0) return;
+    for (const id of messages) told.add(id);
+    void phone().mail?.({ ask: "seen", messages }).catch(() => { for (const id of messages) told.delete(id); });
+  });
+
+  let thread = $state<Thread>();
+  let sought = false;
+  // A tapped notice opens the conversation at its message, once.
+  $effect(() => {
+    if (sought || unsent === undefined || !thread || !card || !conversation?.messages[unsent]) return;
+    sought = true;
+    const id = unsent;
+    // The thread goes to its own place first, in the frame after it is laid out.
+    void tick().then(() => requestAnimationFrame(() => requestAnimationFrame(() => showMessage(id))));
+  });
+
+  function showMessage(id: string) {
+    const said = card?.querySelector<HTMLElement>(`[data-message="${CSS.escape(id)}"]`);
+    if (!said || !card) return;
+    const at = said.getBoundingClientRect();
+    const view = card.getBoundingClientRect();
+    if (at.top < view.top || at.bottom > view.bottom) {
+      const range = document.createRange();
+      range.selectNode(said);
+      void thread?.center(() => range);
+    }
+    (said.querySelector(".bubble") ?? said).animate([{ boxShadow: "0 0 0 4px var(--accent-soft)" }, { boxShadow: "none" }], { duration: 2400, easing: "ease-out" });
+  }
 
   function putBack(id: string) {
     const message = conversation?.messages[id];
@@ -332,10 +368,11 @@
   const secretAway = $derived(away && leaves && asked?.asked.type === "questionAsked" && asked.asked.questions.some((question) => question.secret));
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
   $effect(() => followPresence(phone(), machine, token, () => {
-    if (!reachable || failed || !talk?.followed || !conversation || terminal || where?.notifications === false) return null;
+    if (!conversation || terminal) return null;
+    if (!reachable || failed || !talk?.followed || where?.notifications === false) return "front";
     // The page can retain an old row while the host is reconnecting.
     const live = following.list?.sessions.find(row => row.machine === machine && row.token === token);
-    if (!live?.held) return null;
+    if (!live?.held) return "front";
     const current = talk.caughtUp && !menu;
     return {
       finished: current && !conversation.working && !live.running && !asked,
@@ -393,6 +430,8 @@
   }
 </script>
 
+<svelte:document bind:visibilityState={visibility} />
+
 <main class="conversation" data-testid="conversation" data-token={token}>
   <header class="top">
     <button class="ib" aria-label="Back" data-testid="back" onclick={leave}><Icon name="up" size={20} /></button>
@@ -434,6 +473,7 @@
       {/if}
       {#if talk.phase === "open" || conversation.entries.length > 0 || conversation.below.length > 0}
         <Thread
+          bind:this={thread}
           sender={messageSender}
           autoEarlier
           {conversation}
@@ -494,7 +534,7 @@
           compactAvailable={talk.controlsAvailable && talk.harnessControls?.compact === true && !talk.compactUnavailable}
           onCompact={() => void talk?.compact()}
           onStop={() => void talk?.stop()}
-          onSend={(said, attached) => void talk?.send(said, attached)}
+          onSend={(said, attached, request) => void talk?.send(said, attached, undefined, outbox.mixedDraft ? undefined : request)}
           onConfigure={(change) => void talk?.configure(change)}
         />
       {/if}

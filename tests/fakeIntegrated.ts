@@ -50,6 +50,7 @@ export type IntegratedCall =
       text: string;
       images: IntegratedImage[];
       answering?: string[];
+      userRequest?: string;
     }
   | { method: "interrupt"; id: string }
   | { method: "sendNow"; id: string }
@@ -199,6 +200,7 @@ export interface FakeIntegrated {
     text: string,
     images?: IntegratedImage[],
     answering?: string[],
+    userRequest?: string,
   ): void;
   interrupt(id: string): void;
   /** Asks the agent to compact: once no turn runs, it compacts in a turn
@@ -1192,17 +1194,17 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       else fake.untrusted.delete(folder);
     },
 
-    send(id, message, text, images = [], answering = []) {
+    send(id, message, text, images = [], answering = [], userRequest) {
       const session = live(id);
       if (!text.trim() && images.length === 0) throw new Error("there is nothing to send");
       if (!UUID.test(message)) throw new Error(`"${message}" is not a UUID`);
       if (session.used.has(message)) throw new Error(`message ${message} was sent already`);
       session.used.add(message);
-      fake.calls.push(
-        answering.length === 0
-          ? { method: "send", id, message, text, images }
-          : { method: "send", id, message, text, images, answering },
-      );
+      fake.calls.push({
+        method: "send", id, message, text, images,
+        ...(answering.length ? { answering } : {}),
+        ...(userRequest === undefined ? {} : { userRequest }),
+      });
       const queued = session.turn || session.pending.length > 0;
       session.pending.push(message);
       if (options.holding) {

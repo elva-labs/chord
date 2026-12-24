@@ -130,6 +130,8 @@
   import Plain from "./Plain.svelte";
   import { shown } from "$lib/unseen";
   import { actionOf, chordFromEvent } from "$lib/keys.svelte";
+  import { hostOf, machineName } from "$lib/remote.svelte";
+  import { reviewerOutages } from "$lib/reviewers.svelte";
   import { isMac } from "$lib/platform";
   import { byName, closedName, emojiWord, find as findEmoji, LEAST, type Found as EmojiFound } from "$lib/emoji";
   import { emojis, loadEmojis } from "$lib/emojiList.svelte";
@@ -1310,7 +1312,7 @@
       [...link.mentions, ...typedPaths(null)],
       link.files.map((file) => file.path),
     );
-    const id = send(sessionKey, sent.text, link.images, null, sent.mentions, true);
+    const id = send(sessionKey, sent.text, link.images, null, sent.mentions, { words: link.mixedDraft ? "" : sent.words });
     if (id === null) return false;
     notice = null;
     link.draft = "";
@@ -1575,6 +1577,7 @@
     const end = field?.selectionEnd ?? at;
     const before = link.draft.slice(0, at);
     const space = before === "" || /\s$/.test(before) ? "" : " ";
+    link.mixedDraft = true;
     link.draft = `${before}${space}${text} ${link.draft.slice(end)}`;
   }
 
@@ -2093,7 +2096,11 @@
       });
     if (catalogue) {
       const label = activePolicy?.label ?? "Mode";
-      const text = limit ? `${label} · ${limit}` : label;
+      const host = hostOf(row?.project ?? "");
+      const fallback = activePolicy?.id === "auto" && reviewerOutages.has(host)
+        ? "Rules only · " + (host ? machineName(host) : isMac() ? "This Mac" : "This machine")
+        : null;
+      const text = [label, limit ?? fallback].filter(Boolean).join(" · ");
       list.push({ key: "mode", name: "Mode", value: label, text, label: `Mode: ${text}`,
         title: policyHelp, shows: true, set: true, data: { "data-policy": "" }, offered: true, disabled: !ready || !activePolicy,
         icon: limit ? "lock" : undefined, tone: "accent",

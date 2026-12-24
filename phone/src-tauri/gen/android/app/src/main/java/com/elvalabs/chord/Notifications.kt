@@ -8,13 +8,16 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.UserManager
+import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
@@ -22,9 +25,10 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import org.json.JSONArray
 import org.json.JSONObject
 
-internal val channels = mapOf("question" to "Questions", "permission" to "Permissions", "finished" to "Finished turns")
+internal val channels = mapOf("question" to "Questions", "permission" to "Permissions", "finished" to "Finished turns", "message" to "Messages not sent")
 internal fun noticeChannel(kind: String?) = kind?.takeIf { it in channels } ?: "generic"
 internal fun importance(id: String) =
     if (id == "checking") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT
@@ -39,6 +43,7 @@ internal fun noticeTitle(kind: String, harness: String?, place: String): String 
     return when (kind) {
         "question" -> if (place.isBlank()) "$agent asks a question" else "$agent asks in $place"
         "permission" -> "$agent wants to run a command"
+        "message" -> if (place.isBlank()) "Message not sent" else "Message not sent to $place"
         else -> "Finished"
     }
 }
@@ -47,7 +52,43 @@ internal fun needsPrompt(api: Int, granted: Boolean) = api >= 33 && !granted
 internal fun blockedChannels(importance: (String) -> Int?) =
     channels.keys.filter { importance(it) == NotificationManager.IMPORTANCE_NONE }
 
+// A notice without a kind is never of a message.
+internal fun mayBeBlocked(blocked: List<String>) = blocked.any { it != "message" }
+
+/** Looks at the messages that ran out, at `at` by the phone's clock. The
+    request holds nothing of them. WorkManager keeps it over a restart of
+    the phone and an update of the app. */
+internal fun messagesRequest(at: Long, now: Long, network: Boolean): OneTimeWorkRequest {
+    val work = OneTimeWorkRequestBuilder<NotificationWorker>()
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+        .setInitialDelay((at - now).coerceAtLeast(0), TimeUnit.MILLISECONDS)
+        .setInputData(Data.Builder().putString("id", "messages").build())
+    if (network) work.setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+    return work.build()
+}
+
+private fun registrationRequest(seconds: Long?): OneTimeWorkRequest {
+    val work = OneTimeWorkRequestBuilder<NotificationWorker>()
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .setInputData(Data.Builder().putString("id", "registration").build())
+    if (seconds != null) work.setInitialDelay(refreshDelay(seconds), TimeUnit.SECONDS)
+    return work.build()
+}
+
+/** What is asked for as the app starts and as its permission may have
+    changed. A look at messages does nothing while notices are not allowed
+    and plans no other, so where they are one runs now. It plans the next. */
+internal fun registers(allowed: Boolean, now: Long, enqueue: (String, OneTimeWorkRequest) -> Unit) {
+    enqueue("push-now", registrationRequest(null))
+    if (allowed) enqueue(MESSAGES, messagesRequest(now, now, false))
+}
+
 private const val NOTICE = 312
+private const val MESSAGES = "messages"
+/** The look at those for which the account was not reached. */
+private const val MESSAGES_ONLINE = "messages-online"
+private const val UNTIL = "chord.until"
 private const val WINDOW_MS = 900_000L
 
 // The provider passes application data only. Wire ids are 16 bytes of
@@ -59,6 +100,11 @@ internal fun wakeId(data: Map<String, String>): String? =
 // must retry the job instead of retiring the existing refresh schedule.
 internal fun resolveAddress(provider: () -> String?): String? =
     try { provider() } catch (_: Exception) { "" }
+
+/** How long a notice still stands at `now` that goes at `until`. A notice
+    posted anew counts from then. Null for one that does not say. */
+internal fun left(until: Long, now: Long): Long? =
+    if (until == 0L) null else (until - now).coerceAtLeast(1L)
 
 internal fun refreshDelay(seconds: Long): Long =
     (seconds - minOf(seconds / 10, 86400L)).coerceAtLeast(1L)
@@ -85,17 +131,37 @@ internal object Notifications {
     }
 
     @JvmStatic fun register(context: Context) {
-        schedule(context, null)
+        val app = context.applicationContext
+        registers(Notices(app).eligible(), System.currentTimeMillis()) { name, work -> replace(app, name, work) }
     }
 
-    fun schedule(context: Context, seconds: Long?) {
-        val work = OneTimeWorkRequestBuilder<NotificationWorker>()
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setInputData(Data.Builder().putString("id", "registration").build())
-        if (seconds != null) work.setInitialDelay(refreshDelay(seconds), TimeUnit.SECONDS)
-        val name = if (seconds == null) "push-now" else "push-refresh"
-        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, work.build())
+    fun schedule(context: Context, seconds: Long) = replace(context, "push-refresh", registrationRequest(seconds))
+
+    private fun replace(context: Context, name: String, work: OneTimeWorkRequest) {
+        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, work)
+    }
+
+    /** Takes away the notices of `withdraw`, and where `times` says so has
+        the messages looked at at `at`, and at `online` once there is a
+        network, or never where one is negative. Answers whether Android
+        stored that. Nothing is thrown into the caller. Never called on the
+        main thread. */
+    @JvmStatic fun messages(context: Context, withdraw: String, times: Boolean, at: Long, online: Long): Boolean = try {
+        val app = context.applicationContext
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val gone = JSONArray(withdraw)
+        for (i in 0 until gone.length()) manager.cancel(gone.getString(i), NOTICE)
+        !times || listOf(looks(app, MESSAGES, at, false), looks(app, MESSAGES_ONLINE, online, true)).all { it }
+    } catch (failure: Exception) {
+        Log.w("chord-phone", "Android did not take what it was asked of messages: ${failure.javaClass.name}")
+        false
+    }
+
+    private fun looks(app: Context, name: String, at: Long, network: Boolean): Boolean = stored({ Log.w("chord-phone", it) }) {
+        val queue = WorkManager.getInstance(app)
+        val asked = if (at < 0) queue.cancelUniqueWork(name)
+            else queue.enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, messagesRequest(at, System.currentTimeMillis(), network))
+        asked.result
     }
 
     @Volatile var unlocked = false
@@ -107,7 +173,9 @@ internal object Notifications {
         manager.activeNotifications.filter { it.id == NOTICE }.forEach {
             if (locked) {
                 val hidden = it.notification.publicVersion ?: return@forEach
-                manager.notify(it.tag, NOTICE, hidden)
+                val left = left(hidden.extras.getLong(UNTIL), System.currentTimeMillis())
+                manager.notify(it.tag, NOTICE, if (left == null) hidden
+                    else Notification.Builder.recoverBuilder(app, hidden).setTimeoutAfter(left).build())
             } else receive(app, mapOf("id" to it.tag))
         }
     }
@@ -129,6 +197,8 @@ internal object Notifications {
             val queue = WorkManager.getInstance(app)
             queue.cancelUniqueWork("push-now")
             queue.cancelUniqueWork("push-refresh")
+            queue.cancelUniqueWork(MESSAGES)
+            queue.cancelUniqueWork(MESSAGES_ONLINE)
             Mailing.stop(app)
             clearNotices(app)
         } else {
@@ -155,7 +225,7 @@ internal object Notifications {
 
 class NotificationWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
     private val notices = Notices(applicationContext)
-    private external fun run(app: Context, folder: String, wake: String): Boolean
+    private external fun run(app: Context, folder: String, messages: String, wake: String): Boolean
 
     // Android 11 requires a foreground notice for expedited work.
     override fun getForegroundInfo() = ForegroundInfo(313, notices.notice("checking")
@@ -165,7 +235,8 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
         val id = inputData.getString("id") ?: return Result.failure()
         val age = System.currentTimeMillis() - inputData.getLong("received", 0)
         val registration = id == "registration"
-        if (!registration && (age !in 0 until WINDOW_MS || runAttemptCount >= 6)) return Result.success()
+        // A wake grows old. What is looked at by a clock does not.
+        if (!registration && id != MESSAGES && (age !in 0 until WINDOW_MS || runAttemptCount >= 6)) return Result.success()
         if (!applicationContext.getSystemService(UserManager::class.java).isUserUnlocked) return Result.retry()
         if (!registration && id.isNotEmpty() && !notices.eligible()) {
             Notifications.register(applicationContext)
@@ -173,7 +244,7 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
         }
         return try {
             System.loadLibrary("chord_phone_lib")
-            if (run(applicationContext, applicationContext.dataDir.absolutePath, id)) Result.retry()
+            if (run(applicationContext, applicationContext.dataDir.absolutePath, applicationContext.noBackupFilesDir.absolutePath, id)) Result.retry()
             else Result.success()
         } catch (_: Exception) {
             Result.retry()
@@ -198,6 +269,16 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
     fun deliver(actions: String) {
         notices.deliver(actions, stopped = isStopped)
     }
+
+    /** Shows a notice of a message. Answers whether that is done, which it
+        also is where the user blocks its channel. With all notices off it is
+        shown once they are allowed. */
+    fun tell(actions: String): Boolean = try {
+        !isStopped && notices.eligible() && run { notices.deliver(actions); true }
+    } catch (failure: Exception) {
+        Log.w("chord-phone", "Android did not take a notice: ${failure.javaClass.name}")
+        false
+    }
 }
 
 internal class Notices(private val app: Context) {
@@ -208,7 +289,7 @@ internal class Notices(private val app: Context) {
     fun state(): String {
         channels.keys.forEach { channel(it) }
         return JSONObject().put("problem", if (PushAddress.available) Notifications.problem else "noFcm").put("services", services()).put("enabled", eligible())
-            .put("blocked", org.json.JSONArray(blockedChannels { manager.getNotificationChannel(it)?.importance }))
+            .put("blocked", JSONArray(blockedChannels { manager.getNotificationChannel(it)?.importance }))
             .toString()
     }
 
@@ -237,7 +318,7 @@ internal class Notices(private val app: Context) {
         if (show == null && manager.activeNotifications.none { it.id == NOTICE && it.tag == id }) return@synchronized
         val details = result.optJSONObject("details")
         val kind = noticeChannel(details?.optString("kind") ?: result.optString("cachedKind"))
-        if (kind == "generic" && blockedChannels { manager.getNotificationChannel(it)?.importance }.isNotEmpty()) return@synchronized
+        if (kind == "generic" && mayBeBlocked(blockedChannels { manager.getNotificationChannel(it)?.importance })) return@synchronized
         if (manager.getNotificationChannel(kind)?.importance == NotificationManager.IMPORTANCE_NONE) {
             manager.cancel(id, NOTICE)
             return@synchronized
@@ -246,7 +327,8 @@ internal class Notices(private val app: Context) {
             Intent(app, MainActivity::class.java).setAction("chord.open").setIdentifier(id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val timeout = (show?.getLong(1) ?: details!!.getLong("remaining")) * 1000
-        fun base() = notice(kind).setContentIntent(tap).setAutoCancel(true).setTimeoutAfter(timeout)
+        val until = Bundle().apply { putLong(UNTIL, System.currentTimeMillis() + timeout) }
+        fun base() = notice(kind).setContentIntent(tap).setAutoCancel(true).setTimeoutAfter(timeout).addExtras(until)
             .setAllowSystemGeneratedContextualActions(false)
             .addAction(Notification.Action.Builder(null, "Open", tap).build())
         val hidden = base().setContentText("A session needs you").build()

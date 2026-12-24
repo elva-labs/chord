@@ -208,6 +208,7 @@ impl Seat for CoreSeat {
             .map_err(|e| format!("{} could not be made: {e}", folder.display()))?;
         let ctx = crate::judge::RunCtx {
             exact: false,
+            cancel: None,
             vars: &vars,
             home,
             config_dir: chosen.config_dir.as_deref(),

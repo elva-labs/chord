@@ -4970,6 +4970,7 @@ fn incoming(message: &str, ago: u64) -> Incoming<'_> {
         device: Some(PHONE),
         after: None,
         body: Body {
+            user_request: None,
             text: message.into(),
             images: vec![],
             answering: vec![],

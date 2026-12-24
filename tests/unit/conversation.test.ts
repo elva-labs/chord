@@ -1906,6 +1906,36 @@ it("joins decisions on either side of the tool start without marking it finished
   expect(conversation.call("edit")?.done).toBe(false);
 });
 
+describe("a call whose command is being checked", () => {
+  function checking() {
+    const conversation = new Conversation();
+    conversation.apply({ type: "turnStarted", messages: [] });
+    conversation.apply({ type: "toolStarted", call: "run", name: "Bash", kind: "command", parent: null });
+    conversation.apply({ type: "permissionChecking", call: "run" });
+    expect(conversation.call("run")?.checking).toBe(true);
+    return conversation;
+  }
+
+  it.each([
+    ["the decision", { type: "permissionDecision", call: "run", modeLabel: "Auto", decision: { mode: "auto", outcome: "allowed", rule: "unknown", targets: [], elapsedMs: 640 } }],
+    ["a review given up", { type: "permissionChecked", call: "run" }],
+    ["the card", { type: "permissionAsked", request: "r", call: "run", parent: null, tool: "Bash", input: { command: "make" }, truncated: false, description: null, path: null, readsOnly: false, choices: [] }],
+    ["the call's end", { type: "toolFinished", call: "run", parent: null, error: true, output: "", truncated: false, changes: [] }],
+    ["the turn's end", { type: "turnEnded", outcome: "interrupted", error: null, totalCostUsd: null, durationMs: null, usage: null }],
+  ] as [string, Parameters<Conversation["apply"]>[0]][])("stops saying so at %s", (_, event) => {
+    const conversation = checking();
+    conversation.apply(event);
+    expect(conversation.call("run")?.checking).toBe(false);
+  });
+
+  it("is not said of a call that finished", () => {
+    const conversation = checking();
+    conversation.apply({ type: "toolFinished", call: "run", parent: null, error: false, output: "", truncated: false, changes: [] });
+    conversation.apply({ type: "permissionChecking", call: "run" });
+    expect(conversation.call("run")?.checking).toBe(false);
+  });
+});
+
 describe("a phone's message that waits on its machine", () => {
   const waiting = { type: "message" as const, message: M1, state: "queued" as const, error: null, text: "go on", images: [], waits: "account" as const };
 

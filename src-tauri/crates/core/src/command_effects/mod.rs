@@ -15,7 +15,7 @@ mod search;
 mod shell;
 #[cfg(test)]
 pub(crate) mod tests;
-pub const PROFILE_VERSION: u32 = 36;
+pub const PROFILE_VERSION: u32 = 39;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
@@ -95,6 +95,9 @@ pub struct Effect {
 pub struct Analysis {
     pub effects: Vec<Effect>,
     pub unresolved: Vec<String>,
+    /// What each of those is, in words of this module's own: nothing of the
+    /// command, its environment or a script it runs.
+    pub open: Vec<&'static str>,
     pub ambiguous: Vec<String>,
     pub commands: Vec<String>,
     pub fingerprint: [u8; 32],
@@ -506,7 +509,8 @@ impl Scan<'_> {
             .ambiguous
             .push(format!("{}: {why}", self.source))
     }
-    fn unknown(&mut self, why: &str) {
+    fn unknown(&mut self, why: &'static str) {
+        self.report.open.push(why);
         self.report
             .unresolved
             .push(format!("{}: {why}", self.source))

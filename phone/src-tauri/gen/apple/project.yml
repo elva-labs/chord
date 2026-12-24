@@ -39,6 +39,8 @@ targets:
           - UIInterfaceOrientationLandscapeRight
     entitlements:
       path: chord-phone_iOS/chord-phone_iOS.entitlements
+      properties:
+        aps-environment: $(CHORD_APNS)
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
@@ -53,6 +55,11 @@ targets:
         # The account service of a debug build, from the environment the
         # project is generated in. The script below hands it to cargo.
         CHORD_ACCOUNT_ISSUER: ${CHORD_ACCOUNT_ISSUER}
+      configs:
+        debug:
+          CHORD_APNS: development
+        release:
+          CHORD_APNS: production
       groups: [app]
     dependencies:
       - framework: libapp.a
@@ -62,6 +69,7 @@ targets:
       - sdk: MetalKit.framework
       - sdk: QuartzCore.framework
       - sdk: Security.framework
+      - sdk: UserNotifications.framework
       - sdk: UIKit.framework
       - sdk: WebKit.framework
     preBuildScripts:

@@ -61,6 +61,7 @@ mod runs_0009_mailed_messages;
 mod runs_0010_messages_that_moved;
 mod runs_0011_taken_answers;
 mod runs_0012_taken_parts;
+mod runs_0013_untold_messages;
 
 /// The table in a store that says which migrations it has had.
 const RECORD: &str = "migrations";
@@ -171,6 +172,12 @@ pub static RUNS: Store = Store::new(
             name: "taken parts",
             breaking: false,
             run: runs_0012_taken_parts::run,
+        },
+        Migration {
+            number: 13,
+            name: "untold messages",
+            breaking: false,
+            run: runs_0013_untold_messages::run,
         },
     ],
 );

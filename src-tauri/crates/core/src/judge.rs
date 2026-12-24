@@ -269,6 +269,8 @@ pub struct RunCtx<'a> {
     pub config_dir: Option<&'a Path>,
     pub folder: &'a Path,
     pub deadline: Instant,
+    /// Set once nobody waits for the answer.
+    pub(crate) cancel: Option<crate::short_lived::Cancel>,
     /// Reviews require exactly one model and the identity reported by the harness.
     pub exact: bool,
     pub models: &'a [std::borrow::Cow<'static, str>],

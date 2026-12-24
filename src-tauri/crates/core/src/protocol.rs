@@ -51,6 +51,7 @@ pub const RELEASES: &[(&str, u32)] = &[
     ("1.0.0-beta.35", 1),
     ("1.0.0-beta.36", 1),
     ("1.0.0-beta.37", 1),
+    ("1.0.0-beta.38", 1),
 ];
 
 /// The last release from before protocol numbers, which knows no `hello`.
@@ -441,6 +442,8 @@ struct IntegratedTrustParams {
 
 #[derive(Deserialize)]
 struct IntegratedSendParams {
+    #[serde(rename = "userRequest")]
+    user_request: Option<String>,
     #[serde(default)]
     sender: Option<Value>,
     id: String,
@@ -682,6 +685,39 @@ struct MediaKeepParams {
 #[derive(Deserialize)]
 struct NotesForgetParams {
     tokens: Vec<String>,
+}
+
+/// An endpoint or a bridge, and an endpoint's key: left out it stays as it
+/// is, and null removes it.
+#[derive(Deserialize)]
+struct ReviewerServiceParams {
+    #[serde(default)]
+    id: Option<String>,
+    service: Value,
+    #[serde(default, deserialize_with = "present")]
+    key: Option<Value>,
+}
+
+impl ReviewerServiceParams {
+    fn key(&mut self) -> Result<crate::reviewer::services::KeyChange, String> {
+        crate::reviewer::services::KeyChange::read(self.key.take())
+    }
+}
+
+#[derive(Deserialize)]
+struct ReviewerServiceIdParams {
+    id: String,
+}
+
+/// A field that is there, null too.
+fn present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(value).map(Some)
+}
+
+/// Parameters that may hold a key, which the reason for refusing them does
+/// not quote.
+fn reviewer_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, String> {
+    serde_json::from_value(params).map_err(|_| "bad reviewer parameters".into())
 }
 
 /// The user's answer to a secret ask: the value, or none where they did
@@ -1411,6 +1447,7 @@ fn run(
         }
         "integrated_send" => {
             let p: IntegratedSendParams = parse(params)?;
+            let request = p.user_request.as_deref().filter(|_| p.sender.is_none());
             core.integrated_take_in(
                 &p.id,
                 &p.message,
@@ -1421,6 +1458,7 @@ fn run(
                 p.written,
                 p.signed.as_ref(),
                 p.after.as_deref(),
+                request,
             )?;
             Ok(Value::Null)
         }
@@ -1569,11 +1607,36 @@ fn run(
                 &p.refs,
             )?)
         }
+        "reviewer_status" => core.reviewer_status(
+            reviewer_params::<Option<_>>(params.get("context").cloned().unwrap_or_default())?
+                .unwrap_or_default(),
+        ),
+        "reviewer_configure" => {
+            core.reviewer_configure(reviewer_params(
+                params.get("change").cloned().unwrap_or_default(),
+            )?)?;
+            Ok(Value::Null)
+        }
         "reviewer_routes" => value(core.reviewer_routes()?),
         "reviewer_get" => value(core.reviewer_get()?),
         "reviewer_set" => {
             let pin = parse(params.get("pin").ok_or("missing reviewer pin")?.clone())?;
             value(core.reviewer_set(pin)?)
+        }
+        "reviewer_services" => value(core.reviewer_services()?),
+        "reviewer_service_add" => {
+            let mut p: ReviewerServiceParams = reviewer_params(params)?;
+            value(core.reviewer_service_add(p.service.take(), p.key()?)?)
+        }
+        "reviewer_service_change" => {
+            let mut p: ReviewerServiceParams = reviewer_params(params)?;
+            let id = p.id.take().ok_or("missing reviewer id")?;
+            value(core.reviewer_service_change(&id, p.service.take(), p.key()?)?)
+        }
+        "reviewer_service_remove" => {
+            let p: ReviewerServiceIdParams = parse(params)?;
+            core.reviewer_service_remove(&p.id)?;
+            Ok(Value::Null)
         }
         "harness_models" => {
             let p: HarnessModelsParams = parse(params)?;
@@ -2244,6 +2307,7 @@ mod tests {
         let old = serde_json::json!({"id":"run","message":"m","text":"words"});
         let params: IntegratedSendParams = serde_json::from_value(old).unwrap();
         assert_eq!(params.sender, None);
+        assert_eq!(params.user_request, None);
         #[derive(serde::Deserialize)]
         struct OlderMessage {
             message: String,
@@ -2673,6 +2737,40 @@ mod tests {
         let none = dispatch(&core(), "integrated_history", params("nobody"), no_output).unwrap();
         assert_eq!(none, Value::Null);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reviewer_automatic_is_machine_local_and_never_looks_pinned() {
+        crate::scratch::isolate();
+        let home = Scratch::new("automatic");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.path().to_owned()),
+            crate::adapter::Registry::for_test(vec![]),
+        );
+        let call = |name, params| dispatch(&core, name, params, no_output);
+        let status = || call("reviewer_status", json!({})).unwrap();
+        assert_eq!(status()["choice"]["kind"], "rules");
+        call(
+            "reviewer_set",
+            json!({"pin":{"route":"fixture","model":"tiny"}}),
+        )
+        .unwrap();
+        assert_eq!(status()["choice"]["kind"], "pinned");
+        call(
+            "reviewer_configure",
+            json!({"change":{"choice":{"kind":"automatic"}}}),
+        )
+        .unwrap();
+        assert_eq!(call("reviewer_get", json!({})).unwrap(), Value::Null);
+        let page = status();
+        assert_eq!(page["choice"]["kind"], "automatic");
+        assert_eq!(page["automatic"]["reason"], "No model is recommended yet.");
+        assert_eq!(page["automatic"]["pin"], Value::Null);
+        assert_eq!(page["outage"], Value::Null);
+        assert!(call("reviewer_configure", json!({"change":{"hosted":["stale"]}})).is_err());
+        call("reviewer_set", json!({"pin":null})).unwrap();
+        assert_eq!(status()["choice"]["kind"], "rules");
     }
 
     #[test]

@@ -63,16 +63,31 @@ reply {"jsonrpc":"2.0","id":@ID@,"result":{"stopReason":"end_turn","usage":{"tot
                 input: &json!({"command":"evidence"}),
                 schema: &json!({}),
                 deadline: deadline(),
+                cancel: None,
             },
         );
         (result, fs::read_to_string(dir.join("stdin")).unwrap())
     }
 
     #[test]
+    fn reviewer_reports_quota_without_echoing_provider_output() {
+        let error = run(&format!(
+            r#"{SELECT}
+reply {{"jsonrpc":"2.0","id":@ID@,"error":{{"code":429,"message":"busy"}}}}"#
+        ))
+        .0
+        .err()
+        .unwrap();
+        let why = crate::reviewer::AskUser::from(error);
+        assert_eq!(why.failure, crate::reviewer::Failure::Limited);
+        assert_eq!(why.reason, crate::reviewer::QUOTA);
+    }
+
+    #[test]
     fn discovery_stops_before_prompt() {
         let dir = Scratch::new("review-list");
         let mut list = vec!["first".to_owned()];
-        discover(start(&dir, ""), &dir, deadline(), &mut list).unwrap();
+        discover(start(&dir, ""), &dir, deadline(), None, &mut list).unwrap();
         assert_eq!(list, ["first", "live"]);
         assert!(!fs::read_to_string(dir.join("stdin"))
             .unwrap()
@@ -224,6 +239,7 @@ esac
             route: "kestrel".into(),
             account: None,
             model: "demo/manual".into(),
+            binding: None,
         };
         let response = review(
             &transport,
@@ -233,6 +249,7 @@ esac
                 input: &json!({"command":"evidence"}),
                 schema: &json!({"type":"object"}),
                 deadline: deadline(),
+                cancel: None,
             },
         )
         .unwrap();
@@ -270,12 +287,13 @@ esac
                     input: &json!({"command":"evidence"}),
                     schema: &json!({}),
                     deadline: deadline(),
+                    cancel: None,
                 },
             );
             if policy == "policy words" {
                 result.unwrap();
             } else {
-                assert!(result.unwrap_err().0.contains("substitutions"));
+                assert!(result.unwrap_err().reason.contains("substitutions"));
             }
         }
         assert_eq!(
@@ -290,7 +308,8 @@ esac
     #[test]
     fn variant_suffix_is_not_silently_removed() {
         let dir = Scratch::new("review-variant");
-        let (mut session, _) = Session::start(start(&dir, "drain"), &dir, deadline()).unwrap();
+        let (mut session, _) =
+            Session::start(start(&dir, "drain"), &dir, deadline(), None).unwrap();
         let err = session
             .observe(&json!({"currentModelId":"demo/manual"}), "demo/manual/high")
             .unwrap_err();
@@ -355,7 +374,7 @@ esac
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("FAKE_ACP_SCENARIO", dir.join("scenario"));
-        let (mut session, _) = Session::start(command, &dir, deadline()).unwrap();
+        let (mut session, _) = Session::start(command, &dir, deadline(), None).unwrap();
         session.deadline = Instant::now() + Duration::from_millis(50);
         let error = session
             .call("session/prompt", json!({}), Some("manual"))

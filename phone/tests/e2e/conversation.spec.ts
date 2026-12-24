@@ -175,7 +175,8 @@ test("a machine that is away says the conversation opens when it is back", async
   await expect(page.getByTestId("conversation-reading")).toHaveText("Opens when studio is back.");
   await expect(page.getByTestId("composer-field")).toBeVisible();
   expect((await heard(page)).followed).toBeNull();
-  expect((await heard(page)).calls).toEqual([]);
+  // Only the app itself hears that the conversation is in front. The machine is asked nothing.
+  expect((await heard(page)).calls.filter(({ params }) => params.front !== true)).toEqual([]);
   await shoot(page, "conversation-away-light");
 
   await setSessions(page, list());
@@ -733,6 +734,16 @@ test("live MCP apps name the view and point to the computer", async ({ page }) =
     "Delivery estimate · Open it on your computer", "Sales · demo · Open it on your computer",
   ]);
   await shoot(page, "phone-inline");
+});
+
+test("a reviewer outage keeps the core's sentence as an ordinary note", async ({ page }) => {
+  const history = relayDone();
+  const message = "Auto is using rules only. No reviewer is available on this machine. Chord will ask about unfamiliar commands.";
+  history.items.push({ at: NOW, event: { type: "notice", level: "warning", message, reviewerOutage: "first" } });
+  await openConversation(page, { snapshot: null, history }, { sessions: list({ running: false, live: false }) });
+  await expect(page.getByTestId("note").filter({ hasText: message })).toHaveText(message);
+  await expect(page.getByTestId("review-settings")).toHaveCount(0);
+  await expect(page.getByTestId("review-dismiss")).toHaveCount(0);
 });
 
 test("an MCP app step keeps its text without desktop controls", async ({ page }) => {

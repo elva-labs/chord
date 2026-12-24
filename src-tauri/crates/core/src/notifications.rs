@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod delivery;
+mod not_sent;
+pub(crate) use not_sent::NOT_SENT_MS;
 mod outbox;
 mod source;
 #[cfg(test)]
@@ -17,6 +19,9 @@ mod tests;
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Choices {
+    /// The phone whose choices these are.
+    #[serde(skip)]
+    phone: Option<Id>,
     on: bool,
     question: Option<bool>,
     permission: Option<bool>,
@@ -101,6 +106,7 @@ struct Quiet {
     idle: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
     open: HashMap<(String, String), u64>,
     pending: Vec<Pending>,
+    not_sent: Vec<not_sent::Unsent>,
 }
 impl Quiet {
     /// A request can appear in the session itself and in its starter's dock.
@@ -127,6 +133,8 @@ pub(crate) struct Host {
     db: Mutex<Connection>,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
     quiet: Mutex<Quiet>,
+    /// Where it is kept which messages phones are still to be told of.
+    taken: std::sync::OnceLock<std::sync::Weak<crate::taken::Taken>>,
     account: Mutex<Option<Arc<Account>>>,
     runs: Mutex<HashMap<String, source::Run>>,
 }
@@ -170,6 +178,7 @@ impl Host {
                     .as_millis() as u64
             }),
             quiet: Mutex::default(),
+            taken: Default::default(),
             account: Mutex::default(),
             runs: Mutex::default(),
         }))
@@ -301,13 +310,25 @@ impl Host {
         }
         content.created = now / 1000;
         content.expires = content.created + NOTIFICATION_SECONDS;
+        self.enqueue(tx, account, id, &content, now)
+    }
+
+    /// Seals the event `id` under the newest key and queues it.
+    fn enqueue(
+        &self,
+        tx: &Transaction,
+        account: &Account,
+        id: Id,
+        content: &NotificationContent,
+        now: u64,
+    ) -> Result<()> {
         let held = self.held.lock().unwrap();
         let keys = match held.as_ref() {
             Some((id, Some(keys))) if *id == account.account => keys,
             None => &account.keys,
             _ => return Err(rusqlite::Error::InvalidQuery),
         };
-        let sealed = seal_notification(keys, &account.account, &id, &content)
+        let sealed = seal_notification(keys, &account.account, &id, content)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         outbox::enqueue(
             tx,
@@ -375,7 +396,7 @@ impl Host {
             self.write(|tx| self.create(tx, &account, &pending.wait, pending.turn, now))?;
             quiet.pending.swap_remove(index);
         }
-        Ok(())
+        self.flush_not_sent(&mut quiet, now)
     }
 
     fn end(tx: &Transaction, token: &str, request: Option<&str>) -> Result<()> {

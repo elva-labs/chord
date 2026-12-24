@@ -79,6 +79,35 @@ pub(super) fn launch(
     cwd: &Path,
     review: Option<(&str, &super::Request)>,
 ) -> Result<Launch, String> {
+    prepare(routes, h, account, scratch, cwd, review, None)?.verified()
+}
+
+/// An isolated profile that no process has confirmed yet.
+pub(crate) struct Prepared {
+    binary: PathBuf,
+    vars: HashMap<String, String>,
+    persistent: PathBuf,
+    scratch: PathBuf,
+    cwd: PathBuf,
+    config: Value,
+    auth: Value,
+    hash: Sha256,
+    deadline: Instant,
+    cancel: Option<crate::short_lived::Cancel>,
+}
+
+/// Reads the binary, the configuration and the login a reviewer would run
+/// with. Once the binary's identity is known this starts no process.
+pub(crate) fn prepare(
+    routes: &super::Harnesses,
+    h: &dyn Harness,
+    account: Option<&Path>,
+    scratch: &Path,
+    cwd: &Path,
+    review: Option<(&str, &super::Request)>,
+    discovery: Option<crate::short_lived::Cancel>,
+) -> Result<Prepared, String> {
+    let cancel = discovery.or_else(|| review.and_then(|(_, request)| request.cancel.clone()));
     let home = routes.home;
     let env = routes.vars;
     let deadline = review.map_or_else(
@@ -101,6 +130,7 @@ pub(super) fn launch(
         &manifest.binary,
         manifest.identity().as_ref(),
         timeout,
+        cancel.as_ref(),
     )
     .program(&manifest.binary, &manifest.product)?;
     if !binary.is_absolute() {
@@ -224,10 +254,64 @@ pub(super) fn launch(
     ));
     hash.update(serde_json::to_vec(&ordered).unwrap());
     hash.update(auth.to_string());
-    let command = |args: &[&str]| {
-        let mut cmd = adapter::process(&binary, &vars);
-        adapter::prepare_process(&mut cmd, cwd, &vars);
-        cmd.args(args).env("XDG_CONFIG_HOME", &persistent);
+    Ok(Prepared {
+        binary,
+        vars,
+        persistent,
+        scratch: scratch.to_owned(),
+        cwd: cwd.to_owned(),
+        config,
+        auth,
+        hash,
+        deadline,
+        cancel,
+    })
+}
+
+impl Prepared {
+    /// Consent follows provider settings and credentials across binary updates.
+    pub(crate) fn identity(&self) -> Option<String> {
+        let mut hash = Sha256::new();
+        hash.update(self.auth.to_string());
+        hash.update(self.config["provider"].to_string());
+        let provider_vars: std::collections::BTreeMap<_, _> = self
+            .vars
+            .iter()
+            .filter(|(name, _)| {
+                let key = name.to_ascii_uppercase();
+                [
+                    "_API_KEY",
+                    "_TOKEN",
+                    "_BASE_URL",
+                    "_ENDPOINT",
+                    "_CREDENTIALS",
+                    "_API_URL",
+                ]
+                .iter()
+                .any(|suffix| key.ends_with(suffix))
+                    || ["AWS_", "GOOGLE_", "AZURE_", "ANTHROPIC_", "OPENAI_"]
+                        .iter()
+                        .any(|prefix| key.starts_with(prefix))
+            })
+            .collect();
+        hash.update(serde_json::to_vec(&provider_vars).unwrap());
+        if provider_vars.is_empty()
+            && self.auth.as_object()?.is_empty()
+            && self.config["provider"].is_null()
+        {
+            return None;
+        }
+        Some(super::digest(hash))
+    }
+
+    pub fn key(&self) -> [u8; 32] {
+        self.hash.clone().finalize().into()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = adapter::process(&self.binary, &self.vars);
+        adapter::prepare_process(&mut cmd, &self.cwd, &self.vars);
+        cmd.args(args).env("XDG_CONFIG_HOME", &self.persistent);
         for key in [
             "HOME",
             "USERPROFILE",
@@ -235,7 +319,7 @@ pub(super) fn launch(
             "XDG_DATA_HOME",
             "XDG_STATE_HOME",
         ] {
-            cmd.env(key, scratch.join(key));
+            cmd.env(key, self.scratch.join(key));
         }
         for key in [
             "PURE",
@@ -249,35 +333,48 @@ pub(super) fn launch(
         ] {
             cmd.env(format!("OPENCODE_{key}"), "1");
         }
-        cmd.env("OPENCODE_CONFIG_CONTENT", config.to_string())
-            .env("OPENCODE_AUTH_CONTENT", auth.to_string());
+        cmd.env(
+            "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX",
+            super::OUTPUT_TOKENS.to_string(),
+        );
+        cmd.env("OPENCODE_CONFIG_CONTENT", self.config.to_string())
+            .env("OPENCODE_AUTH_CONTENT", self.auth.to_string());
         cmd
-    };
-    let version = ShortLived::probe(command(&["--version"]), deadline)?;
-    if !crate::acp::reviewer::supported(version.trim()) {
-        return Err("OpenCode reviewer requires >=1.19.6 and <2".into());
     }
-    hash.update(version);
-    let key: [u8; 32] = hash.finalize().into();
-    if !CACHE.lock().unwrap().contains_key(&key) {
-        let probe = |args: &[&str]| -> Result<Value, String> {
-            let raw = ShortLived::probe(command(args), deadline)?;
-            serde_json::from_str(&raw).map_err(|_| "invalid OpenCode debug output".into())
-        };
-        let resolved = probe(&["debug", "config"])?;
-        verify_config(&config, &resolved)?;
-        verify_agent(&config, &probe(&["debug", "agent", "chord-review"])?)?;
-        let mut cache = CACHE.lock().unwrap();
-        if cache.len() >= 128 {
-            cache.clear();
+
+    /// Has the binary itself say that the profile isolates the reviewer.
+    pub fn verified(self) -> Result<Launch, String> {
+        let deadline = self.deadline;
+        let probe =
+            |args: &[&str]| ShortLived::probe(self.command(args), deadline, self.cancel.clone());
+        let version = probe(&["--version"])?;
+        if !crate::acp::reviewer::supported(version.trim()) {
+            return Err("OpenCode reviewer requires >=1.19.6 and <2".into());
         }
-        cache.entry(key).or_default();
+        let mut hash = self.hash.clone();
+        hash.update(version);
+        let key: [u8; 32] = hash.finalize().into();
+        if !CACHE.lock().unwrap().contains_key(&key) {
+            let probe = |args: &[&str]| -> Result<Value, String> {
+                serde_json::from_str(&probe(args)?)
+                    .map_err(|_| "invalid OpenCode debug output".into())
+            };
+            let resolved = probe(&["debug", "config"])?;
+            verify_config(&self.config, &resolved)?;
+            verify_agent(&self.config, &probe(&["debug", "agent", "chord-review"])?)?;
+            let mut cache = CACHE.lock().unwrap();
+            if cache.len() >= 128 {
+                cache.clear();
+            }
+            cache.entry(key).or_default();
+        }
+        Ok(Launch {
+            command: self.command(&["acp"]),
+            key,
+            cancel: self.cancel,
+            deadline,
+        })
     }
-    Ok(Launch {
-        command: command(&["acp"]),
-        key,
-        deadline,
-    })
 }
 
 fn merge(target: &mut Value, source: Value) {
@@ -307,7 +404,8 @@ fn expand_provider_vars(config: &Value, vars: &HashMap<String, String>) -> Resul
 type Cache = HashMap<[u8; 32], Option<Vec<String>>>;
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 
-pub(super) struct Launch {
+pub(crate) struct Launch {
+    cancel: Option<crate::short_lived::Cancel>,
     pub command: Command,
     key: [u8; 32],
     deadline: Instant,
@@ -320,7 +418,13 @@ impl Launch {
             Some(models) => models,
             None => {
                 let mut models = vec![];
-                crate::acp::reviewer::discover(self.command, cwd, self.deadline, &mut models)?;
+                crate::acp::reviewer::discover(
+                    self.command,
+                    cwd,
+                    self.deadline,
+                    self.cancel,
+                    &mut models,
+                )?;
                 CACHE.lock().unwrap().insert(self.key, Some(models.clone()));
                 models
             }
@@ -646,7 +750,7 @@ fn resolved_config_and_agent_must_both_be_isolated() {
 fn failed_debug_command_cannot_supply_a_result() {
     let mut command = Command::new("/bin/sh");
     command.args(["-c", "echo '{}'; exit 1"]);
-    assert!(ShortLived::probe(command, Instant::now() + Duration::from_secs(30)).is_err());
+    assert!(ShortLived::probe(command, Instant::now() + Duration::from_secs(30), None).is_err());
 }
 
 #[cfg(test)]

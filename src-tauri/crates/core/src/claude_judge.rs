@@ -53,7 +53,10 @@ fn args<'a>(model: &'a str, policy: &'a str, schema: &'a str) -> Vec<&'a str> {
 }
 
 /// A control request alone lists the account's models without starting a turn.
-pub(crate) fn catalogue(ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
+pub(crate) fn catalogue(
+    ctx: &crate::models::ModelsCtx,
+    cancel: &crate::short_lived::Cancel,
+) -> Result<Vec<String>, String> {
     let binary = find_on_path(ctx.env, &CLAUDE_CODE_HARNESS.binary)
         .ok_or("Claude Code is not on the PATH")?;
     let mut command = process(&binary, ctx.env);
@@ -77,11 +80,15 @@ pub(crate) fn catalogue(ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, S
     if let Some(dir) = ctx.config_dir {
         command.env(CLAUDE_CONFIG_VAR, dir);
     }
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("Discovery cancelled.".into());
+    }
     let mut run = ShortLived::start(
         command,
         std::time::Instant::now() + crate::limits::READ_WAIT,
         |_| None,
-    )?;
+    )?
+    .cancelled_by(Some(cancel.clone()));
     run.write(
         r#"{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}"#,
     )?;
@@ -144,6 +151,11 @@ fn family(model: &str) -> String {
 }
 
 fn reviewed(line: &Value) -> Result<Ran, String> {
+    if (line["is_error"] == true || line["type"] == "error")
+        && crate::reviewer::quota(&line.to_string())
+    {
+        return Err(crate::reviewer::QUOTA.into());
+    }
     let answer = answer_of(line)
         .ok_or("Claude Code returned extra output")?
         .map_err(|_| "Claude Code did not return a structured review")?;
@@ -201,8 +213,17 @@ impl Runner for ClaudeCodeJudge {
         if let Some(dir) = ctx.config_dir {
             command.env(CLAUDE_CONFIG_VAR, dir);
         }
+        if ctx.exact {
+            command
+                .env(
+                    "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+                    crate::reviewer::OUTPUT_TOKENS.to_string(),
+                )
+                .env("MAX_THINKING_TOKENS", "0");
+        }
         let mut run = if ctx.exact {
             ShortLived::review(command, ctx.deadline, false, crate::reviewer::REPLY_BYTES)?
+                .cancelled_by(ctx.cancel.clone())
         } else {
             ShortLived::start(command, ctx.deadline, |_| None)?
         };
@@ -248,6 +269,17 @@ impl Runner for ClaudeCodeJudge {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reviewer_reports_quota_without_echoing_provider_output() {
+        let error =
+            reviewed(&json!({"type":"result","is_error":true,"result":"Usage limit reached"}))
+                .err()
+                .unwrap();
+        let why = crate::reviewer::AskUser::from(error);
+        assert_eq!(why.failure, crate::reviewer::Failure::Limited);
+        assert_eq!(why.reason, crate::reviewer::QUOTA);
+    }
 
     #[test]
     fn reviewer_uses_the_resolved_id_and_checks_the_result() {
@@ -335,6 +367,7 @@ mod tests {
     ) -> RunCtx<'a> {
         RunCtx {
             exact: false,
+            cancel: None,
             vars,
             home: folder,
             config_dir: None,

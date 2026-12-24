@@ -158,7 +158,7 @@ impl Scan<'_> {
                         "ulinHvFwS"
                     };
                     if !arg[1..].chars().all(|c| flags.contains(c)) {
-                        self.unknown(arg);
+                        self.option(s, arg);
                         uncertain = true;
                     }
                     if grep {

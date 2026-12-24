@@ -366,6 +366,22 @@ impl Evidence {
     fn decode(&self) -> Option<Request<'_>> {
         self.decode_at(Path::new("."))
     }
+    pub(super) fn proposed(&self, base: &Path) -> Option<Proposed> {
+        let request = self.decode_at(base)?;
+        let (command, text) = match request.action {
+            Action::Text(text) => (Value::from(text), true),
+            Action::Argv(args) => (Value::from(args), false),
+            _ => return None,
+        };
+        Some(Proposed {
+            command,
+            text,
+            cwd: request
+                .cwd
+                .map_or_else(|| base.to_owned(), |cwd| base.join(cwd)),
+        })
+    }
+
     /// Classifying an unasked call must never start a filesystem walk.
     pub(super) fn read_only_tool(&self, base: &Path) -> bool {
         match self.decode_at(base).map(|request| request.action) {
@@ -619,6 +635,13 @@ fn paths(list: Option<&Value>, diff: bool) -> Option<Vec<&str>> {
         .collect()
 }
 
+/// A command as the agent proposes it, for a reviewer to read.
+pub(super) struct Proposed {
+    pub command: Value,
+    pub text: bool,
+    pub cwd: PathBuf,
+}
+
 #[derive(Debug)]
 struct Request<'a> {
     cwd: Option<&'a str>,
@@ -842,6 +865,9 @@ pub(super) fn host(
 #[derive(Debug, PartialEq)]
 pub(super) enum Decision {
     AllowOnce,
+    /// Nothing known speaks against it, and something is not known: a
+    /// reviewer may settle it, else the user.
+    Review,
     Ask,
     Refuse(String),
 }
@@ -936,6 +962,30 @@ impl Snapshot {
             })
     }
 
+    /// What was identified, with the place each effect touches and the root
+    /// it is under, and what was not.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn known(&self) -> (Vec<(String, Option<(PathBuf, usize)>)>, Vec<&'static str>) {
+        let effects = self.reports.iter().flat_map(|report| &report.effects);
+        let known = effects
+            .map(|effect| {
+                let place = effect
+                    .target
+                    .as_ref()
+                    .and_then(|target| Some((target.resolved.clone(), target.project?)));
+                (format!("{:?}", effect.kind), place)
+            })
+            .collect();
+        let mut open: Vec<_> = self
+            .reports
+            .iter()
+            .flat_map(|report| report.open.iter().copied())
+            .collect();
+        open.sort_unstable();
+        open.dedup();
+        (known, open)
+    }
+
     pub(super) fn search_limited(&self) -> bool {
         self.reports.iter().any(Analysis::search_limited)
     }
@@ -998,10 +1048,13 @@ impl Snapshot {
                 decision = Ask;
                 continue;
             }
-            let result = report.decide(mode, read_only, false, None);
+            let result = report.decide(mode, read_only, true, None);
             match result.verdict {
                 Verdict::Refuse => return Refuse(result.reason),
-                Verdict::Ask | Verdict::Review => decision = Ask,
+                Verdict::Ask => decision = Ask,
+                Verdict::Review if self.publishes => decision = Ask,
+                Verdict::Review if decision == AllowOnce => decision = Review,
+                Verdict::Review => (),
                 Verdict::Allow => (),
             }
         }

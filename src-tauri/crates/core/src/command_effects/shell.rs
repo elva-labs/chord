@@ -909,7 +909,7 @@ impl Scan<'_> {
                                 }
                                 rest = &rest[1..]
                             } else {
-                                self.unknown(flag)
+                                self.unknown("missing option value")
                             }
                         }
                         flag if flag == "--split-string"
@@ -946,14 +946,14 @@ impl Scan<'_> {
                                 child.cwd = self.path(&child, Read, dir);
                                 rest = &rest[1..]
                             } else {
-                                self.unknown(flag)
+                                self.unknown("missing option value")
                             }
                         }
                         "-i" | "--ignore-environment" => {
                             child.env.clear();
                             self.opaque("empty lookup environment")
                         }
-                        _ => self.unknown(flag),
+                        _ => self.option(&child, flag),
                     }
                 }
             }
@@ -1105,7 +1105,8 @@ impl Scan<'_> {
         if !verified {
             self.unknown("unverified program");
             if program.contains(['/', '\\']) {
-                self.path(s, Execute, program);
+                let file = self.path(s, Execute, program);
+                self.contents(&file);
             }
         }
         match name {
@@ -1155,7 +1156,7 @@ impl Scan<'_> {
                     )
                 {
                     if child.shell == Posix && !matches!(tail[0].as_str(), "-c" | "-lc") {
-                        self.unknown(&tail[0])
+                        self.unknown("unknown shell option")
                     }
                     if tail[0] == "-lc" {
                         self.opaque("login scripts")
@@ -1289,7 +1290,7 @@ impl Scan<'_> {
                 "--tsconfig" | "--config" | "--project" | "--workspace" | "--no-emit"
                 | "--check" | "--noEmit" | "--run" | "--watch=false" | "--pretty"
                 | "--no-color" | "--coverage" | "--" => {}
-                _ if arg.starts_with('-') => self.unknown(arg),
+                _ if arg.starts_with('-') => self.option(s, arg),
                 _ if arg.contains("://") => self.effect(Network),
                 _ => {
                     self.path(s, Read, arg);

@@ -6,6 +6,8 @@ use std::sync::Weak;
 use std::time::Duration;
 
 use super::*;
+use chord_link::account_inbox::Why;
+
 use crate::caller::By;
 use crate::held_moves::Mark;
 use crate::integrated::{Event, Image, MessageSender};
@@ -221,9 +223,13 @@ impl Core {
         written: Option<u64>,
         signed: Option<&Signed>,
         after: Option<&str>,
+        request: Option<&str>,
     ) -> Result<(), String> {
+        let request = request.filter(|_| sender.is_none());
         let (Some(by), Some(taken)) = (crate::caller::current(), &self.integrated.taken) else {
-            return self.integrated_send_as(id, message, text, images, answering, sender);
+            return self.integrated_send_written(
+                id, message, text, images, answering, sender, None, request,
+            );
         };
         let device = crate::caller::device();
         if signed.is_some_and(|signed| device.as_ref() != Some(&signed.from)) {
@@ -259,6 +265,7 @@ impl Core {
             device: device.as_deref(),
             after: after.filter(|_| written.is_some() && device.is_some()),
             body: Body {
+                user_request: request.map(str::to_owned),
                 text: text.to_string(),
                 images: images.to_vec(),
                 answering: answering.to_vec(),
@@ -295,8 +302,8 @@ impl Core {
         }
         // One the agent has answered so above, however old it is.
         let row = taken.row(message)?;
-        if row.is_some_and(|row| row.too_old()) {
-            taken.settle(message, State::Passed);
+        if let Some(row) = row.filter(Row::too_old) {
+            self.let_go(taken, &row, State::Passed, Why::Waited);
             self.one_may_follow();
             let left = found == Found::Left;
             return Err(if left { LET_GO } else { TOO_OLD }.into());
@@ -318,7 +325,10 @@ impl Core {
                 // The account counts it as this machine's by now.
                 return Ok(());
             } else {
-                taken.settle(message, State::Refused);
+                match taken.row(message)? {
+                    Some(row) => self.let_go(taken, &row, State::Refused, Why::Refused),
+                    None => taken.settle(message, State::Refused),
+                }
             }
         }
         self.one_may_follow();
@@ -505,6 +515,12 @@ impl Core {
         }
     }
 
+    /// Settles a message that goes to no agent, and has its phone told `why`.
+    pub(crate) fn let_go(&self, taken: &Taken, row: &Row, state: State, why: Why) {
+        taken.settle_untold(&row.message, state, why);
+        self.row_not_sent(row, why);
+    }
+
     /// Settles a message that waited here too long, which goes to no agent.
     /// False where a run has it.
     pub(crate) fn drop_old(&self, taken: &Taken, row: &Row) -> bool {
@@ -517,7 +533,7 @@ impl Core {
 
     /// The same for one the caller claimed here.
     fn passed_old(&self, taken: &Taken, row: &Row) {
-        taken.settle(&row.message, State::Passed);
+        self.let_go(taken, row, State::Passed, Why::Waited);
         if let Some(id) = self.live_run(&row.session) {
             self.tell_left(&id, row, WAITED);
         }
@@ -665,6 +681,7 @@ impl Core {
             &body.answering,
             sender,
             written,
+            body.user_request.as_deref(),
         )
     }
 
@@ -875,7 +892,7 @@ impl Core {
                 return;
             }
             if !self.waits_on(taken, id, &row.message, &error) {
-                taken.settle(&row.message, State::Refused);
+                self.let_go(taken, row, State::Refused, Why::Refused);
                 self.tell_left(id, row, &error);
             }
         }

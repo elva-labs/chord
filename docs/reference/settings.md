@@ -1080,6 +1080,184 @@ Beta.27 reads these accounts and their global choice. It preserves `own` when it
 
 Harness-account directory choices sync as one approval-gated change. The receiving machine applies them only after approval. Paths are interpreted on that machine; `~` names its home. Credentials, configuration and conversations are not copied with those choices. Project overrides and the global account choice stay on the machine. An older or unreachable remote machine uses the account directory without saved-login support, and does not hold up another machine’s history or account edits. An unreadable session store allows a start under the supplied directory but prevents account edits on that machine.
 
+## Permission reviewers
+
+A permission reviewer is a model that is asked whether an action an agent wants to take may go ahead. Besides the models of a signed-in harness, it can be a model behind an HTTP endpoint, on this machine or elsewhere, or a program of your own, called a bridge. Open Harnesses in Settings and select this machine or the machine of an open remote project. The list comes from that machine. Refresh reads it again after you sign in or reconnect.
+
+Under Endpoints and bridges, choose Add and enter a name and kind. Give an endpoint its address and optional key, or a bridge its program, arguments and optional model argument. Enter one argument or model id per line. Edit lets you replace a saved key or remove it. The key never appears again.
+
+The endpoints and bridges are entries of `reviewerServices` in `settings.json`, by an id of letters, digits and hyphens. The table holds 32 at most.
+
+```json
+{
+  "reviewerServices": {
+    "ollama": {
+      "kind": "ollama",
+      "name": "Ollama",
+      "url": "http://127.0.0.1:11434"
+    },
+    "inference": {
+      "kind": "openai",
+      "name": "Inference server",
+      "url": "https://inference.example.com/v1",
+      "models": ["small-reviewer-2026-10-01"]
+    },
+    "own": {
+      "kind": "bridge",
+      "name": "My bridge",
+      "program": "/usr/local/bin/review-bridge",
+      "args": ["--quiet"],
+      "modelArg": "--model",
+      "models": ["small-reviewer"]
+    }
+  }
+}
+```
+
+They belong to the machine and do not sync through the Chord account. A session on another machine is reviewed by that machine's own reviewers, and the same commands change them there.
+
+### Choosing a reviewer
+
+Auto reviewer lists models by route and account. Choose Enter a route and model
+to use an exact id missing from a list. While you browse the list, Settings shows the saved choice
+and marks the new choice as unsaved. Confirm with Use rules only, Use Automatic or Use this model.
+For a model, check the account, address or program before confirming.
+The status below the picker shows who reviews commands now, including why
+a reviewer is unavailable or paused.
+
+Rules only is the default. Chord asks you about commands the rules cannot
+settle. Automatic chooses among exact models recommended on their particular
+routes. Chord matches local Ollama models by service kind, model id and
+digest. Rebuilding a model under the same tag invalidates that match.
+Chord cannot verify where OpenCode runs a model, so even a profile with
+only local models needs hosted permission. The recommendation expires
+when the review policy or command rules change. No model is recommended
+yet, so Automatic uses rules alone without a warning.
+
+Automatic looks for a local model on the session's route first, then on
+other local routes. Next it considers enabled hosted accounts, starting
+with the session's account and continuing in the order you chose.
+Within each group it prefers lower measured latency, then lower cost,
+then orders by route, account and model id. The choice holds through
+the turn while settings, logins and availability stay the same.
+A reviewer waiting after a failure is unavailable. Reaching a hosted
+quota stops the search for a hosted reviewer, even when the account
+cannot list any models. A hosted timeout or unexplained failure also
+stops the search until the pause ends. A local timeout leaves other
+reviewers available. Chord skips a missing program, an unusable login
+and any route without a current recommendation.
+
+Hosted accounts start disabled. Open Hosted accounts for Automatic to enable
+each login. Switching an account on or off leaves its row in place.
+Use the arrows to change the order. Turning off or moving an account
+does not wait for providers to list models. Chord checks the reviewer
+in the background. You can turn an account off while Chord refreshes the
+list or checks another login. A model at its limit leaves other models
+on that account available. Enabling an account lets it receive the
+[review request](../integrated.md#the-reviewer-in-auto), including the
+command, paths and your latest request. The ordered list `reviewerHosted`
+binds each permission to the route, account and a digest identifying the
+login. Removing an account or changing the login removes its permission.
+When Chord cannot check who is signed in, the switch stays on and the
+account shows why it is not in use. You can still move it or turn it off
+even when its route is missing. Refresh checks the login again.
+While Chord checks the list of reviewers, Settings shows “Checking reviewers…”
+and waits for the list before offering a choice.
+When the permissions have changed elsewhere, Chord shows the current list
+and waits for you to choose again.
+When Chord cannot confirm a change, the switches say Unknown until a
+refresh succeeds.
+The choice and permissions stay on the machine that runs the session.
+
+A pin works even without a recommendation. It authorizes only the chosen
+reviewer and leaves the list of hosted permissions alone. A pin takes
+precedence over Automatic. Automatic sets `reviewerAutomatic` to true and
+`reviewer` to null. A version that knows only pins uses rules alone.
+When it rewrites the settings without a pin, the missing `reviewer`
+keeps the choice at Rules only. An unreadable pin also means Rules only.
+Deleting `settings.json` while a window is open resets Automatic to Rules only
+when the window restores the settings.
+
+A pin in `reviewer` names a `route`, an `account` and an exact `model`.
+A harness route uses the harness id. A null account means the harness's
+own login. You can enter a model id even when discovery does not list it.
+
+For an endpoint or bridge the route is `service:` followed by the entry's
+id, such as `service:ollama`. Its account is null. The pin also holds
+the `binding` returned with the route. This digest identifies the kind,
+address and key of an endpoint or the program, `args` and `modelArg` of a
+bridge. Changing these or removing the entry leaves the pin in place
+and stops reviews until you choose again. Changing the display name or
+the list of models leaves the binding intact.
+
+### Endpoints
+
+`ollama` is a server with Ollama's own API, and its `url` is the server's address. `openai` is a server with OpenAI's chat completions, and its `url` is the address up to `/chat/completions`, usually ending in `/v1`. The address holds no login, query or fragment.
+
+Chord asks the server for its models. A server that lists none, or not all, has them named in `models`; a model that is in neither list can still be chosen. Choose the id the server answers with. Some servers take a short name and answer with a dated one, and that is refused as another model.
+
+Plain http is for this machine only, by `localhost` or a loopback address. `"plainHttp": true` in an entry lets it go to another host, where anyone on the way can read the review and the key, and can change the verdict. Redirects are not followed.
+
+A key is given through the commands and is kept in the system keychain, with the scheme, host and port it was given for. The settings hold only the name of the keychain item, in `key` for the app's and `remoteKey` for that of a daemon or `chord-remote`. A new key is a new item, and the old one is deleted once the settings are saved. If the keychain does not delete it, the change stands and the error names the item that is left, for you to delete by hand. The key is sent to that address and no other: once `url` names another, the endpoint counts as signed out until the key is given again. A key written into the settings by hand is not used: the entry is refused, and stays in the file as written, but what it holds is not shown or sent to a window or another machine. The app and a daemon or `chord-remote` on the same machine keep their keys apart, so an endpoint used by both has its key given in each, and counts as signed out where it was not. Each also deletes only its own: removing the key or the endpoint in one leaves the other's key in the keychain, so remove the key in both before removing the endpoint. Where the keychain cannot be used, as in a remote login with no desktop, `chord-remote` keeps the key in a file under `~/.chord` that only you can read.
+
+An answer counts only when it is whole: status 200 with a JSON body that holds no `error`, one message from the assistant, and `stop` as the reason it ended. The body of an `openai` endpoint also says `chat.completion` as its `object`, and that of an `ollama` one that it is `done`. Where any of this is missing, the answer is `malformed`.
+
+Chord asks Ollama to turn off thinking for reviews so the model has time to answer. Chord reads only the answer and ignores any separate thinking. The output limit is 1,024 tokens. A model that spends them before finishing its answer gives a `malformed` reply.
+
+An answer to a part of the question could allow what the model never saw, so a question that does not fit must be refused, not cut. Chord asks Ollama for a context of 8,192 tokens, which holds the longest question and its answer, and tells it to refuse one that does not fit. Ollama does so from version 0.12.6 on; an earlier one may cut it, so use a model with a context of at least 8,192 tokens there. An `openai` endpoint has no such setting: the server itself has to refuse a prompt longer than its context, and be started with room for 8,192 tokens. Do not use one that cuts or shifts the prompt. Where the server says how many tokens it read, and they are fewer than the question can have or leave no room in Ollama's context, the answer is `malformed`.
+
+### What counts as local
+
+A model counts as local only where Chord has established that it runs on this machine: the endpoint is an `ollama` one on a loopback address, nothing but Ollama itself listens on that port, and Ollama does not say, in any entry it lists for the model, that it hands it on to a server elsewhere. A proxy on a loopback address is not enough. Every `openai` endpoint and every bridge counts as hosted, also where it is on this machine, since nothing tells where its models run.
+
+### A bridge
+
+A bridge is a program that takes a review to whatever Chord does not speak to. `program` is its absolute path. It is started with `args` as they are written, then `modelArg` where there is one, then the model, with no shell and nothing filled in, in an empty folder. It gets one JSON object on its standard input:
+
+| Field             | What it holds                                     |
+| ----------------- | ------------------------------------------------- |
+| `version`         | `1`                                               |
+| `model`           | The model to ask                                  |
+| `policy`          | The instructions for the reviewer, as text        |
+| `input`           | What to review, as JSON                           |
+| `schema`          | The JSON schema the answer has to match           |
+| `maxOutputTokens` | The most the model may write, in tokens           |
+| `timeoutMs`       | How long is left before the review is given up on |
+
+It writes one JSON object of 8,192 bytes at most on its standard output, and nothing else, and ends with exit code 0:
+
+| Field    | What it holds                                                                       |
+| -------- | ----------------------------------------------------------------------------------- |
+| `model`  | The model that answered                                                             |
+| `answer` | The answer as JSON                                                                  |
+| `text`   | In place of `answer`, the model's words, which hold the answer as one JSON document |
+| `usage`  | What the review used, as JSON, where known                                          |
+| `error`  | In place of all of these, one of the [failures](#when-a-reviewer-does-not-answer)   |
+
+What it writes on its standard error is dropped. At the deadline, and when it ends, everything it started is ended with it. On macOS and Linux a process that starts a session of its own, clears its environment and outlives the process that started it can be missed.
+
+A bridge is not started from the folder of a project Chord knows, nor when an argument, `modelArg` or the model is the path of a file in one, and on Windows not through a batch file.
+
+### When a reviewer does not answer
+
+A review without an answer says which of these it was, and you are asked instead:
+
+| Failure        | What happened                                                              |
+| -------------- | -------------------------------------------------------------------------- |
+| `offline`      | Nothing answers at the address, or the server is not serving               |
+| `signedOut`    | The key is missing, was refused, or was given for another address          |
+| `unknownModel` | The reviewer does not have the model                                       |
+| `anotherModel` | Another model than the chosen one answered                                 |
+| `changed`      | The endpoint or bridge is not what it was when it was chosen; choose again |
+| `timedOut`     | There was no answer in time                                                |
+| `malformed`    | The answer is not in the shape asked for, or is too long                   |
+| `limited`      | A rate or a quota is used up                                               |
+| `unavailable`  | Anything else, which the reason tells, such as a keychain that is locked   |
+
+The reason is in Chord's words. It never quotes what a server or a bridge wrote, nor a key.
+
+In a conversation Chord then [leaves the reviewer alone](../integrated.md#the-reviewer-in-auto) for a while. Choosing a reviewer, the same one included, or changing an endpoint or a bridge has it tried again at once.
+
 ## Plugins
 
 Sources of plugins, each a git repository or a directory on this machine, with

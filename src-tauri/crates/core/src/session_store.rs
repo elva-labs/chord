@@ -2323,6 +2323,47 @@ mod tests {
         assert!(file.exists());
     }
 
+    #[test]
+    fn a_kept_decision_says_who_reviewed_it_and_not_what_was_reviewed() {
+        let (home, sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        let tap = crate::conversation_policy::DecisionSink {
+            sink: sink.clone(),
+            store: Arc::new(store),
+            agent: "added".into(),
+            session: Default::default(),
+        };
+        tap.emit(
+            crate::integrated::INTEGRATED_EVENT,
+            serde_json::json!({"type":"ready","sessionId":"s"}),
+        );
+        let review = serde_json::json!({
+            "route": "opencode", "account": "work", "model": "local/small",
+            "reason": "Reads the test script.", "cached": false,
+            "usage": {"input": 412, "output": 21, "total": 433},
+        });
+        let mut given = review.clone();
+        given["command"] = "unused".into();
+        given["request"] = "unused".into();
+        for (call, outcome) in [("a", "allowed"), ("b", "asked")] {
+            tap.emit(
+                crate::integrated::INTEGRATED_EVENT,
+                serde_json::json!({"type":"permissionDecision","call":call,"decision":{
+                    "mode":"auto","outcome":outcome,"rule":"unknown","targets":[],
+                    "elapsedMs":640,"review":given}}),
+            );
+        }
+        let store = SessionStore::new(home.path(), sink.clone());
+        let kept = std::fs::read_to_string(store.decision_path("s")).unwrap();
+        assert!(!kept.contains("unused"));
+        let saved = store.decisions("added", "s");
+        for (call, outcome) in [("a", "allowed"), ("b", "asked")] {
+            let shown = serde_json::to_value(&saved[call][0]).unwrap();
+            assert_eq!(shown["outcome"], outcome);
+            assert_eq!(shown["review"], review);
+        }
+    }
+
     fn decision() -> crate::conversation_policy::Decision {
         serde_json::from_value(serde_json::json!({"mode":"auto","outcome":"allowed","rule":"write","targets":[],"elapsedMs":1})).unwrap()
     }

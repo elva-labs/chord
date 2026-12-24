@@ -48,7 +48,8 @@
   import { actionOf, describe } from "$lib/keys.svelte";
   import { stepsGist, workflows } from "$lib/workflows.svelte";
   import { agentMissing, close, profileGone, resumeWithout, resumeWithoutProfile, type Session } from "$lib/sessions.svelte";
-  import { openRemoteMachines, openSetup } from "$lib/settings.svelte";
+  import { dismissedOutages } from "$lib/reviewers.svelte";
+  import { openReviewer, openRemoteMachines, openSetup } from "$lib/settings.svelte";
   import { senderOf } from "$lib/senders.svelte";
   import { spoken } from "$lib/instructions";
   import { agentByTitle } from "$lib/agents.svelte";
@@ -781,6 +782,15 @@
     {/snippet}
     {#if active || seen}
       <Thread
+        reviewerNotice={{
+          machine: remote ?? "this machine",
+          dismissed: id => dismissedOutages.has(id),
+          settings: () => openReviewer(session.project),
+          dismiss: id => {
+            dismissedOutages.add(id);
+            toComposer();
+          },
+        }}
         {recoveredApps}
         {chatCards}
         bind:this={thread}

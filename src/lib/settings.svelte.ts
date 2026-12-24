@@ -16,6 +16,7 @@ export const settings = $state({
   newAgent: false,
   /** The settings open on the Setup tab. */
   setup: false,
+  reviewerProject: null as string | null,
   /** The settings open on the Chord account tab. */
   chordAccount: false,
   /** The settings open on the Harness accounts tab. */
@@ -30,6 +31,11 @@ export function openSettings() {
 
 export function openNewAgent() {
   settings.newAgent = true;
+  settings.open = true;
+}
+
+export function openReviewer(project: string) {
+  settings.reviewerProject = project;
   settings.open = true;
 }
 

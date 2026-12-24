@@ -120,7 +120,7 @@ pub fn read(
     project: &Path,
     deadline: Instant,
 ) -> Result<ModelCatalog, String> {
-    let lines = output(env, account, project, deadline)?;
+    let lines = output(env, account, project, deadline, None)?;
     let models = listed(&lines);
     if models.is_empty() {
         return Err(format!("{} listed no models", ANTIGRAVITY_HARNESS.product));
@@ -133,6 +133,7 @@ fn output(
     account: Option<&Path>,
     project: &Path,
     deadline: Instant,
+    cancel: Option<crate::short_lived::Cancel>,
 ) -> Result<Vec<String>, String> {
     let product = ANTIGRAVITY_HARNESS.product;
     let binary = find_on_path(env, &ANTIGRAVITY_HARNESS.binary)
@@ -143,7 +144,13 @@ fn output(
     if let Some(account) = account {
         command.env(crate::adapter::HOME_VAR, account);
     }
-    let mut agy = ShortLived::start_with_errors(command, deadline)?;
+    if cancel
+        .as_ref()
+        .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+    {
+        return Err("Discovery cancelled.".into());
+    }
+    let mut agy = ShortLived::start_with_errors(command, deadline)?.cancelled_by(cancel);
     agy.close_input();
     let mut lines = Vec::new();
     loop {
@@ -181,12 +188,16 @@ impl crate::models::Models for AntigravityModels {
 }
 
 /// A reviewer pins the full slug, including the effort suffix.
-pub(crate) fn reviewer_models(ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
+pub(crate) fn reviewer_models(
+    ctx: &crate::models::ModelsCtx,
+    cancel: &crate::short_lived::Cancel,
+) -> Result<Vec<String>, String> {
     let lines = output(
         ctx.env,
         account_home(ctx).as_deref(),
         ctx.project,
         Instant::now() + crate::limits::READ_WAIT,
+        Some(cancel.clone()),
     )?;
     Ok(offers(&lines).map(|(slug, _)| slug.to_owned()).collect())
 }

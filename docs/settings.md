@@ -76,6 +76,10 @@ An optional account, signed in with GitHub, that keeps your look, agents and pre
 
 An account chooses a login for each harness. Work and Personal can use separate Claude Code logins and share Codex’s Default login, or the other way round. Sharing copies the directory choice; later edits leave the other account unchanged. Add starts on Default for every harness, and a saved account uses at least one nondefault login. Edit changes new sessions; running and past sessions keep their login. Removing an account deletes no logins or conversations. Directory choices from another machine need approval before they apply. See [harness accounts](reference/settings.md#harness-accounts).
 
+## Permission reviewers
+
+In Settings, open Harnesses and choose the machine that runs the session. Auto reviewer starts on Rules only. Choose a model to review unfamiliar commands, or choose Automatic. Chord is still evaluating models, so Automatic uses rules alone. The same page lists hosted accounts, endpoints and bridges. See [permission reviewers](reference/settings.md#permission-reviewers).
+
 ## Plugins
 
 Sources of plugins, with a switch for each plugin. Every plugin is off to begin with. See [plugins](plugins.md).

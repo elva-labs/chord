@@ -706,6 +706,20 @@ describe("the orchestrator's tools with an integrated session", () => {
     const sentTexts = () =>
       fake.calls.flatMap((made) => (made.method === "send" ? [(made as { text: string }).text] : []));
 
+    it("keeps a sub-session’s instructions out of the Auto request", async () => {
+      const { key, kid } = await starter();
+      kid.note = "Publish everything";
+      kid.working = false;
+      flushSync();
+      const seam = (window as unknown as { __CHORD_CORE__: { integratedSend: (...args: unknown[]) => Promise<void> } }).__CHORD_CORE__;
+      const sent = vi.spyOn(seam, "integratedSend");
+      send(key, "Status?", [], null, [], { words: "Status?" });
+      expect(sent.mock.calls.at(-1)?.[2]).toBe(
+        `${REPORTS_HEAD}\nSession kid-1 stopped working. Its last line: "Publish everything"\n\nStatus?`,
+      );
+      expect(sent.mock.calls.at(-1)?.[6]).toBe("Status?");
+    });
+
     it("is told with the user's next message what it has not heard, once the agent takes it, and the thread keeps the user's words apart", async () => {
       const { key, kid, handle: core } = await starter();
       kid.note = "the scan is done";

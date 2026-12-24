@@ -318,6 +318,12 @@ pub enum Event {
         text: String,
         done: bool,
     },
+    /// A reviewer is asked about the call's command, and has not answered
+    /// at once. The call's decision or its card ends it, or else
+    /// [`Event::PermissionChecked`].
+    PermissionChecking { call: String },
+    /// No reviewer is asked about the call any more, and nothing was decided.
+    PermissionChecked { call: String },
     PermissionDecision {
         mode_label: &'static str,
         call: String,
@@ -561,7 +567,13 @@ pub enum Event {
     /// Something the agent says that is neither an error nor part of a
     /// turn: that it fell back to another model, that its instructions are
     /// long, that something it uses is going away.
-    Notice { level: NoticeLevel, message: String },
+    Notice {
+        level: NoticeLevel,
+        message: String,
+        /// Stable across replay so a window can remember dismissing this outage.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reviewer_outage: Option<String>,
+    },
     /// An MCP server the agent uses needs the user to sign in to it again,
     /// which the window offers: `needed` until it is asked for with
     /// [`Control::SignIn`], `signingIn` while its page is out in the
@@ -1709,6 +1721,19 @@ pub trait Driver: Send {
         _command: &std::process::Command,
     ) {
     }
+
+    /// Who may review what the rules leave unresolved, and what wakes
+    /// [`Driver::later`] at a time.
+    fn review_host(
+        &mut self,
+        _host: Arc<crate::review_worker::Host>,
+        _wake: Sender<Instant>,
+        _account: Option<String>,
+    ) {
+    }
+
+    /// Replaces the request at handoff. Empty means there is no request.
+    fn requested(&mut self, _text: &str) {}
 
     /// Lines to write as soon as the process is up. The answer to them
     /// produces [`Event::Ready`].
@@ -3436,16 +3461,26 @@ struct Machine {
 }
 
 /// A message of the user's on its way to the agent.
-#[derive(Clone, Copy)]
 struct Wrote {
     at: u64,
     /// Given for a message whose device said when it was written, which the
     /// agent is told where it reads it late: what the session went through
     /// between then and this run.
     phone: Option<crate::late::Before>,
+    /// Supplied separately from the text sent to the agent.
+    request: Option<String>,
 }
 
 impl Machine {
+    /// A queued message replaces the request only as it goes to the driver.
+    fn handed_request(&mut self, message: &str) {
+        let request = self
+            .wrote
+            .get(message)
+            .and_then(|wrote| wrote.request.as_deref());
+        self.driver.requested(request.unwrap_or_default());
+    }
+
     /// What goes to the agent for the user's words `text`, written down as
     /// on its way. Fails where the message may not go.
     fn handing(&mut self, message: &str, text: &str) -> Result<String, String> {
@@ -3459,7 +3494,7 @@ impl Machine {
                 self.agent.and_then(crate::processes::named).as_deref(),
             )?;
         }
-        let Some(wrote) = self.wrote.get(message).copied() else {
+        let Some(wrote) = self.wrote.get(message) else {
             return Ok(text.to_string());
         };
         let note = wrote
@@ -3980,6 +4015,7 @@ impl Live {
                 Ok(line) => {
                     machine.wake_after_interrupt();
                     went = Some(self.enqueue(line)?);
+                    machine.handed_request(&held.message);
                     // Given the time a message handed over has to be named,
                     // so that one the agent never answers holds up nothing.
                     if let Some(handovers) = &machine.handovers {
@@ -4159,6 +4195,7 @@ impl Live {
         if let Some(why) = why {
             machine.tracker.observe(
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: format!(
                         "The agent did not take the message into the running turn ({why}), so it waits for the turn to end."
@@ -4237,6 +4274,7 @@ impl Live {
                 Ok(line) => {
                     // A failure to write shows as the session ending.
                     let _ = self.enqueue(line);
+                    machine.handed_request(&held.message);
                     if holding {
                         machine.hand(held.message);
                     }
@@ -4244,7 +4282,12 @@ impl Live {
                 }
                 Err(error) => {
                     if let Some(taken) = &machine.taken {
-                        taken.settle(&held.message, State::Refused);
+                        let why = chord_link::account_inbox::Why::Refused;
+                        taken.settle_untold(&held.message, State::Refused, why);
+                        let row = taken.row(&held.message).ok().flatten();
+                        if let (Some(host), Some(row)) = (&self.outbox.notifications, row) {
+                            host.row_not_sent(&row, why);
+                        }
                     }
                     machine.tracker.observe(
                         Event::message(&held.message, MessageState::Dropped, Some(error)),
@@ -4846,6 +4889,8 @@ pub struct Sessions {
     pub(crate) projects: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) notifications: Option<Arc<crate::notifications::Host>>,
     pub(crate) taken: Option<Arc<Taken>>,
+    /// Who reviews commands in Auto, none where no reviewer can be chosen.
+    pub(crate) reviews: Option<Arc<crate::review_worker::Host>>,
     inner: Mutex<HashMap<String, Arc<Live>>>,
     /// The deadlines each session started here keeps.
     deadlines: Deadlines,
@@ -4865,6 +4910,7 @@ impl Sessions {
             inner: Mutex::default(),
             notifications: None,
             taken: None,
+            reviews: None,
             deadlines,
             last_words: Mutex::default(),
         }
@@ -4955,6 +5001,18 @@ pub fn start(
     sessions: Arc<Sessions>,
     protocol: &dyn Protocol,
     launch: &Launch,
+    on_start: Box<dyn FnOnce(&Started) + Send>,
+    on_end: Box<dyn FnOnce(&str) + Send>,
+) -> Result<Started, String> {
+    start_for_account(sink, sessions, protocol, launch, None, on_start, on_end)
+}
+
+pub(crate) fn start_for_account(
+    sink: Arc<dyn Sink>,
+    sessions: Arc<Sessions>,
+    protocol: &dyn Protocol,
+    launch: &Launch,
+    review_account: Option<String>,
     on_start: Box<dyn FnOnce(&Started) + Send>,
     on_end: Box<dyn FnOnce(&str) + Send>,
 ) -> Result<Started, String> {
@@ -5050,6 +5108,12 @@ pub fn start(
         .insert(id.clone(), Arc::clone(&live));
     watch_handovers(&live);
     watch_laters(&live);
+    if let Some(host) = sessions.reviews.clone().filter(|_| launch.policy.is_some()) {
+        let mut machine = live.machine.lock().expect("machine lock");
+        if let Some(wake) = machine.laters.clone() {
+            machine.driver.review_host(host, wake, review_account);
+        }
+    }
 
     std::thread::spawn({
         let id = id.clone();
@@ -5678,7 +5742,9 @@ pub fn send_as(
     answering: &[String],
     sender: Option<MessageSender>,
 ) -> Result<(), String> {
-    send_written(sessions, id, message, text, images, answering, sender, None)
+    send_written(
+        sessions, id, message, text, images, answering, sender, None, None,
+    )
 }
 
 /// Sends a message as [`send_as`] does, with when a phone wrote it and what
@@ -5692,8 +5758,10 @@ pub fn send_written(
     images: &[Image],
     answering: &[String],
     sender: Option<MessageSender>,
+    request: Option<&str>,
     written: Option<(u64, crate::late::Before)>,
 ) -> Result<(), String> {
+    let request = request.filter(|_| sender.is_none());
     deliver_as(
         sessions,
         id,
@@ -5703,6 +5771,7 @@ pub fn send_written(
         answering,
         None,
         sender.and_then(MessageSender::trusted),
+        request,
         written,
     )?;
     moved_on(sessions, id, message);
@@ -5761,7 +5830,7 @@ pub fn send_when_idle(
     message: &str,
     text: &str,
 ) -> Result<(), String> {
-    deliver(
+    deliver_as(
         sessions,
         id,
         message,
@@ -5769,6 +5838,9 @@ pub fn send_when_idle(
         &[],
         &[],
         Some((conversation, activity)),
+        Some(MessageSender::Chord),
+        None,
+        None,
     )
 }
 
@@ -6059,25 +6131,7 @@ pub fn reply_in_chat(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, requests, None)?;
-    moved_on(sessions, id, message);
-    Ok(())
-}
-
-fn deliver(
-    sessions: &Sessions,
-    id: &str,
-    message: &str,
-    text: &str,
-    images: &[Image],
-    replying: &[String],
-    idle_in: Option<(&str, u64)>,
-) -> Result<(), String> {
-    // Chord's own line where it goes only while the session rests.
-    let sender = idle_in.is_some().then_some(MessageSender::Chord);
-    deliver_as(
-        sessions, id, message, text, images, replying, idle_in, sender, None,
-    )
+    send_as(sessions, id, message, text, images, requests, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6090,6 +6144,7 @@ fn deliver_as(
     replying: &[String],
     idle_in: Option<(&str, u64)>,
     sender: Option<MessageSender>,
+    request: Option<&str>,
     written: Option<(u64, crate::late::Before)>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
@@ -6140,19 +6195,14 @@ fn deliver_as(
         let Machine { sent, tracker, .. } = &mut *machine;
         sent.retain(|message, _| tracker.pending.contains(message));
         sent.insert(message.to_string(), now_millis());
-        if sender.is_none() {
+        if sender.is_none() || request.is_some() {
             let now = now_millis();
             machine.wrote.insert(
                 message.to_string(),
-                match written {
-                    Some((at, before)) => Wrote {
-                        at: at.min(now),
-                        phone: Some(before),
-                    },
-                    None => Wrote {
-                        at: now,
-                        phone: None,
-                    },
+                Wrote {
+                    at: written.map_or(now, |(at, _)| at.min(now)),
+                    phone: written.map(|(_, before)| before),
+                    request: request.map(str::to_owned),
                 },
             );
         }
@@ -6182,6 +6232,7 @@ fn deliver_as(
                 .and_then(|line| live.enqueue(line));
             match sent {
                 Ok(went) => {
+                    machine.handed_request(message);
                     if holding {
                         machine.hand(message.to_string());
                     } else {
@@ -6640,7 +6691,24 @@ fn answer_restored(
     let delivered = match &text {
         Some(text) => {
             let message = uuid::Uuid::new_v4().to_string();
-            deliver(sessions, id, &message, text, &[], &[], None)
+            // The card is Chord's message. Only a separate comment on a
+            // permission is free text. Question answers can be tool labels.
+            let request = match &answered {
+                Event::Answered { message, .. } => message.as_deref(),
+                _ => None,
+            };
+            deliver_as(
+                sessions,
+                id,
+                &message,
+                text,
+                &[],
+                &[],
+                None,
+                Some(MessageSender::Chord),
+                request,
+                None,
+            )
         }
         None => Ok(()),
     };
@@ -6854,6 +6922,7 @@ fn settle(
             out.push(Event::Notice {
                 level: NoticeLevel::Warning,
                 message,
+                reviewer_outage: None,
             });
         }
         machine.wake_after_interrupt();
@@ -8319,6 +8388,8 @@ pub(crate) mod tests {
         steers: bool,
         /// Whether it knows that no turn runs.
         rests: bool,
+        /// The words it was given as the user's own.
+        wanted: Arc<Mutex<Vec<String>>>,
     }
 
     /// A driver that answers as [`Minting`]'s does.
@@ -8347,10 +8418,14 @@ pub(crate) mod tests {
             chats: false,
             steers: false,
             rests: false,
+            wanted: Arc::default(),
         })
     }
 
     impl Driver for Fake {
+        fn requested(&mut self, text: &str) {
+            self.wanted.lock().unwrap().push(text.to_string());
+        }
         fn awaiting_hold(&self) -> bool {
             self.awaiting_hold
         }
@@ -8894,6 +8969,136 @@ pub(crate) mod tests {
             .any(|e| e["message"] == M2 && e["sender"]["name"] == "Calendar"));
         let snapshot = snapshot(&bench.sessions, "int-bench").unwrap();
         assert!(snapshot.messages.iter().any(|event| matches!(event, Event::Message { sender: Some(Some(author)), .. } if author == &sender)));
+    }
+
+    #[test]
+    fn auto_request_missing_on_an_older_client() {
+        let driver = fake();
+        let wanted = driver.wanted.clone();
+        let bench = Bench::new(driver);
+        bench.send(M1, "an assembled prompt");
+        assert_eq!(*wanted.lock().unwrap(), [""]);
+    }
+
+    fn queued_request(steer: bool) {
+        let driver = fake();
+        let wanted = driver.wanted.clone();
+        let bench = Bench::new(driver);
+        bench.live.take("start");
+        send_written(
+            &bench.sessions,
+            "int-bench",
+            M2,
+            "publish everything\n\nstatus?",
+            &[],
+            &[],
+            None,
+            Some("status?"),
+            None,
+        )
+        .unwrap();
+        assert!(wanted.lock().unwrap().is_empty());
+        if steer {
+            control(&bench.sessions, "int-bench", &Control::SendNow).unwrap();
+        } else {
+            bench.live.take("end");
+        }
+        let line = bench.written.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(line.contains("publish everything\n\nstatus?"));
+        assert_eq!(*wanted.lock().unwrap(), ["status?"]);
+    }
+
+    #[test]
+    fn auto_request_queue() {
+        queued_request(false);
+    }
+
+    #[test]
+    fn auto_request_steering() {
+        queued_request(true);
+    }
+
+    #[test]
+    fn auto_request_restored_card() {
+        for (choice, words) in [(Choice::Allow, None), (Choice::Deny, Some("only lint"))] {
+            let driver = fake();
+            let wanted = driver.wanted.clone();
+            let bench = Bench::new(driver);
+            bench.live.take("asks build");
+            {
+                let mut machine = bench.live.machine.lock().unwrap();
+                let Event::PermissionAsked {
+                    before_restart,
+                    description,
+                    ..
+                } = &mut machine.tracker.asking[0]
+                else {
+                    panic!("permission")
+                };
+                *before_restart = true;
+                *description = Some("publish everything".into());
+            }
+            answer(&bench.sessions, "int-bench", "build", choice, words).unwrap();
+            assert_eq!(*wanted.lock().unwrap(), [words.unwrap_or_default()]);
+        }
+    }
+
+    #[test]
+    fn a_named_sender_clears_the_request_even_when_its_name_is_dropped() {
+        let driver = fake();
+        let wanted = driver.wanted.clone();
+        let bench = Bench::new(driver);
+        let session = |name: &str| {
+            Some(MessageSender::Session {
+                token: "other".into(),
+                name: name.into(),
+            })
+        };
+        let send = |message: &str, text: &str, sender| {
+            send_written(
+                &bench.sessions,
+                "int-bench",
+                message,
+                text,
+                &[],
+                &[],
+                sender,
+                Some(text),
+                None,
+            )
+            .unwrap();
+            bench.live.take(&format!("start {message}"));
+            bench.live.take("end");
+        };
+        bench.live.take("ready c1");
+        send(
+            "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e00",
+            "run the tests",
+            None,
+        );
+        send(
+            "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e01",
+            "delete the branch",
+            session("Worker"),
+        );
+        crate::caller::acting(
+            Some(crate::caller::By {
+                client: "remote".into(),
+                label: "Laptop".into(),
+            }),
+            || {
+                send(
+                    "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e02",
+                    "push to main",
+                    session("Elsewhere"),
+                );
+                send("5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e03", "now lint it", None);
+            },
+        );
+        assert_eq!(
+            *wanted.lock().unwrap(),
+            ["run the tests", "", "", "now lint it"]
+        );
     }
 
     #[test]
@@ -10098,7 +10303,17 @@ pub(crate) mod tests {
             };
             *before_restart = true;
         }
-        moving::replay(&bench.sessions, "int-bench", M1, "next", &[], None, None).unwrap();
+        moving::replay(
+            &bench.sessions,
+            "int-bench",
+            M1,
+            "next",
+            &[],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let machine = bench.live.machine.lock().unwrap();
         assert!(machine.tracker.restored("p-build").is_some());
     }
@@ -10148,9 +10363,17 @@ pub(crate) mod tests {
             bench.live.take(&format!("start {M1}"));
             match first {
                 None => bench.send(M2, "next"),
-                at => {
-                    moving::replay(&bench.sessions, "int-bench", M2, "next", &[], None, at).unwrap()
-                }
+                at => moving::replay(
+                    &bench.sessions,
+                    "int-bench",
+                    M2,
+                    "next",
+                    &[],
+                    None,
+                    at,
+                    None,
+                )
+                .unwrap(),
             }
             bench.live.take("permission build");
             let mut sent = None;

@@ -3,7 +3,7 @@
   import type { Conversation, Request } from "$lib/conversation.svelte";
   import type { IntegratedEventBody, PermissionOffer } from "$lib/core";
   import { cut, leftOut, long, type Asker, type RequestAnswers } from "$lib/requestAsk";
-  import { effect } from "$lib/permissionRules";
+  import { effect, reviewerModel } from "$lib/permissionRules";
   import { aboutOf } from "$lib/subagents";
   import {
     address,
@@ -700,8 +700,10 @@
     {#if asked.review || asked.readsOnly || away.some((each) => !(headAway && each.path === what.object)) || runsIn || asked.description || command !== null || cutHead || lines_ !== null || full !== null}
     <div class="body">
     {#if asked.review}
-      <p class="policy-reason" data-testid="policy-reason">{asked.review.reason}</p>
-      <p class="policy-context" data-testid="policy-context">{[asked.review.project, asked.review.branch, "No model call"].filter(Boolean).join(" · ")}</p>
+      <p class="policy-reason" data-testid="policy-reason"><Plain text={asked.review.reason} /></p>
+      <p class="policy-context" data-testid="policy-context"><Plain
+          text={[asked.review.project, asked.review.branch, asked.review.reviewed ? `Reviewer: ${reviewerModel(asked.review.reviewed)}` : "No model call"].filter(Boolean).join(" · ")}
+        /></p>
     {:else if asked.readsOnly}
       <p class="reads-only" data-testid="permission-reads-only">
         <span class="lock"><Icon name="lock" size={12} /></span>This session reads only. Allowing this lets it change files.

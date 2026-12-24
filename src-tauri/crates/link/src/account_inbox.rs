@@ -10,21 +10,26 @@ use crate::{
         wire::*,
     },
     account_phone::keys,
-    account_records::{Project, Reader},
+    account_records::{Project, Reader, Synced},
     account_signin::{phone::SKEW, Client},
     account_store,
     relay_client::{load_removals, removals_path},
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{ErrorKind, Write},
     path::Path,
 };
 
+mod not_sent;
 mod registration;
-pub use registration::{maintain, maintain_with_publish, unregister, Registration};
+pub use not_sent::{NotSent, Why};
+pub use registration::{
+    maintain, maintain_for, maintain_with_publish, unregister, PushTarget, Registration,
+};
 
 pub const FILE: &str = "inbox.json";
 const WINDOW: u64 = 900;
@@ -37,6 +42,14 @@ pub struct Delivery {
     pub details: Option<serde_json::Value>,
     destination: Option<serde_json::Value>,
     pub show: Option<(Id, u64)>,
+    /// Messages a computer says will reach no agent, each told once. Not
+    /// all are of this phone, nor does its user want to hear of each.
+    pub not_sent: Vec<NotSent>,
+    /// Complete listing after a successful sync, including events that
+    /// the system may have displayed without running the app.
+    pub waiting: Option<Vec<Id>>,
+    /// A periodic listing found an envelope that needs fresh checks.
+    pub changed: bool,
     pub cancel: Vec<Id>,
     pub clear: bool,
     pub retry: bool,
@@ -94,6 +107,17 @@ impl Choices {
             })
             && self.projects.values().all(Vec::is_empty)
             && ![self.question, self.permission, self.finished].contains(&Some(false))
+    }
+    /// Whether the phone wants to hear that a message for a session of
+    /// `host`, in the project `own`, was not sent. There is no switch of its
+    /// own for these. A project that is not known may be one switched off.
+    fn takes_not_sent(&self, own: Option<&Project>, host: &Id) -> bool {
+        let host = host.to_string();
+        let off = self.projects.get(&host).filter(|off| !off.is_empty());
+        let muted = off.is_some_and(|off| {
+            own.is_none_or(|project| project.ids.iter().any(|id| off.contains(id)))
+        });
+        self.on && !self.machines.contains(&host) && !muted
     }
     fn takes(&self, projects: &[Project], body: &NotificationContent) -> bool {
         let host = body.host.to_string();
@@ -186,6 +210,7 @@ impl Cache {
     }
     fn refresh(
         &mut self,
+        recheck: bool,
         client: &Client,
         api: &Api,
         wake: Option<Id>,
@@ -203,6 +228,29 @@ impl Cache {
         for id in expired {
             self.end(id, now, out)
         }
+        // A periodic withdrawal check can reuse the verified envelopes.
+        // Taps, changed preferences and new events still get full checks.
+        let listed = if recheck {
+            let batch = self.fetch(api, None, now, out)?;
+            if batch.iter().all(|e| {
+                self.events.get(&e.id) == Some(e)
+                    || self.ended.contains_key(&e.id)
+                    || e.state != NotificationState::Waiting
+                    || e.expires <= now
+            }) {
+                for event in batch {
+                    if self.events.contains_key(&event.id)
+                        && (event.state != NotificationState::Waiting || event.expires <= now)
+                    {
+                        self.end(event.id, now, out);
+                    }
+                }
+                return Ok(());
+            }
+            Some(batch)
+        } else {
+            None
+        };
         let account = api.account()?;
         if account.id != self.account || !account.notifications.is_some_and(|c| c.is_available()) {
             self.available = false;
@@ -216,8 +264,13 @@ impl Cache {
             out.clear = true;
             return Ok(());
         };
-        let batch = self.fetch(api, wake, now, out)?;
-        self.verify(client, api, &choices, batch, wake, out)
+        let batch = match listed {
+            Some(batch) => batch,
+            None => self.fetch(api, wake, now, out)?,
+        };
+        self.verify(client, api, &choices, batch, wake, out)?;
+        out.changed = recheck;
+        Ok(())
     }
 
     fn fetch(
@@ -334,6 +387,18 @@ impl Cache {
                 open_notification(held.epoch_keys()?, &self.account, &id, &host, s.as_slice()).ok()
             });
             let now = client.phone_now();
+            let not_sent = body
+                .as_ref()
+                .filter(|b| b.host == host && b.expires > now)
+                .and_then(NotSent::read);
+            if let Some(not_sent) = not_sent {
+                // Its own notice is the phone's to show, under the
+                // message's id, so nothing stands under this one. The
+                // choices are asked as that is made.
+                self.end(id, now, out);
+                out.not_sent.push(not_sent);
+                continue;
+            }
             let mut expires = event.expires;
             let take = match body.as_ref() {
                 Some(b) if b.host != host || b.expires <= now => false,
@@ -426,6 +491,14 @@ fn place<'a>(account: &'a Id, id: &'a str) -> RecordPlace<'a> {
 
 /// Local choices share the inbox lock, account binding and atomic replacement.
 pub fn settings(client: &Client, save: Option<Choices>) -> Result<serde_json::Value, Error> {
+    settings_for(client, save, PushTarget::Firebase)
+}
+
+pub fn settings_for(
+    client: &Client,
+    save: Option<Choices>,
+    target: PushTarget,
+) -> Result<serde_json::Value, Error> {
     let (held, api, device) = client.account_snapshot()?;
     let path = client.store().folder().join(FILE);
     let mut cache = Cache::load(&path, *held.id(), device).map_err(|_| Error::Invalid("inbox"))?;
@@ -441,7 +514,7 @@ pub fn settings(client: &Client, save: Option<Choices>) -> Result<serde_json::Va
         cache.unsupported = account
             .notifications
             .as_ref()
-            .is_some_and(|c| !registration::supported(c));
+            .is_some_and(|c| !target.supported(c));
         if !cache.available {
             if path.exists() {
                 cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
@@ -509,6 +582,12 @@ pub fn destination(client: &Client, id: Id) -> serde_json::Value {
     {
         return serde_json::json!("expired");
     }
+    apple_destination(client, id)
+}
+
+/// iOS can display a push without starting Chord. There is no local
+/// receipt to require. Only a fresh, verified event can supply the route.
+pub fn apple_destination(client: &Client, id: Id) -> serde_json::Value {
     let out = receive(client, Some(id));
     if out.retry {
         return serde_json::json!("unavailable");
@@ -534,9 +613,103 @@ pub(crate) fn enabled(client: &Client) -> bool {
         .is_some_and(|c| c.on)
 }
 
+/// What notices of messages that were not sent may say. The devices, the
+/// records and the choices are each read once for all of them.
+pub struct Sessions {
+    client: Client,
+    held: account_store::Account,
+    choices: Choices,
+    records: Synced,
+    /// What the account calls its machines, asked with the first notice.
+    names: OnceCell<BTreeMap<Id, String>>,
+}
+
+impl Sessions {
+    /// An error is one of reading them, which may work later.
+    pub fn read(client: &Client) -> Result<Self, Error> {
+        let held = current(client)?;
+        let path = client.store().folder().join(FILE);
+        let device = held.device().ok_or(Error::NotSignedIn)?;
+        let cache = Cache::load(&path, *held.id(), *device).map_err(|_| Error::Invalid("inbox"))?;
+        let choices = match cache.local {
+            Some(_) if cache.available => cache.saved(&held)?.choices,
+            _ => Choices::default(),
+        };
+        let records = Reader::new(client.clone()).read();
+        Ok(Self {
+            client: client.clone(),
+            records: records.map_err(|_| Error::Invalid("records"))?,
+            held,
+            choices,
+            names: OnceCell::new(),
+        })
+    }
+
+    /// What the notice of a message to the session `token` of `host` may say
+    /// besides why it was not sent, or `None` where the phone's choices want
+    /// no notice of it. It goes without the machine's name where the account
+    /// does not tell that now.
+    pub fn of(&self, host: &Id, token: &str) -> Option<serde_json::Value> {
+        let mut sessions = self.records.sessions.iter();
+        let session = sessions.find(|s| s.home == *host && s.token == token);
+        let mut projects = self.records.projects.iter();
+        let project = session.and_then(|s| projects.find(|p| p.id == s.project));
+        if !self.choices.takes_not_sent(project, host) {
+            return None;
+        }
+        Some(serde_json::json!({
+            "title": session.map(|s| &s.title), "harness": session.and_then(|s| s.harness.as_ref()),
+            "name": self.names.get_or_init(|| self.named().unwrap_or_default()).get(host),
+            "project": project.map(|p| &p.name)
+        }))
+    }
+
+    fn named(&self) -> Option<BTreeMap<Id, String>> {
+        let (_, api, _) = self.client.account_snapshot().ok()?;
+        let devices = api.asking_once().devices().ok()?;
+        let keys = self.held.epoch_keys()?;
+        let names = devices.devices.iter().filter_map(|device| {
+            let label = device.label.as_slice();
+            Some((
+                device.id,
+                open_label(keys, self.held.id(), &device.id, label).ok()?,
+            ))
+        });
+        Some(names.collect())
+    }
+}
+
 /// Run under the phone's account operation lock through application of the
 /// returned actions. A missing wake means a silent reconciliation.
 pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
+    receive_keeping(client, wake, |_| true)
+}
+
+/// The same, where `keeps` writes down the messages that were not sent.
+/// Their events are only over once it answers true, so that a process that
+/// ends in between hears of them again.
+pub fn receive_keeping(
+    client: &Client,
+    wake: Option<Id>,
+    keeps: impl Fn(&[NotSent]) -> bool,
+) -> Delivery {
+    receive_inner(client, wake, false, false, &keeps)
+}
+
+/// A foreground Apple push already contains the fixed alert. A failed
+/// lookup can still show it unless the phone knows to suppress it. Messages
+/// that were not sent have no notice there, and their events end unsaid.
+pub fn apple_delivery(client: &Client, wake: Option<Id>, periodic: bool) -> Delivery {
+    receive_inner(client, wake, true, periodic && wake.is_none(), &|_| true)
+}
+
+fn receive_inner(
+    client: &Client,
+    wake: Option<Id>,
+    apple: bool,
+    periodic: bool,
+    keeps: &dyn Fn(&[NotSent]) -> bool,
+) -> Delivery {
     let mut out = Delivery::default();
     let path = client.store().folder().join(FILE);
     let mut run = || -> Result<(), Error> {
@@ -550,7 +723,41 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
         if wake.is_none() && (!cache.available || !cache.choices(&record).is_some_and(|c| c.on)) {
             return Ok(());
         }
-        match cache.refresh(client, &api.asking_once(), wake, &mut out) {
+        if let Some(id) = wake.filter(|_| apple) {
+            let choices = cache.choices(&record);
+            let mut silent =
+                cache.ended.contains_key(&id) || choices.as_ref().is_some_and(|c| !c.on);
+            if let Some(event) = cache.events.get(&id) {
+                let now = client.phone_now();
+                silent |= event.expires <= now || event.created.saturating_add(WINDOW) <= now;
+                if let Some(body) = event
+                    .sealed
+                    .as_ref()
+                    .and_then(|sealed| {
+                        open_notification(
+                            record.epoch_keys()?,
+                            record.id(),
+                            &id,
+                            &event.host,
+                            sealed.as_slice(),
+                        )
+                        .ok()
+                    })
+                    .filter(|body| {
+                        body.version == NOTIFICATION_CONTENT_VERSION && body.host == event.host
+                    })
+                {
+                    silent |= body.expires <= now
+                        || choices.as_ref().is_some_and(|c| !c.takes(&[], &body));
+                    out.identify(&body);
+                }
+            }
+            if silent {
+                out.cancel.push(id);
+                return Ok(());
+            }
+        }
+        match cache.refresh(periodic, client, &api.asking_once(), wake, &mut out) {
             Ok(()) => (),
             Err(Error::NotFound) => {
                 cache.available = false;
@@ -600,10 +807,18 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
         if current.id() != record.id() || current.device() != Some(&device) {
             return Err(Error::SessionChanged);
         }
-        cache.save(&path).map_err(|_| Error::Invalid("inbox"))
+        if !out.not_sent.is_empty() && !keeps(&out.not_sent) {
+            return Err(Error::Invalid("messages not sent"));
+        }
+        cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
+        if wake.is_none() && !out.retry && !out.clear {
+            out.waiting = Some(cache.events.keys().copied().collect());
+        }
+        Ok(())
     };
     if let Err(e) = run() {
         out.show = None;
+        out.not_sent.clear();
         out.details = None;
         out.destination = None;
         if matches!(
@@ -618,6 +833,11 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
             let _ = fs::remove_file(path.with_extension("json.partial"));
         } else {
             out.retry = true
+        }
+    }
+    if apple && out.retry && !out.clear {
+        if let Some(id) = wake.filter(|id| !out.cancel.contains(id)) {
+            out.show.get_or_insert((id, WINDOW));
         }
     }
     out

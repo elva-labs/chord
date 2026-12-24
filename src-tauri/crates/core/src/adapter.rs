@@ -20,6 +20,7 @@ use crate::claude_harness::CLAUDE_CODE_HARNESS;
 use crate::claude_judge::{catalogue as claude_catalogue, CLAUDE_CODE_JUDGE};
 use crate::cmd_shim;
 use crate::codex_harness::CODEX_HARNESS;
+use crate::codex_models::{catalogue as codex_catalogue, CodexModels};
 use crate::env::find_on_path;
 
 /// What an agent can and cannot do. Be honest here: a pane greys itself out
@@ -1011,7 +1012,11 @@ pub trait Harness: Send + Sync {
     }
 
     /// Exact invocation ids, including those outside the goal judge's shortlist.
-    fn reviewer_models(&self, ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
+    fn reviewer_models(
+        &self,
+        ctx: &crate::models::ModelsCtx,
+        _cancel: &crate::short_lived::Cancel,
+    ) -> Result<Vec<String>, String> {
         Ok(self
             .models()
             .ok_or("no model catalogue")?
@@ -1025,6 +1030,19 @@ pub trait Harness: Send + Sync {
     /// Login overrides that must not follow a review into a named account.
     fn reviewer_login_vars(&self) -> &[&str] {
         &[]
+    }
+
+    /// Whose login and which settings a review runs on, besides the
+    /// variables. It stays the same as a login renews itself. Only a digest
+    /// of it is kept.
+    fn reviewer_login(&self, _ctx: &AccountCtx<'_>) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+
+    /// The login to which the user can grant automatic review. A
+    /// credential file alone need not identify the signed-in account.
+    fn reviewer_account(&self, _ctx: &AccountCtx<'_>) -> Option<serde_json::Value> {
+        None
     }
 
     fn profiles(&self) -> Option<&dyn crate::profiles::Profiles> {
@@ -1831,6 +1849,84 @@ pub(crate) fn name_session(command: &mut CommandBuilder, ctx: &LaunchCtx) {
     }
 }
 
+// Both the shell and user settings can direct a review to a provider.
+fn claude_provider_var(name: &str) -> bool {
+    let key = name.to_ascii_uppercase();
+    if SESSION_SCOPED.contains(&key.as_str()) {
+        return false;
+    }
+    matches!(
+        key.as_str(),
+        "ALL_PROXY"
+            | "HTTPS_PROXY"
+            | "HTTP_PROXY"
+            | "NO_PROXY"
+            | "CLAUDE_CODE_USE_BEDROCK"
+            | "CLAUDE_CODE_USE_VERTEX"
+            | "CLAUDE_CODE_USE_FOUNDRY"
+            | "CLAUDE_CODE_CLIENT_CERT"
+            | "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE"
+    ) || [
+        "AWS_",
+        "GOOGLE_",
+        "GCLOUD_",
+        "CLOUDSDK_",
+        "CLOUD_ML_",
+        "VERTEX_",
+        "AZURE_",
+        "BEDROCK_",
+        "GCP_",
+        "FOUNDRY_",
+        "CLAUDE_CODE_OAUTH_",
+        "CLAUDE_CODE_SKIP_",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
+        || (key.starts_with("ANTHROPIC_") || key.starts_with("CLAUDE_CODE_"))
+            && [
+                "_URL",
+                "_HOST",
+                "_ENDPOINT",
+                "_TOKEN",
+                "_TOKEN_FILE",
+                "_KEY_FILE_DESCRIPTOR",
+                "_KEY",
+                "_HEADERS",
+                "_REGION",
+                "_RESOURCE",
+                "_PROJECT_ID",
+                "_CREDENTIALS",
+                "_AUTH",
+            ]
+            .iter()
+            .any(|suffix| key.ends_with(suffix))
+}
+
+// A file being rewritten cannot establish that the account changed.
+fn claude_provider_settings(dir: &Path) -> Option<Map<String, Value>> {
+    let bytes = match std::fs::read(dir.join("settings.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Map::new()),
+        Err(_) => return None,
+    };
+    let mut settings: Map<String, Value> = serde_json::from_slice(&bytes).ok()?;
+    if let Some(env) = settings.get_mut("env") {
+        env.as_object_mut()?
+            .retain(|key, _| claude_provider_var(key));
+    }
+    settings.retain(|key, value| match key.as_str() {
+        "env" => value.as_object().is_some_and(|vars| !vars.is_empty()),
+        "apiKeyHelper"
+        | "awsAuthRefresh"
+        | "awsCredentialExport"
+        | "gcpAuthRefresh"
+        | "forceLoginMethod"
+        | "forceLoginOrgUUID" => true,
+        _ => false,
+    });
+    Some(settings)
+}
+
 impl Harness for ClaudeCode {
     fn carry(&self) -> Option<&dyn crate::carry::Carry> {
         Some(self)
@@ -1844,12 +1940,49 @@ impl Harness for ClaudeCode {
         Some(&CLAUDE_CODE_JUDGE)
     }
 
-    fn reviewer_models(&self, ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
-        claude_catalogue(ctx)
+    fn reviewer_models(
+        &self,
+        ctx: &crate::models::ModelsCtx,
+        cancel: &crate::short_lived::Cancel,
+    ) -> Result<Vec<String>, String> {
+        claude_catalogue(ctx, cancel)
     }
 
     fn reviewer_login_vars(&self) -> &[&str] {
         &CLAUDE_SIGNED_IN_VARS
+    }
+
+    fn reviewer_login(&self, ctx: &AccountCtx<'_>) -> serde_json::Value {
+        let dir = crate::account::harness_dir(&CLAUDE_CODE_HARNESS, ctx.home, None, ctx.vars);
+        let state = read_json(&claude_state(ctx.home, ctx.vars));
+        let account = &state["oauthAccount"];
+        let destination: std::collections::BTreeMap<_, _> = ctx
+            .vars
+            .iter()
+            .filter(|(name, _)| claude_provider_var(name))
+            .collect();
+        serde_json::json!({
+            "account":account["accountUuid"],
+            "organization":account["organizationUuid"],
+            "destination":destination,
+            "email":account["emailAddress"],
+            "settings":claude_provider_settings(&dir),
+        })
+    }
+
+    fn reviewer_account(&self, ctx: &AccountCtx<'_>) -> Option<serde_json::Value> {
+        let login = self.reviewer_login(ctx);
+        let identified = ["account", "email"]
+            .into_iter()
+            .any(|at| login[at].as_str().is_some_and(|id| !id.is_empty()));
+        let supplied = [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ]
+        .iter()
+        .any(|name| ctx.vars.get(*name).is_some_and(|v| !v.is_empty()));
+        ((identified || supplied) && !login["settings"].is_null()).then_some(login)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -2031,6 +2164,18 @@ fn own_default<'a>(ctx: &LaunchCtx<'a>) -> LaunchCtx<'a> {
     }
 }
 
+/// A change detector only. These claims are not authenticated.
+fn reviewer_member(token: &serde_json::Value) -> Option<String> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let body = token.as_str()?.split('.').nth(1)?;
+    let claims: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).ok()?).ok()?;
+    let auth = &claims["https://api.openai.com/auth"];
+    ["chatgpt_user_id", "user_id"]
+        .into_iter()
+        .find_map(|k| auth[k].as_str().filter(|s| !s.is_empty()).map(String::from))
+}
+
 impl Harness for Codex {
     fn carry(&self) -> Option<&dyn crate::carry::Carry> {
         Some(self)
@@ -2044,8 +2189,44 @@ impl Harness for Codex {
         Some(&crate::codex_judge::CODEX_JUDGE)
     }
 
+    fn reviewer_models(
+        &self,
+        ctx: &crate::models::ModelsCtx,
+        cancel: &crate::short_lived::Cancel,
+    ) -> Result<Vec<String>, String> {
+        Ok(codex_catalogue(ctx, Some(cancel.clone()))?
+            .models
+            .into_iter()
+            .map(|m| m.value)
+            .collect())
+    }
+
     fn reviewer_login_vars(&self) -> &[&str] {
         &["OPENAI_API_KEY", "CODEX_API_KEY"]
+    }
+
+    fn reviewer_login(&self, ctx: &AccountCtx<'_>) -> serde_json::Value {
+        let dir = crate::account::harness_dir(&CODEX_HARNESS, ctx.home, None, ctx.vars);
+        let login = read_json(&dir.join("auth.json"));
+        serde_json::json!({
+            "mode":login["auth_mode"],
+            "key":login["OPENAI_API_KEY"],
+            "account":login["tokens"]["account_id"],
+            "member":reviewer_member(&login["tokens"]["id_token"]),
+            "destination":ctx.vars.get("OPENAI_BASE_URL"),
+        })
+    }
+
+    fn reviewer_account(&self, ctx: &AccountCtx<'_>) -> Option<serde_json::Value> {
+        let login = self.reviewer_login(ctx);
+        let identified = login["key"].as_str().is_some_and(|key| !key.is_empty())
+            || (login["member"].is_string()
+                && login["account"].as_str().is_some_and(|id| !id.is_empty()));
+        let supplied = self
+            .reviewer_login_vars()
+            .iter()
+            .any(|name| ctx.vars.get(*name).is_some_and(|v| !v.is_empty()));
+        (identified || supplied).then_some(login)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -2092,7 +2273,7 @@ impl Harness for Codex {
     }
 
     fn models(&self) -> Option<&dyn crate::models::Models> {
-        Some(&crate::codex_models::CodexModels)
+        Some(&CodexModels)
     }
 
     fn profiles(&self) -> Option<&dyn crate::profiles::Profiles> {
@@ -2667,8 +2848,20 @@ fn claude_signed_in(
     {
         return true;
     }
-    records_account(&crate::claude_install::claude_json(home, None, vars))
-        || keychain(CLAUDE_KEYCHAIN)
+    records_account(&claude_state(home, vars)) || keychain(CLAUDE_KEYCHAIN)
+}
+
+/// The file Claude Code records its login in.
+fn claude_state(home: &Path, vars: &HashMap<String, String>) -> PathBuf {
+    crate::claude_install::claude_json(home, None, vars)
+}
+
+/// A file's JSON, null where there is none to read.
+fn read_json(path: &Path) -> serde_json::Value {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// Whether Claude Code's state file records an account. The file is read as

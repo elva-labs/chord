@@ -74,6 +74,8 @@ mod asks;
 mod config;
 #[path = "acp_permissions.rs"]
 mod permissions;
+#[path = "acp_review.rs"]
+mod review;
 #[path = "acp_reviewer.rs"]
 pub(crate) mod reviewer;
 
@@ -726,12 +728,29 @@ enum Check {
     Retry(std::time::Instant),
     Expired,
     Refresh,
+    /// Its review ended.
+    Reviewed,
+    /// What it was reviewed by may have changed. It waits no longer than
+    /// the review would have.
+    Reassess(std::time::Instant),
+}
+
+impl Check {
+    /// Whether the request waits for no other tool any more.
+    fn last(self) -> bool {
+        matches!(self, Check::Expired | Check::Reviewed | Check::Reassess(_))
+    }
 }
 
 enum WaitFor {
     Input,
     Progress(Option<std::time::Instant>),
     Writers(HashSet<String>),
+    /// A reviewer, asked about this evidence.
+    Review(
+        Box<crate::review_worker::Running>,
+        Box<permissions::Evidence>,
+    ),
 }
 
 struct WaitingInput {
@@ -747,6 +766,10 @@ struct AcpDriver {
     now: Box<dyn Fn() -> std::time::Instant + Send>,
     cancel_by: Option<std::time::Instant>,
     waiting: Vec<WaitingInput>,
+    desk: std::cell::RefCell<crate::review_worker::Desk>,
+    settled: std::cell::RefCell<Option<review::Settled>>,
+    /// The calls whose rows say that a reviewer checks them.
+    checking: std::collections::BTreeSet<String>,
     reassert_by: Option<std::time::Instant>,
     /// Validated cards in arrival order. Their requests count against ASKED_KEEP.
     paused: Vec<(String, Event)>,
@@ -896,7 +919,10 @@ impl AcpDriver {
             policy: launch.policy,
             now: Box::new(std::time::Instant::now),
             cancel_by: None,
+            checking: Default::default(),
             waiting: Vec::new(),
+            desk: Default::default(),
+            settled: Default::default(),
             reassert_by: None,
             paused: Vec::new(),
             registry: launch.registry.clone(),
@@ -1134,6 +1160,7 @@ impl AcpDriver {
         self.told = Some(self.settings());
         if let Some(tools) = self.profile.own_tools.filter(|_| self.toolless) {
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: tools.without.to_string(),
             });
@@ -1201,6 +1228,7 @@ impl AcpDriver {
         match (current, standing, holds) {
             (Some(current), Some(standing), Some(holds)) if standing <= holds => {
                 out.events.push(Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: format!(
                         "{label} is in {} mode, not in {} mode, which Chord holds this session to, since {why}. It allows less, so the session goes on in it.",
@@ -1294,6 +1322,8 @@ impl AcpDriver {
         };
         self.policy = Some(selection);
         self.reads_only = on;
+        self.reassess();
+        self.prepare_review();
         Ok(match request {
             Some((line, id)) => Sending::Request {
                 line,
@@ -1401,6 +1431,7 @@ impl AcpDriver {
             Why::Opening => {
                 if let Some(error) = error {
                     out.events.push(Event::Notice {
+                        reviewer_outage: None,
                         level: NoticeLevel::Warning,
                         message: format!(
                             "{label} did not take the {} Chord holds this session to: {}",
@@ -1440,6 +1471,7 @@ impl AcpDriver {
                 if let Some(error) = error {
                     self.unheld = true;
                     out.events.push(Event::Notice {
+                        reviewer_outage: None,
                         level: NoticeLevel::Warning,
                         message: format!(
                             "{label} could not be put back in the mode that keeps this session reading only: {}. Chord stopped the turn, and sends {label} nothing until reading only is turned off or it is back in that mode.",
@@ -1581,6 +1613,7 @@ impl AcpDriver {
                 out.again = Some(timeout);
                 out.writes.push(line);
                 out.events.push(Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: format!(
                         "Restoring required native mode {target:?}. Approvals are paused."
@@ -1598,6 +1631,7 @@ impl AcpDriver {
                         if let Some((line, _)) = self.set(Setting::Mode, held, Why::HeldBack) {
                             out.writes.push(line);
                             out.events.push(Event::Notice {
+                            reviewer_outage: None,
                             level: NoticeLevel::Warning,
                             message: format!(
                                 "{} left the mode that keeps this session reading only, so Chord puts it back.",
@@ -1661,6 +1695,7 @@ impl AcpDriver {
         if self.raised.as_deref() != Some(mode.id.as_ref()) {
             self.raised = Some(mode.id.to_string());
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: format!(
                     "{} switched itself to {} mode, which allows more than {} mode, which Chord holds this session to. Chord keeps {} mode for when the session goes on.",
@@ -1774,6 +1809,7 @@ impl AcpDriver {
             let mut events = vec![Event::ReadsOnly { on }];
             if on {
                 events.push(Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: format!(
                         "{label} offers no {mode:?} mode, so reading only holds only by refusing the edits it asks to make."
@@ -2020,6 +2056,7 @@ impl AcpDriver {
             && !guarded();
         if held && !self.unheld_told {
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: format!(
                     "The team's run holds handing the work over, and in this mode {} runs commands without asking, so Chord cannot hold a push back. Switch to a mode that asks first to have it held.",
@@ -2043,6 +2080,7 @@ impl AcpDriver {
     /// Lets go of what permissions hold of a turn's calls once it is over.
     fn forget_turn_calls(&mut self) {
         self.cancel_by = None;
+        self.desk.get_mut().turn_over();
         self.requested.clear();
         self.writers.clear();
         self.finished.clear();
@@ -2083,6 +2121,7 @@ impl AcpDriver {
         };
         if self.refusals > 1 {
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: format!(
                     "Chord turned down {} more requests of {}'s in this turn.",
@@ -2166,6 +2205,7 @@ impl AcpDriver {
         if let Some((home, token)) = &self.run {
             crate::run::turn_began(home, token);
         }
+        self.prepare_review();
         let (line, id) = self.rpc.request(
             "session/prompt",
             json!({ "sessionId": session, "prompt": prompt }),
@@ -2511,6 +2551,36 @@ impl AcpDriver {
                     .then(|| (request.clone(), !contradicts))
             })
             .collect();
+        // A request that waits has no card to replace: it is judged again
+        // from the start, by what is known then.
+        let doubted: Vec<_> = self
+            .waiting
+            .iter()
+            .filter(|w| {
+                let of = text(&w.params["sessionId"]);
+                w.params["toolCall"]["toolCallId"] == update["toolCallId"]
+                    && (session.is_none() || of.is_none() || foreign && of == session)
+            })
+            .filter(|w| {
+                let before = match &w.reason {
+                    WaitFor::Review(_, asked) => (**asked).clone(),
+                    _ => {
+                        let mut evidence = text(&update["toolCallId"])
+                            .and_then(|id| self.open_call(&id)?.evidence.as_deref().cloned())
+                            .unwrap_or_default();
+                        evidence.observe(&w.params["toolCall"]);
+                        evidence
+                    }
+                };
+                let mut evidence = before.clone();
+                evidence.observe(update);
+                ended || evidence.input_changed || evidence.input() != before.input()
+            })
+            .map(|w| w.id.clone())
+            .collect();
+        for id in doubted {
+            self.withdrawn(&json!({ "requestId": id }), out);
+        }
         for (request, replace) in changed {
             if replace {
                 self.replace_card(request, out);
@@ -2543,13 +2613,22 @@ impl AcpDriver {
         if let Some(error) = call.took(update) {
             let call = self.left.remove(id).expect("the call");
             self.finished.insert(id.to_owned());
-            self.writers.remove(&Some(id.to_owned()));
+            self.ran(id, &call);
             out.events.push(finished(id, &call, error));
             self.reconsider(id, false, out);
         } else if self.policy.is_some() {
             self.reconsider(id, true, out);
         }
         true
+    }
+
+    /// A call finished. One that may have changed something leaves no
+    /// earlier verdict to be used again.
+    fn ran(&mut self, id: &str, call: &Call) {
+        let writer = self.writers.remove(&Some(id.to_owned())).is_some();
+        if writer || !(call.read_only_tool || self.requested.contains(id)) {
+            self.desk.get_mut().changed();
+        }
     }
 
     fn subagent_open(&self) -> bool {
@@ -2585,6 +2664,7 @@ impl AcpDriver {
         {
             call.warned_subagent = true;
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message:
                     "Chord did not approve this subagent. Its actions can run without asking Chord."
@@ -2601,7 +2681,7 @@ impl AcpDriver {
         if self.cancel_by.is_some() && !self.subagent_open() {
             self.cancel_by = None;
         }
-        self.writers.remove(&Some(id.clone()));
+        self.ran(&id, &call);
         self.finished.insert(id.clone());
         self.reconsider(&id, false, out);
         out.events.push(finished(&id, &call, error));
@@ -2709,6 +2789,7 @@ impl AcpDriver {
         out.writes.push(line);
         if self.refusals == 0 {
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: why,
             });
@@ -2931,6 +3012,7 @@ impl AcpDriver {
                             })
                 }
                 WaitFor::Writers(ids) => !input && ids.contains(id),
+                WaitFor::Review(_, asked) => self.review_moved(id, input, &w.params, asked),
             } {
                 ready.push(w);
             } else {
@@ -2938,12 +3020,16 @@ impl AcpDriver {
             }
         }
         for w in ready {
-            let check = if matches!(w.reason, WaitFor::Writers(_)) {
-                Check::Retry(w.deadline)
-            } else {
-                Check::InputReady
+            let check = match w.reason {
+                WaitFor::Writers(_) => Check::Retry(w.deadline),
+                WaitFor::Review(running, _) => {
+                    self.desk.get_mut().reassessing = Some(running.pin.clone());
+                    Check::Reassess(w.deadline)
+                }
+                _ => Check::InputReady,
             };
             self.judge_permission(w.id, &w.params, out, check);
+            self.desk.get_mut().reassessing = None;
         }
     }
 
@@ -2952,6 +3038,7 @@ impl AcpDriver {
         let label = self.profile.label;
         use crate::conversation_policy::{Decision as Record, Outcome, Review, Rule};
         let started = std::time::Instant::now();
+        let began = (self.now)();
         let call = &params["toolCall"];
         let call_id = text(&call["toolCallId"]);
         let foreign = self.foreign(params);
@@ -2968,6 +3055,7 @@ impl AcpDriver {
                         rule,
                         targets,
                         elapsed_ms: started.elapsed().as_millis() as u64,
+                        review: None,
                     },
                 });
             }
@@ -3081,6 +3169,7 @@ impl AcpDriver {
                 crate::run::refused(home, token);
             }
             record(out, Outcome::Refused, Rule::Gate, vec![]);
+            self.desk.borrow_mut().changed();
             self.turn_down(acp_rpc::answer(&id, options.refusal()), held, out);
             return;
         }
@@ -3150,8 +3239,8 @@ impl AcpDriver {
             let (blockers, announced) = self.overlaps(&p.call, &snapshot);
             let overlap = !blockers.is_empty()
                 || self.writers.contains_key(&None)
-                || announced && check == Check::Expired;
-            let probe = announced && !matches!(check, Check::Expired | Check::Refresh);
+                || announced && check.last();
+            let probe = announced && !check.last() && check != Check::Refresh;
             if (overlap || probe)
                 && !incomplete
                 && !reused
@@ -3222,7 +3311,56 @@ impl AcpDriver {
             p.fingerprints = snapshot.fingerprints();
             p.may_write = snapshot.may_write();
             let (rule, paths) = snapshot.summary(&self.project);
+            let mut reviewed = review::Review::Rules;
+            if decision == Decision::Review
+                && state.effective == crate::conversation_policy::Policy::Auto
+                && !p.evidence.input_changed
+                && !self.awaiting_hold()
+                && !overlap
+                && !announced
+                && !reused
+                && check != Check::Refresh
+                && self.asked.len() + self.waiting.len() < ASKED_KEEP
+            {
+                if let Some(allow) = options.answer(Choice::Allow) {
+                    reviewed = self.consult(&p, &snapshot, check, began, out);
+                    match reviewed {
+                        review::Review::Wait(running) => {
+                            self.waiting.push(WaitingInput {
+                                deadline: running.since + crate::review_worker::LIMIT,
+                                reason: WaitFor::Review(running, Box::new(p.evidence)),
+                                id,
+                                params: params.clone(),
+                            });
+                            return;
+                        }
+                        review::Review::Allow(by, running) => {
+                            // Dependencies are read once more, as for the rules' own yes.
+                            let (still, now) = self.assess(&p);
+                            let same =
+                                still == Decision::Review && now.fingerprints() == p.fingerprints;
+                            let took = (self.now)().saturating_duration_since(running.since);
+                            let lapsed = if same {
+                                self.lapsed(&running)
+                            } else {
+                                Some(review::CHANGED)
+                            };
+                            let Some(why) = lapsed else {
+                                record(out, Outcome::Allowed, rule, paths);
+                                review::attribute(out, by, took);
+                                self.desk.get_mut().changed();
+                                self.writers.insert(p.call.clone(), None);
+                                out.writes.push(acp_rpc::answer(&id, allow));
+                                return;
+                            };
+                            reviewed = review::Review::Ask(why.into(), None);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             if let Decision::Refuse(reason) = decision {
+                self.desk.borrow_mut().changed();
                 record(
                     out,
                     Outcome::Refused,
@@ -3289,6 +3427,14 @@ impl AcpDriver {
                     _ => "Chord could not approve this request under the current rules.",
                 }
             };
+            let (reason, reviewed) = match reviewed {
+                review::Review::Ask(why, by) => (why, by),
+                _ => (reason.to_string(), None),
+            };
+            if let Some((by, took)) = &reviewed {
+                record(out, Outcome::Asked, rule, paths);
+                review::attribute(out, by.clone(), *took);
+            }
             review = Some(Box::new(Review {
                 mode_label: state.effective.label(),
                 reason,
@@ -3302,6 +3448,7 @@ impl AcpDriver {
                     .into_owned(),
                 branch: crate::git::branch(&self.project),
                 harness: label.into(),
+                reviewed: reviewed.map(|(by, _)| by),
             }));
             pending = Some(p);
         } else if let Some(allow) = self.approved(call, foreign, &options) {
@@ -3483,6 +3630,8 @@ impl AcpDriver {
             json!({ "sessionId": session }),
         )];
         lines.extend(self.cancel_asked());
+        // The rows of the reviews that ended are told as the driver looks.
+        self.desk.get_mut().look();
         lines
     }
 
@@ -3998,6 +4147,7 @@ impl AcpDriver {
             }
         }
         self.asked.remove(request);
+        self.reassess();
         if switches && matches!(choice, Choice::Allow | Choice::AllowAlways) {
             if let Some(turn) = self.turn.as_mut() {
                 turn.switch_allowed = true;
@@ -4068,8 +4218,15 @@ impl Driver for AcpDriver {
         if self.cancel_by.is_some_and(|deadline| now >= deadline) && self.subagent_open() {
             out.fatal=Some((ErrorKind::Agent,"The agent did not stop its subagent after cancellation. Chord stopped the session.".into()));
         }
+        if out.fatal.is_none() {
+            self.settle_reviews(&mut out);
+        }
         while out.fatal.is_none() {
-            let Some(at) = self.waiting.iter().position(|w| w.deadline <= now) else {
+            let Some(at) = self
+                .waiting
+                .iter()
+                .position(|w| w.deadline <= now && !matches!(w.reason, WaitFor::Review(..)))
+            else {
                 break;
             };
             let w = self.waiting.remove(at);
@@ -4083,6 +4240,7 @@ impl Driver for AcpDriver {
         if out.fatal.is_some() {
             self.cancel_paused(&mut out);
         }
+        self.tell_checked(&mut out);
         out
     }
 
@@ -4131,6 +4289,7 @@ impl Driver for AcpDriver {
         if out.fatal.is_some() {
             self.cancel_paused(&mut out);
         }
+        self.tell_checked(&mut out);
         out
     }
 
@@ -4216,6 +4375,23 @@ impl Driver for AcpDriver {
                 ))
             })
             .collect();
+    }
+
+    fn review_host(
+        &mut self,
+        host: std::sync::Arc<crate::review_worker::Host>,
+        wake: std::sync::mpsc::Sender<Instant>,
+        account: Option<String>,
+    ) {
+        self.desk.get_mut().context = crate::reviewer::automatic::Context {
+            route: self.profile.name.into(),
+            account,
+        };
+        self.open_reviews(host, wake);
+    }
+
+    fn requested(&mut self, text: &str) {
+        self.review_requested(text);
     }
 
     fn answer_or_refuse(

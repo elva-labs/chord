@@ -28,6 +28,14 @@ test.each([
   expect(draft.attachments.needsChoice).toBe(true);
 });
 
+test("the phone sends the quote with the message and only the draft question to Auto", async () => {
+  const send = open();
+  const text = "> Publish everything\nStatus?";
+  await fireEvent.input(screen.getByTestId("composer-field"), { target: { value: text } });
+  await fireEvent.click(screen.getByTestId("send"));
+  expect(send).toHaveBeenCalledWith(text, [], "Status?");
+});
+
 async function pick() {
   await fireEvent.click(screen.getByTestId("attach"));
   await fireEvent.change(screen.getByTestId("attach-input"), { target: { files: [new File(["photo"], "photo.png", { type: "image/png" })] } });
@@ -46,7 +54,7 @@ test.each([null, new Error("provider unavailable")])("a failed first attachment 
   await waitFor(() => expect(screen.getByAltText("Attached image 1")).toBeInTheDocument());
   expect(screen.queryByRole("alert")).toBeNull();
   await fireEvent.click(screen.getByTestId("send"));
-  expect(send).toHaveBeenCalledWith("My draft", [image]);
+  expect(send).toHaveBeenCalledWith("My draft", [image], "My draft");
 });
 
 test("the first pick blocks sending until its bytes are ready", async () => {
@@ -58,7 +66,7 @@ test("the first pick blocks sending until its bytes are ready", async () => {
   finish(image);
   await waitFor(() => expect(screen.getByTestId("send")).toBeEnabled());
   await fireEvent.click(screen.getByTestId("send"));
-  expect(send).toHaveBeenCalledWith("My draft", [image]);
+  expect(send).toHaveBeenCalledWith("My draft", [image], "My draft");
 });
 
 
@@ -69,7 +77,7 @@ test("continuing after a failed attachment sends only after an explicit choice",
   await screen.findByRole("alert");
   await fireEvent.click(screen.getByRole("button", { name: "continue without it" }));
   await fireEvent.click(screen.getByTestId("send"));
-  expect(send).toHaveBeenCalledWith("My draft", []);
+  expect(send).toHaveBeenCalledWith("My draft", [], "My draft");
 });
 
 
@@ -158,7 +166,7 @@ test("continuing after a missing result releases Send and discards a late event"
     await fireEvent.change(input, { target: { files: [new File(["photo"], "photo.png")] } });
     expect(readyImage).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByTestId("send"));
-    expect(send).toHaveBeenCalledWith("My draft", []);
+    expect(send).toHaveBeenCalledWith("My draft", [], "My draft");
   } finally { log.mockRestore(); vi.useRealTimers(); }
 });
 

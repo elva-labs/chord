@@ -2849,6 +2849,7 @@ impl AppServer {
                         out.events.push(Event::Notice {
                             level: NoticeLevel::Warning,
                             message,
+                            reviewer_outage: None,
                         });
                     }
                 }
@@ -3989,7 +3990,11 @@ impl AppServer {
 
     fn notice(&mut self, level: NoticeLevel, message: Option<String>, out: &mut Reading) {
         if let Some(message) = message.filter(|message| !message.trim().is_empty()) {
-            out.events.push(Event::Notice { level, message });
+            out.events.push(Event::Notice {
+                level,
+                message,
+                reviewer_outage: None,
+            });
         }
     }
 

@@ -606,6 +606,7 @@ impl Reader {
                     at: history.items.first().map_or(first, |said| said.at),
                     model: None,
                     event: Event::Notice {
+                        reviewer_outage: None,
                         level: NoticeLevel::Warning,
                         message: format!(
                             "{} {lines} of Antigravity CLI's record of this conversation could not be read and {} left out.",

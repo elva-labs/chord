@@ -946,7 +946,7 @@ agent takes silently can bypass these checks in every mode.
 | Plan | Allows verified project reads. Refuses changes and actions it cannot verify as read-only. |
 | Ask first | Sends every ordinary request to the user. This is the default. |
 | Accept edits | Allows project reads and file changes. Asks for commands. |
-| Auto | Also allows commands the rules identify as low risk. Asks about publishing and anything the rules cannot settle. No model reviews the request. |
+| Auto | Also allows commands the rules identify as low risk. Asks about publishing and any known risk. What the rules cannot settle goes to the [reviewer](#the-reviewer-in-auto) where the machine has one, and to you otherwise. |
 | Allow in project | Allows project work including network access and publishing. Asks about outside paths, secrets and uncertain effects. |
 
 Chord remembers an explicit choice per harness except Plan, which lasts
@@ -962,7 +962,9 @@ the whole requested search, including any protected files it may reach.
 
 An automatic answer follows the tool title. Open the row to see the
 effect, project-relative paths where available, time spent and whether a
-model was called. Permission to act says nothing about whether the tool
+model was called. Where a reviewer was asked, the title names its model, and
+the open row gives its reason, harness, account and the tokens it reported.
+Permission to act says nothing about whether the tool
 succeeded. Chord keeps the decision with the conversation and matches it
 to the call id when the agent replays the tool. The local permission
 record survives filing, stopping and putting away a finished child.
@@ -977,6 +979,111 @@ project and branch when known. The card offers the agent's one-time
 answers. A team gate that holds a push or pull request takes precedence
 over every mode. Chord refuses it and shows the reason without offering
 approval.
+
+#### The reviewer in Auto
+
+Each machine starts with Rules only. You can pin a reviewer or choose
+Automatic. Automatic prefers recommended local models. A hosted account
+can receive a command only with your permission for that account.
+[Reviewer settings](reference/settings.md#permission-reviewers) describes
+the order and what goes to each account. No model is recommended yet,
+so Automatic uses rules alone.
+
+Without a reviewer, Auto asks you about every command the rules cannot
+settle. Auto consults a reviewer only when the rules found no
+known risk and something they could not verify. Publishing, network access,
+secrets, paths outside the project and other known risks always come to
+you, and a team gate still refuses what it holds.
+
+On Windows, a command line comes to you, not to the reviewer. The agent does
+not say which shell reads it, and that can change what it does.
+
+The reviewer is sent the command, its shell and folder, what the rules know
+and do not know about it, and the words you wrote in the latest message
+handed to the agent. Chord keeps those words separate from quoted lines,
+file mentions, reports, briefings and earlier messages. A queued message
+counts when it goes to the agent, including when it steers a running turn.
+
+Every handoff replaces the previous request. A message from Chord, another
+session or a plugin clears it. A permission card restored after a restart
+counts only the comment you write with your answer. Without separate words,
+including when a client or the mailbox supplies none, Chord asks you about
+unresolved commands.
+
+The reviewer has no tools. What the rules do not know is told in fixed
+words, never with the value of a variable or the text of a script. Where any
+of this may hold a secret, nothing is sent and Chord asks you. In doubt it
+counts as one: "the password is" with anything after it does, and so does a
+value the agent's environment holds under a name like `API_TOKEN`. An option
+or a variable named for a secret, a token, a password, a key or a credential
+counts with whatever follows it, as in `--client-secret sunshine`. It also
+asks you where the command, your message and the rest come to more than 4,000 bytes
+together, since nothing is cut to fit.
+
+Where the command runs a file through an interpreter, such as `node
+script.js`, or names one in an option, such as `--config=rules.json`, that
+file is part of what is checked, and a change of it during the review voids
+the answer. A script Chord cannot find comes to you, and so does a file
+outside the project, one still to be written through a link included. A file
+of variables, such as `--env-file=local.vars`, always comes to you, as does a
+command that sets `NODE_OPTIONS`, `RUBYOPT` or another variable an
+interpreter takes options or code from: they can load files Chord has not
+seen. The files a script imports are not followed: one of them can change
+while the review runs, or do what the command does not show.
+
+The reviewer can allow the command once or leave it to you with a reason.
+Before Chord passes on an allow, it checks the rules, the gate, the mode and
+the command again. A new message, a change of mode or a changed command
+has the request judged afresh, and stopping the turn ends the review.
+Choosing another reviewer or changing hosted permissions or their order
+ends the review. Restoring the previous choice does not bring its answer
+back. A change to the reviewer's login, settings, address or program also
+voids the answer.
+
+Automatic checks the session's choice again just before sending. Once
+sent, the command stays with that reviewer. Losing permission or reaching
+a limit voids the review. A pause caused by another session or the recovery
+of a preferred account affects the next command.
+
+A review has 3 seconds, counted from the request until Chord passes on the
+allow. After 0.4 seconds the row
+says “Checking command…”.
+A session reviews one command at a time and at most 20 in a turn, and an
+account on the machine at most two at once; Chord asks you about the rest.
+When a reviewer cannot answer, Chord asks you and never sends the same
+command to another reviewer. A pin stays in place and Chord tells you
+once why it failed. Automatic can choose another available reviewer
+for the next command. It never moves to another subscription to get
+past a quota, a hosted timeout or an unexplained hosted failure.
+When Automatic loses its last reviewer, Chord says so once for the
+affected account across sessions on that machine. The notice can
+appear again after recovery. Review settings opens Harnesses on that
+machine. Rules only appears beside Auto while the machine reports an
+outage. Choosing Rules only or waiting for the first recommended model
+does not show this label. A dismissed notice stays hidden in the window
+when the conversation is read again. Dismissing it returns focus to the
+composer. When the window restores Auto sessions, it checks the outage
+once per machine without asking endpoints for their models. Chord also
+checks when a session enters Auto or its machine reconnects. While the
+label is visible, a fresh review prompts another check, even when a
+different reviewer answered.
+
+Chord leaves the failed reviewer alone in every session for 30 seconds at first
+and twice as long after each further failure, up to 10 minutes. One that is
+signed out, or that is not what you chose any more, is not tried again until
+you sign in or choose it again.
+
+A reviewer may write 1,024 tokens, what it thinks before it answers
+included. Codex has no setting for it, so only the time and the size of the
+reply bound a review there.
+
+An added harness that serves as the reviewer keeps one process running
+between reviews, with a new conversation for each. The process ends after
+ten minutes without a review, when the reviewer, its configuration or its
+login changes, and when Chord quits.
+
+The conversation's record keeps the outcome, the reviewer, its reason, the
+time and the tokens, not the command or your message.
 
 ### Messages from another device
 
@@ -1465,7 +1572,9 @@ events, counted from 1:
   before the turn's end, and for no turn that ended any other way.
 - **notice**: something the harness says that is neither an error nor part
   of a turn, such as that it fell back to another model, as information or
-  as a warning. Claude Code ends some notices with a pointer to a key of
+  as a warning. An outage of Automatic carries a unique `reviewerOutage`
+  id. The window uses it to offer Review settings and remember dismissal.
+  Claude Code ends some notices with a pointer to a key of
   its terminal, such as "· ctrl+o for history", which the window does not
   have, and Chord drops it; it leaves what a hook wrote as written. When
   the main agent's Stop hook keeps it from stopping or fails, the notice

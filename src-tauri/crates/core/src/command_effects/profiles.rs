@@ -315,38 +315,7 @@ impl Scan<'_> {
                 return;
             }
             "python" | "python3" | "node" | "nodejs" => {
-                let python = name.starts_with("python");
-                for (i, arg) in args.iter().enumerate() {
-                    if arg == "--" {
-                        break;
-                    }
-                    let letters = arg
-                        .strip_prefix('-')
-                        .filter(|v| !v.starts_with('-'))
-                        .unwrap_or_default();
-                    if python && letters.contains('m') {
-                        let module = letters
-                            .split_once('m')
-                            .map(|v| v.1)
-                            .filter(|v| !v.is_empty())
-                            .or_else(|| args.get(i + 1).map(String::as_str));
-                        if matches!(module, Some("http.server" | "pip" | "pip3" | "ensurepip")) {
-                            self.effect(Network)
-                        }
-                        self.opaque("interpreter module")
-                    }
-                    if python && letters.contains('c')
-                        || !python
-                            && (letters.contains(['e', 'p'])
-                                || arg.starts_with("--eval")
-                                || arg.starts_with("--print"))
-                    {
-                        self.opaque("inline interpreter code");
-                    }
-                }
-                self.path(s, Execute, ".");
-                self.unknown("interpreter arguments");
-                return;
+                return self.interpreted(s, name.starts_with("python"), args);
             }
             "publish" | "deploy" => {
                 self.effect(Publish);
@@ -361,22 +330,24 @@ impl Scan<'_> {
                 if self.probe_depth == Some(d) {
                     return;
                 }
-                self.unknown(name);
+                self.unknown("unknown program");
+                for (interpreter, key) in [
+                    ("ruby", "RUBYOPT"),
+                    ("perl", "PERL5OPT"),
+                    ("python", "PYTHONSTARTUP"),
+                ] {
+                    if name.starts_with(interpreter) {
+                        self.inherits_options(s, key);
+                    }
+                }
                 self.probe_suffixes(s, args, d);
                 for a in args {
-                    if a.starts_with('-') {
-                        self.unknown(a)
-                    } else if a.contains("://") {
-                        self.effect(Network)
+                    self.unknown(if a.starts_with('-') {
+                        "unknown option"
                     } else {
-                        self.unknown(&format!("operand {a}"));
-                        if Path::new(a).is_absolute()
-                            || a.split(['/', '\\'])
-                                .any(|c| c == ".." || c.starts_with(".env"))
-                        {
-                            self.opaque("potential external or sensitive operand")
-                        }
-                    }
+                        "unknown operand"
+                    });
+                    self.value(s, a);
                 }
                 return;
             }
@@ -454,7 +425,7 @@ impl Scan<'_> {
                     continue;
                 }
                 if !arg[1..].chars().all(|c| flags.contains(c)) {
-                    self.unknown(arg)
+                    self.option(s, arg)
                 }
                 if name == "cp" && arg.contains(['r', 'R']) {
                     self.opaque("recursive copy set")
@@ -465,7 +436,7 @@ impl Scan<'_> {
                 continue;
             }
             if cmd && arg.starts_with('/') {
-                self.unknown(arg)
+                self.option(s, arg)
             }
             paths.push(arg.as_str())
         }
@@ -611,7 +582,7 @@ impl Scan<'_> {
                         for word in it {
                             if word.starts_with('-') && !matches!(word.as_str(), "-v" | "--verbose")
                             {
-                                self.unknown(word)
+                                self.option(s, word)
                             }
                         }
                         return;
@@ -622,7 +593,7 @@ impl Scan<'_> {
                         if it.next().is_none_or(|value| {
                             !matches!(value.as_str(), "always" | "never" | "auto")
                         }) {
-                            self.unknown(x)
+                            self.unknown("unknown option value")
                         }
                     }
                     "--config" | "-Z" | "-C" => {
@@ -630,7 +601,7 @@ impl Scan<'_> {
                         it.next();
                     }
                     _ if x.starts_with("--color=") => {}
-                    _ if x.starts_with('-') => self.unknown(x),
+                    _ if x.starts_with('-') => self.option(s, x),
                     _ => {
                         operation = x;
                         break;
@@ -695,7 +666,7 @@ impl Scan<'_> {
                 ("cargo", "--nocapture" | "--show-output") if forwarded => {}
                 ("cargo", "-p" | "--package") if !forwarded => {
                     if it.next().is_none() {
-                        self.unknown(x)
+                        self.unknown("missing option value")
                     }
                 }
                 ("cargo", "--manifest-path" | "--target-dir") => {
@@ -706,7 +677,7 @@ impl Scan<'_> {
                             manifest = Some(self.path(s, Read, p));
                         }
                     } else {
-                        self.unknown(x)
+                        self.unknown("missing option value")
                     }
                 }
                 (
@@ -718,7 +689,7 @@ impl Scan<'_> {
                     if let Some(p) = it.next() {
                         child.cwd = self.path(&child, Read, p)
                     } else {
-                        self.unknown(x)
+                        self.unknown("missing option value")
                     }
                 }
                 ("make", "-s" | "-j") => {}
@@ -728,7 +699,7 @@ impl Scan<'_> {
                         self.opaque("make option or variable override");
                     }
                     uncertain_options = true;
-                    self.unknown(x);
+                    self.option(s, x);
                     if x.contains('/') {
                         self.path(s, Read, x.split_once('=').map_or(x.as_str(), |v| v.1));
                     }
@@ -895,11 +866,11 @@ impl Scan<'_> {
                 if let Some(x) = it.next() {
                     scripts.push(x)
                 } else {
-                    self.unknown(a)
+                    self.unknown("missing option value")
                 }
             } else if options && a.starts_with('-') {
                 if !matches!(a.as_str(), "-n" | "-E") {
-                    self.unknown(a)
+                    self.option(s, a)
                 }
             } else if scripts.is_empty() {
                 implicit = true;
@@ -945,7 +916,7 @@ impl Scan<'_> {
                     }
                     let Some((_, flags)) = sub.split_once('/').and_then(|(_, v)| v.split_once('/'))
                     else {
-                        self.unknown(op);
+                        self.unknown("unknown sed operation");
                         continue;
                     };
                     flags.trim_start_matches(['g', 'p', 'i', 'I'])
@@ -1100,7 +1071,7 @@ impl Scan<'_> {
                     actions.push(Action::Exec(&args[start..end]));
                 }
                 _ => {
-                    self.unknown(a);
+                    self.option(s, a);
                     self.opaque("unsupported find expression");
                 }
             }
@@ -1224,20 +1195,32 @@ impl Scan<'_> {
     fn probe_suffixes(&mut self, s: &State, args: &[String], d: usize) {
         let previous = self.probe_depth.replace(d + 1);
         for (i, word) in args.iter().enumerate() {
-            if word.is_empty() || word.starts_with('-') || word.contains('=') {
+            // An option's own value can be the command, as in --run=x.
+            let word = match word.split_once('=') {
+                Some((_, value)) => value,
+                None if word.starts_with('-') => continue,
+                None => word,
+            };
+            if word.is_empty() || word.starts_with('-') {
                 continue;
             }
             if i >= 128 || self.budget == 0 {
                 self.opaque("wrapper inspection limit");
                 break;
             }
+            let line = word.contains(char::is_whitespace);
             let mut suffix = args[i..].to_vec();
-            if let Some((_, file)) = word.rsplit_once(['/', '\\']) {
-                suffix[0] = file.into()
-            }
+            suffix[0] = word.rsplit(['/', '\\']).next().unwrap_or(word).into();
             let saved = std::mem::take(&mut self.report);
             let paths = std::mem::take(&mut self.paths);
-            self.command(&mut s.clone(), &suffix, d + 1);
+            if line {
+                let mut child = s.clone();
+                child.shell = Shell::Posix;
+                child.globs = None;
+                self.text(&mut child, word, d);
+            } else {
+                self.command(&mut s.clone(), &suffix, d + 1);
+            }
             let mut probe = std::mem::replace(&mut self.report, saved);
             self.paths = paths;
             if probe.decide(Mode::Auto, false, true, None).verdict == Verdict::Ask {
@@ -1248,4 +1231,323 @@ impl Scan<'_> {
         }
         self.probe_depth = previous;
     }
+}
+
+impl Scan<'_> {
+    /// An option no profile knows. What it is given may still say what it
+    /// reaches.
+    pub(super) fn option(&mut self, s: &State, arg: &str) {
+        self.unknown("unknown option");
+        self.value(s, arg);
+    }
+
+    /// Looks for a known risk in a word whose meaning is not known: the
+    /// word whole, what follows an equals sign, and what follows a one-letter
+    /// option at once.
+    pub(super) fn value(&mut self, s: &State, arg: &str) {
+        if brings_options(arg) {
+            self.opaque("may bring options to an interpreter");
+        }
+        let attached = arg
+            .strip_prefix('-')
+            .filter(|rest| !rest.starts_with('-'))
+            .and_then(|rest| rest.char_indices().nth(1).map(|(at, _)| &rest[at..]));
+        let mut parts: Vec<&str> = arg.split(['=', ',', ';']).collect();
+        parts.push(arg);
+        parts.extend(attached);
+        parts.sort_unstable();
+        parts.dedup();
+        for part in parts {
+            if part.is_empty() || part.starts_with('-') && part != arg {
+                continue;
+            }
+            if part.contains("://") || remote_login(part) {
+                self.effect(Network);
+                continue;
+            }
+            if part.starts_with('-') {
+                continue;
+            }
+            let bytes = part.as_bytes();
+            let drive = bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+            if Path::new(part).is_absolute()
+                || part.starts_with(['~', '\\'])
+                || drive && matches!(bytes[2], b'/' | b'\\')
+                || part
+                    .split(['/', '\\', ':'])
+                    .any(|c| c == ".." || c.starts_with(".env"))
+                || part.split(':').skip(1).any(|p| p.starts_with(['/', '~']))
+            {
+                self.opaque("potential external or sensitive operand");
+                continue;
+            }
+            if protected_path(Path::new(part)) {
+                self.effect(Secret);
+            }
+            // Something of this name may be what the command runs, reads or
+            // is about to make. Where a new file goes is settled by the
+            // folders above it that exist, any of which can be a link.
+            let nearest = Path::new(part)
+                .ancestors()
+                .filter(|path| !path.as_os_str().is_empty())
+                .find_map(|path| {
+                    let meta = fs::symlink_metadata(s.cwd.join(path)).ok()?;
+                    Some((path, meta))
+                });
+            if nearest.is_some_and(|(path, meta)| path == Path::new(part) || !meta.is_file()) {
+                let file = self.path(s, Execute, part);
+                self.contents(&file);
+                // Under a root it is no known effect: what becomes of it
+                // is not known.
+                if let Some(at) = self.report.effects.iter().rposition(|e| e.kind == Execute) {
+                    let target = self.report.effects[at].target.as_ref();
+                    if target.is_some_and(|t| t.project.is_some()) {
+                        self.report.effects.remove(at);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The session's own setting of an interpreter's options, which can name
+    /// files nothing here has read.
+    fn inherits_options(&mut self, s: &State, key: &str) {
+        if s.env.get(key).is_some_and(|value| !value.is_empty()) {
+            self.opaque("inherited interpreter options");
+        }
+    }
+
+    /// Ties the analysis to what a file holds, or to its size and time where
+    /// it is large.
+    pub(super) fn contents(&mut self, file: &Path) {
+        let Ok(meta) = fs::metadata(file) else {
+            return;
+        };
+        if !meta.is_file() {
+            return;
+        }
+        self.hash
+            .update(format!("{file:?} {:?} {}", meta.modified(), meta.len()));
+        if meta.len() <= 1 << 20 {
+            match fs::read(file) {
+                Ok(bytes) => self.hash.update(bytes),
+                Err(_) => self.opaque("unreadable operand"),
+            }
+        }
+    }
+
+    /// A file an interpreter runs or loads. Its scope and content are both
+    /// established, or the user is asked.
+    fn runs(&mut self, s: &State, name: &str) {
+        let file = self.path(s, Execute, name);
+        if !file.is_file() || self.body(&file).is_none() {
+            self.opaque("cannot establish the file it runs");
+        }
+    }
+
+    /// Node and Python with the file they are given. The first word that is
+    /// no option is the script, so every option before it has to be known.
+    fn interpreted(&mut self, s: &State, python: bool, args: &[String]) {
+        self.path(s, Execute, ".");
+        self.unknown("interpreter arguments");
+        if python {
+            self.inherits_options(s, "PYTHONSTARTUP");
+        }
+        let mut inherited = vec![];
+        if !python {
+            if let Some(options) = s.env.get("NODE_OPTIONS") {
+                match shell_words::split(options) {
+                    Ok(words) => inherited = words,
+                    Err(_) => self.opaque("inherited interpreter options"),
+                }
+            }
+        }
+        if self.interpreter_options(s, python, &inherited) != Some(inherited.len()) {
+            self.opaque("inherited interpreter options");
+        }
+        let Some(at) = self.interpreter_options(s, python, args) else {
+            return;
+        };
+        let options = &args[..at];
+        let every = !python && options.iter().any(|a| a == "--test");
+        let (scripts, rest) = args[at..].split_at(if every {
+            args.len() - at
+        } else {
+            (args.len() - at).min(1)
+        });
+        if scripts.is_empty() {
+            self.opaque("interpreter without a file");
+        }
+        for script in scripts {
+            self.runs(s, script);
+        }
+        for arg in rest {
+            self.value(s, arg);
+        }
+    }
+
+    /// Reads an interpreter's own options and says where they end, or
+    /// nothing where the rest of the line runs no file.
+    fn interpreter_options(&mut self, s: &State, python: bool, args: &[String]) -> Option<usize> {
+        let mut at = 0;
+        while let Some(arg) = args.get(at).filter(|a| a.starts_with('-')) {
+            at += 1;
+            if arg == "--" {
+                return Some(at);
+            }
+            let (flag, attached) = arg
+                .split_once('=')
+                .map_or((arg.as_str(), None), |(flag, value)| (flag, Some(value)));
+            let letters = arg.strip_prefix('-').filter(|v| !v.starts_with('-'));
+            if matches!(flag, "--version" | "--help" | "-h")
+                || matches!((python, flag), (true, "-V") | (false, "-v"))
+            {
+                return None;
+            }
+            if python {
+                let Some(letters) = letters.filter(|v| !v.is_empty()) else {
+                    self.opaque("unknown interpreter option");
+                    self.value(s, arg);
+                    return None;
+                };
+                let known = letters.trim_start_matches([
+                    'b', 'B', 'd', 'E', 'I', 'O', 'P', 'q', 's', 'S', 'u', 'v', 'x',
+                ]);
+                match known.chars().next() {
+                    None => {}
+                    Some('W') => at += usize::from(known.len() == 1),
+                    Some('m') => {
+                        let module = Some(&known[1..])
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| args.get(at).map(String::as_str));
+                        if matches!(module, Some("http.server" | "pip" | "pip3" | "ensurepip")) {
+                            self.effect(Network)
+                        }
+                        self.opaque("interpreter module");
+                        return None;
+                    }
+                    Some('c') => {
+                        self.opaque("inline interpreter code");
+                        return None;
+                    }
+                    _ => {
+                        self.opaque("unknown interpreter option");
+                        self.value(s, arg);
+                        return None;
+                    }
+                }
+                continue;
+            }
+            if letters.is_some_and(|v| v.contains(['e', 'p']))
+                || flag.starts_with("--eval")
+                || flag.starts_with("--print")
+            {
+                self.opaque("inline interpreter code");
+                return None;
+            }
+            match flag {
+                // What such a file sets can name more files to load.
+                "--env-file" | "--env-file-if-exists" => {
+                    self.opaque("may bring options to an interpreter");
+                    at += usize::from(attached.is_none());
+                }
+                "-r" | "--require" | "--import" | "--loader" | "--experimental-loader" => {
+                    let value = attached.map(str::to_owned).or_else(|| {
+                        at += 1;
+                        args.get(at - 1).cloned()
+                    });
+                    match value {
+                        // A bare name is looked up among installed packages.
+                        Some(file)
+                            if file.starts_with("./")
+                                || file.starts_with("../")
+                                || Path::new(&file).is_absolute() =>
+                        {
+                            self.runs(s, &file)
+                        }
+                        _ => {
+                            self.opaque("cannot establish the file it runs");
+                            return None;
+                        }
+                    }
+                }
+                "--test"
+                | "--check"
+                | "-c"
+                | "--no-warnings"
+                | "--trace-warnings"
+                | "--trace-uncaught"
+                | "--enable-source-maps"
+                | "--experimental-strip-types"
+                | "--experimental-transform-types"
+                | "--experimental-vm-modules"
+                | "--preserve-symlinks"
+                | "--expose-gc"
+                    if attached.is_none() => {}
+                "--max-old-space-size"
+                | "--stack-size"
+                | "--test-concurrency"
+                | "--test-timeout"
+                    if attached.is_some_and(|v| {
+                        !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())
+                    }) => {}
+                _ => {
+                    self.opaque("unknown interpreter option");
+                    self.value(s, arg);
+                    return None;
+                }
+            }
+        }
+        Some(at.min(args.len()))
+    }
+}
+
+/// Whether a word names a file of variables, or sets one that an interpreter
+/// or a loader takes options or code from.
+fn brings_options(word: &str) -> bool {
+    const LOADS: &[&str] = &[
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "BUN_OPTIONS",
+        "PYTHONSTARTUP",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "RUBYOPT",
+        "RUBYLIB",
+        "PERL5OPT",
+        "PERL5LIB",
+        "PERL5DB",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "_JAVA_OPTIONS",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+    ];
+    let option = word.split('=').next().unwrap_or(word);
+    let plain: String = option
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let upper = word.to_ascii_uppercase();
+    option.starts_with('-') && plain.contains("envfile")
+        || LOADS.iter().any(|name| upper.contains(name))
+}
+
+/// Whether a word names another machine as a remote shell or Git would, as
+/// in name@host:path.
+fn remote_login(word: &str) -> bool {
+    word.split_once('@').is_some_and(|(name, rest)| {
+        let plain = |part: &str| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        };
+        plain(name) && rest.split_once(':').is_some_and(|(host, _)| plain(host))
+    })
 }

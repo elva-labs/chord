@@ -760,8 +760,12 @@ impl Harness for Antigravity {
         Some(&crate::antigravity_models::AntigravityModels)
     }
 
-    fn reviewer_models(&self, ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
-        crate::antigravity_models::reviewer_models(ctx)
+    fn reviewer_models(
+        &self,
+        ctx: &crate::models::ModelsCtx,
+        cancel: &crate::short_lived::Cancel,
+    ) -> Result<Vec<String>, String> {
+        crate::antigravity_models::reviewer_models(ctx, cancel)
     }
 
     fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {

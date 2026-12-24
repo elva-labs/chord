@@ -44,6 +44,7 @@ use std::sync::Arc;
 use chord_core::account::Dirs;
 use chord_core::events::Both;
 use chord_core::hub::Hub;
+use chord_core::reviewer::services::KeyChange;
 use chord_core::served::Served;
 use chord_core::{Core, Output, Sink};
 use serde::Serialize;
@@ -662,9 +663,12 @@ async fn integrated_send(
     images: Option<Vec<chord_core::integrated::Image>>,
     answering: Option<Vec<String>>,
     sender: Option<Value>,
+    user_request: Option<String>,
 ) -> Result<Value, String> {
     let images = images.unwrap_or_default();
     let answering = answering.unwrap_or_default();
+    let user_request = user_request.filter(|_| sender.is_none());
+    let remote_request = user_request.clone();
     let sender = chord_core::integrated::MessageSender::read(sender);
     let author = sender.clone();
     let (named, sent, typed, replying) = (
@@ -679,9 +683,9 @@ async fn integrated_send(
         route(&id),
         "integrated_send",
         move |rest| {
-            json!({ "id": rest, "message": named, "text": typed, "images": sent, "answering": replying, "sender": author })
+            json!({ "id": rest, "message": named, "text": typed, "images": sent, "answering": replying, "sender": author, "userRequest": remote_request })
         },
-        move |core, id| core.integrated_send_as(id, &message, &text, &images, &answering, sender),
+        move |core, id| core.integrated_take_in(id, &message, &text, &images, &answering, sender, None, None, None, user_request.as_deref()),
     )
     .await
 }
@@ -1095,6 +1099,63 @@ async fn refresh_limits(
 }
 
 #[tauri::command]
+async fn reviewer_status(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    context: Option<Value>,
+) -> Result<Value, String> {
+    let remote_context = context.clone();
+    let result = routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_status",
+        move |_| json!({"context":remote_context}),
+        move |core, _| {
+            core.reviewer_status(
+                serde_json::from_value(context.unwrap_or_else(|| json!({})))
+                    .map_err(|_| "bad reviewer context")?,
+            )
+        },
+    )
+    .await;
+    match result {
+        Err(e) if chord_core::protocol::unknown_method(&e) => Ok(json!({"supported":false})),
+        other => other,
+    }
+}
+
+#[tauri::command]
+async fn reviewer_configure(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    change: Value,
+) -> Result<Value, String> {
+    let remote_change = change.clone();
+    let result = routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_configure",
+        move |_| json!({"change":remote_change}),
+        move |core, _| {
+            core.reviewer_configure(
+                serde_json::from_value(change).map_err(|_| "bad reviewer change")?,
+            )
+        },
+    )
+    .await;
+    match result {
+        Err(e) if chord_core::protocol::unknown_method(&e) => {
+            Err("Update Chord on this machine to choose a reviewer.".into())
+        }
+        other => other,
+    }
+}
+
+#[tauri::command]
 async fn reviewer_get(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -1143,6 +1204,111 @@ async fn reviewer_set(
             .connection(&host)?
             .call("reviewer_set", json!({"pin":pin})),
     })
+    .await
+}
+
+/// The endpoints and bridges configured on the project's machine.
+#[tauri::command]
+async fn reviewer_services(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_services",
+        |_| json!({}),
+        |core, _| core.reviewer_services(),
+    )
+    .await
+}
+
+/// Adds an endpoint or a bridge on the project's machine, which alone keeps
+/// the endpoint's key.
+#[tauri::command]
+async fn reviewer_service_add(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    service: Value,
+    key: Option<String>,
+) -> Result<Value, String> {
+    let key = key.map(zeroize::Zeroizing::new);
+    let sent = (service.clone(), key.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_service_add",
+        move |_| json!({ "service": sent.0, "key": sent.1.as_deref().map(String::as_str) }),
+        move |core, _| {
+            let key = key.map_or(KeyChange::Remove, KeyChange::Set);
+            core.reviewer_service_add(service, key)
+        },
+    )
+    .await
+}
+
+/// Replaces an endpoint or a bridge on the project's machine. A `key` is
+/// the endpoint's new one, `remove_key` takes the one it has away, and with
+/// neither it stays.
+#[tauri::command]
+async fn reviewer_service_change(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    id: String,
+    service: Value,
+    key: Option<String>,
+    remove_key: Option<bool>,
+) -> Result<Value, String> {
+    let key = key.map(zeroize::Zeroizing::new);
+    let remove = remove_key.unwrap_or(false);
+    let sent = (id.clone(), service.clone(), key.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_service_change",
+        move |_| {
+            let (id, service, key) = sent;
+            let mut params = json!({ "id": id, "service": service });
+            if key.is_some() || remove {
+                params["key"] = json!(key.as_deref().map(String::as_str));
+            }
+            params
+        },
+        move |core, _| {
+            let key = match key {
+                Some(key) => KeyChange::Set(key),
+                None if remove => KeyChange::Remove,
+                None => KeyChange::Keep,
+            };
+            core.reviewer_service_change(&id, service, key)
+        },
+    )
+    .await
+}
+
+/// Removes an endpoint or a bridge from the project's machine, and its key.
+#[tauri::command]
+async fn reviewer_service_remove(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    id: String,
+) -> Result<Value, String> {
+    let sent = id.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_service_remove",
+        move |_| json!({ "id": sent }),
+        move |core, _| core.reviewer_service_remove(&id),
+    )
     .await
 }
 
@@ -5540,6 +5706,7 @@ pub fn run() {
                 }),
                 registry,
             ));
+            core.keep_reviewer_keys_as_the_app();
             hub.know_core(&core);
             hub.conduct_here(remote::client_by(), Arc::new(SizesToWindow(window)));
             let served = Served::desktop(Arc::clone(&core), Arc::clone(&hub));
@@ -5768,9 +5935,15 @@ pub fn run() {
             integrated_snapshot,
             integrated_history,
             history_images,
+            reviewer_status,
+            reviewer_configure,
             reviewer_routes,
             reviewer_get,
             reviewer_set,
+            reviewer_services,
+            reviewer_service_add,
+            reviewer_service_change,
+            reviewer_service_remove,
             harness_models,
             harness_profiles,
             accounts_here,

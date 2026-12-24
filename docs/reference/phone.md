@@ -182,6 +182,14 @@ Android itself runs the work, and its request for that names neither the
 message nor the computer. Nothing of the message goes through Google's
 services.
 
+To [tell of a message that was not sent](#messages-not-sent), the phone asks
+the account how it ended, signed in as usual, at a time Android was given
+without the message. It keeps the message's id and what the user was told of
+it in a small file beside the sealed messages, and no words. A computer that
+tells the phone does so in an [event](#host-notifications), sealed as any
+other. From when the event comes, the service can guess that it follows the
+refusal of a message.
+
 The service does not see the words, the images, how many there are or of what
 type, the session, the project or why a computer refused the message. The
 sealed parts are put into and read from the service's storage at Amazon,
@@ -902,7 +910,7 @@ today, tomorrow or a weekday, and the time is in the phone's own format.
 Without internet the row ends in “if still offline”, and while the computer is
 connected in “if studio doesn't take it”. A long name is cut short. The row
 comes by itself while the conversation is open and when Chord is opened
-again. There is no notification.
+again. A message that was not sent [notifies](#messages-not-sent) on Android.
 
 A message the computer may have is never said to be dropped. This is one
 that was also sent straight there without an answer, or one the account may
@@ -936,7 +944,9 @@ run, from the first part that is not there. On a connection too slow for one
 part in that time, about 150 kbit/s, they wait for Chord to be opened.
 
 This work sends the sealed files as they are. It opens no message, asks for no
-unlock and uses no key or sign-in. It shows no notification. It stops for a
+unlock and uses no key or sign-in. It shows no notification itself. Where it
+finds that no computer takes a message any more, it has Chord look at once
+whether to [tell of it](#messages-not-sent). It stops for a
 message the account has, one that was taken back, one no computer takes any
 more, and when the phone leaves the account. A request already under way when
 the phone signs out is not called back. A message taken back without
@@ -955,10 +965,11 @@ What waits for Chord to be opened:
   computer or after a lock;
 - a message whose app was stopped in the instant between sealing it and
   Android having stored the request, unless a later request sends it too;
+- with notifications off, why the computer refused a message and that one ran
+  out of time;
 - every message after **Force stop** in Android's settings, which stops all
-  of an app's work until the app is opened;
-- why the computer refused a message, and that a message in the account ran
-  out of time, since the work can't ask how a message in the account stands.
+  of an app's work until the app is opened, a notification of a message that
+  ran out of time included.
 
 Android may also hold the work back while the battery saver is on or for an
 app that is rarely used.
@@ -1146,11 +1157,13 @@ every three seconds, at a turn's end and when the page is hidden or closed.
 ## Phone notifications
 
 Settings › This phone › Notifications appears when the account service
-offers notifications. Turn on notifications asks Android for permission
-on Android 13 and later. Questions, permissions and finished turns start
+offers notifications. Turn on notifications asks for permission on iPhone
+and on Android 13 and later. Questions, permissions and finished turns start
 on. Android has a channel for each kind. Open system settings takes you
 to the blocked channel or to the app's notification settings when Android
-blocks the whole app.
+blocks the whole app. [Messages not sent](#messages-not-sent) have a channel
+and no switch in Chord. On iPhone, Open Settings leads to one switch for
+Chord. Choose the kinds of alerts in Chord itself.
 
 Switching off a machine silences all its projects and keeps their settings.
 Only projects that share sessions can send notifications. Choices belong
@@ -1159,7 +1172,7 @@ identified by the phone's device id. Each field merges independently.
 The [host](#host-notifications) reads those records to decide which events
 to create. After opening an event, the phone checks its own choices again.
 
-Push delivery needs a build configured for Firebase Cloud Messaging,
+On Android, delivery needs a build configured for Firebase Cloud Messaging,
 Google Play services and an account service that can send to that build.
 With Android permission and notifications on, the phone registers its
 push address with the account service. It renews the registration when
@@ -1168,7 +1181,27 @@ Turning notifications off, blocking them in Android or signing out removes
 the registration. An offline sign-out can require
 [removing the phone from a desktop](#signing-out-on-the-phone).
 
-The push carries an event id. Chord fetches and decrypts the details
+On iPhone, Chord checks permission on each return. With permission and
+notifications on, it asks Apple for an address and registers it with the
+account service in the environment the app was signed for. Blocking alerts
+in Settings takes effect at once. Chord checks that switch on return.
+Turning notifications off in Chord or signing out asks iOS to stop
+delivery and clears delivered alerts even when the phone is offline.
+
+Removing the address from the account needs a connection. Chord retries
+an opt-out while the phone remains paired. After an offline sign-out,
+pairing the same iPhone again can give it the same address. To stop the
+old account’s alerts for certain, [remove the old phone from a
+computer](#signing-out-on-the-phone).
+
+The Android push carries an event id. The iPhone push also carries the
+fixed words “A session needs you”. Apple can display the alert while
+Chord is closed. Even on an unlocked iPhone, the alert gives no details
+of the session. An alert answered elsewhere can stay until Chord runs
+and reaches the account. Chord checks again at longer intervals while
+the same alerts remain or the account cannot be reached.
+
+Chord fetches and decrypts the details
 on the phone. The lock screen shows only “A session needs you”.
 Open takes you through App lock to the conversation. For a permission
 or question, it opens the session that asked, even when another session
@@ -1178,15 +1211,76 @@ must still have the request open to accept an answer.
 While App lock is open and the conversation is in front and connected,
 the phone [reports it open](../remote.md#notification-reports). Once
 the page has caught up, it marks the finished turn or request it shows
-as seen. This clears the notice on the account's other phones too.
+as seen. Other phones clear the notice when they learn it was seen.
 Leaving the conversation, losing the connection, locking the app,
 going into the background or three minutes without input ends the report.
 
-The phone skips a late alert only while that report is active and the
-page has caught up. The verified event must belong to the machine and
-session on screen. For a request, the page must show that request.
+In the foreground, Chord can skip a late alert when that report is active
+and the page has caught up. Chord must know the event belongs to the machine
+and session on screen. For a request, the page must show that request.
 For a finished turn, the page must show the turn as finished. An alert
-that arrives while the page is still catching up can appear.
+that arrives while the page is still catching up can appear. On iPhone,
+when the check fails or takes more than eight seconds, iOS can show the
+fixed alert even for the conversation on screen.
+
+### Messages not sent
+
+With notifications on, an Android phone tells the user when a message they
+sent from it reaches no agent, also while Chord is closed:
+
+- The computer refuses it, since the session was deleted or moved or the
+  message can't be read, or drops it once it has waited for 3 days there. The
+  computer says so in an event, within an hour or not at all. When the event is
+  lost, as it can be while the account's keys change, the phone finds out after
+  the 3 days, and never of a message the computer had collected.
+- No computer collected it in [3 days](#how-long-a-message-waits). Android
+  wakes Chord a minute after that, and the phone asks the account how the
+  message ended before it says anything. Without internet it says nothing
+  until there is some, unless the message never left the phone. Android may
+  run this later while the battery saver is on or for an app that is rarely
+  used, and setting the phone's clock back delays it too.
+- The computer was removed from the account, or the phone can't read an image
+  of the message any more.
+
+The notification says “Message not sent to chord on studio”, the session's
+title and why, and never the message's words. The lock screen shows “A session
+needs you”, as for the others. It stands for 7 days at most from when it was
+first shown, however often the phone is locked and unlocked. Opening it leads
+through App lock to the conversation, at the message. When the phone can't
+read the event at once, the plain “A session needs you” can come first.
+
+The phone keeps a small file of what it told and has yet to tell. The file
+holds the ids of messages, times, the reason and the id of the computer a
+session moved to, and no words. A notification counts as shown only once Android
+took it, so one that was cut off is shown at the next look. One that came due
+while notifications were off is shown once they are allowed again. The file goes when
+the phone leaves the account, and nothing more is told or planned for that
+account.
+
+A message is told of once. Nothing is said of one the user took back, one that
+[goes on to another computer](#when-the-session-moved) by itself, one the
+computer may have, or one whose conversation is in front. Seeing in the
+conversation that it was not sent takes the notification away, and so does
+putting its words back or removing it. When Android ends Chord at that very
+moment, the notification can stay for its 7 days. A message to a machine or project that
+is switched off is told of only in its conversation. Where the session was
+deleted and its project is no longer known, that holds as soon as any project
+of the machine is switched off. Android's channel Messages not sent turns off
+these alone.
+
+Where a session moved, the phone decides whether the message goes on as it
+does with Chord open. Where it can't go on, the phone tells of it at once: the
+new computer is unknown, not in the account or does not collect such messages,
+an image is missing, or the words were sent on five times already. While the
+account can't say, the phone asks again. Where the message can go on, opening
+Chord sends it. Until then the phone says nothing, and tells of it once its 3
+days are over.
+
+An answer left in the account does not notify when it was not used.
+
+An iPhone has no such notification. While Chord is closed, the computer's event
+can still show the fixed “A session needs you” there, which goes once Chord
+reaches the account.
 
 ## Host notifications
 
@@ -1223,6 +1317,11 @@ After a phone writes its choices, it asks connected hosts to read them
 again. The daemon also checks every five minutes when it refreshes relay
 peers. This covers missed requests and older phones or hosts. A wait
 that no phone wanted when the host checked it stays silent.
+
+A message from a phone that the host refuses or drops makes an event for the
+account's phones whose choices take the machine and the project. It names the
+message by its id, with the session and why it was not sent. Only the phone
+that sent the message shows it. Input at the computer does not hold it back.
 
 The host seals the session title, the kind of event, the machine and project
 ids and the destination under the account's newest key. A request can include
@@ -1284,7 +1383,8 @@ it does not ask again, and scanning opens the typed code instead, which says
 that the camera was not allowed. It can be allowed later in the app's own page
 in Settings.
 
-**Notifications.** The app does not notify, and Settings has no row for it.
+**Notifications.** [Phone notifications](#phone-notifications) explains what
+Apple delivers and when Chord clears alerts.
 
 **The page.** It keeps clear of the notch or Dynamic Island, the home
 indicator and the keyboard, upright and on its side. On its side, the message

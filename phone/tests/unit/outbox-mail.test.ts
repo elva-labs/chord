@@ -112,7 +112,7 @@ async function account(list = GONE, from?: World, starts: (it: Around) => void =
         if (held[ask.message] === undefined || held[ask.message] === "waiting") held[ask.message] = "taken-back";
         return mark.said = held[ask.message];
       }
-      case "onward": return it.onward[ask.machine] ?? "gone";
+      case "onward": return ask.missing || ask.hops >= 5 ? "collects-none" : it.onward[ask.machine] ?? "gone";
       case "stands":
         if (it.silent) return null;
         return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id): [string, MailStand] => [id, { state: held[id], sessionGone: it.gone, ...(it.unreadable ? { unreadable: true } : {}), ...(held[id] === "refused" && it.moved !== undefined ? { moved: { to: it.moved } } : {}) }]));
@@ -1154,6 +1154,21 @@ test("a session that moves again before the message got there takes it along onc
   expect(there().unsent).toEqual([]);
   expect(outboxOf("o", "s").unsent).toMatchObject([{ was: id, hops: 2 }]);
   expect(it.texts()).toEqual([["o", "Message 1"]]);
+});
+
+test.each([[{ hops: 5 }, false, 5], [{ missingImages: true }, true, 0]])("the phone decides whether a message with %o goes on", async (more, missing, hops) => {
+  const it = await account();
+  it.held[A] = "waiting";
+  it.files.add(A);
+  const unsent = { id: A, text: "Message 1", images: [], state: "waiting", error: null, alike: 0, doubtful: false, asked: false, at: NOW, mail: { reached: "account", tried: true, from: "phone", written: 1 }, ...more };
+  await it.crash(JSON.stringify({ version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [unsent] }] }));
+  await settle();
+  movesOn(it);
+  await old().look();
+  await settle();
+  expect(it.of("onward")).toEqual([{ ask: "onward", machine: "n", images: missing, missing, hops }]);
+  expect(old().unsent).toMatchObject([{ id: A, state: "dropped", error: SESSION_MOVED }]);
+  expect(it.texts()).toEqual([]);
 });
 
 test("computers that each name the other do not pass a message round for ever", async () => {
@@ -2387,6 +2402,7 @@ test("a message sent on asks for a computer that takes images", async () => {
   it.onward.n = "collects";
   await box().look();
   await settle(100);
-  expect(it.of("onward")).toEqual([{ ask: "onward", machine: "n", images: true }]);
+  expect(it.of("onward")).toEqual([{ ask: "onward", machine: "n", images: true, missing: false, hops: 0 }]);
   expect(outboxOf("n", "s").unsent).toMatchObject([{ text: "Look", images: PICTURES, was: A }]);
 });
+

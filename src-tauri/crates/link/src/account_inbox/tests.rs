@@ -531,3 +531,268 @@ fn offline_wake_uses_the_verified_channel_without_showing_cached_text() {
         Some(NotificationKind::Question)
     ));
 }
+
+fn not_sent(b: &Bench, n: u8, session: &str, why: Why) -> NotSent {
+    let not_sent = NotSent {
+        message: id(70),
+        host: id(2),
+        session: session.into(),
+        why,
+    };
+    event_with(b, n, |content| {
+        *content = not_sent.content(content.created);
+    });
+    not_sent
+}
+
+#[test]
+fn a_message_that_was_not_sent_is_told_once_and_shows_no_notice_of_its_own() {
+    let b = ready();
+    for (n, why) in [
+        (4, Why::SessionGone),
+        (5, Why::Moved { to: Some(id(3)) }),
+        (6, Why::Moved { to: None }),
+    ] {
+        let told = not_sent(&b, n, "session", why);
+        let out = receive(&b.client, Some(id(n)));
+        assert_eq!(out.not_sent, [told]);
+        assert!(out.show.is_none() && out.details.is_none() && !out.retry);
+        assert!(receive(&b.client, Some(id(n))).not_sent.is_empty());
+        assert!(receive(&b.client, None).not_sent.is_empty());
+    }
+    // A listing that comes before the wake tells of it too.
+    let told = not_sent(&b, 7, "session", Why::Waited);
+    assert_eq!(receive(&b.client, None).not_sent, [told]);
+}
+
+#[test]
+fn a_reason_a_newer_computer_gives_is_told_as_a_refusal() {
+    let b = ready();
+    event_with(&b, 4, |content| {
+        *content = NotSent {
+            message: id(70),
+            host: id(2),
+            session: "session".into(),
+            why: Why::Waited,
+        }
+        .content(content.created);
+        content.text = Some(r#"{"why":"new_one","more":1}"#.into());
+    });
+    let out = receive(&b.client, Some(id(4)));
+    assert_eq!(out.not_sent[0].why, Why::Refused);
+}
+
+#[test]
+fn a_phone_that_does_not_know_the_kind_ends_it_unsaid() {
+    let b = ready();
+    // Without its reason it is read as any unknown kind is.
+    event_with(&b, 4, |content| {
+        let known = NotSent {
+            message: id(70),
+            host: id(2),
+            session: "session".into(),
+            why: Why::Waited,
+        };
+        *content = known.content(content.created);
+        content.text = None;
+    });
+    let out = receive(&b.client, Some(id(4)));
+    assert!(out.show.is_none() && out.not_sent.is_empty() && !out.retry);
+    assert_eq!(out.cancel, [id(4)]);
+}
+
+#[test]
+fn a_message_that_was_not_sent_is_heard_again_where_it_could_not_be_written_down() {
+    let b = ready();
+    let told = not_sent(&b, 4, "session", Why::SessionGone);
+    let out = receive_keeping(&b.client, Some(id(4)), |_| false);
+    assert!(out.retry && out.not_sent.is_empty());
+    let kept = std::cell::RefCell::new(vec![]);
+    let out = receive_keeping(&b.client, Some(id(4)), |said| {
+        kept.borrow_mut().extend_from_slice(said);
+        true
+    });
+    assert!(!out.retry);
+    assert_eq!(kept.into_inner(), [told]);
+}
+
+#[test]
+fn a_notice_of_a_message_follows_the_choices_of_its_machine_and_project() {
+    let b = ready();
+    let project = b.put_project(1, 1, "github.com/a/private", true);
+    let other = b.put_project(2, 1, "github.com/a/other", true);
+    b.put_session("muted", 2, &project, 1);
+    b.reader.refresh().unwrap();
+    let host = id(2).to_string();
+    let off = |id: &str| json!({"on":true,"projects":{(host.clone()):[id]}});
+    for (fields, token, told) in [
+        (
+            json!({"on":true,"question":false,"finished":false}),
+            "muted",
+            true,
+        ),
+        (json!({"on":true,"machines":[host]}), "muted", false),
+        (off(&project), "muted", false),
+        (off(&other), "muted", true),
+        // Its project may be the one that is off.
+        (off(&other), "deleted", false),
+        (json!({"on":true}), "deleted", true),
+        (json!({"on":false}), "muted", false),
+    ] {
+        choices(&b, fields.clone());
+        let says = Sessions::read(&b.client).unwrap().of(&id(2), token);
+        assert_eq!(says.is_some(), told, "{fields} {token}");
+    }
+    // A session of the same token on another machine is another one.
+    choices(&b, json!({"on":true}));
+    let sessions = Sessions::read(&b.client).unwrap();
+    assert!(sessions.of(&id(2), "muted").unwrap()["project"].is_string());
+    assert!(sessions.of(&id(3), "muted").unwrap()["project"].is_null());
+}
+
+#[test]
+fn the_devices_are_read_once_for_all_notices() {
+    let b = ready();
+    let listed = || {
+        let state = b.desk.server.state();
+        state
+            .calls
+            .iter()
+            .filter(|(_, path)| path == "devices")
+            .count()
+    };
+    let before = listed();
+    let sessions = Sessions::read(&b.client).unwrap();
+    for token in ["one", "two", "three"] {
+        assert!(sessions.of(&id(2), token).is_some());
+    }
+    assert_eq!(listed(), before + 1);
+}
+
+#[test]
+fn apple_requires_the_signed_environment_and_a_hex_token() {
+    let b = with_sender();
+    let target = PushTarget::AppleSandbox;
+    let register =
+        |token: &str| maintain_for(&b.client, target, true, || Some(token.into()), || {});
+    assert_eq!(register("ab").unwrap(), Registration::Unsupported);
+    b.desk
+        .server
+        .state()
+        .notifications
+        .as_mut()
+        .unwrap()
+        .senders
+        .push(PushSender {
+            provider: PushProvider::Apns,
+            environment: PushEnvironment::Sandbox,
+            address_versions: vec![APNS_DEVICE_TOKEN],
+        });
+    assert_eq!(
+        settings_for(&b.client, None, PushTarget::AppleProduction).unwrap()["unsupported"],
+        true
+    );
+    assert_eq!(
+        settings_for(&b.client, None, target).unwrap()["unsupported"],
+        false
+    );
+    assert!(register("abc").is_err());
+    assert!(matches!(register("abcd"), Ok(Registration::RefreshIn(_))));
+    register("012345").unwrap();
+    let address = b.desk.server.state().registrations[&b.device].clone();
+    assert_eq!(address.provider, PushProvider::Apns);
+    assert_eq!(address.environment, PushEnvironment::Sandbox);
+    assert_eq!(address.address, "012345");
+    maintain_for(&b.client, target, false, || panic!(), || {}).unwrap();
+    assert!(b.desk.server.state().registrations.is_empty());
+}
+
+#[test]
+fn apple_can_display_before_the_app_has_a_receipt() {
+    let b = ready();
+    let e = event(&b, 13);
+    assert_eq!(destination(&b.client, e.id), "expired");
+    assert_eq!(
+        apple_destination(&b.client, e.id)["token"],
+        "private session"
+    );
+    b.desk.server.state().offline = true;
+    assert!(receive(&b.client, None).waiting.is_none());
+    b.desk.server.state().offline = false;
+    assert_eq!(receive(&b.client, None).waiting, Some(vec![e.id]));
+    b.desk.server.state().events.remove(&e.id);
+    assert_eq!(receive(&b.client, None).waiting, Some(vec![]));
+    assert_eq!(apple_destination(&b.client, e.id), "expired");
+}
+
+#[test]
+fn periodic_apple_checks_only_list_until_a_new_event_arrives() {
+    let b = ready();
+    let first = event(&b, 13);
+    receive(&b.client, None);
+    b.desk.server.state().calls.clear();
+    assert_eq!(
+        apple_delivery(&b.client, None, true).waiting,
+        Some(vec![first.id])
+    );
+    {
+        let server = b.desk.server.state();
+        assert_eq!(server.calls.len(), 1);
+        assert_eq!(server.calls[0].1, "notifications");
+    }
+    let next = event(&b, 14);
+    b.desk.server.state().events.remove(&first.id);
+    let changed = apple_delivery(&b.client, None, true);
+    assert_eq!(changed.waiting, Some(vec![next.id]));
+    assert!(changed.cancel.contains(&first.id));
+    b.desk.server.state().events.remove(&next.id);
+    assert!(apple_delivery(&b.client, None, true)
+        .cancel
+        .contains(&next.id));
+}
+
+#[test]
+fn an_iphone_shows_no_notice_of_a_message_that_was_not_sent() {
+    let b = ready();
+    not_sent(&b, 14, "session", Why::Refused);
+    let woken = apple_delivery(&b.client, Some(id(14)), false);
+    assert!(woken.show.is_none() && woken.cancel.contains(&id(14)));
+    // One that iOS showed while the app was closed goes at the next check.
+    not_sent(&b, 15, "session", Why::Refused);
+    let checked = apple_delivery(&b.client, None, false);
+    assert!(checked.show.is_none() && checked.cancel.contains(&id(15)));
+    assert_eq!(checked.waiting, Some(vec![]));
+}
+
+#[test]
+fn an_unreachable_apple_event_can_sound_unless_known_over_or_off() {
+    let b = ready();
+    let e = event(&b, 13);
+    b.desk.server.state().events.remove(&e.id);
+    receive(&b.client, Some(e.id));
+    choices(&b, json!({"on":true,"finished":false}));
+    b.desk.server.state().offline = true;
+    assert!(apple_delivery(&b.client, Some(e.id), false).show.is_none());
+    assert!(apple_delivery(&b.client, Some(id(14)), false)
+        .show
+        .is_some());
+    choices(&b, json!({"on":false}));
+    assert!(apple_delivery(&b.client, Some(id(15)), false)
+        .show
+        .is_none());
+}
+
+#[test]
+fn apple_retry_keeps_known_mutes_and_the_visible_request_silent() {
+    let b = ready();
+    let e = event(&b, 9);
+    receive(&b.client, None);
+    choices(&b, json!({"on":true,"finished":false}));
+    b.desk.server.state().offline = true;
+    let mut delivery = apple_delivery(&b.client, Some(e.id), false);
+    assert!(delivery.retry && delivery.show.is_some());
+    delivery.suppress_visible(|_, token, _| token == "private session");
+    assert!(delivery.show.is_none());
+    choices(&b, json!({"on":true,"question":false}));
+    assert!(apple_delivery(&b.client, Some(e.id), false).show.is_none());
+}

@@ -1715,6 +1715,7 @@ impl Stream {
         if let (Some(asked), Some(mode)) = (&self.asked_mode, &self.mode) {
             if asked != mode {
                 out.events.push(Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: format!(
                         "{} mode is not available here, so the session runs in {} mode.",
@@ -2865,7 +2866,11 @@ impl Stream {
 
     fn notice(&mut self, level: NoticeLevel, message: Option<String>, out: &mut Reading) {
         if let Some(message) = message.filter(|message| !message.trim().is_empty()) {
-            out.events.push(Event::Notice { level, message });
+            out.events.push(Event::Notice {
+                level,
+                message,
+                reviewer_outage: None,
+            });
         }
     }
 
@@ -4090,7 +4095,7 @@ mod tests {
             assert!(stream.recording());
             let out = events(&mut stream, &[lifecycle(C1, how)]);
             assert!(
-                matches!(&out[..], [Event::Notice { level: NoticeLevel::Warning, message }]
+                matches!(&out[..], [Event::Notice { level: NoticeLevel::Warning, message, .. }]
                     if message.contains("has not seen it")),
                 "{how}: {out:?}"
             );
@@ -4150,7 +4155,7 @@ mod tests {
         ran(&mut stream, C1, Some(0));
         let out = events(&mut stream, &[lifecycle(C1, "cancelled")]);
         assert!(
-            matches!(&out[..], [Event::Notice { level: NoticeLevel::Warning, message }]
+            matches!(&out[..], [Event::Notice { level: NoticeLevel::Warning, message, .. }]
                 if message.contains("has not seen it")),
             "{out:?}"
         );
@@ -4567,18 +4572,22 @@ mod tests {
             out,
             [
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Info,
                     message: "Update available".into()
                 },
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: "Usage limit soon".into()
                 },
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: "Instructions are long".into()
                 },
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: "opus is unavailable, so this turn uses sonnet".into()
                 },
@@ -4620,6 +4629,7 @@ mod tests {
         assert_eq!(
             notices(&out),
             [Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Info,
                 message: "A stop hook sent the agent back to work: [/tmp/hooks/lint.sh]: lint failed: 3 errors in main.rs".into()
             }]
@@ -4634,6 +4644,7 @@ mod tests {
         assert_eq!(
             notices(&out),
             [Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Info,
                 message:
                     "A stop hook sent the agent back to work: Tests are failing, fix them first."
@@ -4655,6 +4666,7 @@ mod tests {
         assert_eq!(
             notices(&out),
             [Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: "A stop hook failed: some stdout from hook\nboom: config missing".into()
             }]
@@ -4686,10 +4698,12 @@ mod tests {
             notices(&out),
             [
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: "A stop hook failed: it exited with code 1".into()
                 },
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: "A stop hook reported a problem.".into()
                 },
@@ -4714,10 +4728,12 @@ mod tests {
             notices(&out),
             [
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: "A stop hook failed: one\ntwo\nthree…".into()
                 },
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Info,
                     message: "A stop hook sent the agent back to work: fix it".into()
                 },
@@ -4742,10 +4758,12 @@ mod tests {
             notices(&out),
             [
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: "A stop hook reported a problem.".into()
                 },
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: "A stop hook failed: main hook broke".into()
                 },
@@ -4765,6 +4783,7 @@ mod tests {
             assert_eq!(
                 notices(&out),
                 [Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: "A stop hook reported a problem.".into()
                 }],
@@ -4787,6 +4806,7 @@ mod tests {
         assert_eq!(
             notices(&out),
             [Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Info,
                 message:
                     "A stop hook sent the agent back to work: [/tmp/hooks/lint.sh]: lint failed"
@@ -4813,6 +4833,7 @@ mod tests {
             let [Event::Notice {
                 level: told,
                 message,
+                ..
             }] = &notices(&out)[..]
             else {
                 panic!("one notice: {out:?}");
@@ -6156,7 +6177,7 @@ mod tests {
         let sent_back = called_back(&mut stream, TEAM_HOLD_HOOK, stop);
         let reason = sent_back["reason"].as_str().unwrap().to_string();
         let out = events(&mut stream, &[stop_feedback(&reason), stop_hook_error()]);
-        let [Event::Notice { level, message }] = &notices(&out)[..] else {
+        let [Event::Notice { level, message, .. }] = &notices(&out)[..] else {
             panic!("one notice: {out:?}");
         };
         assert_eq!(*level, NoticeLevel::Info);
@@ -7726,7 +7747,7 @@ mod tests {
             "{out:?}"
         );
         assert!(
-            matches!(&out[1], Event::Notice { level: NoticeLevel::Warning, message }
+            matches!(&out[1], Event::Notice { level: NoticeLevel::Warning, message, .. }
                 if message == "Auto mode is not available here, so the session runs in Default mode."),
             "{out:?}"
         );
