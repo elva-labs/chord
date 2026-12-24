@@ -1267,6 +1267,9 @@ pub struct SessionStore {
     path: PathBuf,
     sink: Arc<dyn Sink>,
     writing: Mutex<()>,
+    /// The revision of the file this core's listeners know: the last one
+    /// told, or the window's own record written since.
+    known: Mutex<Option<u64>>,
 }
 
 impl SessionStore {
@@ -1277,6 +1280,7 @@ impl SessionStore {
             path: store_path(home),
             sink,
             writing: Mutex::new(()),
+            known: Mutex::default(),
         }
     }
 
@@ -1752,7 +1756,10 @@ impl SessionStore {
         }
 
         let desktop = matches!(change, Change::Desktop { .. });
-        let shared = desktop.then(|| data.desktop_shared().map(|part| part.cloned()));
+        // Another Chord on the same file tells only its own listeners, so
+        // what it wrote is told here with the next write.
+        let known = *self.known() == Some(data.revision);
+        let shared = (desktop && known).then(|| data.desktop_shared().map(|part| part.cloned()));
         if data.apply(change) {
             data.revision = data.revision.saturating_add(1);
             write_atomic_resolved(&target, &render(&data)?)?;
@@ -1774,13 +1781,15 @@ impl SessionStore {
                 .is_none_or(|before| data.desktop_shared() != before.each_ref().map(Option::as_ref))
             {
                 self.announce(&data);
+            } else {
+                *self.known() = Some(data.revision);
             }
         }
         let revision = data.revision;
         Ok(UpdateOutcome {
             conflict: false,
             revision,
-            // The window that sent its record has it.
+            // The window that sent its record has it, and is told the rest.
             data: (!desktop).then_some(data),
             entry: None,
             entries: Vec::new(),
@@ -2223,7 +2232,14 @@ impl SessionStore {
         }
     }
 
+    fn known(&self) -> std::sync::MutexGuard<'_, Option<u64>> {
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn announce(&self, data: &SessionData) {
+        *self.known() = Some(data.revision);
         let mut data = data.clone();
         self.relay_history(&mut data, false);
         events::emit(
@@ -2692,6 +2708,44 @@ mod tests {
 
         let by_hand = serde_json::json!([{"project":"chord://lab/work","id":"one","token":"kid","detached":true}]);
         write(by_hand, serde_json::json!({"child":"other"}));
+        assert_eq!(told(&sink.take()), [SESSION_STORE_CHANGED]);
+    }
+
+    #[test]
+    fn a_desktop_write_tells_what_another_chord_on_the_same_store_changed() {
+        let (home, sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        let other_sink = Arc::new(RecordingSink::default());
+        let other = SessionStore::new(home.path(), Arc::clone(&other_sink) as Arc<dyn Sink>);
+        let write = |store: &SessionStore, status: &str| {
+            let snapshot = serde_json::json!({"rows":{"open":[{"id":"one","ran":status}]}});
+            store.update(&Change::Desktop { snapshot }, None).unwrap()
+        };
+        write(&store, "starting");
+        sink.take();
+
+        let name = Change::SetName {
+            id: "one".into(),
+            name: "Named elsewhere".into(),
+            own: Some(true),
+            placeholder: None,
+        };
+        other.update(&name, None).unwrap();
+        assert_eq!(told(&other_sink.take()), [SESSION_STORE_CHANGED]);
+        assert!(sink.take().is_empty());
+
+        write(&store, "running");
+        let events = sink.take();
+        assert_eq!(told(&events), [SESSION_STORE_CHANGED]);
+        assert_eq!(events[0].1["data"]["names"]["one"], "Named elsewhere");
+
+        write(&store, "starting");
+        assert!(sink.take().is_empty());
+
+        // A record the other wrote quietly is not known here either.
+        write(&other, "elsewhere");
+        write(&other, "elsewhere again");
+        write(&store, "running");
         assert_eq!(told(&sink.take()), [SESSION_STORE_CHANGED]);
     }
 
