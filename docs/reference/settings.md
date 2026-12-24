@@ -1080,6 +1080,98 @@ Beta.27 reads these accounts and their global choice. It preserves `own` when it
 
 Harness-account directory choices sync as one approval-gated change. The receiving machine applies them only after approval. Paths are interpreted on that machine; `~` names its home. Credentials, configuration and conversations are not copied with those choices. Project overrides and the global account choice stay on the machine. An older or unreachable remote machine uses the account directory without saved-login support, and does not hold up another machine’s history or account edits. An unreadable session store allows a start under the supplied directory but prevents account edits on that machine.
 
+## Permission reviewers
+
+A permission reviewer is a model that is asked whether an action an agent wants to take may go ahead. Besides the models of a signed-in harness, it can be a model behind an HTTP endpoint, on this machine or elsewhere, or a program of your own, called a bridge. Settings has no tab for these yet: they are entries of `reviewerServices` in `settings.json`, by an id of letters, digits and hyphens, and Chord's core has commands that list, add, change and remove them. The table holds 32 at most.
+
+```json
+{
+  "reviewerServices": {
+    "ollama": {
+      "kind": "ollama",
+      "name": "Ollama",
+      "url": "http://127.0.0.1:11434"
+    },
+    "inference": {
+      "kind": "openai",
+      "name": "Inference server",
+      "url": "https://inference.example.com/v1",
+      "models": ["small-reviewer-2026-10-01"]
+    },
+    "own": {
+      "kind": "bridge",
+      "name": "My bridge",
+      "program": "/usr/local/bin/review-bridge",
+      "args": ["--quiet"],
+      "modelArg": "--model",
+      "models": ["small-reviewer"]
+    }
+  }
+}
+```
+
+They belong to the machine and do not sync through the Chord account. A session on another machine is reviewed by that machine's own reviewers, and the same commands change them there.
+
+The reviewer in use is `reviewer`, with a `route`, an `account` and a `model`. The route is `service:` and the entry's id, such as `service:ollama`, and the account is null for all of these. Chord never takes another model, reviewer or account in place of the one chosen. One that names an entry that was removed stays, and reviews nothing.
+
+### Endpoints
+
+`ollama` is a server with Ollama's own API, and its `url` is the server's address. `openai` is a server with OpenAI's chat completions, and its `url` is the address up to `/chat/completions`, usually ending in `/v1`. The address holds no login, query or fragment.
+
+Chord asks the server for its models. A server that lists none, or not all, has them named in `models`; a model that is in neither list can still be chosen. Choose the id the server answers with. Some servers take a short name and answer with a dated one, and that is refused as another model.
+
+Plain http is for this machine only, by `localhost` or a loopback address. `"plainHttp": true` in an entry lets it go to another host, where anyone on the way can read the review and the key. Redirects are not followed.
+
+A key is given through the commands and is kept in the system keychain, with the scheme, host and port it was given for. The settings hold only the name of the keychain item, in `key`. The key is sent to that address and no other: once `url` names another, the endpoint counts as signed out until the key is given again. A key written into the settings is not used, and the entry says so. The app and a daemon or `chord-remote` on the same machine keep their keys apart, so an endpoint used by both has its key given in each. Where the keychain cannot be used, as in a remote login with no desktop, `chord-remote` keeps the key in a file under `~/.chord` that only you can read.
+
+### What counts as local
+
+A model counts as local only where Chord has established that it runs on this machine: the endpoint is an `ollama` one on a loopback address, nothing but Ollama itself listens on that port, and Ollama does not say that it hands the model on to a server elsewhere. A proxy on a loopback address is not enough. Every `openai` endpoint and every bridge counts as hosted, also where it is on this machine, since nothing tells where its models run.
+
+### A bridge
+
+A bridge is a program that takes a review to whatever Chord does not speak to. `program` is its absolute path. It is started with `args` as they are written, then `modelArg` where there is one, then the model, with no shell and nothing filled in, in an empty folder. It gets one JSON object on its standard input:
+
+| Field       | What it holds                                     |
+| ----------- | ------------------------------------------------- |
+| `version`   | `1`                                               |
+| `model`     | The model to ask                                  |
+| `policy`    | The instructions for the reviewer, as text        |
+| `input`     | What to review, as JSON                           |
+| `schema`    | The JSON schema the answer has to match           |
+| `timeoutMs` | How long is left before the review is given up on |
+
+It writes one JSON object of 8,192 bytes at most on its standard output, and nothing else, and ends with exit code 0:
+
+| Field    | What it holds                                                                       |
+| -------- | ----------------------------------------------------------------------------------- |
+| `model`  | The model that answered                                                             |
+| `answer` | The answer as JSON                                                                  |
+| `text`   | In place of `answer`, the model's words, which hold the answer as one JSON document |
+| `usage`  | What the review used, as JSON, where known                                          |
+| `error`  | In place of all of these, one of the [failures](#when-a-reviewer-does-not-answer)   |
+
+What it writes on its standard error is dropped. At the deadline, and when it ends, everything it started is ended with it. On macOS and Linux a process that starts a session of its own, clears its environment and outlives the process that started it can be missed.
+
+A bridge is not started from the folder of a project Chord knows, nor when an argument is the path of a file in one, and on Windows not through a batch file.
+
+### When a reviewer does not answer
+
+A review without an answer says which of these it was, and you are asked instead:
+
+| Failure        | What happened                                                     |
+| -------------- | ----------------------------------------------------------------- |
+| `offline`      | Nothing answers at the address, or the server is not serving      |
+| `signedOut`    | The key is missing, was refused, or was given for another address |
+| `unknownModel` | The reviewer does not have the model                              |
+| `anotherModel` | Another model than the chosen one answered                        |
+| `timedOut`     | There was no answer in time                                       |
+| `malformed`    | The answer is not in the shape asked for, or is too long          |
+| `limited`      | A rate or a quota is used up                                      |
+| `unavailable`  | Anything else, which the reason tells                             |
+
+The reason is in Chord's words. It never quotes what a server or a bridge wrote, nor a key.
+
 ## Plugins
 
 Sources of plugins, each a git repository or a directory on this machine, with
