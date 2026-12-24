@@ -3590,6 +3590,7 @@ fn the_events_a_window_replays_are_the_ones_the_driver_emits() {
         .into_iter()
         .map(|mut event| {
             event.as_object_mut().unwrap().remove("id");
+            event.as_object_mut().unwrap().remove("mark");
             // The fixture holds the id Codex gave each request, without the
             // process's mark that Chord puts before it.
             if let Some(request) = event["request"].as_str() {

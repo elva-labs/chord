@@ -57,9 +57,9 @@ describe("the seam's integrated sessions", () => {
     await seam.integratedCompact("int-1", "keep the API notes");
     await seam.integratedReview("int-1", { type: "commit", sha: "4e1a9c2", title: "Write rows" });
     await seam.integratedSignIn("int-1", "linear");
-    await seam.integratedAnswer("int-1", "r-1", "deny", "not that");
+    await seam.integratedAnswer("int-1", "r-1", "deny", "not that", "m-1");
     await seam.integratedAnswer("int-1", "r-2", "allowSession");
-    await seam.integratedReply("int-1", "q-1", [["Red"], ["my own words"]]);
+    await seam.integratedReply("int-1", "q-1", [["Red"], ["my own words"]], "m-2");
     await seam.integratedReply("int-1", "q-2", null);
     await seam.integratedConfigure("int-1", { model: "sonnet" });
     await seam.integratedConfigure("int-1", { mode: "acceptEdits", effort: "low", readsOnly: true });
@@ -114,17 +114,17 @@ describe("the seam's integrated sessions", () => {
       ["integrated_sign_in", { id: "int-1", server: "linear" }],
       [
         "integrated_answer",
-        { id: "int-1", request: "r-1", choice: "deny", message: "not that" },
+        { id: "int-1", request: "r-1", choice: "deny", message: "not that", mark: "m-1" },
       ],
       [
         "integrated_answer",
-        { id: "int-1", request: "r-2", choice: "allowSession", message: null },
+        { id: "int-1", request: "r-2", choice: "allowSession", message: null, mark: null },
       ],
       [
         "integrated_reply",
-        { id: "int-1", request: "q-1", answers: [["Red"], ["my own words"]] },
+        { id: "int-1", request: "q-1", answers: [["Red"], ["my own words"]], mark: "m-2" },
       ],
-      ["integrated_reply", { id: "int-1", request: "q-2", answers: null }],
+      ["integrated_reply", { id: "int-1", request: "q-2", answers: null, mark: null }],
       ["integrated_configure", { id: "int-1", model: "sonnet", mode: null, effort: null, readsOnly: null }],
       [
         "integrated_configure",

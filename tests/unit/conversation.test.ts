@@ -846,6 +846,12 @@ describe("a conversation a window comes to late", () => {
     expect(conversation.open.map((open) => [open.request, open.asked.type === "permissionAsked" && open.asked.input])).toEqual([
       [request, { command: "rm -rf build" }],
     ]);
+    // With another mark it is put anew, and no answer to it is on its way.
+    conversation.answering(request, true);
+    fake.emit(id, body as Extract<typeof body, { type: "permissionAsked" }>);
+    expect(conversation.open[0].answering).toBe(true);
+    fake.emit(id, { ...(body as Extract<typeof body, { type: "permissionAsked" }>), mark: "another" });
+    expect(conversation.open[0].answering).toBe(false);
   });
 
   it("asks a settled id again as a request of its own, and an answer reaches only the request shown", () => {

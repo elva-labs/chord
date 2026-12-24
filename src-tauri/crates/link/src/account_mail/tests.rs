@@ -1,5 +1,6 @@
 use super::*;
 use crate::account_api::fake::machine::id;
+use crate::account_crypto::wire::{AnswerGiven, PermissionChoice};
 use crate::account_phone::tests::rotate;
 use crate::account_records::tests::Bench;
 
@@ -24,9 +25,39 @@ fn write(bench: &Bench, message: u8, text: &str, after: Option<u8>) -> Ready {
             at: NOW,
             after: after.map(id),
             ago: 0,
+            answer: None,
         },
     )
     .unwrap()
+}
+
+fn allowed() -> MessageAnswer {
+    MessageAnswer {
+        request: "permission-1".into(),
+        run: "run".into(),
+        instance: "instance".into(),
+        asked: "mark".into(),
+        given: AnswerGiven::Permission {
+            choice: PermissionChoice::Allow,
+            message: None,
+        },
+    }
+}
+
+fn reply(bench: &Bench, text: &str, answer: &MessageAnswer) -> Result<Ready, Error> {
+    ready(
+        &bench.client,
+        &Written {
+            message: &id(9),
+            to: &id(2),
+            session: "session",
+            text,
+            at: NOW,
+            after: None,
+            ago: 0,
+            answer: Some(answer),
+        },
+    )
 }
 
 fn phone(bench: &Bench) -> Api {
@@ -86,6 +117,36 @@ fn a_deposited_message_is_read_claimed_once_and_gone() {
     let stands = api.message_states(&[id(9), id(77)]).unwrap();
     assert_eq!(stands.len(), 1);
     assert_eq!(stands[0].state, MessageState::Taken);
+}
+
+#[test]
+fn an_answer_is_read_as_one_and_opens_as_no_words() {
+    let bench = bench();
+    let ready = reply(&bench, "", &allowed()).unwrap();
+    phone(&bench).deposit_message(&ready.deposit).unwrap();
+    let mail = read(&bench);
+    let [Mail::Reply(reply)] = mail.as_slice() else {
+        panic!("{mail:?}");
+    };
+    assert_eq!((reply.id, reply.from), (id(9), bench.device));
+    assert_eq!(reply.written, ready.deposit.written);
+    assert_eq!(reply.session, "session");
+    assert_eq!(reply.answer, allowed());
+
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    let sealed = ready.deposit.sealed.as_slice();
+    assert_eq!(letters.content(&id(9), &bench.device, sealed), Ok(None));
+    let kept = reopen(&bench.client, &ready).unwrap();
+    assert_eq!(kept.answer, Some(allowed()));
+}
+
+#[test]
+fn an_answer_with_words_of_its_own_is_not_sealed() {
+    let bench = bench();
+    assert!(matches!(
+        reply(&bench, "run this", &allowed()),
+        Err(Error::NotSent(_))
+    ));
 }
 
 #[test]

@@ -2713,6 +2713,7 @@ fn waiting_question(request: &str, call: &str) -> crate::integrated::Event {
             optional: false,
         }],
         before_restart: false,
+        mark: None,
     }
 }
 

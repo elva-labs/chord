@@ -299,6 +299,7 @@ pub struct Taken {
     /// The messages a run of this process let go of, which its agent may
     /// still say it took.
     let_go: Mutex<HashSet<String>>,
+    answers: answers::Answers,
     /// What asks the account about phones.
     mailbox: OnceLock<Weak<Mailbox>>,
     /// Where a test ends the process.
@@ -981,6 +982,8 @@ impl Taken {
     }
 }
 
+#[path = "taken_answers.rs"]
+pub(crate) mod answers;
 #[path = "taken_moving.rs"]
 pub(crate) mod moving;
 

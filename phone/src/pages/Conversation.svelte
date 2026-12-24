@@ -13,7 +13,7 @@
    * The conversation stays followed while the app is locked over it, and
    * catches up once the screen is back.
    */
-  import { setContext, untrack } from "svelte";
+  import { onDestroy, setContext, untrack } from "svelte";
   import { innerWidth } from "svelte/reactivity/window";
   import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
@@ -27,8 +27,10 @@
   import SessionMenu from "../components/SessionMenu.svelte";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
+  import AnswerCard from "../components/AnswerCard.svelte";
   import StepsBox from "../components/StepsBox.svelte";
-  import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, SESSION_MOVED, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
+  import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, SESSION_MOVED, outboxOf, outgoing, type Standing, type Unsent } from "../outbox.svelte";
+  import type { Unused } from "../answers.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
   import { core } from "../core";
   import { phone } from "../phone";
@@ -213,6 +215,10 @@
     const waits = conversation?.messages[id]?.waits;
     const at = outbox.standing(id);
     if (at === null) return waits === undefined ? null : { icon: "checks", text: onComputer(waits), take: !conversation?.messages[id]?.sender, send: false };
+    return standingLine(at, waits);
+  }
+
+  function standingLine(at: Standing, waits?: Message["waits"]) {
     const { take } = at;
     switch (at.at) {
       case "sending": return { icon: "ring", text: take && away ? `Goes when ${place} is back` : "Sending", take, send: false };
@@ -247,9 +253,32 @@
     takeChord: "",
   });
 
+  /** The requests with an answer that is not with the computer in a moment,
+      and those that wait for one. */
+  const answered = $derived(conversation?.open.flatMap(({ asked }) => {
+    const answer = outbox.answers.to(asked);
+    return answer === null || outbox.answers.going(answer) ? [] : [answer];
+  }) ?? []);
+  const toAnswer = $derived(conversation?.open.filter(({ asked }) => !answered.some((answer) => answer.request === asked.request)) ?? []);
+
+  /** An answer that was not used, in a line that asks for nothing. */
+  function unusedLine({ label, why }: Unused) {
+    switch (why) {
+      case "late": return `Your answer, ${label}, came too late and was not used.`;
+      case "expired": return `Your answer, ${label}, was not used. ${place} was away for 30 days.`;
+      case "computer-gone": return `Your answer, ${label}, was not used. ${place} was removed from your account.`;
+      case "session-gone": return `Your answer, ${label}, was not used. This session was deleted on ${place}.`;
+      case "moved": return `Your answer, ${label}, was not used. The session moved to another computer.`;
+      case "unknown": return `${place} can’t tell whether your answer, ${label}, was used.`;
+      case "used": return `Your answer, ${label}, had already been used.`;
+    }
+  }
+  // It stays until the user leaves the conversation or writes again.
+  onDestroy(() => { if (conversation !== null) outbox.answers.seen(); });
+
   let chosen = $state<string | null>(null);
   const target = $derived(notice?.request && !focused ? notice.request : null);
-  const asked = $derived(target ? conversation?.open.find(ask => ask.request === target) ?? null : conversation?.open.find((ask) => ask.request === chosen) ?? conversation?.open.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? conversation?.open[0] ?? null);
+  const asked = $derived(target ? toAnswer.find(ask => ask.request === target) ?? null : toAnswer.find((ask) => ask.request === chosen) ?? toAnswer.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? toAnswer[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
 
   let card = $state<HTMLElement | null>(null);
@@ -268,6 +297,9 @@
     stepsBox?.release();
     back();
   }
+  /** An answer waits in the account while the computer is away. */
+  const leaves = $derived(outbox.leaves && asked?.asked.mark !== undefined && talk?.instance != null);
+  const secretAway = $derived(away && leaves && asked?.asked.type === "questionAsked" && asked.asked.questions.some((question) => question.secret));
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
   $effect(() => followPresence(phone(), machine, token, () => {
     if (!reachable || failed || !talk?.followed || !conversation || terminal || where?.notifications === false) return null;
@@ -288,6 +320,7 @@
     void talk?.run;
     void talk?.instance;
     void asked?.request;
+    void asked?.asked.mark;
     settled = false;
     const timer = setTimeout(() => { settled = true; }, SETTLE);
     return () => clearTimeout(timer);
@@ -395,6 +428,16 @@
         </div>
       {/if}
       <StepsBox bind:this={stepsBox} {steps} onGone={toCard} />
+      {#if answered.length > 0}
+        <div class="answers">
+          {#each answered as answer (answer.id)}
+            <AnswerCard {answer} {conversation} line={standingLine(outbox.answers.standing(answer))} onChange={() => outbox.answers.change(answer.id)} />
+          {/each}
+        </div>
+      {/if}
+      {#each outbox.answers.unused as unused (unused.id)}
+        <p class="gone-by" role="status" data-testid="answer-unused">{unusedLine(unused)}</p>
+      {/each}
       {#if asked !== null && onlyThere}
         <div class="dock">
           <div class="ask" data-testid="answer-there">
@@ -403,11 +446,12 @@
           </div>
         </div>
       {:else if asked !== null}
+        {#if secretAway}<p class="note" data-testid="secret-away">A secret answer is never left in your account. Answer when {place} is back.</p>{/if}
         <div class="dock" use:focusRequest data-testid="conversation-ask">
-          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && (reachable || restoring) && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
+          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && (reachable || restoring || leaves) && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if toAnswer.length > 1}<span>{toAnswer.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
 
         </div>
-      {:else}
+      {:else if answered.length === 0}
         <Composer
           {conversation}
           {agent}
@@ -626,6 +670,24 @@
 
   .note.error {
     color: var(--del);
+  }
+
+  .gone-by {
+    flex: none;
+    margin: 0 10px 10px;
+    font-size: 13.5px;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .answers {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 10px 10px;
   }
 
   .dock {

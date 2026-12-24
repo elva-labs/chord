@@ -412,9 +412,13 @@
   const draft = draftOf();
   let picked = $state<string[][]>(draft?.picked ?? []);
   let own = $state<string[]>(draft?.own ?? []);
+  // svelte-ignore state_referenced_locally
+  const made = request.asked;
   onDestroy(() => {
-    if (touch && request.asked.type === "questionAsked") {
-      request.asked.questions.forEach((question, at) => { if (question.secret) { own[at] = ""; picked[at] = []; } });
+    // The request may be another by now, so its secrets are told by the one
+    // the card was made for.
+    if (touch && made.type === "questionAsked") {
+      made.questions.forEach((question, at) => { if (question.secret) { own[at] = ""; picked[at] = []; } });
     }
   });
 

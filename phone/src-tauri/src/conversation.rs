@@ -39,8 +39,14 @@ const ON_THE_RUN: &[(&str, &[&str])] = &[
     ("integrated_withdraw", &["message", "signed"]),
     ("integrated_configure", &["model", "effort", "mode"]),
     ("integrated_compact", &[]),
-    ("integrated_answer", &["request", "choice", "message"]),
-    ("integrated_reply", &["request", "answers"]),
+    (
+        "integrated_answer",
+        &["request", "choice", "message", "mark", "answer", "signed"],
+    ),
+    (
+        "integrated_reply",
+        &["request", "answers", "mark", "answer", "signed"],
+    ),
     ("integrated_interrupt", &[]),
 ];
 

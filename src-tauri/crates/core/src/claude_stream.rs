@@ -3169,6 +3169,7 @@ impl Stream {
                 parent,
                 questions: questions(&input),
                 before_restart: false,
+                mark: None,
             });
             self.questions.insert(id.to_string(), input);
             return;
@@ -3205,6 +3206,7 @@ impl Stream {
             page: None,
             review: None,
             before_restart: false,
+            mark: None,
         });
         self.asked.insert(id.to_string(), asked);
     }

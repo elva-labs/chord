@@ -23,6 +23,10 @@ import { following } from "./sessions.svelte";
  * the session's outbox, which delivers it and starts a session that runs no
  * process; a conversation read again shows what the outbox still holds.
  *
+ * An answer to what the agent asks goes through the outbox too, where the
+ * account may hold it. While the computer is away the request it is for is
+ * put back from there, so that the answer can still be changed.
+ *
  * The conversation outlives the screen while the app is locked, so it
  * catches up from where it was once the screen is back.
  */
@@ -34,6 +38,7 @@ import { carrySteps, placeSteps } from "$lib/steps.svelte";
 import { isOwn, mcpName } from "$lib/thread";
 import type { Part } from "$lib/conversation.svelte";
 import type { CurrentPlan, HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings, HarnessMode, ReadsOnlyHold, PermissionChoice } from "./core";
+import { askKeyOf, holdsSecret, type Given, type Put, type SentAnswer } from "./answers.svelte";
 import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
 import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
@@ -204,7 +209,7 @@ export class Talk {
       for (const work of this.#deferred) work();
       this.#deferred.clear();
       if (this.#retryPending) void this.#readAgain();
-      else void this.catchUp();
+      else void this.catchUp().then(() => this.#checkAnswers());
     }
   }
 
@@ -250,6 +255,40 @@ export class Talk {
         if (!this.#closed) void this.#readAgain();
       },
     };
+    this.#outbox.answers.shown = {
+      live: () => !this.#closed && this.#active && this.#following,
+      given: (answer) => {
+        const key = askKeyOf(answer);
+        if (this.#openFor(answer) === undefined) return;
+        // The computer tells the request answered next.
+        this.#answers.set(key, { run: answer.run, state: "taken", error: null, evidence: null, reply: false, secrets: [] });
+      },
+      over: (answer) => {
+        if (this.#openFor(answer) === undefined) {
+          // Put again under its id, it waits for an answer of its own.
+          const again = this.conversation.open.find((open) => open.request === answer.request);
+          if (again && this.#outbox.answers.to(again.asked) === null && !this.#answers.has(this.askKey(again.request))) this.conversation.answering(answer.request, false);
+          return;
+        }
+        this.conversation.apply({ type: "withdrawn", request: answer.request });
+        if (this.#active) void this.#readAgain(true);
+      },
+      reopened: (answer, why) => {
+        const open = this.#openFor(answer);
+        if (open === undefined) return;
+        this.conversation.answering(answer.request, false, why !== null && "why" in why ? `Not sent. ${why.why}` : null);
+        if (why !== null && "away" in why) this.reconnectingRequest = open.asked;
+      },
+      plain: (answer) => {
+        if (this.#openFor(answer) === undefined) return false;
+        void this.#answerPlain(answer, answer.asked.type === "permissionAsked" ? "integrated_answer" : "integrated_reply", answer.given);
+        return true;
+      },
+      restored: () => {
+        this.#putAsked();
+        void this.#checkAnswers();
+      },
+    };
     this.#showUnsent(this.conversation);
     void this.#outbox.asksLeaves(this.#phone);
   }
@@ -281,6 +320,7 @@ export class Talk {
         this.phase = "open";
         this.#earlierState();
       }
+      this.#putAsked();
     } catch { /* An unavailable cache leaves the live read available. */ }
     const stop = await this.#phone.onConversation((item) => this.#heard(item));
     if (this.#closed) {
@@ -328,6 +368,7 @@ export class Talk {
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#deferred.clear();
     this.#outbox.shown = null;
+    this.#outbox.answers.shown = null;
     this.#stop();
     for (const timer of this.#timers) clearTimeout(timer);
     return this.#closing = this.#phone.conversationUnfollow(this.machine, this.token).catch(() => {});
@@ -392,7 +433,11 @@ export class Talk {
       }
     }
     const wasCompacting = conversation.compacting;
+    const before = event.id === this.run && (body.type === "permissionAsked" || body.type === "questionAsked") ? conversation.open.find(({ request }) => request === body.request)?.asked : undefined;
     conversation.apply(body);
+    // Put anew under its id, it is another request, which takes nothing of
+    // what was begun for the one before.
+    if (before !== undefined && before.mark !== (body as Request["asked"]).mark) this.#returnDraft(this.#keyOf(before));
     // A run that ended ends no message that waits in the account.
     for (const { id, mail, state } of this.#outbox.unsent) {
       if (mail === undefined || state === "dropped" || state === "failed" || conversation.messages[id]?.state !== "dropped") continue;
@@ -412,8 +457,18 @@ export class Talk {
       void this.#readAgain();
     }
     if (body.type === "turnEnded" && event.id === this.run) this.#stopping = null;
+    if (body.type === "answered" || body.type === "withdrawn") {
+      // Another device may have answered the same request, and with the same
+      // choice, so the computer is asked for each answer by its own id.
+      const sent = this.#outbox.answers.list.filter((answer) => answer.request === body.request && answer.run === event.id);
+      if (sent.length > 0) void this.#outbox.answers.check(sent, () => true);
+    }
+    if (body.type === "permissionAsked" || body.type === "questionAsked") {
+      const before = this.#outbox.answers.list.find((answer) => answer.request === body.request && answer.mark !== body.mark);
+      if (before) void this.#outbox.answers.check([before], () => true);
+    }
     if (body.type === "answered" && event.id === this.run) {
-      const key = this.askKey(body.request);
+      const key = this.askKey(body.request, conversation);
       const attempt = this.#answers.get(key);
       this.#answers.delete(key);
       if (attempt) void (async () => {
@@ -579,21 +634,23 @@ export class Talk {
     const idle = this.#outbox.reconcile(held, { taken, idle: snapshot === null, history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting, covered, partial: earlier.read?.part !== undefined && (earlier.read.part.before || earlier.read.part.shortened) });
     this.#outbox.sendOn(this.#phone, idle);
     this.#showUnsent(fresh);
+    const open = new Set(fresh.open.map(({ asked }) => this.#keyOf(asked)));
     for (const id of this.#outbox.asked) {
-      if (!fresh.open.some((request) => this.askKey(request.request) === id)) this.#returnDraft(id);
+      if (!open.has(id)) this.#returnDraft(id);
     }
     for (const key of this.#answers.keys()) {
-      if (!fresh.open.some((request) => this.askKey(request.request) === key)) this.#answers.delete(key);
+      if (!open.has(key)) this.#answers.delete(key);
     }
     for (const request of fresh.open) {
-      const answer = this.#answers.get(this.askKey(request.request));
+      const answer = this.#answers.get(this.#keyOf(request.asked));
       if (answer?.state === "unsure") {
-        this.#answers.delete(this.askKey(request.request));
+        this.#answers.delete(this.#keyOf(request.asked));
         this.answerNotice = "The answer did not get there. Answer again.";
         fresh.answering(request.request, false, this.answerNotice);
         continue;
       }
       if (answer) fresh.answering(request.request, answer.error === null, answer.error);
+      else if (this.#outbox.answers.to(request.asked)) fresh.answering(request.request, true);
     }
     fresh.interrupting = this.#stopping !== null && this.#stopping === this.run && fresh.turn !== null;
     if (!incomplete) this.#emptyTries = 0;
@@ -608,6 +665,7 @@ export class Talk {
     this.requestsLoaded = true;
     this.phase = "open";
     this.why = null;
+    void this.#checkAnswers();
     this.#keepHistory();
     if ((stays && this.#emptyTries++ < 3) || this.#boundaryTries > 0) {
       this.#boundaryTries = Math.max(0, this.#boundaryTries - 1);
@@ -764,8 +822,39 @@ export class Talk {
     else if (secret) this.answerNotice = "The request is settled. Its secret answer was cleared.";
   }
 
-  askKey(request: string): string {
-    return JSON.stringify([this.instance, this.run, request]);
+  /** The request put as `put` says, where it still waits so. */
+  #openFor(put: Put): Request | undefined {
+    if (this.run !== put.run || this.instance !== put.instance) return undefined;
+    return this.conversation.open.find(({ asked }) => asked.request === put.request && asked.mark === put.mark);
+  }
+
+  /** Puts the requests that sent answers are for into a conversation the
+      computer has not told yet, as while it is away. */
+  #putAsked() {
+    if (this.requestsLoaded || this.#closed) return;
+    for (const answer of this.#outbox.answers.list) {
+      if (this.#openFor(answer) !== undefined || (this.run !== null && this.run !== answer.run)) continue;
+      this.run = answer.run;
+      this.instance = answer.instance;
+      this.conversation.apply(answer.asked);
+      this.conversation.answering(answer.request, true);
+      this.phase = "open";
+    }
+  }
+
+  /** Asks the computer what became of the answers sent to it. */
+  async #checkAnswers() {
+    if (!this.requestsLoaded || this.#closed) return;
+    await this.#outbox.answers.check(undefined, (answer) => this.#openFor(answer) === undefined);
+  }
+
+  #keyOf({ request, mark }: Request["asked"]): string {
+    return askKeyOf({ request, mark, run: this.run, instance: this.instance });
+  }
+
+  /** What is kept for the request goes by this, as it was put last. */
+  askKey(request: string, { requests } = this.conversation): string {
+    return askKeyOf({ request, mark: requests.find((known) => known.request === request)?.asked.mark, run: this.run, instance: this.instance });
   }
 
   answer(request: string, choice: PermissionChoice, message?: string) {
@@ -785,8 +874,29 @@ export class Talk {
     const run = this.run;
     const key = this.askKey(request);
     const asked = this.conversation.open.find(ask => ask.request === request)?.asked;
-    if (this.#closed || run === null || !asked || this.#answers.get(key)?.error === null) return;
+    if (this.#closed || run === null || !asked || this.#answers.get(key)?.error === null || this.#outbox.answers.to(asked)) return;
+    const given = params as Given;
+    const { mark } = asked;
+    if (this.instance !== null && mark !== undefined && this.#outbox.leaves && !holdsSecret(asked, given)) {
+      this.#answers.delete(key);
+      this.#outbox.answered(key);
+      this.reconnectingRequest = null;
+      this.conversation.answering(request, true);
+      this.#outbox.answers.give({ request, run, instance: this.instance, mark }, asked, given);
+      return;
+    }
+    await this.#answerPlain({ request, run, instance: this.instance, mark }, method, params);
+  }
+
+  /** Gives an answer only straight to the computer, and keeps none of its
+      words. It goes to the request put as `put` says, or nowhere. */
+  async #answerPlain(put: Put, method: "integrated_answer" | "integrated_reply", params: Record<string, unknown>) {
+    const { request, run, instance, mark } = put;
+    const key = askKeyOf(put);
+    const asked = this.#openFor(put)?.asked;
+    if (this.#closed || run === null || !asked) return;
     if (!this.#active) {
+      this.conversation.answering(request, false);
       this.reconnectingRequest = asked;
       return;
     }
@@ -794,14 +904,12 @@ export class Talk {
     const answer = { run, state: "flight" as "flight" | "taken" | "unsure", error: null as string | null, evidence: null as string | null, reply: method === "integrated_reply", secrets: [] as number[] };
     this.#answers.set(key, answer);
     this.conversation.answering(request, true);
-    const instance = this.instance;
     try {
       answer.secrets = asked.type === "questionAsked" ? asked.questions.flatMap((question, at) => question.secret ? [at] : []) : [];
       answer.evidence = await evidence(params, answer.reply, answer.secrets);
       if (this.#answers.get(key) !== answer) return;
-      if (this.#closed || this.run !== run || this.instance !== instance) { this.#answers.delete(key); return; }
-      const current = this.conversation.open.find(ask => ask.request === request);
-      if (!current || content(current.asked) !== original) {
+      const current = this.#openFor(put);
+      if (this.#closed || !current || content(current.asked) !== original) {
         this.#answers.delete(key);
         if (current) this.conversation.answering(request, false, "Couldn't verify the request. Answer again.");
         return;
@@ -812,7 +920,7 @@ export class Talk {
         this.reconnectingRequest = current.asked;
         return;
       }
-      await this.#phone.conversationCall(this.machine, this.token, method, { ...params, request, run, instance });
+      await this.#phone.conversationCall(this.machine, this.token, method, { ...params, request, run, instance, ...(mark === undefined ? {} : { mark }) });
       answer.state = "taken";
       answer.evidence = null;
       this.#outbox.answered(key);
@@ -832,29 +940,30 @@ export class Talk {
       if (unsure(error)) {
         answer.state = "unsure";
         this.answerNotice = "Checking whether the answer got there…";
-        void this.#settleAnswer(request, key, answer);
+        void this.#settleAnswer(put, answer);
       } else if (why === ANOTHER_RUN || why.includes("is not waiting on that")) {
-        this.#later(() => void this.#settleAnswer(request, key, answer), 1000);
+        this.#later(() => void this.#settleAnswer(put, answer), 1000);
       } else {
         answer.state = "taken";
         answer.error = `Not sent. ${why}`;
-        if (this.run === run) this.conversation.answering(request, false, `Not sent. ${why}`);
+        if (this.#openFor(put)) this.conversation.answering(request, false, `Not sent. ${why}`);
       }
     }
   }
 
-  async #settleAnswer(request: string, key: string, answer: { run: string; state: "flight" | "taken" | "unsure"; error: string | null }) {
+  async #settleAnswer(put: Put, answer: { state: "flight" | "taken" | "unsure"; error: string | null }) {
+    const key = askKeyOf(put);
     if (this.#answers.get(key) !== answer) return;
     try {
       const snapshot = await this.#snapshot();
       if (this.#closed || this.#answers.get(key) !== answer) return;
       this.#answers.delete(key);
-      const open = snapshot?.run === answer.run && snapshot.requests.some((ask) => ask.request === request);
+      const open = snapshot?.run === put.run && snapshot.requests.some((ask) => ask.request === put.request && ask.mark === put.mark);
       this.answerNotice = open ? "The answer did not get there. Answer again." : "The request is settled, by this answer or another.";
       await this.#readAgain(true);
-      if (open && this.run === answer.run) this.conversation.answering(request, false, this.answerNotice);
+      if (open && this.#openFor(put)) this.conversation.answering(put.request, false, this.answerNotice);
     } catch {
-      this.#later(() => void this.#settleAnswer(request, key, answer), 2000);
+      this.#later(() => void this.#settleAnswer(put, answer), 2000);
     }
   }
 
@@ -869,6 +978,7 @@ export class Talk {
       (message) => message.placed && !pending.has(message.id) && message.text.trim() === text.trim(),
     ).length;
     this.markRead(this.#marked, true);
+    this.#outbox.answers.seen();
     this.conversation.sending(id, text, images);
     const sending = this.#outbox.send(this.#phone, id, text, images, alike);
     this.#showUnsent(this.conversation);

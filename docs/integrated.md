@@ -1192,7 +1192,35 @@ behind it go, and is given once the account answers. A message in the
 agent's own queue is asked back from the agent when the machine hears that
 its phone was removed. An agent that has read it keeps it.
 
-What the account service can see of a message is described under
+#### An answer left in the account
+
+An answer to a permission or a question can come the same way. It is no
+message: it is kept in a table of its own that holds none of its words, and
+nothing that hands words to an agent reads it. It is used only for the very
+request it was given to. The core gives each request a random mark as it is
+put, and an answer names the request, the run, the core's process and that
+mark. A request put again under the same id has another mark, and so has
+one put back after a restart, so an answer never settles a request the user
+did not see. A window's answers name the mark as well; those to a core on
+another machine that gives none go by the request alone. An answer starts no
+session. One given to a request put back after a restart, which no harness
+waits on, reaches the agent as a message the core writes, as
+[below](#across-a-restart).
+
+The core claims an answer in the account only while its request is open, and
+gives it only once the account has said that its phone still belongs to the
+account. Where the request is over, the core refuses the answer with that as
+the reason, and the phone says that it was not used. An answer sent directly
+has the same id and is used once, whichever way it came first. Its states
+are those of a message: `given` once the request took it, `passed` where the
+request was over or the phone took the answer back, `refused` where the
+request does not take it and stays open, and `unknown` where a crash left no
+way to tell.
+
+A secret answer never comes this way: the phone sends it only directly.
+Declining a secret question can, since that says nothing secret.
+
+What the account service can see of a message or an answer is described under
 [privacy on the phone](reference/phone.md#privacy).
 
 ### Across a restart
@@ -1249,7 +1277,11 @@ with its answer; declining it sends nothing. A secret question's answer
 never goes as a message. A permission answered with an allow goes as a
 message asking the agent to make the same call again, and the next request
 for the same tool with the same input in that turn is answered with the
-user's choice, once; any other request is asked as usual. A string in a
+user's choice, once; any other request is asked as usual. A choice that
+allows more than the call is given only where the new request would remember
+exactly what the user saw. Where it would remember something else, the call
+alone is allowed, and where the two can't be compared, the user is asked
+again. A string in a
 tool's input longer than a request keeps is cut short in what is kept, so
 the call asked for again never matches it and is asked of the user as any
 other. A denial goes as a message saying the call is not allowed, and

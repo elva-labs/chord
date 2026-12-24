@@ -69,22 +69,25 @@
  * sent, so an app that ends in between finds one of the two. Where they
  * can't go there, the message says where the session is.
  *
- * Drafts and untaken words are sealed in an account-bound no-backup file.
- * Its independent random key is held by the platform keychain. Request
- * answers remain in memory. An ordinary lock of the phone leaves it as it
+ * The answers given to what the agent asks are in `answers`, which has ways
+ * of its own and shares this file. Drafts, untaken words and those answers
+ * are sealed in an account-bound no-backup file. Its independent random key
+ * is held by the platform keychain. An answer begun and not sent, and a
+ * secret one, remain in memory. An ordinary lock of the phone leaves it as it
  * is, and a message the app refused while locked goes out once it opens.
  * It is cleared when the phone's screen lock is removed and when the phone
  * leaves the account.
  */
 
 import { untrack } from "svelte";
+import { Answers, type SentAnswer } from "./answers.svelte";
 import { Attachments, MADE_ROOM } from "./attachments.svelte";
 import { outOfReach, unsure, refused, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import type { MailOnward, MailOrphan, MailStand, MailState } from "./phone";
 import { writtenBefore } from "$lib/instructions";
 import { onceOpen } from "./gate.svelte";
-import { NO_CONVERSATION, NOT_OPEN, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
+import { AWAY, NO_CONVERSATION, NOT_OPEN, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedImage, IntegratedSnapshot } from "./core";
 
 /** What is picked and written so far for something the agent asked. */
@@ -360,6 +363,8 @@ export class Outbox {
   readonly token: string;
   /** What is written in the composer. */
   text = $state("");
+  /** The answers given to what the agent asks. */
+  readonly answers: Answers;
   readonly attachments = new Attachments((image) => fits(this, [image]));
   get images() { return this.attachments.images; }
   set images(value: IntegratedImage[]) { this.attachments.images = value; }
@@ -413,12 +418,24 @@ export class Outbox {
   notice = $state<string | null>(null);
 
   get pending() {
-    return this.unsent.length > 0 || this.text !== "" || this.images.length > 0 || this.attachments.needsReattachment;
+    return this.unsent.length > 0 || this.text !== "" || this.images.length > 0 || this.attachments.needsReattachment || this.answers.list.length > 0;
   }
 
   constructor(machine: string, token: string) {
     this.machine = machine;
     this.token = token;
+    this.answers = new Answers({
+      ready: async () => { await loadingWords; },
+      save: () => this.#save(),
+      keeps: () => this.#keeps(),
+      call: (method, params) => this.#phone ? this.#call(this.#phone, method, params) : Promise.reject({ message: AWAY }),
+      mail: async (ask) => this.#phone?.mail?.(ask),
+      seal: (answer) => this.#sealAnswer(answer),
+      letGo: (id) => this.#letGoOf(id),
+      forget: (id) => this.#forget(id),
+      keepAsk: (request, draft) => this.keepAsk(request, draft),
+      draft: (text) => this.draft(text, []),
+    });
   }
 
   /** Where the message `id` stands, for one left in the account; null for
@@ -442,12 +459,14 @@ export class Outbox {
   /** Those in the account wait for the computer, which is away. */
   computerAway() {
     for (const { mail } of this.#unsent) if (mail?.reached === "account") mail.reached = "away";
+    this.answers.computerAway();
   }
 
   /** Asks whether a message to this computer would be left in the
       account. */
   async asksLeaves(phone: Phone) {
     const scoped = accountPhone(phone);
+    this.#phone ??= scoped;
     const leaves = await scoped.mail?.({ ask: "leaves", machine: this.machine }).catch(() => null);
     if (typeof leaves === "boolean") this.leaves = leaves;
   }
@@ -455,6 +474,7 @@ export class Outbox {
   /** Ends the pauses between tries, as once there is internet again. */
   nudge() {
     for (const end of [...this.#pauses]) end();
+    this.answers.nudge();
   }
 
   #pause(ms: number): Promise<void> {
@@ -476,12 +496,17 @@ export class Outbox {
   /** Keeps that the message goes to the computer now. Answers whether it
       may: one the account may have too does not where that was not kept. */
   async #keptGoing(message: Unsent): Promise<boolean> {
+    return await this.#keeps() || message.mail === undefined;
+  }
+
+  /** Saves, and answers whether what is so now is on the disk. */
+  async #keeps(): Promise<boolean> {
     try {
       // Before the saved words are read, none of them say otherwise.
       if (persistNow) await persistNow();
-      else if (loaded) return message.mail === undefined;
+      else if (loaded) return false;
       return true;
-    } catch (error) { return message.mail === undefined || completed(error); }
+    } catch (error) { return completed(error); }
   }
 
   #forget(id: string) {
@@ -530,6 +555,28 @@ export class Outbox {
     })().finally(() => this.#sealing.delete(message.id));
     this.#sealing.set(message.id, sealing);
     return sealing;
+  }
+
+  async #sealAnswer({ id, at, request, run, instance, mark, given }: SentAnswer): Promise<{ from: string; written: number } | null> {
+    const mail = this.#phone?.mail;
+    if (mail === undefined) return null;
+    this.#gone = this.#gone.filter((each) => each !== id);
+    const answer = { request, run, instance, asked: mark, ...$state.snapshot(given) };
+    const ask = { ask: "seal", machine: this.machine, token: this.token, message: id, text: "", written: at, at: localTime(at), after: null, answer } as const;
+    while (!this.#cleared) {
+      try { return await onceOpen(() => mail(ask)) as { from: string; written: number } | null; } catch (error) {
+        // The answer was kept back by a lock. The same bytes are found.
+        if (!completed(error)) return null;
+      }
+    }
+    return null;
+  }
+
+  /** Has the account give what was sealed under `id` to no one. */
+  #letGoOf(id: string) {
+    if (this.#cancels.includes(id)) return;
+    this.#cancels = [...this.#cancels, id];
+    void this.#cancel(id);
   }
 
   /** Seals the messages that are to be left in the account, in the order
@@ -824,6 +871,7 @@ export class Outbox {
 
   /** Asks the account about the messages it holds. */
   async look() {
+    void this.answers.look();
     const phone = this.#phone;
     const there = this.#unsent.filter((message) => (message.mail?.reached === "account" || message.mail?.reached === "away") && !message.mail.back && !message.onward && !asksBack(message));
     if (this.#looking || !phone?.mail || there.length === 0) return;
@@ -1908,6 +1956,7 @@ export class Outbox {
       const mail = message.mail;
       void mail?.from; void mail?.reached; void mail?.tried; void mail?.offline; void mail?.back; void mail?.direct; void mail?.gone;
     }
+    this.answers.edited();
     void this.#cancels.length;
     void this.#gone.length;
     void this.unlistedSince;
@@ -1933,7 +1982,7 @@ export class Outbox {
       ...(this.images.length ? { addedAt: this.attachments.addedAt } : {}),
       ...(this.attachments.released ? { released: true } : {}),
       ...(this.unlistedSince ? { unlistedSince: this.unlistedSince } : {}),
-      missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts };
+      missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts, ...this.answers.saved() };
   }
 
   /** Who holds images here, without the message `moving`. What the user can
@@ -1979,6 +2028,7 @@ export class Outbox {
     this.#phone ??= accountPhone(phone);
     this.#cancels = [...new Set([...(saved.cancels ?? []), ...this.#cancels])];
     for (const id of this.#cancels) void this.#cancel(id);
+    this.answers.restore(saved);
     this.text = [saved.text, this.text].filter((text) => text !== "").join("\n");
     const pending = [...this.#unsent];
     this.images = [...saved.images, ...this.images];
@@ -2040,6 +2090,7 @@ export class Outbox {
     this.#unsent = [];
     this.#doubts = [];
     this.#asks.clear();
+    this.answers.clear();
     this.#withdrawals.clear();
     this.deliveries.clear();
     this.text = "";
@@ -2159,13 +2210,13 @@ type Saved = ReturnType<Outbox["saved"]>;
     as when it could not be written after they were. They may have gone
     anywhere already, always under the id they keep. */
 async function withOrphans(phone: Phone, saved: Saved[]): Promise<Saved[]> {
-  const known = saved.flatMap((box) => [...(box.cancels ?? []), ...box.unsent.map((message) => message.id)]);
+  const known = saved.flatMap((box) => [...(box.cancels ?? []), ...(box.answers ?? []).map((answer) => answer.id), ...box.unsent.map((message) => message.id)]);
   // The words of one that was sent on are in the message that took its place.
   const before = saved.flatMap((box) => box.unsent.flatMap(({ was }) => was === undefined ? [] : [was]));
   const gone = [...before, ...saved.flatMap((box) => [...(box.gone ?? []), ...(box.removed ?? [])])];
   // Left where they are, they are found the next time.
   const orphans = await phone.mail?.({ ask: "orphans", messages: known, gone }).catch(() => null) as MailOrphan[] | null | undefined;
-  for (const { machine, token, message: id, text, from, written, was } of orphans ?? []) {
+  for (const { machine, token, message: id, text, from, written, was, answer } of orphans ?? []) {
     // The words went on under this id, which the page could not keep.
     if (was) for (const box of saved) {
       box.unsent = box.unsent.filter((message) => message.id !== was);
@@ -2173,6 +2224,11 @@ async function withOrphans(phone: Phone, saved: Saved[]): Promise<Saved[]> {
     }
     let box = saved.find((box) => box.machine === machine && box.token === token);
     if (box === undefined) saved.push(box = { machine, token, text: "", images: [], missingImages: false, unsent: [], doubts: [] });
+    // An answer the page does not know of is done with, and is no message.
+    if (answer) {
+      box.cancels = [...(box.cancels ?? []), id];
+      continue;
+    }
     const at = written * 1000;
     const next = box.unsent.findIndex((message) => (message.at ?? 0) > at);
     box.unsent.splice(next < 0 ? box.unsent.length : next, 0,

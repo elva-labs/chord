@@ -86,6 +86,7 @@ fn content(text: &str) -> MessageContent {
         text: text.into(),
         at: "2027-01-15T09:00:00+01:00".into(),
         after: None,
+        answer: None,
     }
 }
 

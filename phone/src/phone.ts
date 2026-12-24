@@ -298,6 +298,8 @@ export interface MailStand {
   /** The computer refused it since its session moved, to the machine `to`
       where it said which. */
   moved?: { to: string | null };
+  /** It was an answer, and the request it was for was over. */
+  requestOver?: boolean;
 }
 
 /** Whether a message may be sent on to a computer: the account holds
@@ -305,22 +307,27 @@ export interface MailStand {
     now. */
 export type MailOnward = "collects" | "collects-none" | "gone" | "later";
 
+/** An answer for a request as it was put: `asked` is the request's mark. */
+export type MailAnswer = { request: string; run: string; instance: string; asked: string } &
+  ({ choice: import("./core").PermissionChoice; message?: string } | { answers: string[][] | null });
+
 /** What the page asks of the mailbox. Sealing answers what the computer
     knows the message by, or null where it cannot be left; `was` is the
-    refused message the words were in before. A deposit and a take-back
+    refused message the words were in before, and `answer` what an answer says,
+    which has no text. A deposit and a take-back
     answer a state, also while the app is locked. `said` answers the state
     the account last gave of each message as it was left there or taken back,
     also while the app was closed, and asks the account nothing. */
 export type MailAsk =
   | { ask: "leaves"; machine: string }
-  | { ask: "seal"; machine: string; token: string; message: string; text: string; written: number; at: string; after: string | null; was?: string }
+  | { ask: "seal"; machine: string; token: string; message: string; text: string; written: number; at: string; after: string | null; was?: string; answer?: MailAnswer }
   | { ask: "onward"; machine: string }
   | { ask: "deposit" | "takeBack"; message: string }
   | { ask: "stands" | "said" | "forget"; messages: string[] }
   | { ask: "orphans"; messages: string[]; gone: string[] };
 
 /** A message sealed on this phone that the saved words do not hold. */
-export interface MailOrphan { machine: string; token: string; message: string; text: string; from: string; written: number; was?: string | null }
+export interface MailOrphan { machine: string; token: string; message: string; text: string; from: string; written: number; was?: string | null; answer?: MailAnswer | null }
 
 export interface Phone {
   /** Absent where messages are only sent directly. */

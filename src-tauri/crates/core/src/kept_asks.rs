@@ -170,6 +170,7 @@ impl Asked {
                 choices,
                 page: None,
                 before_restart: true,
+                mark: None,
             },
             Asked::QuestionAsked {
                 request,
@@ -182,6 +183,7 @@ impl Asked {
                 parent,
                 questions,
                 before_restart: true,
+                mark: None,
             },
         }
     }
@@ -517,6 +519,7 @@ mod tests {
                 optional: false,
             }],
             before_restart: false,
+            mark: None,
         }
     }
 
@@ -552,6 +555,7 @@ mod tests {
             ],
             page: page.map(str::to_string),
             before_restart: false,
+            mark: None,
         }
     }
 
@@ -570,6 +574,7 @@ mod tests {
             request,
             questions,
             before_restart,
+            mark: None,
             call,
             ..
         } = &back[0]

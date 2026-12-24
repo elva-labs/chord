@@ -23,6 +23,9 @@ export interface FakeConversation {
   holdSends?: boolean;
   /** The link disappears before a send is acknowledged. */
   loseReply?: boolean;
+  /** The link disappears once the agent has an answer, before the phone
+      hears so. */
+  loseAnswer?: boolean;
   /** Why the machine refuses to withdraw a message. */
   withdrawError?: string;
   /** Why the machine refuses a send, where it does. */
@@ -169,6 +172,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     const tellEvent = (event: IntegratedEventBody) => tellItem({ event: { ...event, id: "run-2" } });
     /** How the messages left in the account stand there. */
     const mailed: Record<string, MailState> = {};
+    /** Those of them that answer a request. */
+    const answers = new Set<string>();
+    /** Those the machine used. */
+    const used = new Set<string>();
     const requireOpen = () => {
       if (gate === "open") return;
       heard.refused += 1;
@@ -204,6 +211,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if (followed.snapshot === null) throw notRunning;
           if (params.run !== followed.snapshot.run) throw { message: "The session has started again since." };
           followed.snapshot.requests = followed.snapshot.requests.filter((ask) => ask.request !== params.request);
+          if (params.answer) used.add(params.answer as string);
+          if (followed.loseAnswer) throw { message: "The connection closed.", unsure: true };
           tellEvent({ type: "answered", request: params.request, choice: params.choice ?? "allow", answers: params.answers ?? null, message: params.message ?? null } as IntegratedEventBody);
           return null;
         }
@@ -247,7 +256,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           });
           return null;
         }
+        case "integrated_taken":
+          return { states: Object.fromEntries((params.messages as string[]).filter((id) => used.has(id)).map((id) => [id, "given"])) };
         case "integrated_withdraw":
+          if (used.has(params.message as string)) throw { message: "that answer was used already", refused: true };
           if (followed.withdrawError !== undefined) throw { message: followed.withdrawError, refused: true };
           tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });
           return null;
@@ -352,7 +364,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         };
         switch (ask.ask) {
           case "leaves": return true;
-          case "seal": requireOpen(); return { from: "phone", written: Math.floor(ask.written / 1000) };
+          case "seal": requireOpen(); if (ask.answer) answers.add(ask.message); return { from: "phone", written: Math.floor(ask.written / 1000) };
           case "said": return options.said ? Object.fromEntries(ask.messages.map((id) => [id, mailed[id] ??= options.said!])) : {};
           case "deposit": {
             const now = await answer();
@@ -363,7 +375,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             if (now !== "waiting") return now;
             return mailed[ask.message] === "taken" ? "taken" : (mailed[ask.message] = "taken-back");
           }
-          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false, ...(options.moved && mailed[id] === "refused" ? { moved: { to: options.moved.to } } : {}) }]));
+          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false, ...(answers.has(id) && mailed[id] === "refused" ? { requestOver: true } : {}), ...(options.moved && mailed[id] === "refused" ? { moved: { to: options.moved.to } } : {}) }]));
           case "onward": requireOpen(); return options.moved?.may ?? "gone";
           case "orphans": requireOpen(); return [];
           default: return null;

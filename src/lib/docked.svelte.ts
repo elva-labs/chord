@@ -28,7 +28,9 @@ import { secrets, type SecretAsk } from "$lib/secrets.svelte";
 export type Docked =
   | {
       kind: "request";
-      /** The row and the request, unique while it waits. */
+      /** The row and the request as it was put, by its id and mark, unique
+          while it waits: one put under the id of another is an entry of
+          its own. */
       id: string;
       /** The row whose request it is. */
       key: string;
@@ -71,6 +73,9 @@ export function secretDockedIn(ask: SecretAsk): string | null {
   return row.key;
 }
 
+const requestId = (key: string, { request, asked }: Request) =>
+  asked.mark === undefined ? `${key}\n${request}` : `${key}\n${request}\n${asked.mark}`;
+
 /** Everything the dock of the session with this key holds, in the order
     it is taken: the session's own, then its started sessions'. Empty for
     a session with no dock. */
@@ -80,7 +85,7 @@ export function dockedFor(key: string): Docked[] {
   const out: Docked[] = [];
   const own = linkOf(key)?.conversation ?? null;
   for (const request of own?.open ?? [])
-    out.push({ kind: "request", id: `${key}\n${request.request}`, key, own: true, request, conversation: own!, at: request.at ?? 0 });
+    out.push({ kind: "request", id: requestId(key, request), key, own: true, request, conversation: own!, at: request.at ?? 0 });
   const ask = conductor.asking;
   if (ask !== null && askDockedIn() === key)
     out.push({ kind: "conduct", id: `${ask.trust ? "trust" : "conduct"}\n${ask.request.id}`, key, own: true, ask, at: 0 });
@@ -100,7 +105,7 @@ function theirs(starter: Session): Docked[] {
       for (const request of conversation?.open ?? [])
         found.push({
           kind: "request",
-          id: `${row.key}\n${request.request}`,
+          id: requestId(row.key, request),
           key: row.key,
           own: false,
           request,

@@ -216,10 +216,12 @@ impl Served {
         log: Option<PathBuf>,
         daemon: bool,
     ) -> Self {
+        let instance = uuid::Uuid::new_v4().simple().to_string();
+        core.serves_as(&instance);
         Served {
             hub,
             core,
-            instance: uuid::Uuid::new_v4().simple().to_string(),
+            instance,
             joined: AtomicBool::new(false),
             idle: Mutex::new(idle),
             stopped: Mutex::new(VecDeque::new()),

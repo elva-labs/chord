@@ -893,7 +893,7 @@ impl Asked {
             (Asking::Permissions { .. }, Choice::AllowAlways) => None,
             (Asking::Command { command, .. }, Choice::AllowSession) => Some(Some(match command {
                 Some(command) => format!("{command} for the rest of this session"),
-                None => "this command for the rest of this session".to_string(),
+                None => Offer::THIS_COMMAND.to_string(),
             })),
             (
                 Asking::Command {
@@ -915,7 +915,7 @@ impl Asked {
             }
             (Asking::File { root }, Choice::AllowSession) => Some(Some(match root {
                 Some(root) => format!("changes under {root} for the rest of this session"),
-                None => "changes to these files for the rest of this session".to_string(),
+                None => Offer::THESE_FILES.to_string(),
             })),
             (Asking::File { .. }, Choice::AllowAlways) => None,
             (
@@ -4609,6 +4609,7 @@ impl AppServer {
                     parent: child.clone(),
                     questions,
                     before_restart: false,
+                    mark: None,
                 });
                 self.asked.insert(
                     key,
@@ -4711,6 +4712,7 @@ impl AppServer {
                     page: None,
                     review: None,
                     before_restart: false,
+                    mark: None,
                 });
                 self.asked.insert(key, asked);
                 return;
@@ -4723,6 +4725,7 @@ impl AppServer {
                         parent: child.clone(),
                         questions,
                         before_restart: false,
+                        mark: None,
                     });
                     self.asked.insert(
                         key,
@@ -4761,6 +4764,7 @@ impl AppServer {
                         choices: asked.offers(),
                         page: Some(url),
                         before_restart: false,
+                        mark: None,
                     });
                     self.asked.insert(key, asked);
                     return;
@@ -4808,6 +4812,7 @@ impl AppServer {
             page: None,
             review: None,
             before_restart: false,
+            mark: None,
         });
         self.asked.insert(key, asked);
     }

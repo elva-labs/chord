@@ -267,6 +267,27 @@ fn messages_wait_for_the_internet_and_go_in_the_order_written() {
 }
 
 #[test]
+fn an_answer_goes_before_the_messages_and_waits_for_none_of_them() {
+    let writer = Writer::new();
+    let work = Work::of(&writer);
+    let (first, first_id) = named(1);
+    let (second, second_id) = named(2);
+    let (answer, answer_id) = named(3);
+    writer.seals_at(&first, "one", NOW - 9_000);
+    writer.seals_after(&second, "two", NOW - 7_000, Some(&first));
+    writer.seals_answer(&answer, "", NOW - 5_000);
+    // Of the first tried the account takes nothing for now, which is the
+    // answer, and it holds up nothing.
+    writer.desk.server.state().mailbox.full = 1;
+    assert!(work.runs());
+    assert_eq!(writer.state_of(&answer_id), None);
+    assert_eq!(writer.state_of(&first_id), Some(MessageState::Waiting));
+    assert_eq!(writer.state_of(&second_id), Some(MessageState::Waiting));
+    assert!(!work.runs());
+    assert_eq!(writer.state_of(&answer_id), Some(MessageState::Waiting));
+}
+
+#[test]
 fn work_that_is_stopped_or_out_of_time_asks_nothing_more() {
     let writer = Writer::new();
     let work = Work::of(&writer);

@@ -25,6 +25,7 @@ use chord_link::account_crypto::wire::{
 use chord_link::account_mail::{Claimed, Letters, Mail, Phone};
 use chord_link::account_signin::Client;
 
+use crate::api::answers::Stands;
 use crate::caller::{acting, By};
 use crate::integrated::now_millis;
 use crate::taken::{Body, Mailed, Row, Sender, Signed, State, Taken, Vouched, Waits};
@@ -170,7 +171,7 @@ fn mail_id(message: &str) -> Option<Id> {
     (id.to_string() == message).then(|| Id::from(*id.as_bytes()))
 }
 
-fn message_id(id: &Id) -> String {
+pub(crate) fn message_id(id: &Id) -> String {
     uuid::Uuid::from_bytes(id.0).to_string()
 }
 
@@ -184,7 +185,7 @@ pub(crate) fn names(message: &str, signed: &Signed) -> bool {
 }
 
 /// Whether a message signed at `written` is of a time it can be of.
-fn timely(written: u64) -> bool {
+pub(crate) fn timely(written: u64) -> bool {
     let now = now_millis() / 1_000;
     written <= now + AHEAD && now.saturating_sub(written) <= OLDEST
 }
@@ -358,7 +359,7 @@ impl Mailbox {
 
     /// What the account says of the phone `from` now. A visit reads the
     /// devices once, so its own answer may be older than a removal.
-    fn phone_now(&self, from: &Id) -> Result<Phone, String> {
+    pub(crate) fn phone_now(&self, from: &Id) -> Result<Phone, String> {
         self.post.open()?.phone(from)
     }
 
@@ -390,6 +391,9 @@ impl Mailbox {
                     again = REGULAR;
                 }
                 self.write_down(core, taken, &*opened)?;
+                if self.waits.load(Ordering::SeqCst) {
+                    again = REGULAR;
+                }
             } else {
                 again = OFF;
             }
@@ -397,7 +401,7 @@ impl Mailbox {
         });
         match visited {
             Ok(soon) => {
-                self.waits.store(soon.is_some(), Ordering::SeqCst);
+                self.waits.fetch_or(soon.is_some(), Ordering::SeqCst);
                 again = soon.map_or(again, |soon| soon.min(again));
             }
             // Signed out, or not to be reached: the next visit does it.
@@ -417,6 +421,7 @@ impl Mailbox {
         let mut mail = vec![];
         opened.read(&mut |one| mail.push(one))?;
         *lock(&self.listed) = letters(&mail);
+        self.answers(core, taken, opened, &mail);
         for one in mail {
             match one {
                 Mail::Letter(letter) if timely(letter.written) => {
@@ -438,6 +443,8 @@ impl Mailbox {
                 }
                 // The account ends one that is too old by itself.
                 Mail::Letter(_) => {}
+                // It went to its request above, and is no agent's to read.
+                Mail::Reply(_) => {}
                 Mail::Unreadable { id } => {
                     opened.refuse(&id, RefusalReason::Unreadable, None)?;
                 }
@@ -453,6 +460,35 @@ impl Mailbox {
             }
         }
         Ok(())
+    }
+
+    /// Has the answers phones left used, each by the request it is for, and
+    /// those an earlier visit could not settle. An agent that waits for one
+    /// goes on before it is given more to read. One that fails is left for the
+    /// next visit, and holds up neither the others nor the messages.
+    fn answers(&self, core: &Core, taken: &Taken, opened: &dyn Opened, mail: &[Mail]) {
+        let mut replies = taken.answers_waiting();
+        let mut listed = HashSet::new();
+        for one in mail {
+            match one {
+                Mail::AskedBack { id, .. } => {
+                    core.take_back_answer_mailed(taken, id);
+                    replies.remove(&message_id(id));
+                }
+                Mail::Reply(reply) => {
+                    listed.insert(message_id(&reply.id));
+                    replies.insert(message_id(&reply.id), (**reply).clone());
+                }
+                _ => {}
+            }
+        }
+        for (id, reply) in &replies {
+            let listed = listed.contains(id);
+            match core.answer_mailed(self, taken, opened, reply, listed) {
+                Ok(Stands::Settled) => {}
+                Ok(Stands::Waits) | Err(_) => self.waits.store(true, Ordering::SeqCst),
+            }
+        }
     }
 
     /// Goes through the messages of `which` that have not come to their end,
@@ -910,7 +946,7 @@ fn letters(mail: &[Mail]) -> HashSet<String> {
 }
 
 /// Whether the answer to its claim keeps the message from every agent.
-fn stops(claimed: Claimed) -> bool {
+pub(crate) fn stops(claimed: Claimed) -> bool {
     matches!(
         claimed,
         Claimed::Ended | Claimed::Taken { asked_back: true }
@@ -1034,16 +1070,42 @@ impl Core {
     /// is settled so. Where the account does not answer in time the message
     /// goes on, and the claim stays owed.
     pub(crate) fn claims(&self, message: &str, signed: &Signed) -> bool {
+        let stopped = self.claim_stops(message, signed, |taken, message| {
+            taken.claimed(message, "", None)
+        });
+        if let Some(taken) = self.integrated.taken.as_ref().filter(|_| stopped) {
+            taken.settle(message, State::Passed);
+            if let Err(error) = taken.claimed(message, "", None) {
+                eprintln!("chord: {error}");
+            }
+        }
+        !stopped
+    }
+
+    /// Claims an answer that came directly and is in the mailbox too. False
+    /// as with [`Core::claims`], and it is then the caller's to settle.
+    pub(crate) fn claims_answer(&self, answer: &str, signed: &Signed) -> bool {
+        !self.claim_stops(answer, signed, Taken::answer_claimed)
+    }
+
+    /// Whether the account answers in time that the message goes no
+    /// further. Where it says that it is this machine's, `claimed` writes
+    /// that down.
+    fn claim_stops(
+        &self,
+        message: &str,
+        signed: &Signed,
+        claimed: impl Fn(&Taken, &str) -> Result<(), String> + Send + 'static,
+    ) -> bool {
         let (Some(mailbox), Some(taken)) = (self.mailbox.get(), &self.integrated.taken) else {
-            return true;
+            return false;
         };
         let (Some(id), Some(from)) = (mail_id(message), from(signed)) else {
-            return true;
+            return false;
         };
         let (mailbox, taken) = (Arc::clone(mailbox), Arc::clone(taken));
         let (message, written) = (message.to_string(), signed.written);
         let (send, answer) = mpsc::channel();
-        let (of, had) = (Arc::clone(&taken), message.clone());
         let asked = std::thread::Builder::new()
             .name("claim".into())
             .spawn(move || {
@@ -1053,7 +1115,7 @@ impl Core {
                     .and_then(|opened| opened.claim(&id, &from, written));
                 let stopped = answer.as_ref().is_ok_and(|claimed| stops(*claimed));
                 if answer.is_ok() && !stopped {
-                    if let Err(error) = of.claimed(&had, "", None) {
+                    if let Err(error) = claimed(&taken, &message) {
                         eprintln!("chord: {error}");
                     }
                 }
@@ -1064,15 +1126,8 @@ impl Core {
                 }
             });
         if asked.is_err() {
-            return true;
+            return false;
         }
-        let stopped = answer.recv_timeout(CLAIM_WAIT) == Ok(true);
-        if stopped {
-            taken.settle(&message, State::Passed);
-            if let Err(error) = taken.claimed(&message, "", None) {
-                eprintln!("chord: {error}");
-            }
-        }
-        !stopped
+        answer.recv_timeout(CLAIM_WAIT) == Ok(true)
     }
 }
