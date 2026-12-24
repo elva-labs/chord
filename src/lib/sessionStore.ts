@@ -98,8 +98,9 @@ export interface SessionStoreHooks {
   apply(next: SessionStoreData, before?: SessionStoreData): void;
   /** Past sessions identified by the desktop that ran them. */
   starts?(host: string | null, data: SessionStoreData): void;
-  /** Optional lookup for a conversation's host from open rows, history or lineage. */
-  hostOfId?(id: string): string | null;
+  /** Optional lookup for conversations' hosts from open rows, history or
+      lineage as they are now, made once for each pass over the store. */
+  hostLookup?(): (id: string) => string | null;
   /** Optional lookup for a conversation's project path from open rows, history or lineage. */
   projectOfId?(id: string): string | null;
   /** Optional hook to flush coalesced mirror writes when waiting on persistence. */
@@ -1120,6 +1121,7 @@ function recordHostAcked(
   host: string | null,
   acknowledged: SessionStoreData,
   unacked: PendingOp[],
+  hostOfId?: (id: string) => string | null,
 ) {
   const base = ackedBaseline ?? readAcked() ?? emptySessionStore();
   const prev = hostIds.get(host) ?? new Set<string>();
@@ -1129,7 +1131,7 @@ function recordHostAcked(
     forBaseline(acknowledged),
     prev,
     hostIds,
-    hooks?.hostOfId,
+    hostOfId,
   );
   ackedBaseline = preserveUnackedBaselineKeys(base, next, unacked);
   scheduleAckedBaselineWrite();
@@ -1162,7 +1164,7 @@ export function seedFallback(mirror: SessionStoreData, presence: LegacyPresence)
     if (host !== null && isFromSsh(host)) continue;
     const key = hostKey(host);
     if (handedOver.has(key)) continue;
-    const slice = partitionForHost(mirror, host, hooks?.hostOfId);
+    const slice = partitionForHost(mirror, host, hooks?.hostLookup?.());
     const existing = seeds[key];
     if (existing === undefined) {
       seeds[key] = putSeedIfAbsent(key, slice);
@@ -1247,7 +1249,7 @@ function getOrCreateSeed(host: string | null): SessionStoreData {
     seedCache[key] = cached;
     return cached;
   }
-  const fresh = partitionForHost(fallbackSnapshot, host, hooks?.hostOfId);
+  const fresh = partitionForHost(fallbackSnapshot, host, hooks?.hostLookup?.());
   const saved = putSeedIfAbsent(key, fresh);
   seedCache[key] = saved;
   return saved;
@@ -1385,15 +1387,16 @@ function adoptHost(
   if (hooks === null) return;
   const prev = hostIds.get(host) ?? new Set<string>();
   const before = hooks.current();
+  const hostOfId = hooks.hostLookup?.();
   const { next, nextHostIds } = mergeHostInto(
     before,
     host,
     effective,
     prev,
     hostIds,
-    hooks.hostOfId,
+    hostOfId,
   );
-  recordHostAcked(host, acknowledged, unacked);
+  recordHostAcked(host, acknowledged, unacked, hostOfId);
   hostIds.set(host, nextHostIds);
   hooks.apply(next, before);
 }
@@ -1632,7 +1635,7 @@ function pumpStream(
               const held = partitionForHost(
                 hooks?.current() ?? fallbackSnapshot,
                 host,
-                hooks?.hostOfId,
+                hooks?.hostLookup?.(),
               );
               const handed = await core().sessionStoreHandOver(target, held);
               if (gen !== generation) return;

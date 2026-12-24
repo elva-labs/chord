@@ -14306,7 +14306,7 @@ pub(crate) mod tests {
                     out.push_str(&format!(
                         "{id} records {} given {}\n",
                         shown(&ctx.dir),
-                        ctx.given.as_deref().map_or("none".into(), &shown)
+                        ctx.given.as_deref().map_or("none".into(), shown)
                     ));
                 }
                 if let Some(dir) = core.limits_dir(id, given, &vars) {
