@@ -598,8 +598,8 @@ once neither will use the answer.
 An answer [waits for 3 days](#how-long-a-message-waits), as a message does,
 and the card says when it is dropped once it has waited for one.
 
-Words of the user's own in an answer that was not used go back to the
-composer. The line goes away when the user writes, answers something else or
+Words of the user's own in an answer that was not used, or that nothing can
+tell of, go back to the composer. A secret never does. The line goes away when the user writes, answers something else or
 leaves the conversation.
 
 A secret answer only goes straight to the computer. It is never left in the
@@ -778,7 +778,7 @@ One line under the message says how far it has come:
 | No line | The agent has read it. |
 | Taking back | The account or the computer has not yet answered whether it could be taken back. |
 | Not known if it was stopped | The account gives it to no computer any more, but it was also sent to the computer directly, and the computer has not said whether its agent gets it. |
-| Not known if studio got it | It waited for 3 days. It was also sent to the computer directly, and the computer has not said whether it has it. |
+| Not known if studio got it | It waited for 3 days. The computer may have it, sent there directly or through the account, and has not said so. |
 | Claude had already read it | It was taken back too late and stays in the conversation. |
 
 The line never goes back to an earlier one of Sending, Sent and On studio,
@@ -854,11 +854,13 @@ comes by itself while the conversation is open and when Chord is opened
 again. There is no notification.
 
 A message the computer may have is never said to be dropped. This is one
-that was also sent straight there without an answer. After 3 days its line
-says “Not known if studio got it” until the computer is back. It is marked as
-not sent only once the computer has said that it knows nothing of it. One the
-account may have is marked so only once the account has answered that it
-ended.
+that was also sent straight there without an answer, or one the account may
+have had and does not take back. After 3 days its line says “Not known if
+studio got it” until the computer is back. It is marked as not sent only once
+the computer has said that it knows nothing of it. One the account may have is
+marked so only once the account has answered that it ended. The account
+remembers that for 30 days, and after that the computer is asked instead. One
+that never left the phone is marked as not sent without asking.
 
 ### With the app closed on Android
 

@@ -233,9 +233,8 @@
   }
 
   function standing(id: string) {
-    void now;
     const waits = conversation?.messages[id]?.waits;
-    const at = outbox.standing(id);
+    const at = outbox.standing(id, now);
     if (at === null) return waits === undefined ? null : { icon: "checks", text: onComputer(waits), take: !conversation?.messages[id]?.sender, send: false };
     return standingLine(at, waits);
   }
@@ -455,7 +454,7 @@
       {#if answered.length > 0}
         <div class="answers">
           {#each answered as answer (answer.id)}
-            <AnswerCard {answer} {conversation} line={standingLine(outbox.answers.standing(answer))} drops={dropsLine(outbox.answers.drops(answer, now), answer.mail)} onChange={() => outbox.answers.change(answer.id)} />
+            <AnswerCard {answer} {conversation} line={standingLine(outbox.answers.standing(answer, now))} drops={dropsLine(outbox.answers.drops(answer, now), answer.mail)} onChange={() => outbox.answers.change(answer.id)} />
           {/each}
         </div>
       {/if}

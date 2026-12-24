@@ -306,6 +306,15 @@ impl Folder {
         self.path.join(name(id)).exists()
     }
 
+    /// Whether the message was ever sealed here, as far as the disk can
+    /// tell: its file or its mark is there, or can't be looked for.
+    pub fn sealed_once(&self, id: &Id) -> bool {
+        let _files = self.files.lock();
+        [name(id), mark_name(id)]
+            .iter()
+            .any(|file| self.path.join(file).try_exists().unwrap_or(true))
+    }
+
     /// What is known of the message.
     fn mark(&self, id: &Id) -> Mark {
         let kept = fs::read(self.path.join(mark_name(id))).ok();

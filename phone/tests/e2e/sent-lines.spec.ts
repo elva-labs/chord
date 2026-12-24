@@ -604,4 +604,17 @@ test.describe("what waited for a day says when it is dropped", () => {
     await expect(page.getByTestId("conversation")).toContainText("Your answer, Allow once, was not used. It waited 3 days for studio.");
     await shoot(page, "answer-expired");
   });
+
+  test("an answer the computer may have turns to not known by itself after three days", async ({ page }) => {
+    await open(page, { ...asking(), loseAnswer: true });
+    await page.clock.runFor(500);
+    await page.getByTestId("choice-allow").click();
+    await expect.poll(async () => (await heard(page)).calls.filter(({ method }) => method === "integrated_answer").length).toBe(1);
+    await setSessions(page, list(AWAY));
+    await expect(sent(page)).toContainText("Sent, waits for studio");
+    await page.clock.fastForward(72 * HOUR);
+    await page.clock.runFor(31_000);
+    await expect(sent(page)).toContainText("Not known if studio got it");
+    await expect(page.getByTestId("answer-drops")).toHaveCount(0);
+  });
 });

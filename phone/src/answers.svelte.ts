@@ -174,10 +174,10 @@ export class Answers {
     return this.#going.has(answer.id) && !answer.mail.back;
   }
 
-  standing(answer: SentAnswer): Standing {
+  standing(answer: SentAnswer, now = Date.now()): Standing {
     const { mail } = answer;
     if (mail.back) return { at: mail.gone ? "unsure" : "back", take: false };
-    if (mail.direct && mail.reached !== "computer" && ranOut(answer)) return { at: "unseen", take: true };
+    if (mail.direct && mail.reached !== "computer" && ranOut(answer, now)) return { at: "unseen", take: true };
     if (mail.reached !== "phone") return { at: mail.reached, take: true };
     return mail.offline ? { at: "offline", take: true } : { at: "sending", take: mail.slow === true };
   }
@@ -318,7 +318,7 @@ export class Answers {
       case "expired":
         // One that may have gone straight, only the computer knows.
         if (mail.direct) void this.check([answer]);
-        else this.#over(answer, state);
+        else this.#over(answer, forgotten(answer) ? "unknown" : state);
         return;
       case "computer-gone":
         this.#over(answer, state);
@@ -354,6 +354,13 @@ export class Answers {
         if (state === "taken" || state === "computer-gone") return this.#stood(answer, state);
         // It may have been taken so long ago that the account forgot it.
         if (state === "expired" && forgotten(answer)) return this.#over(answer, "unknown");
+        if (state !== "taken-back" && state !== "expired") {
+          // Not taken back, so the computer may have it from the account.
+          mail.direct = true;
+          void this.#post.save();
+          void this.check([answer]);
+          return;
+        }
       }
       this.#over(answer, "expired");
     } finally {
@@ -487,7 +494,9 @@ export class Answers {
           break;
         default:
           if (gone(answer)) this.#over(answer, "late");
-          else if (answer.mail.reached !== "computer" && ranOut(answer)) this.#over(answer, forgotten(answer) ? "unknown" : "expired");
+          // By then the computer may have let go of what it knew of it.
+          else if (forgotten(answer)) this.#over(answer, "unknown");
+          else if (answer.mail.reached !== "computer" && ranOut(answer)) this.#over(answer, "expired");
           else if (answer.mail.reached === "phone") void this.#straight(answer);
           else if (answer.mail.reached === "computer") this.#checkSoon();
       }
@@ -507,15 +516,15 @@ export class Answers {
     void this.#post.save();
   }
 
-  /** The answer is used for nothing. The user's own words are theirs
-      again. */
+  /** The answer is used for nothing, or no one can tell. The user's own
+      words are theirs again, except for a secret. */
   #over(answer: SentAnswer, why: Unused["why"]) {
     this.unused = [...this.unused, { id: answer.id, label: labelOf(answer), why }];
     this.#remove(answer);
     this.#post.letGo(answer.id);
-    const { own, deny } = draftOf(answer);
-    const text = [...own, deny].map((each) => each.trim()).filter((each) => each !== "").join("\n");
-    if (text !== "" && why !== "unknown") this.#post.draft(text);
+    const { own, secret, deny } = draftOf(answer);
+    const text = [...own.filter((_, at) => !secret[at]), deny].map((each) => each.trim()).filter((each) => each !== "").join("\n");
+    if (text !== "") this.#post.draft(text);
     this.shown?.over(answer);
     void this.#post.save();
   }
@@ -575,7 +584,8 @@ export class Answers {
           if (state === "taken") atComputer = true;
           else if (state !== "offline" && state !== "busy" && state !== "waiting") {
             // What the computer refused it uses no more, however it came.
-            if (!mail.direct || state === "refused") return this.#reopen(answer, answer.why ?? null);
+            const known = state !== "expired" || !forgotten(answer);
+            if ((known && !mail.direct) || state === "refused") return this.#reopen(answer, answer.why ?? null);
             atComputer = mail.gone = true;
             void this.#post.save();
           }

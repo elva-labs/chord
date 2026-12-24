@@ -730,3 +730,84 @@ test("one so old that the account may have forgotten it was taken can't be told 
   await wakes(31 * DAY);
   expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
 });
+
+test("one the account may have forgotten was taken is not known, also as the account says it ended", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  const { answer, wakes } = await waited(it, talk, 1000, "Not yet");
+  it.held[answer.id] = { state: "expired", sessionGone: false };
+  await wakes(31 * DAY);
+  expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
+  expect(box().text).toBe("Not yet");
+});
+
+test("one the account may have forgotten was taken is not the user's to change before the computer says", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  const { answer, gave } = await waited(it, talk, 1000);
+  it.fails = "expired";
+  vi.setSystemTime(gave + 31 * DAY);
+  box().answers.change(answer.id);
+  await settle(5000);
+  expect(box().answers.list.map((each) => box().answers.standing(each).at)).toEqual(["unsure"]);
+});
+
+test("an answer that could not be taken back is over only once the computer says so", async () => {
+  for (const [state, why] of [[undefined, ["expired"]], ["given", []]] as const) {
+    const it = await world();
+    const talk = await it.open();
+    await it.away();
+    it.fails = "offline";
+    const { answer, wakes } = await waited(it, talk, DAY);
+    it.fails = "unfit";
+    await wakes(3 * DAY);
+    expect(box().answers.unused, state).toEqual([]);
+    expect(box().answers.list.map((each) => box().answers.standing(each).at), state).toEqual(["unseen"]);
+    if (state) it.states[answer.id] = state;
+    await it.back();
+    await talk.retry();
+    await settle(20_000);
+    expect(box().answers.list, state).toEqual([]);
+    expect(box().answers.unused.map((each) => each.why), state).toEqual(why);
+    expect(it.straight(), state).toEqual([]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("the words of an answer that is not known are the user's again, and a secret never", async () => {
+  const it = await world([ASK]);
+  const talk = await it.open();
+  it.direct = () => { throw { message: "Chord can't tell whether that answer was used", refused: true }; };
+  void talk.answer("r1", "deny", "Not yet");
+  await settle(100);
+  expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
+  expect(box().text).toBe("Not yet");
+  box().text = "";
+  box().answers.give({ request: "q1", run: "r", instance: "i", mark: "mark-q" }, { ...SECRET, type: "questionAsked" } as never, { answers: [["hunter2"]] });
+  await settle(100);
+  expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
+  expect(box().text).toBe("");
+});
+
+test("an answer at a computer that let go of what it knew of it is not checked for ever", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  const { answer, gave } = await waited(it, talk, 1000, "Not yet");
+  it.held[answer.id] = { state: "taken", sessionGone: false };
+  await settle(20_000);
+  expect(box().answers.standing(box().answers.list[0]).at).toBe("computer");
+  await it.back();
+  await talk.retry();
+  vi.setSystemTime(gave + 29 * DAY);
+  await settle(5000);
+  expect(box().answers.list).toHaveLength(1);
+  vi.setSystemTime(gave + 61 * DAY);
+  await settle(5000);
+  expect(box().answers.list).toEqual([]);
+  expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
+  expect(box().text).toBe("Not yet");
+});

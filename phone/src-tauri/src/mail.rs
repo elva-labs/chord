@@ -89,6 +89,11 @@ pub enum Ask {
     Said {
         messages: Vec<String>,
     },
+    /// Which of the messages were ever sealed here, as far as the disk can
+    /// tell; null where the files are closed.
+    Sealed {
+        messages: Vec<String>,
+    },
     /// How messages stand; one the account does not hold is left out.
     Stands {
         messages: Vec<String>,
@@ -436,6 +441,14 @@ impl Mail {
                     Some((message, stood))
                 });
                 serde_json::json!(said.collect::<BTreeMap<_, _>>())
+            }
+            Ask::Sealed { messages } => {
+                let sealed = self.files().map(|folder| {
+                    let ids = page_ids(&messages).into_iter();
+                    let sealed = ids.filter(|(id, _)| folder.sealed_once(id));
+                    sealed.map(|(_, message)| message).collect::<Vec<_>>()
+                });
+                serde_json::json!(sealed)
             }
             Ask::Stands { messages } => self.stands(&account, &messages),
             Ask::Forget { messages } => {

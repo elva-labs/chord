@@ -209,6 +209,26 @@ fn a_message_to_a_computer_that_left_the_account_says_so() {
 }
 
 #[test]
+fn the_page_is_told_which_messages_the_disk_has_any_trace_of() {
+    let writer = Writer::new();
+    writer.seals(M1, "words");
+    let sealed = |writer: &Writer| writer.ask(json!({ "ask": "sealed", "messages": [M1, M2] }));
+    assert_eq!(sealed(&writer), json!([M1]));
+    // Its file alone is gone, or does not read.
+    let file = writer.phone.home.path().join("mail");
+    let file = file.join(M1.replace('-', ""));
+    std::fs::write(&file, "no message").unwrap();
+    assert_eq!(writer.sends("takeBack", M1), json!("unfit"));
+    assert_eq!(sealed(&writer), json!([M1]));
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(sealed(&writer), json!([M1]));
+    writer.ask(json!({ "ask": "forget", "messages": [M1] }));
+    assert_eq!(sealed(&writer), json!([]));
+    writer.mail.close();
+    assert_eq!(sealed(&writer), Value::Null);
+}
+
+#[test]
 fn files_go_with_their_messages_and_with_the_account() {
     let writer = Writer::new();
     writer.seals(M1, "words");

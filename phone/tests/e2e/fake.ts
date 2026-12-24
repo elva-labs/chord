@@ -380,6 +380,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false, ...(mailed[id] === "waiting" && options.expires ? { expires: options.expires } : {}), ...(answers.has(id) && mailed[id] === "refused" ? { requestOver: true } : {}), ...(options.moved && mailed[id] === "refused" ? { moved: { to: options.moved.to } } : {}) }]));
           case "onward": requireOpen(); return options.moved?.may ?? "gone";
           case "orphans": requireOpen(); return [];
+          case "sealed": return ask.messages.filter((id) => mailed[id]);
           default: return null;
         }
       } } satisfies Pick<Phone, "mail">),
