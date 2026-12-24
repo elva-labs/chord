@@ -224,6 +224,7 @@ esac
             route: "kestrel".into(),
             account: None,
             model: "demo/manual".into(),
+            binding: None,
         };
         let response = review(
             &transport,

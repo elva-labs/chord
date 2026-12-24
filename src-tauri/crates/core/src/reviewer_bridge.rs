@@ -39,8 +39,13 @@ pub(super) fn check(bridge: &Bridge) -> Result<(), String> {
     Ok(())
 }
 
-/// The bridge's program, ready to start, or why it is not started.
-pub(super) fn program(services: &Services, bridge: &Bridge) -> Result<Command, AskUser> {
+/// The bridge's program, ready to start for `model` where one is given, or
+/// why it is not started.
+pub(super) fn program(
+    services: &Services,
+    bridge: &Bridge,
+    model: Option<&str>,
+) -> Result<Command, AskUser> {
     let program = Path::new(&bridge.program);
     if !program.is_file() {
         return Err("the bridge's program is not there".into());
@@ -58,6 +63,9 @@ pub(super) fn program(services: &Services, bridge: &Bridge) -> Result<Command, A
         bridge
             .args
             .iter()
+            .map(String::as_str)
+            .chain(bridge.model_arg.as_deref())
+            .chain(model)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.exists()),
     );
@@ -97,7 +105,7 @@ pub(super) fn send(
     model: &str,
     request: &Request,
 ) -> Result<Response, AskUser> {
-    let mut command = program(services, bridge)?;
+    let mut command = program(services, bridge, Some(model))?;
     let scratch = tempfile::tempdir().map_err(|_| "could not create a folder for the bridge")?;
     adapter::prepare_process(&mut command, scratch.path(), services.vars);
     command
@@ -163,7 +171,10 @@ fn told(error: &Value) -> AskUser {
         Failure::TimedOut => "the bridge gave up on the review",
         Failure::Limited => "the bridge's rate or quota is used up",
         Failure::Malformed => "the bridge could not read its reviewer's reply",
-        Failure::Unavailable => "the bridge could not review",
+        // Whether the bridge is still the one chosen is not its to say.
+        Failure::Changed | Failure::Unavailable => {
+            return "the bridge could not review".into();
+        }
     };
     AskUser::new(failure, reason)
 }

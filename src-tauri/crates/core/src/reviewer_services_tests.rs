@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::mpsc;
 
 use serde_json::json;
 
 use super::*;
 use crate::account_store::keychain::{KeychainError, MemoryKeychain};
+use crate::events::testing::Recorder;
 use crate::reviewer::review;
 use crate::scratch::Scratch;
 use crate::Core;
@@ -17,6 +19,14 @@ type Seen = Arc<Mutex<Vec<String>>>;
 /// A server on this machine that answers each request by its first line,
 /// and what it was sent.
 fn serve(answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> (String, Seen) {
+    serve_as("application/json; charset=utf-8", answer)
+}
+
+/// The same, with bodies said to be of another kind.
+fn serve_as(
+    kind: &'static str,
+    answer: impl Fn(&str) -> (u16, String) + Send + 'static,
+) -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = Seen::default();
@@ -49,7 +59,7 @@ fn serve(answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> (String, Se
             };
             let _ = write!(
                 stream,
-                "HTTP/1.1 {status} Status\r\n{place}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Status\r\n{place}Content-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -93,10 +103,19 @@ impl Machine {
     }
 
     fn review_within(&self, time: Duration) -> Result<Response, AskUser> {
+        self.ask("m-1", time)
+    }
+
+    fn review_with(&self, model: &str) -> Result<Response, AskUser> {
+        self.ask(model, Duration::from_secs(60))
+    }
+
+    fn ask(&self, model: &str, time: Duration) -> Result<Response, AskUser> {
         let pin = Pin {
             route: "service:one".into(),
             account: None,
-            model: "m-1".into(),
+            model: model.into(),
+            binding: self.list.get("one").map(Service::binding),
         };
         let schema = json!({"type":"object","required":["choice"],
             "properties":{"choice":{"enum":["yes","no"]}},"additionalProperties":false});
@@ -128,6 +147,7 @@ fn ollama(url: &str) -> Value {
 
 fn chat(model: &str, content: &str) -> String {
     json!({
+        "object": "chat.completion",
         "model": model,
         "choices": [{"finish_reason":"stop","message":{"role":"assistant","content":content}}],
         "usage": {"prompt_tokens":12,"completion_tokens":3,"note":"left out"},
@@ -144,7 +164,7 @@ fn an_openai_endpoint_reviews_with_its_key() {
     let Some(Service::OpenAi(endpoint)) = machine.list.get_mut("one") else {
         panic!();
     };
-    endpoint.key = Some("ref".into());
+    endpoint.remote_key = Some("ref".into());
     assert_eq!(machine.failure(), Failure::SignedOut);
     let given = |origin: &str| format!("{origin}\n{KEY}");
     machine
@@ -232,7 +252,7 @@ fn ollama_reviews_and_only_its_own_models_here_are_local() {
             json!({"models":[{"name":"m-1"},{"name":"big","remote_host":"https://ollama.com"},
                 {"name":"other:cloud"}]})
         } else {
-            json!({"model":"m-1","message":{"content":YES},"done":true,"done_reason":"stop",
+            json!({"model":"m-1","message":{"role":"assistant","content":YES},"done":true,"done_reason":"stop",
                 "prompt_eval_count":7,"eval_count":2})
         };
         (200, body.to_string())
@@ -324,9 +344,14 @@ fn an_address_holds_no_secret_and_plain_http_stays_here() {
 /// A core of its own home, its keychain and a way to call it as another
 /// machine does.
 fn core(home: &Scratch) -> (Core, MemoryKeychain) {
+    core_telling(home, Arc::default())
+}
+
+/// The same, telling its events to `told`.
+fn core_telling(home: &Scratch, told: Arc<Recorder>) -> (Core, MemoryKeychain) {
     crate::scratch::isolate();
     let core = Core::at_home_with_registry(
-        Arc::new(crate::events::testing::Recorder::default()),
+        told,
         Some(home.path().to_owned()),
         crate::adapter::Registry::for_test(vec![]),
     );
@@ -410,7 +435,8 @@ fn a_service_and_its_key_are_changed_together() {
     change(service.clone(), json!({"key":KEY})).unwrap();
     let again = json!({"service":{"kind":"bridge","name":"MINE","program":"/bin/cat"}});
     assert!(call(&core, "reviewer_service_add", again).is_err());
-    let pin = json!({"route":format!("service:{id}"),"account":null,"model":"m-1"});
+    let pin = json!({"route":format!("service:{id}"),"account":null,"model":"m-1",
+        "binding":only_route(&core)["binding"]});
     call(&core, "reviewer_set", json!({ "pin": pin })).unwrap();
     call(&core, "reviewer_service_remove", json!({ "id": id })).unwrap();
     assert!(chain.items().is_empty());
@@ -581,6 +607,19 @@ printf '{"model":"m-1",\n"answer":{"choice":"yes"},"usage":{"input_tokens":4}}\n
             assert_eq!(machine.failure(), Failure::Unavailable);
             assert!(machine.services().routes()[0].unavailable.is_some());
         }
+        // The model and the argument before it are arguments too.
+        let service = json!({"kind":"bridge","name":"Mine","program":program,"modelArg":inside});
+        machine
+            .list
+            .insert("one".into(), read("one", &service).unwrap());
+        assert_eq!(machine.failure(), Failure::Unavailable);
+        let service = json!({"kind":"bridge","name":"Mine","program":program});
+        machine
+            .list
+            .insert("one".into(), read("one", &service).unwrap());
+        let why = machine.review_with(inside.to_str().unwrap()).unwrap_err();
+        assert_eq!(why.failure, Failure::Unavailable);
+        assert!(why.reason.contains("project"), "{}", why.reason);
         let relative = json!({"kind":"bridge","name":"Mine","program":"bin/bridge"});
         assert!(read("one", &relative).is_err());
     }
@@ -610,4 +649,440 @@ fn a_bridge_reviews_on_windows() {
 fn powershell() -> PathBuf {
     let root = std::env::var_os("SystemRoot").unwrap();
     Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+}
+
+/// Each of `changes` made to `whole`, a pointer and the value put there or
+/// none to take it away.
+fn altered(whole: &Value, changes: &[(&str, Option<Value>)]) -> Vec<String> {
+    let alter = |(at, value): &(&str, Option<Value>)| {
+        let mut body = whole.clone();
+        let (parent, name) = at.rsplit_once('/').unwrap();
+        let parent = body.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        match value {
+            Some(value) => parent.insert(name.into(), value.clone()),
+            None => parent.remove(name),
+        };
+        body.to_string()
+    };
+    changes.iter().map(alter).collect()
+}
+
+#[test]
+fn only_a_whole_reply_counts() {
+    let null = || Some(Value::Null);
+    let good: Value = serde_json::from_str(&chat("m-1", YES)).unwrap();
+    let choice = good["choices"][0].clone();
+    let of_openai = altered(
+        &good,
+        &[
+            ("/object", None),
+            ("/object", null()),
+            ("/object", Some(json!("chat.completion.chunk"))),
+            ("/error", Some(json!({"message":"cut off"}))),
+            ("/choices", Some(json!([]))),
+            ("/choices", Some(json!([choice, choice]))),
+            ("/choices/0/error", Some(json!({"code":502}))),
+            ("/choices/0/finish_reason", None),
+            ("/choices/0/finish_reason", null()),
+            ("/choices/0/finish_reason", Some(json!("length"))),
+            ("/choices/0/message/role", None),
+            ("/choices/0/message/role", null()),
+            ("/choices/0/message/role", Some(json!("user"))),
+        ],
+    );
+    let good = json!({"model":"m-1","message":{"role":"assistant","content":YES},
+        "done":true,"done_reason":"stop"});
+    let of_ollama = altered(
+        &good,
+        &[
+            ("/error", Some(json!("cut off"))),
+            ("/done", None),
+            ("/done", null()),
+            ("/done", Some(json!(false))),
+            ("/done_reason", None),
+            ("/done_reason", null()),
+            ("/done_reason", Some(json!("length"))),
+            ("/message/role", None),
+            ("/message/role", null()),
+        ],
+    );
+    let mut passed = Vec::new();
+    let mut check = |kind, status, body: String, openai_too: bool| {
+        let told = format!("{status} {kind} {body}");
+        let (url, _) = serve_as(kind, move |_| (status, body.clone()));
+        let service = if openai_too {
+            openai(&url)
+        } else {
+            ollama(&url)
+        };
+        match Machine::new(service).review() {
+            Err(why) if why.failure == Failure::Malformed => {}
+            other => passed.push(format!("{told}: {other:?}")),
+        }
+    };
+    const JSON: &str = "application/json";
+    for body in of_openai {
+        check(JSON, 200, body, true);
+    }
+    for body in of_ollama {
+        check(JSON, 200, body, false);
+    }
+    for status in [201, 203, 206] {
+        check(JSON, status, chat("m-1", YES), true);
+        check(JSON, status, good.to_string(), false);
+    }
+    for kind in ["text/html", "text/event-stream"] {
+        check(kind, 200, chat("m-1", YES), true);
+        check(kind, 200, good.to_string(), false);
+    }
+    assert!(passed.is_empty(), "{passed:#?}");
+}
+
+/// The route of the one service of `core`, as a page is told it.
+fn only_route(core: &Core) -> Value {
+    let routes = call(core, "reviewer_routes", json!({})).unwrap();
+    let ours = |route: &&Value| route["route"].as_str().unwrap().starts_with(ROUTE);
+    routes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(ours)
+        .unwrap()
+        .clone()
+}
+
+fn reviewed(core: &Core) -> Result<Response, AskUser> {
+    core.review(&Request {
+        policy: "",
+        input: &json!({}),
+        schema: &json!(true),
+        deadline: Instant::now() + Duration::from_secs(60),
+    })
+}
+
+#[test]
+fn a_pin_reviews_only_through_what_was_chosen() {
+    let home = Scratch::new("reviewer-pin");
+    let (core, _) = core(&home);
+    let (url, seen) = serve(|_| (200, chat("m-1", YES)));
+    let (elsewhere, reached) = serve(|_| (200, chat("m-1", YES)));
+    let service = openai(&url);
+    let add = json!({"service":service,"key":KEY});
+    let added = call(&core, "reviewer_service_add", add).unwrap();
+    let id = added["id"].as_str().unwrap();
+    let change = |service: &Value, more: Value| {
+        let mut params = json!({"id":id,"service":service});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        call(&core, "reviewer_service_change", params).unwrap();
+    };
+    let pinned = |route: &Value| json!({"route":route["route"],"account":null,"model":"m-1","binding":route["binding"]});
+    let choose = |pin: &Value| call(&core, "reviewer_set", json!({ "pin": pin }));
+    let first = pinned(&only_route(&core));
+    let mut unbound = first.clone();
+    unbound["binding"] = Value::Null;
+    assert!(choose(&unbound).is_err());
+    choose(&first).unwrap();
+    reviewed(&core).unwrap();
+
+    let mut renamed = service.clone();
+    renamed["name"] = json!("Renamed");
+    renamed["models"] = json!(["m-1"]);
+    change(&renamed, json!({}));
+    reviewed(&core).unwrap();
+    held(&seen).clear();
+
+    let mut path = service.clone();
+    path["url"] = json!(format!("{url}/v2"));
+    let bridge =
+        json!({"kind":"bridge","name":"Mine","program":std::env::temp_dir().join("bridge")});
+    let mut argued = bridge.clone();
+    argued["args"] = json!(["--one"]);
+    let mut flagged = bridge.clone();
+    flagged["modelArg"] = json!("--one");
+    for (service, more) in [
+        (&service, json!({"key":"another-account"})),
+        (&service, json!({"key":KEY})),
+        (&service, json!({"key":null})),
+        (&path, json!({})),
+        (&openai(&elsewhere), json!({})),
+        (&ollama(&url), json!({})),
+        (&bridge, json!({})),
+        (&argued, json!({})),
+        (&flagged, json!({})),
+    ] {
+        let before = call(&core, "reviewer_get", json!({})).unwrap();
+        change(service, more);
+        let why = reviewed(&core).unwrap_err();
+        assert!(why.reason.contains("choose"), "{service}: {}", why.reason);
+        assert_eq!(call(&core, "reviewer_get", json!({})).unwrap(), before);
+        assert!(choose(&before).is_err(), "it was chosen as it is no more");
+        choose(&pinned(&only_route(&core))).unwrap();
+    }
+    assert!(held(&reached).iter().all(|sent| sent.starts_with("GET ")));
+    assert!(held(&seen).iter().all(|sent| sent.starts_with("GET ")));
+}
+
+#[test]
+fn a_key_written_in_the_settings_never_leaves_the_file() {
+    let home = Scratch::new("reviewer-hand-key");
+    let told = Arc::new(Recorder::default());
+    let (core, _) = core_telling(&home, Arc::clone(&told));
+    let file = settings::settings_path(home.path());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for (table, reviewer) in [
+        (
+            json!({"one":{"kind":"openai","name":"Mine","url":"https://api.example","key":KEY}}),
+            Value::Null,
+        ),
+        (
+            json!({"one":{"kind":"openai","name":"Mine","url":"https://api.example",
+                "key":"7d444840-9dc0-11d1-b245-5ffdce74fad2"}}),
+            Value::Null,
+        ),
+        (
+            json!({"one":{"kind":"openai","name":"Mine","url":format!("https://me:{KEY}@api.example")}}),
+            Value::Null,
+        ),
+        (json!([{ "key": KEY }]), Value::Null),
+        (json!({}), json!(KEY)),
+        (
+            json!({}),
+            json!({"route":"service:one","model":"m-1","key":KEY}),
+        ),
+    ] {
+        let written = json!({"reviewerServices":table,"reviewer":reviewer});
+        std::fs::write(&file, written.to_string()).unwrap();
+        let secret = |text: &str| text.contains(KEY) || text.contains("7d444840");
+        let got = serde_json::to_value(core.settings_get().unwrap()).unwrap();
+        assert!(!secret(&got.to_string()), "{got}");
+        let entries = got["settings"]["unreadEntries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{got}");
+        assert!(!entries[0]["reason"].as_str().unwrap().is_empty());
+        let compact = got["settings"]["compact"] != true;
+        core.settings_set(&json!({ "compact": compact })).unwrap();
+        let events = std::mem::take(&mut *held(&told.events));
+        assert!(!events.is_empty());
+        for (event, payload) in events {
+            assert!(!secret(&payload.to_string()), "{event}: {payload}");
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let kept: Value = serde_json::from_str(&text).unwrap();
+        for field in ["reviewerServices", "reviewer"] {
+            if secret(&written[field].to_string()) {
+                assert_eq!(kept[field], written[field]);
+            }
+        }
+        // A window hands back what it was told, and nothing is made of it.
+        std::fs::remove_file(&file).unwrap();
+        let fresh = settings::Store::new(home.path(), Arc::new(Recorder::default()));
+        let handed = fresh.hand_over(&got["settings"]).unwrap();
+        assert!(handed.settings.unread_entries.is_empty());
+    }
+}
+
+#[test]
+fn a_new_key_never_takes_the_place_of_the_old_one() {
+    let home = Scratch::new("reviewer-new-key");
+    let (core, chain) = core(&home);
+    let service = json!({"kind":"openai","name":"Mine","url":"https://api.example/v1"});
+    let add = json!({"service":service,"key":"old"});
+    let added = call(&core, "reviewer_service_add", add).unwrap();
+    let old = chain.items();
+    chain.record_changes();
+    let change = |key: Value| {
+        let params = json!({"id":added["id"],"service":service,"key":key});
+        call(&core, "reviewer_service_change", params)
+    };
+    change(json!("new")).unwrap();
+    let steps: Vec<_> = chain.snapshots().iter().map(|step| step.items()).collect();
+    let (name, was) = old.first_key_value().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].get(name), Some(was), "a review may still read it");
+    assert_eq!(steps[0].len(), 2);
+    assert!(!steps[1].contains_key(name));
+
+    // The settings stand, and the key left behind is told of.
+    chain.refuse(Some(KeychainError::Locked("locked".into())));
+    let why = change(Value::Null).unwrap_err();
+    assert!(why.contains(steps[1].keys().next().unwrap()), "{why}");
+    let listed = call(&core, "reviewer_services", json!({})).unwrap();
+    assert_eq!(listed[0]["keyed"], false);
+}
+
+#[test]
+fn one_lookup_of_a_key_is_under_way_at_a_time() {
+    let keys = Keys::new(None);
+    let chain = MemoryKeychain::default();
+    keys.keep_in(chain.clone());
+    let origin = "https://api.example";
+    for name in ["one", "two"] {
+        let bytes = format!("{origin}\n{name}");
+        keys.put(name, Some(bytes.as_bytes())).unwrap();
+    }
+    // The system asks the user, who does not answer yet.
+    let (answer, asked) = mpsc::channel::<()>();
+    let asked = Mutex::new(asked);
+    chain.on_read(move |read| {
+        if read == 1 {
+            let _ = held(&asked).recv();
+        }
+    });
+    let look = |name: &str, time: Duration| {
+        let endpoint = Endpoint {
+            name: "Mine".into(),
+            url: origin.into(),
+            key: None,
+            remote_key: Some(name.into()),
+            models: vec![],
+            plain_http: false,
+        };
+        keys.key_for(&endpoint, origin, Instant::now() + time)
+            .map(|key| key.unwrap().to_string())
+            .map_err(|why| why.failure)
+    };
+    let (short, long) = (Duration::from_millis(100), Duration::from_secs(60));
+    assert_eq!(look("one", short), Err(Failure::TimedOut));
+    assert_eq!(look("one", short), Err(Failure::TimedOut));
+    assert_eq!(chain.reads(), 1);
+    assert_eq!(look("two", long).unwrap(), "two");
+    std::thread::scope(|scope| {
+        let waiting = [(); 2].map(|()| scope.spawn(|| look("one", long)));
+        std::thread::sleep(Duration::from_millis(50));
+        answer.send(()).unwrap();
+        for one in waiting {
+            assert_eq!(one.join().unwrap().unwrap(), "one");
+        }
+    });
+    assert_eq!(chain.reads(), 2);
+    assert_eq!(look("one", long).unwrap(), "one");
+}
+
+/// Answers each connection with a header that never ends.
+fn drip() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            std::thread::spawn(move || {
+                let mut stream = stream.unwrap();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nX-Slow: ");
+                for _ in 0..600 {
+                    if stream.write_all(b"x").is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+        }
+    });
+    url
+}
+
+fn late_at(url: &str) {
+    let started = Instant::now();
+    let why = Machine::new(openai(url)).review_within(Duration::from_millis(500));
+    assert_eq!(why.unwrap_err().failure, Failure::TimedOut);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(15), "{took:?}");
+}
+
+#[test]
+fn a_server_that_drips_does_not_hold_a_review_past_its_deadline() {
+    late_at(&drip());
+}
+
+const PROXIED: &str = "CHORD_TEST_REVIEW_PROXIED";
+
+/// The proxy is the environment's, so the review runs in a process of its
+/// own.
+#[test]
+fn a_proxy_that_drips_does_not_hold_a_review_past_its_deadline() {
+    if std::env::var_os(PROXIED).is_some() {
+        return late_at("https://reviewer.example");
+    }
+    let name = std::thread::current().name().unwrap().to_owned();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args([&name, "--exact", "--nocapture"]);
+    for var in [
+        "ALL_PROXY",
+        "all_proxy",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        command.env_remove(var);
+    }
+    let ran = command
+        .env(PROXIED, "1")
+        .env("HTTPS_PROXY", drip())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+}
+
+#[test]
+fn a_listed_model_is_no_key_and_is_local_only_where_no_entry_says_otherwise() {
+    let (url, _) = serve(|_| {
+        let body = json!({"models":[
+            {"name":"m-1"},{"name":"m-1","remote_host":"https://ollama.com"},
+            {"name":"m-2","remote_model":"big"},{"name":"m-2"},
+            {"name":"m-3"},{"name":KEY},{"name":format!("say-{KEY}-back")}]});
+        (200, body.to_string())
+    });
+    let mut machine = Machine::new(ollama(&url));
+    machine.runs_here = |_| true;
+    let Some(Service::Ollama(endpoint)) = machine.list.get_mut("one") else {
+        panic!();
+    };
+    endpoint.remote_key = Some("ref".into());
+    let kept = format!("{url}\n{KEY}");
+    machine.keys.put("ref", Some(kept.as_bytes())).unwrap();
+    let route = machine.services().routes().remove(0);
+    assert_eq!(route.models, ["m-1", "m-2", "m-3"]);
+    assert_eq!(route.local_models, ["m-3"]);
+}
+
+#[test]
+fn the_app_and_chord_remote_each_keep_a_key_for_one_endpoint() {
+    let home = Scratch::new("reviewer-two-keys");
+    let (url, seen) = serve(|_| (200, chat("m-1", YES)));
+    let (remote, of_remote) = core(&home);
+    let (app, of_app) = core(&home);
+    app.keep_reviewer_keys_as_the_app();
+    let service = openai(&url);
+    let add = json!({"service":service,"key":"of-app"});
+    let added = call(&app, "reviewer_service_add", add).unwrap();
+    let listed = |core: &Core| call(core, "reviewer_services", json!({})).unwrap()[0].clone();
+    let choose = || {
+        let route = only_route(&app);
+        let pin =
+            json!({"route":route["route"],"account":null,"model":"m-1","binding":route["binding"]});
+        call(&app, "reviewer_set", json!({ "pin": pin })).unwrap();
+    };
+    choose();
+    held(&seen).clear();
+    assert_eq!(reviewed(&remote).unwrap_err().failure, Failure::SignedOut);
+    assert!(held(&seen).is_empty(), "it was asked without the key");
+    assert_eq!(listed(&remote)["keyed"], false);
+
+    let given = json!({"id":added["id"],"service":service,"key":"of-remote"});
+    call(&remote, "reviewer_service_change", given).unwrap();
+    choose();
+    for (core, key) in [(&app, "of-app"), (&remote, "of-remote")] {
+        assert_eq!(listed(core)["keyed"], true);
+        held(&seen).clear();
+        reviewed(core).unwrap();
+        assert!(held(&seen)[0].contains(&format!("Bearer {key}")));
+    }
+    let removed = json!({"id":added["id"],"service":service,"key":null});
+    call(&remote, "reviewer_service_change", removed).unwrap();
+    assert!(of_remote.items().is_empty());
+    assert_eq!(of_app.items().len(), 1);
+    choose();
+    reviewed(&app).unwrap();
 }

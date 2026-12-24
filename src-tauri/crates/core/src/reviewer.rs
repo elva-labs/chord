@@ -30,12 +30,17 @@ pub struct Pin {
     pub route: String,
     pub account: Option<String>,
     pub model: String,
+    /// What an endpoint or a bridge was when it was chosen, as its route
+    /// told it. It reviews only while it is still that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
 }
 
 impl Pin {
     pub(crate) fn check(&self) -> Result<(), String> {
-        for id in [Some(&self.route), self.account.as_ref(), Some(&self.model)]
+        for id in [Some(&self.route), Some(&self.model)]
             .into_iter()
+            .chain([self.account.as_ref(), self.binding.as_ref()])
             .flatten()
         {
             if id.is_empty() || id.trim() != id || id.chars().any(char::is_control) {
@@ -60,6 +65,8 @@ pub struct Route {
     pub models: Vec<String>,
     /// The listed models known to run on this machine.
     pub local_models: Vec<String>,
+    /// What a pin on an endpoint or a bridge holds as its binding.
+    pub binding: Option<String>,
     pub unavailable: Option<String>,
     /// Which kind of failure `unavailable` tells of.
     pub failure: Option<Failure>,
@@ -90,6 +97,9 @@ pub enum Failure {
     UnknownModel,
     /// Another model than the pinned one answered.
     AnotherModel,
+    /// The endpoint or bridge is no longer what was chosen, so the user has
+    /// to choose again.
+    Changed,
     TimedOut,
     /// The reply is not what was asked for.
     Malformed,
@@ -362,6 +372,7 @@ impl Harnesses<'_> {
                 local: false,
                 models,
                 local_models: vec![],
+                binding: None,
                 failure: unavailable.is_some().then_some(Failure::Unavailable),
                 unavailable,
             };
@@ -375,6 +386,7 @@ impl Harnesses<'_> {
             local: false,
             models: vec![],
             local_models: vec![],
+            binding: None,
             failure: refused.as_ref().map(|why| why.failure),
             unavailable: refused.map(|why| why.reason),
         };
@@ -608,6 +620,7 @@ mod tests {
             route: "codex".into(),
             account: Some("work".into()),
             model: "custom".into(),
+            binding: None,
         };
         let request = Request {
             policy: "policy",
@@ -653,6 +666,7 @@ mod tests {
             route: "fake".into(),
             account: None,
             model: "manual".into(),
+            binding: None,
         };
         let schema = json!({"type":"object","required":["choice"],"properties":{"choice":{"enum":["yes","no"]}},"additionalProperties":false});
         let mut req = Request {

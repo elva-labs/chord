@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::Core;
 use crate::adapter::Registry;
 use crate::env;
-use crate::reviewer::services::{Editor, KeyChange, Keys, Listed, Machine, Services};
+use crate::reviewer::services::{chosen, Editor, KeyChange, Keys, Listed, Machine, Services};
 use crate::reviewer::{review, AskUser, Harnesses, Pin, Request, Response, Route, Transport};
 use crate::settings::Settings;
 
@@ -83,7 +83,13 @@ impl Core {
         Ok(self.settings()?.load().settings.reviewer)
     }
 
+    /// Chooses the reviewer. An endpoint or a bridge is chosen as its route
+    /// told it, and is refused where it has changed since.
     pub fn reviewer_set(&self, pin: Option<Pin>) -> Result<Option<Pin>, String> {
+        if let Some(pin) = &pin {
+            chosen(&self.settings()?.load().settings.reviewer_services, pin)
+                .map_err(|why| why.reason)?;
+        }
         Ok(self.settings_set(&json!({ "reviewer": pin }))?.reviewer)
     }
 
