@@ -24,7 +24,8 @@
 //! from before it is claimed there, so that a crash at any moment leaves
 //! either the mailbox or the row with it. One that came only that way is
 //! kept in its envelope and goes to no agent until the claim is answered:
-//! the phone may still take it back.
+//! the phone may still take it back. The parts of its images are kept with
+//! the envelope.
 //!
 //! Every row says which device of the account its message is from, by the
 //! connection it came over or the signature in the mailbox. One that waits
@@ -41,6 +42,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+use chord_link::account_mail::Part;
 use rusqlite::{params, Connection, OptionalExtension, Row as SqlRow};
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +129,8 @@ pub(crate) struct Mailed<'a> {
     pub sealed: &'a [u8],
     pub after: Option<&'a str>,
     pub label: &'a str,
+    /// The parts of its images.
+    pub parts: &'a [Part],
 }
 
 /// Why a message that waits here goes to no agent yet.
@@ -625,6 +629,7 @@ impl Taken {
     pub(crate) fn mailed(&self, mail: &Mailed) -> Result<bool, String> {
         let now = now_millis();
         let kept = self.with(false, true, |conn| {
+            let whole = conn.unchecked_transaction()?;
             conn.execute(
                 "INSERT OR IGNORE INTO taken_messages
                     (message, phone, session, state, written, taken, harness,
@@ -642,7 +647,7 @@ impl Taken {
                     mail.after,
                 ],
             )?;
-            conn.execute(
+            let own = conn.execute(
                 "UPDATE taken_messages
                  SET sender = ?2, signed = ?3, claimed = 0,
                      body = CASE WHEN state = 'held' AND sender IS NULL THEN NULL ELSE body END,
@@ -654,8 +659,12 @@ impl Taken {
                     mail.signed.written as i64,
                     mail.sealed
                 ],
-            )
-            .map(|own| own == 1)
+            )? == 1;
+            if own {
+                parts::name(conn, mail.message, mail.parts)?;
+            }
+            whole.commit()?;
+            Ok(own)
         });
         #[cfg(test)]
         self.reaches(Point::AfterMailed);
@@ -1001,6 +1010,8 @@ impl Taken {
 pub(crate) mod answers;
 #[path = "taken_moving.rs"]
 pub(crate) mod moving;
+#[path = "taken_parts.rs"]
+pub(crate) mod parts;
 
 #[cfg(test)]
 #[path = "taken_tests.rs"]

@@ -4,11 +4,14 @@
 use super::*;
 use crate::mailbox::{Mailbox, Opened, Post};
 use crate::taken::{Signed, Waits};
+use chord_link::account_crypto::message::digest;
 use chord_link::account_crypto::wire::{
-    Bytes, Id, MessageAnswer, MessageContent, MessageKind, MessageState as Stands, MessagesState,
-    RefusalReason, MESSAGE_CONTENT_VERSION,
+    Bytes, Id, MessageAnswer, MessageContent, MessageImage, MessageKind, MessageState as Stands,
+    MessagesCapability, MessagesState, RefusalReason, MESSAGE_CONTENT_VERSION,
+    MESSAGE_IMAGES_VERSION,
 };
-use chord_link::account_mail::{Claimed, Letter, Mail, Phone, Reply};
+use chord_link::account_devices::Collects;
+use chord_link::account_mail::{self, Claimed, Fetched, Letter, Mail, Part, Phone, Reply};
 
 const PHONE: Id = chord_link::account_crypto::wire::Fixed([7; 16]);
 const OTHER: Id = chord_link::account_crypto::wire::Fixed([8; 16]);
@@ -30,12 +33,22 @@ struct Held {
 /// What the account holds and how it answers.
 struct State_ {
     mailbox: MessagesState,
+    /// It takes messages with images.
+    takes_images: bool,
     held: Vec<Held>,
+    /// The parts the account has, by the message and the number of the part.
+    parts: std::collections::BTreeMap<(Id, u32), Vec<u8>>,
+    /// The parts read, in order.
+    read: Vec<(Id, u32)>,
+    /// No read of a part is answered.
+    loses_parts: bool,
+    /// The next claim gets there and its answer is lost.
+    loses_claim: bool,
     claims: usize,
     asked: usize,
     listed: usize,
     /// What the device list says, and each time that was written.
-    marks: Vec<bool>,
+    marks: Vec<Collects>,
     /// The device this machine is.
     me: Id,
     refused: Vec<(Id, RefusalReason, Option<Id>)>,
@@ -85,7 +98,12 @@ impl Account {
     fn new() -> Self {
         Account(Arc::new(Mutex::new(State_ {
             mailbox: MessagesState::On,
+            takes_images: true,
             held: vec![],
+            parts: Default::default(),
+            read: vec![],
+            loses_parts: false,
+            loses_claim: false,
             claims: 0,
             asked: 0,
             listed: 0,
@@ -132,6 +150,7 @@ impl Account {
             at: String::new(),
             after: after.map(id),
             answer: None,
+            images: vec![],
         };
         self.now().held.push(Held {
             letter: Letter {
@@ -140,6 +159,7 @@ impl Account {
                 written,
                 sealed: Bytes(serde_json::to_vec(&content).unwrap()),
                 content,
+                parts: vec![],
             },
             answer: None,
             stands: Stands::Waiting,
@@ -147,6 +167,42 @@ impl Account {
             told_back: false,
         });
         signed(written)
+    }
+
+    /// Leaves a message with images, each of its parts as it is given.
+    fn deposit_images(&self, message: &str, after: Option<&str>, images: &[&[&[u8]]]) -> Signed {
+        let signed = self.deposit(message, "Look at this", after);
+        let mut state = self.now();
+        let State_ { held, parts, .. } = &mut *state;
+        let letter = &mut held.last_mut().unwrap().letter;
+        letter.content.version = MESSAGE_IMAGES_VERSION;
+        letter.content.images = images
+            .iter()
+            .map(|image| MessageImage {
+                media_type: "image/png".into(),
+                size: image.concat().len() as u64,
+                parts: image.len() as u32,
+            })
+            .collect();
+        letter.sealed = Bytes(serde_json::to_vec(&letter.content).unwrap());
+        for (sealed, number) in images.concat().into_iter().zip(1..) {
+            letter.parts.push(Part {
+                sha256: digest(sealed),
+                size: sealed.len() as u64,
+            });
+            parts.insert((letter.id, number), sealed.to_vec());
+        }
+        signed
+    }
+
+    /// Lets go of the parts of messages that do not wait.
+    fn clear(&self) {
+        let mut state = self.now();
+        let State_ { held, parts, .. } = &mut *state;
+        parts.retain(|(id, _), _| {
+            held.iter()
+                .any(|held| held.letter.id == *id && held.stands == Stands::Waiting)
+        });
     }
 
     fn take_back(&self, message: &str) {
@@ -192,15 +248,53 @@ impl Opened for Open {
         self.now().me
     }
 
-    fn mark(&self, collects: bool) -> Result<(), String> {
+    fn mark(&self, collects: Collects) -> Result<(), String> {
         self.now().marks.push(collects);
         Ok(())
     }
 
-    fn state(&self) -> Result<MessagesState, String> {
+    fn offers(&self) -> Result<MessagesCapability, String> {
         let mut state = self.now();
         state.asked += 1;
-        Ok(state.mailbox)
+        Ok(MessagesCapability {
+            state: state.mailbox,
+            parts: state.takes_images,
+        })
+    }
+
+    fn part(&self, message: &Id, number: u32, part: &Part) -> Result<Option<Fetched>, String> {
+        self.clear();
+        let mut state = self.now();
+        if state.loses_parts {
+            return Err("lost".into());
+        }
+        let mut waiting = (state.held.iter()).filter(|held| held.stands == Stands::Waiting);
+        if !waiting.any(|held| held.letter.id == *message) {
+            return Ok(None);
+        }
+        state.read.push((*message, number));
+        Ok(Some(match state.parts.get(&(*message, number)) {
+            None => Fetched::Missing,
+            Some(sealed) if part.is(sealed) => Fetched::Part(sealed.clone()),
+            Some(_) => Fetched::Altered,
+        }))
+    }
+
+    fn images(
+        &self,
+        _: &Id,
+        _: &Id,
+        content: &MessageContent,
+        parts: &[Vec<u8>],
+    ) -> Result<Option<Vec<account_mail::Opened>>, String> {
+        let mut parts = parts.iter();
+        let images = content.images.iter().map(|image| account_mail::Opened {
+            media_type: image.media_type.clone(),
+            bytes: (parts.by_ref().take(image.parts as usize).flatten().copied())
+                .collect::<Vec<u8>>()
+                .into(),
+        });
+        Ok(Some(images.collect()))
     }
 
     fn read(&self, take: &mut dyn FnMut(Mail)) -> Result<(), String> {
@@ -287,14 +381,18 @@ impl Opened for Open {
         if held.stands == Stands::Waiting {
             held.stands = Stands::Taken;
         }
-        Ok(if held.stands == Stands::Taken {
+        let claimed = if held.stands == Stands::Taken {
             held.told_back |= held.asked_back;
             Claimed::Taken {
                 asked_back: held.asked_back,
             }
         } else {
             Claimed::Ended
-        })
+        };
+        match std::mem::take(&mut state.loses_claim) {
+            true => Err("lost".into()),
+            false => Ok(claimed),
+        }
     }
 
     fn refuse(
@@ -598,6 +696,7 @@ fn a_message_taken_back_in_the_account_goes_to_no_agent_by_either_way() {
             sealed: &account_.now().held[1].letter.sealed.0.clone(),
             after: None,
             label: "Pixel",
+            parts: &[],
         })
         .unwrap();
     account.take_back(M2);
@@ -898,6 +997,7 @@ fn claimed(core: &Core, message: &str, from: Id) {
         sealed: b"sealed",
         after: None,
         label: "Pixel",
+        parts: &[],
     };
     taken(core).mailed(&mail).unwrap();
     let body = crate::taken::Body {
@@ -1374,12 +1474,15 @@ fn the_device_list_says_whether_messages_are_collected_here() {
     let mailbox = core.mailbox.get().unwrap();
     visit(&core);
     visit(&core);
-    assert_eq!(account.now().marks, [true]);
+    assert_eq!(account.now().marks, [Collects::All]);
     // Closed to other devices, and open again.
     mailbox.rests(&core, taken(&core));
     mailbox.rests(&core, taken(&core));
     visit(&core);
-    assert_eq!(account.now().marks, [true, false, true]);
+    assert_eq!(
+        account.now().marks,
+        [Collects::All, Collects::Nothing, Collects::All]
+    );
     // Signed in again, it is another device.
     account.now().me = OTHER;
     visit(&core);
@@ -2392,3 +2495,261 @@ fn a_message_that_comes_directly_as_it_is_refused_is_left_to_that() {
 
 #[path = "answers_tests.rs"]
 mod answers;
+
+/// The images that wait here with the words of `message`, as they were
+/// written.
+fn kept_images(core: &Core, message: &str) -> Vec<Vec<u8>> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let body = row(core, message).body.expect("its words are here");
+    let images = body.images.iter();
+    images
+        .map(|image| STANDARD.decode(&image.data).unwrap())
+        .collect()
+}
+
+const TWO: &[&[&[u8]]] = &[&[b"one ", b"image"], &[b"another"]];
+
+#[test]
+fn the_images_of_a_message_are_here_before_it_is_claimed_and_go_with_its_words() {
+    let place = Place::new("mail-images");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    account.deposit_images(M1, None, TWO);
+    // The words are kept, and the process ends before they are handed over.
+    taken(&core).dies_at(Point::AfterClaimed);
+    visit(&core);
+    end(core);
+    assert_eq!(account.now().marks, [Collects::All]);
+    assert_eq!(account.now().read, [(id(M1), 1), (id(M1), 2), (id(M1), 3)]);
+    account.clear();
+    assert!(account.now().parts.is_empty());
+
+    let core = collecting(&place, &account);
+    assert_eq!(kept_images(&core, M1), [&b"one image"[..], b"another"]);
+    assert!(taken(&core).parts(M1).unwrap().is_empty());
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+    end(core);
+}
+
+#[test]
+fn a_crash_at_any_moment_neither_loses_an_image_nor_gives_it_twice() {
+    for point in [
+        Point::AfterMailed,
+        Point::AfterClaim,
+        Point::AfterClaimed,
+        Point::BeforeHanding,
+    ] {
+        let place = Place::new(&format!("mail-images-crash-{point:?}"));
+        let account = Account::new();
+        account.deposit_images(M1, None, TWO);
+        let core = collecting(&place, &account);
+        taken(&core).dies_at(point);
+        visit(&core);
+        assert!(until(|| taken(&core).dead()), "{point:?} is never reached");
+        end(core);
+        // What the claim let the account delete is gone there.
+        account.clear();
+        place.history(&[]);
+        let core = collecting(&place, &account);
+        visit(&core);
+        assert!(
+            until(|| state(&core, M1) == Some(State::Given)),
+            "{point:?}"
+        );
+        visit(&core);
+        assert_eq!(place.given(1).len(), 1, "{point:?}");
+        end(core);
+    }
+}
+
+#[test]
+fn images_are_kept_where_the_answer_to_the_claim_is_lost() {
+    let place = Place::new("mail-images-claim-lost");
+    let account = Account::new();
+    account.deposit_images(M1, None, TWO);
+    account.now().loses_claim = true;
+    let core = collecting(&place, &account);
+    visit(&core);
+    account.clear();
+    assert!(row(&core, M1).unclaimed());
+    // Nothing makes room of the only copy there is.
+    taken(&core).makes_room(M2, 0).unwrap();
+    assert!(!taken(&core).lacks_parts(M1).unwrap());
+    let read = account.now().read.len();
+    visit(&core);
+    assert_eq!(account.now().read.len(), read);
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn an_image_that_did_not_come_is_read_again_and_the_next_message_waits_for_it() {
+    let place = Place::new("mail-images-again");
+    let account = Account::new();
+    account.deposit_images(M1, None, TWO);
+    account.deposit(M2, "And merge it", Some(M1));
+    account.deposit(M3, "Of another session", None);
+    account.now().loses_parts = true;
+    let core = collecting(&place, &account);
+    visit(&core);
+    // Those that do not name it go on.
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    assert_eq!(account.stands(M2), Some(Stands::Waiting));
+    assert_eq!(account.stands(M3), Some(Stands::Taken));
+    account.now().loses_parts = false;
+    let part = account.now().parts.remove(&(id(M1), 3)).unwrap();
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    account.now().parts.insert((id(M1), 3), part);
+    account.now().read.clear();
+    visit(&core);
+    // Those that are here are not read again.
+    assert_eq!(account.now().read, [(id(M1), 3)]);
+    let given = place.given(3);
+    let at = |id: &str| given.iter().position(|line| line.contains(id)).unwrap();
+    assert!(at(M1) < at(M2), "{given:?}");
+    end(core);
+}
+
+#[test]
+fn a_message_whose_image_is_another_or_never_comes_is_refused() {
+    let place = Place::new("mail-images-refused");
+    let account = Account::new();
+    account.deposit_images(M1, None, TWO);
+    account.deposit_images(M2, None, TWO);
+    account.deposit(M3, "Go on", Some(M2));
+    account.now().parts.get_mut(&(id(M1), 2)).unwrap()[0] ^= 1;
+    account.now().parts.remove(&(id(M2), 1));
+    let core = collecting(&place, &account);
+    visit(&core);
+    let refused = |message: &str| (id(message), RefusalReason::Unreadable, None);
+    assert_eq!(account.now().refused, [refused(M1)]);
+    assert_eq!(state(&core, M1), Some(State::Refused));
+    // It is read once more before it is given up.
+    let again = account.now().read.iter().filter(|part| part.1 == 2).count();
+    assert_eq!(again, 2);
+    assert_eq!(account.stands(M2), Some(Stands::Waiting));
+    let mailbox = core.mailbox.get().unwrap();
+    mailbox.missing_for(M2, Duration::from_secs(601));
+    visit(&core);
+    assert_eq!(account.now().refused, [refused(M1), refused(M2)]);
+    // What was written after it goes on.
+    let given = place.given(1);
+    assert_eq!(given.len(), 1);
+    assert!(given[0].contains(M3));
+    assert!(taken(&core).parts(M1).unwrap().is_empty());
+    end(core);
+}
+
+#[test]
+fn an_image_no_agent_takes_is_refused_before_it_is_read() {
+    let place = Place::new("mail-images-kind");
+    let account = Account::new();
+    account.deposit_images(M1, None, TWO);
+    {
+        let letter = &mut account.now().held[0].letter;
+        letter.content.images[1].media_type = "image/tiff".into();
+        letter.sealed = Bytes(serde_json::to_vec(&letter.content).unwrap());
+    }
+    let core = collecting(&place, &account);
+    visit(&core);
+    assert_eq!(account.now().refused.len(), 1);
+    assert!(account.now().read.is_empty());
+}
+
+#[test]
+fn a_message_taken_back_as_its_images_are_read_goes_to_no_agent() {
+    let place = Place::new("mail-images-back");
+    let account = Account::new();
+    account.deposit_images(M1, None, TWO);
+    let core = collecting(&place, &account);
+    account.now().loses_parts = true;
+    visit(&core);
+    account.now().loses_parts = false;
+    account.take_back(M1);
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert_eq!(account.stands(M1), Some(Stands::TakenBack));
+    assert!(account.now().refused.is_empty());
+    assert!(taken(&core).parts(M1).unwrap().is_empty());
+    assert!(place.given(0).is_empty());
+}
+
+#[test]
+fn images_of_a_session_that_cannot_start_are_not_read_at_each_visit() {
+    let place = Place::new("mail-images-no-start");
+    let account = Account::new();
+    account.deposit_images(M1, None, TWO);
+    let core = collecting(&place, &account);
+    std::fs::rename(&place.project, place.home.join("away")).unwrap();
+    visit(&core);
+    assert_eq!(account.now().read.len(), 3);
+    // Others needed the room meanwhile.
+    taken(&core).makes_room(M2, 0).unwrap();
+    assert!(taken(&core).lacks_parts(M1).unwrap());
+    visit(&core);
+    assert_eq!(account.now().read.len(), 3);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    std::fs::rename(place.home.join("away"), &place.project).unwrap();
+    start(&core);
+    visit(&core);
+    assert_eq!(account.now().read.len(), 6);
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn an_account_that_takes_no_images_is_told_that_words_alone_are_collected() {
+    let place = Place::new("mail-images-old-account");
+    let account = Account::new();
+    account.now().takes_images = false;
+    let core = collecting(&place, &account);
+    visit(&core);
+    visit(&core);
+    assert_eq!(account.now().marks, [Collects::Words]);
+    assert_eq!(account.now().asked, 1);
+}
+
+#[test]
+fn a_message_with_images_leaves_with_its_session_only_where_it_is_this_machines() {
+    let place = Place::new("mail-images-move");
+    let account = Account::new();
+    account.deposit_images(M1, None, TWO);
+    let core = collecting(&place, &account);
+    taken(&core).dies_at(Point::AfterClaim);
+    visit(&core);
+    end(core);
+    account.clear();
+
+    let core = collecting(&place, &account);
+    account.deposit_images(M2, None, TWO);
+    let mailbox = core.mailbox.get().unwrap();
+    let opened = Post::open(&account).unwrap();
+    mailbox.write_down(&core, taken(&core), &*opened).unwrap();
+    // The account stops telling of images here, as to an older Chord.
+    let hidden = account.now().held.pop().unwrap();
+    assert_eq!(core.settle_before_move("t-1", false), Ok(true));
+    let queue = taken(&core).joins("t-1", vec![]).unwrap().unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0]["message"], M1);
+    assert_eq!(queue[0]["images"].as_array().unwrap().len(), 2);
+    assert!(row(&core, M2).unclaimed());
+    assert_eq!(hidden.stands, Stands::Waiting);
+}
+
+#[test]
+fn a_message_with_images_that_came_directly_too_is_claimed_without_reading_them() {
+    let place = Place::new("mail-images-both");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let run = start(&core);
+    let signed = account.deposit_images(M1, None, TWO);
+    direct(&core, &run, M1, &signed).unwrap();
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Taken));
+    assert!(account.now().read.is_empty());
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
