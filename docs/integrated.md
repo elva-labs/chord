@@ -1201,7 +1201,9 @@ request it was given to. The core gives each request a random mark as it is
 put, and an answer names the request, the run, the core's process and that
 mark. A request put again under the same id has another mark, and so has
 one put back after a restart, so an answer never settles a request the user
-did not see. An answer starts no session.
+did not see. An answer starts no session. One given to a request put back
+after a restart, which no harness waits on, reaches the agent as a message
+the core writes, as [below](#across-a-restart).
 
 The core claims an answer in the account only while its request is open, and
 gives it only once the account has said that its phone still belongs to the
@@ -1273,7 +1275,11 @@ with its answer; declining it sends nothing. A secret question's answer
 never goes as a message. A permission answered with an allow goes as a
 message asking the agent to make the same call again, and the next request
 for the same tool with the same input in that turn is answered with the
-user's choice, once; any other request is asked as usual. A string in a
+user's choice, once; any other request is asked as usual. A choice that
+allows more than the call is given only where the new request would remember
+exactly what the user saw. Where it would remember something else, the call
+alone is allowed, and where the two can't be compared, the user is asked
+again. A string in a
 tool's input longer than a request keeps is cut short in what is kept, so
 the call asked for again never matches it and is asked of the user as any
 other. A denial goes as a message saying the call is not allowed, and
