@@ -101,7 +101,7 @@ struct Tree {
     #[cfg(unix)]
     family: Family,
     #[cfg(windows)]
-    job: job::Job,
+    job: Option<job::Job>,
 }
 
 impl Tree {
@@ -319,14 +319,23 @@ impl Tree {
         let (job, child) = job::start(command)?;
         Ok(Self {
             child: Some(child),
-            job,
+            job: Some(job),
         })
+    }
+
+    /// Ends everything in the job. Where the system does not, the job is
+    /// closed, which ends it too, so waiting for the program is not for
+    /// long.
+    fn end(&mut self) {
+        if !self.job.as_ref().is_some_and(job::Job::end) {
+            self.job = None;
+        }
     }
 
     /// Ends what the program, itself ended, left behind, and says whether
     /// it succeeded.
     fn finish(&mut self) -> bool {
-        self.job.end();
+        self.end();
         self.child
             .take()
             .is_some_and(|mut child| child.wait().is_ok_and(|status| status.success()))
@@ -336,7 +345,7 @@ impl Tree {
 #[cfg(windows)]
 impl Drop for Tree {
     fn drop(&mut self) {
-        self.job.end();
+        self.end();
         if let Some(mut child) = self.child.take() {
             let _ = child.wait();
         }
@@ -392,10 +401,34 @@ mod job {
             Ok(job)
         }
 
-        pub(super) fn end(&self) {
+        /// Ends everything in it, and says whether the system did.
+        pub(super) fn end(&self) -> bool {
             // SAFETY: the handle is open for as long as `self` is.
+            unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) != 0 }
+        }
+
+        /// The same job through a handle that may not end it.
+        #[cfg(test)]
+        pub(super) fn that_cannot_be_ended(self) -> Self {
+            use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_CLOSE_SOURCE};
+            use windows_sys::Win32::System::Threading::GetCurrentProcess;
+            const JOB_OBJECT_QUERY: u32 = 4;
+            let mut handle = std::ptr::null_mut();
+            // SAFETY: the source is given up here and closed by the call,
+            // and the handle returned is this function's to own.
             unsafe {
-                TerminateJobObject(self.0.as_raw_handle(), 1);
+                let source = std::os::windows::io::IntoRawHandle::into_raw_handle(self.0);
+                let copied = DuplicateHandle(
+                    GetCurrentProcess(),
+                    source,
+                    GetCurrentProcess(),
+                    &mut handle,
+                    JOB_OBJECT_QUERY,
+                    0,
+                    DUPLICATE_CLOSE_SOURCE,
+                );
+                assert_ne!(copied, 0, "{}", io::Error::last_os_error());
+                Self(OwnedHandle::from_raw_handle(handle))
             }
         }
     }
@@ -566,5 +599,25 @@ mod tests {
             }
             time *= 2;
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_job_that_is_not_ended_is_closed_before_the_wait() {
+        let mut command = Command::new("ping");
+        command
+            .args(["-n", "600", "127.0.0.1"])
+            .stdout(Stdio::null());
+        let mut tree = Tree::start(command).unwrap();
+        let name = named(tree.child.as_ref().unwrap().id()).unwrap();
+        tree.job = tree.job.take().map(job::Job::that_cannot_be_ended);
+        assert!(!tree.job.as_ref().unwrap().end());
+        let (sender, dropped) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(tree);
+            let _ = sender.send(());
+        });
+        dropped.recv_timeout(Duration::from_secs(60)).unwrap();
+        wait_until_gone(&name);
     }
 }
