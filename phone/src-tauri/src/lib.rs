@@ -23,6 +23,8 @@ mod account_copy;
 mod android;
 #[cfg(target_os = "android")]
 mod background_android;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod bounded;
 pub mod conversation;
 pub mod edge;
 pub mod gate;

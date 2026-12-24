@@ -27,6 +27,11 @@
 //! [`System`]. A message it was given may have left at any time, so that is
 //! in its mark before the system gets it.
 //!
+//! The folder goes when the phone leaves its account, and the next account's
+//! messages lie in one at the same place. Each has a life of its own, which
+//! ends before its files go. An answer that comes after that is dropped, and
+//! nothing more of the messages is asked.
+//!
 //! Where the account names a time to wait, nothing of the kind it limits is
 //! asked before that, by the app or by the system's work.
 
@@ -34,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -41,7 +47,7 @@ use chord_link::account_api::{Api, Error};
 use chord_link::account_crypto::message::digest;
 use chord_link::account_crypto::wire::{Id, Message, MessageState, Upload, MESSAGE_SECONDS};
 use chord_link::account_mail::Ready;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
 /// What the phone last heard of the account's mailbox. Without it, the
@@ -242,6 +248,8 @@ impl Clock {
 struct Try<'a> {
     api: &'a Api,
     clock: Clock,
+    /// That of the folder as the try began.
+    life: Life,
     /// Whether it is to end, asked before each part.
     stopped: &'a mut dyn FnMut() -> bool,
 }
@@ -297,11 +305,24 @@ struct Waits {
     answer: bool,
 }
 
+/// The time the folder holds the messages of one account. No two are alike in
+/// a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Life(u64);
+
+impl Life {
+    fn new() -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Life(LAST.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// A system that sends files by itself, also while the app is closed.
 pub trait System: Send + Sync {
     /// Gives the system the part in `file` to put to the address `to`, unless
-    /// it has that part already. Answers whether it has it now.
-    fn put(&self, id: &Id, part: u32, to: &Upload, bytes: &[u8], file: &Path) -> bool;
+    /// it has that part already or the folder's `life` is over. Answers
+    /// whether it has it now.
+    fn put(&self, id: &Id, part: u32, to: &Upload, bytes: &[u8], file: &Path, life: Life) -> bool;
 
     /// Whether the system waits before it puts a part it has. The app puts
     /// that one itself as well, and the system's goes on where the app ends.
@@ -315,8 +336,9 @@ pub trait System: Send + Sync {
     /// has none of its parts any more.
     fn put_so_far(&self, id: &Id, wait: Duration) -> Option<Vec<(u32, bool)>>;
 
-    /// Has the system send nothing more.
-    fn clear(&self);
+    /// Has the system send nothing more, and then has the files go by
+    /// `remove`. The system is given nothing until that is done.
+    fn clear(&self, remove: &mut dyn FnMut());
 }
 
 /// What the system is to ask of the account by itself.
@@ -337,6 +359,8 @@ pub struct Folder {
     /// Held while files are read and written, never while the account is
     /// asked.
     files: Mutex<()>,
+    /// Written under `files`.
+    life: Mutex<Life>,
     /// Held for a message while it is left in the account.
     leaving: Mutex<BTreeMap<Id, Arc<Mutex<()>>>>,
     /// The numbers of the parts the account lacks of each message that is
@@ -358,6 +382,7 @@ impl Folder {
         let folder = Arc::new(Folder {
             path: path.to_path_buf(),
             files: Mutex::default(),
+            life: Mutex::new(Life::new()),
             leaving: Mutex::default(),
             missing: Mutex::default(),
             system: OnceLock::new(),
@@ -380,13 +405,18 @@ impl Folder {
 
     /// Deletes the folder and all in it.
     pub fn clear(&self) -> io::Result<()> {
-        let gone = {
+        {
             let _files = self.files.lock();
-            fs::remove_dir_all(&self.path)
+            *self.life.lock() = Life::new();
+        }
+        let mut gone = Ok(());
+        let mut remove = || {
+            let _files = self.files.lock();
+            gone = fs::remove_dir_all(&self.path);
         };
-        // Last, so that it is given nothing of them again.
-        if let Some(system) = self.system.get() {
-            system.clear();
+        match self.system.get() {
+            Some(system) => system.clear(&mut remove),
+            None => remove(),
         }
         match gone {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
@@ -394,12 +424,26 @@ impl Folder {
         }
     }
 
+    /// The life the folder is in now.
+    pub fn life(&self) -> Life {
+        *self.life.lock()
+    }
+
+    /// The hold on the files while `life` lasts, or nothing once it is over.
+    fn within(&self, life: Life) -> Option<MutexGuard<'_, ()>> {
+        let files = self.files.lock();
+        (self.life() == life).then_some(files)
+    }
+
     pub fn known(&self) -> Option<Vec<u8>> {
         fs::read(self.path.join(KNOWN)).ok()
     }
 
-    pub fn keep_known(&self, known: &[u8]) -> io::Result<()> {
-        let _files = self.files.lock();
+    /// Keeps what was heard in `life`, and nothing once that is over.
+    pub fn keep_known(&self, known: &[u8], life: Life) -> io::Result<()> {
+        let Some(_files) = self.within(life) else {
+            return Ok(());
+        };
         fs::create_dir_all(&self.path)?;
         self.put(KNOWN, known)
     }
@@ -645,16 +689,18 @@ impl Folder {
     }
 
     /// Keeps how long the account said to wait, where it did. That counts from
-    /// `now`, when the answer came.
-    fn pauses(&self, answer: &Result<Message, Error>, of_back: bool, now: u64) {
+    /// now, as the answer came.
+    fn pauses(&self, answer: &Result<Message, Error>, of_back: bool, by: &Try) {
         let Err(Error::RateLimited {
             retry_after: Some(after),
         }) = answer
         else {
             return;
         };
-        let until = now + after.as_secs().min(LONGEST_PAUSE);
-        let _files = self.files.lock();
+        let until = by.clock.now() + after.as_secs().min(LONGEST_PAUSE);
+        let Some(_files) = self.within(by.life) else {
+            return;
+        };
         let mut pause = self.pause();
         match of_back {
             true => pause.backs = until,
@@ -671,8 +717,10 @@ impl Folder {
 
     /// Keeps what the account said, and answers what is known from now on.
     /// Nothing is kept of a message that is not here any more.
-    fn heard(&self, id: &Id, said: Stood, of_back: bool) -> Stood {
-        let _files = self.files.lock();
+    fn heard(&self, id: &Id, said: Stood, of_back: bool, life: Life) -> Stood {
+        let Some(_files) = self.within(life) else {
+            return said;
+        };
         if !self.has(id) {
             return said;
         }
@@ -731,7 +779,9 @@ impl Folder {
             Ok(Some(ready)) => ready,
         };
         let (back, first) = {
-            let _files = self.files.lock();
+            let Some(_files) = self.within(by.life) else {
+                return Stood::Unfit;
+            };
             if !self.has(id) {
                 return Stood::Unfit;
             }
@@ -755,11 +805,11 @@ impl Folder {
             (mark.back, first)
         };
         if back {
-            return self.ask_back(id, by.api, &ready, by.clock);
+            return self.ask_back(id, &ready, by);
         }
         let mut answer = self.ask_for(id, &ready, by);
         if matches!(&answer, Err(Error::Unreachable(cause)) if first && !cause.may_have_left()) {
-            self.never_left(id);
+            self.never_left(id, by.life);
         }
         let mut had = !first;
         for _ in 0..ROUNDS {
@@ -782,17 +832,46 @@ impl Folder {
         if said == Stood::TakenBack && matches!(self.parts(id, &ready), Ok(None)) {
             said = Stood::Unreadable;
         }
-        self.heard(id, said, false)
+        self.heard(id, said, false, by.life)
+    }
+
+    /// Makes `call` of the account for the message while the folder's life
+    /// lasts, and answers what the account said of that very message.
+    fn ask(
+        &self,
+        id: &Id,
+        ready: &Ready,
+        of_back: bool,
+        by: &Try,
+        call: impl FnOnce(&Api) -> Result<Message, Error>,
+    ) -> Result<Message, Error> {
+        if self.within(by.life).is_none() {
+            return Err(Error::SessionChanged);
+        }
+        step();
+        let answer = call(by.api).and_then(|held| {
+            let of = &ready.deposit;
+            let same =
+                (held.id, held.from, held.to, held.written) == (*id, of.from, of.to, of.written);
+            match same {
+                true => Ok(held),
+                false => Err(Error::Invalid("the message is another")),
+            }
+        });
+        step();
+        self.pauses(&answer, of_back, by);
+        answer
     }
 
     /// Asks the account to hold the message, or what it lacks of it.
     fn ask_for(&self, id: &Id, ready: &Ready, by: &Try) -> Result<Message, Error> {
-        step();
-        let answer = by.api.deposit_message(&ready.deposit);
-        step();
-        self.pauses(&answer, false, by.clock.now());
+        let answer = self.ask(id, ready, false, by, |api| {
+            api.deposit_message(&ready.deposit)
+        });
+        let Some(_files) = self.within(by.life) else {
+            return answer;
+        };
         if matches!(answer, Err(Error::NotFound)) {
-            let _files = self.files.lock();
             let _ = remove(&self.path.join(KNOWN));
         }
         if let Ok(held) = &answer {
@@ -818,7 +897,7 @@ impl Folder {
                     Ok(part) => part,
                 };
                 let file = self.path.join(part_name(id, one.part));
-                let has = system.put(id, one.part, &one.upload, &part, &file);
+                let has = system.put(id, one.part, &one.upload, &part, &file, by.life);
                 if !has || system.puts_off(id, one.part) {
                     own.push(one);
                 }
@@ -862,14 +941,14 @@ impl Folder {
         by: &mut Try,
     ) -> Result<Vec<u8>, Stood> {
         let back = {
-            let _files = self.files.lock();
-            if !self.has(id) {
+            let files = self.within(by.life);
+            if files.is_none() || !self.has(id) {
                 return Err(Stood::Unfit);
             }
             self.mark(id).back
         };
         if back {
-            return Err(self.ask_back(id, by.api, ready, by.clock));
+            return Err(self.ask_back(id, ready, by));
         }
         if (by.stopped)() {
             return Err(Stood::Busy);
@@ -894,14 +973,14 @@ impl Folder {
                 }
             }
             let back = {
-                let _files = self.files.lock();
-                if !self.has(id) {
+                let files = self.within(by.life);
+                if files.is_none() || !self.has(id) {
                     return Some(Stood::Unfit);
                 }
                 self.mark(id).back
             };
             if back {
-                return Some(self.ask_back(id, by.api, ready, by.clock));
+                return Some(self.ask_back(id, ready, by));
             }
             if (by.stopped)() {
                 return Some(Stood::Busy);
@@ -924,20 +1003,21 @@ impl Folder {
         if self.paused(true, by.clock.now()) {
             return Stood::Busy;
         }
-        step();
-        let answer = by.api.take_back_message(id, &ready.take_back);
-        step();
-        self.pauses(&answer, true, by.clock.now());
+        let answer = self.ask(id, ready, true, by, |api| {
+            api.take_back_message(id, &ready.take_back)
+        });
         match stood(answer.map(|held| held.state)) {
-            Stood::TakenBack => self.heard(id, Stood::Unreadable, false),
+            Stood::TakenBack => self.heard(id, Stood::Unreadable, false, by.life),
             Stood::Waiting => Stood::Busy,
-            said => self.heard(id, said.had_before(), false),
+            said => self.heard(id, said.had_before(), false, by.life),
         }
     }
 
     /// The first request for the message found no connection.
-    fn never_left(&self, id: &Id) {
-        let _files = self.files.lock();
+    fn never_left(&self, id: &Id, life: Life) {
+        let Some(_files) = self.within(life) else {
+            return;
+        };
         let mut mark = self.mark(id);
         if self.has(id) && !mark.back && !mark.handed && mark.state.is_none() {
             mark.tried = false;
@@ -952,6 +1032,7 @@ impl Folder {
         let mut by = Try {
             api,
             clock: Clock::from(now),
+            life: self.life(),
             stopped: &mut || false,
         };
         self.leave(id, &mut by, Instant::now() + TURN)
@@ -962,14 +1043,15 @@ impl Folder {
     /// that the account is to be asked. `now` is the phone's time in
     /// milliseconds.
     pub fn take_back(&self, id: &Id, api: &Api, now: u64, asked: impl FnOnce()) -> Stood {
+        let life = self.life();
         let ready = match self.read(id) {
             Err(_) => return Stood::Busy,
             Ok(None) => return Stood::Unfit,
             Ok(Some(ready)) => ready,
         };
         let kept = {
-            let _files = self.files.lock();
-            if !self.has(id) {
+            let files = self.within(life);
+            if files.is_none() || !self.has(id) {
                 return Stood::Unfit;
             }
             let mut mark = self.mark(id);
@@ -992,19 +1074,24 @@ impl Folder {
         if kept {
             asked();
         }
-        self.ask_back(id, api, &ready, Clock::from(now))
+        let by = Try {
+            api,
+            clock: Clock::from(now),
+            life,
+            stopped: &mut || false,
+        };
+        self.ask_back(id, &ready, &by)
     }
 
-    fn ask_back(&self, id: &Id, api: &Api, ready: &Ready, clock: Clock) -> Stood {
-        if self.paused(true, clock.now()) {
+    fn ask_back(&self, id: &Id, ready: &Ready, by: &Try) -> Stood {
+        if self.paused(true, by.clock.now()) {
             return Stood::Busy;
         }
-        step();
-        let answer = api.take_back_message(id, &ready.take_back);
-        self.pauses(&answer, true, clock.now());
+        let answer = self.ask(id, ready, true, by, |api| {
+            api.take_back_message(id, &ready.take_back)
+        });
         let said = stood(answer.map(|held| held.state)).had_before();
-        step();
-        self.heard(id, said, true)
+        self.heard(id, said, true, by.life)
     }
 
     /// The messages the account is still to be asked something of, the
@@ -1115,10 +1202,14 @@ impl Folder {
         mut stopped: impl FnMut() -> bool,
     ) -> bool {
         let clock = Clock::from(now);
+        let life = self.life();
         let mut stopped = || stopped() || Instant::now() >= until;
         let mut asked = BTreeSet::new();
         let mut behind = BTreeSet::new();
         loop {
+            if self.within(life).is_none() {
+                return false;
+            }
             let waiting = self.waiting(now);
             let next = waiting.iter().find(|waits| {
                 let in_order = waits.back || waits.answer || !behind.contains(&waits.to);
@@ -1139,6 +1230,7 @@ impl Folder {
             let mut by = Try {
                 api,
                 clock,
+                life,
                 stopped: &mut stopped,
             };
             match self.leave(id, &mut by, until) {

@@ -44,7 +44,7 @@ use chord_link::account_signin::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::edge::Failure;
-use crate::handover::{name, named, Beside, Folder, Stood};
+use crate::handover::{name, named, Beside, Folder, Life, Stood};
 use crate::pairing::{Account, Pairing};
 
 /// The folder of the files, in the app's no-backup folder.
@@ -266,12 +266,18 @@ impl Mail {
         *self.folder() = None;
     }
 
+    /// The life the files are in, while there are any.
+    pub fn life(&self) -> Option<Life> {
+        self.files().map(|folder| folder.life())
+    }
+
     /// Keeps which computers collect messages, and which of them also those
-    /// with images, and asks `client`'s account whether it takes any, where
+    /// with images, as heard in the files' `life`, and asks `client`'s account whether it takes any, where
     /// it was not asked lately.
     pub fn learn(
         &self,
         client: &Client,
+        life: Option<Life>,
         collect: BTreeSet<Id>,
         collect_images: BTreeSet<Id>,
         now: u64,
@@ -295,7 +301,7 @@ impl Mail {
             known.asked = now;
         }
         if known != before {
-            self.keep(&known);
+            self.keep(&known, life);
         }
     }
 
@@ -306,10 +312,12 @@ impl Mail {
             .unwrap_or_default()
     }
 
-    fn keep(&self, known: &Known) {
-        if let (Some(folder), Ok(known)) = (self.folder().as_ref(), serde_json::to_vec(known)) {
+    fn keep(&self, known: &Known, life: Option<Life>) {
+        let folder = self.folder();
+        let folder = folder.as_ref().zip(life);
+        if let (Some((folder, life)), Ok(known)) = (folder, serde_json::to_vec(known)) {
             // Lost, it is asked again.
-            let _ = folder.keep_known(&known);
+            let _ = folder.keep_known(&known, life);
         }
     }
 
@@ -317,7 +325,7 @@ impl Mail {
     /// `machine`, as the account says
     /// now. One that may be is known from then on to collect messages, and
     /// one that is gone no more.
-    fn onward(&self, account: &Account, machine: &str, images: bool) -> Onward {
+    fn onward(&self, account: &Account, life: Option<Life>, machine: &str, images: bool) -> Onward {
         let Ok(to) = machine.parse::<Id>() else {
             return Onward::Gone;
         };
@@ -333,7 +341,7 @@ impl Mail {
                     false => known.collect_images.remove(&to),
                 };
                 if new || changed {
-                    self.keep(&known);
+                    self.keep(&known, life);
                 }
                 match known.leaves(&to, images) {
                     true => Onward::Collects,
@@ -345,7 +353,7 @@ impl Mail {
                 let mut known = self.known();
                 known.collect_images.remove(&to);
                 if known.collect.remove(&to) {
-                    self.keep(&known);
+                    self.keep(&known, life);
                 }
                 Onward::Gone
             }
@@ -429,6 +437,8 @@ impl Mail {
         ask: Ask,
         now: u64,
     ) -> Result<serde_json::Value, Failure> {
+        // Before the account is known to be the page's still.
+        let life = self.life();
         let account = pairing.account_of(generation)?;
         if let Ask::Deposit { .. } | Ask::TakeBack { .. } | Ask::Said { .. } | Ask::Stands { .. } =
             ask
@@ -531,7 +541,7 @@ impl Mail {
                 })))
             }
             Ask::Onward { machine, images } => {
-                serde_json::json!(self.onward(&account, &machine, images))
+                serde_json::json!(self.onward(&account, life, &machine, images))
             }
             Ask::Deposit { message } => {
                 let stood = self.of(&message, |folder, id| {

@@ -9,7 +9,7 @@ use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::ios_storage;
-use crate::uploads::{ByIphone, Found, Start, Told, Uploads};
+use crate::uploads::{ByIphone, Found, Start, Told, Until, Uploads};
 
 tauri::ios_plugin_binding!(init_plugin_chord_uploads);
 
@@ -35,7 +35,8 @@ struct Follow {
 
 #[derive(Serialize)]
 struct Cancel {
-    names: Vec<String>,
+    /// None for all.
+    tags: Option<Vec<String>>,
 }
 
 impl Uploads for PluginHandle<Wry> {
@@ -48,12 +49,17 @@ impl Uploads for PluginHandle<Wry> {
         started.is_ok()
     }
 
-    fn cancel(&self, names: Vec<String>) {
-        let _ = self.run_mobile_plugin::<()>("cancel", Cancel { names });
+    fn cancel(&self, tags: Vec<String>) {
+        let tags = Some(tags);
+        let _ = self.run_mobile_plugin::<()>("cancel", Cancel { tags });
     }
 
-    fn rest(&self) {
-        let _ = self.run_mobile_plugin::<()>("rest", ());
+    fn cancel_all(&self) {
+        let _ = self.run_mobile_plugin::<()>("cancel", Cancel { tags: None });
+    }
+
+    fn rest(&self, until: Until) {
+        let _ = self.run_mobile_plugin::<()>("rest", until);
     }
 }
 

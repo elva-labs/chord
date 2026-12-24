@@ -12,7 +12,13 @@
 //! When the uploads are done, iOS wakes the app or starts it again. The
 //! [`handover`](crate::handover) then goes on from the answers for a few
 //! seconds, as Android's work does, and gives iOS what is left. What failed
-//! is given again with a growing pause.
+//! is given again with a pause, which grows while the app's process lasts.
+//! iOS has that next try before the app makes one of its own: it wakes the
+//! app only for uploads it has, and may suspend it at any time.
+//!
+//! An upload is known by its [`Task`], since a request may be given to iOS
+//! again under the same name while the end of the one before is still to be
+//! told.
 //!
 //! iOS holds back an upload it is given while the app is off the screen, by a
 //! minute or more. Parts given to it then are put by the app itself as well
@@ -28,11 +34,12 @@
 //! the app is unlocked.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chord_link::account_api::Api;
 use chord_link::account_crypto::message::digest;
@@ -43,7 +50,8 @@ use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::handover::{name, named, Folder, Handed, System};
+use crate::bounded::Bounded;
+use crate::handover::{name, named, Folder, Handed, Life, System};
 
 /// The folder of the requests' bodies, among the sealed messages.
 const BODIES: &str = "system";
@@ -59,7 +67,8 @@ const LONGEST_BACKOFF: u64 = 60 * 60;
 /// An upload for iOS.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Start {
-    pub name: String,
+    /// What iOS keeps with the upload and tells of its end by.
+    pub tag: String,
     pub url: String,
     pub method: &'static str,
     pub headers: BTreeMap<String, String>,
@@ -68,23 +77,33 @@ pub struct Start {
     pub delay: u64,
 }
 
-/// iOS's uploads. Each has a name, and there is one of a name at a time.
+/// iOS's uploads, each known by its tag.
 pub trait Uploads: Send + Sync {
-    /// Whether iOS has the upload now. One of its name that is still to wait
-    /// is replaced by one that is not.
+    /// Whether iOS has the upload now.
     fn start(&self, start: Start) -> bool;
 
-    fn cancel(&self, names: Vec<String>);
+    fn cancel(&self, tags: Vec<String>);
 
-    /// The app is done for now with what iOS woke it for.
-    fn rest(&self);
+    /// Cancels every upload iOS has, whoever started it.
+    fn cancel_all(&self);
+
+    /// The app is done for now with what was told `until` then.
+    fn rest(&self, until: Until);
+}
+
+/// The last of the wakes and of the times the app left the screen that were
+/// told, by their numbers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Until {
+    pub wake: u64,
+    pub left: u64,
 }
 
 /// How the app finds things as it starts.
 #[derive(Debug, Default, Deserialize)]
 pub struct Found {
-    /// The uploads iOS has from before.
-    pub names: Vec<String>,
+    /// The tags of the uploads iOS has from before.
+    pub tags: Vec<String>,
     /// The app is off the screen.
     pub behind: bool,
 }
@@ -93,26 +112,35 @@ pub struct Found {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Told {
-    /// The upload `name` ended, with the server's answer or without.
+    /// The upload `tag` ended, with the server's answer or without.
     Done {
-        name: String,
+        tag: String,
         #[serde(default)]
         status: Option<u16>,
         #[serde(default)]
         body: String,
+        /// The address that was asked, and the one that answered. iOS
+        /// follows redirects of such an upload without asking.
+        #[serde(default)]
+        asked: Option<String>,
+        #[serde(default)]
+        answered: Option<String>,
     },
-    /// The app left the screen, and runs for some seconds more.
-    Left,
+    /// The app left the screen for the time numbered `left`, and runs for
+    /// some seconds more.
+    Left { left: u64 },
     /// The app is on its way to the screen.
     Came,
-    /// iOS has told all it woke the app for.
-    Finished,
+    /// iOS has told all it woke the app for the time numbered `wake`.
+    Finished { wake: u64 },
 }
 
 #[derive(Default)]
 struct Under {
-    /// The uploads iOS has.
-    way: BTreeSet<String>,
+    /// The uploads iOS has, by name.
+    way: BTreeMap<String, Task>,
+    /// An attempt before this one was given to iOS by an earlier process.
+    born: u64,
     /// Those of them it was given while the app was off the screen.
     off: BTreeSet<String>,
     /// The app is off the screen.
@@ -130,14 +158,15 @@ pub struct ByIphone {
     folder: Arc<Folder>,
     issuer: String,
     uploads: Arc<dyn Uploads>,
-    answers: Arc<Answers>,
+    answers: Mutex<Answers>,
     http: Arc<dyn Http>,
     /// Whether the phone is leaving its account.
     leaving: Box<dyn Fn() -> bool + Send + Sync>,
     now: Box<dyn Fn() -> u64 + Send + Sync>,
     under: Mutex<Under>,
     changed: Condvar,
-    /// Held while requests are given to iOS.
+    until: Mutex<Until>,
+    /// Held while requests are given to iOS, and for the whole of a wipe.
     handing: Mutex<()>,
     kicks: OnceLock<Sender<Kick>>,
 }
@@ -162,20 +191,42 @@ impl ByIphone {
         leaving: impl Fn() -> bool + Send + Sync + 'static,
         now: impl Fn() -> u64 + Send + Sync + 'static,
     ) -> Arc<Self> {
+        let born = attempt();
+        let mut way = BTreeMap::new();
+        let mut stray = vec![];
+        for tag in found.tags {
+            let Some(task) = Task::read(&tag) else {
+                stray.push(tag);
+                continue;
+            };
+            // Of two by one name the later one stays.
+            match way.get(&task.name) {
+                Some(Task { attempt, .. }) if *attempt > task.attempt => stray.push(tag),
+                _ => {
+                    let other = way.insert(task.name.clone(), task);
+                    stray.extend(other.map(|other| other.tag()));
+                }
+            }
+        }
+        if !stray.is_empty() {
+            uploads.cancel(stray);
+        }
         let by = Arc::new(ByIphone {
             folder: Arc::clone(&folder),
             issuer,
             uploads,
-            answers: Arc::default(),
+            answers: Mutex::default(),
             http,
             leaving: Box::new(leaving),
             now: Box::new(now),
             under: Mutex::new(Under {
-                way: found.names.into_iter().collect(),
+                way,
+                born,
                 behind: found.behind,
                 ..Under::default()
             }),
             changed: Condvar::new(),
+            until: Mutex::default(),
             handing: Mutex::default(),
             kicks: OnceLock::new(),
         });
@@ -208,37 +259,52 @@ impl ByIphone {
         }
     }
 
-    /// Goes on with what waits for some seconds, and gives iOS what is left.
+    /// Goes on with what waits for some seconds. iOS has the next try of all
+    /// of it before the app makes its own, and what is left after.
     pub fn run(&self, give: bool) {
-        if give {
-            self.hand(false);
-        }
+        let until = *self.until.lock();
+        // One that comes from here on is for the run it asks for.
+        let answers = std::mem::take(&mut *self.answers.lock());
+        self.hand(!give);
+        let ends = Instant::now() + RUN;
         let http = Heard {
-            answers: Arc::clone(&self.answers),
-            http: Arc::clone(&self.http),
+            answers: Mutex::new(answers),
+            http: Bounded {
+                http: Arc::clone(&self.http),
+                until: ends,
+            },
         };
         if let Ok(api) = Api::without_sign_in(&self.issuer, http) {
-            let until = Instant::now() + RUN;
             let api = api.asking_once();
-            (self.folder).hand_over(&api, (self.now)(), until, || (self.leaving)());
+            (self.folder).hand_over(&api, (self.now)(), ends, || (self.leaving)());
         }
-        // An answer is good for the run it came before.
-        self.answers.0.lock().clear();
         self.hand(true);
-        self.uploads.rest();
+        self.uploads.rest(until);
     }
 
     /// What iOS says, in the order it says it.
     pub fn told(&self, told: Told) {
         match told {
-            Told::Left => {
+            Told::Left { left } => {
                 self.under.lock().behind = true;
+                self.until.lock().left = left;
                 self.kick(Kick::Give);
             }
             Told::Came => self.under.lock().behind = false,
-            Told::Finished => self.kick(Kick::Heard),
-            Told::Done { name, status, body } => {
-                if self.done(&name, status, body) {
+            Told::Finished { wake } => {
+                self.until.lock().wake = wake;
+                self.kick(Kick::Heard);
+            }
+            Told::Done {
+                tag,
+                status,
+                body,
+                asked,
+                answered,
+            } => {
+                // What another address says is no answer of the one asked.
+                let here = asked.is_some() && asked == answered;
+                if self.done(&tag, status.filter(|_| here), body) {
                     self.kick(Kick::Heard);
                 }
             }
@@ -246,34 +312,32 @@ impl ByIphone {
     }
 
     /// Answers whether a run is to go on from it.
-    fn done(&self, upload: &str, status: Option<u16>, body: String) -> bool {
-        let known = Name::read(upload);
-        if let Some((id, Asks::Deposit | Asks::Back)) = &known {
-            let back = matches!(known, Some((_, Asks::Back)));
+    fn done(&self, tag: &str, status: Option<u16>, body: String) -> bool {
+        let Some(task) = Task::read(tag) else {
+            return false;
+        };
+        let known = Name::read(&task.name);
+        let mut under = self.under.lock();
+        let held = under.way.get(&task.name);
+        if held == Some(&task) {
+            under.ended(&task.name);
+        } else if task.attempt >= under.born || held.is_some_and(|held| held.asked != task.asked) {
+            // It was left or replaced.
+            return false;
+        }
+        let Some((id, Asks::Part(part))) = known else {
             // An answer without its body says nothing.
             if let Some(status) = status.filter(|_| !body.is_empty()) {
-                self.keep_answer(id, back, status, body);
+                let body = Zeroizing::new(body.into_bytes());
+                let answer = Response { status, body };
+                self.answers.lock().insert(task.asked, answer);
             }
-        }
-        let mut under = self.under.lock();
-        under.ended(upload);
-        let Some((id, Asks::Part(part))) = known else {
             return true;
         };
         let there = status.is_some_and(|status| (200..300).contains(&status));
         under.put.entry(id).or_default().push((part, there));
         self.changed.notify_all();
         !under.waited.contains(&id) && !under.has_parts(&id)
-    }
-
-    fn keep_answer(&self, id: &Id, back: bool, status: u16, body: String) {
-        let ready = self.folder.read(id).ok().flatten();
-        let request = ready.and_then(|ready| self.request(id, &ready, back));
-        if let Some(request) = request {
-            let body = Zeroizing::new(body.into_bytes());
-            let answer = Response { status, body };
-            self.answers.0.lock().insert(key(&request), answer);
-        }
     }
 
     /// The request that leaves the message in the account, or takes it back.
@@ -285,7 +349,8 @@ impl ByIphone {
     }
 
     /// Gives iOS all that waits, and has it leave the rest. What was given
-    /// before stays, and `again` has the others wait. Answers whether iOS has
+    /// before stays unless it is to wait for longer now, and `again` has the
+    /// others wait. Answers whether iOS has
     /// all of it.
     pub fn hand(&self, again: bool) -> bool {
         let _handing = self.handing.lock();
@@ -314,13 +379,24 @@ impl ByIphone {
     }
 
     fn give(&self, handed: &Handed, upload: &str, again: bool) -> bool {
+        let now = (self.now)() / 1000;
         let backoff = {
             let mut under = self.under.lock();
             if !again {
                 under.again.remove(upload);
-                0
-            } else if under.way.contains(upload) {
+            }
+            let held = under.way.get(upload).map(|task| task.due);
+            let stays = held.is_some_and(|due| match (handed.pause, again) {
+                (0, true) => true,
+                (0, false) => due <= now,
+                (pause, true) => due + 1 >= now + pause,
+                (pause, false) => due.abs_diff(now + pause) <= 1,
+            });
+            if stays {
                 return true;
+            }
+            if !again || held.is_some() {
+                0
             } else {
                 let times = under.again.entry(upload.into()).or_default();
                 *times += 1;
@@ -344,19 +420,30 @@ impl ByIphone {
         self.start(upload, &request, file, backoff.max(handed.pause))
     }
 
+    /// Gives iOS the request in place of the one it has by that name.
     fn start(&self, upload: &str, request: &Request, file: PathBuf, delay: u64) -> bool {
+        let task = Task {
+            name: upload.to_string(),
+            attempt: attempt(),
+            asked: key(request),
+            due: (self.now)() / 1000 + delay,
+        };
+        let tag = task.tag();
         // It is under way before iOS can say that it ended.
-        let new = {
+        let before = {
             let mut under = self.under.lock();
-            let new = under.way.insert(upload.to_string());
-            if new && under.behind {
+            let was_off = under.off.contains(upload);
+            if under.behind {
                 under.off.insert(upload.to_string());
+            } else {
+                under.off.remove(upload);
             }
-            new
+            let before = under.way.insert(upload.to_string(), task.clone());
+            before.map(|before| (before, was_off))
         };
         let headers = request.headers.iter();
         let started = self.uploads.start(Start {
-            name: upload.to_string(),
+            tag,
             url: request.url.clone(),
             method: request.method.as_str(),
             headers: headers
@@ -365,10 +452,23 @@ impl ByIphone {
             file,
             delay,
         });
-        if !started && new {
-            self.under.lock().ended(upload);
+        if started {
+            if let Some((before, _)) = before {
+                self.uploads.cancel(vec![before.tag()]);
+            }
+            return true;
         }
-        started
+        let mut under = self.under.lock();
+        if under.way.get(upload) == Some(&task) {
+            under.ended(upload);
+            if let Some((before, was_off)) = before {
+                if was_off {
+                    under.off.insert(upload.to_string());
+                }
+                under.way.insert(upload.to_string(), before);
+            }
+        }
+        false
     }
 
     /// Has iOS leave every request but those `wanted`, and the parts of
@@ -386,9 +486,9 @@ impl ByIphone {
             };
             under.put.retain(|id, _| waits.contains(id));
             under.again.retain(|upload, _| wanted.contains(upload));
-            let gone = under.way.iter().filter(|upload| !stays(upload));
-            let gone: Vec<_> = gone.cloned().collect();
-            under.way.retain(stays);
+            let gone = under.way.values().filter(|task| !stays(&task.name));
+            let gone: Vec<_> = gone.map(Task::tag).collect();
+            under.way.retain(|upload, _| stays(upload));
             under.off.retain(stays);
             gone
         };
@@ -407,25 +507,30 @@ impl ByIphone {
 }
 
 impl Under {
-    /// Answers whether iOS had it.
-    fn ended(&mut self, upload: &str) -> bool {
+    /// Answers what iOS had by that name.
+    fn ended(&mut self, upload: &str) -> Option<Task> {
         self.off.remove(upload);
         self.way.remove(upload)
     }
 
     fn has_parts(&self, id: &Id) -> bool {
-        let named = self.way.iter().filter_map(|upload| Name::read(upload));
+        let named = self.way.keys().filter_map(|upload| Name::read(upload));
         let mut parts = named.filter(|(_, asks)| matches!(asks, Asks::Part(_)));
         parts.any(|(of, _)| of == *id)
     }
 }
 
 impl System for ByIphone {
-    fn put(&self, id: &Id, part: u32, to: &Upload, bytes: &[u8], file: &Path) -> bool {
+    fn put(&self, id: &Id, part: u32, to: &Upload, bytes: &[u8], file: &Path, life: Life) -> bool {
+        // A wipe ends the life first, and then waits for this.
+        let _handing = self.handing.lock();
+        if self.folder.life() != life {
+            return false;
+        }
         let upload = Name::write(id, Asks::Part(part));
         {
             let mut under = self.under.lock();
-            if under.way.contains(&upload) {
+            if under.way.contains_key(&upload) {
                 return true;
             }
             if let Some(put) = under.put.get_mut(id) {
@@ -450,9 +555,10 @@ impl System for ByIphone {
 
     fn leave(&self, id: &Id, part: u32) {
         let upload = Name::write(id, Asks::Part(part));
-        if self.under.lock().ended(&upload) {
+        let ended = self.under.lock().ended(&upload);
+        if let Some(task) = ended {
             self.changed.notify_all();
-            self.uploads.cancel(vec![upload]);
+            self.uploads.cancel(vec![task.tag()]);
         }
     }
 
@@ -475,21 +581,66 @@ impl System for ByIphone {
         put
     }
 
-    fn clear(&self) {
+    fn clear(&self, remove: &mut dyn FnMut()) {
         let _handing = self.handing.lock();
-        let gone = {
+        {
             let mut under = self.under.lock();
-            under.put.clear();
-            under.again.clear();
-            under.off.clear();
-            std::mem::take(&mut under.way)
-        };
-        self.answers.0.lock().clear();
-        self.changed.notify_all();
-        if !gone.is_empty() {
-            self.uploads.cancel(gone.into_iter().collect());
+            *under = Under {
+                behind: under.behind,
+                waited: std::mem::take(&mut under.waited),
+                ..Under::default()
+            };
+            self.answers.lock().clear();
         }
+        self.changed.notify_all();
+        self.uploads.cancel_all();
+        remove();
     }
+}
+
+/// One attempt of an upload, which iOS keeps with it while the app is closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Task {
+    name: String,
+    attempt: u64,
+    /// What it asks, see [`key`].
+    asked: String,
+    /// When iOS may start it, in seconds by the phone's clock.
+    due: u64,
+}
+
+impl Task {
+    fn tag(&self) -> String {
+        let Task {
+            name,
+            attempt,
+            asked,
+            due,
+        } = self;
+        format!("{name} {attempt} {asked} {due}")
+    }
+
+    fn read(tag: &str) -> Option<Self> {
+        let mut words = tag.split(' ');
+        let task = Task {
+            name: words.next()?.into(),
+            attempt: words.next()?.parse().ok()?,
+            asked: words.next()?.into(),
+            due: words.next()?.parse().ok()?,
+        };
+        words.next().is_none().then_some(task)
+    }
+}
+
+/// The number of a new attempt, higher than any before in this process and,
+/// while the phone's clock is right, in earlier ones.
+fn attempt() -> u64 {
+    static LAST: Mutex<u64> = Mutex::new(0);
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = since.map_or(0, |since| since.as_nanos() as u64);
+    let mut last = LAST.lock();
+    *last = now.max(*last + 1);
+    *last
 }
 
 /// What an upload asks for a message.
@@ -500,7 +651,7 @@ enum Asks {
     Part(u32),
 }
 
-/// The name of an upload, which iOS keeps with it while the app is closed.
+/// The name of an upload.
 struct Name;
 
 impl Name {
@@ -548,25 +699,35 @@ fn made(issuer: &str, call: impl FnOnce(&Api)) -> Option<Request> {
     request
 }
 
-/// What the account answered iOS, by what it was asked.
-#[derive(Default)]
-struct Answers(Mutex<BTreeMap<String, Response>>);
-
+/// What a request asks, as one word without what it says.
 fn key(request: &Request) -> String {
     let body = request.body.as_ref().map_or(&[][..], |body| body);
-    format!("{} {:?}", request.url, digest(body))
+    let asks = format!(
+        "{} {} {:?}",
+        request.method.as_str(),
+        request.url,
+        digest(body)
+    );
+    let mut key = String::new();
+    for byte in digest(asks.as_bytes()).0 {
+        let _ = write!(key, "{byte:02x}");
+    }
+    key
 }
+
+/// What the account answered iOS, by the [`key`] of the request.
+type Answers = BTreeMap<String, Response>;
 
 /// Answers a request as the account answered iOS, once, and asks the account
 /// any other.
-struct Heard {
-    answers: Arc<Answers>,
-    http: Arc<dyn Http>,
+struct Heard<H> {
+    answers: Mutex<Answers>,
+    http: H,
 }
 
-impl Http for Heard {
+impl<H: Http> Http for Heard<H> {
     fn send(&self, request: &Request) -> Result<Response, Failure> {
-        let heard = self.answers.0.lock().remove(&key(request));
+        let heard = self.answers.lock().remove(&key(request));
         match heard {
             Some(answer) => Ok(answer),
             None => self.http.send(request),
