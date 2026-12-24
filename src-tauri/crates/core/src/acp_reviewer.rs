@@ -3,7 +3,7 @@ use super::config::Config;
 use crate::{
     acp_rpc::{self, Incoming, Rpc},
     reviewer::{unstructured_reply, Request, Response, REPLY_BYTES},
-    short_lived::{Gone, Line, ShortLived},
+    short_lived::{Cancel, Gone, Line, ShortLived},
 };
 use serde_json::{json, Value};
 use std::{path::Path, process::Command, time::Instant};
@@ -49,6 +49,8 @@ struct Session {
     process: ShortLived,
     rpc: Rpc<()>,
     id: String,
+    /// The process's earlier sessions, each of which reviewed one command.
+    past: std::collections::HashSet<String>,
     deadline: Instant,
     text: String,
     usage: Option<Value>,
@@ -95,6 +97,13 @@ fn models(data: &Value, list: &mut Vec<String>) {
             }
         }
     }
+}
+
+/// Leaves time to send session/cancel before the process is ended.
+fn before(deadline: Instant) -> Instant {
+    deadline
+        .checked_sub(std::time::Duration::from_millis(10))
+        .unwrap_or(deadline)
 }
 
 impl Session {
@@ -164,10 +173,26 @@ impl Session {
                     method: notice,
                     params,
                 } if notice == "session/update" => {
+                    let update = &params["update"];
+                    if params["sessionId"]
+                        .as_str()
+                        .is_some_and(|id| self.past.contains(id))
+                    {
+                        if matches!(
+                            update["sessionUpdate"].as_str(),
+                            Some(
+                                "usage_update"
+                                    | "session_info_update"
+                                    | "available_commands_update"
+                            )
+                        ) {
+                            continue;
+                        }
+                        return Err("an earlier review went on".into());
+                    }
                     if !self.id.is_empty() && params["sessionId"] != self.id {
                         return Err("wrong review session".into());
                     }
-                    let update = &params["update"];
                     if let Some(model) = model {
                         self.observe(update, model)?;
                     }
@@ -199,18 +224,21 @@ impl Session {
         }
     }
 
-    fn start(command: Command, cwd: &Path, deadline: Instant) -> Result<(Self, Value), String> {
+    fn start(
+        command: Command,
+        cwd: &Path,
+        deadline: Instant,
+        cancel: Option<Cancel>,
+    ) -> Result<(Self, Value), String> {
         if Instant::now() >= deadline {
             return Err(gone(Gone::Late));
         }
         let mut session = Self {
-            process: ShortLived::acp_review(command, deadline)?,
+            process: ShortLived::acp_review(command, deadline)?.cancelled_by(cancel),
             rpc: Rpc::default(),
             id: String::new(),
-            // Leave time to send session/cancel before terminating the tree.
-            deadline: deadline
-                .checked_sub(std::time::Duration::from_millis(10))
-                .unwrap_or(deadline),
+            past: Default::default(),
+            deadline: before(deadline),
             text: String::new(),
             usage: None,
             current: None,
@@ -226,14 +254,31 @@ impl Session {
         {
             return Err("isolation requires OpenCode >=1.19.6 and <2 with ACP v1".into());
         }
+        let data = session.open(cwd)?;
+        Ok((session, data))
+    }
+
+    /// Opens a session that nothing was said in, for one review.
+    fn open(&mut self, cwd: &Path) -> Result<Value, String> {
         let cwd = cwd.to_str().ok_or("invalid review workspace path")?;
-        let data = session.call("session/new", json!({"cwd":cwd,"mcpServers":[]}), None)?;
-        session.id = data["sessionId"]
+        if !self.id.is_empty() {
+            self.past.insert(std::mem::take(&mut self.id));
+        }
+        self.text.clear();
+        self.usage = None;
+        self.current = None;
+        let data = self.call("session/new", json!({"cwd":cwd,"mcpServers":[]}), None)?;
+        self.id = data["sessionId"]
             .as_str()
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !self.past.contains(*s))
             .ok_or("missing review session")?
             .into();
-        Ok((session, data))
+        Ok(data)
+    }
+
+    fn wait_until(&mut self, deadline: Instant, cancel: Option<Cancel>) {
+        self.deadline = before(deadline);
+        self.process.wait_until(deadline, cancel);
     }
 
     fn prompt(&mut self, data: &Value, model: &str, request: &Request) -> Result<Response, String> {
@@ -280,7 +325,7 @@ pub(crate) fn discover(
     deadline: Instant,
     list: &mut Vec<String>,
 ) -> Result<(), String> {
-    let (_session, data) = Session::start(command, cwd, deadline)?;
+    let (_session, data) = Session::start(command, cwd, deadline, None)?;
     models(&data, list);
     Ok(())
 }
@@ -291,7 +336,8 @@ pub(crate) fn send(
     model: &str,
     request: &Request,
 ) -> Result<Response, String> {
-    let (mut session, data) = Session::start(command, cwd, request.deadline)?;
+    let (mut session, data) =
+        Session::start(command, cwd, request.deadline, request.cancel.clone())?;
     let result = session.prompt(&data, model, request);
     if result.is_err() {
         let _ = session.process.write_until(acp_rpc::notification(
@@ -300,6 +346,56 @@ pub(crate) fn send(
         ));
     }
     result
+}
+
+/// A reviewer's process kept between reviews. Each review has a session of
+/// its own, opened ahead of it, that is never prompted again.
+pub(crate) struct Kept {
+    session: Session,
+    /// What the agent said of the session that waits for a review.
+    opened: Option<Value>,
+    model: String,
+    cwd: std::path::PathBuf,
+    /// The agent's own home, gone with it.
+    _scratch: tempfile::TempDir,
+}
+
+impl Kept {
+    pub(crate) fn start(
+        command: Command,
+        scratch: tempfile::TempDir,
+        cwd: std::path::PathBuf,
+        model: &str,
+        deadline: Instant,
+        cancel: Option<Cancel>,
+    ) -> Result<Self, String> {
+        let (session, data) = Session::start(command, &cwd, deadline, cancel)?;
+        Ok(Self {
+            session,
+            opened: Some(data),
+            model: model.into(),
+            cwd,
+            _scratch: scratch,
+        })
+    }
+}
+
+impl crate::reviewer_pool::Agent for Kept {
+    fn review(&mut self, request: &Request) -> Result<Response, String> {
+        self.session
+            .wait_until(request.deadline, request.cancel.clone());
+        let data = match self.opened.take() {
+            Some(data) => data,
+            None => self.session.open(&self.cwd)?,
+        };
+        self.session.prompt(&data, &self.model, request)
+    }
+
+    fn renew(&mut self, deadline: Instant, cancel: Cancel) -> Result<(), String> {
+        self.session.wait_until(deadline, Some(cancel));
+        self.opened = Some(self.session.open(&self.cwd)?);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

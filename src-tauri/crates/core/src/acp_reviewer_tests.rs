@@ -293,7 +293,8 @@ esac
     #[test]
     fn variant_suffix_is_not_silently_removed() {
         let dir = Scratch::new("review-variant");
-        let (mut session, _) = Session::start(start(&dir, "drain"), &dir, deadline()).unwrap();
+        let (mut session, _) =
+            Session::start(start(&dir, "drain"), &dir, deadline(), None).unwrap();
         let err = session
             .observe(&json!({"currentModelId":"demo/manual"}), "demo/manual/high")
             .unwrap_err();
@@ -358,7 +359,7 @@ esac
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("FAKE_ACP_SCENARIO", dir.join("scenario"));
-        let (mut session, _) = Session::start(command, &dir, deadline()).unwrap();
+        let (mut session, _) = Session::start(command, &dir, deadline(), None).unwrap();
         session.deadline = Instant::now() + Duration::from_millis(50);
         let error = session
             .call("session/prompt", json!({}), Some("manual"))

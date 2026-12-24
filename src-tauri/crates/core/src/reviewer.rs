@@ -253,6 +253,29 @@ impl Harnesses<'_> {
         )
     }
 
+    /// The isolated profile an added route's reviewer runs with.
+    pub(crate) fn isolated(
+        &self,
+        pin: &Pin,
+        scratch: &Path,
+        cwd: &Path,
+        request: &Request,
+    ) -> Result<opencode::Prepared, String> {
+        let dir = self.directory(&pin.route, pin.account.as_deref())?;
+        let harness = self
+            .registry
+            .adapter_for(&pin.route)
+            .ok_or("unknown reviewer route")?;
+        opencode::prepare(
+            self,
+            harness,
+            dir.as_deref(),
+            scratch,
+            cwd,
+            Some((&pin.model, request)),
+        )
+    }
+
     fn added<T>(
         &self,
         h: &dyn Harness,

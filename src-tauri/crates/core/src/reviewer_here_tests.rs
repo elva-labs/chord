@@ -1,0 +1,187 @@
+use super::*;
+use crate::{
+    acp::stand_in::STAND_IN, adapter::Registry, manifest, manifest_harness::ManifestHarness,
+    review_worker::Reviewers, scratch::Scratch,
+};
+use serde_json::json;
+use std::fs;
+
+struct Quiet;
+impl crate::events::Sink for Quiet {
+    fn emit(&self, _: &str, _: Value) {}
+}
+
+const OPEN: &str = r#"expect initialize
+reply {"jsonrpc":"2.0","id":@ID@,"result":{"protocolVersion":1,"agentInfo":{"name":"OpenCode","version":"1.20.1"}}}
+"#;
+
+/// One review in the session `s`: opened, answered, and left behind.
+fn turn(session: &str, text: &str) -> String {
+    let text = json!(text).to_string();
+    format!(
+        r#"expect session/new
+reply {{"jsonrpc":"2.0","id":@ID@,"result":{{"sessionId":"{session}","configOptions":[{{"category":"mode","currentValue":"chord-review"}},{{"category":"model","type":"select","id":"model","currentValue":"demo/small","options":[]}}]}}}}
+expect session/prompt
+has "sessionId":"{session}"
+say {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{session}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{text}}}}}}}}}
+reply {{"jsonrpc":"2.0","id":@ID@,"result":{{"stopReason":"end_turn","usage":{{"totalTokens":5}}}}}}
+say {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{session}","update":{{"sessionUpdate":"usage_update"}}}}}}
+"#
+    )
+}
+
+struct Bench {
+    dir: Scratch,
+    here: Arc<Here>,
+    settings: Arc<Store>,
+}
+
+/// A machine whose OpenCode follows `scenario` each time it is started.
+fn bench(name: &str, scenario: &str) -> Bench {
+    let dir = Scratch::new(name);
+    let debug = r#"#!/bin/sh
+case "$*" in
+--version) echo 1.20.1; exit 0 ;;
+"debug config") printf '%s' "$OPENCODE_CONFIG_CONTENT" | sed 's/^{/{"plugin":[],/'; exit 0 ;;
+"debug agent chord-review") printf '{"name":"chord-review","mode":"primary","prompt":%s,"permission":[{"permission":"*","action":"deny","pattern":"*"}],"tools":{"bash":false},"model":{"providerID":"demo","modelID":"small"}}' "$(cat "$FAKE_ACP_SCENARIO.policy")"; exit 0 ;;
+acp) echo $$ >> "$FAKE_ACP_SCENARIO.starts" ;;
+*) exit 2 ;;
+esac
+"#;
+    crate::executable::write(&dir.join("opencode"), format!("{debug}{STAND_IN}")).unwrap();
+    let path = dir.join("scenario");
+    fs::write(&path, format!("{OPEN}{scenario}drain\n")).unwrap();
+    fs::write(dir.join("scenario.policy"), json!(POLICY).to_string()).unwrap();
+    let mut described = manifest::parse(manifest::tests::FULL, "kestrel").unwrap();
+    described.binary = "opencode".into();
+    described.conversation.as_mut().unwrap().args = vec!["acp".into()];
+    let registry = SharedRegistry::new(Registry::for_test(vec![Arc::new(ManifestHarness::new(
+        "kestrel.toml",
+        described,
+    ))]));
+    let vars: &'static HashMap<String, String> = Box::leak(Box::new(HashMap::from([
+        (
+            "PATH".into(),
+            format!("{}:/usr/bin:/bin", dir.path().display()),
+        ),
+        (
+            "FAKE_ACP_SCENARIO".into(),
+            path.to_string_lossy().into_owned(),
+        ),
+    ])));
+    let settings = Arc::new(Store::with_registry(
+        dir.path(),
+        Arc::new(Quiet),
+        registry.clone(),
+    ));
+    let here = Here::new(
+        dir.path(),
+        registry,
+        settings.clone(),
+        move || vars,
+        |_| false,
+    );
+    let bench = Bench {
+        dir,
+        here,
+        settings,
+    };
+    bench.pin(Some(pin()));
+    bench
+}
+
+fn pin() -> Pin {
+    Pin {
+        route: "kestrel".into(),
+        account: None,
+        model: "demo/small".into(),
+    }
+}
+
+impl Bench {
+    fn pin(&self, pin: Option<Pin>) {
+        self.settings.set(&json!({ "reviewer": pin })).unwrap();
+    }
+
+    fn review(&self) -> Result<Response, AskUser> {
+        self.here.review(
+            &pin(),
+            &Request {
+                policy: POLICY,
+                input: &json!({ "command": "evidence" }),
+                schema: &crate::command_review::schema(),
+                deadline: Instant::now() + Duration::from_secs(30),
+                cancel: Some(Cancel::default()),
+            },
+        )
+    }
+
+    fn starts(&self) -> usize {
+        fs::read_to_string(self.dir.join("scenario.starts"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+}
+
+const ALLOW: &str = r#"{"verdict":"allow","reason":"Fine."}"#;
+
+#[test]
+fn one_agent_reviews_twice_in_sessions_of_their_own_and_ends_on_request() {
+    let bench = bench(
+        "warm-twice",
+        &(turn("one", ALLOW) + &turn("two", ALLOW) + "expect session/new\n"),
+    );
+    assert_eq!(bench.here.selected(), Some(pin()));
+    for _ in 0..2 {
+        let response = bench.review().unwrap();
+        assert_eq!(response.model, "demo/small");
+        assert_eq!(response.answer["verdict"], "allow");
+        assert_eq!(response.usage.unwrap()["totalTokens"], 5);
+    }
+    assert_eq!(bench.starts(), 1);
+    bench.here.end_all();
+    assert!(!bench.here.pool.holds_any());
+}
+
+#[test]
+fn another_pin_or_login_ends_the_agent() {
+    let bench = bench("warm-changed", &turn("one", ALLOW));
+    bench.here.prepare(&pin());
+    assert!(bench.review().is_ok());
+    let login = bench.dir.join(".local/share/opencode");
+    fs::create_dir_all(&login).unwrap();
+    fs::write(
+        login.join("auth.json"),
+        r#"{"demo":{"type":"api","key":"changed"}}"#,
+    )
+    .unwrap();
+    // The next review runs on the login that holds now.
+    assert!(bench.review().is_ok());
+    assert_eq!(bench.starts(), 2);
+    bench.here.tidy();
+    assert!(bench.here.pool.holds_any());
+    bench.pin(None);
+    bench.here.tidy();
+    assert!(!bench.here.pool.holds_any());
+}
+
+#[test]
+fn an_agent_that_dies_fails_the_review_and_is_started_again() {
+    let bench = bench("warm-dies", &turn("one", ALLOW));
+    let scenario = bench.dir.join("scenario");
+    let good = fs::read_to_string(&scenario).unwrap();
+    fs::write(
+        &scenario,
+        good.replace("expect session/prompt\n", "expect session/prompt\ndie\n"),
+    )
+    .unwrap();
+    bench.here.prepare(&pin());
+    // The agent reads its scenario as it goes, so it has to be at the prompt
+    // before the next one's is put in place.
+    let failed = bench.review();
+    assert!(failed.is_err(), "{failed:?}");
+    bench.here.end_all();
+    fs::write(&scenario, good).unwrap();
+    assert!(bench.review().is_ok());
+}

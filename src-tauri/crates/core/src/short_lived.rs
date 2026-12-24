@@ -203,11 +203,15 @@ impl ShortLived {
     }
 
     /// Probe output is usable only after a successful exit.
-    pub(crate) fn probe(command: Command, deadline: Instant) -> Result<String, String> {
+    pub(crate) fn probe(
+        command: Command,
+        deadline: Instant,
+        cancel: Option<Cancel>,
+    ) -> Result<String, String> {
         if Instant::now() >= deadline {
             return Err("probe timed out".into());
         }
-        let mut process = Self::review(command, deadline, false, 1024 * 1024)?;
+        let mut process = Self::review(command, deadline, false, 1024 * 1024)?.cancelled_by(cancel);
         process.close_input();
         let mut text = String::new();
         loop {

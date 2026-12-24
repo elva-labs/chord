@@ -154,6 +154,8 @@ pub mod pty;
 pub mod records;
 pub(crate) mod review_worker;
 pub mod reviewer;
+pub(crate) mod reviewer_here;
+pub(crate) mod reviewer_pool;
 mod trust;
 pub use chord_link::relay;
 pub mod push_hook;

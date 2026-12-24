@@ -192,6 +192,8 @@ pub struct Core {
     goal_lanes: Arc<crate::goals::Lanes>,
     /// Chord's goal loop, which hears the integrated sessions' turns.
     goal_loop: Arc<crate::goal_loop::GoalLoop>,
+    /// The reviewer of commands pinned here, none without a home directory.
+    reviewers: Option<Arc<crate::reviewer_here::Here>>,
     /// What judges in a test in place of a harness's judge.
     #[cfg(all(test, unix))]
     judging: goal_seat::Judging,
@@ -702,6 +704,21 @@ impl Core {
         let mut integrated = crate::integrated::Sessions::default();
         integrated.notifications = notifications;
         integrated.taken = Some(Arc::new(crate::taken::Taken::new(home.clone())));
+        let reviewers = home
+            .as_deref()
+            .zip(settings.clone())
+            .map(|(home, settings)| {
+                crate::reviewer_here::Here::new(
+                    home,
+                    registry.clone(),
+                    settings,
+                    || &env::environment().vars,
+                    crate::reviewer::opencode::managed,
+                )
+            });
+        integrated.reviews = reviewers
+            .clone()
+            .map(|reviewers| crate::review_worker::Host::new(reviewers));
         let integrated = Arc::new(integrated);
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -752,6 +769,7 @@ impl Core {
             session_store,
             goal_lanes,
             goal_loop,
+            reviewers,
             #[cfg(all(test, unix))]
             judging,
             #[cfg(all(
@@ -1974,7 +1992,12 @@ impl Core {
         &self,
         change: &serde_json::Value,
     ) -> Result<crate::settings::Settings, String> {
-        self.settings()?.set(change)
+        let settings = self.settings()?.set(change)?;
+        // A reviewer no longer pinned, or pinned under another login, goes.
+        if let Some(reviewers) = &self.reviewers {
+            reviewers.tidy();
+        }
+        Ok(settings)
     }
 
     /// Takes the two switches of the window that reaches this machine from
@@ -5398,6 +5421,9 @@ impl Core {
     /// be gone: for the end of the app or the daemon.
     pub fn integrated_stop_all(&self) {
         crate::integrated::stop_all(&self.integrated);
+        if let Some(reviewers) = &self.reviewers {
+            reviewers.end_all();
+        }
     }
 
     /// Ends an integrated session. Comes back at once; the session's
@@ -7827,6 +7853,7 @@ pub(crate) mod tests {
             ))),
             goal_lanes,
             goal_loop,
+            reviewers: None,
             #[cfg(all(test, unix))]
             judging,
             #[cfg(all(
