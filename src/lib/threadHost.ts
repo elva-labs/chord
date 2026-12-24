@@ -35,6 +35,9 @@ export interface ThreadHost {
   leftOutOf(message: string): number | null;
   /** A session's name by its id, or null for one the window does not know. */
   sessionName(id: string): string | null;
+  /** A harness's name as a product by its id, or null for one the window
+      does not know. */
+  harnessLabel(id: string): string | null;
   /** Opens the session with this row key. Null where a thread offers no
       way to another session. */
   goTo: ((key: string) => void) | null;
@@ -49,6 +52,7 @@ const NONE: ThreadHost = {
   timeOf: () => null,
   leftOutOf: () => null,
   sessionName: () => null,
+  harnessLabel: () => null,
   goTo: null,
   started: null,
 };

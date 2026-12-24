@@ -1,6 +1,4 @@
-import { accountLabel } from "./accounts.svelte";
 import type { CommandReview, PermissionDecision, PolicyRule } from "./coreTypes";
-import { harnessLabel } from "./harness.svelte";
 
 export const effect: Record<PolicyRule, string> = {
   read: "reads inside the project",
@@ -33,10 +31,11 @@ export function decided({ outcome, rule, review }: PermissionDecision) {
   return `${outcome === "asked" ? "asked you" : outcome} · ${review ? reviewerModel(review) : effect[rule]}`;
 }
 
-/** What the decision rested on and what it took. */
-export function provenance({ review, elapsedMs }: PermissionDecision) {
+/** What the decision rested on and what it took. `harness` names the
+    reviewer's harness, where the window knows it. */
+export function provenance({ review, elapsedMs }: PermissionDecision, harness: string | null = null) {
   if (!review) return `Rule · ${elapsedMs} ms · No model call`;
-  const by = [harnessLabel(review.route), accountLabel(review.account), review.model];
+  const by = [harness ?? review.route, review.account ?? "Default", review.model];
   if (review.cached) return [...by, "Verdict from earlier this turn", "No model call"].join(" · ");
   return [...by, `${elapsedMs} ms`, tokens(review.usage)].join(" · ");
 }

@@ -22,6 +22,7 @@
   import { conductedElsewhere, elsewhere } from "$lib/computers.svelte";
   import { askingCalls } from "$lib/stepAsking";
   import { callerToken } from "$lib/stepCaller";
+  import { threadHost } from "$lib/threadHost";
   import { threadOpener } from "$lib/subagentThread.svelte";
   import { asked } from "$lib/subagents";
   import Copy from "./Copy.svelte";
@@ -56,6 +57,7 @@
   const asking = askingCalls();
   const caller = callerToken();
   const openThread = threadOpener();
+  const host = threadHost();
 
   /** The run of a subagent the call set working, for a call that started
       one or set one working again. */
@@ -217,7 +219,7 @@
   {#if open}
     {#if part.kind === "tool"}
       {#each part.decisions ?? [] as decision, index (index)}
-        <div class="permission-detail" data-testid="tool-permission-detail"><Plain text={explanation(decision)} />{#if decision.review}<br />{:else}{" · "}{/if}<Plain text={provenance(decision)} /></div>
+        <div class="permission-detail" data-testid="tool-permission-detail"><Plain text={explanation(decision)} />{#if decision.review}<br />{:else}{" · "}{/if}<Plain text={provenance(decision, decision.review ? host.harnessLabel(decision.review.route) : null)} /></div>
       {/each}
     {/if}
     <div class="detail" data-testid="step-detail" data-find={part.kind === "tool" ? `${part.call}:shows` : part.block}>
