@@ -26,8 +26,9 @@ pub(crate) const POLICY: &str = "You classify one proposed command. You cannot r
 /// Counts changes of [`POLICY`] and of the evidence's shape.
 const VERSION: u32 = 1;
 
-/// The most a review may read, instructions included, in tokens.
-const INPUT_TOKENS: usize = 1200;
+/// The most evidence a review may read, in bytes: about a thousand tokens of
+/// ordinary text, and no more tokens than bytes however it is written.
+const EVIDENCE_BYTES: usize = 4000;
 /// The longest reason a reviewer may give, in characters.
 const REASON_MOST: usize = 160;
 /// How long one verdict is used again, within its turn.
@@ -163,7 +164,7 @@ impl Evidence<'_> {
             return Err("This may contain a secret, so Chord did not send it to the reviewer.");
         }
         let text = input.to_string();
-        if policy_tokens() + text.len() > INPUT_TOKENS {
+        if text.len() > EVIDENCE_BYTES {
             return Err("The command and your request are too long for the reviewer.");
         }
         let mut hash = Sha256::new();
@@ -197,13 +198,6 @@ fn words_of(line: &str) -> impl Iterator<Item = &str> {
     line.split(|c: char| c.is_whitespace() || "\"'`;|&<>()=,".contains(c))
         .map(|word| word.trim_start_matches("./").trim_end_matches('/'))
         .filter(|word| !word.is_empty())
-}
-
-/// The tokens of [`POLICY`], which is plain English: three characters to one
-/// is more than any model needs for it. Of the evidence every byte counts as
-/// one, since a command can be written so that a model reads it byte by byte.
-fn policy_tokens() -> usize {
-    POLICY.len().div_ceil(3)
 }
 
 /// Whether a name says that its value is a secret.
@@ -552,10 +546,10 @@ mod tests {
         for missing in [None, Some(" \n")] {
             assert!(ask("tool", missing).is_err());
         }
-        assert!(ask(&"tool a ".repeat(80), Some("go")).is_ok());
-        assert!(ask(&"tool a ".repeat(200), Some("go")).is_err());
+        assert!(ask(&"tool a ".repeat(400), Some("go")).is_ok());
+        assert!(ask(&"tool a ".repeat(800), Some("go")).is_err());
         assert!(ask("tool", Some(&"long words ".repeat(400))).is_err());
-        assert!(ask("tool", Some(&"語".repeat(400))).is_err());
+        assert!(ask("tool", Some(&"語".repeat(1400))).is_err());
     }
 
     #[test]

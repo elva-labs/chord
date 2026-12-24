@@ -1126,7 +1126,7 @@ A key is given through the commands and is kept in the system keychain, with the
 
 An answer counts only when it is whole: status 200 with a JSON body that holds no `error`, one message from the assistant, and `stop` as the reason it ended. The body of an `openai` endpoint also says `chat.completion` as its `object`, and that of an `ollama` one that it is `done`. Where any of this is missing, the answer is `malformed`.
 
-Chord asks the server to stop the model after 80 tokens, which holds a verdict and its reason. A model that writes its thinking first can spend them before it answers, and that is `malformed` too.
+Chord asks the server to stop the model after 1,024 tokens, which holds a verdict and its reason. A model that writes its thinking first can spend them before it answers, and that is `malformed` too.
 
 ### What counts as local
 

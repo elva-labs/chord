@@ -153,10 +153,9 @@ pub trait Transport {
 }
 
 /// The most a reviewer may write for one verdict, in tokens, where the way
-/// it is reached takes a limit.
-pub(crate) const OUTPUT_TOKENS: u32 = 80;
-/// The same for a harness, which spends tokens of its own around a verdict.
-pub(crate) const HARNESS_OUTPUT_TOKENS: u32 = 1024;
+/// it is reached takes a limit. A verdict needs under a hundred. The rest is
+/// for a model that thinks before it answers.
+pub(crate) const OUTPUT_TOKENS: u32 = 1024;
 
 /// Maximum encoded size of a review reply, including any result envelope.
 pub(crate) const REPLY_BYTES: usize = 8192;

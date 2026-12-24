@@ -299,7 +299,7 @@ impl Prepared {
         }
         cmd.env(
             "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX",
-            super::HARNESS_OUTPUT_TOKENS.to_string(),
+            super::OUTPUT_TOKENS.to_string(),
         );
         cmd.env("OPENCODE_CONFIG_CONTENT", self.config.to_string())
             .env("OPENCODE_AUTH_CONTENT", self.auth.to_string());

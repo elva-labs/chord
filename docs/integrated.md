@@ -1008,8 +1008,8 @@ words, never with the value of a variable or the text of a script. Where any
 of this may hold a secret, nothing is sent and Chord asks you. In doubt it
 counts as one: "the password is" with anything after it does, and so does a
 value the agent's environment holds under a name like `API_TOKEN`. It also
-asks you where the command, your message and the rest come to more than about
-900 bytes together, since nothing is cut to fit.
+asks you where the command, your message and the rest come to more than 4,000 bytes
+together, since nothing is cut to fit.
 
 Where the command runs a file through an interpreter, such as `node
 script.js`, or names a file in an option, such as `--env-file=.env`, that
@@ -1036,10 +1036,9 @@ and twice as long after each further failure, up to 10 minutes. One that is
 signed out, or that is not what you chose any more, is not tried again until
 you sign in or choose it again.
 
-A reviewer may write 80 tokens where an endpoint or a bridge takes such a
-limit, and 1,024 in Claude Code and OpenCode, whose own words count too.
-Codex has no setting for it, so only the time and the size of the reply bound
-a review there.
+A reviewer may write 1,024 tokens, what it thinks before it answers
+included. Codex has no setting for it, so only the time and the size of the
+reply bound a review there.
 
 An added harness that serves as the reviewer keeps one process running
 between reviews, with a new conversation for each. The process ends after

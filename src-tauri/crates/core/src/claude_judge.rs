@@ -205,7 +205,7 @@ impl Runner for ClaudeCodeJudge {
             command
                 .env(
                     "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
-                    crate::reviewer::HARNESS_OUTPUT_TOKENS.to_string(),
+                    crate::reviewer::OUTPUT_TOKENS.to_string(),
                 )
                 .env("MAX_THINKING_TOKENS", "0");
         }
