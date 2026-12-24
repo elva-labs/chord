@@ -463,6 +463,7 @@ fn risk_precedes_uncertainty() {
     }
     check(&h, Posix, "rsync x y", Review);
     check(&h, Posix, "find . -fprint out", Allow);
+    fs::write(h.cwd.join("script.js"), "").unwrap();
     check(&h, Posix, "node script.js", Review);
 }
 
@@ -638,7 +639,7 @@ fn routine_flags_and_operand_evidence() {
     check(&h, Posix, "ls 2>/dev/other", Ask);
     let a = check(&h, Posix, "tee out.txt", Review);
     assert!(a.effects.is_empty());
-    assert!(a.unresolved.iter().any(|v| v.contains("operand out.txt")));
+    assert!(a.unresolved.iter().any(|v| v.contains("unknown operand")));
     fs::write(
         h.cwd.join("Makefile"),
         ".PHONY: test\ntest:\n\tcargo test\n",
@@ -730,6 +731,9 @@ fn wrapped_and_embedded_risks_bypass_review() {
     ] {
         let a = check(&h, sh, line, Ask);
         assert!(a.effects.iter().any(|e| e.kind == Publish), "{line}");
+    }
+    for script in ["script.py", "script.js"] {
+        fs::write(h.cwd.join(script), "").unwrap();
     }
     for line in [
         "opaque --opt value git status",
@@ -4519,6 +4523,211 @@ fn find_negation_is_an_expression_even_when_the_filename_exists() {
             Mode::AllowInProject,
             Ask,
             &["find . '!' -name '*.rs' -exec cat {} +"],
+        );
+    }
+}
+
+#[test]
+fn an_interpreter_is_held_to_the_file_it_runs() {
+    let (_dir, h) = fixture();
+    let outside = h.cwd.parent().unwrap().join("outside.js");
+    fs::write(&outside, "one").unwrap();
+    fs::create_dir(h.cwd.join("conf")).unwrap();
+    for file in [
+        "script.js",
+        "script.py",
+        "hook.js",
+        "conf/local.vars",
+        "a.rb",
+    ] {
+        fs::write(h.cwd.join(file), "one").unwrap();
+    }
+    for (line, file) in [
+        ("node script.js", "script.js"),
+        ("node ./script.js --fast", "script.js"),
+        ("node --enable-source-maps script.js", "script.js"),
+        ("node --test script.js", "script.js"),
+        ("node -r ./hook.js script.js", "hook.js"),
+        ("node --import=./hook.js script.js", "hook.js"),
+        (
+            "node --env-file=conf/local.vars script.js",
+            "conf/local.vars",
+        ),
+        (
+            "node --env-file conf/local.vars script.js",
+            "conf/local.vars",
+        ),
+        ("python3 script.py", "script.py"),
+        ("python3 -B -W ignore script.py", "script.py"),
+        ("ruby a.rb", "a.rb"),
+        ("sample-tool --config=conf/local.vars", "conf/local.vars"),
+        ("sample-tool --config conf/local.vars", "conf/local.vars"),
+        ("./a.rb", "a.rb"),
+    ] {
+        let path = h.cwd.join(file);
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let first = check(&h, Posix, line, Review);
+        assert_eq!(
+            first.fingerprint,
+            check(&h, Posix, line, Review).fingerprint
+        );
+        // The same length and the same time: only what it holds tells.
+        fs::write(&path, "two").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let second = check(&h, Posix, line, Review);
+        assert_ne!(first.fingerprint, second.fingerprint, "{line}");
+        fs::write(&path, "one").unwrap();
+    }
+    for line in [
+        "node",
+        "node -",
+        "node missing.js",
+        "node pkg",
+        "node --test",
+        "node -r dotenv script.js",
+        "node --env-file=.env script.js",
+        "node --env-file=../local.vars script.js",
+        "node --env-file=missing script.js",
+        "node --mystery script.js",
+        "node --mystery=x script.js",
+        "node script.js https://example.org",
+        "node script.js --out=../x",
+        "python3",
+        "python3 missing.py",
+        "python3 -X pycache_prefix=/x script.py",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    check(&h, Posix, &format!("node '{}'", outside.display()), Ask);
+    let inside = h.cwd.join("script.js");
+    check(&h, Posix, &format!("node '{}'", inside.display()), Review);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, h.cwd.join("link.js")).unwrap();
+        check(&h, Posix, "node link.js", Ask);
+        check(&h, Posix, "ruby link.js", Ask);
+        check(&h, Posix, "sample-tool --file=link.js", Ask);
+        std::os::unix::fs::symlink(&inside, h.cwd.join("near.js")).unwrap();
+        let first = check(&h, Posix, "node near.js", Review);
+        fs::write(&inside, "two").unwrap();
+        assert_ne!(
+            first.fingerprint,
+            check(&h, Posix, "node near.js", Review).fingerprint
+        );
+    }
+}
+
+#[test]
+fn inherited_node_options_name_files_too() {
+    let (_dir, mut h) = fixture();
+    fs::write(h.cwd.join("script.js"), "one").unwrap();
+    for (options, want) in [
+        ("--max-old-space-size=4096", Review),
+        ("--require ../hook.js", Ask),
+        ("--require dotenv/config", Ask),
+    ] {
+        h.environment.insert("NODE_OPTIONS".into(), options.into());
+        check(&h, Posix, "node script.js", want);
+    }
+}
+
+#[test]
+fn an_option_s_value_shows_its_risk_attached_or_apart() {
+    let (_dir, h) = fixture();
+    for tool in [
+        "sample-tool",
+        "ls",
+        "sort",
+        "cargo test",
+        "git log",
+        "git commit",
+        "sed",
+        "find .",
+        "npm test",
+        "rg x",
+    ] {
+        for value in [
+            "https://example.org",
+            "git@example.org:a/b",
+            "/outside/x",
+            "../outside",
+            "~/outside",
+            ".env",
+            "a=/outside/x",
+            "ref=main,out=/outside/x",
+        ] {
+            check(&h, Posix, &format!("{tool} --mystery='{value}'"), Ask);
+        }
+    }
+    for (attached, apart) in [
+        ("--url=https://example.org", "--url https://example.org"),
+        ("--output=/outside/x", "--output /outside/x"),
+        ("-o/outside/x", "-o /outside/x"),
+        ("--key=pkg/id_rsa", "--key pkg/id_rsa"),
+        (
+            "--run='git push origin main'",
+            "--run 'git push origin main'",
+        ),
+        ("--run=sudo x", "--run sudo x"),
+        ("out=/outside/x", "out /outside/x"),
+    ] {
+        check(&h, Posix, &format!("sample-tool {attached}"), Ask);
+        check(&h, Posix, &format!("sample-tool {apart}"), Ask);
+    }
+    for line in [
+        "sample-tool --level=3",
+        "sample-tool --level 3",
+        "sample-tool --name=a/b",
+        "sample-tool -v --format=json,short",
+    ] {
+        check(&h, Posix, line, Review);
+    }
+}
+
+#[test]
+fn a_project_s_own_tool_is_held_to_its_option_values() {
+    let (_dir, h) = fixture();
+    let bin = h.cwd.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("eslint"), "").unwrap();
+    fs::write(h.cwd.join("rules.js"), "").unwrap();
+    let run = "node_modules/.bin/eslint";
+    for (attached, apart) in [
+        (
+            "--format=https://example.org",
+            "--format https://example.org",
+        ),
+        ("--output-file=/outside/x", "--output-file /outside/x"),
+        ("--config=../rules.js", "--config ../rules.js"),
+        ("--config=.env", "--config .env"),
+    ] {
+        check(&h, Posix, &format!("{run} {attached}"), Ask);
+        check(&h, Posix, &format!("{run} {apart}"), Ask);
+    }
+    check(&h, Posix, &format!("{run} --rule=strict pkg"), Review);
+}
+
+#[test]
+fn what_is_unresolved_is_told_in_fixed_words() {
+    let (_dir, mut h) = fixture();
+    h.environment
+        .insert("SAMPLE".into(), "sentinel-value".into());
+    fs::write(
+        h.cwd.join("package.json"),
+        r#"{"scripts":{"test":"sentinel-tool --sentinel-flag sentinel-operand"}}"#,
+    )
+    .unwrap();
+    for line in ["sample-tool $SAMPLE --x=$SAMPLE", "npm test"] {
+        let report = analyze(&h, Input::Text(Posix, line));
+        assert!(!report.open.is_empty(), "{line}: {report:?}");
+        assert!(
+            report.open.iter().all(|code| !code.contains("sentinel")),
+            "{report:?}"
         );
     }
 }

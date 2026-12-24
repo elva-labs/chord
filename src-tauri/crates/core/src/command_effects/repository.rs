@@ -582,7 +582,7 @@ impl Scan<'_> {
                             self.opaque("missing repository cwd")
                         }
                     } else {
-                        self.unknown("-C")
+                        self.unknown("missing option value")
                     }
                 }
                 Some("--git-dir" | "--work-tree" | "--namespace" | "--config-env") => {
@@ -606,11 +606,11 @@ impl Scan<'_> {
                             self.opaque("git configuration override")
                         }
                     } else {
-                        self.unknown("-c")
+                        self.unknown("missing option value")
                     }
                 }
                 Some("--no-pager" | "--no-optional-locks") => {}
-                Some(x) if x.starts_with('-') => self.unknown(x),
+                Some(x) if x.starts_with('-') => self.option(&child, x),
                 Some(x) => break x,
                 None => {
                     self.unknown("missing git operation");
@@ -981,7 +981,7 @@ impl Scan<'_> {
                 .lines()
                 .any(|name| name == op)
             {
-                self.unknown(op);
+                self.unknown("unknown git operation");
                 return;
             }
             if let Some(alias) = alias {
@@ -1001,7 +1001,7 @@ impl Scan<'_> {
                     self.opaque("invalid git alias")
                 }
             } else {
-                self.unknown(op)
+                self.unknown("unknown git operation")
             }
             return;
         }
@@ -1094,7 +1094,7 @@ impl Scan<'_> {
                         editor = false;
                         all |= x == "-am";
                         if it.next().is_none() {
-                            self.unknown(x)
+                            self.unknown("missing option value")
                         }
                     }
                     ("commit", _)
@@ -1129,10 +1129,10 @@ impl Scan<'_> {
                         if let Some(p) = it.next() {
                             self.path(&child, Write, p);
                         } else {
-                            self.unknown(x)
+                            self.unknown("missing option value")
                         }
                     }
-                    _ => self.unknown(x),
+                    _ => self.option(&child, x),
                 }
             } else if push {
                 if x.is_empty()
@@ -1465,7 +1465,7 @@ impl Scan<'_> {
                     self.opaque("unknown workspace")
                 }
             } else {
-                self.unknown(flag)
+                self.unknown("missing option value")
             }
         }
         let npm_dry = name == "npm" && it.next_if(|x| x.as_str() == "--dry-run").is_some();
@@ -1473,11 +1473,11 @@ impl Scan<'_> {
             .next_if(|x| matches!(x.as_str(), "run" | "run-script"))
             .is_some();
         let Some(script) = it.next() else {
-            self.unknown(name);
+            self.unknown("missing package script");
             return;
         };
         if script.starts_with('-') {
-            self.unknown(script)
+            self.option(s, script)
         }
         let npm_publish = name == "npm" && script == "publish" && !explicit_script;
         let mut dry_run = npm_dry;
@@ -1538,7 +1538,8 @@ impl Scan<'_> {
                 continue;
             }
             if !matches!(x.as_str(), "--" | "--watch=false" | "--runInBand") {
-                self.unknown(x);
+                self.unknown("script argument");
+                self.value(s, x);
                 if x.contains('/') {
                     self.path(s, Read, x);
                 }

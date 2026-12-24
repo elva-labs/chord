@@ -965,7 +965,7 @@ impl Snapshot {
     /// What was identified, with the place each effect touches and the root
     /// it is under, and what was not.
     #[allow(clippy::type_complexity)]
-    pub(super) fn known(&self) -> (Vec<(String, Option<(PathBuf, usize)>)>, Vec<String>) {
+    pub(super) fn known(&self) -> (Vec<(String, Option<(PathBuf, usize)>)>, Vec<&'static str>) {
         let effects = self.reports.iter().flat_map(|report| &report.effects);
         let known = effects
             .map(|effect| {
@@ -976,8 +976,14 @@ impl Snapshot {
                 (format!("{:?}", effect.kind), place)
             })
             .collect();
-        let unresolved = self.reports.iter().flat_map(|report| &report.unresolved);
-        (known, unresolved.cloned().collect())
+        let mut open: Vec<_> = self
+            .reports
+            .iter()
+            .flat_map(|report| report.open.iter().copied())
+            .collect();
+        open.sort_unstable();
+        open.dedup();
+        (known, open)
     }
 
     pub(super) fn search_limited(&self) -> bool {
