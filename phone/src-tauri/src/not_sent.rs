@@ -423,7 +423,7 @@ pub fn because(why: Why) -> &'static str {
         Why::Waited => "it waited for the computer for 3 days",
         Why::SessionGone => "this session was deleted on the computer",
         Why::ComputerGone => "the computer was removed from the account",
-        Why::Unreadable => "it could not be read on the computer",
+        Why::Unreadable => "it could not be read",
         Why::Moved { .. } => "the session moved to another machine",
         Why::Refused => "the computer refused the message",
     }

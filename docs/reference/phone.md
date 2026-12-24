@@ -182,6 +182,14 @@ Android itself runs the work, and its request for that names neither the
 message nor the computer. Nothing of the message goes through Google's
 services.
 
+To [tell of a message that was not sent](#messages-not-sent), the phone asks
+the account how it ended, signed in as usual, at a time Android was given
+without the message. It keeps the message's id and what the user was told of
+it in a small file beside the sealed messages, and no words. A computer that
+tells the phone does so in an [event](#host-notifications), sealed as any
+other. From when the event comes, the service can guess that it follows the
+refusal of a message.
+
 The service does not see the words, the images, how many there are or of what
 type, the session, the project or why a computer refused the message. The
 sealed parts are put into and read from the service's storage at Amazon,
@@ -901,7 +909,7 @@ today, tomorrow or a weekday, and the time is in the phone's own format.
 Without internet the row ends in “if still offline”, and while the computer is
 connected in “if studio doesn't take it”. A long name is cut short. The row
 comes by itself while the conversation is open and when Chord is opened
-again. There is no notification.
+again. A message that was not sent [notifies](#messages-not-sent) on Android.
 
 A message the computer may have is never said to be dropped. This is one
 that was also sent straight there without an answer, or one the account may
@@ -935,7 +943,9 @@ run, from the first part that is not there. On a connection too slow for one
 part in that time, about 150 kbit/s, they wait for Chord to be opened.
 
 This work sends the sealed files as they are. It opens no message, asks for no
-unlock and uses no key or sign-in. It shows no notification. It stops for a
+unlock and uses no key or sign-in. It shows no notification itself. Where it
+finds that no computer takes a message any more, it has Chord look at once
+whether to [tell of it](#messages-not-sent). It stops for a
 message the account has, one that was taken back, one no computer takes any
 more, and when the phone leaves the account. A request already under way when
 the phone signs out is not called back. A message taken back without
@@ -954,10 +964,11 @@ What waits for Chord to be opened:
   computer or after a lock;
 - a message whose app was stopped in the instant between sealing it and
   Android having stored the request, unless a later request sends it too;
+- with notifications off, why the computer refused a message and that one ran
+  out of time;
 - every message after **Force stop** in Android's settings, which stops all
-  of an app's work until the app is opened;
-- why the computer refused a message, and that a message in the account ran
-  out of time, since the work can't ask how a message in the account stands.
+  of an app's work until the app is opened, a notification of a message that
+  ran out of time included.
 
 Android may also hold the work back while the battery saver is on or for an
 app that is rarely used.
@@ -1101,7 +1112,8 @@ offers notifications. Turn on notifications asks Android for permission
 on Android 13 and later. Questions, permissions and finished turns start
 on. Android has a channel for each kind. Open system settings takes you
 to the blocked channel or to the app's notification settings when Android
-blocks the whole app.
+blocks the whole app. [Messages not sent](#messages-not-sent) have a channel
+and no switch in Chord.
 
 Switching off a machine silences all its projects and keeps their settings.
 Only projects that share sessions can send notifications. Choices belong
@@ -1139,6 +1151,42 @@ session on screen. For a request, the page must show that request.
 For a finished turn, the page must show the turn as finished. An alert
 that arrives while the page is still catching up can appear.
 
+### Messages not sent
+
+With notifications on, an Android phone tells the user when a message they
+sent from it reaches no agent, also while Chord is closed:
+
+- The computer refuses it, since the session was deleted or moved or the
+  message can't be read, or drops it once it has waited for 3 days there. The
+  computer says so in an event.
+- No computer collected it in [3 days](#how-long-a-message-waits). Android
+  wakes Chord a minute after that, and the phone asks the account how the
+  message ended before it says anything. Without internet it says nothing
+  until there is some, unless the message never left the phone. Android may
+  run this later while the battery saver is on or for an app that is rarely
+  used.
+- The computer was removed from the account, or the phone can't read an image
+  of the message any more.
+
+The notification says “Message not sent to chord on studio”, the session's
+title and why, and never the message's words. The lock screen shows “A session
+needs you”, as for the others. It stands for 7 days at most. Opening it leads
+through App lock to the conversation, at the message.
+
+A message is told of once. Nothing is said of one the user took back, one that
+[goes on to another computer](#when-the-session-moved) by itself, one the
+computer may have, or one whose conversation is in front. Seeing in the
+conversation that it was not sent takes the notification away, and so does
+putting its words back or removing it. A message to a machine or project that
+is switched off is told of only in its conversation. Android's channel
+Messages not sent turns off these alone.
+
+Where a session moved to a computer that messages can go on to, opening Chord
+sends the message on. Until then the phone says nothing, and tells of it once
+its 3 days are over.
+
+An answer left in the account does not notify when it was not used.
+
 ## Host notifications
 
 The machine that runs a session keeps track of each question or permission
@@ -1174,6 +1222,13 @@ After a phone writes its choices, it asks connected hosts to read them
 again. The daemon also checks every five minutes when it refreshes relay
 peers. This covers missed requests and older phones or hosts. A wait
 that no phone wanted when the host checked it stays silent.
+
+A message from a phone that the host refuses or drops makes an event for that
+phone alone, where its choices take the machine and the project. It names the
+message by its id, with the session and why it was not sent. Input at the
+computer in the last three minutes ends it instead of holding it back, and the
+phone then tells of the message once it has waited for 3 days, unless the user
+saw it before.
 
 The host seals the session title, the kind of event, the machine and project
 ids and the destination under the account's newest key. A request can include
