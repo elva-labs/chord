@@ -20,7 +20,7 @@ const BUNDLE = "com.elvalabs.chord.dev";
 // nothing. The one iOS starts is in the background, where it opens nothing.
 const env = { ...process.env, SIMCTL_CHILD_CHORD_PROBE_CLOSED: "1" };
 const simctl = (...args) =>
-  execFileSync("xcrun", ["simctl", ...args], { encoding: "utf8", env }).trim();
+  execFileSync("xcrun", ["simctl", ...args], { encoding: "utf8", env, timeout: 60_000, killSignal: "SIGKILL" }).trim();
 const base64 = (bytes) => bytes.toString("base64url");
 
 const part = randomBytes(300_000);
@@ -51,6 +51,14 @@ const held = new Map();
 const asked = [];
 let answering = true;
 const waiting = [];
+
+/** The JSON of a value with its keys in order. */
+const ordered = (value) =>
+  JSON.stringify(value, (_, one) =>
+    one && typeof one === "object" && !Array.isArray(one)
+      ? Object.fromEntries(Object.entries(one).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : one,
+  );
 
 const server = createServer((request, response) => {
   const chunks = [];
@@ -129,14 +137,24 @@ async function check() {
   simctl("launch", device, "com.apple.Preferences");
   // As the system does for memory. A process of a simulator is one of this Mac.
   process.kill(first, "SIGKILL");
-  await until("the app is ended", () => running() !== first);
+  await until("the app is ended", () => running() === undefined);
+  answering = true;
+  waiting.splice(0).forEach((answer) => answer());
+  // What the new process asks waits, so that it is seen before the message is there.
+  answering = false;
+  let second;
+  await until("iOS started the app again", () => (second = running()) !== undefined);
+  if (second === first) throw new Error("The app was never ended");
+  if (held.get(message.id)?.state !== "arriving") throw new Error("The message was there before the app started again");
   answering = true;
   waiting.splice(0).forEach((answer) => answer());
   await until("the image's part came to its address", () => asked.some((one) => one.method === "PUT"));
   await until("the account has the message whole", () => held.get(message.id)?.state === "waiting");
-  if (running() === first) throw new Error("The app was never ended");
 
-  for (const { headers, url } of asked) {
+  for (const { headers, url, method, body } of asked) {
+    if (method === "POST" && ordered(JSON.parse(body)) !== ordered(message.file.deposit)) {
+      throw new Error("Another request came than the one that was sealed");
+    }
     if (headers.authorization || headers.cookie) throw new Error(`${url} came with a credential`);
   }
   if (by("iOS", "PUT").length + by("the app", "PUT").length !== 1) throw new Error("The part was put more than once");
