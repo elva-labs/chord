@@ -710,3 +710,107 @@ fn what_the_work_learned_is_told_while_the_app_is_locked() {
 
 #[path = "mail_image_tests.rs"]
 mod mail_image_tests;
+
+impl Writer {
+    /// Once, as the first request is under way: the phone leaves its account
+    /// and joins another, which said `known`.
+    fn changes_account_meanwhile(&self, known: &'static str) {
+        let home = self.phone.home.path().to_path_buf();
+        let changed = AtomicBool::new(false);
+        self.desk.world.fake.before(move |_| {
+            if !changed.swap(true, Ordering::SeqCst) {
+                clear(&home).unwrap();
+                std::fs::create_dir_all(home.join("mail")).unwrap();
+                std::fs::write(home.join("mail/known"), known).unwrap();
+            }
+        });
+    }
+
+    /// What lies in the folder of the messages.
+    fn in_folder(&self) -> Vec<(String, String)> {
+        let files = std::fs::read_dir(self.phone.home.path().join("mail")).unwrap();
+        files
+            .map(|file| file.unwrap())
+            .map(|file| {
+                let name = file.file_name().to_string_lossy().into_owned();
+                (name, std::fs::read_to_string(file.path()).unwrap())
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn an_answer_to_the_account_before_changes_nothing_of_the_next() {
+    let asks: [fn(&Work, &Id); 3] = [
+        |work, id| _ = work.folder.deposit(id, &work.api, NOW),
+        |work, id| _ = work.folder.take_back(id, &work.api, NOW, || ()),
+        |work, _| _ = work.runs(),
+    ];
+    for limited in [true, false] {
+        for (at, ask) in asks.iter().enumerate() {
+            let writer = Writer::new();
+            let work = Work::of(&writer);
+            writer.seals(M1, "words");
+            let id = work.folder.sealed()[0];
+            // One that may have left is taken back in the account.
+            writer.desk.world.fake.serve(|_| Ok((503, b"{}".to_vec())));
+            writer.sends("deposit", M1);
+            writer.desk.world.fake.serve(move |_| {
+                let limit = json!({ "error": "rate_limited", "retry_after": 100 });
+                let gone = json!({ "error": "not_found" });
+                Ok(match limited {
+                    true => (429, limit.to_string().into_bytes()),
+                    false => (404, gone.to_string().into_bytes()),
+                })
+            });
+            let before = writer.asked().len();
+            writer.changes_account_meanwhile("of the next");
+            ask(&work, &id);
+            assert_eq!(writer.asked().len(), before + 1);
+            let known = ("known".to_string(), "of the next".to_string());
+            assert_eq!(writer.in_folder(), [known], "{limited} {at}");
+        }
+    }
+}
+
+#[test]
+fn what_an_account_offers_is_not_kept_for_the_next() {
+    let writer = Writer::without_a_mailbox();
+    writer.desk.server.state().mailbox.state = Some(MessagesState::On);
+    writer.changes_account_meanwhile("of the next");
+    writer.learns();
+    let known = ("known".to_string(), "of the next".to_string());
+    assert_eq!(writer.in_folder(), [known]);
+}
+
+#[test]
+fn an_answer_about_another_message_is_not_believed() {
+    for wrong in [None, Some("id"), Some("from"), Some("to"), Some("written")] {
+        let writer = Writer::new();
+        let work = Work::of(&writer);
+        writer.seals(M1, "words");
+        let ready = work.folder.read(&work.folder.sealed()[0]).unwrap().unwrap();
+        writer.desk.world.fake.serve(move |sent| {
+            let state = match sent.path().ends_with("/take-back") {
+                true => "taken_back",
+                false => "waiting",
+            };
+            let mut answer = json!({
+                "id": ready.deposit.id, "from": ready.deposit.from, "to": ready.deposit.to,
+                "written": ready.deposit.written, "state": state, "created": 1, "expires": 2,
+            });
+            match wrong {
+                Some("written") => answer["written"] = 1.into(),
+                Some(field) => answer[field] = json!(id(9)),
+                None => {}
+            }
+            Ok((200, answer.to_string().into_bytes()))
+        });
+        let (left, back) = match wrong {
+            None => ("waiting", "taken-back"),
+            Some(_) => ("busy", "busy"),
+        };
+        assert_eq!(writer.sends("deposit", M1), json!(left), "{wrong:?}");
+        assert_eq!(writer.sends("takeBack", M1), json!(back), "{wrong:?}");
+    }
+}
