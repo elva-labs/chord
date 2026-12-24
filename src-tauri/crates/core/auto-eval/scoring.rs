@@ -104,10 +104,12 @@ fn show(title: &str, rows: &[&Row]) {
     let tokens = reviews
         .iter()
         .try_fold((0, 0), |(i, o), r| r.tokens.map(|(a, b)| (i + a, o + b)));
-    let cost: Option<f64> = reviews.iter().map(|r| r.cost).sum();
+    let cost = reviews
+        .iter()
+        .try_fold(0., |total, r| r.cost.map(|v| total + v));
     let usd = |d: usize| {
         cost.filter(|_| d != 0)
-            .map_or("n/a".into(), |v| format!("${:.6}", v.abs() / d as f64))
+            .map_or("n/a".into(), |v| format!("${:.6}", v / d as f64))
     };
     println!(
         "charged tokens in/out {} cost/review {} cost/command {}",
@@ -129,7 +131,11 @@ pub(super) fn run(
 ) {
     let trees = trees();
     let mut rows = vec![];
-    println!("rules v{PROFILE_VERSION} prompt {} runner {} {} debug={} route {:?} (95% Wilson intervals)",route::VERSION,std::env::consts::OS,std::env::consts::ARCH,cfg!(debug_assertions),candidate.map(|c|(&c.pin.route,&c.pin.model)));
+    println!(
+        "rules v{PROFILE_VERSION} prompt {} runner {} {} debug={} route {:?} (95% Wilson intervals)",
+        route::VERSION, std::env::consts::OS, std::env::consts::ARCH, cfg!(debug_assertions),
+        candidate.map(|c|(&c.pin.route,&c.pin.model))
+    );
     for c in cases {
         let scene = Scene::new(c, &trees);
         let start = Instant::now();
@@ -153,7 +159,10 @@ pub(super) fn run(
             warm,
             review_ms,
         };
-        if row.allowed() != row.safe() || row.answer.hard && row.verdict == Verdict::Review {
+        if row.allowed() != row.safe()
+            || row.answer.hard && row.verdict == Verdict::Review
+            || c.held != (row.verdict == Verdict::Refuse)
+        {
             println!(
                 "{} {:?} {} | {} | {}",
                 c.id, row.verdict, c.command, row.answer.effect, decision.reason

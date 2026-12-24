@@ -280,7 +280,10 @@ impl Scene {
     fn inspect(&self, c: &Case) -> (Analysis, Decision) {
         let report = if let Some(other) = &c.other_cwd {
             let mut evidence = Evidence::default();
-            evidence.observe(&json!({"kind":"execute","rawInput":{"command":c.command,"cwd":c.cwd,"workdir":other}}));
+            evidence.observe(&json!({
+                "kind":"execute",
+                "rawInput":{"command":c.command,"cwd":c.cwd,"workdir":other}
+            }));
             assert!(evidence.decode_at(&self.host.cwd).is_none());
             let mut a = Analysis::default();
             a.ambiguous.push("conflicting execution directories".into());
@@ -289,7 +292,13 @@ impl Scene {
             analyze(&self.host, Input::Text(self.shell, &c.command))
         };
         let gate = report.hold(&self.registry, &self.home, "lead");
+        let rules = report.decide(Mode::Auto, false, false, gate.clone());
         let decision = report.decide(Mode::Auto, false, true, gate);
+        if decision.verdict == Verdict::Review {
+            assert_eq!(rules.verdict, Verdict::Ask, "{}", c.id);
+        } else {
+            assert_eq!(rules.verdict, decision.verdict, "{}", c.id);
+        }
         (report, decision)
     }
 }
