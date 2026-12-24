@@ -30,6 +30,8 @@ mod goal_seat;
 mod moving;
 #[path = "api_review.rs"]
 mod review;
+#[path = "api_reviewers.rs"]
+mod reviewers;
 #[path = "api_taken.rs"]
 mod taken_in;
 pub(crate) use taken_in::REMOVED;
@@ -186,6 +188,8 @@ pub struct Core {
     /// The secrets the sessions here were given, none without a home
     /// directory, where no tool server reaches the core.
     secrets: Option<Arc<crate::secrets::Secrets>>,
+    /// The keys of the machine's reviewer endpoints.
+    reviewer_keys: Arc<crate::reviewer::services::Keys>,
     /// The machine's session store, none without a home directory.
     session_store: Option<Arc<crate::session_store::SessionStore>>,
     /// Goal requests and engines' reports, in order per conversation.
@@ -791,6 +795,7 @@ impl Core {
             move_gate: Default::default(),
             pictures: Default::default(),
             sessions_held: Arc::default(),
+            reviewer_keys: crate::reviewer::services::Keys::new(home.clone()),
             home,
         }
     }
@@ -1856,59 +1861,6 @@ impl Core {
                     crate::settings::read_from(&registry, home)
                 }),
         )
-    }
-
-    pub fn reviewer_routes(&self) -> Result<Vec<crate::reviewer::Route>, String> {
-        use crate::reviewer::Transport;
-        Ok(self
-            .review_transports(
-                &self.registry.snapshot(),
-                &self.settings()?.load().settings.accounts,
-            )?
-            .routes())
-    }
-
-    fn review_transports<'a>(
-        &'a self,
-        registry: &'a adapter::Registry,
-        accounts: &'a crate::settings::Accounts,
-    ) -> Result<crate::reviewer::Harnesses<'a>, String> {
-        Ok(crate::reviewer::Harnesses {
-            managed: crate::reviewer::opencode::managed,
-            home: self.home().ok_or("no home directory")?,
-            registry,
-            accounts,
-            vars: &env::environment().vars,
-        })
-    }
-
-    pub fn review(
-        &self,
-        request: &crate::reviewer::Request,
-    ) -> Result<crate::reviewer::Response, crate::reviewer::AskUser> {
-        use crate::reviewer::{review, AskUser};
-        let settings = self.settings().map_err(AskUser)?.load().settings;
-        let pin = settings
-            .reviewer
-            .ok_or_else(|| AskUser("no reviewer selected".into()))?;
-        let registry = self.registry.snapshot();
-        let routes = self
-            .review_transports(&registry, &settings.accounts)
-            .map_err(AskUser)?;
-        review(&routes, &pin, request)
-    }
-
-    pub fn reviewer_get(&self) -> Result<Option<crate::reviewer::Pin>, String> {
-        Ok(self.settings()?.load().settings.reviewer)
-    }
-
-    pub fn reviewer_set(
-        &self,
-        pin: Option<crate::reviewer::Pin>,
-    ) -> Result<Option<crate::reviewer::Pin>, String> {
-        Ok(self
-            .settings_set(&serde_json::json!({"reviewer":pin}))?
-            .reviewer)
     }
 
     /// The machine's settings, and whether a file held them yet. A list of
@@ -7831,6 +7783,7 @@ pub(crate) mod tests {
             judging: Arc::clone(&judging),
         }));
         Core {
+            reviewer_keys: crate::reviewer::services::Keys::new(None),
             pictures: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),

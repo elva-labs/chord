@@ -225,6 +225,7 @@ esac
             route: "kestrel".into(),
             account: None,
             model: "demo/manual".into(),
+            binding: None,
         };
         let response = review(
             &transport,
@@ -278,7 +279,7 @@ esac
             if policy == "policy words" {
                 result.unwrap();
             } else {
-                assert!(result.unwrap_err().0.contains("substitutions"));
+                assert!(result.unwrap_err().reason.contains("substitutions"));
             }
         }
         assert_eq!(

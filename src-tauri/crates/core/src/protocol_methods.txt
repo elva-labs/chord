@@ -112,6 +112,10 @@ refresh_limits
 review_next
 reviewer_get
 reviewer_routes
+reviewer_service_add
+reviewer_service_change
+reviewer_service_remove
+reviewer_services
 reviewer_set
 run_allow_round
 run_end
