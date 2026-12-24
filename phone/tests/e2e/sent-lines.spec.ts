@@ -498,3 +498,110 @@ test("an answer taken back after the computer used it is said to be used", async
   await expect(page.getByTestId("answer-sent")).toHaveCount(0);
   await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
 });
+
+test.describe("what waited for a day says when it is dropped", () => {
+  test.use({ locale: "en-GB", timezoneId: "Europe/Stockholm" });
+  const HOUR = 60 * 60_000;
+  const drops = (page: Page) => page.getByTestId("message-drops");
+  const clock = (at: number) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Stockholm" }).format(at);
+  const weekday = (at: number) => new Intl.DateTimeFormat("en-GB", { weekday: "long", timeZone: "Europe/Stockholm" }).format(at);
+
+  test("by itself while the conversation is open, in one quiet row, until it is not sent", async ({ page }) => {
+    await open(page, idle());
+    await setSessions(page, list(AWAY));
+    await send(page);
+    await expect(line(page)).toContainText("Sent, waits for studio");
+    await page.clock.fastForward(24 * HOUR - 60_000);
+    await page.clock.runFor(1000);
+    await expect(line(page)).toContainText("Sent, waits for studio");
+    await expect(drops(page)).toHaveCount(0);
+    const before = (await line(page).boundingBox())!;
+    const bubble = (await page.getByTestId("user-message").last().boundingBox())!;
+
+    await page.clock.runFor(90_000);
+    await expect(drops(page)).toHaveText(`Dropped ${weekday(NOW + 72 * HOUR)} at ${clock(NOW + 72 * HOUR)} if studio stays away`);
+    const row = (await drops(page).boundingBox())!;
+    const after = (await line(page).boundingBox())!;
+    expect(row.height).toBeLessThan(26);
+    expect(after.height).toBe(before.height);
+    expect(row.y).toBeGreaterThanOrEqual(after.y + after.height - 3);
+    const taller = (await page.getByTestId("user-message").last().boundingBox())!.height - bubble.height;
+    expect(taller).toBeGreaterThan(0);
+    expect(taller).toBeLessThan(26);
+    const look = (found: Element) => { const { color, fontSize, textAlign } = getComputedStyle(found); return { color, fontSize, textAlign }; };
+    expect(await drops(page).evaluate(look)).toEqual(await line(page).evaluate(look));
+
+    await page.clock.fastForward(24 * HOUR);
+    await expect(drops(page)).toHaveText(`Dropped tomorrow at ${clock(NOW + 72 * HOUR)} if studio stays away`);
+    await shoot(page, "drops");
+    await page.clock.fastForward(24 * HOUR);
+    await page.clock.runFor(21_000);
+    await expect(page.getByTestId("message-failure")).toContainText("Not sent. It waited 3 days for studio.");
+    await expect(drops(page)).toHaveCount(0);
+    await expect(line(page)).toHaveCount(0);
+    await page.getByTestId("retry-message").click();
+    await expect(field(page)).toHaveValue(WORDS);
+  });
+
+  test("when the app comes back, by the time the account names", async ({ page }) => {
+    const expires = NOW + 70 * HOUR;
+    await open(page, idle(), { expires });
+    await setSessions(page, list(AWAY));
+    await send(page);
+    await expect(line(page)).toContainText("Sent, waits for studio");
+    await page.clock.runFor(21_000);
+    await expect(drops(page)).toHaveCount(0);
+    // The page's timers stood still while the phone slept.
+    await page.clock.setSystemTime(NOW + 47 * HOUR);
+    await expect(drops(page)).toHaveCount(0);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(drops(page)).toHaveText(`Dropped tomorrow at ${clock(expires)} if studio stays away`);
+  });
+
+  test("without internet it says so, whole on a narrow phone", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await open(page, idle(), { mail: "offline" });
+    await setSessions(page, list(AWAY));
+    await send(page);
+    await page.clock.fastForward(48 * HOUR);
+    await expect(line(page)).toContainText("Waits for internet");
+    await expect(drops(page)).toHaveText(`Dropped tomorrow at ${clock(NOW + 72 * HOUR)} if still offline`);
+    expect((await drops(page).boundingBox())!.height).toBeLessThan(26);
+    expect(await drops(page).evaluate((row) => row.scrollWidth - row.clientWidth)).toBeLessThanOrEqual(0);
+    await shoot(page, "drops-offline");
+  });
+
+  test("a long name of a computer keeps it in one row", async ({ page }) => {
+    const name = "The workshop's MacBook Pro 16 on the second floor";
+    await page.setViewportSize({ width: 360, height: 800 });
+    await open(page, idle(), { sessions: list(HERE, name) });
+    await setSessions(page, list(AWAY, name));
+    await send(page);
+    await expect(line(page)).toContainText("Sent, waits for");
+    await page.clock.fastForward(48 * HOUR);
+    await expect(drops(page)).toContainText(`Dropped tomorrow at ${clock(NOW + 72 * HOUR)}`);
+    expect((await drops(page).boundingBox())!.height).toBeLessThan(26);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+    await shoot(page, "drops-long");
+  });
+
+  test("an answer says it under its own line", async ({ page }) => {
+    await open(page, asking());
+    await setSessions(page, list(AWAY));
+    await page.clock.runFor(500);
+    await page.getByTestId("choice-allow").click();
+    await expect(sent(page)).toContainText("Sent, waits for studio");
+    await expect(page.getByTestId("answer-drops")).toHaveCount(0);
+    await page.clock.fastForward(48 * HOUR);
+    const row = page.getByTestId("answer-drops");
+    await expect(row).toHaveText(`Dropped tomorrow at ${clock(NOW + 72 * HOUR)} if studio stays away`);
+    expect((await row.boundingBox())!.height).toBeLessThan(26);
+    expect((await row.boundingBox())!.y).toBeGreaterThan((await sent(page).boundingBox())!.y);
+    await shoot(page, "answer-drops");
+    await page.clock.fastForward(24 * HOUR);
+    await page.clock.runFor(21_000);
+    await expect(page.getByTestId("answer-sent")).toHaveCount(0);
+    await expect(page.getByTestId("conversation")).toContainText("Your answer, Allow once, was not used. It waited 3 days for studio.");
+    await shoot(page, "answer-expired");
+  });
+});

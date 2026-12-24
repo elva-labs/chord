@@ -73,7 +73,9 @@
     margin-top: 2px;
     font-size: 13px;
     color: var(--ink-2);
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .say { display: flex; align-items: center; gap: 6px; min-width: 0; }

@@ -229,7 +229,7 @@
       that. */
   function dropsLine(at: string | null, { offline }: { offline?: boolean } = {}) {
     return at === null ? null
-      : `Dropped ${at} if ${offline ? "the phone stays offline" : away ? `${place} stays away` : `${place} doesn’t take it`}`;
+      : `Dropped ${at} if ${offline ? "still offline" : away ? `${place} stays away` : `${place} doesn’t take it`}`;
   }
 
   function standing(id: string) {

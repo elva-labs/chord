@@ -1805,7 +1805,7 @@
      what the sessions it started did, each by the name its row has. -->
 {#snippet drops(id: string)}
   {@const line = waiting?.drops?.(id) ?? null}
-  {#if line !== null}<p class="state" data-testid="message-drops">{line}</p>{/if}
+  {#if line !== null}<p class="state drops" data-testid="message-drops">{line}</p>{/if}
 {/snippet}
 
 {#snippet userMessage(said: Message)}
@@ -2577,6 +2577,16 @@
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
+  }
+
+  /* The next line of the row above it, with the thread's 8px between rows
+     taken off. */
+  .state.drops {
+    align-self: stretch;
+    margin-top: -8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .stands .say {
