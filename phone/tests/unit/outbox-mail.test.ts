@@ -2223,6 +2223,17 @@ test("a message with an image the computer can't read says so", async () => {
   expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: UNREADABLE, images: PICTURES }]);
 });
 
+test("a message of words alone the computer can't read says it was refused", async () => {
+  const it = await account(GONE);
+  void box().send(it.fake.phone, A, "Look", [], 0);
+  await settle();
+  expect(it.held[A]).toBe("waiting");
+  it.held[A] = "refused";
+  it.unreadable = true;
+  await box().look();
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: NOT_ACCEPTED, images: [] }]);
+});
+
 test("a sealed message the page lost comes back with its images, and without them waits for the account", async () => {
   for (const missingImages of [false, true]) {
     const it = await account(GONE, undefined, (it) => {

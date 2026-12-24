@@ -246,7 +246,7 @@ export const COMPUTER_GONE = "the computer was removed from the account";
 export const NOT_ACCEPTED = "the computer refused the message";
 export const SESSION_MOVED = "the session moved to another machine";
 export const UNREADABLE = "an image could not be read";
-const ENDS: Partial<Record<MailState, string>> = { refused: NOT_ACCEPTED, expired: EXPIRED, "computer-gone": COMPUTER_GONE, unreadable: UNREADABLE };
+const ENDS: Partial<Record<MailState, string>> = { refused: NOT_ACCEPTED, expired: EXPIRED, "computer-gone": COMPUTER_GONE };
 
 /** What the computer answers a signed message with as its session's run
     ends. */
@@ -815,7 +815,9 @@ export class Outbox {
     }
     else {
       message.state = "dropped";
-      message.error = stand?.sessionGone ? SESSION_GONE : stand?.unreadable ? UNREADABLE : state === "taken-back" ? EXPIRED : ENDS[state] ?? NOT_ACCEPTED;
+      // The computer calls a message it can't open unreadable too.
+      const unreadable = pictured(message) && (stand?.unreadable === true || state === "unreadable");
+      message.error = stand?.sessionGone ? SESSION_GONE : unreadable ? UNREADABLE : state === "taken-back" ? EXPIRED : ENDS[state] ?? NOT_ACCEPTED;
       message.doubtful = false;
     }
     this.#wake?.(message.id);
