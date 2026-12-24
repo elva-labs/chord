@@ -531,7 +531,7 @@ impl Inner {
                     continue;
                 }
                 match taken.stays_behind(&one.token) {
-                    Ok(behind) => self.stayed_behind(behind, None),
+                    Ok(behind) => self.stayed_behind(behind),
                     Err(error) => eprintln!("chord: {error}"),
                 }
             }

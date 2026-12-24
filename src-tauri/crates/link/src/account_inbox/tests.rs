@@ -602,26 +602,69 @@ fn a_phone_that_does_not_know_the_kind_ends_it_unsaid() {
 }
 
 #[test]
-fn a_message_that_was_not_sent_follows_the_choices_of_its_machine_and_project() {
+fn a_message_that_was_not_sent_is_heard_again_where_it_could_not_be_written_down() {
+    let b = ready();
+    let told = not_sent(&b, 4, "session", Why::SessionGone);
+    let out = receive_keeping(&b.client, Some(id(4)), |_| false);
+    assert!(out.retry && out.not_sent.is_empty());
+    let kept = std::cell::RefCell::new(vec![]);
+    let out = receive_keeping(&b.client, Some(id(4)), |said| {
+        kept.borrow_mut().extend_from_slice(said);
+        true
+    });
+    assert!(!out.retry);
+    assert_eq!(kept.into_inner(), [told]);
+}
+
+#[test]
+fn a_notice_of_a_message_follows_the_choices_of_its_machine_and_project() {
     let b = ready();
     let project = b.put_project(1, 1, "github.com/a/private", true);
+    let other = b.put_project(2, 1, "github.com/a/other", true);
     b.put_session("muted", 2, &project, 1);
     b.reader.refresh().unwrap();
     let host = id(2).to_string();
-    for (n, fields, told) in [
+    let off = |id: &str| json!({"on":true,"projects":{(host.clone()):[id]}});
+    for (fields, token, told) in [
         (
-            4,
             json!({"on":true,"question":false,"finished":false}),
+            "muted",
             true,
         ),
-        (5, json!({"on":true,"machines":[host]}), false),
-        (6, json!({"on":true,"projects":{(host):[project]}}), false),
-        (7, json!({"on":false}), false),
+        (json!({"on":true,"machines":[host]}), "muted", false),
+        (off(&project), "muted", false),
+        (off(&other), "muted", true),
+        // Its project may be the one that is off.
+        (off(&other), "deleted", false),
+        (json!({"on":true}), "deleted", true),
+        (json!({"on":false}), "muted", false),
     ] {
-        choices(&b, fields);
-        not_sent(&b, n, "muted", Why::Waited);
-        let out = receive(&b.client, Some(id(n)));
-        assert_eq!(!out.not_sent.is_empty(), told, "{n}");
-        assert!(out.show.is_none());
+        choices(&b, fields.clone());
+        let says = Sessions::read(&b.client).unwrap().of(&id(2), token);
+        assert_eq!(says.is_some(), told, "{fields} {token}");
     }
+    // A session of the same token on another machine is another one.
+    choices(&b, json!({"on":true}));
+    let sessions = Sessions::read(&b.client).unwrap();
+    assert!(sessions.of(&id(2), "muted").unwrap()["project"].is_string());
+    assert!(sessions.of(&id(3), "muted").unwrap()["project"].is_null());
+}
+
+#[test]
+fn the_devices_are_read_once_for_all_notices() {
+    let b = ready();
+    let listed = || {
+        let state = b.desk.server.state();
+        state
+            .calls
+            .iter()
+            .filter(|(_, path)| path == "devices")
+            .count()
+    };
+    let before = listed();
+    let sessions = Sessions::read(&b.client).unwrap();
+    for token in ["one", "two", "three"] {
+        assert!(sessions.of(&id(2), token).is_some());
+    }
+    assert_eq!(listed(), before + 1);
 }

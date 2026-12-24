@@ -4,7 +4,7 @@
 use std::sync::mpsc;
 
 use super::*;
-use crate::mailbox::{message_id, Mailbox, Opened, Post};
+use crate::mailbox::{message_id, Mailbox, Opened, Post, STAYED};
 use crate::taken::{Signed, Waits};
 use chord_link::account_crypto::message::digest;
 use chord_link::account_crypto::wire::{
@@ -1981,10 +1981,12 @@ fn a_message_claimed_as_chord_ended_is_refused_once_its_session_is_gone() {
     let mailbox = core.mailbox.get().unwrap();
     let known = (&id(M1), &PHONE, signed.written);
     mailbox
-        .refuse_left(taken(&core), &*opened, &row, known)
+        .refuse_left((&core, taken(&core)), &*opened, &row, known, STAYED)
         .unwrap();
     assert_eq!(state(&core, M1), Some(State::Refused));
     assert!(!taken(&core).row(M1).unwrap().unwrap().claim.unwrap().owed);
+    // The account calls it taken, so its phone sends the words nowhere.
+    assert_eq!(told_not_sent(&core), [(M1.into(), STAYED)]);
 }
 
 /// The entry a move brings of the message `message` of the phone `from`,
