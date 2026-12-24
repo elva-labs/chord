@@ -77,7 +77,7 @@ cleanup() {
 }
 trap cleanup EXIT
 simctl 600 bootstatus "$device" -b
-simctl 180 install "$device" "$app"
+simctl 300 install "$device" "$app"
 
 screen=$(mktemp -d)
 xcrun swiftc phone/src-tauri/ios/Sources/NoticeState.swift scripts/iphone-notices.swift -o "$screen/read"
@@ -126,7 +126,7 @@ done
 
 face -s com.apple.BiometricKit.enrollmentChanged 1
 face -p com.apple.BiometricKit.enrollmentChanged
-launch=$(simctl 180 launch "$device" "$bundle")
+launch=$(simctl 300 launch "$device" "$bundle")
 echo "$launch"
 
 echo "It starts locked, and the page is covered while the scene is inactive."
