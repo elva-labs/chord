@@ -3,13 +3,13 @@
 use std::sync::{Arc, OnceLock};
 
 use chord_link::account_signin::http::Ureq;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::ios_storage;
-use crate::uploads::{ByIphone, Start, Told, Uploads};
+use crate::uploads::{ByIphone, Found, Start, Told, Uploads};
 
 tauri::ios_plugin_binding!(init_plugin_chord_uploads);
 
@@ -31,12 +31,6 @@ pub fn plugin() -> TauriPlugin<Wry> {
 #[derive(Serialize)]
 struct Follow {
     channel: Channel,
-}
-
-/// The uploads iOS has from before.
-#[derive(Deserialize)]
-struct Followed {
-    names: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -90,8 +84,8 @@ pub fn begin(app: &AppHandle<Wry>) -> Result<(), String> {
     let app = app.clone();
     // The plugin answers on another thread, once iOS has listed what it has.
     std::thread::spawn(move || {
-        let followed = plugin.run_mobile_plugin::<Followed>("follow", Follow { channel });
-        let Ok(Followed { names }) = followed else {
+        let followed = plugin.run_mobile_plugin::<Found>("follow", Follow { channel });
+        let Ok(found) = followed else {
             eprintln!("chord-phone: iOS did not list its uploads");
             return;
         };
@@ -99,7 +93,7 @@ pub fn begin(app: &AppHandle<Wry>) -> Result<(), String> {
             crate::mail::folder(&within),
             issuer,
             Arc::new(plugin),
-            names,
+            found,
             Arc::new(Ureq::new()),
             move || crate::pairing::leaving(&account),
             crate::mail::now_millis,

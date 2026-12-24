@@ -132,7 +132,7 @@ async function check() {
   await until("the app is ended", () => running() !== first);
   answering = true;
   waiting.splice(0).forEach((answer) => answer());
-  await until("iOS put the image's part to its address", () => by("iOS", "PUT").length > 0);
+  await until("the image's part came to its address", () => asked.some((one) => one.method === "PUT"));
   await until("the account has the message whole", () => held.get(message.id)?.state === "waiting");
   if (running() === first) throw new Error("The app was never ended");
 

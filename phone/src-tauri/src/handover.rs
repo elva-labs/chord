@@ -303,6 +303,13 @@ pub trait System: Send + Sync {
     /// it has that part already. Answers whether it has it now.
     fn put(&self, id: &Id, part: u32, to: &Upload, bytes: &[u8], file: &Path) -> bool;
 
+    /// Whether the system waits before it puts a part it has. The app puts
+    /// that one itself as well, and the system's goes on where the app ends.
+    fn puts_off(&self, id: &Id, part: u32) -> bool;
+
+    /// Has the system leave a part, which the app saw to itself.
+    fn leave(&self, id: &Id, part: u32);
+
     /// Waits for `wait` at most until parts of the message have an answer.
     /// Answers which got there and which did not, or nothing where the system
     /// has none of its parts any more.
@@ -801,33 +808,28 @@ impl Folder {
     /// Answers how the message stands where the account is not to be asked
     /// for it again now.
     fn upload(&self, id: &Id, ready: &Ready, held: &mut Message, by: &mut Try) -> Option<Stood> {
-        let mut given = false;
-        for wanted in std::mem::take(&mut held.uploads) {
-            let back = {
-                let _files = self.files.lock();
-                if !self.has(id) {
-                    return Some(Stood::Unfit);
-                }
-                self.mark(id).back
-            };
-            if back {
-                return Some(self.ask_back(id, by.api, ready, by.clock));
-            }
-            if (by.stopped)() {
-                return Some(Stood::Busy);
-            }
-            let part = match self.part(id, ready, wanted.part) {
-                Err(_) => return Some(Stood::Busy),
-                Ok(Some(part)) => part,
-                Ok(None) => return Some(self.unreadable(id, ready, by)),
-            };
-            if let Some(system) = self.system.get() {
-                let file = self.path.join(part_name(id, wanted.part));
-                if system.put(id, wanted.part, &wanted.upload, &part, &file) {
-                    given = true;
-                    continue;
+        let mut wanted = std::mem::take(&mut held.uploads);
+        let system = self.system.get();
+        if let Some(system) = system {
+            let mut own = vec![];
+            for one in wanted {
+                let part = match self.next_part(id, ready, one.part, by) {
+                    Err(stood) => return Some(stood),
+                    Ok(part) => part,
+                };
+                let file = self.path.join(part_name(id, one.part));
+                let has = system.put(id, one.part, &one.upload, &part, &file);
+                if !has || system.puts_off(id, one.part) {
+                    own.push(one);
                 }
             }
+            wanted = own;
+        }
+        for wanted in wanted {
+            let part = match self.next_part(id, ready, wanted.part, by) {
+                Err(stood) => return Some(stood),
+                Ok(part) => part,
+            };
             step();
             let put = by.api.upload_part(wanted.upload, &part);
             step();
@@ -836,16 +838,46 @@ impl Folder {
                     if let Some(missing) = self.missing.lock().get_mut(id) {
                         missing.remove(&wanted.part);
                     }
+                    system.inspect(|system| system.leave(id, wanted.part));
                 }
                 // The address may be out of time, and the account gives another.
-                Err(Error::Storage(_)) => return None,
+                Err(Error::Storage(_)) => {
+                    system.inspect(|system| system.leave(id, wanted.part));
+                    return None;
+                }
                 Err(Error::Unreachable(_)) => return Some(Stood::Offline),
                 Err(_) => return Some(Stood::Busy),
             }
         }
-        match self.system.get().filter(|_| given) {
-            Some(system) => self.wait_for(&**system, id, ready, by),
-            None => None,
+        system.and_then(|system| self.wait_for(&**system, id, ready, by))
+    }
+
+    /// The part that is to leave next, or how the message stands where none
+    /// is to.
+    fn next_part(
+        &self,
+        id: &Id,
+        ready: &Ready,
+        number: u32,
+        by: &mut Try,
+    ) -> Result<Vec<u8>, Stood> {
+        let back = {
+            let _files = self.files.lock();
+            if !self.has(id) {
+                return Err(Stood::Unfit);
+            }
+            self.mark(id).back
+        };
+        if back {
+            return Err(self.ask_back(id, by.api, ready, by.clock));
+        }
+        if (by.stopped)() {
+            return Err(Stood::Busy);
+        }
+        match self.part(id, ready, number) {
+            Err(_) => Err(Stood::Busy),
+            Ok(Some(part)) => Ok(part),
+            Ok(None) => Err(self.unreadable(id, ready, by)),
         }
     }
 

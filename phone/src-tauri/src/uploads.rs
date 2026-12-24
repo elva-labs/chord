@@ -14,6 +14,11 @@
 //! seconds, as Android's work does, and gives iOS what is left. What failed
 //! is given again with a growing pause.
 //!
+//! iOS holds back an upload it is given while the app is off the screen, by a
+//! minute or more. Parts given to it then are put by the app itself as well
+//! while it is awake, and iOS has them for when the app is suspended before
+//! they got there.
+//!
 //! An upload can't be called back for certain, so a message given to iOS
 //! counts as one that may have left the phone, and is taken back in the
 //! account.
@@ -75,6 +80,15 @@ pub trait Uploads: Send + Sync {
     fn rest(&self);
 }
 
+/// How the app finds things as it starts.
+#[derive(Debug, Default, Deserialize)]
+pub struct Found {
+    /// The uploads iOS has from before.
+    pub names: Vec<String>,
+    /// The app is off the screen.
+    pub behind: bool,
+}
+
 /// What iOS says of the uploads.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -89,6 +103,8 @@ pub enum Told {
     },
     /// The app left the screen, and runs for some seconds more.
     Left,
+    /// The app is on its way to the screen.
+    Came,
     /// iOS has told all it woke the app for.
     Finished,
 }
@@ -97,6 +113,10 @@ pub enum Told {
 struct Under {
     /// The uploads iOS has.
     way: BTreeSet<String>,
+    /// Those of them it was given while the app was off the screen.
+    off: BTreeSet<String>,
+    /// The app is off the screen.
+    behind: bool,
     /// How the parts of messages ended that nobody has asked about yet.
     put: BTreeMap<Id, Vec<(u32, bool)>>,
     /// The messages whose parts someone waits for.
@@ -133,12 +153,11 @@ enum Kick {
 
 impl ByIphone {
     /// Sends what is sealed in `folder` to the account service at `issuer`.
-    /// `way` names the uploads iOS has from before.
     pub fn new(
         folder: Arc<Folder>,
         issuer: String,
         uploads: Arc<dyn Uploads>,
-        way: impl IntoIterator<Item = String>,
+        found: Found,
         http: Arc<dyn Http>,
         leaving: impl Fn() -> bool + Send + Sync + 'static,
         now: impl Fn() -> u64 + Send + Sync + 'static,
@@ -152,7 +171,8 @@ impl ByIphone {
             leaving: Box::new(leaving),
             now: Box::new(now),
             under: Mutex::new(Under {
-                way: way.into_iter().collect(),
+                way: found.names.into_iter().collect(),
+                behind: found.behind,
                 ..Under::default()
             }),
             changed: Condvar::new(),
@@ -211,7 +231,11 @@ impl ByIphone {
     /// What iOS says, in the order it says it.
     pub fn told(&self, told: Told) {
         match told {
-            Told::Left => self.kick(Kick::Give),
+            Told::Left => {
+                self.under.lock().behind = true;
+                self.kick(Kick::Give);
+            }
+            Told::Came => self.under.lock().behind = false,
             Told::Finished => self.kick(Kick::Heard),
             Told::Done { name, status, body } => {
                 if self.done(&name, status, body) {
@@ -232,7 +256,7 @@ impl ByIphone {
             }
         }
         let mut under = self.under.lock();
-        under.way.remove(upload);
+        under.ended(upload);
         let Some((id, Asks::Part(part))) = known else {
             return true;
         };
@@ -322,7 +346,14 @@ impl ByIphone {
 
     fn start(&self, upload: &str, request: &Request, file: PathBuf, delay: u64) -> bool {
         // It is under way before iOS can say that it ended.
-        let new = self.under.lock().way.insert(upload.to_string());
+        let new = {
+            let mut under = self.under.lock();
+            let new = under.way.insert(upload.to_string());
+            if new && under.behind {
+                under.off.insert(upload.to_string());
+            }
+            new
+        };
         let headers = request.headers.iter();
         let started = self.uploads.start(Start {
             name: upload.to_string(),
@@ -335,7 +366,7 @@ impl ByIphone {
             delay,
         });
         if !started && new {
-            self.under.lock().way.remove(upload);
+            self.under.lock().ended(upload);
         }
         started
     }
@@ -358,6 +389,7 @@ impl ByIphone {
             let gone = under.way.iter().filter(|upload| !stays(upload));
             let gone: Vec<_> = gone.cloned().collect();
             under.way.retain(stays);
+            under.off.retain(stays);
             gone
         };
         if !gone.is_empty() {
@@ -375,6 +407,12 @@ impl ByIphone {
 }
 
 impl Under {
+    /// Answers whether iOS had it.
+    fn ended(&mut self, upload: &str) -> bool {
+        self.off.remove(upload);
+        self.way.remove(upload)
+    }
+
     fn has_parts(&self, id: &Id) -> bool {
         let named = self.way.iter().filter_map(|upload| Name::read(upload));
         let mut parts = named.filter(|(_, asks)| matches!(asks, Asks::Part(_)));
@@ -405,6 +443,19 @@ impl System for ByIphone {
         request.is_some_and(|request| self.start(&upload, &request, file.to_path_buf(), 0))
     }
 
+    fn puts_off(&self, id: &Id, part: u32) -> bool {
+        let upload = Name::write(id, Asks::Part(part));
+        self.under.lock().off.contains(&upload)
+    }
+
+    fn leave(&self, id: &Id, part: u32) {
+        let upload = Name::write(id, Asks::Part(part));
+        if self.under.lock().ended(&upload) {
+            self.changed.notify_all();
+            self.uploads.cancel(vec![upload]);
+        }
+    }
+
     fn put_so_far(&self, id: &Id, wait: Duration) -> Option<Vec<(u32, bool)>> {
         let until = Instant::now() + wait;
         let mut under = self.under.lock();
@@ -430,6 +481,7 @@ impl System for ByIphone {
             let mut under = self.under.lock();
             under.put.clear();
             under.again.clear();
+            under.off.clear();
             std::mem::take(&mut under.way)
         };
         self.answers.0.lock().clear();

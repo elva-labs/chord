@@ -56,6 +56,8 @@ class UploadsPlugin: Plugin, URLSessionDataDelegate {
     hearWakes()
     NotificationCenter.default.addObserver(
       self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(came), name: UIApplication.willEnterForegroundNotification, object: nil)
   }
 
   private func hearWakes() {
@@ -83,6 +85,10 @@ class UploadsPlugin: Plugin, URLSessionDataDelegate {
     queue.async { [self] in tell(["kind": "left"]) }
   }
 
+  @objc private func came() {
+    queue.async { [self] in tell(["kind": "came"]) }
+  }
+
   /// Called on the main thread, as `left` is.
   private func endTime() {
     guard time != .invalid else { return }
@@ -101,20 +107,24 @@ class UploadsPlugin: Plugin, URLSessionDataDelegate {
     DispatchQueue.main.async { for one in done { one() } }
   }
 
-  /// Answers with the names of the uploads iOS has from before.
+  /// Answers with the names of the uploads iOS has from before, and whether the app is off the screen. What changes that
+  /// from then on is told.
   @objc func follow(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(UploadsFollowArgs.self)
     queue.async { [self] in
       channel = args.channel
       let session = session ?? made()
       self.session = session
-      session.getAllTasks { [self] all in
-        queue.async { [self] in
-          for task in all where task.state == .running || task.state == .suspended {
-            guard let name = task.taskDescription, tasks[name] == nil else { continue }
-            tasks[name] = task
+      DispatchQueue.main.async { [self] in
+        let behind = UIApplication.shared.applicationState == .background
+        session.getAllTasks { [self] all in
+          queue.async { [self] in
+            for task in all where task.state == .running || task.state == .suspended {
+              guard let name = task.taskDescription, tasks[name] == nil else { continue }
+              tasks[name] = task
+            }
+            invoke.resolve(["names": Array(tasks.keys), "behind": behind])
           }
-          invoke.resolve(["names": Array(tasks.keys)])
         }
       }
     }

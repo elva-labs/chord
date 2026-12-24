@@ -8,7 +8,7 @@ use chord_link::account_signin::http::{Cause, Failure, Http, Method, Request};
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::uploads::{ByIphone, Start, Told, Uploads};
+use crate::uploads::{ByIphone, Found, Start, Told, Uploads};
 
 /// The uploads of an iPhone, which outlive the app.
 #[derive(Clone, Default)]
@@ -121,7 +121,10 @@ fn started(writer: &Writer, iphone: &Iphone, leaves: &Arc<AtomicBool>) -> Arc<By
         folder(writer.phone.home.path()),
         BASE.into(),
         Arc::new(iphone.clone()),
-        names,
+        Found {
+            names,
+            behind: false,
+        },
         Arc::new(writer.desk.world.fake.clone()),
         move || leaving.load(Ordering::SeqCst),
         || NOW,
@@ -260,6 +263,39 @@ fn images_go_on_after_the_time_of_a_run() {
     let mut puts = phone.writer.puts();
     puts.sort();
     assert_eq!(puts, ["1", "2", "3"]);
+}
+
+#[test]
+fn the_app_puts_the_images_itself_while_the_system_would_wait() {
+    let phone = Closing::new();
+    phone.writer.seals_images(M1);
+    phone.app.told(Told::Left);
+    // iOS makes the deposit, and none of the parts it is given in the run.
+    phone.wakes();
+    assert_eq!(state(&phone.writer, M1), Some(MessageState::Waiting));
+    assert_eq!(phone.writer.said(M1), json!("waiting"));
+    assert_eq!(phone.writer.puts(), ["1", "2", "3"]);
+    // It was given each before the app began, and leaves them after.
+    let left = phone.iphone.left.lock().clone();
+    let left: Vec<_> = left.iter().map(|name| asks(name)).collect();
+    assert_eq!(left, ["1", "2", "3"]);
+    assert!(phone.iphone.asks().is_empty());
+}
+
+#[test]
+fn the_system_keeps_the_images_the_app_could_not_put() {
+    let phone = Closing::new();
+    phone.writer.seals_images(M1);
+    phone.app.told(Told::Left);
+    let told = phone.iphone.makes(phone.fake());
+    told.into_iter().for_each(|told| phone.app.told(told));
+    phone
+        .fake()
+        .serve(|_| Err(Failure(Cause::not_connected("no network"))));
+    phone.app.run(false);
+    let given = [("1", 0), ("2", 0), ("3", 0)].map(|(part, delay)| (part.to_string(), delay));
+    assert_eq!(phone.iphone.waits(), given);
+    assert!(phone.iphone.left.lock().is_empty());
 }
 
 #[test]
