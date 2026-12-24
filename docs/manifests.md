@@ -366,9 +366,10 @@ permissions of the read-only agent too.
 These four settings do not cover the tools of MCP servers. OpenCode runs
 those without asking, in every Chord permission mode, unless one of its
 permission rules says otherwise. To be asked, add a rule for each server
-to the same agent: the server's name followed by `_*`. Use `_` for each
-character of the name that is not a letter, a digit, `_` or `-`. For a
-server named `github`:
+to the same agent: the server's name followed by `_*`. In the name, put
+`_` for each character other than `A` to `Z`, `a` to `z`, `0` to `9`, `_`
+and `-`, as OpenCode does. A server named `café` becomes `caf_`, so its
+rule is for `caf__*`. For a server named `github`:
 
 ```json
 { "permission": { "github_*": "ask" } }
