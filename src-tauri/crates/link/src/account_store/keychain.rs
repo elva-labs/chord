@@ -102,14 +102,13 @@ impl<S: Keychain> Keychain for SystemOrFiles<S> {
     }
 
     fn delete(&self, name: &str) -> Result<(), KeychainError> {
-        let in_files = self.files.get(name)?.is_some();
-        // A locked system keychain does not keep the files' item in place.
-        if let Some(Err(error)) = self.system.as_ref().map(|system| system.delete(name)) {
-            if !in_files {
-                return Err(error);
-            }
-        }
-        self.files.delete(name)
+        // Either may hold it, so both are tried before one that fails is
+        // told of.
+        let in_system = match &self.system {
+            Some(system) => system.delete(name),
+            None => Ok(()),
+        };
+        self.files.delete(name).and(in_system)
     }
 
     fn item_limit(&self) -> usize {
@@ -683,6 +682,16 @@ mod system_or_files_tests {
         assert!(both.files.get("a").unwrap().is_none());
         both.delete("a").unwrap();
         assert_eq!(read("a"), None);
+
+        // Both places are tried, and one that fails is told of.
+        both.files.set("b", b"file").unwrap();
+        system.tamper("b", Some(b"system".to_vec()));
+        system.refuse(Some(KeychainError::Locked("locked".into())));
+        assert!(both.delete("b").is_err());
+        assert!(both.files.get("b").unwrap().is_none());
+        system.refuse(None);
+        both.delete("b").unwrap();
+        assert!(system.items().is_empty());
     }
 }
 
