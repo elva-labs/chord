@@ -307,7 +307,7 @@ fn finish(mut child: Child) {
 /// Whether the process has ended, leaving it unreaped where the system
 /// allows, so that what it started can still be reached through its group.
 #[cfg(unix)]
-fn ended(child: &mut Child) -> bool {
+pub(crate) fn ended(child: &mut Child) -> bool {
     // SAFETY: a zeroed siginfo is a valid one for waitid to fill, and
     // WNOWAIT leaves the child to be reaped by its wait.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -323,7 +323,7 @@ fn ended(child: &mut Child) -> bool {
 }
 
 #[cfg(not(unix))]
-fn ended(child: &mut Child) -> bool {
+pub(crate) fn ended(child: &mut Child) -> bool {
     !matches!(child.try_wait(), Ok(None))
 }
 
