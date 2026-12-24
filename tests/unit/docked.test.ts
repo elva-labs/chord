@@ -972,6 +972,72 @@ describe("a request asked before Chord restarted", () => {
     expect(keptDraft(conversation, request)).toEqual({ picked: [[]], own: [""] });
   });
 
+  it("takes no answer for a moment once another request is put in its place under its id", async () => {
+    const { handle } = await docked("Clean up");
+    const put = (command: string, mark?: string) =>
+      fake.emit(handle, {
+        type: "permissionAsked",
+        request: "p-1",
+        call: null,
+        parent: null,
+        tool: "Bash",
+        input: { command },
+        truncated: false,
+        description: null,
+        path: null,
+        readsOnly: false,
+        choices: [{ choice: "allow", remembers: null, message: false }, { choice: "deny", remembers: null, message: false }],
+        ...(mark === undefined ? {} : { mark }),
+      });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    put("ls", "m1");
+    flushSync();
+    vi.advanceTimersByTime(500);
+    flushSync();
+    // Told again as it was put, it is the same request.
+    put("ls", "m1");
+    flushSync();
+    expect(screen.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
+    screen.getByTestId("choice-allow").focus();
+    put("rm -rf build", "m2");
+    flushSync();
+    expect(screen.getByTestId("permission-object")).toHaveTextContent("rm -rf build");
+    expect(screen.getByTestId("choice-allow")).toHaveAttribute("aria-disabled", "true");
+    await fireEvent.click(screen.getByTestId("choice-allow"));
+    await fireEvent.keyDown(screen.getByTestId("choice-allow"), { key: "1" });
+    expect(answers()).toEqual([]);
+    vi.advanceTimersByTime(499);
+    flushSync();
+    expect(screen.getByTestId("choice-allow")).toHaveAttribute("aria-disabled", "true");
+    vi.advanceTimersByTime(1);
+    flushSync();
+    await fireEvent.click(screen.getByTestId("choice-allow"));
+    expect(answers()).toMatchObject([{ request: "p-1", choice: "allow" }]);
+  });
+
+  it("goes by the id alone where the core gives no mark", async () => {
+    const { handle } = await docked("Clean up");
+    const put = (question: string) =>
+      fake.emit(handle, {
+        type: "questionAsked",
+        request: "q-1",
+        call: null,
+        parent: null,
+        questions: [{ header: null, question, options: [], multiple: false, secret: false, other: true, optional: false }],
+      });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    put("The first?");
+    flushSync();
+    vi.advanceTimersByTime(500);
+    flushSync();
+    await fireEvent.input(screen.getByTestId("question-words"), { target: { value: "blue" } });
+    put("The first, again?");
+    flushSync();
+    expect(screen.getByTestId("question-words")).toHaveValue("blue");
+    await fireEvent.click(screen.getByTestId("question-send"));
+    expect(fake.calls.at(-1)).toEqual({ method: "reply", id: handle, request: "q-1", answers: [["blue"]] });
+  });
+
   for (const secret of [false, true])
     it(`starts empty for a question put in the place of ${secret ? "a secret one" : "another"} under its id`, async () => {
       const { session, handle, conversation } = await docked("Sign in");
