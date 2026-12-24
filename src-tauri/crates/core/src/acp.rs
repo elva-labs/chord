@@ -1160,6 +1160,7 @@ impl AcpDriver {
         self.told = Some(self.settings());
         if let Some(tools) = self.profile.own_tools.filter(|_| self.toolless) {
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: tools.without.to_string(),
             });
@@ -1227,6 +1228,7 @@ impl AcpDriver {
         match (current, standing, holds) {
             (Some(current), Some(standing), Some(holds)) if standing <= holds => {
                 out.events.push(Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: format!(
                         "{label} is in {} mode, not in {} mode, which Chord holds this session to, since {why}. It allows less, so the session goes on in it.",
@@ -1429,6 +1431,7 @@ impl AcpDriver {
             Why::Opening => {
                 if let Some(error) = error {
                     out.events.push(Event::Notice {
+                        reviewer_outage: None,
                         level: NoticeLevel::Warning,
                         message: format!(
                             "{label} did not take the {} Chord holds this session to: {}",
@@ -1468,6 +1471,7 @@ impl AcpDriver {
                 if let Some(error) = error {
                     self.unheld = true;
                     out.events.push(Event::Notice {
+                        reviewer_outage: None,
                         level: NoticeLevel::Warning,
                         message: format!(
                             "{label} could not be put back in the mode that keeps this session reading only: {}. Chord stopped the turn, and sends {label} nothing until reading only is turned off or it is back in that mode.",
@@ -1609,6 +1613,7 @@ impl AcpDriver {
                 out.again = Some(timeout);
                 out.writes.push(line);
                 out.events.push(Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: format!(
                         "Restoring required native mode {target:?}. Approvals are paused."
@@ -1626,6 +1631,7 @@ impl AcpDriver {
                         if let Some((line, _)) = self.set(Setting::Mode, held, Why::HeldBack) {
                             out.writes.push(line);
                             out.events.push(Event::Notice {
+                            reviewer_outage: None,
                             level: NoticeLevel::Warning,
                             message: format!(
                                 "{} left the mode that keeps this session reading only, so Chord puts it back.",
@@ -1689,6 +1695,7 @@ impl AcpDriver {
         if self.raised.as_deref() != Some(mode.id.as_ref()) {
             self.raised = Some(mode.id.to_string());
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: format!(
                     "{} switched itself to {} mode, which allows more than {} mode, which Chord holds this session to. Chord keeps {} mode for when the session goes on.",
@@ -1802,6 +1809,7 @@ impl AcpDriver {
             let mut events = vec![Event::ReadsOnly { on }];
             if on {
                 events.push(Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: format!(
                         "{label} offers no {mode:?} mode, so reading only holds only by refusing the edits it asks to make."
@@ -2048,6 +2056,7 @@ impl AcpDriver {
             && !guarded();
         if held && !self.unheld_told {
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: format!(
                     "The team's run holds handing the work over, and in this mode {} runs commands without asking, so Chord cannot hold a push back. Switch to a mode that asks first to have it held.",
@@ -2112,6 +2121,7 @@ impl AcpDriver {
         };
         if self.refusals > 1 {
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: format!(
                     "Chord turned down {} more requests of {}'s in this turn.",
@@ -2654,6 +2664,7 @@ impl AcpDriver {
         {
             call.warned_subagent = true;
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message:
                     "Chord did not approve this subagent. Its actions can run without asking Chord."
@@ -2778,6 +2789,7 @@ impl AcpDriver {
         out.writes.push(line);
         if self.refusals == 0 {
             out.events.push(Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: why,
             });

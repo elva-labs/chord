@@ -567,7 +567,13 @@ pub enum Event {
     /// Something the agent says that is neither an error nor part of a
     /// turn: that it fell back to another model, that its instructions are
     /// long, that something it uses is going away.
-    Notice { level: NoticeLevel, message: String },
+    Notice {
+        level: NoticeLevel,
+        message: String,
+        /// Stable across replay so a window can remember dismissing this outage.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reviewer_outage: Option<String>,
+    },
     /// An MCP server the agent uses needs the user to sign in to it again,
     /// which the window offers: `needed` until it is asked for with
     /// [`Control::SignIn`], `signingIn` while its page is out in the
@@ -4189,6 +4195,7 @@ impl Live {
         if let Some(why) = why {
             machine.tracker.observe(
                 Event::Notice {
+                    reviewer_outage: None,
                     level: NoticeLevel::Warning,
                     message: format!(
                         "The agent did not take the message into the running turn ({why}), so it waits for the turn to end."
@@ -6910,6 +6917,7 @@ fn settle(
             out.push(Event::Notice {
                 level: NoticeLevel::Warning,
                 message,
+                reviewer_outage: None,
             });
         }
         machine.wake_after_interrupt();

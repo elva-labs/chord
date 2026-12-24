@@ -206,6 +206,7 @@ pub(crate) fn warn(sessions: &Sessions, id: &str, message: String) {
             live.emit(&[Event::Notice {
                 level: NoticeLevel::Warning,
                 message,
+                reviewer_outage: None,
             }]);
         }
     }

@@ -32,6 +32,18 @@ pub(super) enum Review {
     Ask(String, Option<(Reviewed, Duration)>),
 }
 
+fn reviewer_outage() -> Event {
+    Event::Notice {
+        reviewer_outage: Some(uuid::Uuid::new_v4().to_string()),
+        level: NoticeLevel::Warning,
+        message: concat!(
+            "Auto is using rules only. No reviewer is available on this machine. ",
+            "Chord will ask about unfamiliar commands."
+        )
+        .into(),
+    }
+}
+
 impl AcpDriver {
     pub(super) fn open_reviews(&mut self, host: Arc<Host>, wake: Sender<Instant>) {
         self.desk.get_mut().open(host, wake);
@@ -187,17 +199,9 @@ impl AcpDriver {
         let now = (self.now)();
         let mut desk = self.desk.borrow_mut();
         let settled = self.settled.take();
-        let fallback = || Event::Notice {
-            level: NoticeLevel::Warning,
-            message: concat!(
-                "Auto is using rules only. No reviewer is available on this machine. ",
-                "Chord will ask about unfamiliar commands."
-            )
-            .into(),
-        };
         let (pin, news) = desk.selected(now, settled.as_ref().map(|s| &s.running.pin));
         if news {
-            out.events.push(fallback());
+            out.events.push(reviewer_outage());
         }
         if desk
             .reassessing
@@ -259,11 +263,12 @@ impl AcpDriver {
                     let why = crate::command_review::plain(&why.reason);
                     if desk.automatic() {
                         if desk.selected(now, None).1 {
-                            out.events.push(fallback());
+                            out.events.push(reviewer_outage());
                         }
                         desk.prepare();
                     } else if news {
                         out.events.push(Event::Notice {
+                            reviewer_outage: None,
                             level: NoticeLevel::Warning,
                             message: format!(
                                 "Auto's reviewer {} could not answer: {why}. Chord asks you instead and uses no other model.",

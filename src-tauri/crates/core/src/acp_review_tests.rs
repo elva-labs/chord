@@ -644,3 +644,23 @@ fn the_row_stops_saying_it_is_checked_however_the_review_ends() {
         assert_eq!(ends(&bench.driver.later()), 0, "{how}");
     }
 }
+
+#[test]
+fn an_outage_keeps_its_notice_id_across_reads_and_recovery_gets_a_new_one() {
+    let notice = reviewer_outage();
+    let first = serde_json::to_value(&notice).unwrap();
+    assert_eq!(first["type"], "notice");
+    assert!(first["reviewerOutage"].is_string());
+    assert_eq!(first, serde_json::to_value(&notice).unwrap());
+    let next = serde_json::to_value(reviewer_outage()).unwrap();
+    assert_ne!(first["reviewerOutage"], next["reviewerOutage"]);
+    let plain = Event::Notice {
+        level: NoticeLevel::Warning,
+        message: first["message"].as_str().unwrap().into(),
+        reviewer_outage: None,
+    };
+    assert!(serde_json::to_value(plain)
+        .unwrap()
+        .get("reviewerOutage")
+        .is_none());
+}
