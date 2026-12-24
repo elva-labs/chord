@@ -23,6 +23,8 @@ mod account_copy;
 mod android;
 #[cfg(target_os = "android")]
 mod background_android;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod bounded;
 pub mod conversation;
 pub mod edge;
 pub mod gate;
@@ -46,6 +48,10 @@ pub mod sessions;
 pub mod stage;
 #[cfg(target_os = "android")]
 mod stores_android;
+#[cfg(any(target_os = "ios", test))]
+mod uploads;
+#[cfg(target_os = "ios")]
+mod uploads_ios;
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -1176,6 +1182,7 @@ pub fn run() {
         .plugin(tauri_plugin_biometric::init())
         .plugin(ios::plugin())
         .plugin(ios::scanner())
+        .plugin(uploads_ios::plugin())
         .on_web_content_process_terminate(|page| {
             let _ = page.reload();
         });
@@ -1246,7 +1253,15 @@ pub fn run() {
             app.state::<sessions::Sessions>()
                 .mail
                 .hand_over_by(Box::new(background_android::mail));
+            #[cfg(target_os = "ios")]
+            if let Err(error) = uploads_ios::begin(app.handle()) {
+                eprintln!("chord-phone: iOS sends no messages by itself: {error}");
+            }
             let handle = app.handle().clone();
+            #[cfg(debug_assertions)]
+            if std::env::var_os(probe::CLOSED).is_some() {
+                return Ok(());
+            }
             std::thread::spawn(move || {
                 gate.start();
                 if let Ok(folder) = platform.no_backup_folder() {

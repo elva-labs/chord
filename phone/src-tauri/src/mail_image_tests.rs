@@ -407,3 +407,6 @@ fn a_computer_that_could_not_read_an_image_says_so() {
         json!({ M1: { "state": "refused", "sessionGone": false, "unreadable": true } })
     );
 }
+
+#[path = "uploads_tests.rs"]
+mod uploads_tests;

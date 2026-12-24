@@ -800,6 +800,7 @@ jobs:
       - run: npm ci
       - run: scripts/iphone-simulator.sh
       - run: scripts/iphone-storage.sh
+      - run: scripts/iphone-uploads.sh
 
   # The phone app on an Android emulator: a debug x86_64 APK installed on an
   # x86_64 image under KVM. Instrumentation tests exercise the notification
