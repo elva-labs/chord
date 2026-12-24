@@ -375,3 +375,83 @@ for (const [to, may, name, act] of [
     await expect.poll(async () => (await heard(page)).mail.filter((ask) => ask.ask === "seal").at(-1)?.machine).toBe(LAB);
   });
 }
+
+/** The session waits on `request`, put with a mark. */
+const asking = (request: IntegratedEventBody = ASKS_TO_RUN): FakeConversation => ({ snapshot: { ...relaySnapshot(), instance: "boot", state: "asking", requests: [{ ...request, mark: "mark-1" } as never] }, history: relayHistory() });
+const QUESTION = { type: "questionAsked", request: "q", call: null, parent: null, questions: [{ question: "Which end do I bound?", header: "Scope", multiple: false, secret: false, other: true, options: [] }] } as IntegratedEventBody;
+const SECRET = { type: "questionAsked", request: "q", call: null, parent: null, questions: [{ question: "What is the passphrase?", header: null, multiple: false, secret: true, other: true, options: [] }] } as IntegratedEventBody;
+const sent = (page: Page) => page.getByTestId("answer-standing");
+const seals = async (page: Page) => (await heard(page)).mail.flatMap((ask) => ask.ask === "seal" ? [ask] : []);
+
+test("an answer waits for the computer in the request's place, and can be changed", async ({ page }) => {
+  await open(page, asking());
+  await expect(page.getByTestId("choice-allow")).toBeVisible();
+  await setSessions(page, list(AWAY));
+  await page.clock.runFor(500);
+  await page.getByTestId("choice-allow").click();
+  await expect(sent(page)).toHaveText(/^\s*Sent, waits for studio\s*Change\s*$/);
+  await expect(page.getByTestId("answer-sent")).toContainText("Allow once cargo test -p chord-core relay::");
+  await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+  await expect(field(page)).toHaveCount(0);
+  expect(await seals(page)).toMatchObject([{ text: "", answer: { request: "r1", asked: "mark-1", instance: "boot", choice: "allow" } }]);
+  await shoot(page, "answer-away");
+  await setMail(page, "held");
+  await page.getByTestId("answer-change").click();
+  await expect(sent(page)).toHaveText("Taking back");
+  await setMail(page, "waiting");
+  await expect(page.getByTestId("choice-allow")).toBeVisible();
+  await expect(page.getByTestId("answer-sent")).toHaveCount(0);
+  await expect(page.getByTestId("dock-error")).toHaveCount(0);
+  await page.clock.runFor(500);
+  await page.getByTestId("choice-allowSession").click();
+  await expect(page.getByTestId("answer-sent")).toContainText("Allow for this session");
+  expect(await seals(page)).toHaveLength(2);
+});
+
+test("an answer goes on by itself once the computer is back", async ({ page }) => {
+  await open(page, asking());
+  await setSessions(page, list(AWAY));
+  await page.clock.runFor(500);
+  await setMail(page, "offline");
+  await page.getByTestId("choice-allow").click();
+  await page.clock.runFor(6000);
+  await expect(sent(page)).toHaveText(/^\s*Waits for internet\s*Change\s*$/);
+  await setSessions(page, list());
+  await expect(page.getByTestId("answer-sent")).toHaveCount(0);
+  await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+  await expect(field(page)).toBeVisible();
+  const answers = (await heard(page)).calls.filter(({ method }) => method === "integrated_answer");
+  expect(answers).toMatchObject([{ params: { request: "r1", mark: "mark-1", choice: "allow", signed: { from: "phone" } } }]);
+  await expect(page.getByTestId("answer-unused")).toHaveCount(0);
+});
+
+test("an answer whose moment passed is said quietly, until something is written", async ({ page }) => {
+  await open(page, asking(QUESTION));
+  await setSessions(page, list(AWAY));
+  await page.getByTestId("question-words").fill("Bound the host");
+  await page.clock.runFor(500);
+  await page.getByTestId("question-send").click();
+  await expect(sent(page)).toContainText("Sent, waits for studio");
+  await shoot(page, "answer-question");
+  await setMail(page, "waiting", "refused");
+  await page.clock.runFor(21_000);
+  await expect(page.getByTestId("answer-unused")).toHaveText("Your answer, Bound the host, came too late and was not used.");
+  await expect(field(page)).toHaveValue("Bound the host");
+  await expect(page.getByTestId("answer-sent")).toHaveCount(0);
+  await shoot(page, "answer-late");
+  await page.getByTestId("send").click();
+  await expect(page.getByTestId("answer-unused")).toHaveCount(0);
+});
+
+test("a secret answer waits for the computer, and says why", async ({ page }) => {
+  await open(page, asking(SECRET));
+  await setSessions(page, list(AWAY));
+  await expect(page.getByTestId("secret-away")).toHaveText("A secret answer is never left in your account. Answer when studio is back.");
+  await page.getByTestId("question-secret").fill("hunter2");
+  await page.clock.runFor(500);
+  await shoot(page, "answer-secret");
+  await page.getByTestId("question-send").click();
+  await expect(page.getByTestId("dock-error")).toContainText("Not sent.");
+  expect(await seals(page)).toEqual([]);
+  expect((await heard(page)).outgoing ?? "").not.toContain("hunter2");
+});

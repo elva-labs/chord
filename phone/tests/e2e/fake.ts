@@ -169,6 +169,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     const tellEvent = (event: IntegratedEventBody) => tellItem({ event: { ...event, id: "run-2" } });
     /** How the messages left in the account stand there. */
     const mailed: Record<string, MailState> = {};
+    /** Those of them that answer a request. */
+    const answers = new Set<string>();
     const requireOpen = () => {
       if (gate === "open") return;
       heard.refused += 1;
@@ -352,7 +354,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         };
         switch (ask.ask) {
           case "leaves": return true;
-          case "seal": requireOpen(); return { from: "phone", written: Math.floor(ask.written / 1000) };
+          case "seal": requireOpen(); if (ask.answer) answers.add(ask.message); return { from: "phone", written: Math.floor(ask.written / 1000) };
           case "said": return options.said ? Object.fromEntries(ask.messages.map((id) => [id, mailed[id] ??= options.said!])) : {};
           case "deposit": {
             const now = await answer();
@@ -363,7 +365,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             if (now !== "waiting") return now;
             return mailed[ask.message] === "taken" ? "taken" : (mailed[ask.message] = "taken-back");
           }
-          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false, ...(options.moved && mailed[id] === "refused" ? { moved: { to: options.moved.to } } : {}) }]));
+          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false, ...(answers.has(id) && mailed[id] === "refused" ? { requestOver: true } : {}), ...(options.moved && mailed[id] === "refused" ? { moved: { to: options.moved.to } } : {}) }]));
           case "onward": requireOpen(); return options.moved?.may ?? "gone";
           case "orphans": requireOpen(); return [];
           default: return null;
