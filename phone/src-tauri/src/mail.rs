@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edge::Failure;
 use crate::handover::{name, named, Beside, Folder, Stood};
-use crate::not_sent::{Plan, Told};
+use crate::not_sent::{Asks, Plan, Told};
 use crate::pairing::{Account, Pairing};
 
 /// The folder of the files, in the app's no-backup folder.
@@ -110,6 +110,12 @@ pub enum Ask {
         /// It has images.
         #[serde(default)]
         images: bool,
+        /// Some of those are here no more.
+        #[serde(default)]
+        missing: bool,
+        /// How often its words were sent on.
+        #[serde(default)]
+        hops: u32,
     },
     Deposit {
         message: String,
@@ -163,10 +169,66 @@ impl Ask {
     }
 }
 
+/// How often words are sent on by themselves, so that computers that each
+/// name the other do not pass them round for ever.
+const MOST_HOPS: u32 = 5;
+
+/// What decides whether a message goes on to the computer `to`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Further {
+    pub to: Id,
+    /// It has images.
+    pub images: bool,
+    /// Some of those are here no more.
+    pub missing: bool,
+    /// How often its words were sent on.
+    pub hops: u32,
+}
+
+impl Further {
+    /// Whether it goes nowhere, whatever the account says of the computer.
+    fn stays(&self) -> bool {
+        self.missing || self.hops >= MOST_HOPS
+    }
+
+    /// Whether it goes on, by what is `known` and what the account says of
+    /// the computer.
+    fn goes(
+        &self,
+        known: &Known,
+        says: &Result<Computer, chord_link::account_api::Error>,
+    ) -> Onward {
+        match says {
+            _ if self.stays() => Onward::CollectsNone,
+            Ok(Computer::Collects { images }) => {
+                let pictured = known.images && *images;
+                match known.on && (!self.images || pictured) {
+                    true => Onward::Collects,
+                    false => Onward::CollectsNone,
+                }
+            }
+            Ok(Computer::CollectsNone) => Onward::CollectsNone,
+            Ok(Computer::Gone) => Onward::Gone,
+            Ok(Computer::Withheld) | Err(_) => Onward::Later,
+        }
+    }
+}
+
+/// Whether the page would send a message on, asked while it may be closed.
+/// Nothing of what the account says is kept.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn onward(folder: &Folder, client: &Client, further: &Further) -> Onward {
+    if further.stays() {
+        return Onward::CollectsNone;
+    }
+    let says = account_mail::computer(client, &further.to);
+    further.goes(&Known::of(folder), &says)
+}
+
 /// Whether a message may be sent on to a computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Onward {
+pub enum Onward {
     /// The account holds such messages for it, and its certificate is
     /// verified.
     Collects,
@@ -195,6 +257,12 @@ struct Known {
 }
 
 impl Known {
+    fn of(folder: &Folder) -> Known {
+        let kept = folder.known();
+        kept.and_then(|kept| serde_json::from_slice(&kept).ok())
+            .unwrap_or_default()
+    }
+
     /// Whether a message to the computer is left in the account.
     fn leaves(&self, to: &Id, images: bool) -> bool {
         let one = self.on && self.collect.contains(to);
@@ -207,8 +275,8 @@ impl Known {
 pub type Later = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// Has the system look at a time for messages that were not sent, and take
-/// away the notices of others.
-pub type Looks = Box<dyn Fn(&Plan) + Send + Sync>;
+/// away the notices of others. Answers whether the system stored that.
+pub type Looks = Box<dyn Fn(&Plan) -> bool + Send + Sync>;
 
 /// The files, while the phone is in an account.
 #[derive(Default)]
@@ -218,8 +286,6 @@ pub struct Mail {
     /// The system did not store the last of what was asked of it.
     owed: AtomicBool,
     looks: OnceLock<Looks>,
-    /// When the system was last asked to look, by this process.
-    looks_at: Mutex<Option<Option<u64>>>,
 }
 
 /// The folder of the sealed messages in the no-backup folder `folder`.
@@ -251,36 +317,36 @@ impl Mail {
         let _ = self.looks.set(looks);
     }
 
-    /// Takes in the page's words as they are on the disk.
-    pub fn plan(&self, words: &str) {
-        let (Some(looks), Some(folder)) = (self.looks.get(), self.files()) else {
-            return;
+    /// What the user is told by, where the system can look.
+    fn told(&self) -> Option<(Told, impl Fn(&Plan) -> bool + '_)> {
+        let looks = self.looks.get()?;
+        Some((Told(self.files()?), |plan: &Plan| looks(plan)))
+    }
+
+    /// Runs `save`, which writes the page's words or reads them and answers
+    /// them as they are on the disk then, and takes in what `words` reads of
+    /// that.
+    pub fn saves<T, E>(
+        &self,
+        save: impl FnOnce() -> Result<T, E>,
+        words: impl FnOnce(&T) -> Option<serde_json::Value>,
+    ) -> Result<T, E> {
+        let Some((told, looks)) = self.told() else {
+            return save();
         };
-        let Some(words) = crate::outgoing::metadata(words) else {
-            return;
+        let looks: Asks = &looks;
+        let save = || {
+            let saved = save()?;
+            let words = words(&saved);
+            Ok((saved, words))
         };
-        let mut asked = self.looks_at.lock().unwrap_or_else(PoisonError::into_inner);
-        let plan = Told(folder).plan(&words);
-        if asked.replace(plan.next) != Some(plan.next) || !plan.withdraw.is_empty() {
-            looks(&plan);
-        }
+        told.save(save, now_millis(), looks)
     }
 
     /// The user sees that `ids` were not sent.
     fn seen(&self, ids: impl IntoIterator<Item = Id>) {
-        let (Some(looks), Some(folder)) = (self.looks.get(), self.files()) else {
-            return;
-        };
-        let mut asked = self.looks_at.lock().unwrap_or_else(PoisonError::into_inner);
-        let told = Told(folder);
-        let withdraw = told.seen(ids);
-        let next = told.next();
-        if asked.replace(next) != Some(next) || !withdraw.is_empty() {
-            looks(&Plan {
-                next,
-                withdraw,
-                ..Plan::default()
-            });
+        if let Some((told, looks)) = self.told() {
+            told.seen(ids, &looks);
         }
     }
 
@@ -292,6 +358,9 @@ impl Mail {
 
     /// Asks again for what the system did not store, while something waits.
     fn later_again(&self, now: u64) {
+        if let Some((told, looks)) = self.told() {
+            told.owes(&looks);
+        }
         let waits = || self.files().is_some_and(|folder| folder.waits(now));
         if self.owed.swap(false, Ordering::SeqCst) && waits() {
             self.later();
@@ -313,7 +382,6 @@ impl Mail {
     /// Writes nothing more until it is opened again.
     pub fn close(&self) {
         *self.folder() = None;
-        *self.looks_at.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Keeps which computers collect messages, and which of them also those
@@ -351,8 +419,7 @@ impl Mail {
 
     fn known(&self) -> Known {
         self.files()
-            .and_then(|folder| folder.known())
-            .and_then(|kept| serde_json::from_slice(&kept).ok())
+            .map(|folder| Known::of(&folder))
             .unwrap_or_default()
     }
 
@@ -363,44 +430,37 @@ impl Mail {
         }
     }
 
-    /// Whether a message, with `images` or without, may be sent on to
-    /// `machine`, as the account says
+    /// Whether a message may be sent on to `machine`, as the account says
     /// now. One that may be is known from then on to collect messages, and
     /// one that is gone no more.
-    fn onward(&self, account: &Account, machine: &str, images: bool) -> Onward {
+    fn onward(&self, account: &Account, machine: &str, of: impl FnOnce(Id) -> Further) -> Onward {
         let Ok(to) = machine.parse::<Id>() else {
             return Onward::Gone;
         };
-        match account_mail::computer(&account.client, &to) {
-            Ok(Computer::Collects { images: also }) => {
-                let mut known = self.known();
-                if !known.on {
-                    return Onward::CollectsNone;
-                }
-                let new = known.collect.insert(to);
-                let changed = match also {
+        let further = of(to);
+        if further.stays() {
+            return Onward::CollectsNone;
+        }
+        let says = account_mail::computer(&account.client, &to);
+        let before = self.known();
+        let mut known = before.clone();
+        match &says {
+            Ok(Computer::Collects { images }) if known.on => {
+                known.collect.insert(to);
+                match images {
                     true => known.collect_images.insert(to),
                     false => known.collect_images.remove(&to),
                 };
-                if new || changed {
-                    self.keep(&known);
-                }
-                match known.leaves(&to, images) {
-                    true => Onward::Collects,
-                    false => Onward::CollectsNone,
-                }
             }
-            Ok(Computer::CollectsNone) => Onward::CollectsNone,
-            Ok(Computer::Gone) => {
-                let mut known = self.known();
+            Ok(Computer::Gone) if known.collect.remove(&to) => {
                 known.collect_images.remove(&to);
-                if known.collect.remove(&to) {
-                    self.keep(&known);
-                }
-                Onward::Gone
             }
-            Ok(Computer::Withheld) | Err(_) => Onward::Later,
+            _ => {}
         }
+        if known != before {
+            self.keep(&known);
+        }
+        further.goes(&known, &says)
     }
 
     /// Forgets the messages `gone`.
@@ -580,9 +640,17 @@ impl Mail {
                     "written": ready.deposit.written,
                 })))
             }
-            Ask::Onward { machine, images } => {
-                serde_json::json!(self.onward(&account, &machine, images))
-            }
+            Ask::Onward {
+                machine,
+                images,
+                missing,
+                hops,
+            } => serde_json::json!(self.onward(&account, &machine, |to| Further {
+                to,
+                images,
+                missing,
+                hops,
+            })),
             Ask::Deposit { message } => {
                 let stood = self.of(&message, |folder, id| {
                     folder.deposit(id, &account.api.asking_once(), now)

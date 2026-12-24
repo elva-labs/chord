@@ -32,15 +32,18 @@ use tauri::Manager;
 // WorkManager also runs without an Activity or a relay connection.
 pub static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 
-use chord_link::account_inbox::{maintain_with_publish, receive, Delivery, Registration};
+use chord_link::account_inbox::{
+    maintain_with_publish, receive_keeping, Delivery, Registration, Sessions,
+};
 use jni::{
     jni_sig, jni_str,
     objects::{JObject, JString},
     EnvUnowned,
 };
-use std::{path::Path, sync::Arc};
+use std::{cell::RefCell, path::Path, sync::Arc};
 
-use crate::not_sent::{self, Plan, Tell, Told, Ways};
+use crate::mail::{Further, Onward};
+use crate::not_sent::{self, Plan, Says, Tell, Told, Unread, World};
 use chord_link::account_crypto::wire::Id;
 
 /// Called with application context alone, including after process death.
@@ -145,31 +148,27 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
                 )?;
                 return Ok(jni::sys::JNI_FALSE);
             }
-            let mail = Path::new(&messages.to_string()).to_path_buf();
-            let mail = NotSent::open(&account, &mail, stores);
-            if looks {
-                let Some((told, plan)) = mail.map(|mail| mail.look()) else {
-                    return Ok(jni::sys::JNI_FALSE);
-                };
-                if leaving() {
-                    return Ok(jni::sys::JNI_FALSE);
-                }
-                for actions in told {
-                    deliver(env, &worker, &actions)?;
-                }
-                asks(env, &app, &plan)?;
-                return Ok(jni::sys::JNI_FALSE);
-            }
+            let messages = Path::new(&messages.to_string()).to_path_buf();
+            let told = Told(crate::mail::folder(&messages));
             // A notice of a message has the message's id, not an event's.
-            if let Some(id) = id.filter(|id| mail.as_ref().is_some_and(|mail| mail.told.told(id))) {
-                let actions = mail.and_then(|mail| mail.again(&id));
-                if !leaving() {
-                    let gone = || serde_json::json!({ "cancel": [id], "clear": false });
-                    deliver(env, &worker, &actions.unwrap_or_else(gone))?;
-                }
-                return Ok(jni::sys::JNI_FALSE);
+            let of_message = id.filter(|id| told.told(id));
+            if looks || of_message.is_some() {
+                // The account is asked with its calls free, so that nothing
+                // the user does waits for it.
+                drop(lock);
+                let world = Beside::new(env, &app, &worker, &account, &messages, stores);
+                let again = match &of_message {
+                    Some(id) => told.again(id, &world),
+                    None => told.look(&world),
+                };
+                return Ok(again && !leaving());
             }
-            let mut delivery = receive(&account.client, id);
+            let env = RefCell::new(env);
+            let mut delivery = receive_keeping(&account.client, id, |said| {
+                let asks = |plan: &Plan| asks(&mut env.borrow_mut(), &app, plan).unwrap_or(false);
+                told.hear(said, crate::mail::now_millis(), &asks)
+            });
+            let env = env.into_inner();
             if let Some(app) = APP.get() {
                 delivery.suppress_visible(|machine, token, alert| {
                     app.try_state::<crate::Phone>().is_some_and(|p| p.gate.is_open())
@@ -186,10 +185,6 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
                 not_sent,
                 ..
             } = delivery;
-            let told = match (&mail, not_sent.is_empty()) {
-                (Some(mail), false) => mail.refused(&not_sent),
-                _ => vec![],
-            };
             if leaving() {
                 return Ok(jni::sys::JNI_FALSE);
             }
@@ -197,116 +192,146 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
                 "show":show, "cachedKind":cached_kind, "details":details, "update":id.filter(|_|details.is_some()),
                 "cancel":cancel, "clear":clear
             });
-            for actions in std::iter::once(actions).chain(told) {
-                deliver(env, &worker, &actions)?;
+            let actions = env.new_string(actions.to_string())?;
+            env.call_method(
+                &worker,
+                jni_str!("deliver"),
+                jni_sig!((java.lang.String)),
+                &[(&actions).into()],
+            )?;
+            if not_sent.is_empty() {
+                return Ok(retry);
             }
-            Ok(retry)
+            drop(lock);
+            let world = Beside::new(env, &app, &worker, &account, &messages, stores);
+            // Android was asked for another look, so this one is not run
+            // again.
+            told.look(&world);
+            Ok(retry && !leaving())
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
-/// Has the worker post and withdraw notices.
-fn deliver(
-    env: &mut jni::Env,
-    worker: &JObject,
-    actions: &serde_json::Value,
-) -> Result<(), jni::errors::Error> {
-    let actions = env.new_string(actions.to_string())?;
-    env.call_method(
-        worker,
-        jni_str!("deliver"),
-        jni_sig!((java.lang.String)),
-        &[(&actions).into()],
-    )?;
-    Ok(())
-}
-
-/// The messages that were not sent, for work beside the app.
-struct NotSent<'a> {
+/// What messages are looked at with, beside the app.
+struct Beside<'a, 'env, 'local> {
+    env: RefCell<&'a mut jni::Env<'env>>,
+    app: &'a JObject<'local>,
+    worker: &'a JObject<'local>,
     account: &'a crate::pairing::Account,
-    told: Told,
-    words: serde_json::Value,
+    /// The app's no-backup folder.
+    folder: &'a Path,
+    chain: Arc<crate::stores_android::Stores>,
 }
 
-impl<'a> NotSent<'a> {
-    fn open(
+impl<'a, 'env, 'local> Beside<'a, 'env, 'local> {
+    fn new(
+        env: &'a mut jni::Env<'env>,
+        app: &'a JObject<'local>,
+        worker: &'a JObject<'local>,
         account: &'a crate::pairing::Account,
-        folder: &Path,
+        folder: &'a Path,
         chain: Arc<crate::stores_android::Stores>,
-    ) -> Option<Self> {
-        let (held, _, _) = account.client.account_snapshot().ok()?;
-        let words = crate::outgoing::Words::new(0, *held.id(), folder.to_path_buf(), chain);
-        Some(Self {
+    ) -> Self {
+        Self {
+            env: RefCell::new(env),
+            app,
+            worker,
             account,
-            told: Told(crate::mail::folder(folder)),
-            words: words.peek()?,
-        })
+            folder,
+            chain,
+        }
     }
 
-    fn with<T>(&self, act: impl FnOnce(&Ways) -> T) -> T {
-        let client = &self.account.client;
-        act(&Ways {
-            stands: &|ids| chord_link::account_mail::stands(client, ids),
-            collects: &|to| {
-                matches!(
-                    chord_link::account_mail::computer(client, to),
-                    Ok(chord_link::account_mail::Computer::Collects { .. })
-                )
-            },
-            in_front: &|machine, token| {
-                APP.get().is_some_and(|app| {
-                    app.try_state::<crate::Phone>()
-                        .is_some_and(|phone| phone.gate.is_open())
-                        && (app.state::<crate::sessions::Sessions>().presence)
-                            .in_front(machine, token)
-                })
-            },
-        })
+    /// Whether the phone leaves the account, so that nothing is told.
+    fn leaving(&self) -> bool {
+        let store = &self.account.store;
+        crate::pairing::leaving(store.folder())
+            || store.phone_cancelling().unwrap_or(true)
+            || store.phone_unwiped().unwrap_or(true)
     }
 
-    fn look(&self) -> (Vec<serde_json::Value>, Plan) {
-        let now = crate::mail::now_millis();
-        let (told, plan) = self.with(|ways| self.told.look(&self.words, now, ways));
-        (self.shows(&told), plan)
-    }
-
-    fn refused(&self, said: &[chord_link::account_inbox::NotSent]) -> Vec<serde_json::Value> {
-        let told = self.with(|ways| self.told.refused(&self.words, said, ways));
-        self.shows(&told)
-    }
-
-    fn shows(&self, told: &[Tell]) -> Vec<serde_json::Value> {
-        let shows = told.iter().filter_map(|tell| {
-            let details = self.details(tell)?;
-            Some(serde_json::json!({
-                "show": [tell.id, not_sent::STANDS], "details": details, "cancel": [], "clear": false
-            }))
-        });
-        shows.collect()
-    }
-
-    /// What a notice that stands says, after the app was unlocked.
-    fn again(&self, id: &Id) -> Option<serde_json::Value> {
-        let details = self.details(&self.told.of(&self.words, id)?)?;
-        Some(serde_json::json!({
-            "update": id, "details": details, "cancel": [], "clear": false
-        }))
-    }
-
-    fn details(&self, tell: &Tell) -> Option<serde_json::Value> {
-        let client = &self.account.client;
-        let mut details =
-            chord_link::account_inbox::session_of(client, &tell.machine, &tell.token)?;
-        details["kind"] = "message".into();
-        details["text"] = not_sent::because(tell.why).into();
-        details["remaining"] = not_sent::STANDS.into();
-        Some(details)
+    fn tell(&self, actions: serde_json::Value) -> Result<bool, jni::errors::Error> {
+        let mut env = self.env.borrow_mut();
+        let actions = env.new_string(actions.to_string())?;
+        env.call_method(
+            self.worker,
+            jni_str!("tell"),
+            jni_sig!((java.lang.String) -> boolean),
+            &[(&actions).into()],
+        )?
+        .z()
     }
 }
 
-/// Has Android look at `plan`'s time, and take its notices away.
-fn asks(env: &mut jni::Env, app: &JObject, plan: &Plan) -> Result<(), jni::errors::Error> {
-    let at = plan.next.map_or(-1, |at| at as i64);
+impl World for Beside<'_, '_, '_> {
+    fn now(&self) -> u64 {
+        crate::mail::now_millis()
+    }
+
+    fn words(&self) -> Result<Option<serde_json::Value>, Unread> {
+        let (held, _, _) = (self.account.client.account_snapshot()).map_err(|_| Unread)?;
+        let chain = Arc::clone(&self.chain);
+        let words = crate::outgoing::Words::new(0, *held.id(), self.folder.to_path_buf(), chain);
+        words.peek().map_err(|_| Unread)
+    }
+
+    fn stands(
+        &self,
+        ids: &[Id],
+    ) -> Result<Vec<chord_link::account_mail::Stand>, chord_link::account_api::Error> {
+        chord_link::account_mail::stands(&self.account.client, ids)
+    }
+
+    fn onward(&self, further: &Further) -> Onward {
+        let folder = crate::mail::folder(self.folder);
+        crate::mail::onward(&folder, &self.account.client, further)
+    }
+
+    fn in_front(&self, machine: &str, token: &str) -> bool {
+        APP.get().is_some_and(|app| {
+            let phone = app.try_state::<crate::Phone>();
+            let presence = &app.state::<crate::sessions::Sessions>().presence;
+            phone.is_some_and(|phone| phone.gate.is_open()) && presence.in_front(machine, token)
+        })
+    }
+
+    fn says(&self, tells: &[Tell]) -> Vec<Says> {
+        let sessions = Sessions::read(&self.account.client);
+        let says = tells.iter().map(|tell| {
+            let Ok(sessions) = &sessions else {
+                return Says::Later;
+            };
+            let Some(mut says) = sessions.of(&tell.machine, &tell.token) else {
+                return Says::Unwanted;
+            };
+            says["kind"] = "message".into();
+            says["text"] = not_sent::because(tell.why).into();
+            Says::This(says)
+        });
+        says.collect()
+    }
+
+    fn show(&self, id: &Id, says: &serde_json::Value, left: u64, only: bool) -> bool {
+        let mut details = says.clone();
+        details["remaining"] = left.into();
+        let mut actions =
+            serde_json::json!({ "details": details, "update": id, "cancel": [], "clear": false });
+        if !only {
+            actions["show"] = serde_json::json!([id, left]);
+        }
+        !self.leaving() && self.tell(actions).unwrap_or(false)
+    }
+
+    fn asks(&self, plan: &Plan) -> bool {
+        !self.leaving() && asks(&mut self.env.borrow_mut(), self.app, plan).unwrap_or(false)
+    }
+}
+
+/// Has Android look at `plan`'s times, and take its notices away. Answers
+/// whether it stored that.
+fn asks(env: &mut jni::Env, app: &JObject, plan: &Plan) -> Result<bool, jni::errors::Error> {
+    let at = |at: Option<u64>| at.map_or(-1, |at| at as i64);
+    let times = plan.times.unwrap_or_default();
     let withdraw = env.new_string(serde_json::json!(plan.withdraw).to_string())?;
     in_class(
         env,
@@ -316,25 +341,26 @@ fn asks(env: &mut jni::Env, app: &JObject, plan: &Plan) -> Result<(), jni::error
             env.call_static_method(
                 class,
                 jni_str!("messages"),
-                jni_sig!((android.content.Context, long, boolean, java.lang.String)),
+                jni_sig!((android.content.Context, java.lang.String, boolean, long, long) -> boolean),
                 &[
                     app.into(),
-                    at.into(),
-                    plan.network.into(),
                     (&withdraw).into(),
+                    plan.times.is_some().into(),
+                    at(times.next).into(),
+                    at(times.online).into(),
                 ],
-            )?;
-            Ok(())
+            )?
+            .z()
         },
     )
 }
 
 /// The same from the app, as the page's words are saved.
-pub fn looks(plan: &Plan) {
-    let asked = in_kotlin(|env, app| asks(env, app, plan));
-    if let Err(error) = asked {
+pub fn looks(plan: &Plan) -> bool {
+    in_kotlin(|env, app| asks(env, app, plan)).unwrap_or_else(|error| {
         eprintln!("chord-phone: Android was not asked to look at messages: {error}");
-    }
+        false
+    })
 }
 
 /// How long one run hands messages over for. Android gives expedited work a
@@ -379,15 +405,17 @@ pub extern "system" fn Java_com_elvalabs_chord_MailWorker_run<'local>(
             };
             let now = crate::mail::now_millis();
             let more = folder.hand_over(&api.asking_once(), now, until, &mut stopped);
+            let mut looked = true;
             if folder.ended_here() && !crate::pairing::leaving(Path::new(&account)) {
-                let plan = Plan {
-                    next: Some(now),
-                    ..Plan::default()
+                let asks = RefCell::new(env);
+                let asks = |plan: &Plan| {
+                    crate::background_android::asks(&mut asks.borrow_mut(), &app, plan)
+                        .unwrap_or(false)
                 };
-                asks(env, &app, &plan)?;
+                looked = Told(Arc::clone(&folder)).look_at(now, &asks);
             }
             // The wipe deletes the files.
-            Ok(more && !crate::pairing::leaving(Path::new(&account)))
+            Ok((more || !looked) && !crate::pairing::leaving(Path::new(&account)))
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }

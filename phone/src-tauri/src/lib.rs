@@ -331,17 +331,16 @@ async fn outgoing(
         let mail = Arc::clone(&sessions.mail);
         let words = words.clone();
         return blocking("outgoing", move || {
-            gate.keep_outbox(account, &words)?;
-            mail.plan(&words);
+            let keep = || gate.keep_outbox(account, &words);
+            mail.saves(keep, |()| outgoing::metadata(&words))?;
             Ok(None)
         })
         .await;
     }
     guarded(&phone, "outgoing", || {
-        let words = phone.gate.outbox(account)?;
-        if let Some(words) = &words {
-            sessions.mail.plan(words);
-        }
+        let read = || phone.gate.outbox(account);
+        let saved = |words: &Option<String>| words.as_deref().and_then(outgoing::metadata);
+        let words = sessions.mail.saves(read, saved)?;
         if let Some(saved) = words.as_ref().and_then(|words| outgoing::metadata(words)) {
             if let Some(boxes) = saved["boxes"].as_array() {
                 for entry in boxes {

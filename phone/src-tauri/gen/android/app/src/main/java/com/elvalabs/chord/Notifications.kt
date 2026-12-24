@@ -8,7 +8,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.UserManager
+import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.Data
@@ -67,6 +69,9 @@ internal fun messagesRequest(at: Long, now: Long, network: Boolean): OneTimeWork
 
 private const val NOTICE = 312
 private const val MESSAGES = "messages"
+/** The look at those for which the account was not reached. */
+private const val MESSAGES_ONLINE = "messages-online"
+private const val UNTIL = "chord.until"
 private const val WINDOW_MS = 900_000L
 
 // The provider passes application data only. Wire ids are 16 bytes of
@@ -78,6 +83,11 @@ internal fun wakeId(data: Map<String, String>): String? =
 // must retry the job instead of retiring the existing refresh schedule.
 internal fun resolveAddress(provider: () -> String?): String? =
     try { provider() } catch (_: Exception) { "" }
+
+/** How long a notice still stands at `now` that goes at `until`. A notice
+    posted anew counts from then. Null for one that does not say. */
+internal fun left(until: Long, now: Long): Long? =
+    if (until == 0L) null else (until - now).coerceAtLeast(1L)
 
 internal fun refreshDelay(seconds: Long): Long =
     (seconds - minOf(seconds / 10, 86400L)).coerceAtLeast(1L)
@@ -117,16 +127,27 @@ internal object Notifications {
         WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, work.build())
     }
 
-    /** Has the messages looked at at `at`, or never where that is negative,
-        and takes away the notices of `withdraw`. */
-    @JvmStatic fun messages(context: Context, at: Long, network: Boolean, withdraw: String) {
+    /** Takes away the notices of `withdraw`, and where `times` says so has
+        the messages looked at at `at`, and at `online` once there is a
+        network, or never where one is negative. Answers whether Android
+        stored that. Nothing is thrown into the caller. Never called on the
+        main thread. */
+    @JvmStatic fun messages(context: Context, withdraw: String, times: Boolean, at: Long, online: Long): Boolean = try {
         val app = context.applicationContext
         val manager = app.getSystemService(NotificationManager::class.java)
         val gone = JSONArray(withdraw)
         for (i in 0 until gone.length()) manager.cancel(gone.getString(i), NOTICE)
+        !times || listOf(looks(app, MESSAGES, at, false), looks(app, MESSAGES_ONLINE, online, true)).all { it }
+    } catch (failure: Exception) {
+        Log.w("chord-phone", "Android did not take what it was asked of messages: ${failure.javaClass.name}")
+        false
+    }
+
+    private fun looks(app: Context, name: String, at: Long, network: Boolean): Boolean = stored({ Log.w("chord-phone", it) }) {
         val queue = WorkManager.getInstance(app)
-        if (at < 0) queue.cancelUniqueWork(MESSAGES)
-        else queue.enqueueUniqueWork(MESSAGES, ExistingWorkPolicy.REPLACE, messagesRequest(at, System.currentTimeMillis(), network))
+        val asked = if (at < 0) queue.cancelUniqueWork(name)
+            else queue.enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, messagesRequest(at, System.currentTimeMillis(), network))
+        asked.result
     }
 
     @Volatile var unlocked = false
@@ -138,7 +159,9 @@ internal object Notifications {
         manager.activeNotifications.filter { it.id == NOTICE }.forEach {
             if (locked) {
                 val hidden = it.notification.publicVersion ?: return@forEach
-                manager.notify(it.tag, NOTICE, hidden)
+                val left = left(hidden.extras.getLong(UNTIL), System.currentTimeMillis())
+                manager.notify(it.tag, NOTICE, if (left == null) hidden
+                    else Notification.Builder.recoverBuilder(app, hidden).setTimeoutAfter(left).build())
             } else receive(app, mapOf("id" to it.tag))
         }
     }
@@ -161,6 +184,7 @@ internal object Notifications {
             queue.cancelUniqueWork("push-now")
             queue.cancelUniqueWork("push-refresh")
             queue.cancelUniqueWork(MESSAGES)
+            queue.cancelUniqueWork(MESSAGES_ONLINE)
             Mailing.stop(app)
             clearNotices(app)
         } else {
@@ -231,6 +255,15 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
     fun deliver(actions: String) {
         notices.deliver(actions, stopped = isStopped)
     }
+
+    /** Shows a notice of a message. Answers whether that is done, which it
+        also is where the user blocks it. */
+    fun tell(actions: String): Boolean = try {
+        !isStopped && run { notices.deliver(actions); true }
+    } catch (failure: Exception) {
+        Log.w("chord-phone", "Android did not take a notice: ${failure.javaClass.name}")
+        false
+    }
 }
 
 internal class Notices(private val app: Context) {
@@ -279,7 +312,8 @@ internal class Notices(private val app: Context) {
             Intent(app, MainActivity::class.java).setAction("chord.open").setIdentifier(id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val timeout = (show?.getLong(1) ?: details!!.getLong("remaining")) * 1000
-        fun base() = notice(kind).setContentIntent(tap).setAutoCancel(true).setTimeoutAfter(timeout)
+        val until = Bundle().apply { putLong(UNTIL, System.currentTimeMillis() + timeout) }
+        fun base() = notice(kind).setContentIntent(tap).setAutoCancel(true).setTimeoutAfter(timeout).addExtras(until)
             .setAllowSystemGeneratedContextualActions(false)
             .addAction(Notification.Action.Builder(null, "Open", tap).build())
         val hidden = base().setContentText("A session needs you").build()

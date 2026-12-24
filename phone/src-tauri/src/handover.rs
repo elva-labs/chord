@@ -298,7 +298,7 @@ pub struct Folder {
     /// being left there.
     missing: Mutex<BTreeMap<Id, BTreeSet<u32>>>,
     /// Held while what the user was told is read and changed.
-    telling: Mutex<()>,
+    telling: Mutex<crate::not_sent::Asked>,
 }
 
 static FOLDERS: Mutex<BTreeMap<PathBuf, Weak<Folder>>> = Mutex::new(BTreeMap::new());
@@ -351,7 +351,7 @@ impl Folder {
         self.put(TOLD, told)
     }
 
-    pub fn telling(&self) -> parking_lot::MutexGuard<'_, ()> {
+    pub fn telling(&self) -> parking_lot::MutexGuard<'_, crate::not_sent::Asked> {
         self.telling.lock()
     }
 
@@ -367,9 +367,9 @@ impl Folder {
         self.sealed().iter().any(ended)
     }
 
-    /// Whether the account may have the message by what is known here.
-    pub fn may_have_left(&self, id: &Id) -> bool {
-        self.has(id) && self.mark(id).tried
+    /// Whether the account may have the message, where it is sealed here.
+    pub fn may_have_left(&self, id: &Id) -> Option<bool> {
+        self.has(id).then(|| self.mark(id).tried)
     }
 
     /// Whole or not at all, whenever the process ends. The caller holds

@@ -62,6 +62,12 @@ class NotificationsTest {
         assertNull(wakeId(mapOf("id" to "messages")))
     }
 
+    @Test fun aNoticePostedAnewKeepsTheTimeItGoes() {
+        assertEquals(40_000L, left(100_000, 60_000))
+        assertEquals(1L, left(100_000, 200_000))
+        assertNull(left(0, 60_000))
+    }
+
     @Test fun onlyOneCanonicalWireIdReachesWorkManager() {
         val id = "AQEBAQEBAQEBAQEBAQEBAQ"
         assertEquals(id, wakeId(mapOf("id" to id)))
