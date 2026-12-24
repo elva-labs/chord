@@ -282,7 +282,11 @@ pub struct Hooks {
 /// stood by every save, until a change names the entry again, sets the
 /// choice to something else, sets the setting, or replaces the field it
 /// belongs to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// An entry about the permission reviewers may hold a key written in the
+/// wrong place. Serialized, as the windows and other machines are sent it,
+/// it is null.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct UnreadEntry {
     /// The field of the file it is in, as the file spells it.
     pub field: String,
@@ -297,8 +301,42 @@ pub struct UnreadEntry {
     pub entry: Value,
     /// Where it stands in the field's list, for an entry of a list: an
     /// agent, whose name is its title.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub at: Option<usize>,
+}
+
+impl UnreadEntry {
+    fn is_withheld(&self) -> bool {
+        matches!(self.field.as_str(), "reviewer" | "reviewerServices")
+    }
+}
+
+impl Serialize for UnreadEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Told<'a> {
+            field: &'a str,
+            section: &'a str,
+            name: &'a str,
+            reason: &'a str,
+            entry: &'a Value,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            at: Option<usize>,
+        }
+        Told {
+            field: &self.field,
+            section: &self.section,
+            name: &self.name,
+            reason: &self.reason,
+            entry: if self.is_withheld() {
+                &Value::Null
+            } else {
+                &self.entry
+            },
+            at: self.at,
+        }
+        .serialize(serializer)
+    }
 }
 
 /// What the user last chose for one harness's sessions, each left out where
@@ -1986,8 +2024,8 @@ fn set_field(
             mend(&before, settings, "hooks");
         }
         "reviewer" => {
-            let pin: Option<crate::reviewer::Pin> =
-                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            let pin: Option<crate::reviewer::Pin> = serde_json::from_value(value.clone())
+                .map_err(|_| "the reviewer is a route, an account, a model and a binding")?;
             if let Some(pin) = &pin {
                 pin.check()?;
             }
@@ -2287,6 +2325,8 @@ fn handed_over(registry: &crate::adapter::Registry, held: &Value) -> Result<Sett
         let carried: Vec<UnreadEntry> = entries
             .into_iter()
             .filter_map(|entry| serde_json::from_value::<UnreadEntry>(entry).ok())
+            // The window was not told what these hold.
+            .filter(|entry| !entry.is_withheld())
             .filter(|entry| !holds(&settings, entry) || is_choice(entry))
             .filter(|entry| {
                 !own.iter().any(|own| {
