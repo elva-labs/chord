@@ -227,16 +227,17 @@ test("an answer refused straight since the request was over is said to be late",
 });
 
 test("another answer of the same request makes this one late, unless the computer used it", async () => {
-  for (const state of [undefined, "given"]) {
+  for (const [state, choice] of [[undefined, "deny"], [undefined, "allow"], ["given", "allow"]]) {
     const it = await world();
     const talk = await it.open();
     it.direct = () => new Promise(() => {});
     void talk.answer("r1", "allow");
     await settle();
     if (state) it.states[box().answers.list[0].id] = state;
-    it.fake.tellItem({ event: { id: "r", type: "answered", request: "r1", choice: "deny", answers: null, message: null } });
+    it.fake.tellItem({ event: { id: "r", type: "answered", request: "r1", choice, answers: null, message: null } as never });
     await settle();
     expect(box().answers.list).toEqual([]);
+    // Another device may have picked the same.
     expect(box().answers.unused).toHaveLength(state ? 0 : 1);
     clearOutboxes();
   }
@@ -590,4 +591,25 @@ test("an answer an app left behind may have gone straight, unless the disk says 
     expect(box().answers.list.map((each) => box().answers.standing(each).at)).toEqual(said === undefined ? ["unsure"] : []);
     clearOutboxes();
   }
+});
+
+test("an answer taken back in the account whose direct copy was used is said to be used", async () => {
+  const it = await world();
+  const talk = await it.open();
+  let took = () => {};
+  it.direct = () => new Promise((resolve) => { took = () => resolve(null); });
+  void talk.answer("r1", "allow");
+  await settle();
+  const [{ id }] = box().answers.list;
+  it.fake.answerCall("integrated_withdraw", () => { it.states[id] = "given"; throw { message: "that answer was used already", refused: true }; });
+  box().answers.change(id);
+  await settle(100);
+  expect(it.held[id].state).toBe("taken-back");
+  expect(box().answers.list).toEqual([]);
+  expect(box().answers.unused).toEqual([{ id, label: "Allow once", why: "used" }]);
+  // It takes no other answer, and the late reply changes nothing.
+  expect(talk.conversation.open[0].answering).toBe(true);
+  took();
+  await settle(100);
+  expect(box().answers.unused).toHaveLength(1);
 });

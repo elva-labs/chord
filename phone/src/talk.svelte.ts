@@ -55,12 +55,6 @@ async function evidence(params: Record<string, unknown>, reply: boolean, secrets
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** Whether the request was answered with just what `given` says. */
-function says(given: Given, told: { choice: PermissionChoice; answers: (string[] | null)[] | null; message: string | null }): boolean {
-  if (!("answers" in given)) return given.choice === told.choice && (given.message ?? "") === (told.message ?? "");
-  return given.answers === null ? told.choice === "deny" && told.answers === null : JSON.stringify(given.answers) === JSON.stringify(told.answers);
-}
-
 /** Where reading the conversation stands. */
 export type Phase = "reading" | "open" | "failed";
 
@@ -463,11 +457,11 @@ export class Talk {
       void this.#readAgain();
     }
     if (body.type === "turnEnded" && event.id === this.run) this.#stopping = null;
-    const sent = (body.type === "answered" || body.type === "withdrawn") && this.#outbox.answers.list.find((answer) => answer.request === body.request && answer.run === event.id);
-    if (sent) {
-      // Another device may have answered the same request.
-      if (body.type === "answered" && says(sent.given, body)) this.#outbox.answers.done(sent);
-      else void this.#outbox.answers.check([sent], () => true);
+    if (body.type === "answered" || body.type === "withdrawn") {
+      // Another device may have answered the same request, and with the same
+      // choice, so the computer is asked for each answer by its own id.
+      const sent = this.#outbox.answers.list.filter((answer) => answer.request === body.request && answer.run === event.id);
+      if (sent.length > 0) void this.#outbox.answers.check(sent, () => true);
     }
     if (body.type === "permissionAsked" || body.type === "questionAsked") {
       const before = this.#outbox.answers.list.find((answer) => answer.request === body.request && answer.mark !== body.mark);

@@ -23,6 +23,9 @@ export interface FakeConversation {
   holdSends?: boolean;
   /** The link disappears before a send is acknowledged. */
   loseReply?: boolean;
+  /** The link disappears once the agent has an answer, before the phone
+      hears so. */
+  loseAnswer?: boolean;
   /** Why the machine refuses to withdraw a message. */
   withdrawError?: string;
   /** Why the machine refuses a send, where it does. */
@@ -171,6 +174,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     const mailed: Record<string, MailState> = {};
     /** Those of them that answer a request. */
     const answers = new Set<string>();
+    /** Those the machine used. */
+    const used = new Set<string>();
     const requireOpen = () => {
       if (gate === "open") return;
       heard.refused += 1;
@@ -206,6 +211,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if (followed.snapshot === null) throw notRunning;
           if (params.run !== followed.snapshot.run) throw { message: "The session has started again since." };
           followed.snapshot.requests = followed.snapshot.requests.filter((ask) => ask.request !== params.request);
+          if (params.answer) used.add(params.answer as string);
+          if (followed.loseAnswer) throw { message: "The connection closed.", unsure: true };
           tellEvent({ type: "answered", request: params.request, choice: params.choice ?? "allow", answers: params.answers ?? null, message: params.message ?? null } as IntegratedEventBody);
           return null;
         }
@@ -249,7 +256,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           });
           return null;
         }
+        case "integrated_taken":
+          return { states: Object.fromEntries((params.messages as string[]).filter((id) => used.has(id)).map((id) => [id, "given"])) };
         case "integrated_withdraw":
+          if (used.has(params.message as string)) throw { message: "that answer was used already", refused: true };
           if (followed.withdrawError !== undefined) throw { message: followed.withdrawError, refused: true };
           tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });
           return null;

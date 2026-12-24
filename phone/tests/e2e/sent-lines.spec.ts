@@ -480,3 +480,21 @@ test("a question put again in place starts empty", async ({ page }) => {
   await tellEvent(page, { ...QUESTION, mark: "mark-2" } as IntegratedEventBody);
   await expect(page.getByTestId("question-words")).toHaveValue("");
 });
+
+test("an answer taken back after the computer used it is said to be used", async ({ page }) => {
+  await open(page, { ...asking(), loseAnswer: true });
+  await page.clock.runFor(500);
+  await page.getByTestId("choice-allow").click();
+  await expect.poll(async () => (await heard(page)).calls.filter(({ method }) => method === "integrated_answer").length).toBe(1);
+  await setSessions(page, list(AWAY));
+  await page.getByTestId("answer-change").click();
+  await expect(sent(page)).toHaveCount(1);
+  await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+  await setSessions(page, list());
+  // What the phone missed is told as it follows again.
+  await tellEvent(page, { type: "answered", request: "r1", choice: "allow", answers: null, message: null } as IntegratedEventBody);
+  await page.clock.runFor(8000);
+  await expect(page.getByTestId("answer-unused")).toHaveText("Your answer, Allow once, had already been used.");
+  await expect(page.getByTestId("answer-sent")).toHaveCount(0);
+  await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+});
