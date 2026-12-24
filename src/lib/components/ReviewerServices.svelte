@@ -89,7 +89,7 @@
     e.preventDefault();
     if (blocked) return;
     submitting = true;
-    await page.refresh(write, true);
+    await page.refresh(write, "service");
     if (!page.serviceError || (!page.readError && editing && !page.services.some(s => s.id === editing!.id))) await close();
     else field?.focus();
     submitting = false;

@@ -113,12 +113,14 @@ export function current(status: ReviewerStatus, services: ListedReviewer[] = [])
   const route = pin && status.routes.find(r => sameLogin(r, pin));
   const changed = pin && route && (pin.binding ?? null) !== route.binding;
   const failure = changed ? "changed" : pause?.failure ?? (pin && route?.limited.includes(pin.model) ? "limited" : route?.failure);
-  const reason = changed ? "This route has changed." : pause ? "Paused. " + pause.reason :
+  const timeout = auto && automatic.reason === "The preferred hosted reviewer timed out.";
+  const reason = timeout && failure === "timedOut" ? "" : changed ? "This route has changed." : pause ? "Paused. " + pause.reason :
     pin && !route ? "This route is no longer available." : route?.unavailable ?? "";
   const advice = failure === "changed" ? "Choose the reviewer again." :
     failure === "signedOut" ? (pin?.route.startsWith("service:") ? "Edit the endpoint and enter its key." : "Sign in and refresh.") :
     failure === "limited" ? "Usage limit reached. Wait for it to reset." :
     failure === "offline" ? "Reconnect and refresh." :
+    timeout ? "Wait for the pause to end or choose another reviewer." :
     pause ? "Check the route and try again." : reason ? "Check the route or choose another reviewer." : "";
   const name = pin ? [route ? loginName(route) : [pin.route, pin.account].filter(Boolean).join(" · "), pin.model].join(" · ") : "";
   const active = !!pin && !reason && !failure && (!auto || !!automatic.pin);
@@ -148,38 +150,54 @@ export class Reviewers {
 
   constructor(readonly project: string) {}
 
-  async refresh(write?: () => Promise<unknown>, service = false) {
+  private routes: ReviewerRoute[] = [];
+  private generation = 0;
+
+  async refresh(write?: () => Promise<unknown>, source: "page" | "service" | "existing" | "poll" = "page") {
     if (this.busy) return false;
-    this.busy = true;
-    this.saving = !!write;
-    this.error = this.serviceError = "";
+    const generation = ++this.generation;
+    // A provider scan must not hold up the next withdrawal. A later write
+    // supersedes any scan that was still reading the previous settings.
+    if (source !== "poll") {
+      this.busy = true;
+      this.saving = !!write;
+      this.error = this.serviceError = "";
+    }
     try {
       if (write) await write();
     } catch (e) {
-      this[service ? "serviceError" : "error"] = e instanceof Error ? e.message : String(e);
+      this[source === "service" ? "serviceError" : "error"] = e instanceof Error ? e.message : String(e);
     }
     try {
-      const status = await readStatus(this.project);
+      const cached = source === "existing" && !this.error;
+      const status = await readStatus(this.project, cached);
+      if (generation !== this.generation) return false;
       this.unsupported = !status.supported || !status.hosted || !status.inactive;
       if (status.supported && !this.unsupported) {
-        this.status = status;
-        if (!status.pending) {
-          const rows = hostedAccounts(status);
-          const position = (r: HostedAccount) => {
-            const index = this.rows.findIndex(old => sameLogin(old, r));
-            return index < 0 ? this.rows.length : index;
-          };
-          this.rows = rows.sort((a, b) => position(a) - position(b));
-          this.services = await core().reviewerServices(this.project);
+        if (!status.pending && !cached) {
+          const services = await core().reviewerServices(this.project);
+          if (generation !== this.generation) return false;
+          this.services = services;
         }
+        this.status = status;
+        // Pending discovery still returns the exact saved permissions.
+        // Keep the last listing for the labels, never for the switch state.
+        if (!status.pending) this.routes = status.routes;
+        const rows = hostedAccounts({ ...status, routes: this.routes });
+        const position = (r: HostedAccount) => {
+          const index = this.rows.findIndex(old => sameLogin(old, r));
+          return index < 0 ? this.rows.length : index;
+        };
+        this.rows = rows.sort((a, b) => position(a) - position(b));
       }
       this.readError = "";
     } catch {
+      if (generation !== this.generation) return false;
       this.readError = hostOf(this.project)
         ? "Can't reach this machine. Check the connection and click Refresh."
         : "Couldn't check reviewers. Click Refresh to try again.";
     } finally {
-      this.busy = this.saving = false;
+      if (generation === this.generation) this.busy = this.saving = false;
     }
     return !this.serviceError && !this.error && !this.readError && !this.unsupported;
   }

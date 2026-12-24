@@ -55,7 +55,7 @@ it("reads the remote again even when key cleanup fails after a write", async () 
   const reviewerStatus = vi.fn(async () => status);
   window.__CHORD_CORE__ = { reviewerStatus, reviewerServices } as unknown as Core;
   const page = new Reviewers(remote);
-  await page.refresh(async () => { throw new Error("Delete the item by hand."); }, true);
+  await page.refresh(async () => { throw new Error("Delete the item by hand."); }, "service");
   expect(page.serviceError).toBe("Delete the item by hand.");
   expect(reviewerServices).toHaveBeenCalledWith(remote);
   expect(reviewerStatus).toHaveBeenCalledWith(remote);
@@ -97,4 +97,26 @@ it("keeps an unknown result unknown until a retry has actually read the settings
   resume();
   await retry;
   expect(page.readError).toBe("");
+});
+
+it("a late scan cannot restore a permission withdrawn while it was running", async () => {
+  const grant = route.grant!;
+  const before = { ...status, choice: { kind: "automatic" as const }, hosted: [grant] };
+  const pending = { ...before, pending: true, routes: [], inactive: [grant] };
+  let resume!: () => void;
+  const wait = new Promise<void>(resolve => resume = resolve);
+  const reviewerStatus = vi.fn().mockResolvedValueOnce(before).mockResolvedValueOnce(pending)
+    .mockImplementationOnce(async () => { await wait; return before; })
+    .mockResolvedValueOnce({ ...pending, hosted: [], inactive: [] });
+  window.__CHORD_CORE__ = { reviewerStatus, reviewerServices: async () => [] } as unknown as Core;
+  const page = new Reviewers("");
+  await page.refresh();
+  await page.refresh(async () => {}, "existing");
+  const scan = page.refresh(undefined, "poll");
+  await page.refresh(async () => {}, "existing");
+  expect(reviewerStatus).toHaveBeenLastCalledWith("", { cached: true });
+  resume();
+  await scan;
+  expect(page.status?.hosted).toEqual([]);
+  expect(page.rows[0]).toMatchObject({ label: "Lab", order: null });
 });

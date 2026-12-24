@@ -13,15 +13,16 @@
   let status = $derived(page.status?.pending ? null : page.status);
   $effect(() => {
     if (!page.status?.pending || page.busy || page.readError) return;
-    const retry = setTimeout(() => void page.refresh(), 1000);
+    const retry = setTimeout(() => void page.refresh(undefined, "poll"), 1000);
     return () => clearTimeout(retry);
   });
   let routes = $derived(status?.routes ?? []);
   let unknown = $derived(!!page.readError);
   let progress = $derived(unknown && !page.busy ? "Unknown" : page.saving ? "Saving…" : "Checking reviewers…");
   let now = $derived(status && !unknown && !page.saving ? current(status, page.services) : null);
-  let choice = $derived(status?.choice);
   let hosted = $derived(page.rows);
+  let automatic = $derived(page.status?.choice.kind === "automatic" && (!!status || hosted.length > 0));
+  let choice = $derived(status?.choice);
   let mode = $state<"rules" | "automatic" | null>(null);
   let accountsBlocked = $derived(page.busy || !!page.readError);
   let manual = $state(false);
@@ -31,7 +32,7 @@
   let named = $derived(routes.find(r => id(r) === routeId));
   let candidate = $derived(manual && named && model.trim() ? modelPin(named, model.trim()) : pending);
   let recipient = $derived(candidate && routes.find(r => sameLogin(r, candidate!) && r.binding === candidate!.binding));
-  let selected = $derived(unknown || !status ? "" : mode ?? (manual ? "manual" : pending ? id(pending, pending.model) :
+  let selected = $derived(unknown ? "" : !status ? (automatic ? "automatic" : "") : mode ?? (manual ? "manual" : pending ? id(pending, pending.model) :
     choice?.kind === "pinned" ? id(choice.pin, choice.pin.model) : choice?.kind));
   let missing = $derived(choice?.kind === "pinned" && now?.pin && (!now.route?.models.includes(now.pin.model) || now.changed));
 
@@ -74,7 +75,7 @@
   // A refresh may replace the login behind an otherwise identical switch.
   let pressed: typeof status | undefined;
   function guardPress(event: MouseEvent) {
-    if (pressed !== undefined && pressed !== status) {
+    if (pressed !== undefined && pressed !== page.status) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -82,14 +83,15 @@
   }
 
   async function account(route: HostedAccount, move: "toggle" | number, button?: HTMLButtonElement) {
-    if (!status || accountsBlocked) return;
+    if (!page.status || accountsBlocked) return;
     const index = hosted.indexOf(route);
     const insert = hosted.slice(0, index).filter(row => row.order !== null).length;
-    const change = accountChange(status.hosted, route, move, insert);
+    const change = accountChange(page.status.hosted, route, move, insert);
     const neighbor = move !== "toggle" && hosted.find(r => r.order === route.order! + move);
     const focused = button ?? document.activeElement;
     const toggle = focused?.closest(".account")?.querySelector<HTMLButtonElement>('[role="switch"]');
-    const saved = await page.refresh(() => core().reviewerConfigure(project, change));
+    const saved = await page.refresh(() => core().reviewerConfigure(project, change),
+      route.order === null ? "page" : "existing");
     if (saved && neighbor) {
       const rows = [...page.rows];
       const a = rows.findIndex(r => sameLogin(r, route));
@@ -115,7 +117,7 @@
       <label for="auto-reviewer"><strong>Auto reviewer</strong></label>
       <select class="s-sel" id="auto-reviewer" data-testid="reviewer-choice" bind:this={picker}
         value={selected} disabled={!status || page.busy || !!page.readError} onchange={e => pick(e.currentTarget.value)}>
-        {#if !status || unknown}<option value="">{progress}</option>{/if}
+        {#if (!status && !automatic) || unknown}<option value="">{progress}</option>{/if}
         <option value="automatic">Automatic · Local first</option>
         <option value="rules">Rules only</option>
         {#if missing && now?.pin}<option disabled value={id(now.pin, now.pin.model)}>{now.name}</option>{/if}
@@ -159,8 +161,8 @@
       <button class="s-btn" aria-describedby={recipient ? "reviewer-disclosure" : undefined} disabled={!candidate || !recipient || page.busy || !!page.readError}
         onclick={() => candidate && choose({ kind: "pinned", pin: candidate })} data-testid="reviewer-confirm">Use this model</button>
       <button class="s-btn" disabled={page.busy} onclick={cancel}>Cancel</button>
-    {:else if !unknown && choice?.kind === "automatic"}
-      <p>{status?.automatic.reason === "No model is recommended yet."
+    {:else if !unknown && automatic}
+      <p>{page.status?.automatic.reason === "No model is recommended yet."
         ? "Chord hasn’t finished evaluating models. Until then, Automatic uses rules alone."
         : "Automatic uses recommended models, starting with local ones."}</p>
     {/if}
@@ -169,7 +171,7 @@
         <strong><i class:active={now?.active}></i>{now ? now.active ? now.name : "Rules only" : progress}</strong>
         {#if now}<span>{now.active ? now.local ? "Local · No account usage" : "Uses quota" : "No model calls"}</span>{/if}
       </div>
-      <p>{now?.detail ?? ""}</p>
+      <p class:reserve={automatic && !unknown}>{now?.detail ?? ""}</p>
     </div>
     {#if !manual && !pending && !mode && now?.route && now.pin && choice?.kind === "pinned" && !now.active}
       <button class="s-btn" disabled={page.busy || !!page.readError} data-testid="reviewer-retry"
@@ -179,15 +181,16 @@
     {/if}
     {#if page.error && !unknown}<p role="alert">{page.error}</p>{/if}
     {#if page.readError && !page.busy}<p role="alert">{page.readError}</p>{/if}
-    {#if choice?.kind === "automatic" && !manual && !pending && !mode}
+    {#if automatic && !manual && !pending && !mode}
       <details data-testid="reviewer-accounts"
-        onpointerdowncapture={() => pressed = status}
-        onkeydowncapture={e => { if (e.key === " " || e.key === "Enter") pressed = status; }}
+        onpointerdowncapture={() => pressed = page.status}
+        onkeydowncapture={e => { if (e.key === " " || e.key === "Enter") pressed = page.status; }}
         onclickcapture={guardPress}>
         <summary>Hosted accounts for Automatic</summary>
         <p id="hosted-info">Enabled accounts can receive commands, paths and your latest request when no recommended local model is available.</p>
         {#each hosted as route, index (id(route))}
-          {@const why = unknown || page.saving ? "" : route.reason}
+          {@const why = unknown || page.saving ? "" : !status && route.order !== null
+            ? "On, but not in use. Checking who is signed in." : route.reason}
           {@const description = "reviewer-reason-" + index}
           <div class="line account">
             <span class="s-name">{route.label}
@@ -205,7 +208,7 @@
                   {/each}
                 {/if}
                 <Switch label={route.label} describedby={why ? description + " hosted-info" : "hosted-info"} on={route.order !== null}
-                  disabled={!route.grant || accountsBlocked} onchange={() => account(route, "toggle")} />
+                  disabled={!route.grant || accountsBlocked || (!status && route.order === null)} onchange={() => account(route, "toggle")} />
               </div>
             {/if}
           </div>
@@ -231,6 +234,7 @@
   [role="alert"] { color: var(--del); }
   .state { border-top: 1px solid var(--rule); padding-top: 12px; margin-top: 12px; }
   .state span, .state p { color: var(--ink-2); font-size: 12px; }
+  .state p.reserve { min-height: 1.45em; }
   .state i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); margin-right: 9px; }
   .state i.active { background: var(--accent); }
   details { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--rule); }

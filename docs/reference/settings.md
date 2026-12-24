@@ -1149,7 +1149,9 @@ and any route without a current recommendation.
 
 Hosted accounts start disabled. Open Hosted accounts for Automatic to enable
 each login. Switching an account on or off leaves its row in place.
-Use the arrows to change the order. Enabling one lets it receive the
+Use the arrows to change the order. Turning off or moving an account
+does not wait for providers to list models. Chord checks the reviewer
+in the background. Enabling an account lets it receive the
 [review request](../integrated.md#the-reviewer-in-auto), including the
 command, paths and your latest request. The ordered list `reviewerHosted`
 binds each permission to the route, account and a digest identifying the

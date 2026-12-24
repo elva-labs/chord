@@ -617,3 +617,70 @@ test("browsing rules and local models cannot save in passing", async ({ page, br
   await expect(picker).toBeFocused();
   expect(await saved()).toBe("pinned");
 });
+
+test("reordering and withdrawing remain available while discovery waits", async ({ page, browserName }) => {
+  await open(page);
+  await settings(page);
+  const accounts = page.getByTestId("reviewer-accounts");
+  await accounts.locator("summary").click();
+  const work = accounts.getByRole("switch", { name: /Work/ });
+  const personal = accounts.getByRole("switch", { name: /Personal/ });
+  await work.click();
+  await personal.click();
+  await page.evaluate(() => {
+    const core = window.__CHORD_CORE__!;
+    const read = core.reviewerStatus;
+    const wait = new Promise<void>(resolve => Object.assign(window, { finishDiscovery: resolve }));
+    core.reviewerStatus = async (project, context) => {
+      if (!context || !("cached" in context)) {
+        Object.assign(window, { discovering: true });
+        await wait;
+        return read(project);
+      }
+      const status = await read(project);
+      if (status.supported) Object.assign(status, { pending: true, routes: [], inactive: status.hosted });
+      return status;
+    };
+  });
+  const before = await accounts.locator("summary").boundingBox();
+  await accounts.getByRole("button", { name: "Move OpenCode · Personal up" }).click();
+  await expect(accounts.getByRole("switch").first()).toHaveAccessibleName("OpenCode · Personal");
+  await expect(page.getByTestId("reviewer-state")).toHaveText("Checking reviewers…");
+  expect(await accounts.locator("summary").boundingBox()).toEqual(before);
+  await expect(page.getByTestId("reviewer-choice")).toHaveValue("automatic");
+  await expect.poll(() => page.evaluate(() => "discovering" in window)).toBe(true);
+  await work.click();
+  await expect(work).not.toBeChecked();
+  await expect(personal).toBeChecked();
+  if (process.env.CHORD_SHOTS) await page.getByTestId("settings").screenshot({
+    path: `${process.env.CHORD_SHOTS}/${browserName}-withdrawn.png`,
+  });
+  await page.evaluate("window.finishDiscovery()");
+  await expect(page.getByTestId("reviewer-choice")).toBeEnabled();
+  await expect(work).not.toBeChecked();
+});
+
+test("a hosted timeout explains why Automatic is waiting", async ({ page, browserName }) => {
+  await open(page, "dark");
+  await page.evaluate(() => {
+    const core = window.__CHORD_CORE__!;
+    const read = core.reviewerStatus;
+    core.reviewerStatus = async project => {
+      const status = await read(project);
+      if (status.supported) {
+        status.automatic.reason = "The preferred hosted reviewer timed out.";
+        status.outage = { route: "opencode", account: "Work", model: "small" };
+        status.pause = { failure: "timedOut", reason: "review timed out" };
+      }
+      return status;
+    };
+  });
+  await settings(page);
+  const state = page.getByTestId("reviewer-state");
+  await expect(state).toContainText("The preferred hosted reviewer timed out.");
+  await expect(state).toContainText("Chord asks about unresolved commands.");
+  expect((await state.innerText()).match(/timed out/g)).toHaveLength(1);
+  if (process.env.CHORD_SHOTS) await page.getByTestId("settings").screenshot({
+    path: `${process.env.CHORD_SHOTS}/${browserName}-timeout.png`,
+  });
+});
