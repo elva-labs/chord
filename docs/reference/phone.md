@@ -847,7 +847,13 @@ A message the account or the computer ends is marked in red:
 | Not sent. An image could not be read. | **Put back in the composer** |
 | Not sent. This session was deleted on studio. | **Copy the message** or **Remove** |
 | Not sent. studio was removed from your account. | **Copy the message** or **Remove** |
+| studio was removed from your account. Chord can't tell whether Claude read this message. | **Copy the message** or **Remove** |
 | Not sent. The session moved to juniper. | **Send it there** or **Remove**. **Copy the message** where the account does not list that computer. |
+
+Where a computer is removed from the account while a message is on its way to
+it, the message is said to be not sent only where neither the account nor the
+computer may have had it. The computer may otherwise have collected it before
+it was removed, and can no longer be asked.
 
 An image could not be read where its sealed copy on the phone is damaged or
 gone, or where the computer found it altered, missing or of a type no agent

@@ -208,6 +208,13 @@ fn a_message_to_a_computer_that_left_the_account_says_so() {
     writer.seals(M1, "words");
     writer.desk.remove(&id(2));
     assert_eq!(writer.sends("deposit", M1), json!("computer-gone"));
+
+    // Asked back, one the account had may have been collected before.
+    let writer = Writer::new();
+    writer.seals(M1, "words");
+    writer.sends("deposit", M1);
+    writer.desk.remove(&id(2));
+    assert_eq!(writer.sends("takeBack", M1), json!("computer-gone-unsure"));
 }
 
 #[test]

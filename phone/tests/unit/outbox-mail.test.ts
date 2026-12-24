@@ -526,7 +526,7 @@ test("a message taken back before it went anywhere is only the phone's", async (
   expect(it.files.size).toBe(0);
 });
 
-test.each([["expired", false, EXPIRED], ["computer-gone", false, COMPUTER_GONE], ["refused", true, SESSION_GONE], ["refused", false, NOT_ACCEPTED]] as const)(
+test.each([["expired", false, EXPIRED], ["refused", true, SESSION_GONE], ["refused", false, NOT_ACCEPTED]] as const)(
   "one the account says is %s is not sent, and its words stay", async (state, gone, error) => {
     const it = await account();
     send(it, A);
@@ -536,6 +536,46 @@ test.each([["expired", false, EXPIRED], ["computer-gone", false, COMPUTER_GONE],
     await settle(20_000);
     expect(outboxOf("m", "s").unsent).toMatchObject([{ id: A, text: "Message 1", state: "dropped", error, spent: true }]);
   });
+
+test("one whose computer was removed is said to be not sent only where the account never had it", async () => {
+  const it = await account();
+  it.fails = "computer-gone";
+  send(it, A);
+  await settle();
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: COMPUTER_GONE }]);
+  expect(box().unsent[0].machineGone).toBeUndefined();
+  it.fails = null;
+  send(it, B);
+  await settle();
+  // The account has nothing of it, and does not know the computer.
+  delete it.held[B];
+  it.fails = "computer-gone-unsure";
+  await settle(20_000);
+  const left = { id: B, text: "Message 2", state: "dropped", error: CANT_TELL, machineGone: true, spent: true };
+  expect(box().unsent[1]).toMatchObject(left);
+  expect(box().standing(B)).toBeNull();
+  await it.reopen();
+  expect(box().unsent[1]).toMatchObject(left);
+});
+
+test("one that waited too long or whose removal is undone is no more said to be not sent where its computer may have had it", async () => {
+  for (const how of ["old", "undone"]) {
+    const it = await account();
+    send(it, A);
+    await settle();
+    it.fails = "computer-gone-unsure";
+    if (how === "old") {
+      delete it.held[A];
+      await wakes(3 * DAY);
+    } else await undone(it);
+    await settle(20_000);
+    expect(box().unsent, how).toMatchObject([{ id: A, text: "Message 1", state: "dropped", error: CANT_TELL, machineGone: true }]);
+    expect(it.of("seal"), how).toHaveLength(1);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    vi.setSystemTime(NOW);
+  }
+});
 
 test("a message the computer refuses is taken back in the account before anything else can take it", async () => {
   const it = await account();
@@ -742,7 +782,7 @@ test("one whose computer left the account before it answered can't be told", asy
   const box = outboxOf("m", "s");
   box.takeBackMailed(it.fake.phone, A);
   await settle();
-  expect(box.unsent).toMatchObject([{ id: A, state: "dropped", error: CANT_TELL }]);
+  expect(box.unsent).toMatchObject([{ id: A, state: "dropped", error: CANT_TELL, machineGone: true }]);
   expect(box.text).toBe("");
 });
 

@@ -203,6 +203,9 @@ export interface Unsent {
   movedTo?: string;
   /** The account says that this machine is not of it. */
   movedOut?: boolean;
+  /** Its computer is no longer in the account and may have taken it before,
+      so no one can tell whether an agent read it. */
+  machineGone?: boolean;
 }
 
 /** What the computer kept of a message it was sent. */
@@ -801,6 +804,11 @@ export class Outbox {
         if (message.error === MAY_ARRIVE) this.withdrawn(message.id);
         else this.#movedOn(message, stand.moved.to);
         return;
+      case "computer-gone":
+        if (!mightHave(message)) break;
+        return this.#goneUnsure(message);
+      case "computer-gone-unsure":
+        return this.#goneUnsure(message);
     }
     const old = ranOut(message);
     const might = mightHave(message);
@@ -809,7 +817,7 @@ export class Outbox {
     message.spent = true;
     this.#forget(message.id);
     if (state === "taken-back" && !old) this.#letGo(message);
-    else if ((message.doubtful && state !== "computer-gone") || (might && state === "expired")) {
+    else if (message.doubtful || (might && state === "expired")) {
       message.doubtful = true;
       return;
     }
@@ -846,7 +854,7 @@ export class Outbox {
       if (!message.onward && inAccount(message) && this.#phone?.mail) {
         const state = await this.#asked({ ask: "takeBack", message: id });
         if (!still() || state === "offline" || state === "busy" || state === "waiting") return;
-        if (state === "taken" || state === "refused" || state === "computer-gone") return this.#answered(message, state);
+        if (state === "taken" || state === "refused" || state === "computer-gone" || state === "computer-gone-unsure") return this.#answered(message, state);
         if (state === "expired" && forgotten(message)) return this.#mayBeThere(message);
         if (state === "unfit") {
           // Not taken back, so the account may have it, unless it was never
@@ -1204,9 +1212,9 @@ export class Outbox {
             void this.#save();
           }
         } else if (state !== "offline" && state !== "busy" && state !== "waiting") {
+          if (state === "computer-gone-unsure" || (state === "computer-gone" && mightHave(message))) return this.#goneUnsure(message);
           const known = state !== "expired" || !forgotten(message);
           if (state === "refused" || (known && !mightHave(message))) return this.#cameBack(message);
-          if (state === "computer-gone") return this.#uncertain(message);
           atComputer = true;
           message.mail!.gone = true;
           void this.#save();
@@ -1244,6 +1252,19 @@ export class Outbox {
   #uncertain(message: Unsent) {
     this.#cantTell(message);
     this.shown?.uncertain?.(message.id, message.error!);
+  }
+
+  /** Its computer may have taken the message before it was removed from the
+      account, and can't be asked any more. */
+  #goneUnsure(message: Unsent) {
+    message.mail = message.unsaid = message.undone = undefined;
+    message.spent = message.machineGone = true;
+    this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
+    this.#forget(message.id);
+    this.#uncertain(message);
+    this.#wake?.(message.id);
+    void this.#save();
+    void this.#leave();
   }
 
   /** Asks the computer to give the message to no agent, also one that has
@@ -1432,6 +1453,7 @@ export class Outbox {
       void this.#leave();
       return;
     }
+    if (state === "computer-gone-unsure" || (state === "computer-gone" && mightHave(message))) return this.#goneUnsure(message);
     if (state === "expired" && forgotten(message)) return this.#mayBeThere(message);
     // The account gives out nothing more under the old id. Both change in
     // one step, and nothing goes under the new one until that is kept.

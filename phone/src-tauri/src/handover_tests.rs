@@ -311,6 +311,17 @@ fn a_message_that_ended_is_tried_no_more() {
     assert!(!work.runs());
     assert_eq!(writer.said(M1), json!("computer-gone"));
 
+    // The account had it, so the computer may have collected it before.
+    let writer = Writer::new();
+    let work = Work::of(&writer);
+    writer.seals(M1, "words");
+    assert!(!work.runs());
+    writer.desk.remove(&id(2));
+    writer.desk.server.state().mailbox.held.clear();
+    assert_eq!(writer.sends("deposit", M1), json!("computer-gone-unsure"));
+    assert_eq!(writer.said(M1), json!("computer-gone-unsure"));
+    assert!(!work.folder.waits(NOW));
+
     // The phone left it.
     let writer = Writer::new();
     let work = Work::of(&writer);

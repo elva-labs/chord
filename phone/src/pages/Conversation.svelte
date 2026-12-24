@@ -144,11 +144,11 @@
       const { id } = pending;
       actions.set(id, {
         reason: failureReason(pending),
-        ...(pending.error === CANT_TELL ? { again: "Send again" } : {}),
+        ...(pending.error === CANT_TELL && !pending.machineGone ? { again: "Send again" } : {}),
         retry: () => talk?.retryMessage(id),
         // Sent again, it would only end the same way.
         ...(pending.error === EXPIRED || pending.error === UNREADABLE ? { again: "Put back in the composer", retry: () => putBack(id) }
-          : pending.error === SESSION_GONE || pending.error === COMPUTER_GONE
+          : pending.error === SESSION_GONE || pending.error === COMPUTER_GONE || pending.machineGone
             ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) }
           : pending.error === SESSION_MOVED ? movedAction(pending) : {}),
         // Back in the composer it is gone from here too.
@@ -183,6 +183,7 @@
       : pending.error === EXPIRED ? `Not sent. It waited 3 days for ${place}.`
       : pending.error === COMPUTER_GONE ? `Not sent. ${place} was removed from your account.`
       : pending.error === UNREADABLE ? "Not sent. An image could not be read."
+      : pending.machineGone ? `${place} was removed from your account. Chord can’t tell whether ${agent} read this message.`
       : pending.error === CANT_TELL ? `${place} can’t tell whether ${agent} read it.`
       : pending.missingImages ? pending.released ? MADE_ROOM : NO_IMAGE
       : pending.error === "Not confirmed by the agent. It may still arrive." ? pending.error
@@ -290,14 +291,15 @@
   const toAnswer = $derived(conversation?.open.filter(({ asked }) => !answered.some((answer) => answer.request === asked.request)) ?? []);
 
   /** An answer that was not used, in a line that asks for nothing. */
-  function unusedLine({ label, why }: Unused) {
+  function unusedLine({ label, why, gone }: Unused) {
     switch (why) {
       case "late": return `Your answer, ${label}, came too late and was not used.`;
       case "expired": return `Your answer, ${label}, was not used. It waited 3 days for ${place}.`;
       case "computer-gone": return `Your answer, ${label}, was not used. ${place} was removed from your account.`;
       case "session-gone": return `Your answer, ${label}, was not used. This session was deleted on ${place}.`;
       case "moved": return `Your answer, ${label}, was not used. The session moved to another computer.`;
-      case "unknown": return `${place} can’t tell whether your answer, ${label}, was used.`;
+      case "unknown": return gone ? `${place} was removed from your account. Chord can’t tell whether your answer, ${label}, was used.`
+        : `${place} can’t tell whether your answer, ${label}, was used.`;
       case "used": return `Your answer, ${label}, had already been used.`;
     }
   }

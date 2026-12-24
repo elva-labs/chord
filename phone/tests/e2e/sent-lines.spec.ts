@@ -252,7 +252,7 @@ test("a message behind a request says that it waits for the answer", async ({ pa
 
 for (const [state, reason, act] of [
   ["expired", "Not sent. It waited 3 days for studio.", "Put back in the composer"],
-  ["computer-gone", "Not sent. studio was removed from your account.", "Copy the message"],
+  ["computer-gone-unsure", "studio was removed from your account. Chord can’t tell whether Claude read this message.", "Copy the message"],
 ] as [MailState, string, string][]) {
   test(`a message that ended in the account says so once: ${state}`, async ({ page }) => {
     await open(page, idle());
@@ -272,6 +272,14 @@ for (const [state, reason, act] of [
     await expect(page.getByTestId("message-failure")).toHaveCount(0);
   });
 }
+
+test("a message whose computer was removed before the account had it is not sent", async ({ page }) => {
+  await open(page, idle(), { mail: "computer-gone" });
+  await setSessions(page, list(AWAY));
+  await send(page);
+  await expect(page.getByTestId("message-failure")).toContainText("Not sent. studio was removed from your account.");
+  await expect(page.getByTestId("retry-message")).toHaveText("Copy the message");
+});
 
 test("a message reads the same when the app is opened again", async ({ page, context }) => {
   await open(page, idle());

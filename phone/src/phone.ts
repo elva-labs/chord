@@ -290,9 +290,10 @@ export interface AccountSettings {
 
 /** How a message stands in the account's mailbox, or why the account did
     not say: an image of the message can't be read on the phone, so no agent
-    gets it, the message cannot be left there, the account was not reached, or
+    gets it, the computer was removed, before the account had the message or
+    maybe after, the message cannot be left there, the account was not reached, or
     it cannot take it now. */
-export type MailState = "waiting" | "taken" | "taken-back" | "refused" | "expired" | "computer-gone" | "unreadable" | "unfit" | "offline" | "busy";
+export type MailState = "waiting" | "taken" | "taken-back" | "refused" | "expired" | "computer-gone" | "computer-gone-unsure" | "unreadable" | "unfit" | "offline" | "busy";
 export interface MailStand {
   state: MailState;
   /** When the account drops one that waits, in milliseconds by the phone's

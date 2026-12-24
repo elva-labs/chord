@@ -77,8 +77,12 @@ pub enum Stood {
     TakenBack,
     Refused,
     Expired,
-    /// The computer is no longer in the account.
+    /// The computer is no longer in the account, which never had the
+    /// message.
     ComputerGone,
+    /// The computer is no longer in the account, which may have had the
+    /// message, so the computer may have collected it before.
+    ComputerGoneUnsure,
     /// The message cannot be left in the account: it takes none, or not
     /// this one.
     Unfit,
@@ -105,8 +109,17 @@ impl Stood {
                 | Stood::Refused
                 | Stood::Expired
                 | Stood::ComputerGone
+                | Stood::ComputerGoneUnsure
                 | Stood::Unreadable
         )
+    }
+
+    /// The same of a message the account may have had before it was asked.
+    fn had_before(self) -> Stood {
+        match self {
+            Stood::ComputerGone => Stood::ComputerGoneUnsure,
+            _ => self,
+        }
     }
 
     /// What is known once the account said this after `before`.
@@ -670,9 +683,11 @@ impl Folder {
         if matches!(&answer, Err(Error::Unreachable(cause)) if first && !cause.may_have_left()) {
             self.never_left(id);
         }
+        let mut had = !first;
         for _ in 0..ROUNDS {
             match &mut answer {
                 Ok(held) if held.state == MessageState::Arriving && !held.uploads.is_empty() => {
+                    had = true;
                     if let Some(stood) = self.upload(id, &ready, held, by) {
                         return stood;
                     }
@@ -682,6 +697,9 @@ impl Folder {
             answer = self.ask_for(id, &ready, by);
         }
         let mut said = stood(answer.map(|held| held.state));
+        if had {
+            said = said.had_before();
+        }
         // Taken back for that by a process that ended before it kept it.
         if said == Stood::TakenBack && matches!(self.parts(id, &ready), Ok(None)) {
             said = Stood::Unreadable;
@@ -766,7 +784,7 @@ impl Folder {
         match stood(answer.map(|held| held.state)) {
             Stood::TakenBack => self.heard(id, Stood::Unreadable, false),
             Stood::Waiting => Stood::Busy,
-            said => self.heard(id, said, false),
+            said => self.heard(id, said.had_before(), false),
         }
     }
 
@@ -837,7 +855,7 @@ impl Folder {
         step();
         let answer = api.take_back_message(id, &ready.take_back);
         self.pauses(&answer, true, clock.now());
-        let said = stood(answer.map(|held| held.state));
+        let said = stood(answer.map(|held| held.state)).had_before();
         step();
         self.heard(id, said, true)
     }
@@ -1048,7 +1066,14 @@ mod tests {
         assert_eq!(Waiting.after(Some(Taken)), Taken);
         assert_eq!(TakenBack.after(Some(Taken)), TakenBack);
         assert_eq!(Waiting.after(Some(Unfit)), Waiting);
-        for ended in [TakenBack, Refused, Expired, ComputerGone, Unreadable] {
+        for ended in [
+            TakenBack,
+            Refused,
+            Expired,
+            ComputerGone,
+            ComputerGoneUnsure,
+            Unreadable,
+        ] {
             for said in [Waiting, Taken, Unfit, Refused] {
                 assert_eq!(Stood::after(said, Some(ended)), ended);
             }
