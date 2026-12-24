@@ -29,7 +29,7 @@
   import Composer from "../components/Composer.svelte";
   import AnswerCard from "../components/AnswerCard.svelte";
   import StepsBox from "../components/StepsBox.svelte";
-  import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, SESSION_MOVED, outboxOf, outgoing, type Standing, type Unsent } from "../outbox.svelte";
+  import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, SESSION_MOVED, UNREADABLE, outboxOf, outgoing, type Standing, type Unsent } from "../outbox.svelte";
   import type { Unused } from "../answers.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
   import { core } from "../core";
@@ -147,12 +147,12 @@
         ...(pending.error === CANT_TELL ? { again: "Send again" } : {}),
         retry: () => talk?.retryMessage(id),
         // Sent again, it would only end the same way.
-        ...(pending.error === EXPIRED ? { again: "Put back in the composer", retry: () => putBack(id) }
+        ...(pending.error === EXPIRED || pending.error === UNREADABLE ? { again: "Put back in the composer", retry: () => putBack(id) }
           : pending.error === SESSION_GONE || pending.error === COMPUTER_GONE
             ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) }
           : pending.error === SESSION_MOVED ? movedAction(pending) : {}),
         // Back in the composer it is gone from here too.
-        ...(pending.error === EXPIRED ? {} : { remove: () => talk?.removeMessage(id) }),
+        ...(pending.error === EXPIRED || pending.error === UNREADABLE ? {} : { remove: () => talk?.removeMessage(id) }),
       });
     }
     return actions;
@@ -182,6 +182,7 @@
       : pending.error === SESSION_MOVED ? `Not sent. The session moved to ${machineName(movedTo(pending))}.`
       : pending.error === EXPIRED ? `Not sent. It waited 3 days for ${place}.`
       : pending.error === COMPUTER_GONE ? `Not sent. ${place} was removed from your account.`
+      : pending.error === UNREADABLE ? "Not sent. An image could not be read."
       : pending.error === CANT_TELL ? `${place} can’t tell whether ${agent} read it.`
       : pending.missingImages ? pending.released ? MADE_ROOM : NO_IMAGE
       : pending.error === "Not confirmed by the agent. It may still arrive." ? pending.error
@@ -239,10 +240,14 @@
     return standingLine(at, waits);
   }
 
+  function sendingImages(images: Standing["images"]) {
+    return images && images.of > 1 && images.sent > 0 ? `Sending, ${images.sent} of ${images.of} images` : "Sending";
+  }
+
   function standingLine(at: Standing, waits?: Message["waits"]) {
     const { take } = at;
     switch (at.at) {
-      case "sending": return { icon: "ring", text: take && away ? `Goes when ${place} is back` : "Sending", take, send: false };
+      case "sending": return { icon: "ring", text: at.images !== undefined ? sendingImages(at.images) : take && away ? `Goes when ${place} is back` : "Sending", take, send: false };
       case "offline": return { icon: "phone", text: "Waits for internet", take, send: false };
       case "account": return { icon: "check", text: away ? `Sent, waits for ${place}` : "Sent", take, send: false };
       case "away": return { icon: "check", text: `Sent, waits for ${place}`, take, send: false };
