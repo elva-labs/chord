@@ -136,6 +136,7 @@ test("a request without a mark is answered only straight", async () => {
   await talk.answer("r1", "allow");
   expect(it.straight()).toHaveLength(1);
   expect(it.straight()[0].params).not.toHaveProperty("answer");
+  expect(it.straight()[0].params).not.toHaveProperty("mark");
   expect(it.seals()).toEqual([]);
 });
 
@@ -144,7 +145,7 @@ test("a secret answer is never sealed nor kept, and declining one may wait", asy
   const talk = await it.open();
   await talk.reply("q1", [["hunter2"]]);
   await settle(1000);
-  expect(it.straight()).toHaveLength(1);
+  expect(it.straight()).toMatchObject([{ params: { request: "q1", run: "r", instance: "i", mark: "mark-q" } }]);
   expect(it.seals()).toEqual([]);
   expect(it.words() ?? "").not.toContain("hunter2");
   clearOutboxes();
@@ -168,7 +169,29 @@ test("an account that takes no answer leaves only the straight way", async () =>
   void talk.answer("r1", "allow");
   await vi.waitFor(() => expect(it.straight()).toHaveLength(1));
   expect(it.straight()[0].params).not.toHaveProperty("answer");
+  expect(it.straight()[0].params).toMatchObject({ request: "r1", run: "r", instance: "i", mark: "mark-1" });
   expect(box().answers.list).toEqual([]);
+});
+
+test("an answer that can't be sealed goes to no request put since, whatever its id", async () => {
+  for (const put of ["mark", "run", "instance"]) {
+    const it = await world();
+    const talk = await it.open();
+    const mail = it.fake.phone.mail!;
+    let fail = () => {};
+    it.fake.phone.mail = (ask) => ask.ask === "seal" ? new Promise((_, reject) => { fail = () => reject(new Error("no room")); }) : mail(ask);
+    void talk.answer("r1", "deny", "Not that one");
+    await settle();
+    if (put === "mark") it.fake.tellItem({ event: { ...ASK, id: "r", mark: "mark-2", input: { command: "rm -r build" } } as never });
+    else talk[put as "run" | "instance"] = "other";
+    fail();
+    await settle();
+    expect(it.straight(), put).toEqual([]);
+    expect(box().answers.list, put).toEqual([]);
+    expect(box().answers.unused, put).toMatchObject([{ why: "late" }]);
+    expect(box().text, put).toBe("Not that one");
+    clearOutboxes();
+  }
 });
 
 test("an answer whose request was over is said quietly, and its words are the user's again", async () => {

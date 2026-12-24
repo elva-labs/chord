@@ -66,8 +66,8 @@ export interface ShownAnswers {
   over(answer: SentAnswer): void;
   reopened(answer: SentAnswer, why: Reopened): void;
   /** The answer has no way through the account and goes as one that is not
-      kept here. */
-  plain(answer: SentAnswer): void;
+      kept here. Answers whether its request still waits as it was put. */
+  plain(answer: SentAnswer): boolean;
   restored(): void;
 }
 
@@ -200,9 +200,10 @@ export class Answers {
       const sealed = await this.#post.seal(answer);
       if (sealed === null) {
         if (!this.#kept(answer)) return;
+        if (!this.#live() || answer.mail.back) return this.#reopen(answer, answer.mail.back ? null : { away: true });
         this.#remove(answer);
-        if (this.#live() && !answer.mail.back) this.shown?.plain(answer);
-        else this.#open(answer, answer.mail.back ? null : { away: true });
+        this.#post.keepAsk(askKeyOf(answer), draftOf(answer));
+        if (!this.shown?.plain(answer)) this.#over(answer, "late");
         return;
       }
       Object.assign(answer.mail, { ...sealed, tried: true });

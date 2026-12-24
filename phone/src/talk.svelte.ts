@@ -38,7 +38,7 @@ import { carrySteps, placeSteps } from "$lib/steps.svelte";
 import { isOwn, mcpName } from "$lib/thread";
 import type { Part } from "$lib/conversation.svelte";
 import type { CurrentPlan, HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings, HarnessMode, ReadsOnlyHold, PermissionChoice } from "./core";
-import { askKeyOf, holdsSecret, type Given, type SentAnswer } from "./answers.svelte";
+import { askKeyOf, holdsSecret, type AskedOnce, type Given, type SentAnswer } from "./answers.svelte";
 import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
 import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
@@ -60,6 +60,10 @@ function says(given: Given, told: { choice: PermissionChoice; answers: (string[]
   if (!("answers" in given)) return given.choice === told.choice && (given.message ?? "") === (told.message ?? "");
   return given.answers === null ? told.choice === "deny" && told.answers === null : JSON.stringify(given.answers) === JSON.stringify(told.answers);
 }
+
+/** The request an answer is for, as it was put. An older computer gives no
+    mark. */
+type Put = Pick<AskedOnce, "request" | "run"> & { instance: string | null; mark?: string };
 
 /** Where reading the conversation stands. */
 export type Phase = "reading" | "open" | "failed";
@@ -285,7 +289,11 @@ export class Talk {
         this.conversation.answering(answer.request, false, why !== null && "why" in why ? `Not sent. ${why.why}` : null);
         if (why !== null && "away" in why) this.reconnectingRequest = open.asked;
       },
-      plain: ({ request, asked, given }) => void this.#answerPlain(request, asked.type === "permissionAsked" ? "integrated_answer" : "integrated_reply", given),
+      plain: (answer) => {
+        if (this.#openFor(answer) === undefined) return false;
+        void this.#answerPlain(answer, answer.asked.type === "permissionAsked" ? "integrated_answer" : "integrated_reply", answer.given);
+        return true;
+      },
       restored: () => {
         this.#putAsked();
         void this.#checkAnswers();
@@ -819,9 +827,10 @@ export class Talk {
     else if (secret) this.answerNotice = "The request is settled. Its secret answer was cleared.";
   }
 
-  /** The request of `answer`, where it still waits as it was put then. */
-  #openFor(answer: SentAnswer): Request | undefined {
-    return this.conversation.open.find(({ asked }) => asked.request === answer.request && asked.mark === answer.mark);
+  /** The request put as `put` says, where it still waits so. */
+  #openFor(put: Put): Request | undefined {
+    if (this.run !== put.run || this.instance !== put.instance) return undefined;
+    return this.conversation.open.find(({ asked }) => asked.request === put.request && asked.mark === put.mark);
   }
 
   /** Puts the requests that sent answers are for into a conversation the
@@ -876,17 +885,18 @@ export class Talk {
       this.#outbox.answers.give({ request, run, instance: this.instance, mark }, asked, given);
       return;
     }
-    await this.#answerPlain(request, method, params);
+    await this.#answerPlain({ request, run, instance: this.instance, mark }, method, params);
   }
 
   /** Gives an answer only straight to the computer, and keeps none of its
-      words. */
-  async #answerPlain(request: string, method: "integrated_answer" | "integrated_reply", params: Record<string, unknown>) {
-    const run = this.run;
+      words. It goes to the request put as `put` says, or nowhere. */
+  async #answerPlain(put: Put, method: "integrated_answer" | "integrated_reply", params: Record<string, unknown>) {
+    const { request, run, instance, mark } = put;
     const key = this.askKey(request);
-    const asked = this.conversation.open.find(ask => ask.request === request)?.asked;
-    if (this.#closed || run === null || !asked) return;
+    const asked = this.#openFor(put)?.asked;
+    if (this.#closed || !asked) return;
     if (!this.#active) {
+      this.conversation.answering(request, false);
       this.reconnectingRequest = asked;
       return;
     }
@@ -894,7 +904,6 @@ export class Talk {
     const answer = { run, state: "flight" as "flight" | "taken" | "unsure", error: null as string | null, evidence: null as string | null, reply: method === "integrated_reply", secrets: [] as number[] };
     this.#answers.set(key, answer);
     this.conversation.answering(request, true);
-    const instance = this.instance;
     try {
       answer.secrets = asked.type === "questionAsked" ? asked.questions.flatMap((question, at) => question.secret ? [at] : []) : [];
       answer.evidence = await evidence(params, answer.reply, answer.secrets);
@@ -912,7 +921,7 @@ export class Talk {
         this.reconnectingRequest = current.asked;
         return;
       }
-      await this.#phone.conversationCall(this.machine, this.token, method, { ...params, request, run, instance });
+      await this.#phone.conversationCall(this.machine, this.token, method, { ...params, request, run, instance, ...(mark === undefined ? {} : { mark }) });
       answer.state = "taken";
       answer.evidence = null;
       this.#outbox.answered(key);
