@@ -320,6 +320,7 @@
     void talk?.run;
     void talk?.instance;
     void asked?.request;
+    void asked?.asked.mark;
     settled = false;
     const timer = setTimeout(() => { settled = true; }, SETTLE);
     return () => clearTimeout(timer);

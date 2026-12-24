@@ -120,7 +120,13 @@ function draftOf({ asked, given }: SentAnswer): AskDraft {
   };
 }
 
-export const askKeyOf = ({ instance, run, request }: Pick<AskedOnce, "instance" | "run" | "request">) => JSON.stringify([instance, run, request]);
+/** The request an answer is for, as it was put. An older computer gives no
+    mark. */
+export interface Put { request: string; run: string | null; instance: string | null; mark?: string }
+
+/** What is kept for a request goes by all that names the one time it was
+    put: ids are used again. */
+export const askKeyOf = ({ instance, run, request, mark }: Put) => JSON.stringify([instance, run, request, mark ?? null]);
 
 export class Answers {
   readonly #post: Post;

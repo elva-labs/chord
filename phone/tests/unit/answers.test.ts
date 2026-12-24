@@ -435,3 +435,44 @@ test("an answer is named by its choice, or by what was answered", () => {
   expect(labelOf({ asked: QUESTION as never, given: { answers: [["Host", "Relay"]] } })).toBe("Host, Relay");
   expect(labelOf({ asked: QUESTION as never, given: { answers: null } })).toBe("Skip");
 });
+
+test("a request put again under its id takes an answer of its own, whatever became of the one before", async () => {
+  const it = await world([SECRET]);
+  const talk = await it.open();
+  let refuse = () => {};
+  it.direct = () => new Promise((_, reject) => { refuse = () => reject({ message: "that is not an answer", refused: true }); });
+  void talk.reply("q1", [["hunter2"]]);
+  await vi.waitFor(() => expect(it.straight()).toHaveLength(1));
+  it.fake.tellItem({ event: { ...SECRET, id: "r", mark: "mark-r" } as never });
+  await settle();
+  expect(talk.conversation.open).toMatchObject([{ answering: false, asked: { mark: "mark-r" } }]);
+  // How the first ended says nothing of the second.
+  refuse();
+  await settle();
+  expect(talk.conversation.open[0].error).toBeNull();
+  it.direct = null;
+  void talk.reply("q1", [["correct horse"]]);
+  await vi.waitFor(() => expect(it.straight()).toHaveLength(2));
+  expect(it.straight()[1].params).toMatchObject({ mark: "mark-r", answers: [["correct horse"]] });
+});
+
+test("a lost reply to a request put again since is not laid at the new one", async () => {
+  const it = await world([SECRET]);
+  const talk = await it.open();
+  it.direct = () => { it.requests = [{ ...SECRET, mark: "mark-r" }]; throw { message: "the connection closed", unsure: true }; };
+  void talk.reply("q1", [["hunter2"]]);
+  await vi.waitFor(() => expect(it.straight()).toHaveLength(1));
+  await settle(3000);
+  expect(talk.answerNotice).toBe("The request is settled, by this answer or another.");
+  expect(talk.conversation.open).toMatchObject([{ answering: false, error: null, asked: { mark: "mark-r" } }]);
+});
+
+test("what was begun for a request goes into no other put under its id", async () => {
+  const it = await world();
+  const talk = await it.open();
+  box().keepAsk(talk.askKey("r1"), { deny: "Not in main" });
+  it.fake.tellItem({ event: { ...ASK, id: "r", mark: "mark-2" } as never });
+  await settle();
+  expect(box().ask(talk.askKey("r1"))).toBeNull();
+  expect(box().text).toBe("Not in main");
+});

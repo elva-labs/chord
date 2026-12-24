@@ -2228,13 +2228,18 @@ export class Conversation {
 
   /** A request the agent waits on, open as the core holds it. Asked
       again under the id of one still open, it takes the new content, as
-      the core does; under the id of one settled, it is a new request, and
-      the settled one stays as it was. Ids are the core's, unique to the
-      agent's process. */
+      the core does, and with another mark it waits for an answer of its
+      own; under the id of one settled, it is a new request, and the settled
+      one stays as it was. Ids are the core's, unique to the agent's
+      process. */
   #asked(asked: Asked, now: number | null) {
     const at = this.requests.findIndex((request) => request.request === asked.request);
     const known = at < 0 ? undefined : this.requests[at];
     if (known !== undefined && known.state === "open") {
+      if (known.asked.mark !== asked.mark) {
+        known.answering = false;
+        known.error = null;
+      }
       known.asked = asked;
       const question = asked.type === "questionAsked" ? this.#question(asked.request) : null;
       if (question !== null && asked.type === "questionAsked") question.questions = asked.questions;

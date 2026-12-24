@@ -455,3 +455,28 @@ test("a secret answer waits for the computer, and says why", async ({ page }) =>
   expect(await seals(page)).toEqual([]);
   expect((await heard(page)).outgoing ?? "").not.toContain("hunter2");
 });
+
+test("a secret typed for one question never answers the ordinary one put in its place", async ({ page }) => {
+  await open(page, asking(SECRET));
+  await page.clock.runFor(500);
+  await page.getByTestId("question-secret").fill("hunter2");
+  await tellEvent(page, { ...QUESTION, mark: "mark-2" } as IntegratedEventBody);
+  await expect(page.getByTestId("question-words")).toHaveValue("");
+  // It settles in as any new one does, and has nothing to send yet.
+  await page.getByTestId("question-words").fill("Bound the host");
+  await expect(page.getByTestId("question-send")).toBeDisabled();
+  await page.clock.runFor(500);
+  await page.getByTestId("question-send").click();
+  await expect.poll(async () => (await seals(page)).length).toBe(1);
+  expect(await seals(page)).toMatchObject([{ answer: { request: "q", asked: "mark-2", answers: [["Bound the host"]] } }]);
+  await page.clock.runFor(4000);
+  const all = await heard(page);
+  expect(JSON.stringify([all.calls, all.mail, all.outgoing ?? ""])).not.toContain("hunter2");
+});
+
+test("a question put again in place starts empty", async ({ page }) => {
+  await open(page, asking(QUESTION));
+  await page.getByTestId("question-words").fill("Bound the host");
+  await tellEvent(page, { ...QUESTION, mark: "mark-2" } as IntegratedEventBody);
+  await expect(page.getByTestId("question-words")).toHaveValue("");
+});
