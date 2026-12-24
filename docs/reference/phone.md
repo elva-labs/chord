@@ -823,9 +823,9 @@ your answer” while a request is open. The last message in line offers
 **Send now** while a turn runs and no request is open.
 
 Until the line says Sent, the message may be only on the phone. On Android a
-sealed one still goes [with the app closed](#with-the-app-closed-on-android). On an
-iPhone, a message the system stopped the app before sending goes when Chord
-is next opened.
+sealed one still goes [with the app closed](#with-the-app-closed-on-android), and
+so it does [on an iPhone](#with-the-app-closed-on-an-iphone) unless the app was
+swiped away in the app switcher.
 
 Messages are left in the account in the order written, and each names the
 one before it, so the agent gets them in that order. The phone tries until
@@ -836,7 +836,8 @@ stand. A message the computer has written down but not yet collected still
 counts as in the account, which may yet say that the computer refused it.
 
 **Take back** ends a message that never left the phone at once, also without
-internet. For any other it asks the account first. If the computer has not collected the
+internet. On an iPhone a sealed message may leave at any time, so it counts
+as one that may have left. For any other it asks the account first. If the computer has not collected the
 message, the account ends it. The words return to the composer at once if
 the message never went to the computer directly. Otherwise the phone asks
 the computer too, and the words return once the computer has said that no
@@ -961,6 +962,40 @@ What waits for Chord to be opened:
 
 Android may also hold the work back while the battery saver is on or for an
 app that is rarely used.
+
+### With the app closed on an iPhone
+
+Once a message or an answer is sealed, Chord gives it to iOS as an upload,
+and sends it itself too while it is open. iOS goes on with its uploads while
+the iPhone is locked, another app is in front or iOS ended Chord to free
+memory. When they are done, it wakes Chord or starts it again for about half a
+minute. In that time Chord reads what the account answered, sends the images
+the account asks for, and gives iOS what is left. An upload given to iOS
+while Chord is off the screen may wait a minute or more, as iOS sees fit, so
+Chord sends images itself as well while it is awake. What failed is given
+again after 30 seconds and then with growing pauses, up to an hour, or after
+the time the account said to wait.
+
+As on Android, this opens no message and uses no key, sign-in or unlock, and
+the account keeps a message once however often it arrives. The sealed files can
+be read from the first unlock after a restart, so they can leave while the
+iPhone is locked. An address for an image that ran out of time is replaced by
+asking the account again. When the phone leaves the account, iOS is told to
+drop the uploads. One already under way may still arrive.
+
+iOS does not say whether an upload has left. A message given to it is
+therefore taken back in the account, also when it was written without
+internet: the line says “Taking back” until the account can be reached.
+
+What waits for Chord to be opened:
+
+- every message that has not left when Chord is swiped away in the app
+  switcher, since iOS then drops its uploads and starts none until it is
+  opened;
+- a message not sealed yet, as behind one that goes only straight to the
+  computer or after a lock;
+- a message whose app was stopped in the instant between sealing it and
+  iOS having taken the upload.
 
 ### When the session moved
 
@@ -1222,7 +1257,8 @@ been drawn again. iOS lets any app be photographed, so screenshots, screen
 recordings and mirroring show the app while it is open.
 
 **In the background.** iOS suspends the app soon after it leaves the screen,
-so its connections do not last there. It connects again on return.
+so its connections do not last there. It connects again on return. Sealed
+messages [still leave](#with-the-app-closed-on-an-iphone).
 
 **Name.** iOS tells apps the model and not the name its owner chose, so the
 phone joins the account as "iPhone". The Name row in Settings renames it.
