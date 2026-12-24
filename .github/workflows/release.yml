@@ -110,10 +110,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          key: phone-release
       - name: Android signing must be configured
         env:
           SIGNING_READY: ${{ secrets.ANDROID_KEYSTORE != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
@@ -215,10 +211,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          key: daemon-${{ matrix.target }}
       - run: cargo build --release -p chord-core --bin chord-remote --target ${{ matrix.target }}
         working-directory: src-tauri
       - run: src-tauri/target/${{ matrix.target }}/release/chord-remote version
@@ -348,10 +340,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          key: ${{ matrix.target }}
 
       - run: npm ci
 

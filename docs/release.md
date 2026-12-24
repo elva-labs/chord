@@ -27,9 +27,10 @@ check, since a fork never sees secrets.
 A push to main runs no tests, since the queue has already tested that
 exact commit. It lints the core and builds its tests on Linux, macOS and
 Windows, builds the real app and the daemon, and installs the frontend's
-packages, then saves the caches that pull requests and the queue restore. A cache saved
-by a queue run is readable only from its own short-lived branch, so these
-builds on main are what keep the caches current. `CI passed` on a push to
+packages, then saves the caches that pull requests and the queue restore. A cache
+is readable only from the branch that saved it and, when that is main, from every
+other. The repository has 10 GB for all of them and drops the ones unused the
+longest, so only runs on main save the build caches. `CI passed` on a push to
 main says that those builds succeeded.
 [Testing](testing.md) says what each tier covers.
 
