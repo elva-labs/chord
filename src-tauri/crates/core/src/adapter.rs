@@ -1861,9 +1861,7 @@ impl Harness for ClaudeCode {
 
     fn reviewer_login(&self, ctx: &AccountCtx<'_>) -> serde_json::Value {
         let dir = crate::account::harness_dir(&CLAUDE_CODE_HARNESS, ctx.home, None, ctx.vars);
-        let state = read_json(&crate::claude_install::claude_json(
-            ctx.home, None, ctx.vars,
-        ));
+        let state = read_json(&claude_state(ctx.home, ctx.vars));
         let account = &state["oauthAccount"];
         serde_json::json!([
             account["accountUuid"],
@@ -2699,8 +2697,12 @@ fn claude_signed_in(
     {
         return true;
     }
-    records_account(&crate::claude_install::claude_json(home, None, vars))
-        || keychain(CLAUDE_KEYCHAIN)
+    records_account(&claude_state(home, vars)) || keychain(CLAUDE_KEYCHAIN)
+}
+
+/// The file Claude Code records its login in.
+fn claude_state(home: &Path, vars: &HashMap<String, String>) -> PathBuf {
+    crate::claude_install::claude_json(home, None, vars)
 }
 
 /// A file's JSON, null where there is none to read.
