@@ -23,6 +23,10 @@
 //! with a part that does not read here is taken back in the account, since a
 //! part that was cut off may still arrive there.
 //!
+//! On an iPhone the system sends files by itself while the app is closed, see
+//! [`System`]. A message it was given may have left at any time, so that is
+//! in its mark before the system gets it.
+//!
 //! Where the account names a time to wait, nothing of the kind it limits is
 //! asked before that, by the app or by the system's work.
 
@@ -30,12 +34,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use chord_link::account_api::{Api, Error};
 use chord_link::account_crypto::message::digest;
-use chord_link::account_crypto::wire::{Id, Message, MessageState, MESSAGE_SECONDS};
+use chord_link::account_crypto::wire::{Id, Message, MessageState, Upload, MESSAGE_SECONDS};
 use chord_link::account_mail::Ready;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -67,6 +71,13 @@ const KEPT: Duration = Duration::from_secs(35 * 24 * 60 * 60);
 /// How long one try waits for another of the same message, from the page or
 /// from the system's work.
 const TURN: Duration = Duration::from_secs(60);
+
+/// How often a try that waits for the system looks whether it is to end.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// How long the page's try waits for the system to put one more part to its
+/// address. That is well over what a part takes on a poor mobile link.
+const QUIET: Duration = Duration::from_secs(150);
 
 /// How a message stands, or why the account did not say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +251,9 @@ struct Try<'a> {
 struct Mark {
     /// The account may have it.
     tried: bool,
+    /// The system was given the request, and sends it whenever it can.
+    #[serde(default)]
+    handed: bool,
     /// The user asked for it back, so it is left in the account no more.
     back: bool,
     /// The account answered that.
@@ -283,6 +297,32 @@ struct Waits {
     answer: bool,
 }
 
+/// A system that sends files by itself, also while the app is closed.
+pub trait System: Send + Sync {
+    /// Gives the system the part in `file` to put to the address `to`, unless
+    /// it has that part already. Answers whether it has it now.
+    fn put(&self, id: &Id, part: u32, to: &Upload, bytes: &[u8], file: &Path) -> bool;
+
+    /// Waits for `wait` at most until parts of the message have an answer.
+    /// Answers which got there and which did not, or nothing where the system
+    /// has none of its parts any more.
+    fn put_so_far(&self, id: &Id, wait: Duration) -> Option<Vec<(u32, bool)>>;
+
+    /// Has the system send nothing more.
+    fn clear(&self);
+}
+
+/// What the system is to ask of the account by itself.
+#[cfg_attr(not(any(test, target_os = "ios")), allow(dead_code))]
+pub struct Handed {
+    pub id: Id,
+    pub ready: Ready,
+    /// To take the message back, and not to hold it.
+    pub back: bool,
+    /// How long the account said to wait, in seconds.
+    pub pause: u64,
+}
+
 /// The folder the sealed messages lie in. The app and the system's work
 /// share one for each path, as they share a process.
 pub struct Folder {
@@ -295,6 +335,8 @@ pub struct Folder {
     /// The numbers of the parts the account lacks of each message that is
     /// being left there.
     missing: Mutex<BTreeMap<Id, BTreeSet<u32>>>,
+    /// Puts the parts to their addresses, where the system does that.
+    system: OnceLock<Arc<dyn System>>,
 }
 
 static FOLDERS: Mutex<BTreeMap<PathBuf, Weak<Folder>>> = Mutex::new(BTreeMap::new());
@@ -311,15 +353,35 @@ impl Folder {
             files: Mutex::default(),
             leaving: Mutex::default(),
             missing: Mutex::default(),
+            system: OnceLock::new(),
         });
         folders.insert(path.to_path_buf(), Arc::downgrade(&folder));
         folder
     }
 
+    /// Has `system` put the parts to their addresses from here on. A second
+    /// is ignored.
+    #[cfg_attr(not(any(test, target_os = "ios")), allow(dead_code))]
+    pub fn send_by(&self, system: Arc<dyn System>) {
+        let _ = self.system.set(system);
+    }
+
+    #[cfg_attr(not(any(test, target_os = "ios")), allow(dead_code))]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Deletes the folder and all in it.
     pub fn clear(&self) -> io::Result<()> {
-        let _files = self.files.lock();
-        match fs::remove_dir_all(&self.path) {
+        let gone = {
+            let _files = self.files.lock();
+            fs::remove_dir_all(&self.path)
+        };
+        // Last, so that it is given nothing of them again.
+        if let Some(system) = self.system.get() {
+            system.clear();
+        }
+        match gone {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
@@ -561,9 +623,18 @@ impl Folder {
 
     /// Whether the account named a time to wait that is not over at `now`.
     fn paused(&self, of_back: bool, now: u64) -> bool {
+        self.pause_left(of_back, now) > 0
+    }
+
+    /// How much of that time is left, in seconds.
+    fn pause_left(&self, of_back: bool, now: u64) -> u64 {
         let Pause { deposits, backs } = self.pause();
         let until = if of_back { backs } else { deposits };
-        (1..=LONGEST_PAUSE).contains(&until.saturating_sub(now))
+        let left = until.saturating_sub(now);
+        if left > LONGEST_PAUSE {
+            return 0;
+        }
+        left
     }
 
     /// Keeps how long the account said to wait, where it did. That counts from
@@ -730,6 +801,7 @@ impl Folder {
     /// Answers how the message stands where the account is not to be asked
     /// for it again now.
     fn upload(&self, id: &Id, ready: &Ready, held: &mut Message, by: &mut Try) -> Option<Stood> {
+        let mut given = false;
         for wanted in std::mem::take(&mut held.uploads) {
             let back = {
                 let _files = self.files.lock();
@@ -749,6 +821,13 @@ impl Folder {
                 Ok(Some(part)) => part,
                 Ok(None) => return Some(self.unreadable(id, ready, by)),
             };
+            if let Some(system) = self.system.get() {
+                let file = self.path.join(part_name(id, wanted.part));
+                if system.put(id, wanted.part, &wanted.upload, &part, &file) {
+                    given = true;
+                    continue;
+                }
+            }
             step();
             let put = by.api.upload_part(wanted.upload, &part);
             step();
@@ -762,6 +841,42 @@ impl Folder {
                 Err(Error::Storage(_)) => return None,
                 Err(Error::Unreachable(_)) => return Some(Stood::Offline),
                 Err(_) => return Some(Stood::Busy),
+            }
+        }
+        match self.system.get().filter(|_| given) {
+            Some(system) => self.wait_for(&**system, id, ready, by),
+            None => None,
+        }
+    }
+
+    /// Waits until the system has put the parts it was given to their
+    /// addresses, or has given up on some. It keeps those it has when this
+    /// ends before.
+    fn wait_for(&self, system: &dyn System, id: &Id, ready: &Ready, by: &mut Try) -> Option<Stood> {
+        let mut last = Instant::now();
+        while let Some(put) = system.put_so_far(id, LOOK) {
+            for (part, there) in put {
+                last = Instant::now();
+                if let Some(missing) = self.missing.lock().get_mut(id).filter(|_| there) {
+                    missing.remove(&part);
+                }
+            }
+            let back = {
+                let _files = self.files.lock();
+                if !self.has(id) {
+                    return Some(Stood::Unfit);
+                }
+                self.mark(id).back
+            };
+            if back {
+                return Some(self.ask_back(id, by.api, ready, by.clock));
+            }
+            if (by.stopped)() {
+                return Some(Stood::Busy);
+            }
+            // The system waits for a network without a word.
+            if last.elapsed() > QUIET {
+                return Some(Stood::Offline);
             }
         }
         None
@@ -792,7 +907,7 @@ impl Folder {
     fn never_left(&self, id: &Id) {
         let _files = self.files.lock();
         let mut mark = self.mark(id);
-        if self.has(id) && !mark.back && mark.state.is_none() {
+        if self.has(id) && !mark.back && !mark.handed && mark.state.is_none() {
             mark.tried = false;
             // Not kept, the account is asked about it.
             let _ = self.keep(id, &mark);
@@ -911,13 +1026,55 @@ impl Folder {
         !self.waiting(now).is_empty()
     }
 
+    /// What the system is to ask the account by itself, marked as given to it.
+    /// Nothing where one of the marks could not be kept. A message `skipped`
+    /// is left out.
+    #[cfg_attr(not(any(test, target_os = "ios")), allow(dead_code))]
+    pub fn to_hand(&self, now: u64, skipped: impl Fn(&Id) -> bool) -> io::Result<Vec<Handed>> {
+        let mut given = vec![];
+        for Waits { id, .. } in self.waiting(now) {
+            let _files = self.files.lock();
+            let Some(ready) = self.read(&id)? else {
+                continue;
+            };
+            let mark = self.mark(&id);
+            if !mark.waits() || (!mark.back && skipped(&id)) {
+                continue;
+            }
+            if !mark.handed || !mark.tried {
+                let handed = Mark {
+                    tried: true,
+                    handed: true,
+                    ..mark.clone()
+                };
+                self.keep(&id, &handed)?;
+            }
+            given.push(Handed {
+                id,
+                ready,
+                back: mark.back,
+                pause: self.pause_left(mark.back, now / 1000),
+            });
+        }
+        Ok(given)
+    }
+
+    /// The messages the account is still to hold.
+    #[cfg_attr(not(any(test, target_os = "ios")), allow(dead_code))]
+    pub fn to_leave(&self, now: u64) -> Vec<Id> {
+        let waiting = self.waiting(now).into_iter();
+        (waiting.filter(|waits| !waits.back))
+            .map(|waits| waits.id)
+            .collect()
+    }
+
     /// Asks the account all it is still to be asked, for the work the system
     /// runs while the app may be closed. Answers whether the system is to
     /// run it again. `stopped` is asked before each message and each part of
     /// one. A message that could
     /// not be left there for now holds back those written after it to the
     /// same computer, so that they get there in order.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub fn hand_over(
         &self,
         api: &Api,
