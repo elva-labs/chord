@@ -710,6 +710,8 @@ struct PendingPermission {
     incomplete: bool,
     blockers: HashSet<String>,
     refused: std::cell::Cell<bool>,
+    /// Why the card may not show all the input, which rules out approval.
+    doubt: Option<&'static str>,
     evidence: permissions::Evidence,
     call: Option<String>,
     foreign: bool,
@@ -876,6 +878,8 @@ struct AcpDriver {
     finished: HashSet<String>,
     /// The calls still open when their turn ended, whose end may come yet.
     left: HashMap<String, Call>,
+    /// What subagents' calls of the running turn said of their input.
+    child_calls: permissions::ChildCalls,
     /// The agent's requests turned down without asking in the running
     /// turn.
     refusals: u64,
@@ -984,6 +988,7 @@ impl AcpDriver {
             writers: HashMap::new(),
             finished: HashSet::new(),
             left: HashMap::new(),
+            child_calls: Default::default(),
             refusals: 0,
             skipped_head: vec![],
             skipped_tail: vec![],
@@ -1883,6 +1888,8 @@ impl AcpDriver {
             Err(error) if !turn.started => {
                 // The agent turned the message down before the turn began.
                 let turn = self.turn.take().expect("the turn");
+                self.close_requests(out);
+                self.forget_turn_calls();
                 if error.code == AUTH_REQUIRED {
                     out.events.push(Event::Error {
                         kind: ErrorKind::NotLoggedIn,
@@ -2048,6 +2055,26 @@ impl AcpDriver {
         self.unheld_told = held;
     }
 
+    /// Nothing answers what the agent still asks once its turn is over,
+    /// however it ended.
+    fn close_requests(&mut self, out: &mut Reading) {
+        self.cancel_paused(out);
+        for (request, asked) in std::mem::take(&mut self.asked) {
+            out.writes.push(asked.cancelled());
+            out.events.push(Event::Withdrawn { request });
+        }
+    }
+
+    /// Lets go of what permissions hold of a turn's calls once it is over.
+    fn forget_turn_calls(&mut self) {
+        self.cancel_by = None;
+        self.desk.get_mut().turn_over();
+        self.requested.clear();
+        self.writers.clear();
+        self.finished.clear();
+        self.child_calls = Default::default();
+    }
+
     fn end_turn(&mut self, out: &mut Reading) {
         let registry = self.registry.current();
         self.begin(out);
@@ -2058,12 +2085,7 @@ impl AcpDriver {
         let Some(turn) = self.turn.take() else {
             return;
         };
-        self.cancel_paused(out);
-        // Nothing answers what the agent still asks once its turn is over.
-        for (request, asked) in std::mem::take(&mut self.asked) {
-            out.writes.push(asked.cancelled());
-            out.events.push(Event::Withdrawn { request });
-        }
+        self.close_requests(out);
         let (outcome, said) = match (&turn.error, turn.stop.as_deref()) {
             (Some(error), _) => (Outcome::Failed, Some(error.clone())),
             (None, Some("end_turn") | None) => (Outcome::Done, None),
@@ -2122,11 +2144,7 @@ impl AcpDriver {
                 self.left.insert(id, call);
             }
         }
-        self.cancel_by = None;
-        self.desk.get_mut().turn_over();
-        self.requested.clear();
-        self.writers.clear();
-        self.finished.clear();
+        self.forget_turn_calls();
         if turn.compacting {
             out.events.push(match outcome {
                 Outcome::Done => Event::Compacted {
@@ -2276,9 +2294,9 @@ impl AcpDriver {
     fn updated(&mut self, params: &Value, out: &mut Reading) {
         // Until the agent answers the opening, the conversation is the one
         // asked for, where one is.
+        self.check_child_cards(params, out);
         let ours = self.session.as_deref().or(self.resume.as_deref());
         if ours.is_some() && params["sessionId"].as_str() != ours {
-            self.check_child_cards(params, out);
             return;
         }
         let update = &params["update"];
@@ -2468,7 +2486,9 @@ impl AcpDriver {
     }
 
     // Child calls have no local transcript entry. Only the matching session's
-    // pending request can vouch for the input on its card.
+    // pending request can vouch for the input on its card. Where the update or
+    // the request names no session, the update may concern any card of its call,
+    // and one it adds to or contradicts is withdrawn.
     fn check_child_cards(&mut self, params: &Value, out: &mut Reading) {
         let update = &params["update"];
         if !matches!(
@@ -2477,29 +2497,54 @@ impl AcpDriver {
         ) {
             return;
         }
+        let session = text(&params["sessionId"]);
+        let foreign = self.foreign(params);
+        let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
+        let key = child_key(&params["sessionId"], &update["toolCallId"])
+            .filter(|_| foreign && self.policy.is_some() && self.turn.is_some());
+        if let Some(key) = &key {
+            self.child_calls.observe(key, update, ended);
+        }
+        let known = key.and_then(|key| self.child_calls.known(&key));
         let changed: Vec<_> = self
             .asked
-            .values()
-            .filter_map(|asked| {
+            .iter()
+            .filter_map(|(request, asked)| {
                 let Asking::Permission {
                     pending: Some(p), ..
                 } = &asked.asking
                 else {
                     return None;
                 };
-                if p.params["sessionId"] != params["sessionId"]
-                    || p.params["toolCall"]["toolCallId"] != update["toolCallId"]
+                let of = text(&p.params["sessionId"]);
+                let unverified = session.is_none() || of.is_none();
+                if p.params["toolCall"]["toolCallId"] != update["toolCallId"]
+                    || !unverified && (!foreign || of != session)
                 {
                     return None;
                 }
-                let mut evidence = p.evidence.clone();
-                evidence.observe(update);
-                (evidence.input_changed || evidence.input() != p.evidence.input())
-                    .then(|| asked.id.clone())
+                let Some(known) = known.filter(|_| !unverified) else {
+                    let mut evidence = p.evidence.clone();
+                    evidence.observe(update);
+                    return (ended
+                        || evidence.input_changed
+                        || evidence.input() != p.evidence.input())
+                    .then(|| (request.clone(), false));
+                };
+                let mut evidence = known.clone();
+                evidence.observe(&p.params["toolCall"]);
+                let contradicts = evidence.input_changed;
+                (contradicts || !evidence.matches_child_card(&p.evidence))
+                    .then(|| (request.clone(), !contradicts))
             })
             .collect();
-        for id in changed {
-            self.withdrawn(&json!({"requestId":id}), out);
+        for (request, replace) in changed {
+            if replace {
+                self.replace_card(request, out);
+            } else {
+                let id = self.asked[&request].id.clone();
+                self.withdrawn(&json!({"requestId":id}), out);
+            }
         }
     }
 
@@ -2684,13 +2729,13 @@ impl AcpDriver {
         format!("acp-ask-{}-{}", self.mark, self.asks)
     }
 
-    /// Whether a request is of a conversation other than this one's: a
-    /// subagent's, which the agent forwards.
+    /// Whether a request is not shown to be of this conversation: a
+    /// subagent's, which the agent forwards, or one that names no session.
     fn foreign(&self, params: &Value) -> bool {
         let ours = self.session.as_deref().or(self.resume.as_deref());
         params["sessionId"]
             .as_str()
-            .is_some_and(|of| Some(of) != ours)
+            .is_none_or(|of| Some(of) != ours)
     }
 
     /// Answers a request without asking, and says why: once a turn, since
@@ -2726,6 +2771,23 @@ impl AcpDriver {
         )
     }
 
+    // A file system may take names that differ in case or Unicode form for one
+    // file, and a file not made yet has no identity to compare. Such names
+    // count as one everywhere, so that where this is unknown the user is asked.
+    // So do names of such files that differ in characters a file system may
+    // ignore, such as a zero width joiner.
+    fn folded(path: &Path) -> PathBuf {
+        use icu_properties::{props::DefaultIgnorableCodePoint, CodePointSetData};
+        let form = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+        let mut name = path.to_string_lossy().into_owned();
+        if path.symlink_metadata().is_err() {
+            let ignored = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+            name.retain(|c| !ignored.contains(c));
+        }
+        let name = form.normalize(&name).to_lowercase();
+        PathBuf::from(form.normalize(&name.to_uppercase()).into_owned())
+    }
+
     // Canonical paths collapse symbolic links. Hard links have different
     // canonical paths but share a file identity.
     fn share_file(a: &Path, b: &Path) -> bool {
@@ -2750,12 +2812,11 @@ impl AcpDriver {
         candidate: &permissions::Snapshot,
     ) -> (HashSet<String>, bool) {
         // Only direct edits of independent targets may proceed alongside another writer.
-        let conflicts = |other: Option<&Path>| match (candidate.edit_target(), other) {
-            (Some(a), Some(b)) => {
-                a.starts_with(b)
-                    || b.starts_with(a)
-                    || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-                    || Self::share_file(a, b)
+        let target = candidate.edit_target().map(|a| (a, Self::folded(a)));
+        let conflicts = |other: Option<&Path>| match (&target, other) {
+            (Some((a, one)), Some(b)) => {
+                let other = Self::folded(b);
+                one.starts_with(&other) || other.starts_with(one) || Self::share_file(a, b)
             }
             _ => true,
         };
@@ -2772,7 +2833,7 @@ impl AcpDriver {
             if Some(id) == call.as_ref() || self.requested.contains(id) || open.read_only_tool {
                 continue;
             }
-            if candidate.edit_target().is_some() && open.kind.as_deref() == Some("edit") {
+            if target.is_some() && open.kind.as_deref() == Some("edit") {
                 if let Some(evidence) = &open.evidence {
                     let edit = evidence.inspect_request(self.analysis_host(), false, false, false);
                     if !conflicts(edit.edit_target()) {
@@ -2840,8 +2901,27 @@ impl AcpDriver {
         self.judge_permission(id, params, out, Check::Initial)
     }
 
+    /// Judges a card's request again. A replacement gets a fresh key so a click
+    /// on the earlier card cannot approve it.
+    fn replace_card(&mut self, request: String, out: &mut Reading) {
+        let Some(Asked {
+            id,
+            asking: Asking::Permission {
+                pending: Some(p), ..
+            },
+        }) = self.asked.remove(&request)
+        else {
+            unreachable!("only a pending permission is replaced");
+        };
+        if let Some(at) = self.paused.iter().position(|(key, _)| key == &request) {
+            self.paused.remove(at);
+        } else {
+            out.events.push(Event::Withdrawn { request });
+        }
+        self.judge_permission(id, &p.params, out, Check::Refresh);
+    }
+
     fn reconsider(&mut self, id: &str, input: bool, out: &mut Reading) {
-        // A replacement gets a fresh key so a click on the earlier card cannot approve it.
         let cards: Vec<_> = self
             .asked
             .iter()
@@ -2864,17 +2944,11 @@ impl AcpDriver {
                 } else if !p.blockers.contains(id) {
                     return None;
                 }
-                Some((key.clone(), p.params.clone()))
+                Some(key.clone())
             })
             .collect();
-        for (request, params) in cards {
-            let asked = self.asked.remove(&request).expect("pending permission");
-            if let Some(at) = self.paused.iter().position(|(key, _)| key == &request) {
-                self.paused.remove(at);
-            } else {
-                out.events.push(Event::Withdrawn { request });
-            }
-            self.judge_permission(asked.id, &params, out, Check::Refresh);
+        for request in cards {
+            self.replace_card(request, out);
         }
         let mut ready = Vec::new();
         for w in std::mem::take(&mut self.waiting) {
@@ -2940,13 +3014,20 @@ impl AcpDriver {
             .as_ref()
             .filter(|_| !foreign)
             .and_then(|id| self.open_call(id));
-        let kind = text(&call["kind"]).or_else(|| open.and_then(|open| open.kind.clone()));
+        let child_key = child_key(&params["sessionId"], &call["toolCallId"]).filter(|_| foreign);
+        let child = child_key
+            .as_ref()
+            .and_then(|key| self.child_calls.known(key));
+        let kind = text(&call["kind"])
+            .or_else(|| open.and_then(|open| open.kind.clone()))
+            .or_else(|| child.and_then(|child| child.kind()).map(str::to_string));
         let title = text(&call["title"]).map(|title| crate::transcripts::tidy(&title));
         let named = text(&call["name"]).or_else(|| open.and_then(|open| open.name.clone()));
         let home = self.approving.as_deref().filter(|_| !foreign);
         let evidence = self.policy.as_ref().map(|_| {
             let mut evidence = open
                 .and_then(|o| o.evidence.as_deref())
+                .or(child)
                 .cloned()
                 .unwrap_or_default();
             evidence.observe(call);
@@ -2957,7 +3038,8 @@ impl AcpDriver {
             .profile
             .own_tools
             .and_then(|own| own.names_asked)
-            .filter(|_| input.is_ok())
+            // A subagent's earlier input is not in the call this would rename.
+            .filter(|_| input.is_ok() && child.is_none())
             .zip(named.as_deref())
             .and_then(|(names, name)| {
                 let raw = given_input(call).or_else(|| open.and_then(|o| o.raw_input.as_ref()));
@@ -3000,6 +3082,7 @@ impl AcpDriver {
                 .retain(|offer| offer.choice != Choice::AllowAlways);
             if kind.as_deref() == Some("switch_mode")
                 || open.is_some_and(|o| o.kind.as_deref() == Some("switch_mode"))
+                || child.is_some_and(|child| child.kind() == Some("switch_mode"))
             {
                 record(out, Outcome::Refused, Rule::NativeMode, vec![]);
                 self.turn_down(
@@ -3057,6 +3140,7 @@ impl AcpDriver {
         if let Some(state) = self.policy_state() {
             use permissions::Decision;
             if check != Check::Initial
+                && !foreign
                 && call_id
                     .as_ref()
                     .is_some_and(|id| self.finished.contains(id))
@@ -3087,9 +3171,10 @@ impl AcpDriver {
                 blockers: HashSet::new(),
                 incomplete,
                 refused: Default::default(),
+                doubt: child_key.and_then(|key| self.child_calls.doubt(&key, call, &evidence)),
                 evidence,
                 call: call_id.clone().filter(|_| !foreign),
-                foreign: foreign || call_id.is_none() || params["sessionId"].as_str().is_none(),
+                foreign: foreign || call_id.is_none(),
                 command,
                 limited_search: false,
                 fingerprints: Vec::new(),
@@ -3237,6 +3322,8 @@ impl AcpDriver {
             }
             let reason = if p.evidence.input_changed {
                 "The tool input changed. Chord cannot approve this request."
+            } else if let Some(doubt) = p.doubt {
+                doubt
             } else if p.evidence.subagent {
                 "Chord will not be asked about what this subagent does."
             } else if options.answer(Choice::Allow).is_none() {
@@ -3330,7 +3417,8 @@ impl AcpDriver {
             Some((_, shown)) => shown,
             None => input,
         };
-        let mut description = match (foreign, title) {
+        let subagent = foreign && text(&params["sessionId"]).is_some();
+        let mut description = match (subagent, title) {
             (true, title) => Some(format!(
                 "Asked by one of {label}'s subagents: {}",
                 title.as_deref().unwrap_or(&tool)
@@ -3544,6 +3632,11 @@ fn permission_input(
         input.entry(key).or_insert(value);
     }
     Ok(Value::Object(input))
+}
+
+/// The session and call that name a subagent's call.
+fn child_key(session: &Value, call: &Value) -> Option<(String, String)> {
+    Some((text(session)?, text(call)?))
 }
 
 /// What a permission request names beside the tool's input: the places it
@@ -3950,6 +4043,9 @@ impl AcpDriver {
         if p.evidence.input_changed || p.call.as_ref().is_some_and(|id| self.finished.contains(id))
         {
             return Some("Chord refused the request because the tool input changed while waiting for approval.".into());
+        }
+        if let Some(doubt) = p.doubt {
+            return Some(doubt.into());
         }
         let (decision, current) = self.assess(p);
         if let permissions::Decision::Refuse(reason) = decision {

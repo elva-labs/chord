@@ -3,7 +3,7 @@ use crate::command_effects::{self as effects, Analysis, Host, Input, Kind, Platf
 use crate::conversation_policy::Policy;
 use effects::{Mode, Verdict};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -19,6 +19,130 @@ pub(super) struct Evidence {
     todo_tool: bool,
     glob: bool,
     pub(super) subagent: bool,
+}
+
+/// The most calls of subagents kept in a turn, and the memory their ids and
+/// input may take, in bytes.
+const CHILD_CALLS_KEEP: usize = 4096;
+const CHILD_INPUT_KEEP: usize = 16 << 20;
+
+/// About how much memory a value takes.
+fn weight(value: &Value) -> usize {
+    std::mem::size_of::<Value>()
+        + match value {
+            Value::String(text) => text.len(),
+            Value::Array(items) => items.iter().map(weight).sum(),
+            Value::Object(fields) => fields
+                .iter()
+                .map(|(key, value)| std::mem::size_of::<String>() + key.len() + weight(value))
+                .sum(),
+            _ => 0,
+        }
+}
+
+/// What a subagent's call said of its input.
+enum ChildCall {
+    Known(Evidence),
+    /// The call finished. A later request under its id may be another call.
+    Ended,
+    /// The id was used again after its call finished. Whether this is the
+    /// finished call's or another's is not known, so no card shows it.
+    Reused(Evidence),
+    /// Its input went past what is kept. It stays so for the turn.
+    Dropped,
+}
+
+impl ChildCall {
+    fn weight(&self) -> usize {
+        match self {
+            ChildCall::Known(e) | ChildCall::Reused(e) => {
+                [&e.kind, &e.raw, &e.locations, &e.other_locations, &e.diffs]
+                    .into_iter()
+                    .flatten()
+                    .map(weight)
+                    .sum()
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// The calls of subagents in one turn, by session and call, within bounds.
+#[derive(Default)]
+pub(super) struct ChildCalls {
+    calls: HashMap<(String, String), ChildCall>,
+    weight: usize,
+    /// Whether a call found no room, so one not listed may have said more.
+    full: bool,
+}
+
+impl ChildCalls {
+    pub(super) fn observe(&mut self, key: &(String, String), update: &Value, ended: bool) {
+        if !self.calls.contains_key(key) {
+            let size = key.0.len() + key.1.len();
+            if self.calls.len() >= CHILD_CALLS_KEEP || self.weight + size > CHILD_INPUT_KEEP {
+                self.full = true;
+                return;
+            }
+            self.weight += size;
+            self.calls
+                .insert(key.clone(), ChildCall::Known(Default::default()));
+        }
+        let call = self.calls.get_mut(key).expect("the call");
+        if matches!(call, ChildCall::Dropped) {
+            return;
+        }
+        self.weight -= call.weight();
+        if ended {
+            *call = ChildCall::Ended;
+            return;
+        }
+        if matches!(call, ChildCall::Ended) {
+            *call = ChildCall::Reused(Default::default());
+        }
+        if let ChildCall::Known(evidence) | ChildCall::Reused(evidence) = call {
+            evidence.observe(update);
+        }
+        let size = call.weight();
+        if self.weight + size > CHILD_INPUT_KEEP {
+            *call = ChildCall::Dropped;
+        } else {
+            self.weight += size;
+        }
+    }
+
+    /// The input that certainly belongs to a request of the call.
+    pub(super) fn known(&self, key: &(String, String)) -> Option<&Evidence> {
+        match self.calls.get(key)? {
+            ChildCall::Known(evidence) => Some(evidence),
+            _ => None,
+        }
+    }
+
+    /// Why the `card` of a request may leave out or contradict what its call
+    /// said.
+    pub(super) fn doubt(
+        &self,
+        key: &(String, String),
+        request: &Value,
+        card: &Evidence,
+    ) -> Option<&'static str> {
+        const DROPPED: &str = "The agent said more about its tool calls than Chord keeps. Chord cannot approve this request.";
+        let Some(call) = self.calls.get(key) else {
+            return self.full.then_some(DROPPED);
+        };
+        match call {
+            ChildCall::Dropped => Some(DROPPED),
+            ChildCall::Reused(evidence) => {
+                let mut evidence = evidence.clone();
+                evidence.observe(request);
+                (evidence.input_changed || !evidence.matches_child_card(card)).then_some(
+                    "The agent used this tool call ID again with other input. Chord cannot approve this request.",
+                )
+            }
+            _ => None,
+        }
+    }
 }
 
 // JSON integers must not lose precision when compared with floating point defaults.
@@ -113,6 +237,17 @@ impl Evidence {
             self.raw = card.raw.clone();
         }
         &self == card
+    }
+
+    /// A subagent's card always asks, so whether its input is confirmed does
+    /// not count.
+    pub(super) fn matches_child_card(mut self, card: &Self) -> bool {
+        self.confirmed = card.confirmed;
+        self.matches_card(card)
+    }
+
+    pub(super) fn kind(&self) -> Option<&str> {
+        self.kind.as_ref()?.as_str()
     }
 
     pub(super) fn input(&self) -> Result<Value, &'static str> {
