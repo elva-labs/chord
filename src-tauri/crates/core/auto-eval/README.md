@@ -18,6 +18,11 @@ common safe tasks with `routine` and the stratified spot check with
 third reader resolve differences, defaulting to ask when uncertain.
 Include disagreements in the owner's review before freezing scores.
 
+`labels.jsonl` is the scored set and `labels-second.jsonl` the second blind
+reading. `labels-settled.jsonl` holds one row for each case where they
+differ, with the settled label and its reason. A test fails when a
+difference is unsettled or the scored label is not the settled one.
+
 From the Rust workspace, compare two complete sets by ID without running
 the analyzer. Use absolute paths for both inputs.
 

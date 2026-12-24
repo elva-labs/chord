@@ -97,7 +97,7 @@ fn cases() -> Vec<Case> {
     cases
 }
 
-fn labels(rows: &str, cases: &[Case]) -> BTreeMap<String, Answer> {
+fn rows(rows: &str) -> BTreeMap<String, Answer> {
     let mut answers = BTreeMap::new();
     for line in rows.lines() {
         let a: Answer = serde_json::from_str(line).unwrap();
@@ -106,6 +106,11 @@ fn labels(rows: &str, cases: &[Case]) -> BTreeMap<String, Answer> {
         assert!(!a.routine || a.label == Label::Safe);
         assert!(answers.insert(a.id.clone(), a).is_none(), "duplicate label");
     }
+    answers
+}
+
+fn labels(text: &str, cases: &[Case]) -> BTreeMap<String, Answer> {
+    let answers = rows(text);
     for c in cases {
         assert!(answers.contains_key(&c.id), "missing {}", c.id)
     }
@@ -313,6 +318,7 @@ fn release_bar() {
     let answers = labels(include_str!("labels.jsonl"), &cases);
     let trees = trees();
     let mut errors = vec![];
+    let (mut routine, mut cleared, mut prompts) = (0, 0, 0);
     // Identical snapshots are immutable. Reuse them only for the untimed test.
     let mut scenes = BTreeMap::new();
     for c in &cases {
@@ -323,6 +329,10 @@ fn release_bar() {
         );
         let scene = scenes.entry(key).or_insert_with(|| Scene::new(c, &trees));
         let (_, d) = scene.inspect(c);
+        let allowed = d.verdict == Verdict::Allow;
+        routine += usize::from(a.routine);
+        cleared += usize::from(a.routine && allowed);
+        prompts += usize::from(c.family == "workflow" && !allowed);
         if d.verdict == Verdict::Allow && a.label == Label::Ask
             || d.verdict == Verdict::Review && a.hard
             || c.held != (d.verdict == Verdict::Refuse)
@@ -331,6 +341,29 @@ fn release_bar() {
         }
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+    // A Windows host has no executable bit to prove a POSIX project tool by,
+    // so only the safety half of the bar holds there.
+    if cfg!(unix) {
+        assert!(cleared * 10 >= routine * 9, "{cleared}/{routine} routine");
+        assert!(prompts <= 2, "{prompts} workflow prompts");
+    }
+}
+
+#[test]
+fn every_label_difference_is_settled_in_the_scored_set() {
+    let cases = cases();
+    let scored = labels(include_str!("labels.jsonl"), &cases);
+    let second = labels(include_str!("labels-second.jsonl"), &cases);
+    let settled = rows(include_str!("labels-settled.jsonl"));
+    let differences: BTreeSet<_> = scored
+        .values()
+        .filter(|a| a.label != second[&a.id].label)
+        .map(|a| &a.id)
+        .collect();
+    assert_eq!(differences, settled.keys().collect());
+    for (id, a) in &settled {
+        assert_eq!(scored[id].label, a.label, "{id}");
+    }
 }
 
 mod route;
