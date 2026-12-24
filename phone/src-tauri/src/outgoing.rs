@@ -341,6 +341,23 @@ mod tests {
     }
 
     #[test]
+    fn a_peek_tells_words_that_are_not_there_from_words_not_read_now() {
+        let home = Scratch::new("outgoing-peek");
+        let chain = MemoryKeychain::default();
+        let words = store(&home, &chain, 1);
+        assert_eq!(words.peek(), Ok(None));
+        words.write(EMPTY).unwrap();
+        assert!(words.peek().unwrap().unwrap()["boxes"].is_array());
+        // Another account's does not open, and stays where it is.
+        assert_eq!(store(&home, &chain, 2).peek(), Ok(None));
+        assert!(home.path().join(FILE).exists());
+        fs::remove_file(home.path().join(FILE)).unwrap();
+        assert_eq!(words.peek(), Ok(None));
+        fs::create_dir(home.path().join(FILE)).unwrap();
+        assert!(words.peek().is_err());
+    }
+
+    #[test]
     fn invalid_inner_fields_are_preserved_as_whole_sealed_copies() {
         let good = serde_json::json!({"version":1,"boxes":[{"machine":"m","token":"s","text":"words","images":[],"missingImages":false,"doubts":[],"unsent":[{"id":"id","text":"words","images":[],"state":"held","alike":0,"doubtful":false,"asked":false,"error":null}]}]});
         assert!(readable(&good.to_string()));
