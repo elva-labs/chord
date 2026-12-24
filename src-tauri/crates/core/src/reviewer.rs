@@ -127,6 +127,13 @@ pub enum Failure {
     Unavailable,
 }
 
+impl Failure {
+    /// A runner can keep retrying a quota error until our deadline.
+    pub(crate) fn stops_hosted(self) -> bool {
+        matches!(self, Self::Limited | Self::Unavailable | Self::TimedOut)
+    }
+}
+
 /// No verdict: the user is asked, and told the reason. It holds no key and
 /// nothing a server or a program wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,10 +376,13 @@ impl Harnesses<'_> {
             .filter(|h| h.source().is_none())
             .ok_or("reviewer is unavailable")?;
         if harness.judge().is_none() {
-            return Err("no isolated reviewer invocation".into());
+            return Err(AskUser::new(
+                Failure::Offline,
+                "no isolated reviewer invocation",
+            ));
         }
         if harness.detect(vars).is_none() {
-            return Err("reviewer is not installed".into());
+            return Err(AskUser::new(Failure::Offline, "reviewer is not installed"));
         }
         let signed_in = harness.signed_in(&AccountCtx {
             home: self.home,
@@ -397,7 +407,13 @@ impl Harnesses<'_> {
             self.home,
             &|h, _| h.id() == id,
         )
-        .map_err(AskUser::from)
+        // The runner cannot carry the login into its isolated home.
+        .map_err(|_| {
+            AskUser::new(
+                Failure::SignedOut,
+                "the reviewer has no usable login for an isolated review",
+            )
+        })
     }
 
     /// Bind consent to the effective login, excluding unrelated changes
@@ -435,7 +451,9 @@ impl Harnesses<'_> {
             .adapter_for(&pin.route)
             .ok_or("unknown reviewer route")?;
         let vars = self.environment(harness, dir.as_deref());
-        let binary = harness.detect(&vars).ok_or("reviewer is not installed")?;
+        let binary = harness
+            .detect(&vars)
+            .ok_or_else(|| AskUser::new(Failure::Offline, "reviewer is not installed"))?;
         let ctx = AccountCtx {
             home: self.home,
             vars: &vars,
@@ -714,8 +732,8 @@ mod tests {
         fn describe(&self) -> &crate::adapter::Description {
             &crate::codex_harness::CODEX_HARNESS
         }
-        fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
-            Some("fake".into())
+        fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
+            (!vars.contains_key("MISSING")).then(|| "fake".into())
         }
         fn launch(
             &self,
@@ -760,6 +778,17 @@ mod tests {
         }
     }
     impl judge::Runner for StandIn {
+        fn usable(
+            &self,
+            _: &std::path::Path,
+            _: Option<&std::path::Path>,
+            vars: &HashMap<String, String>,
+        ) -> Result<(), String> {
+            if vars.contains_key("NO_FILE") {
+                return Err("no usable login file".into());
+            }
+            Ok(())
+        }
         fn answer(
             &self,
             ctx: &RunCtx,
@@ -779,6 +808,30 @@ mod tests {
                 usage: None,
             })
         }
+    }
+
+    #[test]
+    fn consent_boundary_known_causes_are_distinct_from_unknown_provider_errors() {
+        let registry = Registry::for_test(vec![std::sync::Arc::new(StandIn)]);
+        let home = tempfile::tempdir().unwrap();
+        let routes = Harnesses {
+            managed: |_| false,
+            home: home.path(),
+            registry: &registry,
+            vars: &HashMap::new(),
+            accounts: &Default::default(),
+        };
+        let failure = |reason: &str| {
+            let vars = HashMap::from([
+                (reason.into(), "yes".into()),
+                ("CODEX_HOME".into(), "fixture".into()),
+            ]);
+            routes.choose("codex", None, &vars).err().unwrap().failure
+        };
+        assert_eq!(
+            (failure("MISSING"), failure("NO_FILE")),
+            (Failure::Offline, Failure::SignedOut)
+        );
     }
 
     #[test]

@@ -5748,6 +5748,20 @@ mod tests {
     }
 
     #[test]
+    fn consent_boundary_an_open_window_restores_rules_after_settings_deletion() {
+        let home = home("automatic-missing");
+        let store = Store::new(&home, Arc::new(Recorder::default()));
+        let automatic = store
+            .set(&json!({"reviewer":null,"reviewerAutomatic":true}))
+            .unwrap();
+        assert!(automatic.reviewer_automatic);
+        let held = serde_json::to_value(automatic).unwrap();
+        std::fs::remove_file(settings_path(&home)).unwrap();
+        let restored = store.hand_over(&held).unwrap().settings;
+        assert!(!restored.reviewer_automatic && restored.reviewer.is_none());
+    }
+
+    #[test]
     fn a_hand_over_to_a_missing_file_writes_what_the_window_holds_and_what_it_could_not_use() {
         let home = home("hand-over-missing");
         let recorder = Arc::new(Recorder::default());

@@ -1849,6 +1849,84 @@ pub(crate) fn name_session(command: &mut CommandBuilder, ctx: &LaunchCtx) {
     }
 }
 
+// Both the shell and user settings can direct a review to a provider.
+fn claude_provider_var(name: &str) -> bool {
+    let key = name.to_ascii_uppercase();
+    if SESSION_SCOPED.contains(&key.as_str()) {
+        return false;
+    }
+    matches!(
+        key.as_str(),
+        "ALL_PROXY"
+            | "HTTPS_PROXY"
+            | "HTTP_PROXY"
+            | "NO_PROXY"
+            | "CLAUDE_CODE_USE_BEDROCK"
+            | "CLAUDE_CODE_USE_VERTEX"
+            | "CLAUDE_CODE_USE_FOUNDRY"
+            | "CLAUDE_CODE_CLIENT_CERT"
+            | "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE"
+    ) || [
+        "AWS_",
+        "GOOGLE_",
+        "GCLOUD_",
+        "CLOUDSDK_",
+        "CLOUD_ML_",
+        "VERTEX_",
+        "AZURE_",
+        "BEDROCK_",
+        "GCP_",
+        "FOUNDRY_",
+        "CLAUDE_CODE_OAUTH_",
+        "CLAUDE_CODE_SKIP_",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
+        || (key.starts_with("ANTHROPIC_") || key.starts_with("CLAUDE_CODE_"))
+            && [
+                "_URL",
+                "_HOST",
+                "_ENDPOINT",
+                "_TOKEN",
+                "_TOKEN_FILE",
+                "_KEY_FILE_DESCRIPTOR",
+                "_KEY",
+                "_HEADERS",
+                "_REGION",
+                "_RESOURCE",
+                "_PROJECT_ID",
+                "_CREDENTIALS",
+                "_AUTH",
+            ]
+            .iter()
+            .any(|suffix| key.ends_with(suffix))
+}
+
+// A file being rewritten cannot establish that the account changed.
+fn claude_provider_settings(dir: &Path) -> Option<Map<String, Value>> {
+    let bytes = match std::fs::read(dir.join("settings.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Map::new()),
+        Err(_) => return None,
+    };
+    let mut settings: Map<String, Value> = serde_json::from_slice(&bytes).ok()?;
+    if let Some(env) = settings.get_mut("env") {
+        env.as_object_mut()?
+            .retain(|key, _| claude_provider_var(key));
+    }
+    settings.retain(|key, value| match key.as_str() {
+        "env" => value.as_object().is_some_and(|vars| !vars.is_empty()),
+        "apiKeyHelper"
+        | "awsAuthRefresh"
+        | "awsCredentialExport"
+        | "gcpAuthRefresh"
+        | "forceLoginMethod"
+        | "forceLoginOrgUUID" => true,
+        _ => false,
+    });
+    Some(settings)
+}
+
 impl Harness for ClaudeCode {
     fn carry(&self) -> Option<&dyn crate::carry::Carry> {
         Some(self)
@@ -1881,36 +1959,14 @@ impl Harness for ClaudeCode {
         let destination: std::collections::BTreeMap<_, _> = ctx
             .vars
             .iter()
-            .filter(|(k, _)| {
-                let key = k.to_ascii_uppercase();
-                [
-                    "ANTHROPIC_",
-                    "CLAUDE_CODE_",
-                    "AWS_",
-                    "GOOGLE_",
-                    "GCLOUD_",
-                    "CLOUDSDK_",
-                    "ALL_PROXY",
-                    "CLOUD_ML_",
-                    "VERTEX_",
-                    "AZURE_",
-                    "BEDROCK_",
-                    "HTTPS_PROXY",
-                    "HTTP_PROXY",
-                    "NO_PROXY",
-                    "GCP_",
-                    "FOUNDRY_",
-                ]
-                .iter()
-                .any(|prefix| key.starts_with(prefix))
-            })
+            .filter(|(name, _)| claude_provider_var(name))
             .collect();
         serde_json::json!({
             "account":account["accountUuid"],
             "organization":account["organizationUuid"],
             "destination":destination,
             "email":account["emailAddress"],
-            "settings":std::fs::read_to_string(dir.join("settings.json")).ok(),
+            "settings":claude_provider_settings(&dir),
         })
     }
 
@@ -1926,7 +1982,7 @@ impl Harness for ClaudeCode {
         ]
         .iter()
         .any(|name| ctx.vars.get(*name).is_some_and(|v| !v.is_empty()));
-        (identified || supplied).then_some(login)
+        ((identified || supplied) && !login["settings"].is_null()).then_some(login)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -2157,7 +2213,7 @@ impl Harness for Codex {
             "key":login["OPENAI_API_KEY"],
             "account":login["tokens"]["account_id"],
             "member":reviewer_member(&login["tokens"]["id_token"]),
-            "settings":std::fs::read_to_string(dir.join("config.toml")).ok(),
+            "destination":ctx.vars.get("OPENAI_BASE_URL"),
         })
     }
 

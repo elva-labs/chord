@@ -1131,8 +1131,10 @@ then orders by route, account and model id. The choice holds through
 the turn while settings, logins and availability stay the same.
 A reviewer waiting after a failure is unavailable. Reaching a hosted
 quota stops the search for a hosted reviewer, even when the account
-cannot list any models. An unexplained hosted failure also stops the
-search.
+cannot list any models. A hosted timeout or unexplained failure also
+stops the search until the pause ends. A local timeout leaves other
+reviewers available. Chord skips a missing program, an unusable login
+and any route without a current recommendation.
 
 Hosted accounts start disabled. Enabling one lets it receive the
 [review request](../integrated.md#the-reviewer-in-auto), including the
@@ -1149,6 +1151,8 @@ precedence over Automatic. Automatic sets `reviewerAutomatic` to true and
 `reviewer` to null. A version that knows only pins uses rules alone.
 When it rewrites the settings without a pin, the missing `reviewer`
 keeps the choice at Rules only. An unreadable pin also means Rules only.
+Deleting `settings.json` while a window is open resets Automatic to Rules only
+when the window restores the settings.
 
 A pin in `reviewer` names a `route`, an `account` and an exact `model`.
 A harness route uses the harness id. A null account means the harness's

@@ -1051,10 +1051,10 @@ When a reviewer cannot answer, Chord asks you and never sends the same
 command to another reviewer. A pin stays in place and Chord tells you
 once why it failed. Automatic can choose another available reviewer
 for the next command. It never moves to another subscription to get
-past a quota or an unexplained hosted failure. When Automatic loses
-its last reviewer, Chord says so
-once for the affected account across sessions on that machine. The notice
-can appear again after recovery.
+past a quota, a hosted timeout or an unexplained hosted failure.
+When Automatic loses its last reviewer, Chord says so once for the
+affected account across sessions on that machine. The notice can
+appear again after recovery.
 
 Chord leaves the failed reviewer alone in every session for 30 seconds at first
 and twice as long after each further failure, up to 10 minutes. One that is
