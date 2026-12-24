@@ -511,8 +511,8 @@ impl Core {
     }
 
     /// Settles a message that goes to no agent, and has its phone told `why`.
-    fn let_go(&self, taken: &Taken, row: &Row, state: State, why: Why) {
-        taken.settle(&row.message, state);
+    pub(crate) fn let_go(&self, taken: &Taken, row: &Row, state: State, why: Why) {
+        taken.settle_untold(&row.message, state, why);
         self.row_not_sent(row, why);
     }
 

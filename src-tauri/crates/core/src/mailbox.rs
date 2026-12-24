@@ -734,11 +734,12 @@ impl Mailbox {
             claimed if stops(claimed) => (ended(row, claimed), was_refused(row)),
             _ => (State::Refused, why),
         };
-        taken.settle(&row.message, state);
-        taken.claimed(&row.message, "", None)?;
         if state == State::Refused {
-            core.row_not_sent(row, why);
+            core.let_go(taken, row, state, why);
+        } else {
+            taken.settle(&row.message, state);
         }
+        taken.claimed(&row.message, "", None)?;
         Ok(Step::Went)
     }
 
@@ -768,9 +769,8 @@ impl Mailbox {
         if !refused? {
             return self.refuse_left((core, taken), opened, row, known, STAYED);
         }
-        taken.settle(&row.message, State::Refused);
+        core.let_go(taken, row, State::Refused, Why::Moved { to });
         taken.claimed(&row.message, "", None)?;
-        core.row_not_sent(row, Why::Moved { to });
         Ok(Step::Went)
     }
 
@@ -791,9 +791,10 @@ impl Mailbox {
         }
         let step = match opened.refuse(known.0, reason, None) {
             Ok(true) => {
-                taken.settle(&row.message, ended);
                 if ended == State::Refused {
-                    core.row_not_sent(row, why);
+                    core.let_go(taken, row, ended, why);
+                } else {
+                    taken.settle(&row.message, ended);
                 }
                 taken.claimed(&row.message, "", None).map(|()| Step::Went)
             }
@@ -860,12 +861,18 @@ impl Mailbox {
         // Also where it was claimed in time and a crash kept that from being
         // heard. The account says whether it was refused before.
         if !timely(claim.signed.written) {
-            let claimed = ask()?;
-            // One the account ended itself is told by its phone.
-            if !stops(claimed) {
-                core.row_not_sent(row, Why::Waited);
+            // One that came directly by now is its run's.
+            if !still_there(taken, row)? {
+                return Ok(Step::Waits(REGULAR));
             }
-            return over(&row.message, ended(row, claimed));
+            let claimed = ask().inspect_err(|_| taken.leave(&row.message))?;
+            // One the account ended itself is told by its phone.
+            if stops(claimed) {
+                return over(&row.message, ended(row, claimed));
+            }
+            core.let_go(taken, row, ended(row, claimed), Why::Waited);
+            taken.claimed(&row.message, "", None)?;
+            return Ok(Step::Went);
         }
         match core.went_on(&row.session) {
             WentOn::Here => {}
@@ -1192,6 +1199,7 @@ impl Core {
         }
     }
 
+    /// The same of a message kept here, which was settled as untold.
     pub(crate) fn row_not_sent(&self, row: &Row, why: Why) {
         if let Some(host) = &self.integrated.notifications {
             host.row_not_sent(row, why);

@@ -258,7 +258,7 @@ impl Taken {
         let mut behind = vec![];
         for row in self.left(session)? {
             if row.state == State::Held && self.claim(&row.message) {
-                self.settle(&row.message, State::Refused);
+                self.settle_untold(&row.message, State::Refused, crate::mailbox::STAYED);
                 behind.push(row);
             }
         }

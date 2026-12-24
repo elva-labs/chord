@@ -42,6 +42,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+use chord_link::account_inbox::Why;
 use chord_link::account_mail::Part;
 use rusqlite::{params, Connection, OptionalExtension, Row as SqlRow};
 use serde::{Deserialize, Serialize};
@@ -296,6 +297,15 @@ impl Row {
     }
 }
 
+/// That the phone of a message is still to be told that it went to no
+/// agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Untold {
+    pub why: Why,
+    /// It is told no more from then on, in milliseconds.
+    pub until: u64,
+}
+
 /// What was known of a message as it came in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Found {
@@ -338,6 +348,7 @@ pub(crate) enum Point {
     AfterHanding,
     BeforeGiven,
     AfterGiven,
+    AfterLetGo,
 }
 
 const COLUMNS: &str = "message, session, state, written, handed, harness, conversation, agent,
@@ -600,7 +611,7 @@ impl Taken {
             let taken = conn.execute(
                 "UPDATE taken_messages
                  SET state = 'held', session = ?2, harness = ?3, written = ?4, body = ?5,
-                     taken = ?6, handed = NULL, agent = NULL,
+                     taken = ?6, handed = NULL, agent = NULL, untold = NULL,
                      sender = CASE WHEN signed IS NULL THEN ?8 ELSE sender END
                  WHERE message = ?1 AND state = ?7",
                 params![
@@ -866,19 +877,63 @@ impl Taken {
     /// What became of a message, for good. That the agent took it counts
     /// over whatever was thought before.
     pub(crate) fn settle(&self, message: &str, state: State) {
+        self.ends(message, state, None);
+    }
+
+    /// The same of one that goes to no agent, whose phone is still to be told
+    /// `why`. That is kept with it until [`Taken::told`].
+    pub(crate) fn settle_untold(&self, message: &str, state: State, why: Why) {
+        let until = now_millis() + crate::notifications::NOT_SENT_MS;
+        self.ends(message, state, Some(Untold { why, until }));
+        #[cfg(test)]
+        self.reaches(Point::AfterLetGo);
+    }
+
+    /// The messages whose phones an earlier process did not get to tell, in
+    /// the order written.
+    pub(crate) fn untold(&self) -> Result<Vec<(Row, Untold)>, String> {
+        let now = now_millis();
+        let kept: Vec<(Row, String)> = self.with(vec![], false, |conn| {
+            conn.prepare(&format!(
+                "SELECT {COLUMNS}, untold FROM taken_messages
+                 WHERE untold IS NOT NULL ORDER BY written, rowid"
+            ))?
+            .query_map([], |kept| Ok((row(kept)?, kept.get("untold")?)))?
+            .collect()
+        })?;
+        let untold = kept.into_iter().filter_map(|(row, untold)| {
+            let untold: Untold = serde_json::from_str(&untold).ok()?;
+            (untold.until > now).then_some((row, untold))
+        });
+        Ok(untold.collect())
+    }
+
+    /// What its phone is told of the message is no more this store's to keep.
+    pub(crate) fn told(&self, message: &str) {
+        self.said(self.with(0, false, |conn| {
+            conn.execute(
+                "UPDATE taken_messages SET untold = NULL
+                 WHERE message = ?1 AND untold IS NOT NULL",
+                [message],
+            )
+        }));
+    }
+
+    fn ends(&self, message: &str, state: State, untold: Option<Untold>) {
         #[cfg(test)]
         if state == State::Given {
             self.reaches(Point::BeforeGiven);
         }
         let given = state == State::Given;
+        let untold = untold.and_then(|untold| serde_json::to_string(&untold).ok());
         self.said(self.with(0, false, |conn| {
             conn.execute(
                 "UPDATE taken_messages
                  SET state = ?2, body = NULL, sealed = NULL,
-                     given = CASE WHEN ?3 THEN ?4 END
+                     given = CASE WHEN ?3 THEN ?4 END, untold = ?5
                  WHERE message = ?1
                    AND (state IN ('held', 'handing') OR (?3 AND state <> 'given'))",
-                params![message, state.name(), given, now_millis() as i64],
+                params![message, state.name(), given, now_millis() as i64, untold],
             )
         }));
         {

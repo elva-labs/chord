@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod delivery;
 mod not_sent;
+pub(crate) use not_sent::NOT_SENT_MS;
 mod outbox;
 mod source;
 #[cfg(test)]
@@ -132,6 +133,8 @@ pub(crate) struct Host {
     db: Mutex<Connection>,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
     quiet: Mutex<Quiet>,
+    /// Where it is kept which messages phones are still to be told of.
+    taken: std::sync::OnceLock<std::sync::Weak<crate::taken::Taken>>,
     account: Mutex<Option<Arc<Account>>>,
     runs: Mutex<HashMap<String, source::Run>>,
 }
@@ -175,6 +178,7 @@ impl Host {
                     .as_millis() as u64
             }),
             quiet: Mutex::default(),
+            taken: Default::default(),
             account: Mutex::default(),
             runs: Mutex::default(),
         }))

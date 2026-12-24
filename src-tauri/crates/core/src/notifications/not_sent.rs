@@ -6,6 +6,9 @@ use crate::taken::Row;
 use chord_link::account_inbox::{NotSent, Why};
 use std::time::Duration;
 
+/// How long a phone is still told that its message goes to no agent.
+pub(crate) const NOT_SENT_MS: u64 = 3_600_000;
+
 pub(super) struct Unsent {
     expires: u64,
     from: Id,
@@ -41,6 +44,39 @@ impl Account {
 impl Host {
     /// The message `message` of the phone `from` goes to no agent.
     pub(crate) fn not_sent(&self, from: &Id, message: &Id, session: &str, why: Why) {
+        self.tell_not_sent((from, message), session, why, self.now() + NOT_SENT_MS);
+    }
+
+    /// Takes what is still to be told from `taken`, and says there when it is
+    /// told.
+    pub(crate) fn tells_of(&self, taken: &Arc<crate::taken::Taken>) {
+        let _ = self.taken.set(Arc::downgrade(taken));
+    }
+
+    fn taken(&self) -> Option<Arc<crate::taken::Taken>> {
+        self.taken.get()?.upgrade()
+    }
+
+    /// Tells what an earlier process settled and ended before it told.
+    pub(crate) fn tell_untold(&self) {
+        let Some(taken) = self.taken() else {
+            return;
+        };
+        match taken.untold() {
+            Ok(untold) => {
+                for (row, untold) in untold {
+                    if let Some((from, message)) = row.by_phone() {
+                        let of = (&from, &message);
+                        self.tell_not_sent(of, &row.session, untold.why, untold.until);
+                    }
+                }
+            }
+            Err(error) => eprintln!("chord: a phone is not told of its messages: {error}"),
+        }
+    }
+
+    fn tell_not_sent(&self, of: (&Id, &Id), session: &str, why: Why, expires: u64) {
+        let (from, message) = of;
         if session.len() > NOTIFICATION_TOKEN_BYTES || session.chars().any(char::is_control) {
             return;
         }
@@ -50,7 +86,7 @@ impl Host {
             return;
         }
         let unsent = Unsent {
-            expires: self.now() + 3_600_000,
+            expires,
             from: *from,
             message: *message,
             session: session.into(),
@@ -92,7 +128,12 @@ impl Host {
                     self.enqueue(tx, account, id, &content, now)
                 })?;
             }
-            quiet.not_sent.remove(0);
+            // It waits in the outbox from here on, or its phone wants no such
+            // notice.
+            let told = quiet.not_sent.remove(0);
+            if let Some(taken) = self.taken() {
+                taken.told(&crate::mailbox::message_id(&told.message));
+            }
         }
         Ok(())
     }
@@ -103,6 +144,12 @@ impl Host {
     /// Has what is told kept here, as while the account is not read yet.
     pub(crate) fn keeps_not_sent(&self) {
         self.quiet.lock().unwrap().discovering = true;
+    }
+
+    /// Reads the account and tells what is kept.
+    pub(crate) fn finds_its_account(&self) {
+        super::tests::configure(self);
+        self.flush().unwrap();
     }
 
     /// The messages told of, each with its phone, its session and why.

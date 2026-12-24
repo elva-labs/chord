@@ -700,8 +700,12 @@ impl Core {
                 account
             });
         let mut integrated = crate::integrated::Sessions::default();
+        let taken = Arc::new(crate::taken::Taken::new(home.clone()));
+        if let Some(notifications) = &notifications {
+            notifications.tells_of(&taken);
+        }
         integrated.notifications = notifications;
-        integrated.taken = Some(Arc::new(crate::taken::Taken::new(home.clone())));
+        integrated.taken = Some(taken);
         let integrated = Arc::new(integrated);
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),

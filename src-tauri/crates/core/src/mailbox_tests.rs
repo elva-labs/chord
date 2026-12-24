@@ -2528,6 +2528,107 @@ fn a_message_that_comes_directly_as_it_is_refused_is_left_to_that() {
     assert_eq!(account.now().refused.len(), 1);
 }
 
+/// A core that starts after another ended here, whose phones are told what
+/// that did not get to tell.
+fn started_again(place: &Place, account: &Account) -> Core {
+    let core = collecting(place, account);
+    core.integrated
+        .notifications
+        .as_ref()
+        .unwrap()
+        .tell_untold();
+    core
+}
+
+#[test]
+fn what_a_process_settled_and_did_not_tell_is_told_by_the_next_one() {
+    // Claimed and too old, refused in the account, and left behind.
+    for (at, why) in [
+        ("old", Why::Waited),
+        ("gone", Why::SessionGone),
+        ("stayed", STAYED),
+    ] {
+        let place = Place::new(&format!("mail-untold-{at}"));
+        let account = Account::new();
+        let core = collecting(&place, &account);
+        if at == "gone" {
+            account.deposit_at(M1, "Open a PR", None, now() / 1_000, "t-9");
+            visit(&core);
+            let mailbox = core.mailbox.get().unwrap();
+            mailbox.missing_for(M1, Duration::from_secs(601));
+        } else {
+            claimed(&core, M1, PHONE);
+        }
+        taken(&core).dies_at(Point::AfterLetGo);
+        match at {
+            "old" => {
+                taken(&core).signed_at(M1, three_days_ago());
+                visit(&core);
+            }
+            "gone" => drop(visit(&core)),
+            _ => drop(taken(&core).stays_behind("t-1")),
+        }
+        assert!(taken(&core).dead(), "{at}");
+        end(core);
+
+        let core = started_again(&place, &account);
+        assert_eq!(told_not_sent(&core), [(M1.into(), why)], "{at}");
+        visit(&core);
+        assert_eq!(told_not_sent(&core).len(), 1, "{at}");
+        end(core);
+    }
+}
+
+#[test]
+fn what_is_still_to_be_told_is_kept_for_an_hour_until_its_phone_is_told() {
+    let place = Place::new("mail-untold-until");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    claimed(&core, M1, PHONE);
+    let row = row(&core, M1);
+    core.let_go(taken(&core), &row, State::Refused, Why::Refused);
+    let kept = taken(&core).untold().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].1.why, Why::Refused);
+    let left = kept[0].1.until - now();
+    assert!(left <= 3_600_000 && left > 3_500_000, "{left}");
+    let host = core.integrated.notifications.as_ref().unwrap();
+    host.finds_its_account();
+    assert!(taken(&core).untold().unwrap().is_empty());
+    assert!(told_not_sent(&core).is_empty());
+    // An agent has it after all.
+    claimed(&core, M2, PHONE);
+    taken(&core).settle_untold(M2, State::Refused, Why::Refused);
+    taken(&core).settle(M2, State::Given);
+    assert!(taken(&core).untold().unwrap().is_empty());
+    end(core);
+}
+
+#[test]
+fn a_message_that_comes_directly_as_it_runs_out_is_left_to_that() {
+    let place = Place::new("mail-old-direct");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let old = three_days_ago();
+    account.deposit_at(M1, "Open a PR", None, old + 600, "t-1");
+    let opened = Post::open(&account).unwrap();
+    let mailbox = core.mailbox.get().unwrap();
+    mailbox.write_down(&core, taken(&core), &*opened).unwrap();
+    taken(&core).signed_at(M1, old);
+    account.now().held[0].letter.written = old;
+    // The direct way has it in hand.
+    assert!(taken(&core).claim(M1));
+    visit(&core);
+    assert_eq!(account.now().claims, 0);
+    assert_eq!(state(&core, M1), Some(State::Held));
+    assert!(told_not_sent(&core).is_empty());
+    // It did not go that way after all.
+    taken(&core).leave(M1);
+    visit(&core);
+    assert_eq!(told_not_sent(&core), [(M1.into(), Why::Waited)]);
+    end(core);
+}
+
 #[path = "answers_tests.rs"]
 mod answers;
 

@@ -536,6 +536,7 @@ impl Host {
                 self.watch_window(&mut quiet, marker);
             }
         }
+        self.tell_untold();
         self.watch_keys(&client);
         let home = home.to_owned();
         let weak = Arc::downgrade(self);
@@ -1329,6 +1330,35 @@ mod loop_tests {
             let idle = host.quiet.lock().unwrap().idle.clone();
             assert_eq!(idle.map_or(u64::MAX, |read| read()), expected);
         }
+    }
+
+    #[test]
+    fn worker_tells_first_what_the_process_before_did_not() {
+        use crate::taken::{Mailed, Signed, State, Taken};
+        use chord_link::account_inbox::Why;
+        let world = World::new();
+        let taken = Arc::new(Taken::new(Some(world.home.path().to_path_buf())));
+        let (from, message) = (Id::from([7; 16]), Id::from([9; 16]));
+        let id = crate::mailbox::message_id(&message);
+        let mailed = Mailed {
+            message: &id,
+            session: "t-1",
+            signed: &Signed {
+                from: from.to_string(),
+                written: 1,
+            },
+            sealed: b"sealed",
+            after: None,
+            label: "Pixel",
+            parts: &[],
+        };
+        assert!(taken.mailed(&mailed).unwrap());
+        taken.settle_untold(&id, State::Refused, Why::Refused);
+        let host = Host::new(world.home.path(), false).unwrap();
+        host.tells_of(&taken);
+        host.worker(world.client.clone(), world.home.path(), None);
+        let told = [(from, message, "t-1".to_string(), Why::Refused)];
+        assert_eq!(host.told_not_sent(), told);
     }
 
     #[cfg(all(unix, not(target_env = "musl")))]
