@@ -1,32 +1,8 @@
 use std::time::{Duration, Instant};
 
-use chord_link::account_signin::http::{Cause, Failure, Http, Request, Response};
-
 pub const BUDGET: Duration = Duration::from_secs(25);
 
-/// Caps each normal HTTP request by the worker's remaining network budget.
-pub struct Bounded<H> {
-    pub http: H,
-    pub until: Instant,
-}
-
-impl<H: Http> Http for Bounded<H> {
-    fn send(&self, request: &Request) -> Result<Response, Failure> {
-        let left = self.until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(Failure(Cause::not_connected("the work is out of time")));
-        }
-        self.http.send(&Request {
-            method: request.method,
-            url: request.url.clone(),
-            headers: request.headers.clone(),
-            body: request.body.clone(),
-            limit: request.limit,
-            timeout: request.timeout.min(left),
-        })
-    }
-}
-
+use crate::bounded::Bounded;
 use tauri::Manager;
 
 // WorkManager also runs without an Activity or a relay connection.
@@ -68,6 +44,12 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
                     Err(_) => return Ok(jni::sys::JNI_FALSE),
                 },
             };
+            let messages = Path::new(&messages.to_string()).to_path_buf();
+            let sealed = crate::mail::folder(&messages);
+            // Before the account is read, so that nothing of it is told in
+            // the next one.
+            let life = sealed.life();
+            let told = Told::of(sealed, life);
             let context = env.new_local_ref(&app)?;
             crate::android::trust_with_context(env, context)?;
             let Ok(stores) = crate::stores_android::Stores::open(env, &app) else {
@@ -148,8 +130,6 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
                 )?;
                 return Ok(jni::sys::JNI_FALSE);
             }
-            let messages = Path::new(&messages.to_string()).to_path_buf();
-            let told = Told(crate::mail::folder(&messages));
             // A notice of a message has the message's id, not an event's.
             let of_message = id.filter(|id| told.told(id));
             if looks || of_message.is_some() {
@@ -384,6 +364,7 @@ pub extern "system" fn Java_com_elvalabs_chord_MailWorker_run<'local>(
             let until = Instant::now() + MAIL_BUDGET;
             let account = account.to_string();
             let folder = crate::mail::folder(Path::new(&messages.to_string()));
+            let life = folder.life();
             let Some(issuer) = crate::stage::configured().issuer else {
                 return Ok(jni::sys::JNI_FALSE);
             };
@@ -412,7 +393,7 @@ pub extern "system" fn Java_com_elvalabs_chord_MailWorker_run<'local>(
                     crate::background_android::asks(&mut asks.borrow_mut(), &app, plan)
                         .unwrap_or(false)
                 };
-                looked = Told(Arc::clone(&folder)).look_at(now, &asks);
+                looked = Told::of(Arc::clone(&folder), life).look_at(now, &asks);
             }
             // The wipe deletes the files.
             Ok((more || !looked) && !crate::pairing::leaving(Path::new(&account)))

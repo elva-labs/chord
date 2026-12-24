@@ -54,8 +54,13 @@ impl Writer {
     fn learns(&self) {
         let client = self.phone.account(&self.desk).client;
         let collect = BTreeSet::from([id(2)]);
-        self.mail
-            .learn(&client, collect.clone(), collect, NOW / 1000);
+        self.mail.learn(
+            &client,
+            self.mail.life(),
+            collect.clone(),
+            collect,
+            NOW / 1000,
+        );
     }
 
     fn ask(&self, ask: Value) -> Value {
@@ -150,7 +155,10 @@ fn nothing_is_left_where_no_mailbox_is_on_or_the_computer_does_not_collect() {
     let writer = Writer::new();
     let client = writer.phone.account(&writer.desk).client;
     let none = BTreeSet::new();
-    writer.mail.learn(&client, none.clone(), none, NOW / 1000);
+    let life = writer.mail.life();
+    writer
+        .mail
+        .learn(&client, life, none.clone(), none, NOW / 1000);
     assert_eq!(writer.seals(M1, "words"), Value::Null);
     assert_eq!(writer.files(), 0);
 }

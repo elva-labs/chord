@@ -44,7 +44,7 @@ use chord_link::account_signin::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::edge::Failure;
-use crate::handover::{name, named, Beside, Folder, Stood};
+use crate::handover::{name, named, Beside, Folder, Life, Stood};
 use crate::not_sent::{Asks, Plan, Told};
 use crate::pairing::{Account, Pairing};
 
@@ -305,7 +305,10 @@ impl Mail {
     }
 
     /// Asks for the hand-over by `later` from here on. A second is ignored.
-    #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(test, target_os = "android", target_os = "ios")),
+        allow(dead_code)
+    )]
     pub fn hand_over_by(&self, later: Later) {
         let _ = self.later.set(later);
     }
@@ -317,10 +320,11 @@ impl Mail {
         let _ = self.looks.set(looks);
     }
 
-    /// What the user is told by, where the system can look.
-    fn told(&self) -> Option<(Told, impl Fn(&Plan) -> bool + '_)> {
+    /// What the user is told by in the files' `life`, where the system can
+    /// look.
+    fn told(&self, life: Option<Life>) -> Option<(Told, impl Fn(&Plan) -> bool + '_)> {
         let looks = self.looks.get()?;
-        Some((Told(self.files()?), |plan: &Plan| looks(plan)))
+        Some((Told::of(self.files()?, life?), |plan: &Plan| looks(plan)))
     }
 
     /// Runs `save`, which writes the page's words or reads them and answers
@@ -331,7 +335,8 @@ impl Mail {
         save: impl FnOnce() -> Result<T, E>,
         words: impl FnOnce(&T) -> Option<serde_json::Value>,
     ) -> Result<T, E> {
-        let Some((told, looks)) = self.told() else {
+        // Before `save` finds out that the account is the page's still.
+        let Some((told, looks)) = self.told(self.life()) else {
             return save();
         };
         let looks: Asks = &looks;
@@ -343,9 +348,9 @@ impl Mail {
         told.save(save, now_millis(), looks)
     }
 
-    /// The user sees that `ids` were not sent.
-    fn seen(&self, ids: impl IntoIterator<Item = Id>) {
-        if let Some((told, looks)) = self.told() {
+    /// The user sees that `ids`, of the files' `life`, were not sent.
+    fn seen(&self, ids: impl IntoIterator<Item = Id>, life: Option<Life>) {
+        if let Some((told, looks)) = self.told(life) {
             told.seen(ids, &looks);
         }
     }
@@ -358,7 +363,7 @@ impl Mail {
 
     /// Asks again for what the system did not store, while something waits.
     fn later_again(&self, now: u64) {
-        if let Some((told, looks)) = self.told() {
+        if let Some((told, looks)) = self.told(self.life()) {
             told.owes(&looks);
         }
         let waits = || self.files().is_some_and(|folder| folder.waits(now));
@@ -384,12 +389,18 @@ impl Mail {
         *self.folder() = None;
     }
 
+    /// The life the files are in, while there are any.
+    pub fn life(&self) -> Option<Life> {
+        self.files().map(|folder| folder.life())
+    }
+
     /// Keeps which computers collect messages, and which of them also those
-    /// with images, and asks `client`'s account whether it takes any, where
+    /// with images, as heard in the files' `life`, and asks `client`'s account whether it takes any, where
     /// it was not asked lately.
     pub fn learn(
         &self,
         client: &Client,
+        life: Option<Life>,
         collect: BTreeSet<Id>,
         collect_images: BTreeSet<Id>,
         now: u64,
@@ -413,7 +424,7 @@ impl Mail {
             known.asked = now;
         }
         if known != before {
-            self.keep(&known);
+            self.keep(&known, life);
         }
     }
 
@@ -423,17 +434,25 @@ impl Mail {
             .unwrap_or_default()
     }
 
-    fn keep(&self, known: &Known) {
-        if let (Some(folder), Ok(known)) = (self.folder().as_ref(), serde_json::to_vec(known)) {
+    fn keep(&self, known: &Known, life: Option<Life>) {
+        let folder = self.folder();
+        let folder = folder.as_ref().zip(life);
+        if let (Some((folder, life)), Ok(known)) = (folder, serde_json::to_vec(known)) {
             // Lost, it is asked again.
-            let _ = folder.keep_known(&known);
+            let _ = folder.keep_known(&known, life);
         }
     }
 
     /// Whether a message may be sent on to `machine`, as the account says
     /// now. One that may be is known from then on to collect messages, and
     /// one that is gone no more.
-    fn onward(&self, account: &Account, machine: &str, of: impl FnOnce(Id) -> Further) -> Onward {
+    fn onward(
+        &self,
+        account: &Account,
+        life: Option<Life>,
+        machine: &str,
+        of: impl FnOnce(Id) -> Further,
+    ) -> Onward {
         let Ok(to) = machine.parse::<Id>() else {
             return Onward::Gone;
         };
@@ -458,7 +477,7 @@ impl Mail {
             _ => {}
         }
         if known != before {
-            self.keep(&known);
+            self.keep(&known, life);
         }
         further.goes(&known, &says)
     }
@@ -539,6 +558,8 @@ impl Mail {
         ask: Ask,
         now: u64,
     ) -> Result<serde_json::Value, Failure> {
+        // Before the account is known to be the page's still.
+        let life = self.life();
         let account = pairing.account_of(generation)?;
         if let Ask::Deposit { .. } | Ask::TakeBack { .. } | Ask::Said { .. } | Ask::Stands { .. } =
             ask
@@ -645,7 +666,7 @@ impl Mail {
                 images,
                 missing,
                 hops,
-            } => serde_json::json!(self.onward(&account, &machine, |to| Further {
+            } => serde_json::json!(self.onward(&account, life, &machine, |to| Further {
                 to,
                 images,
                 missing,
@@ -689,7 +710,7 @@ impl Mail {
                 serde_json::Value::Null
             }
             Ask::Seen { messages } => {
-                self.seen(page_ids(&messages).into_keys());
+                self.seen(page_ids(&messages).into_keys(), life);
                 serde_json::Value::Null
             }
             Ask::Orphans { messages, gone } => {

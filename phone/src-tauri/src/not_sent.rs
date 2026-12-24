@@ -17,6 +17,9 @@
 //! saved: the page saves them under the same lock. Nothing is held while the
 //! account is asked, so what it answers counts only for a message that is
 //! as it was.
+//!
+//! It does so in one life of the folder. Once the phone left the account,
+//! nothing more is kept, told or planned for it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,7 +32,7 @@ use parking_lot::MutexGuard;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::handover::{name, named, Folder, Stood};
+use crate::handover::{name, named, Folder, Life, Stood};
 use crate::mail::{page_id, Further, Onward};
 
 const MINUTE: u64 = 60_000;
@@ -96,8 +99,9 @@ pub struct Plan {
     pub withdraw: Vec<Id>,
 }
 
-/// What the system was last asked, where it is known to have stored that.
-pub type Asked = Option<Times>;
+/// What the system was last asked and in which life of the folder, where it
+/// is known to have stored that.
+pub type Asked = Option<(Life, Times)>;
 
 /// Has the system do what is planned. Answers whether it stored that.
 pub type Asks<'a> = &'a dyn Fn(&Plan) -> bool;
@@ -272,12 +276,16 @@ fn messages(words: &Value) -> Vec<One<'_>> {
 }
 
 /// What is known of messages that were not sent, beside the sealed messages
-/// in the folder.
-pub struct Told(pub Arc<Folder>);
+/// in the folder, in one life of that.
+pub struct Told {
+    folder: Arc<Folder>,
+    life: Life,
+}
 
 /// What is kept, for as long as nobody else may change it.
 struct Held<'a> {
     folder: &'a Folder,
+    life: Life,
     before: Kept,
     kept: Kept,
     withdraw: Vec<Id>,
@@ -348,7 +356,9 @@ impl Held<'_> {
             return true;
         }
         let kept = serde_json::to_vec(&self.kept).map_err(std::io::Error::from);
-        let kept = kept.and_then(|kept| self.folder.keep_told(&kept)).is_ok();
+        let kept = kept
+            .and_then(|kept| self.folder.keep_told(&kept, self.life))
+            .is_ok();
         if kept {
             self.before = self.kept.clone();
         }
@@ -358,34 +368,56 @@ impl Held<'_> {
     /// Has the system look at `times`, and withdraw what is to go. What it
     /// is known to have stored it is not asked again, unless `anew`.
     fn ask(&mut self, times: Times, asks: Asks, anew: bool) -> bool {
-        if *self.asked == Some(times) && self.withdraw.is_empty() && !anew {
+        let asked = Some((self.life, times));
+        if *self.asked == asked && self.withdraw.is_empty() && !anew {
             return true;
         }
         let withdraw = std::mem::take(&mut self.withdraw);
-        let stored = asks(&Plan {
+        let plan = Plan {
             times: Some(times),
             withdraw,
-        });
-        *self.asked = stored.then_some(times);
+        };
+        let stored = self.has(|| asks(&plan));
+        *self.asked = asked.filter(|_| stored);
         stored
+    }
+
+    /// Has the system do something while the phone is in the account, which
+    /// it does not leave meanwhile. Answers whether the system did.
+    fn has(&self, does: impl FnOnce() -> bool) -> bool {
+        self.folder.within(self.life).is_some_and(|_files| does())
+    }
+
+    /// Whether the system was asked something in this life and stored it.
+    fn has_asked(&self) -> bool {
+        self.asked.is_some_and(|(life, _)| life == self.life)
     }
 }
 
 impl Told {
-    /// The only way to what is kept.
-    fn held(&self) -> Held<'_> {
-        let asked = self.0.telling();
-        let kept = self.0.told();
+    pub fn of(folder: Arc<Folder>, life: Life) -> Self {
+        Told { folder, life }
+    }
+
+    /// The only way to what is kept, and none once the phone left the
+    /// account.
+    fn held(&self) -> Option<Held<'_>> {
+        let asked = self.folder.telling();
+        if self.folder.life() != self.life {
+            return None;
+        }
+        let kept = self.folder.told();
         let kept: Kept = kept
             .and_then(|kept| serde_json::from_slice(&kept).ok())
             .unwrap_or_default();
-        Held {
-            folder: &self.0,
+        Some(Held {
+            folder: &self.folder,
+            life: self.life,
             before: kept.clone(),
             kept,
             withdraw: vec![],
             asked,
-        }
+        })
     }
 
     /// Has `save` write the page's words, or read them, and takes them in as
@@ -398,7 +430,7 @@ impl Told {
     ) -> Result<T, E> {
         let mut held = self.held();
         let (answer, words) = save()?;
-        if let Some(words) = words {
+        if let Some((held, words)) = held.as_mut().zip(words) {
             held.plan(&words, now);
             if held.keep() {
                 let times = held.times();
@@ -410,16 +442,20 @@ impl Told {
 
     /// Asks again for what the system did not store.
     pub fn owes(&self, asks: Asks) {
-        let mut held = self.held();
+        let Some(mut held) = self.held() else {
+            return;
+        };
         let times = held.times();
-        if held.asked.is_none() && times != Times::default() {
+        if !held.has_asked() && times != Times::default() {
             held.ask(times, asks, true);
         }
     }
 
     /// Has the system look at `now`, whatever else is planned.
     pub fn look_at(&self, now: u64, asks: Asks) -> bool {
-        let mut held = self.held();
+        let Some(mut held) = self.held() else {
+            return true;
+        };
         let times = Times {
             next: Some(now),
             ..held.times()
@@ -429,7 +465,9 @@ impl Told {
 
     /// The user sees in their conversation that `ids` were not sent.
     pub fn seen(&self, ids: impl IntoIterator<Item = Id>, asks: Asks) {
-        let mut held = self.held();
+        let Some(mut held) = self.held() else {
+            return;
+        };
         for id in ids {
             let before = held.kept.insert(name(&id), Is::Done);
             if matches!(before, Some(Is::Told { .. } | Is::Shows { .. })) {
@@ -447,7 +485,9 @@ impl Told {
     /// for one, where this process ends before its own. Answers whether it
     /// was written down.
     pub fn hear(&self, said: &[account_inbox::NotSent], now: u64, asks: Asks) -> bool {
-        let mut held = self.held();
+        let Some(mut held) = self.held() else {
+            return false;
+        };
         for said in said {
             let is = held.kept.entry(name(&said.message)).or_insert(Is::Quiet);
             if !matches!(is, Is::Told { .. } | Is::Shows { .. } | Is::Done) {
@@ -474,7 +514,9 @@ impl Told {
     pub fn look(&self, world: &dyn World) -> bool {
         let now = world.now();
         let (before, due) = {
-            let mut held = self.held();
+            let Some(mut held) = self.held() else {
+                return false;
+            };
             let Ok(words) = world.words() else {
                 return true;
             };
@@ -486,7 +528,9 @@ impl Told {
         };
         let found = self.find(&before, &due, world);
         let tells = {
-            let mut held = self.held();
+            let Some(mut held) = self.held() else {
+                return false;
+            };
             let Ok(words) = world.words() else {
                 return true;
             };
@@ -512,10 +556,11 @@ impl Told {
             if !held.withdraw.is_empty() {
                 // The system is asked when to look once all is shown: that
                 // ends the work this may run in.
-                world.asks(&Plan {
+                let plan = Plan {
                     times: None,
                     withdraw: std::mem::take(&mut held.withdraw),
-                });
+                };
+                held.has(|| world.asks(&plan));
             }
             tells(&words, &held.kept, world.now())
         };
@@ -558,13 +603,13 @@ impl Told {
                 Is::Waits { until } => *until,
                 _ => now,
             };
-            let stood = self.0.stood(&one.id).filter(|_| !one.onward());
+            let stood = self.folder.stood(&one.id).filter(|_| !one.onward());
             let ends = match stood {
                 Some(Stood::ComputerGone) => Some(Why::ComputerGone),
                 Some(Stood::Unreadable) => Some(Why::Unreadable),
                 Some(Stood::ComputerGoneUnsure) => None,
                 _ if until > now => continue,
-                _ if !one.onward() && one.may_have_left(&self.0) => {
+                _ if !one.onward() && one.may_have_left(&self.folder) => {
                     asks.push(one);
                     continue;
                 }
@@ -595,7 +640,9 @@ impl Told {
     /// Shows what is still to be told as its turn comes, and has the system
     /// look at what is left.
     fn show<'a>(&self, world: &dyn World, tells: impl Iterator<Item = (&'a Tell, Says)>) -> bool {
-        let mut held = self.held();
+        let Some(mut held) = self.held() else {
+            return false;
+        };
         // The words may have changed while its texts were read.
         let Ok(words) = world.words() else {
             return true;
@@ -610,7 +657,7 @@ impl Told {
             let is = match says {
                 _ if world.in_front(&tell.machine.to_string(), &tell.token) => Is::Done,
                 Says::Unwanted => Is::Quiet,
-                Says::This(says) if world.show(&tell.id, &says, STANDS, false) => {
+                Says::This(says) if held.has(|| world.show(&tell.id, &says, STANDS, false)) => {
                     Is::Told { why, said, at: now }
                 }
                 Says::This(_) | Says::Later => Is::Shows {
@@ -631,7 +678,9 @@ impl Told {
 
     /// Whether the notice with the id `id` is of a message.
     pub fn told(&self, id: &Id) -> bool {
-        let is = self.held().kept.get(&name(id)).copied();
+        let is = self
+            .held()
+            .and_then(|held| held.kept.get(&name(id)).copied());
         matches!(is, Some(Is::Told { .. } | Is::Shows { .. }))
     }
 
@@ -649,14 +698,18 @@ impl Told {
             let tell = one.and_then(|one| one.told(why));
             Ok::<_, Unread>(tell.filter(|_| left > 0).map(|tell| (tell, left)))
         };
-        let first = told(&mut self.held());
+        let Some(first) = self.held().map(|mut held| told(&mut held)) else {
+            return false;
+        };
         let tell = match first {
             Err(Unread) => return true,
             Ok(None) => return self.look(world),
             Ok(Some((tell, _))) => tell,
         };
         let says = world.says(std::slice::from_ref(&tell)).pop();
-        let mut held = self.held();
+        let Some(mut held) = self.held() else {
+            return false;
+        };
         let left = match told(&mut held) {
             Err(Unread) => return true,
             Ok(told) => told.map(|(_, left)| left),
@@ -666,7 +719,7 @@ impl Told {
                 drop(held);
                 self.look(world)
             }
-            (Some(Says::This(says)), Some(left)) => !world.show(id, &says, left, true),
+            (Some(Says::This(says)), Some(left)) => !held.has(|| world.show(id, &says, left, true)),
             (Some(Says::Unwanted), _) => {
                 drop(held);
                 self.seen([*id], &|plan| world.asks(plan));
