@@ -613,3 +613,120 @@ test("an answer taken back in the account whose direct copy was used is said to 
   await settle(100);
   expect(box().answers.unused).toHaveLength(1);
 });
+
+const DAY = 24 * 60 * 60_000;
+/** An answer given now, and the phone asleep until `ms` after that. */
+async function waited(it: Awaited<ReturnType<typeof world>>, talk: Talk, ms: number, message?: string) {
+  const gave = Date.now();
+  void talk.answer("r1", message === undefined ? "allow" : "deny", message);
+  await settle(6000);
+  const [answer] = box().answers.list;
+  const wakes = async (ms: number) => { vi.setSystemTime(gave + ms); await settle(20_000); };
+  await wakes(ms);
+  return { answer, gave, wakes };
+}
+
+test("an answer that waited three days in the account is not used, and its words are the user's again", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  const { answer, gave, wakes } = await waited(it, talk, DAY - 60_000, "Not yet");
+  expect(box().answers.drops(answer, gave + DAY - 1)).toBeNull();
+  await wakes(DAY);
+  expect(box().answers.drops(box().answers.list[0], Date.now())).toMatch(/^\w+ at \d/);
+  // The account's clock is behind, so it has it waiting still.
+  await wakes(3 * DAY);
+  expect(it.held[answer.id].state).toBe("taken-back");
+  expect(box().answers.list).toEqual([]);
+  expect(box().answers.unused).toEqual([{ id: answer.id, label: "Don't allow", why: "expired" }]);
+  expect(box().text).toBe("Not yet");
+});
+
+test("one that may have reached the account is over only once the account says so, and goes nowhere meanwhile", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  it.fails = "offline";
+  const { answer } = await waited(it, talk, 3 * DAY);
+  expect(box().answers.list).toHaveLength(1);
+  expect(box().answers.unused).toEqual([]);
+  it.fails = null;
+  await settle(20_000);
+  expect(it.held[answer.id].state).toBe("taken-back");
+  expect(box().answers.unused).toMatchObject([{ why: "expired" }]);
+  await it.back();
+  await settle(20_000);
+  expect(it.straight()).toEqual([]);
+});
+
+test("one the computer took in its last moment is the computer's", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  it.fails = "offline";
+  const { answer } = await waited(it, talk, 3 * DAY);
+  it.fails = null;
+  it.held[answer.id] = { state: "taken", sessionGone: false };
+  await settle(20_000);
+  expect(box().answers.unused).toEqual([]);
+  expect(box().answers.list.map((each) => box().answers.standing(each).at)).toEqual(["computer"]);
+});
+
+test("one that went straight is over only once the computer knows nothing of it", async () => {
+  for (const [state, why] of [[undefined, ["expired"]], ["given", []], ["unknown", ["unknown"]]] as const) {
+    const it = await world();
+    const talk = await it.open();
+    it.direct = () => { throw { message: "the connection closed", unsure: true }; };
+    it.fake.answerCall("integrated_taken", () => { throw { message: AWAY }; });
+    void talk.answer("r1", "allow");
+    await settle(100);
+    const gave = Date.now();
+    const [answer] = box().answers.list;
+    await it.away();
+    it.held[answer.id] = { state: "expired", sessionGone: false };
+    vi.setSystemTime(gave + 3 * DAY);
+    await settle(20_000);
+    expect(box().answers.unused, state).toEqual([]);
+    expect(box().answers.standing(box().answers.list[0]).at, state).toBe("unseen");
+    expect(box().answers.drops(box().answers.list[0], gave + 2 * DAY), state).toBeNull();
+    const before = it.straight().length;
+    it.fake.answerCall("integrated_taken", () => ({ states: state ? { [answer.id]: state } : {} }));
+    await it.back();
+    await talk.retry();
+    await settle(20_000);
+    expect(box().answers.list, state).toEqual([]);
+    expect(box().answers.unused.map((each) => each.why), state).toEqual(why);
+    expect(it.straight(), state).toHaveLength(before);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("an app opened after three days ends the answer that waited, and a computer that is there gets none", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  it.fails = "offline";
+  void talk.answer("r1", "allow");
+  await settle(6000);
+  it.fails = null;
+  vi.setSystemTime(Date.now() + 3 * DAY);
+  it.fake.setSessions(HERE);
+  await it.reopen();
+  await it.open();
+  await settle(20_000);
+  expect(box().answers.list).toEqual([]);
+  expect(box().answers.unused).toMatchObject([{ why: "expired" }]);
+  expect(it.straight()).toEqual([]);
+});
+
+test("one so old that the account may have forgotten it was taken can't be told of", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  const { answer, wakes } = await waited(it, talk, 1000);
+  delete it.held[answer.id];
+  it.fails = "expired";
+  await wakes(31 * DAY);
+  expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
+});
