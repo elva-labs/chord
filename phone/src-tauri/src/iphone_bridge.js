@@ -72,7 +72,24 @@
   document.addEventListener("selectionchange", tellSelecting);
   document.addEventListener("touchstart", tellSelecting, { capture: true, passive: true });
 
+  let enabled = false;
+  let pending = "";
+  const send = (action) => window.webkit.messageHandlers.chordNotices.postMessage(action);
   window.ChordSystem = {
+    noticeState: () => JSON.stringify({ enabled, services: true, blocked: [] }),
+    allowNotices: () => send("allow"),
+    retryNotices: () => send("retry"),
+    noticeSettings: () => send("settings"),
+    pendingNotice: () => pending,
+    consumedNotice(id) {
+      if (pending === id) pending = "";
+      send(id);
+    },
+    notices(allowed, id) {
+      enabled = allowed;
+      pending = id;
+      window.dispatchEvent(new Event("chord-notifications"));
+    },
     system: "iphone",
     insets() {
       return JSON.stringify({
@@ -98,4 +115,5 @@
       changed();
     },
   };
+  send("ready");
 })();

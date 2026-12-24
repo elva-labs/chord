@@ -21,7 +21,7 @@ export interface Offers {
 
 const OFFERS: Record<Platform, Offers> = {
   android: { notifications: true, backClosesView: false },
-  iphone: { notifications: false, backClosesView: true },
+  iphone: { notifications: true, backClosesView: true },
 };
 
 export function offers(): Offers {
@@ -51,6 +51,7 @@ export interface Words {
   /** Where the system's own switch for notifications is. */
   noticesIn: string;
   openNoticeSettings: string;
+  pushContents: string;
 }
 
 const WORDS: Record<Platform, Words> = {
@@ -64,6 +65,7 @@ const WORDS: Record<Platform, Words> = {
     keyKept: "Its key is kept in the Android Keystore.",
     madeFor: "for Android",
     noticesIn: "Android",
+    pushContents: "Names are fetched and decrypted on this phone. The push itself carries only an id.",
     openNoticeSettings: "Open system settings",
   },
   // The button leads to Chord's own page in Settings, as iOS has no way to
@@ -79,6 +81,7 @@ const WORDS: Record<Platform, Words> = {
     keyKept: "Its key is kept in the iPhone keychain.",
     madeFor: "for iPhone",
     noticesIn: "Settings",
+    pushContents: "The push carries an event id and the words “A session needs you”.",
     openNoticeSettings: "Open Settings",
   },
 };

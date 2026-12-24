@@ -559,6 +559,14 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       for (const own of ["insets", "onInsets", "systemBars"]) delete (phone as unknown as Record<string, unknown>)[own];
       const handler = (heard: (said: boolean) => void) => ({ postMessage: heard });
       page.webkit = { messageHandlers: {
+        chordNotices: { postMessage(action: string) {
+          if (action === "ready") {
+            (window.ChordSystem as unknown as { notices(on: boolean, id: string): void })
+              .notices(options.system?.enabled ?? true, pending ?? "");
+          } else if (action === "allow") document.body.dataset.prompt = "requested";
+          else if (action === "settings") document.body.dataset.channel = "";
+          else if (action === pending) pending = null;
+        } },
         chordBars: handler((dark) => heard.bars.push(dark)),
         chordSelecting: handler((selecting) => (heard.selecting = selecting)),
       } };

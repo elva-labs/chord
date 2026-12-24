@@ -55,6 +55,7 @@ describe("the words", () => {
       madeFor: "for Android",
       noticesIn: "Android",
       openNoticeSettings: "Open system settings",
+      pushContents: "Names are fetched and decrypted on this phone. The push itself carries only an id.",
     });
   });
 
@@ -76,10 +77,10 @@ describe("the words", () => {
 });
 
 describe("what is offered", () => {
-  it("is notifications on Android, and back over the view menu on an iPhone", () => {
+  it("offers notifications on both phones and back over the view menu on iPhone", () => {
     expect(offers()).toEqual({ notifications: true, backClosesView: false });
     onIphone();
-    expect(offers()).toEqual({ notifications: false, backClosesView: true });
+    expect(offers()).toEqual({ notifications: true, backClosesView: true });
   });
 
   it("leaves the search field's typing to Android, and holds an iPhone's keyboard back", () => {

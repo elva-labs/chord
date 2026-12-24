@@ -62,6 +62,36 @@ private class CoverController: UIViewController {
 class SystemPlugin: Plugin {
   private weak var page: WKWebView?
   private var screen: PageScreen?
+  private let notices = Notices()
+
+  @objc func noticeEnvironment(_ invoke: Invoke) {
+    invoke.resolve(["sandbox": Notices.sandbox])
+  }
+
+  @objc func noticeFollow(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(NoticeFollow.self)
+    DispatchQueue.main.async { [self] in
+      notices.follow(args)
+      invoke.resolve()
+    }
+  }
+
+  @objc func noticeChange(_ invoke: Invoke) throws {
+    let change = try invoke.parseArgs(NoticeChange.self)
+    DispatchQueue.main.async { [self] in
+      if change.leave { notices.leave() } else { notices.active(force: true) }
+      invoke.resolve()
+    }
+  }
+
+  @objc func noticeAnswer(_ invoke: Invoke) throws {
+    let answer = try invoke.parseArgs(NoticeAnswer.self)
+    DispatchQueue.main.async { [self] in
+      notices.answer(answer)
+      invoke.resolve()
+    }
+  }
+
   private var channel: Channel?
   private var cover: UIWindow?
   /// Counts the covers laid, so a word about an earlier one does not lift the last.
@@ -101,6 +131,7 @@ class SystemPlugin: Plugin {
   override func load(webview: WKWebView) {
     page = webview
     screen = PageScreen(webview)
+    notices.load(webview)
   }
 
   @objc private func willDeactivate(_ notification: Notification) {
@@ -128,6 +159,7 @@ class SystemPlugin: Plugin {
   }
 
   @objc private func didActivate() {
+    notices.active()
     reportSecured()
     reportNetwork(monitor.currentPath)
     reportUnlocked()

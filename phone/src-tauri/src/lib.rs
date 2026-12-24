@@ -870,7 +870,14 @@ async fn phone_notifications(
     event: Option<String>,
 ) -> Result<serde_json::Value, Failure> {
     guarded_blocking(&phone, "phone_notifications", move || {
-        app.state::<Pairing>().notifications(account, save, event)
+        #[cfg(target_os = "ios")]
+        let changed = save.is_some();
+        let result = app.state::<Pairing>().notifications(account, save, event);
+        #[cfg(target_os = "ios")]
+        if changed && result.is_ok() {
+            ios::notices::changed(&app, false);
+        }
+        result
     })
     .await
 }
@@ -966,6 +973,10 @@ impl pairing::Follower for ListFollower {
         let emit = sessions_emitter(self.0.clone());
         let app = self.0.clone();
         let account = app.state::<Pairing>().seen().account;
+        #[cfg(target_os = "ios")]
+        if let Some(generation) = account {
+            ios::notices::follow(&app, generation);
+        }
         let changed = Arc::new(move || {
             if app.state::<Phone>().gate.is_open()
                 && app.state::<Pairing>().seen().account == account
@@ -979,6 +990,8 @@ impl pairing::Follower for ListFollower {
     }
 
     fn stop(&self) -> bool {
+        #[cfg(target_os = "ios")]
+        ios::notices::changed(&self.0, true);
         let stopped = self.0.state::<sessions::Sessions>().stop();
         let cleared = self.0.state::<Phone>().gate.clear_outgoing().is_ok();
         sessions_emitter(self.0.clone())(&sessions::List::signed_out());

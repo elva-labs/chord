@@ -39,8 +39,8 @@ export default defineConfig({
     {
       name: "iphone",
       // What another engine can draw, press, scroll or go back over
-      // otherwise. The iPhone app does not notify, what a test tagged @state
-      // asks is answered by the page's stores, and dark differs in colours.
+      // otherwise. Android channel tests run in Chromium. The page's stores
+      // answer tests tagged @state, and dark differs in colours.
       testIgnore: /(notifications|compaction|history-.*|offline-.*)\.spec\.ts$/,
       grepInvert: /@state|\bdark\b/,
       use: { ...devices["iPhone 15"] },

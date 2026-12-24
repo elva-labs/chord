@@ -37,6 +37,13 @@ tauri::ios_plugin_binding!(init_plugin_barcode_scanner);
 /// The app's Swift plugin, once it is registered.
 struct System(PluginHandle<Wry>);
 
+pub mod notices;
+
+#[derive(Deserialize)]
+struct Environment {
+    sandbox: bool,
+}
+
 /// The plugin that registers the app's Swift plugin, and puts the page's
 /// bridge on the window before the page loads.
 pub fn plugin() -> TauriPlugin<Wry> {
@@ -45,6 +52,7 @@ pub fn plugin() -> TauriPlugin<Wry> {
         .setup(|app, api| {
             let handle = api.register_ios_plugin(init_plugin_chord_system)?;
             app.manage(System(handle));
+            app.manage(notices::reports(app));
             Ok(())
         })
         .build()
@@ -124,6 +132,16 @@ impl Platform for Iphone {
     /// the app says meanwhile that it is starting.
     fn open(&self) -> Result<(), PlatformError> {
         if self.keychain.get().is_none() {
+            use chord_link::account_inbox::PushTarget;
+            let environment = self
+                .system
+                .run_mobile_plugin::<Environment>("noticeEnvironment", ())
+                .map_err(|_| PlatformError::Unavailable)?;
+            let _ = notices::TARGET.set(if environment.sandbox {
+                PushTarget::AppleSandbox
+            } else {
+                PushTarget::AppleProduction
+            });
             let opened = ios_storage::open_unlocked(|| self.unlocked(), ios_storage::keychain)?;
             let _ = self.keychain.set(opened);
         }

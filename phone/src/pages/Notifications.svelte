@@ -93,7 +93,7 @@
           </section>
         {/each}
         {#if !state.system.blocked.length}
-          <p>The same moments your desktop tells you about. Names are fetched and decrypted on this phone. The push itself carries only an id.</p>
+          <p>The same moments your desktop tells you about. {says.pushContents}</p>
         {/if}
       {/if}
       <h3>When a session</h3>
