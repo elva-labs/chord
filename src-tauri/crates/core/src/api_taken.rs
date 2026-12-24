@@ -297,8 +297,8 @@ impl Core {
         }
         // One the agent has answered so above, however old it is.
         let row = taken.row(message)?;
-        if row.is_some_and(|row| row.too_old()) {
-            taken.settle(message, State::Passed);
+        if let Some(row) = row.filter(Row::too_old) {
+            self.let_go(taken, &row, State::Passed, Why::Waited);
             self.one_may_follow();
             let left = found == Found::Left;
             return Err(if left { LET_GO } else { TOO_OLD }.into());
@@ -320,7 +320,10 @@ impl Core {
                 // The account counts it as this machine's by now.
                 return Ok(());
             } else {
-                taken.settle(message, State::Refused);
+                match taken.row(message)? {
+                    Some(row) => self.let_go(taken, &row, State::Refused, Why::Refused),
+                    None => taken.settle(message, State::Refused),
+                }
             }
         }
         self.one_may_follow();
@@ -507,6 +510,12 @@ impl Core {
         }
     }
 
+    /// Settles a message that goes to no agent, and has its phone told `why`.
+    fn let_go(&self, taken: &Taken, row: &Row, state: State, why: Why) {
+        taken.settle(&row.message, state);
+        self.row_not_sent(row, why);
+    }
+
     /// Settles a message that waited here too long, which goes to no agent.
     /// False where a run has it.
     pub(crate) fn drop_old(&self, taken: &Taken, row: &Row) -> bool {
@@ -519,8 +528,7 @@ impl Core {
 
     /// The same for one the caller claimed here.
     fn passed_old(&self, taken: &Taken, row: &Row) {
-        taken.settle(&row.message, State::Passed);
-        self.row_not_sent(row, Why::Waited);
+        self.let_go(taken, row, State::Passed, Why::Waited);
         if let Some(id) = self.live_run(&row.session) {
             self.tell_left(&id, row, WAITED);
         }
@@ -878,8 +886,7 @@ impl Core {
                 return;
             }
             if !self.waits_on(taken, id, &row.message, &error) {
-                taken.settle(&row.message, State::Refused);
-                self.row_not_sent(row, Why::Refused);
+                self.let_go(taken, row, State::Refused, Why::Refused);
                 self.tell_left(id, row, &error);
             }
         }

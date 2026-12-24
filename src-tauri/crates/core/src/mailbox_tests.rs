@@ -1,6 +1,8 @@
 //! Messages left in the account's mailbox, taken by a core whose account
 //! is one in memory.
 
+use std::sync::mpsc;
+
 use super::*;
 use crate::mailbox::{message_id, Mailbox, Opened, Post};
 use crate::taken::{Signed, Waits};
@@ -43,6 +45,8 @@ struct State_ {
     read: Vec<(Id, u32)>,
     /// No read of a part is answered.
     loses_parts: bool,
+    /// The next read of a part says so, and goes on once it hears back.
+    stops_at_part: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     /// The next claim gets there and its answer is lost.
     loses_claim: bool,
     claims: usize,
@@ -104,6 +108,7 @@ impl Account {
             parts: Default::default(),
             read: vec![],
             loses_parts: false,
+            stops_at_part: None,
             loses_claim: false,
             claims: 0,
             asked: 0,
@@ -264,6 +269,11 @@ impl Opened for Open {
     }
 
     fn part(&self, message: &Id, number: u32, part: &Part) -> Result<Option<Fetched>, String> {
+        let stops = self.now().stops_at_part.take();
+        if let Some((says, goes_on)) = stops {
+            says.send(()).unwrap();
+            goes_on.recv().unwrap();
+        }
         self.clear();
         let mut state = self.now();
         if state.loses_parts {
@@ -2812,6 +2822,68 @@ fn a_message_with_images_that_came_directly_too_is_claimed_without_reading_them(
         assert_eq!(place.given(1).len(), 1);
         end(core);
     }
+}
+
+#[test]
+fn a_message_that_came_directly_as_its_images_are_read_is_not_called_unsent() {
+    let place = Place::new("mail-images-meanwhile");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let run = start(&core);
+    let signed = account.deposit_images(M1, None, TWO);
+    let (says, stopped) = mpsc::channel();
+    let (go, goes_on) = mpsc::channel();
+    account.now().stops_at_part = Some((says, goes_on));
+    std::thread::scope(|scope| {
+        let visits = scope.spawn(|| visit(&core));
+        stopped.recv().unwrap();
+        direct_images(&core, &run, M1, &signed).unwrap();
+        go.send(()).unwrap();
+        visits.join().unwrap();
+    });
+    assert!(told_not_sent(&core).is_empty());
+    assert!(account.now().refused.is_empty());
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_claimed_before_and_asked_back_since_is_not_called_unsent() {
+    let place = Place::new("mail-gone-asked-back");
+    let account = Account::new();
+    account.deposit_at(M1, "Open a PR", None, now() / 1_000, "t-9");
+    let core = collecting(&place, &account);
+    visit(&core);
+    account.now().held[0].stands = Stands::Taken;
+    account.now().held[0].asked_back = true;
+    account.now().held[0].told_back = true;
+    let mailbox = core.mailbox.get().unwrap();
+    mailbox.missing_for(M1, Duration::from_secs(601));
+    visit(&core);
+    assert_eq!(row(&core, M1).state, State::Passed);
+    assert!(told_not_sent(&core).is_empty());
+}
+
+#[test]
+fn a_message_an_agent_refuses_as_it_comes_directly_is_told_as_unsent() {
+    let place = Place::new("mail-direct-refused");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let run = start(&core);
+    let signed = account.deposit(M1, "bad", None);
+    let written = signed.written * 1_000;
+    let sent = crate::caller::from_device(Some(PHONE.to_string()), || {
+        acting(phone(), || {
+            let signed = Some(&signed);
+            core.integrated_take_in(&run, M1, "bad", &[], &[], None, Some(written), signed, None)
+        })
+    });
+    assert!(sent.unwrap_err().contains("not a message"));
+    assert_eq!(state(&core, M1), Some(State::Refused));
+    assert_eq!(told_not_sent(&core), [(M1.into(), Why::Refused)]);
+    end(core);
 }
 
 #[test]

@@ -745,14 +745,8 @@ impl Mailbox {
         known: (&Id, &Id, u64),
         to: Option<Id>,
     ) -> Result<Step, String> {
-        if !taken.claim(&row.message) {
+        if !still_there(taken, row)? {
             return Ok(Step::Waits(REGULAR));
-        }
-        // It may have come directly just before.
-        let still = taken.row(&row.message);
-        if !matches!(&still, Ok(Some(row)) if row.unclaimed()) {
-            taken.leave(&row.message);
-            return still.map(|_| Step::Waits(REGULAR));
         }
         if let Err(error) = taken.refuses(&row.message, to.map(|to| to.to_string()).as_deref()) {
             taken.leave(&row.message);
@@ -768,6 +762,40 @@ impl Mailbox {
         taken.settle(&row.message, State::Refused);
         taken.claimed(&row.message, "", None)?;
         Ok(Step::Went)
+    }
+
+    /// Ends a message that is still the account's and that this machine can
+    /// give to no agent, for `reason`, and has its phone told `why`. One that
+    /// came directly by now is its run's, and nothing is said of it.
+    fn refuse_here(
+        &self,
+        (core, taken): (&Core, &Taken),
+        opened: &dyn Opened,
+        row: &Row,
+        known: (&Id, &Id, u64),
+        (reason, why): (RefusalReason, Why),
+        ended: State,
+    ) -> Result<Step, String> {
+        if !still_there(taken, row)? {
+            return Ok(Step::Waits(REGULAR));
+        }
+        let step = match opened.refuse(known.0, reason, None) {
+            Ok(true) => {
+                taken.settle(&row.message, ended);
+                taken.claimed(&row.message, "", None).map(|()| Step::Went)
+            }
+            Ok(false) => self.refuse_left(taken, opened, row, known),
+            Err(error) => Err(error),
+        };
+        if !matches!(step, Ok(Step::Went)) {
+            taken.leave(&row.message);
+            return step;
+        }
+        let left = taken.row(&row.message)?;
+        if left.is_some_and(|left| left.state == State::Refused) {
+            core.row_not_sent(row, why);
+        }
+        step
     }
 
     fn step(
@@ -792,6 +820,7 @@ impl Mailbox {
             taken.claimed(&row.message, "", None)?;
             return Ok(Step::Stays);
         };
+        let known = (&id, &from, claim.signed.written);
         let ask = || opened.claim(&id, &from, claim.signed.written);
         if !row.unclaimed() {
             if claim.owed {
@@ -835,7 +864,6 @@ impl Mailbox {
             // The end of the move has the mailbox visited.
             WentOn::Unsettled => return Ok(Step::Waits(REGULAR)),
             WentOn::To(to) => {
-                let known = (&id, &from, claim.signed.written);
                 let listed = lock(&self.listed).contains(&row.message);
                 let step = if !listed && !taken.lacks_parts(&row.message)? {
                     self.refuse_left(taken, opened, row, known)
@@ -852,6 +880,9 @@ impl Mailbox {
         if let Some(wait) = self.behind(core, taken, row)? {
             return Ok(Step::Waits(wait));
         }
+        let refuse = |reason, why, ended| {
+            self.refuse_here((core, taken), opened, row, known, (reason, why), ended)
+        };
         if core.lacks_session(&row.session) {
             let since = *lock(&self.missing)
                 .entry(row.message.clone())
@@ -860,34 +891,19 @@ impl Mailbox {
             if !left.is_zero() {
                 return Ok(Step::Waits(left));
             }
-            opened.refuse(&id, RefusalReason::SessionGone, None)?;
-            core.row_not_sent(row, Why::SessionGone);
-            return over(&row.message, State::Refused);
+            return refuse(RefusalReason::SessionGone, Why::SessionGone, State::Refused);
         }
         lock(&self.missing).remove(&row.message);
         if !content.images.is_empty() && self.cannot_start(core, &row.session) {
             return Ok(Step::Waits(NOT_STARTED));
         }
-        let unreadable = || opened.refuse(&id, RefusalReason::Unreadable, None);
+        let unreadable = |ended| refuse(RefusalReason::Unreadable, Why::Unreadable, ended);
         let images = match self.images(taken, opened, row, (&id, &from), &content)? {
             Images::Here(images) => images,
             Images::Wait(wait) => return Ok(Step::Waits(wait)),
-            Images::Unreadable => {
-                unreadable()?;
-                core.row_not_sent(row, Why::Unreadable);
-                return over(&row.message, State::Refused);
-            }
-            Images::Ended => {
-                // One that ended stays as it did.
-                let state = match unreadable()? {
-                    true => ended(row, Claimed::Ended),
-                    false => State::Refused,
-                };
-                if state == State::Refused {
-                    core.row_not_sent(row, Why::Unreadable);
-                }
-                return over(&row.message, state);
-            }
+            Images::Unreadable => return unreadable(State::Refused),
+            // One that ended stays as it did.
+            Images::Ended => return unreadable(ended(row, Claimed::Ended)),
         };
         let by = By {
             client: String::new(),
@@ -1114,6 +1130,21 @@ fn ended(row: &Row, claimed: Claimed) -> State {
         Claimed::Ended if row.refusing() => State::Refused,
         _ => State::Passed,
     }
+}
+
+/// Whether the message of `row` is still the account's. It is claimed here
+/// then, so that no run is given it before that is let go of. One that came
+/// directly just before is not.
+fn still_there(taken: &Taken, row: &Row) -> Result<bool, String> {
+    if !taken.claim(&row.message) {
+        return Ok(false);
+    }
+    let now = taken.row(&row.message);
+    let still = matches!(&now, Ok(Some(now)) if now.unclaimed());
+    if !still {
+        taken.leave(&row.message);
+    }
+    now.map(|_| still)
 }
 
 fn work(core: &Weak<Core>, mailbox: &Mailbox) {

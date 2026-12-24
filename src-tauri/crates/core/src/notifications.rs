@@ -357,7 +357,7 @@ impl Host {
     fn flush(&self) -> Result<()> {
         let read = {
             let q = self.quiet.lock().unwrap();
-            if q.pending.iter().any(|p| p.check_input) || q.not_sent.iter().any(|m| m.check_input) {
+            if q.pending.iter().any(|p| p.check_input) {
                 q.idle.clone()
             } else {
                 None
@@ -392,7 +392,7 @@ impl Host {
             self.write(|tx| self.create(tx, &account, &pending.wait, pending.turn, now))?;
             quiet.pending.swap_remove(index);
         }
-        self.flush_not_sent(&mut quiet, activity, now)
+        self.flush_not_sent(&mut quiet, now)
     }
 
     fn end(tx: &Transaction, token: &str, request: Option<&str>) -> Result<()> {

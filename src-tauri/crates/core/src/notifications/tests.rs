@@ -914,16 +914,11 @@ fn a_message_not_sent_follows_the_choices_of_the_phone_that_sent_it() {
 }
 
 #[test]
-fn a_message_not_sent_is_quiet_while_the_user_is_at_the_machine() {
+fn a_message_not_sent_is_told_also_while_the_user_is_at_the_machine() {
     let (_home, host, clock) = setup();
     phones(&host, json!([{"on":true}]));
-    host.quiet.lock().unwrap().idle = Some(Arc::new(|| 179_999));
+    host.quiet.lock().unwrap().idle = Some(Arc::new(|| 0));
     unsent(&host, 8);
-    assert_eq!(count(&host), 0);
-    host.quiet.lock().unwrap().idle = Some(Arc::new(|| 180_000));
-    host.flush().unwrap();
-    assert_eq!(count(&host), 0);
-    unsent(&host, 9);
     assert_eq!(count(&host), 1);
     // One the account was not there for in time is let go.
     let account = host.account.lock().unwrap().take();

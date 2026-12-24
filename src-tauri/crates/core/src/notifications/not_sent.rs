@@ -7,7 +7,6 @@ use chord_link::account_inbox::{NotSent, Why};
 use std::time::Duration;
 
 pub(super) struct Unsent {
-    pub(super) check_input: bool,
     expires: u64,
     from: Id,
     message: Id,
@@ -51,7 +50,6 @@ impl Host {
             return;
         }
         let unsent = Unsent {
-            check_input: quiet.idle.is_some(),
             expires: self.now() + 3_600_000,
             from: *from,
             message: *message,
@@ -72,32 +70,15 @@ impl Host {
         }
     }
 
-    /// Queues what waits, unless the user is at this machine.
-    pub(super) fn flush_not_sent(
-        &self,
-        quiet: &mut Quiet,
-        activity: Option<bool>,
-        now: u64,
-    ) -> Result<()> {
+    /// Queues what waits, also while the user is at this machine: it is of
+    /// what they wrote on their phone.
+    pub(super) fn flush_not_sent(&self, quiet: &mut Quiet, now: u64) -> Result<()> {
         quiet.not_sent.retain(|one| one.expires > now);
         let account = self.account.lock().unwrap().clone();
-        let mut index = 0;
-        while let Some(one) = quiet.not_sent.get_mut(index) {
-            if one.check_input {
-                match activity {
-                    // It came after the input was read.
-                    None => break,
-                    Some(true) => {
-                        quiet.not_sent.remove(index);
-                        continue;
-                    }
-                    Some(false) => one.check_input = false,
-                }
-            }
-            let Some(account) = &account else {
-                index += 1;
-                continue;
-            };
+        let Some(account) = &account else {
+            return Ok(());
+        };
+        while let Some(one) = quiet.not_sent.first() {
             if account.wants_not_sent(one) {
                 let not_sent = NotSent {
                     message: one.message,
@@ -111,7 +92,7 @@ impl Host {
                     self.enqueue(tx, account, id, &content, now)
                 })?;
             }
-            quiet.not_sent.remove(index);
+            quiet.not_sent.remove(0);
         }
         Ok(())
     }
