@@ -67,6 +67,8 @@ pub struct Route {
     pub models: Vec<String>,
     /// The listed models known to run on this machine.
     pub local_models: Vec<String>,
+    #[serde(skip)]
+    pub(crate) ollama: Option<HashMap<String, String>>,
     /// What a pin on an endpoint or a bridge holds as its binding.
     pub binding: Option<String>,
     pub unavailable: Option<String>,
@@ -81,6 +83,18 @@ pub struct Request<'a> {
     pub deadline: Instant,
     /// Set once nobody waits for the answer: the reviewer is then ended.
     pub(crate) cancel: Option<crate::short_lived::Cancel>,
+}
+
+impl Request<'_> {
+    /// Whether nobody waits for the answer any more, or its time is over.
+    /// Nothing is sent from then on.
+    pub(crate) fn is_over(&self) -> bool {
+        Instant::now() >= self.deadline
+            || self
+                .cancel
+                .as_ref()
+                .is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::SeqCst))
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -136,8 +150,30 @@ impl AskUser {
     }
 }
 
+pub(crate) const QUOTA: &str = "The reviewer reached its usage limit";
+pub(crate) fn quota(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "quota",
+        "usage limit",
+        "rate limit",
+        "rate_limit",
+        "usage_limit",
+        "too many requests",
+        "429",
+        "limit reached",
+        "credit balance",
+        "out of credits",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+}
+
 impl From<String> for AskUser {
     fn from(reason: String) -> Self {
+        if reason == QUOTA {
+            return Self::new(Failure::Limited, reason);
+        }
         Self::new(Failure::Unavailable, reason)
     }
 }
@@ -255,7 +291,9 @@ pub fn review(
             Ok(())
         }
     };
-    in_time()?;
+    if request.is_over() {
+        return Err(AskUser::timed_out());
+    }
     let response = transport.send(pin, request);
     in_time()?;
     let response = response?;
@@ -436,6 +474,7 @@ impl Harnesses<'_> {
             scratch,
             cwd,
             Some((&pin.model, request)),
+            None,
         )
     }
 
@@ -453,7 +492,13 @@ impl Harnesses<'_> {
         run(cmd, &cwd)
     }
 
-    fn route(&self, h: &dyn Harness, account: Option<String>, dir: Option<&Path>) -> Route {
+    fn route(
+        &self,
+        h: &dyn Harness,
+        account: Option<String>,
+        dir: Option<&Path>,
+        cancel: &crate::short_lived::Cancel,
+    ) -> Route {
         if h.source().is_some() {
             let mut models = h
                 .describe()
@@ -461,18 +506,38 @@ impl Harnesses<'_> {
                 .iter()
                 .map(|m| m.id.to_string())
                 .collect();
-            let unavailable = self
-                .added(h, dir, None, |cmd, cwd| cmd.discover(cwd, &mut models))
-                .err();
+            let unavailable = (|| -> Result<(), String> {
+                let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+                let cwd = scratch.path().join("work");
+                std::fs::create_dir(&cwd).map_err(|e| e.to_string())?;
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("Discovery cancelled".into());
+                }
+                opencode::prepare(
+                    self,
+                    h,
+                    dir,
+                    scratch.path(),
+                    &cwd,
+                    None,
+                    Some(cancel.clone()),
+                )?
+                .verified()?
+                .discover(&cwd, &mut models)
+            })()
+            .err();
             return Route {
                 route: h.id().to_owned(),
                 name: h.describe().name.to_string(),
                 account,
                 local: false,
                 models,
-                local_models: vec![],
+                ollama: None,
+                local_models: Vec::new(),
                 binding: None,
-                failure: unavailable.is_some().then_some(Failure::Unavailable),
+                failure: unavailable
+                    .as_ref()
+                    .map(|why| AskUser::from(why.clone()).failure),
                 unavailable,
             };
         }
@@ -484,7 +549,8 @@ impl Harnesses<'_> {
             account,
             local: false,
             models: vec![],
-            local_models: vec![],
+            ollama: None,
+            local_models: Vec::new(),
             binding: None,
             failure: refused.as_ref().map(|why| why.failure),
             unavailable: refused.map(|why| why.reason),
@@ -497,19 +563,40 @@ impl Harnesses<'_> {
             route.failure = Some(Failure::Unavailable);
             return route;
         };
-        let models = h.reviewer_models(&crate::models::ModelsCtx {
-            home: Some(self.home),
-            env: &vars,
-            project: folder.path(),
-            config_dir: dir.and_then(Path::to_str),
-        });
-        route.models = models.unwrap_or_default();
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return route;
+        }
+        let models = h.reviewer_models(
+            &crate::models::ModelsCtx {
+                home: Some(self.home),
+                env: &vars,
+                project: folder.path(),
+                config_dir: dir.and_then(Path::to_str),
+            },
+            cancel,
+        );
+        match models {
+            Ok(models) => route.models = models,
+            Err(why) if route.failure.is_none() => {
+                route.failure = Some(if quota(&why) {
+                    Failure::Limited
+                } else {
+                    Failure::Unavailable
+                });
+                route.unavailable = Some("The model list is unavailable.".into());
+            }
+            Err(_) => {}
+        }
         route
     }
 }
 
-impl Transport for Harnesses<'_> {
-    fn routes(&self) -> Vec<Route> {
+impl Harnesses<'_> {
+    pub(crate) fn scan(
+        &self,
+        cancel: &crate::short_lived::Cancel,
+        include: impl Fn(&str, Option<&str>) -> bool,
+    ) -> Vec<Route> {
         let mut result = Vec::new();
         for h in self.registry.adapters() {
             let id = h.id();
@@ -519,23 +606,33 @@ impl Transport for Harnesses<'_> {
                     accounts.push((Some(name.clone()), Some(dir)));
                 }
             }
+            accounts.retain(|(account, _)| {
+                include(id, account.as_deref()) && !cancel.load(std::sync::atomic::Ordering::SeqCst)
+            });
             if h.source().is_none() {
                 result.extend(
                     accounts
                         .into_iter()
-                        .map(|(name, dir)| self.route(h, name, dir.as_deref())),
+                        .map(|(name, dir)| self.route(h, name, dir.as_deref(), cancel)),
                 );
             } else {
                 std::thread::scope(|scope| {
                     let jobs: Vec<_> = accounts
                         .into_iter()
-                        .map(|(name, dir)| scope.spawn(move || self.route(h, name, dir.as_deref())))
+                        .map(|(name, dir)| {
+                            scope.spawn(move || self.route(h, name, dir.as_deref(), cancel))
+                        })
                         .collect();
                     result.extend(jobs.into_iter().map(|job| job.join().unwrap()));
                 });
             }
         }
         result
+    }
+}
+impl Transport for Harnesses<'_> {
+    fn routes(&self) -> Vec<Route> {
+        self.scan(&Default::default(), |_, _| true)
     }
 
     fn send(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser> {
@@ -569,7 +666,7 @@ impl Transport for Harnesses<'_> {
             exact: true,
             cancel: request.cancel.clone(),
         };
-        if Instant::now() >= ctx.deadline {
+        if request.is_over() {
             return Err(AskUser::timed_out());
         }
         let ran = chosen.runner.answer(

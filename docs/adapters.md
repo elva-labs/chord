@@ -51,6 +51,9 @@ matching [capability](#what-a-harness-can-do) in the description, and the
 A built-in harness that can review commands identifies the login that
 would receive the request. Chord keeps a digest to check that the login
 still has [permission for Automatic](reference/settings.md#choosing-a-reviewer).
+Codex identifies both the workspace and the member. Claude Code includes
+provider destinations and credential overrides. OpenCode uses provider
+configuration and credentials so updating the program preserves consent.
 A harness that can confirm only that someone is signed in remains
 available for a pin.
 

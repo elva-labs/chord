@@ -36,6 +36,13 @@ struct Bench {
     settings: Arc<Store>,
 }
 
+#[test]
+fn scoped_limits_match_resolved_model_ids() {
+    let entries = &crate::claude_harness::CLAUDE_CODE_HARNESS.models;
+    assert!(matches_window("Fable", "claude-fable-5", entries));
+    assert!(!matches_window("Fable", "claude-opus-5", entries));
+}
+
 /// A machine whose OpenCode follows `scenario` each time it is started.
 fn bench(name: &str, scenario: &str) -> Bench {
     let dir = Scratch::new(name);
@@ -49,6 +56,13 @@ acp) echo $$ >> "$FAKE_ACP_SCENARIO.starts" ;;
 esac
 "#;
     crate::executable::write(dir.join("opencode"), format!("{debug}{STAND_IN}")).unwrap();
+    let login = dir.join(".local/share/opencode");
+    fs::create_dir_all(&login).unwrap();
+    fs::write(
+        login.join("auth.json"),
+        r#"{"demo":{"type":"api","key":"initial"}}"#,
+    )
+    .unwrap();
     let path = dir.join("scenario");
     fs::write(&path, format!("{OPEN}{scenario}drain\n")).unwrap();
     fs::write(dir.join("scenario.policy"), json!(POLICY).to_string()).unwrap();
@@ -150,6 +164,24 @@ fn one_agent_reviews_twice_in_sessions_of_their_own_and_ends_on_request() {
 }
 
 #[test]
+fn a_reviewer_no_longer_chosen_is_sent_nothing() {
+    let bench = bench("warm-unchosen", &turn("one", ALLOW));
+    assert!(bench.here.standing(&pin()).is_ok());
+    bench.settings.set(&json!({ "reviewer": null })).unwrap();
+    // It counts as soon as it is written, before anyone reads it again.
+    let choice = bench.here.choice();
+    assert!(bench.review().is_err());
+    assert_eq!(bench.starts(), 0);
+    bench.settings.set(&json!({ "reviewer": pin() })).unwrap();
+    assert!(bench.here.choice() > choice);
+    bench.here.refresh();
+    let choice = bench.here.choice();
+    bench.settings.set(&json!({ "notesOn": false })).unwrap();
+    bench.here.refresh();
+    assert_eq!(bench.here.choice(), choice);
+}
+
+#[test]
 fn another_pin_or_login_ends_the_agent() {
     let bench = bench("warm-changed", &turn("one", ALLOW));
     bench.here.prepare(&pin(), &Cancel::default());
@@ -187,6 +219,7 @@ fn an_agent_that_dies_fails_the_review_and_is_started_again() {
     let failed = bench.review();
     assert!(failed.is_err(), "{failed:?}");
     bench.here.end_all();
+    bench.here.open();
     fs::write(&scenario, good).unwrap();
     assert!(bench.review().is_ok());
 }
@@ -287,4 +320,127 @@ fn signing_in_as_another_removes_consent_even_without_a_recommendation() {
     .unwrap();
     bench.here.signed_in(&group.route);
     assert!(bench.here.machine.settings().reviewer_hosted.is_empty());
+}
+
+#[test]
+fn prompt_discovery_is_shared_cancellable_and_silent_while_pending() {
+    let bench = bench("review-catalogue", "");
+    let here = &bench.here;
+    bench
+        .settings
+        .set(&json!({"reviewer":null,"reviewerAutomatic":true}))
+        .unwrap();
+    here.refresh();
+    assert!(here.automatic().unwrap().pending);
+    let cancel = Cancel::default();
+    let first = here.discover(true, &cancel).unwrap();
+    assert!(first.groups.is_empty());
+    assert!(Arc::ptr_eq(&first, &here.discover(true, &cancel).unwrap()));
+    bench
+        .settings
+        .set(&json!({"reviewerHosted":[{"route":"fixture","identity":"fixture","account":null}]}))
+        .unwrap();
+    let host = crate::review_worker::Host::new(here.clone());
+    let mut desk = crate::review_worker::Desk::default();
+    desk.open(host.clone(), std::sync::mpsc::channel().0);
+    let context = crate::reviewer::automatic::Context::default();
+    host.outage(&context, Some(&pin()), false);
+    here.refresh();
+    assert!(here.automatic().unwrap().pending);
+    assert_eq!(desk.selected(Instant::now(), None), (None, false));
+    assert!(!Arc::ptr_eq(&first, &here.discover(true, &cancel).unwrap()));
+    assert_eq!(desk.selected(Instant::now(), None), (None, true));
+    host.outage(&context, Some(&pin()), false);
+    bench.settings.set(&json!({"reviewerHosted":[]})).unwrap();
+    host.refresh();
+    here.discover(true, &cancel).unwrap();
+    assert_eq!(desk.selected(Instant::now(), None), (None, false));
+    cancel.store(true, Ordering::SeqCst);
+    assert!(here.discover(false, &cancel).is_err());
+    assert_eq!(bench.starts(), 0);
+}
+
+#[test]
+fn a_missing_program_or_an_update_keeps_consent() {
+    let bench = bench("review-login-inactive", "");
+    let group = pin();
+    let identity = || {
+        bench
+            .here
+            .machine
+            .identity(&bench.here.machine.settings(), &group)
+            .unwrap()
+    };
+    let grant = Grant {
+        route: group.route.clone(),
+        account: None,
+        identity: identity(),
+    };
+    bench
+        .settings
+        .set(&json!({"reviewerHosted":[grant]}))
+        .unwrap();
+    let path = bench.dir.join("opencode");
+    let program = fs::read(&path).unwrap();
+    fs::rename(&path, bench.dir.join("offline")).unwrap();
+    bench.here.signed_in(&group.route);
+    assert_eq!(bench.here.machine.settings().reviewer_hosted.len(), 1);
+    crate::executable::write(
+        &path,
+        format!("{}\n# update\n", String::from_utf8(program).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(identity(), grant.identity);
+    fs::remove_file(bench.dir.join(".local/share/opencode/auth.json")).unwrap();
+    bench.here.signed_in(&group.route);
+    assert_eq!(bench.here.machine.settings().reviewer_hosted.len(), 1);
+    assert!(bench
+        .here
+        .machine
+        .identity(&bench.here.machine.settings(), &group)
+        .is_none());
+}
+
+#[test]
+fn automatic_choice_counts_every_grant_edit_and_checks_the_actual_reviewer() {
+    let bench = bench("review-automatic-binding", &turn("one", ALLOW));
+    let here = &bench.here;
+    let mut c = crate::reviewer::automatic::tests::candidate("kestrel", None, false, 0);
+    c.pin = pin();
+    c.identity = here
+        .machine
+        .identity(&here.machine.settings(), &pin())
+        .unwrap();
+    let grant = json!({"route":c.pin.route,"account":null,"identity":c.identity});
+    let other = json!({"route":"other","account":null,"identity":"demo"});
+    bench.pin(None);
+    let change = |patch: Value| {
+        let before = bench.settings.reviewer_choices();
+        bench.settings.set(&patch).unwrap();
+        assert!(bench.settings.reviewer_choices() > before);
+    };
+    change(json!({"reviewer":null,"reviewerAutomatic":true}));
+    change(json!({"reviewerHosted":[other,grant]}));
+    change(json!({"reviewerHosted":[grant,other]}));
+    here.refresh();
+    *open(&here.catalogue) = Arc::new(Catalogue {
+        candidates: vec![c],
+        ..Default::default()
+    });
+    assert_eq!(bench.review().unwrap().answer["verdict"], "allow");
+    let choice = here.choice();
+    let original = here.automatic().unwrap();
+    here.discover(true, &Cancel::default()).unwrap();
+    assert!(here.choice() > choice);
+    assert!(bench.review().is_err());
+    *open(&here.catalogue) = original.clone();
+    // The listener has not yet refreshed the catalogue. Both grants
+    // are still present but the old order no longer authorizes dispatch.
+    change(json!({"reviewerHosted":[other,grant]}));
+    assert!(bench.review().is_err());
+    *open(&here.catalogue) = original;
+    change(json!({"reviewerHosted":[other]}));
+    assert!(bench.review().is_err());
+    assert_eq!(bench.starts(), 1);
+    here.end_all();
 }

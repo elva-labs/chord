@@ -79,7 +79,7 @@ pub(super) fn launch(
     cwd: &Path,
     review: Option<(&str, &super::Request)>,
 ) -> Result<Launch, String> {
-    prepare(routes, h, account, scratch, cwd, review)?.verified()
+    prepare(routes, h, account, scratch, cwd, review, None)?.verified()
 }
 
 /// An isolated profile that no process has confirmed yet.
@@ -105,7 +105,9 @@ pub(crate) fn prepare(
     scratch: &Path,
     cwd: &Path,
     review: Option<(&str, &super::Request)>,
+    discovery: Option<crate::short_lived::Cancel>,
 ) -> Result<Prepared, String> {
+    let cancel = discovery.or_else(|| review.and_then(|(_, request)| request.cancel.clone()));
     let home = routes.home;
     let env = routes.vars;
     let deadline = review.map_or_else(
@@ -128,6 +130,7 @@ pub(crate) fn prepare(
         &manifest.binary,
         manifest.identity().as_ref(),
         timeout,
+        cancel.as_ref(),
     )
     .program(&manifest.binary, &manifest.product)?;
     if !binary.is_absolute() {
@@ -261,13 +264,46 @@ pub(crate) fn prepare(
         auth,
         hash,
         deadline,
-        cancel: review.and_then(|(_, request)| request.cancel.clone()),
+        cancel,
     })
 }
 
 impl Prepared {
-    /// What a running reviewer keeps to: it is replaced once this differs.
-    /// The scratch folder has no part in it.
+    /// Consent follows provider settings and credentials across binary updates.
+    pub(crate) fn identity(&self) -> Option<String> {
+        let mut hash = Sha256::new();
+        hash.update(self.auth.to_string());
+        hash.update(self.config["provider"].to_string());
+        let provider_vars: std::collections::BTreeMap<_, _> = self
+            .vars
+            .iter()
+            .filter(|(name, _)| {
+                let key = name.to_ascii_uppercase();
+                [
+                    "_API_KEY",
+                    "_TOKEN",
+                    "_BASE_URL",
+                    "_ENDPOINT",
+                    "_CREDENTIALS",
+                    "_API_URL",
+                ]
+                .iter()
+                .any(|suffix| key.ends_with(suffix))
+                    || ["AWS_", "GOOGLE_", "AZURE_", "ANTHROPIC_", "OPENAI_"]
+                        .iter()
+                        .any(|prefix| key.starts_with(prefix))
+            })
+            .collect();
+        hash.update(serde_json::to_vec(&provider_vars).unwrap());
+        if provider_vars.is_empty()
+            && self.auth.as_object()?.is_empty()
+            && self.config["provider"].is_null()
+        {
+            return None;
+        }
+        Some(super::digest(hash))
+    }
+
     pub fn key(&self) -> [u8; 32] {
         self.hash.clone().finalize().into()
     }
@@ -335,6 +371,7 @@ impl Prepared {
         Ok(Launch {
             command: self.command(&["acp"]),
             key,
+            cancel: self.cancel,
             deadline,
         })
     }
@@ -368,6 +405,7 @@ type Cache = HashMap<[u8; 32], Option<Vec<String>>>;
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 
 pub(crate) struct Launch {
+    cancel: Option<crate::short_lived::Cancel>,
     pub command: Command,
     key: [u8; 32],
     deadline: Instant,
@@ -380,7 +418,13 @@ impl Launch {
             Some(models) => models,
             None => {
                 let mut models = vec![];
-                crate::acp::reviewer::discover(self.command, cwd, self.deadline, &mut models)?;
+                crate::acp::reviewer::discover(
+                    self.command,
+                    cwd,
+                    self.deadline,
+                    self.cancel,
+                    &mut models,
+                )?;
                 CACHE.lock().unwrap().insert(self.key, Some(models.clone()));
                 models
             }

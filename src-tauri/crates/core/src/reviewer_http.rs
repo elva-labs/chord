@@ -25,6 +25,9 @@ use super::{
 /// The most read of an answer to a review. A model may write its thinking
 /// beside a short reply.
 const ANSWER_MOST: u64 = 1024 * 1024;
+/// The context Ollama is to give a review, in tokens: more than the longest
+/// question and answer can take.
+const CONTEXT: u32 = 8192;
 /// The most read of a list of models.
 const LIST_MOST: u64 = 8 * 1024 * 1024;
 /// The most models taken from a list.
@@ -90,6 +93,7 @@ impl Resolver for Here {
 /// The models a server lists, and those of them known to run here.
 #[derive(Default)]
 pub(super) struct Models {
+    pub digests: std::collections::HashMap<String, String>,
     pub all: Vec<String>,
     pub local: Vec<String>,
 }
@@ -109,9 +113,13 @@ struct Answer {
 }
 
 impl Api<'_> {
-    pub fn models(&self, deadline: Instant) -> Result<Models, AskUser> {
+    pub fn models(
+        &self,
+        deadline: Instant,
+        cancel: Option<crate::short_lived::Cancel>,
+    ) -> Result<Models, AskUser> {
         let path = if self.ollama { "api/tags" } else { "models" };
-        let (answer, key) = self.call(path, None, deadline, LIST_MOST)?;
+        let (answer, key) = self.call(path, None, (deadline, cancel.as_ref()), LIST_MOST)?;
         // A server need not list its models. The user names them then.
         if !self.ollama && matches!(answer.status, 404 | 405 | 501) {
             return Ok(Models::default());
@@ -143,6 +151,17 @@ impl Api<'_> {
                 || model.ends_with(":cloud");
             if elsewhere {
                 remote.insert(model.to_owned());
+            }
+            if self.ollama {
+                let digest = entry["digest"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim_start_matches("sha256:");
+                if models.all.iter().any(|known| known == model) {
+                    models.digests.remove(model);
+                } else if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    models.digests.insert(model.into(), digest.into());
+                }
             }
             if !models.all.iter().any(|known| known == model) {
                 models.all.push(model.to_owned());
@@ -179,7 +198,11 @@ impl Api<'_> {
             "stream": false,
         });
         let path = if self.ollama {
-            body["options"] = json!({"temperature": 0, "num_predict": OUTPUT_TOKENS});
+            body["options"] =
+                json!({"temperature": 0, "num_predict": OUTPUT_TOKENS, "num_ctx": CONTEXT});
+            // A question that does not fit is refused, not cut.
+            body["truncate"] = json!(false);
+            body["shift"] = json!(false);
             if request.schema.is_object() {
                 body["format"] = request.schema.clone();
             }
@@ -188,8 +211,14 @@ impl Api<'_> {
             body["max_tokens"] = json!(OUTPUT_TOKENS);
             "chat/completions"
         };
+        let least = least_tokens(&body["messages"]);
         let answer = self
-            .call(path, Some(&body), request.deadline, ANSWER_MOST)?
+            .call(
+                path,
+                Some(&body),
+                (request.deadline, request.cancel.as_ref()),
+                ANSWER_MOST,
+            )?
             .0
             .read(Some(model))?;
         let malformed = || AskUser::malformed("the endpoint's reply cannot be read");
@@ -237,6 +266,21 @@ impl Api<'_> {
         {
             return Err(AskUser::malformed("the endpoint did not finish the review"));
         }
+        // A server that cut the question may still answer the rest of it.
+        let usage = self.usage(&answer);
+        let read = usage
+            .as_ref()
+            .and_then(|usage| usage["input_tokens"].as_u64());
+        let most = if self.ollama {
+            u64::from(CONTEXT - OUTPUT_TOKENS)
+        } else {
+            u64::MAX
+        };
+        if read.is_some_and(|read| read < least || read > most) {
+            return Err(AskUser::malformed(
+                "the endpoint may not have read the whole question",
+            ));
+        }
         let text = message["content"].as_str().ok_or_else(malformed)?;
         if text.len() > REPLY_BYTES {
             return Err(AskUser::malformed("review reply too large"));
@@ -244,7 +288,7 @@ impl Api<'_> {
         Ok(Response {
             model: actual.to_owned(),
             answer: unstructured_reply(text).map_err(AskUser::malformed)?,
-            usage: self.usage(&answer),
+            usage,
         })
     }
 
@@ -265,18 +309,23 @@ impl Api<'_> {
 
     /// One request to the endpoint, and the key sent with it where it has
     /// one. The answer is waited for no longer than to the deadline,
-    /// whatever the request is doing by then.
+    /// whatever the request is doing by then. Nothing is sent for a review
+    /// nobody waits for.
     fn call(
         &self,
         path: &str,
         body: Option<&Value>,
-        deadline: Instant,
+        (deadline, cancel): (Instant, Option<&crate::short_lived::Cancel>),
         most: u64,
     ) -> Result<(Answer, Option<Zeroizing<String>>), AskUser> {
+        let cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst));
+        if cancelled() {
+            return Err(AskUser::timed_out());
+        }
         let base = address(self.endpoint)?;
         let key = self.keys.key_for(self.endpoint, &origin(&base), deadline)?;
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if left.is_zero() || cancelled() {
             return Err(AskUser::timed_out());
         }
         let url = format!("{}/{path}", base.as_str().trim_end_matches('/'));
@@ -297,17 +346,35 @@ impl Api<'_> {
         std::thread::spawn(move || {
             let _ = sender.send(exchange(&asking, &url, body, authorization, most));
         });
-        let left = deadline.saturating_duration_since(Instant::now());
-        match answered.recv_timeout(left) {
-            Ok(answer) => Ok((answer?, key)),
-            Err(RecvTimeoutError::Timeout) => {
-                // Closes the connection, which ends the thread.
-                agent.shutdown();
-                Err(AskUser::timed_out())
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match answered.recv_timeout(left.min(Duration::from_millis(50))) {
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline && !cancelled() => {
+                    continue
+                }
+                Ok(answer) => return Ok((answer?, key)),
+                Err(RecvTimeoutError::Timeout) => {
+                    // Closes the connection, which ends the thread.
+                    agent.shutdown();
+                    return Err(AskUser::timed_out());
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("the endpoint could not be asked".into())
+                }
             }
-            Err(RecvTimeoutError::Disconnected) => Err("the endpoint could not be asked".into()),
         }
     }
+}
+
+/// The fewest tokens a model may make of the messages: one for each word,
+/// with no more than sixteen characters in one.
+fn least_tokens(messages: &Value) -> u64 {
+    let texts = messages.as_array().into_iter().flatten();
+    texts
+        .filter_map(|message| message["content"].as_str())
+        .flat_map(str::split_whitespace)
+        .map(|word| word.len().div_ceil(16) as u64)
+        .sum()
 }
 
 fn exchange(

@@ -304,6 +304,18 @@ pub(crate) fn version_with(
 /// program up, and a pipe held open past the program's exit is waited for
 /// only as long as the deadline allows.
 pub(crate) fn run_until(command: &mut Command, deadline: Duration) -> Option<(ExitStatus, String)> {
+    run_cancellable(command, deadline, None)
+}
+
+pub(crate) fn run_cancellable(
+    command: &mut Command,
+    deadline: Duration,
+    cancel: Option<&crate::short_lived::Cancel>,
+) -> Option<(ExitStatus, String)> {
+    let cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst));
+    if cancelled() {
+        return None;
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -322,7 +334,9 @@ pub(crate) fn run_until(command: &mut Command, deadline: Duration) -> Option<(Ex
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if !cancelled() && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();

@@ -1,8 +1,9 @@
 //! Probes for the checks that run the app on an emulator and a simulator,
 //! in debug builds only. One wraps a key and finds it again after the app
 //! restarts, and one makes a TLS connection checked against the trust
-//! store. The probe's key is made for the probe and is no secret. The last
-//! enters a pairing code, on a simulator, where nothing can type.
+//! store. The probe's key is made for the probe and is no secret. Two are
+//! for a simulator: one enters a pairing code, where nothing can type, and
+//! one has the app open nothing, see [`CLOSED`].
 //!
 //! The release's check of the APK looks for [`CODE`] in the library, so a
 //! release that held this module would not go out.
@@ -55,6 +56,10 @@ pub fn key(platform: &dyn Platform, folder: &Path) -> Result<KeyProbe, PlatformE
 /// Names the pairing code to enter, in the environment the app is launched
 /// with.
 pub const CODE: &str = "CHORD_PROBE_CODE";
+
+/// Set in the environment of an app that is to open nothing, as one iOS
+/// starts while the iPhone is locked.
+pub const CLOSED: &str = "CHORD_PROBE_CLOSED";
 
 /// What the page runs to enter the code named by [`CODE`], or none when the
 /// app was launched without one.

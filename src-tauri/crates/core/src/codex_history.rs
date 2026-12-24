@@ -1011,6 +1011,16 @@ impl AppServer {
         folder: &Path,
         deadline: Instant,
     ) -> Result<Self, String> {
+        Self::start_until(env, config_dir, folder, deadline, None)
+    }
+
+    pub(crate) fn start_until(
+        env: &HashMap<String, String>,
+        config_dir: Option<&Path>,
+        folder: &Path,
+        deadline: Instant,
+        cancel: Option<crate::short_lived::Cancel>,
+    ) -> Result<Self, String> {
         let binary =
             find_on_path(env, "codex").ok_or_else(|| "codex is not on your PATH".to_string())?;
         let mut command = process(&binary, env);
@@ -1028,9 +1038,18 @@ impl AppServer {
         if let Some(dir) = config_dir {
             command.env(CODEX_HOME_VAR, dir);
         }
+        if cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+        {
+            return Err("Discovery cancelled.".into());
+        }
         let process = ShortLived::start(command, deadline, answered)
             .map_err(|e| format!("codex could not be started: {e}"))?;
-        Ok(Self { process, next: 0 })
+        Ok(Self {
+            process: process.cancelled_by(cancel),
+            next: 0,
+        })
     }
 
     /// The handshake every client begins with.

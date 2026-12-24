@@ -23,12 +23,15 @@ pub(super) struct Settled {
     result: Result<Answered, Trouble>,
 }
 
+pub(super) const CHANGED: &str = "What this command depends on changed while it was being checked.";
+
 /// What reviewing a request came to.
 pub(super) enum Review {
     /// There is no reviewer, so the rules' answer stands.
     Rules,
     Wait(Box<Running>),
-    Allow(Reviewed, Duration),
+    /// The review is there for what has to hold as the answer is sent.
+    Allow(Reviewed, Box<Running>),
     Ask(String, Option<(Reviewed, Duration)>),
 }
 
@@ -225,10 +228,12 @@ impl AcpDriver {
             cached,
             usage,
         };
-        const CHANGED: &str = "What this command depends on changed while it was being checked.";
         if let Some(Settled { running, result }) = settled {
             let took = now.saturating_duration_since(running.since);
-            if running.pin != pin || question.as_ref().map(|asked| asked.key) != Ok(running.key) {
+            if running.pin != pin
+                || !desk.is_chosen(&running)
+                || question.as_ref().map(|asked| asked.key) != Ok(running.key)
+            {
                 return Review::Ask(CHANGED.into(), None);
             }
             return match result {
@@ -245,7 +250,7 @@ impl AcpDriver {
                     } = answered;
                     let reviewed = reviewed(&answer.reason, kept, usage);
                     if answer.allow {
-                        Review::Allow(reviewed, took)
+                        Review::Allow(reviewed, running)
                     } else {
                         Review::Ask(answer.reason, Some((reviewed, took)))
                     }
@@ -298,6 +303,15 @@ impl AcpDriver {
             Consulted::Started(running) => Review::Wait(running),
             Consulted::Ask(why) => Review::Ask(why, None),
         }
+    }
+
+    /// Why an allow can no longer be sent, looked at right before it is.
+    pub(super) fn lapsed(&self, running: &Running) -> Option<&'static str> {
+        if !self.desk.borrow().is_chosen(running) {
+            return Some(CHANGED);
+        }
+        ((self.now)() >= running.since + LIMIT)
+            .then_some("There was no time left to check this command.")
     }
 
     fn review_question(

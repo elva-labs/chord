@@ -156,7 +156,7 @@ impl ShortLived {
         self.cancel = cancel;
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.cancel
             .as_ref()
             .is_some_and(|cancel| cancel.load(Ordering::SeqCst))
@@ -208,7 +208,11 @@ impl ShortLived {
         deadline: Instant,
         cancel: Option<Cancel>,
     ) -> Result<String, String> {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline
+            || cancel
+                .as_ref()
+                .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+        {
             return Err("probe timed out".into());
         }
         let mut process = Self::review(command, deadline, false, 1024 * 1024)?.cancelled_by(cancel);
@@ -274,6 +278,9 @@ impl ShortLived {
     /// left to a thread of its own, which ends once the process is ended
     /// when this is dropped.
     pub(crate) fn send_input(&mut self, text: &str) -> Result<(), Gone> {
+        if self.cancelled() {
+            return Err(Gone::Late);
+        }
         let Some(mut stdin) = self.stdin.take() else {
             return Err(Gone::Ended);
         };

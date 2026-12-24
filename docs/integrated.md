@@ -1011,25 +1011,39 @@ The reviewer has no tools. What the rules do not know is told in fixed
 words, never with the value of a variable or the text of a script. Where any
 of this may hold a secret, nothing is sent and Chord asks you. In doubt it
 counts as one: "the password is" with anything after it does, and so does a
-value the agent's environment holds under a name like `API_TOKEN`. It also
+value the agent's environment holds under a name like `API_TOKEN`. An option
+or a variable named for a secret, a token, a password, a key or a credential
+counts with whatever follows it, as in `--client-secret sunshine`. It also
 asks you where the command, your message and the rest come to more than 4,000 bytes
 together, since nothing is cut to fit.
 
 Where the command runs a file through an interpreter, such as `node
-script.js`, or names a file in an option, such as `--env-file=.env`, that
+script.js`, or names one in an option, such as `--config=rules.json`, that
 file is part of what is checked, and a change of it during the review voids
-the answer. A file outside the project, or one Chord cannot find, comes to
-you. The files a script imports are not followed: one of them can change
+the answer. A script Chord cannot find comes to you, and so does a file
+outside the project, one still to be written through a link included. A file
+of variables, such as `--env-file=local.vars`, always comes to you, as does a
+command that sets `NODE_OPTIONS`, `RUBYOPT` or another variable an
+interpreter takes options or code from: they can load files Chord has not
+seen. The files a script imports are not followed: one of them can change
 while the review runs, or do what the command does not show.
 
 The reviewer can allow the command once or leave it to you with a reason.
 Before Chord passes on an allow, it checks the rules, the gate, the mode and
 the command again. A new message, a change of mode or a changed command
-has the request judged afresh, and stopping the turn ends the review. An
-answer also counts for nothing where the reviewer's login, settings, address
-or program changed while it answered.
+has the request judged afresh, and stopping the turn ends the review.
+Choosing another reviewer or changing hosted permissions or their order
+ends the review. Restoring the previous choice does not bring its answer
+back. A change to the reviewer's login, settings, address or program also
+voids the answer.
 
-A review has 3 seconds, counted from the request. After 0.4 seconds the row
+Automatic checks the session's choice again just before sending. Once
+sent, the command stays with that reviewer. Losing permission or reaching
+a limit voids the review. A pause caused by another session or the recovery
+of a preferred account affects the next command.
+
+A review has 3 seconds, counted from the request until Chord passes on the
+allow. After 0.4 seconds the row
 says “Checking command…”.
 A session reviews one command at a time and at most 20 in a turn, and an
 account on the machine at most two at once; Chord asks you about the rest.
@@ -1037,7 +1051,8 @@ When a reviewer cannot answer, Chord asks you and never sends the same
 command to another reviewer. A pin stays in place and Chord tells you
 once why it failed. Automatic can choose another available reviewer
 for the next command. It never moves to another subscription to get
-past a quota. When Automatic loses its last reviewer, Chord says so
+past a quota or an unexplained hosted failure. When Automatic loses
+its last reviewer, Chord says so
 once for the affected account across sessions on that machine. The notice
 can appear again after recovery. Review settings opens Harnesses on that
 machine. Rules only appears beside Auto while the machine reports an

@@ -1124,8 +1124,11 @@ and choose Use this model. The status below the picker shows who reviews
 commands now, including why a reviewer is unavailable or paused.
 
 Rules only is the default. Chord asks you about commands the rules cannot
-settle. Automatic (`reviewerAutomatic` set to true) chooses among exact
-models recommended on their particular routes. The recommendation expires
+settle. Automatic chooses among exact models recommended on their particular
+routes. Chord matches local Ollama models by service kind, model id and
+digest. Rebuilding a model under the same tag invalidates that match.
+Chord cannot verify where OpenCode runs a model, so even a profile with
+only local models needs hosted permission. The recommendation expires
 when the review policy or command rules change. No model is recommended
 yet, so Automatic uses rules alone without a warning.
 
@@ -1136,7 +1139,9 @@ Within each group it prefers lower measured latency, then lower cost,
 then orders by route, account and model id. The choice holds through
 the turn while settings, logins and availability stay the same.
 A reviewer waiting after a failure is unavailable. Reaching a hosted
-quota stops the search for a hosted reviewer.
+quota stops the search for a hosted reviewer, even when the account
+cannot list any models. An unexplained hosted failure also stops the
+search.
 
 Hosted accounts start disabled. Open Hosted accounts for Automatic to enable
 each login and use the arrows to change their order. Enabling one lets it receive the
@@ -1152,8 +1157,10 @@ The choice and permissions stay on the machine that runs the session.
 
 A pin works even without a recommendation. It authorizes only the chosen
 reviewer and leaves the list of hosted permissions alone. A pin takes
-precedence over Automatic. With Automatic selected there is no pin, so
-versions that know only pins use rules alone.
+precedence over Automatic. Automatic sets `reviewerAutomatic` to true and
+`reviewer` to null. A version that knows only pins uses rules alone.
+When it rewrites the settings without a pin, the missing `reviewer`
+keeps the choice at Rules only. An unreadable pin also means Rules only.
 
 A pin in `reviewer` names a `route`, an `account` and an exact `model`.
 A harness route uses the harness id. A null account means the harness's
@@ -1180,6 +1187,8 @@ A key is given through the commands and is kept in the system keychain, with the
 An answer counts only when it is whole: status 200 with a JSON body that holds no `error`, one message from the assistant, and `stop` as the reason it ended. The body of an `openai` endpoint also says `chat.completion` as its `object`, and that of an `ollama` one that it is `done`. Where any of this is missing, the answer is `malformed`.
 
 Chord asks the server to stop the model after 1,024 tokens, which holds a verdict and its reason. A model that writes its thinking first can spend them before it answers, and that is `malformed` too.
+
+An answer to a part of the question could allow what the model never saw, so a question that does not fit must be refused, not cut. Chord asks Ollama for a context of 8,192 tokens, which holds the longest question and its answer, and tells it to refuse one that does not fit. Ollama does so from version 0.12.6 on; an earlier one may cut it, so use a model with a context of at least 8,192 tokens there. An `openai` endpoint has no such setting: the server itself has to refuse a prompt longer than its context, and be started with room for 8,192 tokens. Do not use one that cuts or shifts the prompt. Where the server says how many tokens it read, and they are fewer than the question can have or leave no room in Ollama's context, the answer is `malformed`.
 
 ### What counts as local
 
@@ -1227,7 +1236,7 @@ A review without an answer says which of these it was, and you are asked instead
 | `timedOut`     | There was no answer in time                                                |
 | `malformed`    | The answer is not in the shape asked for, or is too long                   |
 | `limited`      | A rate or a quota is used up                                               |
-| `unavailable`  | Anything else, which the reason tells                                      |
+| `unavailable`  | Anything else, which the reason tells, such as a keychain that is locked   |
 
 The reason is in Chord's words. It never quotes what a server or a bridge wrote, nor a key.
 

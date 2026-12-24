@@ -31,14 +31,32 @@ pub(super) fn project_folders(
     folders
 }
 
+fn grants(settings: &Settings) -> Vec<Grant> {
+    settings
+        .reviewer_hosted
+        .iter()
+        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+        .collect()
+}
+
 impl Core {
     pub fn reviewer_status(&self, context: Context) -> Result<Value, String> {
         let host = self.reviews.as_ref().ok_or("no reviewer host")?;
         let catalogue = host.discover()?;
         let settings = self.settings()?.load().settings;
         let choice = Choice::of(&settings);
+        let hosted = grants(&settings);
+        let inactive: Vec<_> = hosted
+            .iter()
+            .filter(|g| {
+                !catalogue
+                    .groups
+                    .iter()
+                    .any(|group| group.grant.as_ref() == Some(*g))
+            })
+            .collect();
         let automatic = host.pick(&catalogue, &context, std::time::Instant::now());
-        let outage = if matches!(choice, Choice::Automatic) {
+        let outage = if !catalogue.pending && matches!(choice, Choice::Automatic) {
             host.outage(&context, automatic.pin.as_ref(), false).0
         } else {
             None
@@ -53,6 +71,7 @@ impl Core {
             .map(|(failure, reason)| json!({ "failure": failure, "reason": reason }));
         Ok(json!({
             "supported": true, "choice": choice, "routes": catalogue.groups,
+            "hosted": hosted, "inactive": inactive, "pending": catalogue.pending,
             "automatic": automatic, "outage": outage, "pause": pause
         }))
     }
@@ -70,14 +89,21 @@ impl Core {
             };
             patch = json!({"reviewer":pin,"reviewerAutomatic":automatic});
         }
+        const STALE: &str = "The hosted accounts changed. Look again before saving.";
+        let changing = change.hosted.is_some();
         if let Some(hosted) = change.hosted {
+            let shown = change.hosted_before.as_ref().ok_or(STALE)?;
+            if *shown != grants(&self.settings()?.load().settings) {
+                return Err(STALE.into());
+            }
             let catalogue = host.discover()?;
             for (index, g) in hosted.iter().enumerate() {
                 if hosted[..index].contains(g)
-                    || !catalogue
-                        .groups
-                        .iter()
-                        .any(|group| group.grant.as_ref() == Some(g))
+                    || !shown.contains(g)
+                        && !catalogue
+                            .groups
+                            .iter()
+                            .any(|group| group.grant.as_ref() == Some(g))
                 {
                     return Err("Refresh the reviewer accounts and choose each login once.".into());
                 }
@@ -86,11 +112,14 @@ impl Core {
         }
         let before = self.settings()?.load().settings;
         self.settings()?.update(&mut |now, _| {
+            if changing && change.hosted_before.as_ref() != Some(&grants(now)) {
+                return Err(STALE.into());
+            }
             if before.accounts != now.accounts
                 || before.reviewer_services != now.reviewer_services
                 || before.reviewer_hosted != now.reviewer_hosted
             {
-                return Err("Reviewer accounts changed.".into());
+                return Err(STALE.into());
             }
             if let Some(pin) = patch.get("reviewer").filter(|p| !p.is_null()) {
                 let pin = serde_json::from_value(pin.clone()).map_err(|_| "invalid reviewer")?;
@@ -110,6 +139,13 @@ impl Core {
             }
             Ok(change)
         })?;
+        if patch
+            .get("reviewerHosted")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            host.withdrawn();
+        }
         host.refresh();
         if patch.get("reviewer").is_some_and(|pin| !pin.is_null()) {
             host.chosen();
