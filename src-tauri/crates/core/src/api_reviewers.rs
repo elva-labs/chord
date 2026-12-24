@@ -1,0 +1,136 @@
+//! The permission reviewers of the machine: the one chosen, the routes to
+//! choose from, and the endpoints and bridges the user configured.
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use super::Core;
+use crate::adapter::Registry;
+use crate::env;
+use crate::reviewer::services::{Editor, KeyChange, Keys, Listed, Machine, Services};
+use crate::reviewer::{review, AskUser, Harnesses, Pin, Request, Response, Route, Transport};
+use crate::settings::Settings;
+
+impl Core {
+    /// Every route on this machine with its models. The endpoints are asked
+    /// for theirs, so this waits on the network.
+    pub fn reviewer_routes(&self) -> Result<Vec<Route>, String> {
+        let settings = self.settings()?.load().settings;
+        let registry = self.registry.snapshot();
+        Ok(self.review_transports(&registry, &settings)?.routes())
+    }
+
+    fn review_transports<'a>(
+        &'a self,
+        registry: &'a Registry,
+        settings: &'a Settings,
+    ) -> Result<Machine<'a>, String> {
+        let home = self.home().ok_or("no home directory")?;
+        let vars = &env::environment().vars;
+        Ok(Machine {
+            harnesses: Harnesses {
+                managed: crate::reviewer::opencode::managed,
+                home,
+                registry,
+                accounts: &settings.accounts,
+                vars,
+            },
+            services: Services {
+                list: &settings.reviewer_services,
+                keys: &self.reviewer_keys,
+                vars,
+                home,
+                projects: if settings.reviewer_services.is_empty() {
+                    Vec::new()
+                } else {
+                    self.project_folders()
+                },
+                runs_here: crate::listeners::only_ollama,
+            },
+        })
+    }
+
+    /// The folders of the projects open here and of those with sessions
+    /// Chord knows.
+    fn project_folders(&self) -> Vec<PathBuf> {
+        let mut folders = self
+            .integrated
+            .projects
+            .lock()
+            .expect("open projects")
+            .clone();
+        if let Some(Ok(stored)) = self.session_store.as_ref().map(|store| store.get()) {
+            let data = stored.data;
+            let kept = data.tokens.into_values().map(|token| token.project);
+            folders.extend(data.mine.into_keys().chain(kept).map(PathBuf::from));
+        }
+        folders.retain(|folder| folder.is_absolute());
+        folders.sort();
+        folders.dedup();
+        folders
+    }
+
+    pub fn review(&self, request: &Request) -> Result<Response, AskUser> {
+        let settings = self.settings()?.load().settings;
+        let pin = settings.reviewer.clone().ok_or("no reviewer selected")?;
+        let registry = self.registry.snapshot();
+        let routes = self.review_transports(&registry, &settings)?;
+        review(&routes, &pin, request)
+    }
+
+    pub fn reviewer_get(&self) -> Result<Option<Pin>, String> {
+        Ok(self.settings()?.load().settings.reviewer)
+    }
+
+    pub fn reviewer_set(&self, pin: Option<Pin>) -> Result<Option<Pin>, String> {
+        Ok(self.settings_set(&json!({ "reviewer": pin }))?.reviewer)
+    }
+
+    /// Keeps the endpoints' keys among the app's own keychain items. A core
+    /// with no window keeps them apart, where it can reach them alone.
+    pub fn keep_reviewer_keys_as_the_app(&self) {
+        self.reviewer_keys.of_the_app();
+    }
+
+    fn reviewer_editor(&self) -> Result<Editor<'_>, String> {
+        let keys: &Arc<Keys> = &self.reviewer_keys;
+        Ok(Editor {
+            store: self.settings()?,
+            keys,
+        })
+    }
+
+    /// The endpoints and bridges of this machine, as configured.
+    pub fn reviewer_services(&self) -> Result<Vec<Listed>, String> {
+        Ok(self.reviewer_editor()?.list())
+    }
+
+    /// Adds an endpoint or a bridge, and the endpoint's key.
+    pub fn reviewer_service_add(&self, service: Value, key: KeyChange) -> Result<Listed, String> {
+        self.reviewer_editor()?.add(service, key)
+    }
+
+    /// Replaces an endpoint or a bridge as a whole. An endpoint's key stays
+    /// where `key` says so, and only while its address does.
+    pub fn reviewer_service_change(
+        &self,
+        id: &str,
+        service: Value,
+        key: KeyChange,
+    ) -> Result<Listed, String> {
+        self.reviewer_editor()?.change(id, service, key)
+    }
+
+    pub fn reviewer_service_remove(&self, id: &str) -> Result<(), String> {
+        self.reviewer_editor()?.remove(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keep_reviewer_keys_in(
+        &self,
+        keychain: impl crate::account_store::keychain::Keychain + 'static,
+    ) {
+        self.reviewer_keys.keep_in(keychain);
+    }
+}

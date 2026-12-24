@@ -650,6 +650,39 @@ struct NotesForgetParams {
     tokens: Vec<String>,
 }
 
+/// An endpoint or a bridge, and an endpoint's key: left out it stays as it
+/// is, and null removes it.
+#[derive(Deserialize)]
+struct ReviewerServiceParams {
+    #[serde(default)]
+    id: Option<String>,
+    service: Value,
+    #[serde(default, deserialize_with = "present")]
+    key: Option<Value>,
+}
+
+impl ReviewerServiceParams {
+    fn key(&mut self) -> Result<crate::reviewer::services::KeyChange, String> {
+        crate::reviewer::services::KeyChange::read(self.key.take())
+    }
+}
+
+#[derive(Deserialize)]
+struct ReviewerServiceIdParams {
+    id: String,
+}
+
+/// A field that is there, null too.
+fn present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(value).map(Some)
+}
+
+/// Parameters that may hold a key, which the reason for refusing them does
+/// not quote.
+fn reviewer_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, String> {
+    serde_json::from_value(params).map_err(|_| "bad reviewer parameters".into())
+}
+
 /// The user's answer to a secret ask: the value, or none where they did
 /// not give it.
 #[derive(Deserialize)]
@@ -1524,6 +1557,21 @@ fn run(
         "reviewer_set" => {
             let pin = parse(params.get("pin").ok_or("missing reviewer pin")?.clone())?;
             value(core.reviewer_set(pin)?)
+        }
+        "reviewer_services" => value(core.reviewer_services()?),
+        "reviewer_service_add" => {
+            let mut p: ReviewerServiceParams = reviewer_params(params)?;
+            value(core.reviewer_service_add(p.service.take(), p.key()?)?)
+        }
+        "reviewer_service_change" => {
+            let mut p: ReviewerServiceParams = reviewer_params(params)?;
+            let id = p.id.take().ok_or("missing reviewer id")?;
+            value(core.reviewer_service_change(&id, p.service.take(), p.key()?)?)
+        }
+        "reviewer_service_remove" => {
+            let p: ReviewerServiceIdParams = parse(params)?;
+            core.reviewer_service_remove(&p.id)?;
+            Ok(Value::Null)
         }
         "harness_models" => {
             let p: HarnessModelsParams = parse(params)?;

@@ -15,8 +15,14 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[path = "reviewer_bridge.rs"]
+mod bridge;
+#[path = "reviewer_http.rs"]
+mod http;
 #[path = "reviewer_opencode.rs"]
 pub(crate) mod opencode;
+#[path = "reviewer_services.rs"]
+pub mod services;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -704,6 +704,10 @@ pub struct Settings {
     /// The machine's explicit reviewer, independent of synced harnesses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<crate::reviewer::Pin>,
+    /// The machine's reviewers that are no harness, by id: endpoints and
+    /// bridges. Like the reviewer chosen, they stay on the machine.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviewer_services: BTreeMap<String, crate::reviewer::services::Service>,
     /// The workflows sessions can follow, the one new sessions start with,
     /// and which project chooses another.
     pub workflows: Workflows,
@@ -873,6 +877,7 @@ impl Default for Settings {
             },
             accounts: Accounts::default(),
             reviewer: None,
+            reviewer_services: BTreeMap::new(),
             workflows: Workflows::default(),
             agents: Vec::new(),
             teams: None,
@@ -1298,6 +1303,7 @@ const TABLES: &[&str] = &[
     "teams",
     "lastChosen",
     "integrated",
+    "reviewerServices",
 ];
 
 /// The tables and entries of the file a later version could add a key to,
@@ -1313,6 +1319,7 @@ const NEWER: &[Place] = &[
     &["accounts", "list", EACH],
     &["workflows"],
     &["lastChosen", EACH],
+    &["reviewerServices", EACH],
 ];
 
 /// Whether the settings hold again the entry an unread one stands for. A
@@ -1326,6 +1333,9 @@ fn holds(settings: &Settings, entry: &UnreadEntry) -> bool {
         ("backgrounds", "") if !name.is_empty() => settings.backgrounds.contains_key(name),
         ("cards", "") if !name.is_empty() => settings.cards.contains_key(name),
         ("lastChosen", "") if !name.is_empty() => settings.last_chosen.contains_key(name),
+        ("reviewerServices", "") if !name.is_empty() => {
+            settings.reviewer_services.contains_key(name)
+        }
         ("integrated", "") if entry.at.is_some() => settings.integrated.contains(name),
         ("hooks", "overrides") => settings.hooks.overrides.contains_key(name),
         ("accounts", "list") => settings.accounts.list.contains_key(name),
@@ -1797,6 +1807,35 @@ fn cards_lenient(value: &Value, unread: &mut Vec<UnreadEntry>) -> BTreeMap<Strin
     kept
 }
 
+/// The endpoints and bridges that read, each on its own; the rest are
+/// unread.
+fn reviewer_services_lenient(
+    value: &Value,
+    unread: &mut Vec<UnreadEntry>,
+) -> BTreeMap<String, crate::reviewer::services::Service> {
+    use crate::reviewer::services;
+    let mut kept = BTreeMap::new();
+    let Some(table) = value.as_object() else {
+        let reason = "the reviewers are a table of endpoints and bridges by id".to_string();
+        unused(unread, services::FIELD, "", "", reason, value);
+        return kept;
+    };
+    for (id, value) in table {
+        let read = if services::is_full(&kept) {
+            Err(services::too_many())
+        } else {
+            services::read(id, value)
+        };
+        match read {
+            Ok(service) => {
+                kept.insert(id.clone(), service);
+            }
+            Err(reason) => unused(unread, services::FIELD, "", id, reason, value),
+        }
+    }
+    kept
+}
+
 /// The harnesses a value names as running integrated, each once, in the
 /// order the adapters list them, or why it will not do. Which harnesses
 /// can is the adapters' to say.
@@ -1953,6 +1992,11 @@ fn set_field(
                 pin.check()?;
             }
             settings.reviewer = pin;
+        }
+        "reviewerServices" => {
+            let before = settings.clone();
+            settings.reviewer_services = crate::reviewer::services::read_all(value)?;
+            mend(&before, settings, "reviewerServices");
         }
         "accounts" => {
             let before = settings.clone();
@@ -2119,6 +2163,8 @@ fn parse_with(
             settings.backgrounds = backgrounds_lenient(value, &mut unread);
         } else if field == "cards" {
             settings.cards = cards_lenient(value, &mut unread);
+        } else if field == "reviewerServices" {
+            settings.reviewer_services = reviewer_services_lenient(value, &mut unread);
         } else if field == "lastChosen" {
             settings.last_chosen = last_chosen_lenient(registry, value, &mut unread);
         } else if field == "integrated" {
