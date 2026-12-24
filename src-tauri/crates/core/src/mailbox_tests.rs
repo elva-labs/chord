@@ -2984,7 +2984,18 @@ fn a_message_an_agent_refuses_as_it_comes_directly_is_told_as_unsent() {
     let sent = crate::caller::from_device(Some(PHONE.to_string()), || {
         acting(phone(), || {
             let signed = Some(&signed);
-            core.integrated_take_in(&run, M1, "bad", &[], &[], None, Some(written), signed, None)
+            core.integrated_take_in(
+                &run,
+                M1,
+                "bad",
+                &[],
+                &[],
+                None,
+                Some(written),
+                signed,
+                None,
+                None,
+            )
         })
     });
     assert!(sent.unwrap_err().contains("not a message"));
