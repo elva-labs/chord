@@ -531,3 +531,59 @@ fn offline_wake_uses_the_verified_channel_without_showing_cached_text() {
         Some(NotificationKind::Question)
     ));
 }
+
+#[test]
+fn apple_requires_the_signed_environment_and_a_hex_token() {
+    let b = with_sender();
+    let target = PushTarget::AppleSandbox;
+    let register =
+        |token: &str| maintain_for(&b.client, target, true, || Some(token.into()), || {});
+    assert_eq!(register("ab").unwrap(), Registration::Unsupported);
+    b.desk
+        .server
+        .state()
+        .notifications
+        .as_mut()
+        .unwrap()
+        .senders
+        .push(PushSender {
+            provider: PushProvider::Apns,
+            environment: PushEnvironment::Sandbox,
+            address_versions: vec![APNS_DEVICE_TOKEN],
+        });
+    assert_eq!(
+        settings_for(&b.client, None, PushTarget::AppleProduction).unwrap()["unsupported"],
+        true
+    );
+    assert_eq!(
+        settings_for(&b.client, None, target).unwrap()["unsupported"],
+        false
+    );
+    assert!(register("abc").is_err());
+    assert!(matches!(register("abcd"), Ok(Registration::RefreshIn(_))));
+    register("012345").unwrap();
+    let address = b.desk.server.state().registrations[&b.device].clone();
+    assert_eq!(address.provider, PushProvider::Apns);
+    assert_eq!(address.environment, PushEnvironment::Sandbox);
+    assert_eq!(address.address, "012345");
+    maintain_for(&b.client, target, false, || panic!(), || {}).unwrap();
+    assert!(b.desk.server.state().registrations.is_empty());
+}
+
+#[test]
+fn apple_can_display_before_the_app_has_a_receipt() {
+    let b = ready();
+    let e = event(&b, 13);
+    assert_eq!(destination(&b.client, e.id), "expired");
+    assert_eq!(
+        apple_destination(&b.client, e.id)["token"],
+        "private session"
+    );
+    b.desk.server.state().offline = true;
+    assert!(receive(&b.client, None).waiting.is_none());
+    b.desk.server.state().offline = false;
+    assert_eq!(receive(&b.client, None).waiting, Some(vec![e.id]));
+    b.desk.server.state().events.remove(&e.id);
+    assert_eq!(receive(&b.client, None).waiting, Some(vec![]));
+    assert_eq!(apple_destination(&b.client, e.id), "expired");
+}

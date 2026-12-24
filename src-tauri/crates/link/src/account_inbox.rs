@@ -24,7 +24,9 @@ use std::{
 };
 
 mod registration;
-pub use registration::{maintain, maintain_with_publish, unregister, Registration};
+pub use registration::{
+    maintain, maintain_for, maintain_with_publish, unregister, PushTarget, Registration,
+};
 
 pub const FILE: &str = "inbox.json";
 const WINDOW: u64 = 900;
@@ -37,6 +39,9 @@ pub struct Delivery {
     pub details: Option<serde_json::Value>,
     destination: Option<serde_json::Value>,
     pub show: Option<(Id, u64)>,
+    /// Complete listing after a successful sync, including events that
+    /// the system may have displayed without running the app.
+    pub waiting: Option<Vec<Id>>,
     pub cancel: Vec<Id>,
     pub clear: bool,
     pub retry: bool,
@@ -426,6 +431,14 @@ fn place<'a>(account: &'a Id, id: &'a str) -> RecordPlace<'a> {
 
 /// Local choices share the inbox lock, account binding and atomic replacement.
 pub fn settings(client: &Client, save: Option<Choices>) -> Result<serde_json::Value, Error> {
+    settings_for(client, save, PushTarget::Firebase)
+}
+
+pub fn settings_for(
+    client: &Client,
+    save: Option<Choices>,
+    target: PushTarget,
+) -> Result<serde_json::Value, Error> {
     let (held, api, device) = client.account_snapshot()?;
     let path = client.store().folder().join(FILE);
     let mut cache = Cache::load(&path, *held.id(), device).map_err(|_| Error::Invalid("inbox"))?;
@@ -441,7 +454,7 @@ pub fn settings(client: &Client, save: Option<Choices>) -> Result<serde_json::Va
         cache.unsupported = account
             .notifications
             .as_ref()
-            .is_some_and(|c| !registration::supported(c));
+            .is_some_and(|c| !target.supported(c));
         if !cache.available {
             if path.exists() {
                 cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
@@ -509,6 +522,12 @@ pub fn destination(client: &Client, id: Id) -> serde_json::Value {
     {
         return serde_json::json!("expired");
     }
+    apple_destination(client, id)
+}
+
+/// iOS can display a push without starting Chord. There is no local
+/// receipt to require. Only a fresh, verified event can supply the route.
+pub fn apple_destination(client: &Client, id: Id) -> serde_json::Value {
     let out = receive(client, Some(id));
     if out.retry {
         return serde_json::json!("unavailable");
@@ -600,7 +619,11 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
         if current.id() != record.id() || current.device() != Some(&device) {
             return Err(Error::SessionChanged);
         }
-        cache.save(&path).map_err(|_| Error::Invalid("inbox"))
+        cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
+        if wake.is_none() && !out.retry && !out.clear {
+            out.waiting = Some(cache.events.keys().copied().collect());
+        }
+        Ok(())
     };
     if let Err(e) = run() {
         out.show = None;
