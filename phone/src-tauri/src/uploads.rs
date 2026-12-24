@@ -276,7 +276,11 @@ impl ByIphone {
         let mut wanted = BTreeSet::new();
         let mut all = true;
         for handed in waits {
-            let asks = if handed.back { Asks::Back } else { Asks::Deposit };
+            let asks = if handed.back {
+                Asks::Back
+            } else {
+                Asks::Deposit
+            };
             let upload = Name::write(&handed.id, asks);
             all &= self.give(&handed, &upload, again);
             wanted.insert(upload);

@@ -227,7 +227,10 @@ impl Mail {
     }
 
     /// Asks for the hand-over by `later` from here on. A second is ignored.
-    #[cfg_attr(not(any(test, target_os = "android", target_os = "ios")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(test, target_os = "android", target_os = "ios")),
+        allow(dead_code)
+    )]
     pub fn hand_over_by(&self, later: Later) {
         let _ = self.later.set(later);
     }

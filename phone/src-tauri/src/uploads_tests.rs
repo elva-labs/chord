@@ -215,7 +215,9 @@ fn a_message_written_behind_another_goes_once_that_is_there() {
     let phone = Closing::new();
     let written = NOW - 5_000;
     phone.writer.seals_after(M1, "one", written, None);
-    phone.writer.seals_after(M2, "two", written + 1_000, Some(M1));
+    phone
+        .writer
+        .seals_after(M2, "two", written + 1_000, Some(M1));
     assert_eq!(phone.iphone.asks(), ["deposit"]);
     phone.wakes();
     assert_eq!(state(&phone.writer, M1), Some(MessageState::Waiting));
@@ -293,7 +295,9 @@ fn a_message_the_system_was_given_is_taken_back_in_the_account() {
     phone.writer.seals(M1, "words");
     // Neither a try without a network nor one of the user's says it never
     // left, since the system may send it at any time.
-    phone.fake().serve(|_| Err(Failure(Cause::not_connected("no network"))));
+    phone
+        .fake()
+        .serve(|_| Err(Failure(Cause::not_connected("no network"))));
     assert_eq!(phone.writer.sends("deposit", M1), json!("offline"));
     assert_eq!(phone.writer.sends("takeBack", M1), json!("offline"));
     // The take-back goes by the system in the deposit's place.
@@ -379,7 +383,9 @@ fn nothing_goes_once_the_phone_leaves_its_account() {
 fn a_message_the_page_forgets_leaves_nothing_behind() {
     let phone = Closing::new();
     phone.writer.seals(M1, "words");
-    phone.writer.ask(json!({ "ask": "forget", "messages": [M1] }));
+    phone
+        .writer
+        .ask(json!({ "ask": "forget", "messages": [M1] }));
     phone.app.run(false);
     assert!(phone.iphone.asks().is_empty());
     let bodies = phone.writer.phone.home.path().join("mail/system");

@@ -56,6 +56,10 @@ pub fn key(platform: &dyn Platform, folder: &Path) -> Result<KeyProbe, PlatformE
 /// with.
 pub const CODE: &str = "CHORD_PROBE_CODE";
 
+/// Set in the environment of an app that is to open nothing, as one iOS
+/// starts while the iPhone is locked.
+pub const CLOSED: &str = "CHORD_PROBE_CLOSED";
+
 /// What the page runs to enter the code named by [`CODE`], or none when the
 /// app was launched without one.
 pub fn code_script(code: Option<String>) -> Option<String> {

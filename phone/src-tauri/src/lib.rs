@@ -1256,6 +1256,10 @@ pub fn run() {
                 eprintln!("chord-phone: iOS sends no messages by itself: {error}");
             }
             let handle = app.handle().clone();
+            #[cfg(debug_assertions)]
+            if std::env::var_os(probe::CLOSED).is_some() {
+                return Ok(());
+            }
             std::thread::spawn(move || {
                 gate.start();
                 if let Ok(folder) = platform.no_backup_folder() {
