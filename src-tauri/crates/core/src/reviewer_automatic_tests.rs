@@ -258,7 +258,11 @@ fn the_worker_shares_pauses_and_only_rearms_after_a_successful_trial() {
     assert_eq!(b.selected(later, None), (None, true));
     b.succeeds(&pin);
     a.fails(&pin, AskUser::timed_out(), None, later);
-    assert_eq!(b.selected(later, None).0.unwrap().route, "second");
+    assert!(b.selected(later, None).0.is_none());
+    assert_eq!(
+        b.selected(later + Duration::from_secs(31), None).0,
+        Some(pin)
+    );
 }
 
 #[test]
@@ -363,14 +367,17 @@ fn ollama_badges_follow_the_digest_not_the_endpoint_name() {
 fn a_rate_limited_listing_blocks_other_subscriptions_even_without_models() {
     let mut route = service_route();
     route.models.clear();
+    route.route = "first".into();
+    route.local = false;
+    route.local_models.clear();
     route.failure = Some(Failure::Limited);
     let mut c = Catalogue::default();
     c.add(
         route,
         Some("demo".into()),
-        &[serde_json::json!({"route":"service:123","account":null,"identity":"demo"})],
+        &[serde_json::json!({"route":"first","account":null,"identity":"demo"})],
         vec![],
-        &[],
+        &[entry("first", "tiny", 1, 1)],
     );
     c.candidates.push(candidate("second", None, false, 1));
     let limited = c.pick(&Context::default(), |_| None);
@@ -407,5 +414,107 @@ fn claude_consent_changes_with_the_provider_environment() {
         "VERTEX_REGION",
     ] {
         assert_ne!(identity("PATH"), identity(key));
+    }
+}
+
+#[test]
+fn consent_boundary_codex_ignores_trust_but_follows_the_inherited_destination() {
+    let home = crate::scratch::Scratch::new("review-codex-trust");
+    let dir = home.join(".codex");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("auth.json"), r#"{"OPENAI_API_KEY":"fixture"}"#).unwrap();
+    let identity = |url: &str| {
+        crate::reviewer::Harnesses {
+            home: home.path(),
+            registry: &crate::adapter::Registry::default(),
+            vars: &HashMap::from([("OPENAI_BASE_URL".into(), url.into())]),
+            accounts: &Default::default(),
+            managed: |_| false,
+        }
+        .identity(&candidate("codex", None, false, 0).pin)
+        .unwrap()
+    };
+    let first = identity("https://one.invalid");
+    std::fs::write(
+        dir.join("config.toml"),
+        "[projects.'worktree']\ntrust_level = 'trusted'\n",
+    )
+    .unwrap();
+    assert_eq!(identity("https://one.invalid"), first);
+    assert_ne!(identity("https://two.invalid"), first);
+}
+
+#[test]
+fn consent_boundary_claude_ignores_session_and_ui_but_checks_provider_settings() {
+    use serde_json::json;
+    let home = crate::scratch::Scratch::new("review-claude-settings");
+    let dir = home.join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = |session: &str, settings: Value| {
+        std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
+        crate::reviewer::Harnesses {
+            home: home.path(),
+            registry: &crate::adapter::Registry::default(),
+            vars: &HashMap::from([
+                ("ANTHROPIC_API_KEY".into(), "demo".into()),
+                ("CLAUDE_CODE_SESSION_ID".into(), session.into()),
+            ]),
+            accounts: &Default::default(),
+            managed: |_| false,
+        }
+        .identity(&candidate("claude-code", None, false, 0).pin)
+        .unwrap()
+    };
+    let first = identity("one", json!({}));
+    assert_eq!(identity("two", json!({})), first);
+    assert_eq!(
+        identity(
+            "one",
+            json!({"theme":"dark","env":{"EDITOR":"vi","CLAUDE_CODE_SESSION_ID":"new"}})
+        ),
+        first
+    );
+    for change in [
+        json!({"env":{"ANTHROPIC_BASE_URL":"https://other.invalid"}}),
+        json!({"apiKeyHelper":"fixture"}),
+        json!({"awsAuthRefresh":"fixture"}),
+    ] {
+        assert_ne!(identity("one", change), first);
+    }
+}
+
+#[test]
+fn consent_boundary_unrecommended_groups_cannot_block_a_recommended_account() {
+    let mut list = Catalogue::default();
+    let mut group = service_route();
+    group.route = "unscored".into();
+    group.failure = Some(Failure::Unavailable);
+    list.add(
+        group,
+        Some("demo".into()),
+        &[serde_json::json!({"route":"unscored","account":null,"identity":"demo"})],
+        vec![],
+        &[entry("second", "tiny", 1, 1)],
+    );
+    let second = candidate("second", None, false, 1);
+    let pin = second.pin.clone();
+    list.candidates.push(second);
+    assert_eq!(list.pick(&Context::default(), |_| None).pin, Some(pin));
+}
+
+#[test]
+fn consent_boundary_only_local_timeouts_allow_another_route() {
+    for local in [true, false] {
+        let list = Catalogue {
+            candidates: vec![
+                candidate("one", None, local, 0),
+                candidate("two", None, false, 1),
+            ],
+            ..Default::default()
+        };
+        let pick = list.pick(&Context::default(), |pin| {
+            (pin.route == "one").then_some(Failure::TimedOut)
+        });
+        assert_eq!(pick.pin.is_some(), local);
     }
 }

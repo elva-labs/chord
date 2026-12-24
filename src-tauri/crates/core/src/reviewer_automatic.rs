@@ -122,6 +122,9 @@ pub struct Change {
 
 #[derive(Serialize)]
 pub struct Group {
+    /// A failed listing can hide every model on an evaluated route.
+    #[serde(skip)]
+    has_recommendation: bool,
     #[serde(flatten)]
     pub route: Route,
     pub recommended: Vec<String>,
@@ -227,6 +230,10 @@ impl Catalogue {
             });
         }
         self.groups.push(Group {
+            has_recommendation: !route.route.starts_with("service:")
+                && rows
+                    .iter()
+                    .any(|r| current(r) && r.route == route.route && r.digest.is_none()),
             route,
             recommended,
             grant,
@@ -248,9 +255,12 @@ impl Catalogue {
             .groups
             .iter()
             .filter_map(|g| {
+                if !g.has_recommendation {
+                    return None;
+                }
                 let order = g.order?;
                 let failure = g.route.failure?;
-                matches!(failure, Failure::Limited | Failure::Unavailable).then(|| {
+                failure.stops_hosted().then(|| {
                     (
                         hosted_tier(&g.route.route, &g.route.account, order),
                         failure,
@@ -284,6 +294,12 @@ impl Catalogue {
                 .filter(|(first, _)| tier >= *first)
                 .map(|(_, why)| why)
                 .or_else(|| paused(&c.pin));
+            if !c.local && failure == Some(Failure::TimedOut) {
+                return Pick {
+                    pin: None,
+                    reason: "The preferred hosted reviewer timed out.",
+                };
+            }
             if !c.local && failure == Some(Failure::Unavailable) {
                 return Pick {
                     pin: None,

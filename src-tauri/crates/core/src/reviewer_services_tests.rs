@@ -1205,3 +1205,39 @@ fn automatic_consent_is_for_one_machine_and_one_version_of_the_endpoint() {
         .iter()
         .all(|request| request.starts_with("GET ")));
 }
+
+#[test]
+fn consent_boundary_settings_still_work_after_stopping_sessions() {
+    let home = Scratch::new("reviewer-after-stop");
+    let (here, _) = core(&home);
+    call(&here, "sessions_stop_all", json!({})).unwrap();
+    assert!(call(&here, "reviewer_status", json!({})).is_ok());
+}
+
+#[test]
+fn consent_boundary_reordering_and_withdrawing_never_contact_a_provider() {
+    let (url, seen) = serve(|_| (200, json!({"data":[]}).to_string()));
+    let home = Scratch::new("reviewer-withdraw");
+    let (here, _) = core(&home);
+    for name in ["First", "Second"] {
+        let mut service = openai(&url);
+        service["name"] = json!(name);
+        call(&here, "reviewer_service_add", json!({"service":service})).unwrap();
+    }
+    let page = call(&here, "reviewer_status", json!({})).unwrap();
+    let a = &page["routes"][0]["grant"];
+    let b = &page["routes"][1]["grant"];
+    let save = |before: Value, after: Value| {
+        call(
+            &here,
+            "reviewer_configure",
+            json!({"change":{"hosted_before":before,"hosted":after}}),
+        )
+        .unwrap()
+    };
+    save(json!([]), json!([a, b]));
+    held(&seen).clear();
+    save(json!([a, b]), json!([b, a]));
+    save(json!([b, a]), json!([]));
+    assert!(held(&seen).is_empty());
+}

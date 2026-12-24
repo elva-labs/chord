@@ -97,6 +97,8 @@ pub struct Host {
 /// A reviewer left alone after it failed.
 struct Failed {
     why: AskUser,
+    /// Discovery can lose the model during the pause.
+    local: bool,
     /// What it ran as, where that was known.
     standing: Option<String>,
     /// When it is tried again. None where only the user can mend it: then
@@ -267,7 +269,9 @@ impl Host {
         {
             let mut threads = open(&self.work.state);
             threads.closed = true;
-            open(&self.discovery).store(true, Ordering::SeqCst);
+            // Stop the page scans already running. A remote core may
+            // still serve Settings after stopping its last session.
+            std::mem::take(&mut *open(&self.discovery)).store(true, Ordering::SeqCst);
             for (cancel, _) in threads.running.values() {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -287,9 +291,6 @@ impl Host {
 
     fn open(&self) {
         let mut threads = open(&self.work.state);
-        if threads.closed {
-            *open(&self.discovery) = Cancel::default();
-        }
         threads.closed = false;
         drop(threads);
         self.reviewers.open();
@@ -407,16 +408,8 @@ impl Host {
         let stopped = previous.as_ref().and_then(|pin| {
             failures
                 .get(pin)
-                .filter(|f| {
-                    active(pin, f)
-                        && matches!(f.why.failure, Failure::Unavailable | Failure::Limited)
-                })
-                .filter(|_| {
-                    !catalogue
-                        .candidates
-                        .iter()
-                        .any(|c| c.local && c.pin == *pin)
-                })
+                .filter(|f| active(pin, f) && f.why.failure.stops_hosted())
+                .filter(|f| !f.local)
                 .map(|f| f.why.failure)
         });
         catalogue.pick(context, |pin| {
@@ -609,10 +602,15 @@ impl Host {
             Failure::Changed | Failure::SignedOut => None,
             _ => Some(now + PAUSE.saturating_mul(1 << times.min(5)).min(PAUSE_MOST)),
         };
+        let local = self
+            .reviewers
+            .automatic()
+            .is_some_and(|list| list.candidates.iter().any(|c| c.local && c.pin == *pin));
         all.insert(
             pin.clone(),
             Failed {
                 why,
+                local,
                 standing,
                 until,
                 trying: false,
@@ -1335,7 +1333,7 @@ pub(crate) mod tests {
         assert_eq!(desk.selected(now, None).0, Some(work.clone()));
         let running = started(desk.consult(work.clone(), question(2), now + LONG, now, false));
         fake.asked(0);
-        host.fails(&work, AskUser::timed_out(), None, now);
+        host.fails(&work, AskUser::new(Failure::Offline, "offline"), None, now);
         fake.answer(0, "allow", "Fine.");
         assert_eq!(desk.selected(now, None).0, Some(pin("personal")));
         assert!(done(&desk).1.unwrap().answer.allow);

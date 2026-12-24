@@ -114,16 +114,25 @@ impl Core {
             if *shown != grants(&self.settings()?.load().settings) {
                 return Err(STALE.into());
             }
-            let catalogue = host.discover()?;
-            for (index, g) in hosted.iter().enumerate() {
-                if hosted[..index].contains(g)
-                    || !shown.contains(g)
-                        && !catalogue
-                            .groups
-                            .iter()
-                            .any(|group| group.grant.as_ref() == Some(g))
-                {
-                    return Err("Refresh the reviewer accounts and choose each login once.".into());
+            const INVALID: &str = "Refresh the reviewer accounts and choose each login once.";
+            if hosted
+                .iter()
+                .enumerate()
+                .any(|(index, g)| hosted[..index].contains(g))
+            {
+                return Err(INVALID.into());
+            }
+            // Removing or reordering permissions never needs a provider.
+            let mut additions = hosted.iter().filter(|g| !shown.contains(g)).peekable();
+            if additions.peek().is_some() {
+                let catalogue = host.discover()?;
+                if !additions.all(|g| {
+                    catalogue
+                        .groups
+                        .iter()
+                        .any(|group| group.grant.as_ref() == Some(g))
+                }) {
+                    return Err(INVALID.into());
                 }
             }
             patch["reviewerHosted"] = json!(hosted);
