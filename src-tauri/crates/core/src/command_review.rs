@@ -58,7 +58,8 @@ pub(crate) struct Evidence<'a> {
     pub roots: &'a [PathBuf],
     /// What the rules identified, with the place it touches where known.
     pub effects: Vec<(String, Option<(PathBuf, usize)>)>,
-    pub unresolved: Vec<String>,
+    /// What was not identified, in the rules' own fixed words.
+    pub unresolved: Vec<&'static str>,
     /// The user's own latest words to the session.
     pub request: Option<&'a str>,
     pub environment: &'a BTreeMap<String, String>,
@@ -102,22 +103,46 @@ impl Evidence<'_> {
                 .ok_or("This runs outside the project.")
         };
         let cwd = place(&self.cwd)?;
+        // A path can come from a variable's value or a script's text. It is
+        // told only as far as the command itself spells it.
+        let spelled = |path: &Path| {
+            let line = match &self.command {
+                Value::Array(words) => words
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                command => command.as_str().unwrap_or_default().to_string(),
+            }
+            .replace('\\', "/");
+            [
+                Some(self.cwd.as_path()),
+                self.roots.first().map(PathBuf::as_path),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|base| path.strip_prefix(base).ok())
+            .map(|rest| rest.to_string_lossy().replace('\\', "/"))
+            .any(|rest| rest.is_empty() || words_of(&line).any(|word| word == rest))
+        };
         let mut effects: Vec<Value> = vec![];
         for (kind, target) in &self.effects {
             let effect = match target {
-                Some((path, root)) => json!({
-                    "effect": kind,
-                    "path": label(path, *root, self.roots)
-                        .ok_or("This accesses a path outside the project.")?,
-                }),
+                Some((path, root)) => {
+                    let named = label(path, *root, self.roots)
+                        .ok_or("This accesses a path outside the project.")?;
+                    let whole = label(&self.roots[*root], *root, self.roots);
+                    json!({
+                        "effect": kind,
+                        "path": if spelled(path) { Some(named) } else { whole },
+                    })
+                }
                 None => json!({ "effect": kind }),
             };
             if !effects.contains(&effect) {
                 effects.push(effect);
             }
         }
-        let mut unresolved = self.unresolved;
-        unresolved.dedup();
         let name = self.roots[0].file_name().unwrap_or_default();
         let input = json!({
             "kind": "command",
@@ -125,7 +150,7 @@ impl Evidence<'_> {
             "shell": self.shell,
             "cwd": cwd,
             "known_effects": effects,
-            "unresolved": unresolved,
+            "unresolved": self.unresolved,
             "project": {
                 "name": name.to_string_lossy(),
                 "roots": (0..self.roots.len())
@@ -164,6 +189,14 @@ impl Evidence<'_> {
             key: hash.finalize().into(),
         })
     }
+}
+
+/// The words of a command line as a path could be spelled in them: apart at
+/// blanks, quotes, operators and equals signs, without a leading `./`.
+fn words_of(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c: char| c.is_whitespace() || "\"'`;|&<>()=,".contains(c))
+        .map(|word| word.trim_start_matches("./").trim_end_matches('/'))
+        .filter(|word| !word.is_empty())
 }
 
 /// An upper estimate of the tokens in `text`: three characters of ASCII to
@@ -405,7 +438,7 @@ mod tests {
                 ("Execute".into(), None),
                 ("Execute".into(), None),
             ],
-            unresolved: vec!["tool: tool".into()],
+            unresolved: vec!["unknown program"],
             request,
             environment,
             identity: json!(["execute"]),
@@ -425,10 +458,10 @@ mod tests {
                 "cwd": "project/web",
                 "known_effects": [
                     { "effect": "Read", "path": "project/web/a.txt" },
-                    { "effect": "Read", "path": "main checkout/b" },
+                    { "effect": "Read", "path": "main checkout" },
                     { "effect": "Execute" },
                 ],
-                "unresolved": ["tool: tool"],
+                "unresolved": ["unknown program"],
                 "project": { "name": "sample", "roots": ["project", "main checkout"] },
                 "latest_user_request": "tidy the file",
             })

@@ -442,3 +442,46 @@ fn a_command_without_the_users_words_is_not_sent() {
     assert!(reason.contains("no request of yours"), "{reason}");
     assert_eq!(fake.count(), 0);
 }
+
+#[test]
+fn nothing_the_rules_expanded_leaves_the_machine() {
+    let mut bench = bench("review-sentinel", Policy::Auto);
+    let root = bench.root.path().to_path_buf();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"test":"SENTINEL-tool --SENTINEL-flag && cat SENTINEL-file"}}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("SENTINEL-value"), "SENTINEL").unwrap();
+    std::fs::write(root.join("script.js"), "SENTINEL").unwrap();
+    bench
+        .driver
+        .environment
+        .insert("SAMPLE".into(), "SENTINEL-value".into());
+    let mut sent = 0;
+    for (n, command) in [
+        "npm test",
+        "sample-tool $SAMPLE",
+        "sample-tool --file=\"$SAMPLE\"",
+        "sample-tool check; cat $SAMPLE",
+        "node script.js \"$SAMPLE\"",
+    ]
+    .iter()
+    .enumerate()
+    {
+        bench.ask(n as i64, &format!("c{n}"), command);
+        // One the user is asked about at once is not sent at all.
+        if bench.driver.waiting.is_empty() {
+            continue;
+        }
+        let asked = bench.fake.asked(sent);
+        sent += 1;
+        assert_eq!(asked["command"], *command);
+        assert!(!asked["unresolved"].as_array().unwrap().is_empty());
+        assert!(!asked.to_string().contains("SENTINEL"), "{asked}");
+        bench
+            .driver
+            .withdrawn(&json!({ "requestId": n }), &mut Reading::default());
+    }
+    assert!(sent > 1, "{sent}");
+}
