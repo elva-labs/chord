@@ -703,6 +703,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     return;
   }
   const before = link.conversation.state;
+  const previousPolicy = body.type === "conversationPolicy" ? link.conversation.settings.policy?.effective : undefined;
   // A message this window asked to take back goes back to its composer the
   // moment the agent lets go of it, whatever the answer to the asking.
   const back =
@@ -798,6 +799,8 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "ended") compactedAtFigure.delete(key);
   const session = byKey(key);
   if (session === null) return;
+  if (body.type === "conversationPolicy" && body.policy.effective === "auto" && previousPolicy !== "auto")
+    void restoreOutage(session.project, previousPolicy !== undefined);
   if (body.type === "notice" && body.reviewerOutage) void checkOutage(session.project);
   if (body.type === "permissionDecision" && body.decision.review && !body.decision.review.cached &&
       reviewerOutages.has(hostOf(session.project))) void checkOutage(session.project);
@@ -1325,6 +1328,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
   if (forked !== null && started.unforked === undefined)
     forks.started(key, started.sessionId, forked, started.fork ?? null);
   for (const body of claim(started.id)) deliver(key, link, body);
+  if (link.conversation.settings.policy?.effective === "auto") void restoreOutage(row.project);
   if (started.sessionId !== null) identify(row, started.sessionId);
   if (fork !== null) forks.started(key, started.sessionId, null, started.fork ?? null);
   // Every start and resume keeps the copy of the workflow this run was
@@ -2354,7 +2358,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       kept.delete(key);
       for (const body of after) deliver(key, link, body);
       if (link.conversation.settings.policy?.effective === "auto" || reviewerOutages.has(hostOf(session.project)))
-        restoreOutage(session.project);
+        void restoreOutage(session.project);
       // Events buffered while reattaching can describe an app that froze the window.
       link.conversation.retireApps();
       // The row is settled as everything heard leaves the session: a

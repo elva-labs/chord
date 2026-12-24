@@ -42,6 +42,7 @@ import {
 } from "$lib/integrated.svelte";
 import { refresh as refreshFiles } from "$lib/files.svelte";
 import { projectLabel, refreshProject, retryProjects, workspace } from "$lib/workspace.svelte";
+import { reviewerDisconnected, reviewerReconnected } from "$lib/reviewers.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
 import { CHORD, hostOf, machineName } from "$lib/remote.svelte";
 import { atStart, lastSeenLine, relay, relayMachine } from "$lib/relay.svelte";
@@ -748,6 +749,7 @@ export function stopQuestion(host: string): { title: string; fact: string } {
 /** Takes in where a machine's connection stands. */
 export function heardState(news: RemoteState) {
   const host = news.host;
+  if (news.state !== "connected") reviewerDisconnected(host);
   if (news.state === "reconnecting") {
     const was = reconnect.hosts[host];
     if (was === undefined) sessionStoreDisconnected(host);
@@ -773,6 +775,7 @@ export function heardState(news: RemoteState) {
   delete reconnect.hosts[host];
   tick();
   back(news);
+  if (news.resumed) reviewerReconnected(host);
   // What another computer started there while this window was away.
   void adoptFrom(host);
 }

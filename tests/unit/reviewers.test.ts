@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { Core, ReviewerRoute, ReviewerStatus } from "$lib/core";
-import { accountChange, hostedAccounts, checkOutage, current, modelPin, reviewerOutages, Reviewers } from "$lib/reviewers.svelte";
+import { accountChange, hostedAccounts, checkOutage, restoreOutage, current, modelPin, reviewerOutages, Reviewers } from "$lib/reviewers.svelte";
 
 const route: ReviewerRoute = {
   route: "service:lab", name: "Lab", account: null, models: ["small"], binding: "version",
@@ -119,4 +119,74 @@ it("a late scan cannot restore a permission withdrawn while it was running", asy
   await scan;
   expect(page.status?.hosted).toEqual([]);
   expect(page.rows[0]).toMatchObject({ label: "Lab", order: null });
+});
+
+it("a limit on one model leaves other models on the login in use", () => {
+  const account = { ...route, models: ["small", "large"], limited: ["small"] };
+  const page = { ...status, hosted: [route.grant!], routes: [account] };
+  expect(hostedAccounts(page)[0].reason).not.toContain("not in use");
+  expect(hostedAccounts({ ...page, routes: [{ ...account, limited: account.models }] })[0].reason)
+    .toContain("On, but not in use.");
+});
+
+const outage = { ...status, choice: { kind: "automatic" as const }, outage: modelPin(route, "small") };
+
+it("a pending restore is retried and simultaneous checks share one read", async () => {
+  const reviewerStatus = vi.fn().mockResolvedValueOnce({ ...outage, pending: true }).mockResolvedValue(outage);
+  window.__CHORD_CORE__ = { reviewerStatus } as unknown as Core;
+  await restoreOutage("/one");
+  await Promise.all([restoreOutage("/two"), restoreOutage("/three")]);
+  expect(reviewerStatus).toHaveBeenCalledTimes(2);
+  expect(reviewerOutages.get(null)).toEqual(outage.outage);
+  await Promise.all([checkOutage("/one"), checkOutage("/two")]);
+  expect(reviewerStatus).toHaveBeenCalledTimes(3);
+});
+
+it("a cached check cannot discard the outage in a full read", async () => {
+  let resume!: () => void;
+  const wait = new Promise<void>(resolve => resume = resolve);
+  const reviewerStatus = vi.fn().mockImplementationOnce(async () => { await wait; return outage; })
+    .mockResolvedValue({ ...status, pending: true });
+  window.__CHORD_CORE__ = { reviewerStatus, reviewerServices: async () => [] } as unknown as Core;
+  const full = new Reviewers("").refresh();
+  const cached = checkOutage("/other");
+  resume();
+  await Promise.all([full, cached]);
+  expect(reviewerOutages.get(null)).toEqual(outage.outage);
+  expect(reviewerStatus).toHaveBeenCalledTimes(1);
+});
+
+it("disconnecting forgets the settled outage read for that machine", async () => {
+  const { heardState } = await import("$lib/reconnect.svelte");
+  const reviewerStatus = vi.fn().mockResolvedValueOnce(outage).mockResolvedValue(status);
+  window.__CHORD_CORE__ = { reviewerStatus } as unknown as Core;
+  const host = "chord://build-box";
+  await restoreOutage(host + "/one");
+  heardState({ host, state: "disconnected" });
+  await restoreOutage(host + "/two");
+  expect(reviewerStatus).toHaveBeenCalledTimes(2);
+  expect(reviewerOutages.has(host)).toBe(false);
+});
+
+it("a disappearing login cannot move the next switch under the pointer", async () => {
+  const personal = { ...route, account: "Personal" };
+  const reviewerStatus = vi.fn().mockResolvedValueOnce({ ...status, routes: [route, personal] })
+    .mockResolvedValueOnce({ ...status, routes: [personal] });
+  window.__CHORD_CORE__ = { reviewerStatus, reviewerServices: async () => [] } as unknown as Core;
+  const page = new Reviewers("");
+  await page.refresh();
+  await page.refresh();
+  expect(page.rows[1]?.account).toBe("Personal");
+  expect(page.rows[0].grant).toBeNull();
+});
+
+it("a pending re-entry keeps the outage and lets the next attach check again", async () => {
+  const reviewerStatus = vi.fn().mockResolvedValueOnce(outage)
+    .mockResolvedValueOnce({ ...status, pending: true }).mockResolvedValue(status);
+  window.__CHORD_CORE__ = { reviewerStatus } as unknown as Core;
+  await restoreOutage("/one");
+  await restoreOutage("/one", true);
+  expect(reviewerOutages.get(null)).toEqual(outage.outage);
+  await restoreOutage("/two");
+  expect(reviewerOutages.has(null)).toBe(false);
 });

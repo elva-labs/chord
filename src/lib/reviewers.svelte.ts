@@ -6,43 +6,66 @@ import { hostOf } from "./remotePath";
 // Dismissal belongs to the window, even when a new thread is laid from history.
 export const dismissedOutages = new SvelteSet<string>();
 export const reviewerOutages = new SvelteMap<string | null, ReviewerPin>();
-const reads = new Map<string | null, symbol>();
 
-// A slow read started before a choice changed cannot restore an old label.
-async function readStatus(project: string, cached = false) {
+type StatusRead = ReturnType<ReturnType<typeof core>["reviewerStatus"]>;
+interface Machine {
+  reading?: StatusRead;
+  restored: boolean;
+  attached: boolean;
+}
+const machines = new WeakMap<ReturnType<typeof core>, Map<string | null, Machine>>();
+
+function machine(host: string | null) {
+  const client = core();
+  let hosts = machines.get(client);
+  if (!hosts) machines.set(client, hosts = new Map());
+  let state = hosts.get(host);
+  if (!state) hosts.set(host, state = { restored: false, attached: false });
+  return state;
+}
+
+// A conversation can share a settings read. A write needs its own fresh
+// result, even if an earlier read of the same host is still in flight.
+async function readStatus(project: string, cached = false, share = false) {
   const host = hostOf(project);
-  const ticket = Symbol();
-  reads.set(host, ticket);
+  const state = machine(host);
+  if (share && state.reading) return state.reading;
+  const read = cached ? core().reviewerStatus(project, { cached: true }) : core().reviewerStatus(project);
+  state.reading = read;
   try {
-    const status = await (cached ? core().reviewerStatus(project, { cached: true }) : core().reviewerStatus(project));
-    if (reads.get(host) === ticket && !(status.supported && status.pending)) {
+    const status = await read;
+    if (state.reading === read && !(status.supported && status.pending)) {
       if (status.supported && status.choice.kind === "automatic" && status.outage)
         reviewerOutages.set(host, status.outage);
       else reviewerOutages.delete(host);
+      if (state.attached) state.restored = true;
     }
     return status;
   } finally {
-    if (reads.get(host) === ticket) reads.delete(host);
+    if (state.reading === read) state.reading = undefined;
   }
 }
 
-/** A notice can be replayed and a review can come from a different login.
-    Only the machine can say whether the outage still holds. */
 export function checkOutage(project: string) {
-  return readStatus(project, true).catch(() => undefined);
+  return readStatus(project, true, true).catch(() => undefined);
 }
 
-const attachedByCore = new WeakMap<ReturnType<typeof core>, Set<string | null>>();
+export function restoreOutage(project: string, entering = false) {
+  const state = machine(hostOf(project));
+  state.attached = true;
+  if (entering) state.restored = false;
+  if (!state.restored) return checkOutage(project);
+}
 
-export function restoreOutage(project: string) {
-  const host = hostOf(project);
-  const attached = attachedByCore.get(core()) ?? new Set<string | null>();
-  attachedByCore.set(core(), attached);
-  if (attached.has(host)) return;
-  attached.add(host);
-  void checkOutage(project).then(status => {
-    if (!status) attached.delete(host);
-  });
+export function reviewerDisconnected(host: string) {
+  const state = machine(host);
+  state.reading = undefined;
+  state.restored = false;
+  reviewerOutages.delete(host);
+}
+
+export function reviewerReconnected(host: string) {
+  if (machine(host).attached) void restoreOutage(host + "/");
 }
 
 export function sameLogin(a: ReviewerContext, b: ReviewerContext) {
@@ -59,6 +82,7 @@ export function modelPin(r: ReviewerRoute, model: string): ReviewerPin {
 
 export interface HostedAccount extends ReviewerContext {
   label: string;
+  removed?: boolean;
   grant: ReviewerGrant | null;
   order: number | null;
   reason: string;
@@ -67,7 +91,7 @@ export interface HostedAccount extends ReviewerContext {
 export function routeReason(r: ReviewerRoute) {
   return r.unavailable || (r.failure === "signedOut" ? "Sign in and refresh." :
     r.failure === "offline" ? "Offline. Reconnect and refresh." :
-    r.failure === "limited" || r.limited.length ? "Usage limit reached. Wait for it to reset." : "");
+    r.failure === "limited" || (r.limited.length && r.models.every(model => r.limited.includes(model))) ? "Usage limit reached. Wait for it to reset." : "");
 }
 
 // A saved grant can outlive the route listing. Discovery supplies names,
@@ -143,6 +167,7 @@ export class Reviewers {
   rows = $state.raw<HostedAccount[]>([]);
   busy = $state(false);
   saving = $state(false);
+  canWithdraw = $state(false);
   unsupported = $state(false);
   error = $state("");
   serviceError = $state("");
@@ -153,23 +178,28 @@ export class Reviewers {
   private routes: ReviewerRoute[] = [];
   private generation = 0;
 
-  async refresh(write?: () => Promise<unknown>, source: "page" | "service" | "existing" | "poll" = "page") {
-    if (this.busy) return false;
+  async refresh(write?: () => Promise<unknown>, source: "page" | "service" | "existing" | "enable" | "withdraw" | "poll" = "page") {
+    if (this.busy && !(source === "withdraw" && this.canWithdraw)) return false;
     const generation = ++this.generation;
     // A provider scan must not hold up the next withdrawal. A later write
     // supersedes any scan that was still reading the previous settings.
     if (source !== "poll") {
       this.busy = true;
       this.saving = !!write;
+      // An enable still in discovery must pass the core's hosted_before
+      // check again after a withdrawal. Neither write is ever replayed.
+      this.canWithdraw = !write || source === "enable";
       this.error = this.serviceError = "";
     }
     try {
       if (write) await write();
     } catch (e) {
+      if (generation !== this.generation) return false;
       this[source === "service" ? "serviceError" : "error"] = e instanceof Error ? e.message : String(e);
     }
     try {
-      const cached = source === "existing" && !this.error;
+      if (generation !== this.generation) return false;
+      const cached = (source === "existing" || source === "withdraw") && !this.error;
       const status = await readStatus(this.project, cached);
       if (generation !== this.generation) return false;
       this.unsupported = !status.supported || !status.hosted || !status.inactive;
@@ -184,11 +214,14 @@ export class Reviewers {
         // Keep the last listing for the labels, never for the switch state.
         if (!status.pending) this.routes = status.routes;
         const rows = hostedAccounts({ ...status, routes: this.routes });
-        const position = (r: HostedAccount) => {
-          const index = this.rows.findIndex(old => sameLogin(old, r));
-          return index < 0 ? this.rows.length : index;
-        };
-        this.rows = rows.sort((a, b) => position(a) - position(b));
+        // A missing login keeps its place until the page closes. Only
+        // the user's arrows may put another switch under the pointer.
+        const existing = this.rows.map(old => {
+          const index = rows.findIndex(row => sameLogin(old, row));
+          return index >= 0 ? rows.splice(index, 1)[0] :
+            { ...old, grant: null, order: null, removed: true, reason: "" };
+        });
+        this.rows = [...existing, ...rows];
       }
       this.readError = "";
     } catch {
@@ -197,7 +230,7 @@ export class Reviewers {
         ? "Can't reach this machine. Check the connection and click Refresh."
         : "Couldn't check reviewers. Click Refresh to try again.";
     } finally {
-      if (generation === this.generation) this.busy = this.saving = false;
+      if (generation === this.generation) this.busy = this.saving = this.canWithdraw = false;
     }
     return !this.serviceError && !this.error && !this.readError && !this.unsupported;
   }

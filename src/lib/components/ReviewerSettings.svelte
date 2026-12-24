@@ -10,6 +10,7 @@
   onMount(() => { void page.refresh(); });
 
   let picker = $state<HTMLSelectElement>();
+  let summary = $state<HTMLElement>();
   let status = $derived(page.status?.pending ? null : page.status);
   $effect(() => {
     if (!page.status?.pending || page.busy || page.readError) return;
@@ -23,6 +24,7 @@
   let hosted = $derived(page.rows);
   let automatic = $derived(page.status?.choice.kind === "automatic" && (!!status || hosted.length > 0));
   let choice = $derived(status?.choice);
+  let stored = $derived(automatic ? "Automatic" : choice?.kind === "rules" ? "Rules only" : now?.name);
   let mode = $state<"rules" | "automatic" | null>(null);
   let accountsBlocked = $derived(page.busy || !!page.readError);
   let manual = $state(false);
@@ -82,8 +84,25 @@
     pressed = undefined;
   }
 
+  async function refresh(button: HTMLButtonElement) {
+    const focused = document.activeElement === button;
+    await page.refresh();
+    await tick();
+    if (focused && document.activeElement === document.body) button.focus();
+  }
+
+  function canWithdraw(route: HostedAccount) {
+    return route.order !== null && page.canWithdraw && !unknown;
+  }
+
+  function explanation(route: HostedAccount) {
+    if (unknown || (page.saving && !canWithdraw(route))) return "";
+    return !status && route.order !== null ? "On, but not in use. Checking who is signed in." : route.reason;
+  }
+
   async function account(route: HostedAccount, move: "toggle" | number, button?: HTMLButtonElement) {
-    if (!page.status || accountsBlocked) return;
+    const withdrawing = move === "toggle" && route.order !== null;
+    if (!page.status || (accountsBlocked && !(withdrawing && canWithdraw(route)))) return;
     const index = hosted.indexOf(route);
     const insert = hosted.slice(0, index).filter(row => row.order !== null).length;
     const change = accountChange(page.status.hosted, route, move, insert);
@@ -91,7 +110,7 @@
     const focused = button ?? document.activeElement;
     const toggle = focused?.closest(".account")?.querySelector<HTMLButtonElement>('[role="switch"]');
     const saved = await page.refresh(() => core().reviewerConfigure(project, change),
-      route.order === null ? "page" : "existing");
+      route.order === null ? "enable" : withdrawing ? "withdraw" : "existing");
     if (saved && neighbor) {
       const rows = [...page.rows];
       const a = rows.findIndex(r => sameLogin(r, route));
@@ -105,6 +124,7 @@
     if (document.activeElement !== document.body && document.activeElement !== focused) return;
     if (focused instanceof HTMLButtonElement && focused.isConnected && !focused.disabled) focused.focus();
     else if (toggle?.isConnected && !toggle.disabled) toggle.focus();
+    else if (summary) summary.focus();
     else picker?.focus();
   }
 </script>
@@ -133,6 +153,44 @@
         <option value="manual">Enter a route and model…</option>
       </select>
     </div>
+    {#if automatic && !manual && !pending && !mode}
+      <details data-testid="reviewer-accounts"
+        onpointerdowncapture={() => pressed = page.status}
+        onkeydowncapture={e => { if (e.key === " " || e.key === "Enter") pressed = page.status; }}
+        onclickcapture={guardPress}>
+        <summary bind:this={summary}>Hosted accounts for Automatic</summary>
+        <p id="hosted-info">Enabled accounts can receive commands, paths and your latest request when no recommended local model is available.</p>
+        {#each hosted as route, index (id(route))}
+          {@const why = explanation(route)}
+          {@const saving = page.saving && !canWithdraw(route)}
+          <div class="line account">
+            <span class="s-name">{route.label}</span>
+            {#if route.removed}<span class="progress">No longer listed</span>
+            {:else if unknown}<span class="progress">{page.busy ? "Checking…" : "Unknown"}</span>
+            {:else}
+              {#if saving}<span class="progress">Saving…</span>{/if}
+              <div class="controls" class:concealed={saving}>
+                {#if route.order !== null}
+                  {#each [-1, 1] as step}
+                    <button class="s-btn" aria-label="Move {route.label} {step < 0 ? 'up' : 'down'}"
+                      disabled={accountsBlocked || !hosted.some(r => r.order === route.order! + step)}
+                      onclick={e => account(route, step, e.currentTarget)}>{step < 0 ? "↑" : "↓"}</button>
+                  {/each}
+                {/if}
+                <Switch label={route.label} describedby={why ? "reviewer-reason-" + index + " hosted-info" : "hosted-info"} on={route.order !== null}
+                  disabled={!route.grant || (accountsBlocked && !canWithdraw(route)) || (!status && route.order === null)} onchange={() => account(route, "toggle")} />
+              </div>
+            {/if}
+          </div>
+        {:else}<p>No hosted accounts found.</p>{/each}
+        {#each hosted as route, index (id(route))}
+          {@const why = explanation(route)}
+          {#if why}
+            <p class="reason"><strong>{route.label}</strong> · <span id={"reviewer-reason-" + index}>{why}</span></p>
+          {/if}
+        {/each}
+      </details>
+    {/if}
     {#if manual}
       <div class="fields">
         <label>Route and account
@@ -145,8 +203,11 @@
       </div>
       <p>Add a missing endpoint or bridge below.</p>
     {/if}
+    {#if (mode || manual || pending) && stored && !unknown && !page.saving}
+      <p id="reviewer-unsaved">Not saved yet. {stored} is still selected.</p>
+    {/if}
     {#if mode}
-      <button class="s-btn" data-testid="reviewer-confirm" disabled={accountsBlocked}
+      <button class="s-btn" aria-describedby="reviewer-unsaved" data-testid="reviewer-confirm" disabled={accountsBlocked}
         onclick={() => mode && choose({ kind: mode })}>{mode === "rules" ? "Use rules only" : "Use Automatic"}</button>
       <button class="s-btn" disabled={page.busy} onclick={cancel}>Cancel</button>
     {:else if manual || pending}
@@ -158,7 +219,7 @@
       {:else if pending}
         <p>The route changed. Choose it again.</p>
       {/if}
-      <button class="s-btn" aria-describedby={recipient ? "reviewer-disclosure" : undefined} disabled={!candidate || !recipient || page.busy || !!page.readError}
+      <button class="s-btn" aria-describedby={recipient ? "reviewer-unsaved reviewer-disclosure" : "reviewer-unsaved"} disabled={!candidate || !recipient || page.busy || !!page.readError}
         onclick={() => candidate && choose({ kind: "pinned", pin: candidate })} data-testid="reviewer-confirm">Use this model</button>
       <button class="s-btn" disabled={page.busy} onclick={cancel}>Cancel</button>
     {:else if !unknown && automatic}
@@ -168,7 +229,7 @@
     {/if}
     <div class="state" role="status" data-testid="reviewer-state">
       <div class="line">
-        <strong><i class:active={now?.active}></i>{now ? now.active ? now.name : "Rules only" : progress}</strong>
+        <strong><i class:active={now?.active}></i>{now ? now.active && automatic ? "Automatic · " + now.name : stored : progress}</strong>
         {#if now}<span>{now.active ? now.local ? "Local · No account usage" : "Uses quota" : "No model calls"}</span>{/if}
       </div>
       <p class:reserve={automatic && !unknown}>{now?.detail ?? ""}</p>
@@ -181,43 +242,9 @@
     {/if}
     {#if page.error && !unknown}<p role="alert">{page.error}</p>{/if}
     {#if page.readError && !page.busy}<p role="alert">{page.readError}</p>{/if}
-    {#if automatic && !manual && !pending && !mode}
-      <details data-testid="reviewer-accounts"
-        onpointerdowncapture={() => pressed = page.status}
-        onkeydowncapture={e => { if (e.key === " " || e.key === "Enter") pressed = page.status; }}
-        onclickcapture={guardPress}>
-        <summary>Hosted accounts for Automatic</summary>
-        <p id="hosted-info">Enabled accounts can receive commands, paths and your latest request when no recommended local model is available.</p>
-        {#each hosted as route, index (id(route))}
-          {@const why = unknown || page.saving ? "" : !status && route.order !== null
-            ? "On, but not in use. Checking who is signed in." : route.reason}
-          {@const description = "reviewer-reason-" + index}
-          <div class="line account">
-            <span class="s-name">{route.label}
-              {#if why}<small id={description}>{why}</small>{/if}
-            </span>
-            {#if unknown}<span class="progress">{page.busy ? "Checking…" : "Unknown"}</span>
-            {:else}
-              {#if page.saving}<span class="progress">Saving…</span>{/if}
-              <div class="controls" class:concealed={page.saving}>
-                {#if route.order !== null}
-                  {#each [-1, 1] as step}
-                    <button class="s-btn" aria-label="Move {route.label} {step < 0 ? 'up' : 'down'}"
-                      disabled={accountsBlocked || !hosted.some(r => r.order === route.order! + step)}
-                      onclick={e => account(route, step, e.currentTarget)}>{step < 0 ? "↑" : "↓"}</button>
-                  {/each}
-                {/if}
-                <Switch label={route.label} describedby={why ? description + " hosted-info" : "hosted-info"} on={route.order !== null}
-                  disabled={!route.grant || accountsBlocked || (!status && route.order === null)} onchange={() => account(route, "toggle")} />
-              </div>
-            {/if}
-          </div>
-        {:else}<p>No hosted accounts found.</p>{/each}
-      </details>
-    {/if}
   </div>
   <div class="refresh">
-    <button class="s-btn ground" disabled={page.busy} onclick={() => page.refresh()} data-testid="reviewer-refresh">Refresh</button>
+    <button class="s-btn ground" disabled={page.busy} onclick={e => refresh(e.currentTarget)} data-testid="reviewer-refresh">Refresh</button>
   </div>
   {#if page.status}<ReviewerServices {page} />{/if}
 {/if}
@@ -240,7 +267,8 @@
   details { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--rule); }
   summary { cursor: pointer; }
   .account { position: relative; min-height: 32px; }
-  .controls { display: flex; align-items: center; gap: 8px; }
+  .reason { font-size: 12px; }
+  .controls { flex: none; min-width: 108px; justify-content: flex-end; display: flex; align-items: center; gap: 8px; }
   .concealed { visibility: hidden; min-width: 64px; }
   .progress { color: var(--ink-2); }
   .progress:has(+ .concealed) { position: absolute; right: 0; }

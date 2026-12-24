@@ -137,7 +137,7 @@ test("pins only after disclosure and accepts unlisted models", async ({ page }) 
   await picker.selectOption({ label: "OpenCode · Work · small" });
   await expect(page.getByTestId("reviewer")).toContainText("commands, paths and your latest request");
   const state = page.getByTestId("reviewer-state");
-  await expect(state).toContainText("Rules only");
+  await expect(state).toContainText("Automatic");
   await page.getByTestId("reviewer-confirm").click();
   await expect(state).toContainText("Work · small");
   await picker.selectOption("manual");
@@ -649,9 +649,11 @@ test("reordering and withdrawing remain available while discovery waits", async 
   expect(await accounts.locator("summary").boundingBox()).toEqual(before);
   await expect(page.getByTestId("reviewer-choice")).toHaveValue("automatic");
   await expect.poll(() => page.evaluate(() => "discovering" in window)).toBe(true);
-  await work.click();
+  await work.focus();
+  await work.press("Space");
   await expect(work).not.toBeChecked();
   await expect(personal).toBeChecked();
+  await expect(accounts.locator("summary")).toBeFocused();
   if (process.env.CHORD_SHOTS) await page.getByTestId("settings").screenshot({
     path: `${process.env.CHORD_SHOTS}/${browserName}-withdrawn.png`,
   });
@@ -682,5 +684,130 @@ test("a hosted timeout explains why Automatic is waiting", async ({ page, browse
   expect((await state.innerText()).match(/timed out/g)).toHaveLength(1);
   if (process.env.CHORD_SHOTS) await page.getByTestId("settings").screenshot({
     path: `${process.env.CHORD_SHOTS}/${browserName}-timeout.png`,
+  });
+});
+
+test.describe("reviewer recheck", () => {
+  test("a refusal and new login reasons keep both switches under the same coordinates", async ({ page, browserName }) => {
+    await open(page);
+    await settings(page);
+    const accounts = page.getByTestId("reviewer-accounts");
+    await accounts.locator("summary").click();
+    const work = accounts.getByRole("switch", { name: /Work/ });
+    const personal = accounts.getByRole("switch", { name: /Personal/ });
+    const first = await work.boundingBox();
+    const second = (await personal.boundingBox())!;
+    await page.evaluate(() => {
+      const core = window.__CHORD_CORE__!;
+      const configure = core.reviewerConfigure;
+      const read = core.reviewerStatus;
+      core.reviewerConfigure = async () => {
+        core.reviewerConfigure = configure;
+        core.reviewerStatus = async project => {
+          const status = await read(project);
+          if (status.supported) status.routes[0].unavailable = "This account is offline. Check the connection on this machine and refresh to try again.";
+          return status;
+        };
+        throw "The hosted accounts changed. Look again before saving.";
+      };
+    });
+    const click = () => page.mouse.click(second.x + 8, second.y + 4);
+    await click();
+    await expect(page.getByTestId("reviewer").getByRole("alert")).toBeVisible();
+    await expect(work).toHaveAccessibleDescription(/offline/);
+    expect(await work.boundingBox()).toEqual(first);
+    expect(await personal.boundingBox()).toEqual(second);
+    if (process.env.CHORD_SHOTS) await page.getByTestId("settings").screenshot({
+      path: `${process.env.CHORD_SHOTS}/${browserName}-refusal.png`,
+    });
+    await click();
+    await expect(personal).toBeChecked();
+    await expect(work).not.toBeChecked();
+    expect(await work.boundingBox()).toEqual(first);
+    expect(await personal.boundingBox()).toEqual(second);
+  });
+
+  test("the stored choice stays visible beside an unsaved pick", async ({ page }) => {
+    await open(page);
+    await settings(page);
+    const picker = page.getByTestId("reviewer-choice");
+    const state = page.getByTestId("reviewer-state");
+    await picker.selectOption("rules");
+    await expect(state).toContainText("Automatic");
+    await expect(state).not.toContainText("Rules only");
+    await expect(page.getByTestId("reviewer-confirm")).toHaveAccessibleDescription(/Not saved yet.*Automatic/);
+    await picker.selectOption({ index: 2 });
+    await page.getByTestId("reviewer-confirm").click();
+    await expect(state).toContainText("Work · small");
+    await picker.selectOption("automatic");
+    await expect(page.getByTestId("reviewer-confirm")).toHaveAccessibleDescription(/Not saved yet.*Work · small/);
+    await expect(state).toContainText("Work · small");
+  });
+
+  test("keyboard refresh returns focus to Refresh", async ({ page }) => {
+    await open(page);
+    await settings(page);
+    const refresh = page.getByTestId("reviewer-refresh");
+    await page.evaluate(() => {
+      const core = window.__CHORD_CORE__!;
+      const read = core.reviewerStatus;
+      const wait = new Promise<void>(resolve => Object.assign(window, { resumeRefresh: resolve }));
+      core.reviewerStatus = async project => { await wait; return read(project); };
+    });
+    await refresh.focus();
+    await refresh.press("Enter");
+    await expect(refresh).toBeDisabled();
+    // Some hosts drop focus as soon as the native button is disabled.
+    await refresh.evaluate(button => (button as HTMLButtonElement).blur());
+    await page.evaluate("window.resumeRefresh()");
+    await expect(refresh).toBeEnabled();
+    await expect(refresh).toBeFocused();
+  });
+
+  for (const during of ["refresh", "enable"]) test(`withdraw while waiting for ${during}`, async ({ page }) => {
+    await open(page);
+    await settings(page);
+    const accounts = page.getByTestId("reviewer-accounts");
+    await accounts.locator("summary").click();
+    const work = accounts.getByRole("switch", { name: /Work/ });
+    await work.click();
+    await expect(work).toBeChecked();
+    await page.evaluate(during => {
+      const core = window.__CHORD_CORE__!;
+      const read = core.reviewerStatus;
+      const configure = core.reviewerConfigure;
+      const wait = new Promise<void>(resolve => Object.assign(window, { resumeScan: resolve }));
+      if (during === "refresh") core.reviewerStatus = async project => {
+        core.reviewerStatus = read;
+        const old = await read(project);
+        await wait;
+        return old;
+      };
+      else core.reviewerConfigure = async (project, change) => {
+        core.reviewerConfigure = configure;
+        await wait;
+        return configure(project, change);
+      };
+    }, during);
+    if (during === "refresh") await page.getByTestId("reviewer-refresh").click();
+    else await accounts.getByRole("switch", { name: /Personal/ }).click();
+    await expect(page.getByTestId("reviewer-refresh")).toBeDisabled();
+    await expect(work).toBeEnabled();
+    await work.click();
+    await expect(work).not.toBeChecked();
+    await page.evaluate("window.resumeScan()");
+    await page.getByTestId("reviewer-refresh").click();
+    await expect(work).not.toBeChecked();
+    await expect(accounts.getByRole("switch", { name: /Personal/ })).not.toBeChecked();
+  });
+
+  test("entering Auto restores an outage without waiting for a notice", async ({ page }) => {
+    await open(page, "light", "modern", [remote]);
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await page.evaluate("window.setOutage(true)");
+    await page.getByTestId("mode-chip").click();
+    await page.getByTestId("mode-option").last().click();
+    await expect(page.getByTestId("mode-chip")).toContainText("Rules only");
   });
 });

@@ -1119,8 +1119,8 @@ They belong to the machine and do not sync through the Chord account. A session 
 ### Choosing a reviewer
 
 Auto reviewer lists models by route and account. Choose Enter a route and model
-to use an exact id missing from a list. Browsing the list leaves the saved
-choice alone. Confirm with Use rules only, Use Automatic or Use this model.
+to use an exact id missing from a list. While you browse the list, Settings shows the saved choice
+and marks the new choice as unsaved. Confirm with Use rules only, Use Automatic or Use this model.
 For a model, check the account, address or program before confirming.
 The status below the picker shows who reviews commands now, including why
 a reviewer is unavailable or paused.
@@ -1151,7 +1151,9 @@ Hosted accounts start disabled. Open Hosted accounts for Automatic to enable
 each login. Switching an account on or off leaves its row in place.
 Use the arrows to change the order. Turning off or moving an account
 does not wait for providers to list models. Chord checks the reviewer
-in the background. Enabling an account lets it receive the
+in the background. You can turn an account off while Chord refreshes the
+list or checks another login. A model at its limit leaves other models
+on that account available. Enabling an account lets it receive the
 [review request](../integrated.md#the-reviewer-in-auto), including the
 command, paths and your latest request. The ordered list `reviewerHosted`
 binds each permission to the route, account and a digest identifying the

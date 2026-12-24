@@ -3527,6 +3527,27 @@ describe("a session the core still runs after a reload", () => {
 });
 
 describe("a session read again when its machine is back", () => {
+  it("checks a session starting in Auto once even when its policy is repeated", async () => {
+    const seam = window.__CHORD_CORE__!;
+    const start = seam.integratedStart;
+    const policy = { type: "conversationPolicy", policy: {
+      selected: "auto", effective: "auto", readsOnly: false, parentStanding: null,
+    } } as const;
+    seam.integratedStart = async options => {
+      const row = await start(options);
+      fake.emit(row.id, policy);
+      return row;
+    };
+    seam.reviewerStatus = vi.fn(async () => ({ supported: false as const }));
+    const { handle } = await started();
+    expect(seam.reviewerStatus).toHaveBeenCalledExactlyOnceWith(PROJECT, { cached: true });
+    fake.emit(handle, policy);
+    expect(seam.reviewerStatus).toHaveBeenCalledTimes(1);
+    fake.emit(handle, { type: "conversationPolicy", policy: { ...policy.policy, selected: "askFirst", effective: "askFirst" } });
+    fake.emit(handle, policy);
+    expect(seam.reviewerStatus).toHaveBeenCalledTimes(2);
+  });
+
   it("restores Auto outages once per machine without scanning on each attach", async () => {
     const seam = window.__CHORD_CORE__!;
     const first = await started();

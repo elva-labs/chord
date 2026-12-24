@@ -1060,7 +1060,8 @@ outage. Choosing Rules only or waiting for the first recommended model
 does not show this label. A dismissed notice stays hidden in the window
 when the conversation is read again. Dismissing it returns focus to the
 composer. When the window restores Auto sessions, it checks the outage
-once per machine without asking endpoints for their models. While the
+once per machine without asking endpoints for their models. Chord also
+checks when a session enters Auto or its machine reconnects. While the
 label is visible, a fresh review prompts another check, even when a
 different reviewer answered.
 
