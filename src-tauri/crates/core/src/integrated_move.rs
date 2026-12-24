@@ -130,7 +130,16 @@ pub(crate) fn freeze(
         .pending
         .iter()
         .filter_map(|message| machine.tracker.told.get(message))
-        .map(|message| serde_json::to_value(message).map_err(|e| e.to_string()))
+        .map(|event| {
+            let mut entry = serde_json::to_value(event).map_err(|e| e.to_string())?;
+            let sent = entry["message"]
+                .as_str()
+                .and_then(|id| machine.sent.get(id));
+            if entry["written"].is_null() {
+                entry["written"] = sent.copied().into();
+            }
+            Ok::<_, String>(entry)
+        })
         .collect::<Result<_, _>>()?;
     save(queue, &snap.requests)?;
     machine.frozen = true;
@@ -147,7 +156,8 @@ pub(crate) fn freeze(
     Ok(true)
 }
 
-/// Replaying a queued message is not a reply to a restored request.
+/// Replaying a queued message is not a reply to a restored request. It
+/// keeps the time `written` it was first sent, where that is known.
 pub(crate) fn replay(
     sessions: &Sessions,
     id: &str,
@@ -155,8 +165,16 @@ pub(crate) fn replay(
     text: &str,
     images: &[Image],
     sender: Option<MessageSender>,
+    written: Option<u64>,
 ) -> Result<(), String> {
-    deliver_as(sessions, id, message, text, images, &[], None, sender, None)
+    deliver_as(sessions, id, message, text, images, &[], None, sender, None)?;
+    if let (Some(at), Ok(live)) = (written, sessions.get(id)) {
+        let mut machine = live.machine.lock().expect("machine lock");
+        if let Some(sent) = machine.sent.get_mut(message) {
+            *sent = at.min(*sent);
+        }
+    }
+    Ok(())
 }
 
 /// Says in the session's conversation what became of its queue.

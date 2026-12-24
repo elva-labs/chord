@@ -3273,6 +3273,7 @@ impl AcpDriver {
             page: None,
             review,
             before_restart: false,
+            mark: None,
         };
         if self.awaiting_hold() {
             self.paused.push((key.clone(), card));
@@ -3334,6 +3335,7 @@ impl AcpDriver {
             parent: None,
             questions: questions.clone(),
             before_restart: false,
+            mark: None,
         });
         self.asked.insert(
             key,

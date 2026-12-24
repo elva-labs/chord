@@ -1201,6 +1201,9 @@ export type IntegratedEventBody =
       /** A web page an MCP server asks the user to open, the server being
           `tool`: allowing it opens the page in the browser. */
       page?: string;
+      /** Of this one time it is put, for an answer that comes later to name.
+          Absent from a core that knows no such answers. */
+      mark?: string;
       /** An earlier run of the conversation asked it and Chord's restart
           cut it off: the answer goes to the agent as the user's message,
           and allowing lets the agent make the same call again without
@@ -1214,6 +1217,8 @@ export type IntegratedEventBody =
       call: string | null;
       parent: string | null;
       questions: IntegratedQuestion[];
+      /** As on a permission request. */
+      mark?: string;
       /** An earlier run of the conversation asked it and Chord's restart
           cut it off: the answer goes to the agent as the user's message,
           naming the question. */
@@ -3638,7 +3643,7 @@ export type MovedBack =
     device id an offer to it names, before it is given a claim; then how
     far it is, and how it ended. `older` and `server` cannot take one in. */
 export type TakenIn =
-  | { state: "checks"; device: string; checks: ContinueChecks | null }
+  | { state: "checks"; device: string; checks: ContinueChecks | null; takesMessages?: boolean }
   | { state: "working"; progress: ContinueProgress | null; late: boolean }
   | { state: "ended"; outcome: ContinueOutcome }
   | { state: "failed"; reason: string }
@@ -4631,19 +4636,23 @@ export interface Core {
   integratedSignIn(id: string, server: string): Promise<string>;
   integratedMcpApp(id: string, token: string, action: unknown): Promise<unknown>;
   /** Answers a permission request with a choice it offered; `message`
-      goes with a choice that takes one. */
+      goes with a choice that takes one. With `mark`, the one the request
+      was put with, no other request under its id takes the answer. */
   integratedAnswer(
     id: string,
     request: string,
     choice: PermissionChoice,
     message?: string,
+    mark?: string,
   ): Promise<void>;
   /** Answers a question: per question, the labels picked or, where the
-      question takes them, the user's own words. Null declines to answer. */
+      question takes them, the user's own words. Null declines to answer. `mark` as with
+      `integratedAnswer`. */
   integratedReply(
     id: string,
     request: string,
     answers: string[][] | null,
+    mark?: string,
   ): Promise<void>;
   /** Switches the model, mode or effort, and turns reading only on or
       off, each that is given. Resolves to what the session now runs on. */
@@ -5263,7 +5272,7 @@ export interface Core {
   accountStayHere(token: string): Promise<void>;
   /** Holds a session for a move: one on the host of `project` for this
       machine, or this machine's own for the device `target`. */
-  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean }):
+  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean; takesMessages?: boolean }):
     Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" }>;
   /** Asks the machine `host` to take in a session of this one, or how far
       it is. */

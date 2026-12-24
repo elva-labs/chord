@@ -1011,7 +1011,7 @@ test("a new photo takes the room of a vanished session's, which says so when tha
   await installFakePhone(page, {
     sessions: { ...list(), sessions: list().sessions.filter((item) => item.token === RELAY) },
     outgoing: JSON.stringify({ version: 1, boxes: [
-      { machine: STUDIO, token: "gone", text: "", images: Array(11).fill({ mediaType: "image/png", data: PIXEL }), addedAt: 2, missingImages: false, unsent: [
+      { machine: STUDIO, token: "gone", text: "", images: Array(11).fill({ mediaType: "image/png", data: PIXEL }), addedAt: 2, unlistedSince: 1, missingImages: false, unsent: [
         { id: "11111111-1111-4111-8111-111111111111", at: 1, text: "", images: [{ mediaType: "image/png", data: PIXEL }], state: "failed", error: "refused", alike: 0, doubtful: false, asked: false },
       ], doubts: [] },
     ] }),

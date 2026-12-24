@@ -86,7 +86,7 @@ pub(super) fn fetch(http: &dyn Http, issuer: &str) -> Result<Endpoints, Error> {
     );
     let response = http
         .send(&Request::get(&address))
-        .map_err(|failure| Error::Network(failure.0))?;
+        .map_err(|failure| Error::Network(failure.0.into()))?;
     if response.status != 200 {
         return Err(Error::Status(response.status));
     }

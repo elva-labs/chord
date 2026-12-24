@@ -282,7 +282,7 @@ fn redeem(
 /// ticket.
 fn ticket_error(error: api::Error) -> Error {
     match error {
-        api::Error::Unreachable(why) => Error::Network(why),
+        api::Error::Unreachable(why) => Error::Network(why.into()),
         api::Error::Server(status) | api::Error::Status(status) => Error::Status(status),
         api::Error::Unauthorized => Error::Refused("unauthorized".into()),
         api::Error::ClockSkew { .. } => Error::Refused("clock_skew".into()),

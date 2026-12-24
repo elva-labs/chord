@@ -212,6 +212,13 @@
 
   let dock = $state<Dock | null>(null);
   let thread = $state<Thread | null>(null);
+  /** Whether the conversation has been in front. Its thread is drawn from
+      then on, so the sessions a start brings up behind the one in front
+      draw nothing until they are looked at. */
+  let seen = $state(false);
+  $effect(() => {
+    if (active) seen = true;
+  });
 
   // The steps that started a subagent with a conversation of its own lead
   // to it.
@@ -772,48 +779,50 @@
         <McpApp app={recovered} row={app.token} result="" stopped />
       {/each}
     {/snippet}
-    <Thread
-      {recoveredApps}
-      {chatCards}
-      bind:this={thread}
-      room={finding ? 28 : 0}
-      {conversation}
-      stalled={offLine !== null}
-      root={folder}
-      {intro}
-      agent={name}
-      models={caps.turnModels}
-      onPutBack={putBack}
-      {waiting}
-      sender={(message) => senderOf(message)}
-      opener={(path) => mentionOpener(session.key, path)}
-      onImage={showPicture}
-      {marked}
-      {goalLines}
-      {reviews}
-      onGoBack={backable ? goBackHere : null}
-      {forkLines}
-      machine={remote}
-      arrived={sent !== null
-        ? { ...sent, at: sent.at ?? movedAwayOf(session.token)?.at ?? Date.now(), to: true, tip: arrivedTip(sent), onUndo: sent.undo && !onWay ? () => void undoSent(session.token) : null }
-        : arrived === null
-        ? null
-        : { ...arrived, tip: arrivedTip(arrived), onUndo: arrived.undo && !onWay ? () => void undoMove(session.token) : null }}
-      onForkHere={(message) => canForkAt(session.key, message)}
-      onFork={forkHere}
-      onUndo={() => void undoGoBack(session.key)}
-      onSignIn={remote === null ? (server) => signInToServer(session.key, server) : null}
-      commands={{
-        stop: (command) => stopCommand(session.key, command.id),
-        takeBack: (command) => void takeBackCommand(session.key, command.id),
-        putBack: (command) => restoreCommand(session.key, command),
-      }}
-      onRun={(command) => void run(session.key, command, true)}
-      agentSettings={(title) => {
-        const named = agentByTitle(title, session.project);
-        return named === undefined ? "" : agentSettings(conversation, named, session.agent);
-      }}
-    />
+    {#if active || seen}
+      <Thread
+        {recoveredApps}
+        {chatCards}
+        bind:this={thread}
+        room={finding ? 28 : 0}
+        {conversation}
+        stalled={offLine !== null}
+        root={folder}
+        {intro}
+        agent={name}
+        models={caps.turnModels}
+        onPutBack={putBack}
+        {waiting}
+        sender={(message) => senderOf(message)}
+        opener={(path) => mentionOpener(session.key, path)}
+        onImage={showPicture}
+        {marked}
+        {goalLines}
+        {reviews}
+        onGoBack={backable ? goBackHere : null}
+        {forkLines}
+        machine={remote}
+        arrived={sent !== null
+          ? { ...sent, at: sent.at ?? movedAwayOf(session.token)?.at ?? Date.now(), to: true, tip: arrivedTip(sent), onUndo: sent.undo && !onWay ? () => void undoSent(session.token) : null }
+          : arrived === null
+          ? null
+          : { ...arrived, tip: arrivedTip(arrived), onUndo: arrived.undo && !onWay ? () => void undoMove(session.token) : null }}
+        onForkHere={(message) => canForkAt(session.key, message)}
+        onFork={forkHere}
+        onUndo={() => void undoGoBack(session.key)}
+        onSignIn={remote === null ? (server) => signInToServer(session.key, server) : null}
+        commands={{
+          stop: (command) => stopCommand(session.key, command.id),
+          takeBack: (command) => void takeBackCommand(session.key, command.id),
+          putBack: (command) => restoreCommand(session.key, command),
+        }}
+        onRun={(command) => void run(session.key, command, true)}
+        agentSettings={(title) => {
+          const named = agentByTitle(title, session.project);
+          return named === undefined ? "" : agentSettings(conversation, named, session.agent);
+        }}
+      />
+    {/if}
     <div class="foot" data-foot style:--conv-width={width > 0 ? `${width}px` : null}>
       <MoveLine token={session.token} />
       {#if over && !onWay}

@@ -1,8 +1,9 @@
+import type { SentImages } from "../../src/outbox.svelte";
 import type { ReadHistory } from "../../src/historyParts";
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot, IntegratedImage } from "../../src/core";
-import type { MailAsk, MailState, AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
+import type { MailAsk, MailOnward, MailState, AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
 
 /** A session's conversation as its machine answers it: the snapshot of
     its run, or null where it runs no process until it is started again,
@@ -23,6 +24,9 @@ export interface FakeConversation {
   holdSends?: boolean;
   /** The link disappears before a send is acknowledged. */
   loseReply?: boolean;
+  /** The link disappears once the agent has an answer, before the phone
+      hears so. */
+  loseAnswer?: boolean;
   /** Why the machine refuses to withdraw a message. */
   withdrawError?: string;
   /** Why the machine refuses a send, where it does. */
@@ -43,6 +47,15 @@ export interface FakePhone {
   /** The account takes messages. What it answers a deposit with is `mail`
       until the spec sets another with `setMail`; `held` answers nothing. */
   mail?: MailState | "held";
+  /** When the account drops what waits there, in milliseconds. */
+  expires?: number;
+  /** How many images of the message being left there the account has. */
+  sentImages?: SentImages;
+  /** What the account said of the saved messages with the app closed. */
+  said?: MailState;
+  /** Where the session of a refused message went, and whether messages may
+      be sent on there. */
+  moved?: { to: string | null; may: MailOnward };
   outgoing?: string;
   system?:import("../../src/notifications.svelte").System;
   resolutions?:import("../../src/notifications.svelte").Resolution[];
@@ -164,6 +177,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     const tellEvent = (event: IntegratedEventBody) => tellItem({ event: { ...event, id: "run-2" } });
     /** How the messages left in the account stand there. */
     const mailed: Record<string, MailState> = {};
+    /** Those of them that answer a request. */
+    const answers = new Set<string>();
+    /** Those the machine used. */
+    const used = new Set<string>();
     const requireOpen = () => {
       if (gate === "open") return;
       heard.refused += 1;
@@ -199,6 +216,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if (followed.snapshot === null) throw notRunning;
           if (params.run !== followed.snapshot.run) throw { message: "The session has started again since." };
           followed.snapshot.requests = followed.snapshot.requests.filter((ask) => ask.request !== params.request);
+          if (params.answer) used.add(params.answer as string);
+          if (followed.loseAnswer) throw { message: "The connection closed.", unsure: true };
           tellEvent({ type: "answered", request: params.request, choice: params.choice ?? "allow", answers: params.answers ?? null, message: params.message ?? null } as IntegratedEventBody);
           return null;
         }
@@ -242,7 +261,11 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           });
           return null;
         }
+        case "integrated_taken":
+          return { states: Object.fromEntries((params.messages as string[]).filter((id) => used.has(id)).map((id) => [id, "given"])) };
         case "integrated_withdraw":
+          if (sessions.machines.some((row) => row.device === device && row.state === "asleep")) throw { message: "The machine is not reachable." };
+          if (used.has(params.message as string)) throw { message: "that answer was used already", refused: true };
           if (followed.withdrawError !== undefined) throw { message: followed.withdrawError, refused: true };
           tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });
           return null;
@@ -347,7 +370,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         };
         switch (ask.ask) {
           case "leaves": return true;
-          case "seal": requireOpen(); return { from: "phone", written: Math.floor(ask.written / 1000) };
+          case "seal": requireOpen(); if (ask.answer) answers.add(ask.message); return { from: "phone", written: Math.floor(ask.written / 1000) };
+          case "said": return options.said ? Object.fromEntries(ask.messages.map((id) => [id, mailed[id] ??= options.said!])) : {};
           case "deposit": {
             const now = await answer();
             return now === "waiting" ? (mailed[ask.message] ??= "waiting") : now;
@@ -357,8 +381,11 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             if (now !== "waiting") return now;
             return mailed[ask.message] === "taken" ? "taken" : (mailed[ask.message] = "taken-back");
           }
-          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false }]));
+          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false, ...(mailed[id] === "waiting" && options.expires ? { expires: options.expires } : {}), ...(answers.has(id) && mailed[id] === "refused" ? { requestOver: true } : {}), ...(options.moved && mailed[id] === "refused" ? { moved: { to: options.moved.to } } : {}) }]));
+          case "onward": requireOpen(); return options.moved?.may ?? "gone";
           case "orphans": requireOpen(); return [];
+          case "sent": return options.sentImages ?? null;
+          case "sealed": return ask.messages.filter((id) => mailed[id]);
           default: return null;
         }
       } } satisfies Pick<Phone, "mail">),
@@ -549,6 +576,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       options.mail = next;
       if (all) for (const id of Object.keys(mailed)) mailed[id] = all;
     };
+    page.__SET_MOVED__ = (moved: FakePhone["moved"]) => { options.moved = moved; };
     page.__TELL_EVENT__ = tellEvent;
     page.__SET_CONVERSATION__ = (token: string, next: FakeConversation) => { conversations[token] = next; };
     page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });
@@ -675,4 +703,10 @@ export async function answerSettings(page: Page) {
     holds stands. */
 export async function setMail(page: Page, next: MailState | "held", all?: MailState) {
   await page.evaluate(({ next, all }) => (window as unknown as { __SET_MAIL__: (next: string, all?: string) => void }).__SET_MAIL__(next, all), { next, all });
+}
+
+/** Has the session of the messages the account holds have moved, whose
+    computer then refuses them. */
+export async function setMoved(page: Page, moved: NonNullable<FakePhone["moved"]>) {
+  await page.evaluate((moved) => (window as unknown as { __SET_MOVED__: (moved: unknown) => void }).__SET_MOVED__(moved), moved);
 }

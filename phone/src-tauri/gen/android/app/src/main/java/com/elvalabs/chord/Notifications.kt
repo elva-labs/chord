@@ -129,6 +129,7 @@ internal object Notifications {
             val queue = WorkManager.getInstance(app)
             queue.cancelUniqueWork("push-now")
             queue.cancelUniqueWork("push-refresh")
+            Mailing.stop(app)
             clearNotices(app)
         } else {
             enqueue(app, "")

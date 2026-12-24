@@ -95,6 +95,8 @@ pub struct Machine {
     pub added_by: Option<Id>,
     /// Whether it collects the messages phones leave for it.
     pub collects_messages: bool,
+    /// Whether it also collects those with images.
+    pub collects_parts: bool,
 }
 impl fmt::Debug for Machine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -133,6 +135,7 @@ pub fn list(client: &Client) -> Result<Machines, Error> {
                 last_seen: d.last_seen,
                 added_by: d.added_by,
                 collects_messages: d.collects_messages,
+                collects_parts: d.collects_messages && d.collects_parts,
             })
             .collect(),
     })
@@ -141,7 +144,7 @@ pub fn list(client: &Client) -> Result<Machines, Error> {
 /// Tells the account the version this machine runs, when the account
 /// holds another for it. Returns whether it was sent. A machine the
 /// account does not list is left alone. A version sent alone says that the
-/// machine collects no messages, so the mark it has goes with it.
+/// machine collects no messages, so the marks it has go with it.
 pub fn announce_version(client: &Client) -> Result<bool, Error> {
     let _writing = writing_mark();
     let (_, api, this) = client.account_snapshot()?;
@@ -156,31 +159,45 @@ pub fn announce_version(client: &Client) -> Result<bool, Error> {
         chord_version: Some(CHORD_VERSION.to_string()),
         label: None,
         collects_messages: held.collects_messages.then_some(true),
+        collects_parts: held.collects_parts.then_some(true),
     })?;
     Ok(true)
 }
 
-/// Has the account say whether this machine collects the messages phones
+/// What a computer collects of the messages phones leave for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Collects {
+    Nothing,
+    /// Those without images.
+    Words,
+    All,
+}
+
+/// Has the account say what this machine collects of the messages phones
 /// leave for it, where it says otherwise. A machine the account does not
-/// list is left alone.
+/// list is left alone. The two marks go together, since the account takes
+/// one that is left out for a no.
 pub(crate) fn mark_collects(
     api: &Api,
     this: &Id,
-    collects: bool,
+    collects: Collects,
 ) -> Result<(), account_api::Error> {
     let _writing = writing_mark();
     let list = api.devices()?;
     let held = list.devices.iter().find(|device| device.id == *this);
-    if held.is_some_and(|held| held.collects_messages != collects) {
+    let messages = collects != Collects::Nothing;
+    let parts = collects == Collects::All;
+    if held.is_some_and(|held| (held.collects_messages, held.collects_parts) != (messages, parts)) {
         api.update_this_device(&UpdateDevice {
-            collects_messages: Some(collects),
+            collects_messages: Some(messages),
+            collects_parts: Some(parts),
             ..UpdateDevice::default()
         })?;
     }
     Ok(())
 }
 
-/// Held while this device's mark of collecting messages is read and
+/// Held while this device's marks of collecting messages are read and
 /// written again, which its version is written with.
 static MARK: Mutex<()> = Mutex::new(());
 
@@ -227,6 +244,7 @@ pub fn rename(
         chord_version: None,
         label: Some(Bytes::from(label)),
         collects_messages: None,
+        collects_parts: None,
     };
     if device == this {
         api.update_this_device(&update)?;
@@ -263,6 +281,7 @@ pub fn mend_label(client: &Client, name: &str) -> Result<bool, Error> {
         chord_version: None,
         label: Some(Bytes::from(seal_label(keys, record.id(), &this, name))),
         collects_messages: None,
+        collects_parts: None,
     })?;
     Ok(true)
 }
@@ -364,6 +383,7 @@ pub fn register_again(
                 chord_version: CHORD_VERSION.to_string(),
                 label: Bytes::from(seal_label(epochs, record.id(), &this, name)),
                 collects_messages: false,
+                collects_parts: false,
             };
             Ok::<_, Error>(Some(registration))
         })?;

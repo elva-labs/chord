@@ -64,8 +64,9 @@ export type IntegratedCall =
       request: string;
       choice: PermissionChoice;
       message: string | null;
+      mark?: string;
     }
-  | { method: "reply"; id: string; request: string; answers: string[][] | null }
+  | { method: "reply"; id: string; request: string; answers: string[][] | null; mark?: string }
   | {
       method: "configure";
       id: string;
@@ -251,8 +252,10 @@ export interface FakeIntegrated {
   /** While set, a message taken back is withdrawn and the asking then
       fails with this, as when the answer is lost on the way. */
   withdrawAnswer: string | null;
-  answer(id: string, request: string, choice: PermissionChoice, message?: string): void;
-  reply(id: string, request: string, answers: string[][] | null): void;
+  /** With `mark`, only the request put with it is answered, by this and by
+      `reply`. */
+  answer(id: string, request: string, choice: PermissionChoice, message?: string, mark?: string): void;
+  reply(id: string, request: string, answers: string[][] | null, mark?: string): void;
   configure(
     id: string,
     settings: { policy?: import("../src/lib/coreTypes").Policy; model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues },
@@ -1421,15 +1424,17 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       return fake.serverSignInPage;
     },
 
-    answer(id, request, choice, message) {
+    answer(id, request, choice, message, mark) {
       const session = live(id);
       const asked = session.asked.get(request);
       if (asked?.kind !== "permission")
         throw new Error("the agent is not waiting on that request");
+      if (mark !== undefined && asked.event.mark !== mark)
+        throw new Error("the agent is not waiting on that request any more");
       const offer = asked.offers.find((offer) => offer.choice === choice);
       if (!offer) throw new Error("that choice was not offered for this request");
       const said = offer.message && message?.trim() ? message.trim() : null;
-      fake.calls.push({ method: "answer", id, request, choice, message: said });
+      fake.calls.push({ method: "answer", id, request, choice, message: said, ...(mark === undefined ? {} : { mark }) });
       // A request from before the restart is answered by the user's
       // message to the agent, as the core sends it.
       if (asked.event.beforeRestart) {
@@ -1448,11 +1453,13 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       });
     },
 
-    reply(id, request, answers) {
+    reply(id, request, answers, mark) {
       const session = live(id);
       const asked = session.asked.get(request);
       if (asked?.kind !== "question")
         throw new Error("the agent is not waiting on that question");
+      if (mark !== undefined && asked.event.mark !== mark)
+        throw new Error("the agent is not waiting on that request any more");
       if (answers) {
         if (answers.length !== asked.questions.length)
           throw new Error(`${answers.length} answers for ${asked.questions.length} questions`);
@@ -1468,7 +1475,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
             throw new Error(`"${own}" is not one of the options of "${question.question}"`);
         });
       }
-      fake.calls.push({ method: "reply", id, request, answers });
+      fake.calls.push({ method: "reply", id, request, answers, ...(mark === undefined ? {} : { mark }) });
       if (asked.event.beforeRestart && answers !== null) {
         const said = asked.questions.map((question, at) => `${question.question}\n${answers[at].join(", ")}`);
         restartedSay(id, ["Chord restarted while your question waited for my answer, so it was cut off. My answers:", ...said].join("\n\n"));

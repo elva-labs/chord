@@ -35,7 +35,7 @@ use aws_sdk_dynamodb::types::{
     KeyType, Projection, ProjectionType, ScalarAttributeType,
 };
 use chord_account_api::storage::{Memory, Object};
-use chord_account_api::{handle, App, Clock, Config, Storage};
+use chord_account_api::{handle, App, Clock, Config, Keys, Queue, Relay, Storage};
 use chord_core::account_api::{Api, Error, HistoryQuery, TokenSource};
 use chord_core::account_crypto::wire::{
     AccountSettings, AnswerPairing, BeginAsset, BeginSegment, Bytes, Change, CreateKeys,
@@ -58,6 +58,10 @@ use zeroize::Zeroizing;
 const NOW: u64 = 1_800_000_000;
 const SECRET: &str = "the-origin-secret";
 const BASE: &str = "https://chord.test";
+
+/// The stack the API's handlers run on, the size its own tests use:
+/// unoptimised, the AWS SDK and `ml-dsa` need more than a test thread has.
+const HANDLER_STACK: usize = 16 * 1024 * 1024;
 
 static TABLES: AtomicU32 = AtomicU32::new(0);
 
@@ -120,6 +124,12 @@ impl Server {
             app: App {
                 db,
                 storage: Storage::Memory(bucket.clone()),
+                // As in a service with no relay and nothing sent to phones.
+                relay: Relay::None,
+                keys: Keys::default(),
+                queue: Queue::None,
+                fcm: None,
+                apns: HashMap::new(),
                 config,
                 clock: Clock::fixed(NOW),
             },
@@ -177,6 +187,7 @@ impl Server {
             chord_version: "1.4.0".into(),
             label: Bytes(vec![6; 64]),
             collects_messages: false,
+            collects_parts: false,
         }
     }
 
@@ -313,7 +324,16 @@ impl Http for Gateway {
             "isBase64Encoded": false,
         });
         let server = &self.0;
-        let answer = server.runtime.block_on(handle(&server.app, event));
+        let answer = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(HANDLER_STACK)
+                .spawn_scoped(scope, || {
+                    server.runtime.block_on(handle(&server.app, event))
+                })
+                .unwrap()
+                .join()
+                .expect("the API answers")
+        });
         let status = answer["statusCode"].as_u64().expect("a status") as u16;
         let body = answer["body"]
             .as_str()

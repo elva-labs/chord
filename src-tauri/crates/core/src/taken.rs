@@ -14,6 +14,7 @@
 //! - `refused`: the harness would not take it.
 //! - `unknown`: a crash left no way to tell whether the agent read it. It is
 //!   never handed over again.
+//! - `moved`: it went to another machine along with its session.
 //!
 //! One the agent is not known to have is `held` again where a phone that
 //! does not say when it was written sends it again, which it does under the
@@ -23,22 +24,25 @@
 //! from before it is claimed there, so that a crash at any moment leaves
 //! either the mailbox or the row with it. One that came only that way is
 //! kept in its envelope and goes to no agent until the claim is answered:
-//! the phone may still take it back.
+//! the phone may still take it back. The parts of its images are kept with
+//! the envelope.
 //!
 //! Every row says which device of the account its message is from, by the
 //! connection it came over or the signature in the mailbox. One that waits
 //! is given to an agent only once the account says that device was not
 //! removed. A row that does not say is `unknown`.
 //!
-//! The words are kept only while the row is `held` or `handing`. Rows go
-//! [`KEEP`] after they were written, and a message older than that is not
-//! taken.
+//! The words are kept only while the row is `held` or `handing`. One that
+//! waited here for as long as the account keeps a message is `passed`. Rows
+//! go [`KEEP`] after they were written, and a message older than that is not
+//! taken from anyone.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+use chord_link::account_mail::Part;
 use rusqlite::{params, Connection, OptionalExtension, Row as SqlRow};
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +53,10 @@ use crate::mailbox::Mailbox;
 /// How long a row is kept, which is longer than a message may wait.
 pub(crate) const KEEP: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 
+/// Why a message that waited too long on its way is not taken. A phone knows
+/// this answer by its words.
+pub(crate) const TOO_OLD: &str = "the message is too old to be taken";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum State {
@@ -58,6 +66,10 @@ pub enum State {
     Passed,
     Refused,
     Unknown,
+    /// This machine can't tell what becomes of it, which is what a phone
+    /// that knows no such state is told. Others ask where it went.
+    #[serde(rename = "unknown")]
+    Moved,
 }
 
 impl State {
@@ -69,6 +81,7 @@ impl State {
             State::Passed => "passed",
             State::Refused => "refused",
             State::Unknown => "unknown",
+            State::Moved => "moved",
         }
     }
 
@@ -80,6 +93,7 @@ impl State {
             "given" => State::Given,
             "passed" => State::Passed,
             "refused" => State::Refused,
+            "moved" => State::Moved,
             _ => State::Unknown,
         }
     }
@@ -115,6 +129,8 @@ pub(crate) struct Mailed<'a> {
     pub sealed: &'a [u8],
     pub after: Option<&'a str>,
     pub label: &'a str,
+    /// The parts of its images.
+    pub parts: &'a [Part],
 }
 
 /// Why a message that waits here goes to no agent yet.
@@ -192,6 +208,30 @@ pub(crate) struct Row {
     pub sealed: Option<Vec<u8>>,
     pub sender: Sender,
     pub claim: Option<Claim>,
+    /// It came along as its session moved here. The machine it came from
+    /// took it in, so it is given here also while other devices may not
+    /// open this one.
+    pub along: bool,
+    /// The device of the machine it went to with its session. On one that
+    /// is held, that it is being refused in the account, see
+    /// [`Row::refusing`].
+    pub went: Option<String>,
+}
+
+/// A phone the account is asked about for one message in a run.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Asks {
+    pub phone: String,
+    /// The message came along with its session, see [`Row::along`].
+    pub along: bool,
+}
+
+impl Asks {
+    /// Whether what the account said for this holds for `other` too. One
+    /// that did not come along also needs this machine to be open.
+    pub(crate) fn answers(&self, other: &Asks) -> bool {
+        self.phone == other.phone && (other.along || !self.along)
+    }
 }
 
 /// Where a message is from, as far as its row says.
@@ -230,6 +270,24 @@ impl Row {
         self.state == State::Held && self.body.is_some() && self.sender == Sender::NotKept
     }
 
+    /// Whether the account was asked to end it, since its session went to
+    /// another machine, and has not answered. The phone may have sent its
+    /// words there by now, so no agent here is given it before the account
+    /// says how it stands.
+    pub(crate) fn refusing(&self) -> bool {
+        self.state == State::Held && self.went.is_some()
+    }
+
+    /// Whether it waited too long to be given to an agent, by the earlier
+    /// of the times its phone signed and named. One of a client that did not
+    /// come by the account waits as long as it takes.
+    pub(crate) fn too_old(&self) -> bool {
+        let signed = self.claim.as_ref().map(|claim| claim.signed.written);
+        let written = signed.into_iter().chain(self.written.map(|at| at / 1_000));
+        let written = written.min();
+        self.sender != Sender::NoAccount && written.is_some_and(crate::mailbox::too_old)
+    }
+
     /// Whether it waits for the mailbox to say it is this machine's.
     pub(crate) fn unclaimed(&self) -> bool {
         self.state == State::Held
@@ -260,6 +318,7 @@ pub struct Taken {
     /// The messages a run of this process let go of, which its agent may
     /// still say it took.
     let_go: Mutex<HashSet<String>>,
+    answers: answers::Answers,
     /// What asks the account about phones.
     mailbox: OnceLock<Weak<Mailbox>>,
     /// Where a test ends the process.
@@ -282,7 +341,7 @@ pub(crate) enum Point {
 }
 
 const COLUMNS: &str = "message, session, state, written, handed, harness, conversation, agent,
-    body, taken, phone, after, sealed, sender, signed, claimed";
+    body, taken, phone, after, sealed, sender, signed, claimed, along, went";
 
 fn row(row: &SqlRow) -> rusqlite::Result<Row> {
     let body: Option<String> = row.get(8)?;
@@ -311,6 +370,8 @@ fn row(row: &SqlRow) -> rusqlite::Result<Row> {
             signed: Signed { from, written },
             owed: !claimed,
         }),
+        along: row.get::<_, Option<bool>>(16)?.unwrap_or_default(),
+        went: row.get(17)?,
     })
 }
 
@@ -359,27 +420,46 @@ impl Taken {
 
     /// The phone of a message a run has, where the account must say that it
     /// was not removed before the message goes.
-    pub(crate) fn asks_first(&self, message: &str) -> Option<String> {
+    pub(crate) fn asks_first(&self, message: &str) -> Option<Asks> {
         let mailbox = self.mailbox.get()?.upgrade()?;
         let row = self.row(message).ok()?.filter(|_| self.is_open(message))?;
         let Sender::Device(phone) = row.sender else {
             return None;
         };
-        let collects = mailbox.collects().unwrap_or(row.claim.is_some());
-        collects.then_some(phone)
+        let along = row.along;
+        let asks = along || mailbox.collects().unwrap_or(row.claim.is_some());
+        asks.then_some(Asks { phone, along })
     }
 
-    /// Asks the account about `phone`.
-    pub(crate) fn ask(&self, phone: &str) -> Vouched {
+    /// Asks the account about `phone`, whose message came here with its
+    /// session. That machine took it, so it is asked also while other
+    /// devices may not open this one. Without a mailbox nothing can be asked
+    /// and the message goes, as one sent here directly does.
+    pub(crate) fn ask_of_moved(&self, phone: &str) -> Vouched {
         match self.mailbox.get().and_then(Weak::upgrade) {
-            Some(mailbox) => mailbox.ask(phone),
+            Some(mailbox) => mailbox.ask_also_closed(phone),
+            None => Vouched::Yes,
+        }
+    }
+
+    /// Asks the account for a message in a run.
+    pub(crate) fn ask(&self, asks: &Asks) -> Vouched {
+        if asks.along {
+            return self.ask_of_moved(&asks.phone);
+        }
+        match self.mailbox.get().and_then(Weak::upgrade) {
+            Some(mailbox) => mailbox.ask(&asks.phone),
             None => Vouched::Unknown(Waits::Account),
         }
     }
 
-    pub(crate) fn is_from(&self, message: &str, phone: &str) -> bool {
+    /// Whether `said` of the phone `phone` holds for this message.
+    pub(crate) fn concerns(&self, message: &str, phone: &str, said: Vouched) -> bool {
         let row = self.row(message).ok().flatten();
-        row.is_some_and(|row| row.sender == Sender::Device(phone.to_string()))
+        row.is_some_and(|row| {
+            row.sender == Sender::Device(phone.to_string())
+                && !(row.along && said == Vouched::Unknown(Waits::Closed))
+        })
     }
 
     /// Whether a run has a message of a phone's that its agent has not
@@ -432,7 +512,7 @@ impl Taken {
             .written
             .is_some_and(|at| now.saturating_sub(at) > KEEP.as_millis() as u64)
         {
-            return Err("the message is too old to be taken".into());
+            return Err(TOO_OLD.into());
         }
         if !self.reserve(new.message) {
             let known = self.row(new.message)?;
@@ -481,15 +561,16 @@ impl Taken {
             if made == 1 {
                 return Ok(Found::Ours);
             }
-            let (state, others) = conn.query_row(
-                "SELECT state, signed IS NOT NULL AND sender <> ?2
+            let (state, others): (_, bool) = conn.query_row(
+                "SELECT state, (signed IS NOT NULL AND sender <> ?2) OR went IS NOT NULL
                  FROM taken_messages WHERE message = ?1",
                 [new.message, sender],
                 |row| Ok((State::read(&row.get::<_, String>(0)?), row.get(1)?)),
             )?;
             if state == State::Held {
                 if others {
-                    // The mailbox has it from another device, which signed it.
+                    // The mailbox has it from another device, which signed
+                    // it, or was asked to end it.
                     return Ok(Found::Known(state));
                 }
                 // One the mailbox gave first has no words here yet. Words
@@ -548,6 +629,7 @@ impl Taken {
     pub(crate) fn mailed(&self, mail: &Mailed) -> Result<bool, String> {
         let now = now_millis();
         let kept = self.with(false, true, |conn| {
+            let whole = conn.unchecked_transaction()?;
             conn.execute(
                 "INSERT OR IGNORE INTO taken_messages
                     (message, phone, session, state, written, taken, harness,
@@ -565,7 +647,7 @@ impl Taken {
                     mail.after,
                 ],
             )?;
-            conn.execute(
+            let own = conn.execute(
                 "UPDATE taken_messages
                  SET sender = ?2, signed = ?3, claimed = 0,
                      body = CASE WHEN state = 'held' AND sender IS NULL THEN NULL ELSE body END,
@@ -577,8 +659,12 @@ impl Taken {
                     mail.signed.written as i64,
                     mail.sealed
                 ],
-            )
-            .map(|own| own == 1)
+            )? == 1;
+            if own {
+                parts::name(conn, mail.message, mail.parts)?;
+            }
+            whole.commit()?;
+            Ok(own)
         });
         #[cfg(test)]
         self.reaches(Point::AfterMailed);
@@ -600,6 +686,7 @@ impl Taken {
             conn.execute(
                 "UPDATE taken_messages
                  SET claimed = 1, sealed = NULL,
+                     went = CASE WHEN state = 'moved' THEN went END,
                      harness = CASE WHEN harness = '' THEN ?3 ELSE harness END,
                      body = CASE WHEN state = 'held' THEN COALESCE(body, ?2) ELSE body END
                  WHERE message = ?1",
@@ -610,6 +697,19 @@ impl Taken {
         #[cfg(test)]
         self.reaches(Point::AfterClaimed);
         Ok(())
+    }
+
+    /// The account is about to be asked to end the message, whose session
+    /// went to the machine `to`. That holds until [`Taken::claimed`], also
+    /// after a restart.
+    pub(crate) fn refuses(&self, message: &str, to: Option<&str>) -> Result<(), String> {
+        self.with((), true, |conn| {
+            conn.execute(
+                "UPDATE taken_messages SET went = ?2 WHERE message = ?1 AND state = 'held'",
+                params![message, to.unwrap_or_default()],
+            )
+            .map(|_| ())
+        })
     }
 
     /// The messages that owe a claim in the mailbox, and those that wait
@@ -811,15 +911,7 @@ impl Taken {
     /// The messages an earlier run of the session left with their words, in
     /// the order written.
     pub(crate) fn left(&self, session: &str) -> Result<Vec<Row>, String> {
-        let mut rows = self.with(vec![], false, |conn| {
-            conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM taken_messages
-                 WHERE session = ?1 AND state IN ('held', 'handing') AND body IS NOT NULL
-                 ORDER BY written, rowid"
-            ))?
-            .query_map([session], row)?
-            .collect()
-        })?;
+        let mut rows = self.waiting(session)?;
         let open = self.open();
         rows.retain(|row: &Row| !open.contains_key(&row.message));
         Ok(rows)
@@ -853,6 +945,18 @@ impl Taken {
         self.with(0, false, |conn| {
             conn.execute(
                 "UPDATE taken_messages SET taken = taken - ?2 WHERE message = ?1",
+                params![message, by.as_millis() as i64],
+            )
+        })
+        .unwrap();
+    }
+
+    /// Has the message have gone to its agent `by` earlier.
+    #[cfg(test)]
+    pub(crate) fn handed_earlier(&self, message: &str, by: Duration) {
+        self.with(0, false, |conn| {
+            conn.execute(
+                "UPDATE taken_messages SET handed = handed - ?2 WHERE message = ?1",
                 params![message, by.as_millis() as i64],
             )
         })
@@ -901,6 +1005,13 @@ impl Taken {
         self.dies.lock().unwrap().is_some_and(|(_, dead)| dead)
     }
 }
+
+#[path = "taken_answers.rs"]
+pub(crate) mod answers;
+#[path = "taken_moving.rs"]
+pub(crate) mod moving;
+#[path = "taken_parts.rs"]
+pub(crate) mod parts;
 
 #[cfg(test)]
 #[path = "taken_tests.rs"]

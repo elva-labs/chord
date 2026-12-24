@@ -31,7 +31,7 @@ use crate::integrated::{
     Control, Driver, ErrorKind, Event, FileChange, Hunk, Image, Launch, LimitKind, LimitSeverity,
     LimitWindow, MessageState, ModeInfo, ModelInfo, NoticeLevel, Offer, Outcome, PlanStep,
     Prepared, Protocol, Question, QuestionOption, Ran, Reading, Sending, StepStatus, TaskKind,
-    TaskStatus, ToolKind, Usage,
+    TaskStatus, ToolKind, Usage, IMAGE_TYPES,
 };
 
 pub struct ClaudeStream;
@@ -45,9 +45,6 @@ const TOOL_SERVER: &str = "chord";
 
 /// The agent's id, as a start names it, on the limits it reports.
 pub(crate) const AGENT: &str = crate::claude_harness::ID;
-
-/// The media types the agent takes an image in.
-const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 /// Whether a mode is one a session starts in and switches to, by the name
 /// the agent takes.
@@ -3169,6 +3166,7 @@ impl Stream {
                 parent,
                 questions: questions(&input),
                 before_restart: false,
+                mark: None,
             });
             self.questions.insert(id.to_string(), input);
             return;
@@ -3205,6 +3203,7 @@ impl Stream {
             page: None,
             review: None,
             before_restart: false,
+            mark: None,
         });
         self.asked.insert(id.to_string(), asked);
     }

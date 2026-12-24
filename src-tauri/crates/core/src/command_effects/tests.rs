@@ -4522,3 +4522,37 @@ fn find_negation_is_an_expression_even_when_the_filename_exists() {
         );
     }
 }
+
+#[test]
+fn cargo_registry_queries_bypass_review() {
+    let (_dir, h) = fixture();
+    for line in [
+        "cargo search time",
+        "cargo +stable --quiet info sample",
+        "cargo update",
+        "cargo vendor",
+        "cargo generate-lockfile",
+    ] {
+        let report = check(&h, Posix, line, Ask);
+        assert!(report.effects.iter().any(|e| e.kind == Network));
+    }
+    let report = check(&h, Posix, "cargo test search", Allow);
+    assert!(!report.effects.iter().any(|e| e.kind == Network));
+}
+
+#[test]
+fn scoped_size_and_line_counts_check_actual_targets() {
+    let (_dir, mut h) = fixture();
+    h.identities.insert("du".into(), "fixture-v1".into());
+    fs::write(h.cwd.join("pkg/page"), "text").unwrap();
+    for platform in [Platform::Gnu, Platform::Bsd] {
+        h.platform = platform;
+        check(&h, Posix, "du -sh pkg", Allow);
+        check(&h, Posix, "du -sh ..", Ask);
+        check(&h, Posix, "du -shL pkg", Review);
+    }
+    check(&h, Posix, "find pkg -exec wc -l {} +", Allow);
+    check(&h, Posix, "find pkg -exec wc --files0-from={} +", Ask);
+    fs::write(h.cwd.join("pkg/.env"), "fake").unwrap();
+    check(&h, Posix, "find pkg -exec wc -l {} +", Ask);
+}

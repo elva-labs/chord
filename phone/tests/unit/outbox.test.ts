@@ -40,6 +40,7 @@ for (const outcome of ["waiting", "history", "ended", "ended-taken", "unknown", 
 
 test("away messages wait without polling and deliver in order when following returns", async () => {
   const { fake, box } = setup();
+  await fake.phone.conversationFollow("m", "s");
   let up = false;
   fake.answerCall("integrated_send", () => { if (!up) throw { message: AWAY }; });
   const first = box.send(fake.phone, "one", "First", [], 0);

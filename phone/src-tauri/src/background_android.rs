@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use chord_link::account_signin::http::{Failure, Http, Request, Response};
+use chord_link::account_signin::http::{Cause, Failure, Http, Request, Response};
 
 pub const BUDGET: Duration = Duration::from_secs(25);
 
@@ -14,7 +14,7 @@ impl<H: Http> Http for Bounded<H> {
     fn send(&self, request: &Request) -> Result<Response, Failure> {
         let left = self.until.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Failure("notification budget exhausted".into()));
+            return Err(Failure(Cause::not_connected("the work is out of time")));
         }
         self.http.send(&Request {
             method: request.method,
@@ -176,6 +176,72 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
+/// How long one run hands messages over for. Android gives expedited work a
+/// minute or more.
+const MAIL_BUDGET: Duration = Duration::from_secs(50);
+
+/// Hands the sealed messages in the no-backup folder `messages` over to the
+/// account, whose files are in `account`. It opens no key and no sign-in.
+/// Answers whether it is to run again. Called with application context
+/// alone, including after process death.
+#[no_mangle]
+pub extern "system" fn Java_com_elvalabs_chord_MailWorker_run<'local>(
+    mut unowned: EnvUnowned<'local>,
+    worker: JObject<'local>,
+    app: JObject<'local>,
+    messages: JString<'local>,
+    account: JString<'local>,
+) -> jni::sys::jboolean {
+    unowned
+        .with_env(|env| -> Result<_, jni::errors::Error> {
+            let until = Instant::now() + MAIL_BUDGET;
+            let account = account.to_string();
+            let folder = crate::mail::folder(Path::new(&messages.to_string()));
+            let Some(issuer) = crate::stage::configured().issuer else {
+                return Ok(jni::sys::JNI_FALSE);
+            };
+            let context = env.new_local_ref(&app)?;
+            crate::android::trust_with_context(env, context)?;
+            let http = Bounded {
+                http: chord_link::account_signin::http::Ureq::new(),
+                until,
+            };
+            let Ok(api) = chord_link::account_api::Api::without_sign_in(&issuer, http) else {
+                return Ok(jni::sys::JNI_FALSE);
+            };
+            let mut stopped = || {
+                crate::pairing::leaving(Path::new(&account))
+                    || env
+                        .call_method(&worker, jni_str!("stopped"), jni_sig!(() -> boolean), &[])
+                        .and_then(|stopped| stopped.z())
+                        .unwrap_or(true)
+            };
+            let now = crate::mail::now_millis();
+            let more = folder.hand_over(&api.asking_once(), now, until, &mut stopped);
+            // The wipe deletes the files.
+            Ok(more && !crate::pairing::leaving(Path::new(&account)))
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// Asks Android for a run of the mail's worker. Answers whether Android
+/// stored that. Kotlin says in the log why it did not.
+pub fn mail() -> bool {
+    let stored = in_kotlin("com.elvalabs.chord.Mailing", |env, app, class| {
+        env.call_static_method(
+            class,
+            jni_str!("schedule"),
+            jni_sig!((android.content.Context) -> boolean),
+            &[app.into()],
+        )?
+        .z()
+    });
+    stored.unwrap_or_else(|error| {
+        eprintln!("chord-phone: the work for sealed messages was not asked for: {error}");
+        false
+    })
+}
+
 /// Foreground sync and account deletion use the same Android notice owner.
 pub fn sync(clear: bool) {
     schedule(false, clear);
@@ -186,10 +252,35 @@ pub fn registration() {
 }
 
 fn schedule(registration: bool, clear: bool) {
+    let _ = in_kotlin("com.elvalabs.chord.Notifications", |env, app, class| {
+        if registration {
+            env.call_static_method(
+                class,
+                jni_str!("register"),
+                jni_sig!((android.content.Context)),
+                &[app.into()],
+            )?;
+            return Ok(());
+        }
+        env.call_static_method(
+            class,
+            jni_str!("sync"),
+            jni_sig!((android.content.Context, boolean)),
+            &[app.into(), clear.into()],
+        )?;
+        Ok(())
+    });
+}
+
+/// Runs `call` with the app's context and its Kotlin class `name`.
+fn in_kotlin<T>(
+    name: &str,
+    call: impl FnOnce(&mut jni::Env, &JObject, jni::objects::JClass) -> Result<T, jni::errors::Error>,
+) -> Result<T, jni::errors::Error> {
     let ctx = ndk_context::android_context();
     // SAFETY: only called from the running app with Tauri's live VM and context.
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) };
-    let _ = vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
+    vm.attach_current_thread(|env| {
         let app = unsafe { JObject::from_raw(env, ctx.context().cast()) };
         let loader = env
             .call_method(
@@ -199,7 +290,7 @@ fn schedule(registration: bool, clear: bool) {
                 &[],
             )?
             .l()?;
-        let name = env.new_string("com.elvalabs.chord.Notifications")?;
+        let name = env.new_string(name)?;
         let class = env
             .call_method(
                 loader,
@@ -209,21 +300,6 @@ fn schedule(registration: bool, clear: bool) {
             )?
             .l()?;
         let class = env.cast_local::<jni::objects::JClass>(class)?;
-        if registration {
-            env.call_static_method(
-                class,
-                jni_str!("register"),
-                jni_sig!((android.content.Context)),
-                &[(&app).into()],
-            )?;
-            return Ok(());
-        }
-        env.call_static_method(
-            class,
-            jni_str!("sync"),
-            jni_sig!((android.content.Context, boolean)),
-            &[(&app).into(), clear.into()],
-        )?;
-        Ok(())
-    });
+        call(env, &app, class)
+    })
 }

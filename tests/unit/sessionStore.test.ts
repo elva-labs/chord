@@ -526,6 +526,44 @@ afterEach(() => {
 });
 
 describe("core-backed session store", () => {
+  // What a store says of thousands of conversations is matched to their
+  // projects by reading each past session a fixed number of times, however
+  // many conversations it names.
+  it("reads each past session a fixed number of times for one change of the store", async () => {
+    let reads = 0;
+    class Past {
+      modified = 100;
+      size = 1;
+      agent = "claude-code" as const;
+      account = null;
+      title = null;
+      constructor(readonly name: string) {}
+      get id() {
+        reads++;
+        return this.name;
+      }
+    }
+    async function readsOf(count: number) {
+      reset();
+      const ids = Array.from({ length: count }, (_, n) => `past-${n}`);
+      const data = { ...empty(), revision: 1, names: Object.fromEntries(ids.map((id) => [id, `Work ${id}`])) };
+      state.byHost.set(null, data);
+      loadRemembered();
+      const stop = await followSessionStore();
+      await flushSessionStore();
+      sessions.history[LOCAL] = ids.map((id) => new Past(id));
+      reads = 0;
+      emitChanged(null, { ...data, revision: 2, names: { ...data.names, "past-0": "Renamed" } });
+      await flushSessionStore();
+      expect(sessions.names["past-0"]).toBe("Renamed");
+      stop();
+      return reads / count;
+    }
+    const few = await readsOf(50);
+    expect(few).toBeGreaterThan(0);
+    expect(await readsOf(400)).toBeLessThanOrEqual(few + 1);
+  });
+
   it("batches history expiry separately from other token removals", async () => {
     state.byHost.set(null, empty());
     loadRemembered();

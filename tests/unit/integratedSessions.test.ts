@@ -172,10 +172,10 @@ async function install(options: FakeIntegratedOptions = {}) {
     integratedCompact: async (id: string, instructions?: string) => fake.compact(id, instructions),
     integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) => fake.review(id, target),
     integratedSignIn: async (id: string, server: string) => fake.serverSignIn(id, server),
-    integratedAnswer: async (id: string, request: string, choice: never, message?: string) =>
-      fake.answer(id, request, choice, message),
-    integratedReply: async (id: string, request: string, answers: string[][] | null) =>
-      fake.reply(id, request, answers),
+    integratedAnswer: async (id: string, request: string, choice: never, message?: string, mark?: string) =>
+      fake.answer(id, request, choice, message, mark),
+    integratedReply: async (id: string, request: string, answers: string[][] | null, mark?: string) =>
+      fake.reply(id, request, answers, mark),
     integratedConfigure: async (id: string, settings: never) => fake.configure(id, settings),
     integratedSnapshot: async (id: string) => fake.snapshot(id),
     integratedHistory: async (options: Parameters<FakeIntegrated["history"]>[0]) =>

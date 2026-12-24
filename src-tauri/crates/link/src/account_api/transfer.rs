@@ -15,6 +15,9 @@ use crate::account_signin::http::{Method, Request};
 /// How much a transfer is given beyond [`CALL_TIMEOUT`]: a second for each
 /// this many bytes, which is a link of about a megabit.
 pub const TRANSFER_RATE: u64 = 128 * 1024;
+/// The same for a part of a message, which a phone may have to send over a
+/// poor mobile link.
+pub const PART_RATE: u64 = 8 * 1024;
 /// The most of the storage's answer to an upload that is read.
 const UPLOAD_ANSWER_LIMIT: u64 = 64 * 1024;
 
@@ -29,11 +32,23 @@ impl ApiClient<'_> {
     /// address. The length must be the one the upload was begun with.
     pub fn upload(&self, upload: Upload, bytes: &[u8]) -> Result<(), Error> {
         self.check_address(&upload.url)?;
-        if bytes.len() as u64 > TRANSFER_LIMIT {
-            return Err(Error::NotSent("bytes over the largest object"));
-        }
         if upload.expires <= now() {
             return Err(Error::Expired);
+        }
+        self.put(upload, bytes, TRANSFER_RATE)
+    }
+
+    /// Puts a sealed part of a message to the address its deposit was
+    /// answered with. When the address stops working is the storage's to
+    /// say, since the clock of the device that sends it may be off.
+    pub fn upload_part(&self, upload: Upload, bytes: &[u8]) -> Result<(), Error> {
+        self.put(upload, bytes, PART_RATE)
+    }
+
+    fn put(&self, upload: Upload, bytes: &[u8], rate: u64) -> Result<(), Error> {
+        self.check_address(&upload.url)?;
+        if bytes.len() as u64 > TRANSFER_LIMIT {
+            return Err(Error::NotSent("bytes over the largest object"));
         }
         let mut headers = Vec::with_capacity(upload.headers.len());
         for (name, value) in upload.headers {
@@ -56,7 +71,7 @@ impl ApiClient<'_> {
             headers,
             body: Some(Zeroizing::new(bytes.to_vec())),
             limit: UPLOAD_ANSWER_LIMIT,
-            timeout: transfer_timeout(bytes.len() as u64),
+            timeout: transfer_timeout(bytes.len() as u64, rate),
         };
         let answer = self.http.send(&request);
         drop(Zeroizing::new(request.url));
@@ -73,11 +88,23 @@ impl ApiClient<'_> {
     /// are an envelope, checked and opened by the caller.
     pub fn download(&self, download: Download, size: u64) -> Result<Vec<u8>, Error> {
         self.check_address(&download.url)?;
-        if size > TRANSFER_LIMIT {
-            return Err(Error::Invalid("a download listed over the largest object"));
-        }
         if download.expires <= now() {
             return Err(Error::Expired);
+        }
+        self.get(download, size, TRANSFER_RATE)
+    }
+
+    /// Fetches a sealed part of a message from the address
+    /// [`ApiClient::message_part`] handed out, which works for two minutes
+    /// by the storage's clock.
+    pub fn download_part(&self, download: Download, size: u64) -> Result<Vec<u8>, Error> {
+        self.get(download, size, PART_RATE)
+    }
+
+    fn get(&self, download: Download, size: u64, rate: u64) -> Result<Vec<u8>, Error> {
+        self.check_address(&download.url)?;
+        if size > TRANSFER_LIMIT {
+            return Err(Error::Invalid("a download listed over the largest object"));
         }
         let request = Request {
             method: Method::Get,
@@ -85,7 +112,7 @@ impl ApiClient<'_> {
             headers: Vec::new(),
             body: None,
             limit: size,
-            timeout: transfer_timeout(size),
+            timeout: transfer_timeout(size, rate),
         };
         let answer = self.http.send(&request);
         drop(Zeroizing::new(request.url));
@@ -118,8 +145,8 @@ impl ApiClient<'_> {
     }
 }
 
-fn transfer_timeout(bytes: u64) -> Duration {
-    CALL_TIMEOUT + Duration::from_secs(bytes / TRANSFER_RATE)
+fn transfer_timeout(bytes: u64, rate: u64) -> Duration {
+    CALL_TIMEOUT + Duration::from_secs(bytes / rate)
 }
 
 fn now() -> u64 {

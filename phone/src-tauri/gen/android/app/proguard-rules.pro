@@ -23,3 +23,5 @@
 # JNI callbacks and persisted WorkManager class names.
 -keep class com.elvalabs.chord.NotificationWorker { *; }
 -keep class com.elvalabs.chord.Notifications { *; }
+-keep class com.elvalabs.chord.MailWorker { *; }
+-keep class com.elvalabs.chord.Mailing { *; }

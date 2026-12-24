@@ -50,6 +50,7 @@ pub const RELEASES: &[(&str, u32)] = &[
     ("1.0.0-beta.34", 1),
     ("1.0.0-beta.35", 1),
     ("1.0.0-beta.36", 1),
+    ("1.0.0-beta.37", 1),
 ];
 
 /// The last release from before protocol numbers, which knows no `hello`.
@@ -542,6 +543,37 @@ struct IntegratedAnswerParams {
     choice: crate::integrated::Choice,
     #[serde(default)]
     message: Option<String>,
+    #[serde(flatten)]
+    put: AnswerPutParams,
+}
+
+/// The one time its request was put that an answer is for, from a device
+/// that names it.
+#[derive(Deserialize)]
+struct AnswerPutParams {
+    #[serde(default)]
+    mark: Option<String>,
+    /// The answer's id and what the account knows it by, for one its phone
+    /// leaves in the account's mailbox too.
+    #[serde(default)]
+    answer: Option<String>,
+    #[serde(default)]
+    signed: Option<crate::taken::Signed>,
+}
+
+impl AnswerPutParams {
+    fn of<'a>(
+        &'a self,
+        request: &'a str,
+        given: crate::integrated::Given<'a>,
+    ) -> Option<crate::api::answers::Sent<'a>> {
+        Some(crate::api::answers::Sent {
+            request,
+            given,
+            mark: self.mark.as_deref()?,
+            signed: self.answer.as_deref().zip(self.signed.as_ref()),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -549,6 +581,8 @@ struct IntegratedReplyParams {
     id: String,
     request: String,
     answers: Option<Vec<Vec<String>>>,
+    #[serde(flatten)]
+    put: AnswerPutParams,
 }
 
 #[derive(Deserialize)]
@@ -1476,12 +1510,28 @@ fn run(
         }
         "integrated_answer" => {
             let p: IntegratedAnswerParams = parse(params)?;
-            core.integrated_answer(&p.id, &p.request, p.choice, p.message.as_deref())?;
+            let given = crate::integrated::Given::Choice(p.choice, p.message.as_deref());
+            match p.put.of(&p.request, given) {
+                Some(sent) => core.integrated_answer_put(&p.id, &sent)?,
+                None => {
+                    core.integrated_answer(
+                        &p.id,
+                        &p.request,
+                        p.choice,
+                        p.message.as_deref(),
+                        None,
+                    )?;
+                }
+            }
             Ok(Value::Null)
         }
         "integrated_reply" => {
             let p: IntegratedReplyParams = parse(params)?;
-            core.integrated_reply(&p.id, &p.request, p.answers.as_deref())?;
+            let given = crate::integrated::Given::Answers(p.answers.as_deref());
+            match p.put.of(&p.request, given) {
+                Some(sent) => core.integrated_answer_put(&p.id, &sent)?,
+                None => core.integrated_reply(&p.id, &p.request, p.answers.as_deref(), None)?,
+            }
             Ok(Value::Null)
         }
         "integrated_configure" => {
@@ -4334,6 +4384,21 @@ mod tests {
         ] {
             let error = dispatch(&core, method, params, no_output).expect_err(method);
             assert!(error.contains("no such session"), "{method}: {error}");
+        }
+        // One that names the time its request was put is held to that.
+        for (method, given) in [
+            ("integrated_answer", json!({ "choice": "allow" })),
+            ("integrated_reply", json!({ "answers": null })),
+        ] {
+            let mut params = json!({
+                "id": "int-none", "request": "r", "mark": "m",
+                "answer": "11111111-1111-4111-8111-111111111111",
+                "signed": { "from": "07070707070707070707070707070707", "written": 1 },
+            });
+            let given = given.as_object().unwrap().clone();
+            params.as_object_mut().unwrap().extend(given);
+            let error = dispatch(&core, method, params, no_output).expect_err(method);
+            assert!(!error.contains("bad parameters"), "{method}: {error}");
         }
         let unknown = dispatch(
             &core,

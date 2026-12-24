@@ -206,6 +206,12 @@ impl super::AccountHere {
         self.inner.take_newer_work(token)
     }
 
+    /// Has the moves read from the state folder again.
+    #[cfg(test)]
+    pub(crate) fn reads_moves_again(&self) {
+        self.inner.slot().moves.read = false;
+    }
+
     /// This machine's session `token` as it went on on another machine,
     /// if it has.
     pub fn moved_away(&self, token: &str) -> Option<MovedAwayView> {
@@ -282,6 +288,14 @@ impl Inner {
         }
     }
 
+    /// Has the mailbox read, since what waits in the account for a session
+    /// that left is refused so that its phone sends it on.
+    fn mail_goes_on(&self) {
+        if let Some(taken) = self.taken.get() {
+            taken.waits_outside();
+        }
+    }
+
     fn moved_path(&self) -> PathBuf {
         crate::home::dir(&self.home).join(MOVED_FILE)
     }
@@ -305,9 +319,12 @@ impl Inner {
     /// and no write lands over a newer one.
     fn save_move(&self, token: &str, entry: Move) {
         let mut slot = self.moves();
-        slot.moves.entries.insert(token.to_string(), entry);
+        let known = slot.moves.entries.insert(token.to_string(), entry);
         self.write_moves(&slot.moves.entries);
         drop(slot);
+        if known.is_none() {
+            self.mail_goes_on();
+        }
         self.poke();
     }
 
@@ -399,6 +416,7 @@ impl Inner {
         });
         let home = engine.homed_here().unwrap_or_default();
         let mut went = Vec::new();
+        let mut seen = false;
         let (todo, rows, stopped) = {
             let mut slot = self.moves();
             // Deleting superseded streams and acting on moves exclude each
@@ -480,6 +498,7 @@ impl Inner {
                 if row.running {
                     let mut entry = held.unwrap_or_else(|| fresh(&to, one.at));
                     entry.stage = Stage::Turn;
+                    seen |= !entries.contains_key(&one.token);
                     entries.insert(one.token.clone(), entry);
                     continue;
                 }
@@ -500,6 +519,20 @@ impl Inner {
         if let Some(told) = self.went_elsewhere.get() {
             for conversation in went {
                 told(&conversation);
+            }
+        }
+        if seen {
+            self.mail_goes_on();
+        }
+        if let Some(taken) = self.taken.get() {
+            // The mark of a move from here settles what went along itself.
+            for one in &todo {
+                if marks.iter().any(|mark| mark.token == one.token) {
+                    continue;
+                }
+                if let Err(error) = taken.stays_behind(&one.token) {
+                    eprintln!("chord: {error}");
+                }
             }
         }
         if todo.is_empty() && stopped.is_empty() {

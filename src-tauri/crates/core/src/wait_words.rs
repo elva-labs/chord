@@ -221,6 +221,7 @@ mod tests {
                         optional: false,
                     }],
                     before_restart: false,
+                    mark: None,
                 },
                 None => Event::PermissionAsked {
                     review: None,
@@ -237,6 +238,7 @@ mod tests {
                     choices: vec![],
                     page: said(&case["page"]),
                     before_restart: false,
+                    mark: None,
                 },
             };
             let line = line(

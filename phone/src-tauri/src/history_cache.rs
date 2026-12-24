@@ -188,7 +188,7 @@ impl Cache {
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                     .unwrap_or_default()
             };
-            let mut entries = keys.as_ref().map(&read_entries).unwrap_or_default();
+            let mut entries = keys.as_ref().map(read_entries).unwrap_or_default();
             drop(guard);
             let mut clock = entries.iter().map(|e| e.opened).max().unwrap_or(0);
             let mut opened = std::collections::HashMap::new();

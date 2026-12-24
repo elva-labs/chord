@@ -3728,7 +3728,8 @@ counts as a running turn. A session that does not sync is not stopped.
 
 The source records the session, the destination, the claim and queued
 messages on disk, those of an earlier move that were not sent yet
-included. A held session takes no messages and cannot start again,
+included. Messages from a phone that wait for the session's next run [go
+along](../integrated.md#when-the-session-moves) among them. A held session takes no messages and cannot start again,
 including after a restart or from a phone. A record of a hold that cannot
 be read holds back its own session and no other. Once the process has
 ended, the source uploads the conversation, requests, queue and work while
@@ -3764,7 +3765,8 @@ For that the session's view on the source has [Start it here
 anyway](#after-a-session-goes-on-on-another-machine). It asks the account first and refuses when the
 session is there again on another machine. The queue then waits for the
 next start on the source, and a message the other machine had sent already
-is sent twice. A question or permission the session waited on is not put
+is sent twice. A message from a phone is not sent again: the phone says
+that it can't tell what became of it. A question or permission the session waited on is not put
 back.
 
 The destination may lose the answer to its claim. It then keeps the

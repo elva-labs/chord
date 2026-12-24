@@ -85,9 +85,10 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
     conversationCall: vi.fn(
       async (machine: string, token: string, method: ConversationMethod, params: Record<string, unknown> = {}) => {
         calls.push({ machine, token, method, params });
-        const writes = method === "integrated_send" || method === "sessions_held_resume";
-        const deliveryRead = (["integrated_snapshot", "integrated_history", "integrated_taken"].includes(method)) && opened.has(JSON.stringify([machine, token]));
-        if (!writes && !deliveryRead && (followed?.machine !== machine || followed.token !== token))
+        const listed = sessions.inAccount && sessions.sessions.some((row) => row.machine === machine && row.token === token);
+        const delivery = ["integrated_send", "sessions_held_resume", "integrated_snapshot", "integrated_history", "integrated_taken"].includes(method)
+          && (listed || opened.has(JSON.stringify([machine, token])));
+        if (!delivery && (followed?.machine !== machine || followed.token !== token))
           throw { message: "That conversation is not open." };
         const answer = callAnswers[method];
         if (answer === undefined) return null;

@@ -2763,11 +2763,11 @@
      cannot be typed into, and its row opens the session at the call that
      started it. Folded to the narrow column, the rows keep their height
      and show only a dot for each, packed together. -->
-{#snippet subagents(owner: Session, deep: boolean, pass: boolean, more: boolean)}
+{#snippet subagents(owner: Session, deep: boolean, pass: boolean, more: boolean, done: boolean)}
   {@const subs = subGroups.get(owner.key) ?? []}
   {#if subs.length > 0}
     <div class="subs" class:deep data-testid="subagent-rail">
-      {#if pass}<span class="rail-pass" aria-hidden="true"></span>{/if}
+      {#if pass}<span class="rail-pass" class:into-done={done} aria-hidden="true"></span>{/if}
       {#if more}<span class="rail-through" aria-hidden="true"></span>{/if}
       <span class="sub-dots" aria-hidden="true" data-testid="subagent-dots"
         >{#each subs as one (one.call)}<span
@@ -2794,7 +2794,7 @@
           out:rowFade|local
         >
           <span class="rail-in" aria-hidden="true"></span>
-          {#if index < subs.length - 1 || more}<span class="rail-on" aria-hidden="true"></span>{/if}
+          {#if index < subs.length - 1 || more || (done && !deep)}<span class="rail-on" aria-hidden="true"></span>{/if}
           <button
             class="row sub-row"
             tabindex="-1"
@@ -2853,6 +2853,7 @@
   {@const kids = childrenOf(parent)}
   {@const run = leadRunOf(parent)}
   {@const runStep = run === null ? null : stepNow(run)}
+  {@const done = finishedBy(parent).length > 0}
   {#if kids.length > 0 && !isCollapsed(parent)}
     <div class="kids" class:after-subs={subGroups.has(parent.key)} data-testid="started-rail">
       {#each kids as kid, index (kid.key)}
@@ -2878,7 +2879,11 @@
           out:rowFade|local
         >
           <span class="rail-in" aria-hidden="true"></span>
-          {#if index < kids.length - 1}<span class="rail-on" aria-hidden="true"></span>{/if}
+          {#if index < kids.length - 1 || done}<span
+              class="rail-on"
+              class:into-done={index === kids.length - 1}
+              aria-hidden="true"
+            ></span>{/if}
           <button
             class="row kid-row"
             tabindex="-1"
@@ -2954,7 +2959,7 @@
           </span>
           {@render sessionMenuFor(`session:${kid.key}`)}
         </div>
-        {@render subagents(kid, true, index < kids.length - 1, false)}
+        {@render subagents(kid, true, index < kids.length - 1 || done, false, index === kids.length - 1 && done)}
       {/each}
     </div>
   {/if}
@@ -3416,27 +3421,40 @@
 <!-- One entry under a project: a session with its subagents and the
      sessions it started, or a past session. -->
 {#snippet entryRows(path: string, entry: Entry, tucked: boolean)}
+  {@const done = finishedUnder(entry)}
+  {@const kids = entry.kind === "session" && !isCollapsed(entry.session) ? childrenOf(entry.session) : []}
+  {@const subs = entry.kind === "session" ? (subGroups.get(entry.session.key) ?? []) : []}
   {#if entry.kind === "session"}
     {@render sessionRow(entry.session, tucked)}
-    {@render subagents(entry.session, false, false, childrenOf(entry.session).length > 0 && !isCollapsed(entry.session))}
+    {@render subagents(entry.session, false, false, kids.length > 0, done.length > 0)}
     {@render rail(entry.session)}
   {:else}
     {@render pastRow(path, entry.transcript)}
   {/if}
-  {@const done = finishedUnder(entry)}
   {#if done.length}
     {@const fold = `done:${entry.id}`}
-    <div class="finished">
-      <button class="fold tail" tabindex="-1" class:cursor={current === fold} data-row={fold}
+    <!-- The line into these rows starts where what stands above them
+         leaves off: the session's own dot, or the rail of its subagents
+         or of the sessions it started. -->
+    <div
+      class="finished"
+      class:from-dot={kids.length === 0 && subs.length === 0}
+      class:after-subs={kids.length === 0 && subs.length > 0}
+      class:after-kids={kids.length > 0}
+    >
+      <button class="fold tail done-fold" tabindex="-1" class:cursor={current === fold} data-row={fold}
         data-testid="finished-fold" aria-expanded={!!opened[fold]} onclick={() => toggle(fold)}>
+        <span class="rail-in" aria-hidden="true"></span>
         {@render chevron(!!opened[fold])}
         <span class="fold-text">Done · {done.length}</span>
       </button>
       {#if opened[fold]}
-        {#each done as child}
+        {#each done as child, index}
           {@const id = `${fold}:${child.id}`}
-          <button class="fold tail" tabindex="-1" class:cursor={current === id} data-row={id}
+          <button class="fold tail done-child" tabindex="-1" class:cursor={current === id} data-row={id}
             data-testid="finished-session" onclick={() => openFinished(child)}>
+            <span class="rail-in" aria-hidden="true"></span>
+            {#if index < done.length - 1}<span class="rail-on" aria-hidden="true"></span>{/if}
             <span class="dot"></span>
             <span class="fold-text">{child.label}</span>
           </button>
@@ -5044,7 +5062,99 @@
      its quiet rows and its earlier sessions, in the quieter hand: laid
      out in a session row's columns, the glyph centred under the dots and
      the words where the names start. */
-  .finished { margin-left: calc(var(--dot) + 17px); }
+  /* The finished sessions a session started. The rail that leads into
+     their count is the one into a started session, and the count's chevron
+     and words stand in a started session's dot and name columns. Open,
+     they hang on a rail of their own from the chevron, one step further
+     in. The lengths here are from the pane's edge, less the indent of the
+     rows' own box. */
+  .finished {
+    --indent: calc(var(--dot) + 17px);
+    --into: calc(var(--row-inset) + var(--row-pad-x) + var(--dot) / 2 - 0.5px);
+    --from: calc(var(--into) + var(--dot) / 2 + 14.5px);
+    margin-left: var(--indent);
+  }
+
+  .finished .fold.tail {
+    position: relative;
+    align-items: center;
+  }
+
+  .finished .fold.tail.done-fold {
+    --rail-x: calc(var(--into) - var(--indent));
+    grid-template-columns: 14px minmax(0, 1fr);
+    column-gap: calc(var(--dot) / 2 + 1px);
+    padding-left: calc(var(--from) - 6.5px - var(--indent));
+  }
+
+  .finished .fold.tail.done-fold .chev {
+    margin: 0;
+  }
+
+  .finished .fold.tail.done-child {
+    --rail-x: calc(var(--from) - var(--indent));
+    grid-template-columns: var(--dot) minmax(0, 1fr);
+    column-gap: 8px;
+    padding-left: calc(var(--from) + 15px - var(--indent));
+  }
+
+  /* The first of them reaches up to where a dot in the chevron's place
+     would end. */
+  .finished .fold.tail.done-child:nth-of-type(2) {
+    --rail-reach: calc(var(--row-pad-y) + var(--fold-size) * 0.75 - var(--dot) / 2);
+  }
+
+  .finished .fold.tail.done-child:nth-of-type(2) .rail-on,
+  .finished .fold.tail.done-child:nth-of-type(2) .rail-in {
+    top: calc(-1 * var(--rail-reach));
+  }
+
+  .finished .fold.tail.done-child:nth-of-type(2) .rail-in {
+    height: calc(50% + var(--rail-reach));
+  }
+
+  /* The rail into the count crosses the gap below what stands above it. */
+  .finished.after-subs .done-fold .rail-in {
+    top: -1px;
+    height: calc(50% + 1px);
+  }
+
+  .finished.after-kids .done-fold .rail-in {
+    top: -3px;
+    height: calc(50% + 3px);
+  }
+
+  /* With nothing hanging in between, the rail starts in the session's own
+     row, under its dot. */
+  .session:has(+ :global(.finished.from-dot))::after {
+    content: "";
+    position: absolute;
+    top: calc(50% + var(--dot) / 2);
+    bottom: 0;
+    left: calc(var(--row-pad-x) + var(--dot) / 2 - 0.5px);
+    border-left: 1px solid var(--rule-strong);
+    pointer-events: none;
+  }
+
+  .session:has(> .row.two):has(+ :global(.finished.from-dot))::after {
+    top: calc(var(--row-pad-y) + var(--row-size) * 0.75 + var(--dot) / 2);
+  }
+
+  /* The keyboard's bar stands where it does on a session's row, clear of
+     the rails. */
+  .nav:focus-within .finished .fold.tail.cursor::before {
+    left: calc(var(--row-inset) + 3px - var(--indent));
+  }
+
+  /* The narrow column hides the count, so no rail leads to it. */
+  .nav.folded .into-done,
+  .nav.folded .session:has(+ :global(.finished.from-dot))::after {
+    display: none;
+  }
+
+  .nav.folded .rail-in:has(+ .into-done) {
+    clip-path: none;
+  }
 
   .fold.tail {
     display: grid;
@@ -5127,20 +5237,35 @@
     border-bottom-left-radius: var(--radius-sm);
   }
 
+  .kid.first .rail-on,
   .kid.first .rail-in {
     top: calc(-1 * var(--rail-reach));
+  }
+
+  .kid.first .rail-in {
     height: calc(50% + var(--rail-reach));
   }
 
+  /* A line that goes on past a row is straight through the whole of it.
+     Its colour may be see-through, so the corner gives up the column they
+     share. Its foot has room below, since a row may end between pixels. */
   .rail-on {
-    top: 50%;
+    top: 0;
     bottom: 0;
+  }
+
+  .rail-in:has(+ .rail-on) {
+    clip-path: inset(0 0 -1px 1px);
   }
 
   /* Rows hang right under a session's subagents and carry on the rail
      theirs come down, across the gap below them. */
+  .kids.after-subs .kid.first .rail-on,
   .kids.after-subs .kid.first .rail-in {
     top: -1px;
+  }
+
+  .kids.after-subs .kid.first .rail-in {
     height: calc(50% + 1px);
   }
 
@@ -5159,8 +5284,12 @@
     --rail-reach: calc(3px + var(--fold-size) * 0.75 - var(--dot) / 2);
   }
 
+  .sub.first .rail-on,
   .sub.first .rail-in {
     top: calc(-1 * var(--rail-reach));
+  }
+
+  .sub.first .rail-in {
     height: calc(50% + var(--rail-reach));
   }
 

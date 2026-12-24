@@ -115,7 +115,7 @@ test("a save failure names only the new attachment and clears on success", async
   stop();
 });
 
-test("a new image takes the room of the oldest images of sessions a connected computer no longer lists", async () => {
+test("a new image takes the room of the oldest images of sessions a connected computer has long not listed", async () => {
   const fake = fakePhone();
   let sealed: string | null = null;
   fake.phone.outgoing = async (words?: string) => {
@@ -135,7 +135,7 @@ test("a new image takes the room of the oldest images of sessions a connected co
   });
   const saved = { text: "", images: [], missingImages: false, unsent: [], doubts: [] };
   const newer = "22222222-2222-4222-8222-222222222222";
-  outboxOf("m", "gone").restore(fake.phone, { ...saved, machine: "m", token: "gone", images: pictures("draft", 3), addedAt: 20,
+  outboxOf("m", "gone").restore(fake.phone, { ...saved, machine: "m", token: "gone", images: pictures("draft", 3), addedAt: 20, unlistedSince: 1,
     unsent: [waiting(ID, 10, "oldest"), waiting(newer, 30, "newest")] });
   outboxOf("m", "listed").restore(fake.phone, { ...saved, machine: "m", token: "listed", images: pictures("listed", 3), addedAt: 1 });
   outboxOf("away", "s").restore(fake.phone, { ...saved, machine: "away", token: "s", images: pictures("away", 4), addedAt: 1 });
@@ -172,5 +172,58 @@ test("a new image takes the room of the oldest images of sessions a connected co
   // Someone else's captionless picture is not this one.
   back.reconcile([], { waiting: [], history: { cut: false, items: [{ at: 1, event: { type: "message", message: "item-1", text: "", images: [], state: "sent", error: null } }] } as never });
   expect(back.unsent.map(item => item.id)).toContain(ID);
+  stop();
+});
+
+// Issue #1038.
+test("a session only just off the list keeps its images, also as its computer quits", async () => {
+  const DAY = 24 * 60 * 60_000;
+  const fake = fakePhone();
+  let sealed: string | null = null;
+  fake.phone.outgoing = async (words?: string) => {
+    if (words === undefined) return sealed;
+    sealed = words;
+    return null;
+  };
+  const row = (token: string) => ({ machine: "m", token, held: true }) as SessionsList["sessions"][number];
+  const live = writable<SessionsList>({ ...UP, sessions: [row("open"), row("closed")] });
+  const list = fromStore(live);
+  let stop = followOutgoing(fake.phone, () => list.current);
+  await vi.advanceTimersByTimeAsync(0);
+  const image = { mediaType: "image/png", data: "AAAA" };
+  outboxOf("m", "closed").draft("", Array(12).fill(image));
+  const fits = () => outboxOf("m", "open").withdrawing({ id: "taken back", text: "", images: [image], sender: null });
+  /** The clock moves on, and with it one look at the computers. */
+  const pass = async (days: number) => {
+    vi.setSystemTime(Date.now() + days * DAY);
+    await vi.advanceTimersByTimeAsync(20_000);
+  };
+  const tell = async (sessions: SessionsList["sessions"], days: number) => {
+    live.set({ ...UP, sessions });
+    flushSync();
+    await pass(days);
+  };
+
+  // It lists none for as long as it quits, which says nothing of any.
+  await tell([], 8);
+  expect(fits()).toBe(false);
+  await tell([row("open")], 6);
+  expect(fits()).toBe(false);
+  // Listed again, the week begins again.
+  await tell([row("open"), row("closed")], 0);
+  await tell([row("open")], 6);
+  expect(fits()).toBe(false);
+  expect(outboxOf("m", "closed").images).toHaveLength(12);
+
+  // The week goes on through a restart.
+  stop();
+  await vi.advanceTimersByTimeAsync(0);
+  clearOutboxes();
+  stop = followOutgoing(fake.phone, () => list.current);
+  await vi.advanceTimersByTimeAsync(0);
+  await pass(2);
+  expect(outboxOf("m", "closed").images).toHaveLength(12);
+  expect(fits()).toBe(true);
+  expect(outboxOf("m", "closed").images).toEqual([]);
   stop();
 });

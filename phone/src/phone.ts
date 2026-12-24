@@ -170,6 +170,9 @@ export const LOCKED = "Chord is locked.";
 /** What it answers when the session runs no process. */
 export const NOT_RUNNING = "The session is not running.";
 
+/** What it answers when the session is neither listed nor was opened. */
+export const NOT_OPEN = "That conversation is not open.";
+
 /** What it answers when its session's machine is not open. */
 export const AWAY = "The machine is not reachable.";
 
@@ -286,23 +289,56 @@ export interface AccountSettings {
 }
 
 /** How a message stands in the account's mailbox, or why the account did
-    not say: the message cannot be left there, the account was not reached,
-    or it cannot take it now. */
-export type MailState = "waiting" | "taken" | "taken-back" | "refused" | "expired" | "computer-gone" | "unfit" | "offline" | "busy";
-export interface MailStand { state: MailState; sessionGone: boolean }
+    not say: an image of the message can't be read on the phone, so no agent
+    gets it, the computer was removed, before the account had the message or
+    maybe after, the message cannot be left there, the account was not reached, or
+    it cannot take it now. */
+export type MailState = "waiting" | "taken" | "taken-back" | "refused" | "expired" | "computer-gone" | "computer-gone-unsure" | "unreadable" | "unfit" | "offline" | "busy";
+export interface MailStand {
+  state: MailState;
+  /** When the account drops one that waits, in milliseconds by the phone's
+      clock. */
+  expires?: number;
+  sessionGone: boolean;
+  /** The computer refused it since its session moved, to the machine `to`
+      where it said which. */
+  moved?: { to: string | null };
+  /** The computer refused it since it could not read it. */
+  unreadable?: boolean;
+  /** It was an answer, and the request it was for was over. */
+  requestOver?: boolean;
+}
+
+/** Whether a message may be sent on to a computer: the account holds
+    messages for it, holds none for it, does not have it, or can't tell
+    now. */
+export type MailOnward = "collects" | "collects-none" | "gone" | "later";
+
+/** An answer for a request as it was put: `asked` is the request's mark. */
+export type MailAnswer = { request: string; run: string; instance: string; asked: string } &
+  ({ choice: import("./core").PermissionChoice; message?: string } | { answers: string[][] | null });
 
 /** What the page asks of the mailbox. Sealing answers what the computer
-    knows the message by, or null where it cannot be left. A deposit and a
-    take-back answer a state, also while the app is locked. */
+    knows the message by, or null where it cannot be left; `was` is the
+    refused message the words were in before, and `answer` what an answer says,
+    which has no text. A deposit and a take-back
+    answer a state, also while the app is locked. `said` answers the state
+    the account last gave of each message as it was left there or taken back,
+    also while the app was closed, and asks the account nothing. `sent`
+    answers how many images of a message the account has while it is being
+    left there, as `{ sent, of }`, and else null. `sealed`
+    answers which of the messages the phone's disk has any trace of, or null
+    where it can't be read. */
 export type MailAsk =
-  | { ask: "leaves"; machine: string }
-  | { ask: "seal"; machine: string; token: string; message: string; text: string; written: number; at: string; after: string | null }
-  | { ask: "deposit" | "takeBack"; message: string }
-  | { ask: "stands" | "forget"; messages: string[] }
+  | { ask: "leaves"; machine: string; images?: boolean }
+  | { ask: "seal"; machine: string; token: string; message: string; text: string; written: number; at: string; after: string | null; was?: string; answer?: MailAnswer; images?: readonly import("./core").IntegratedImage[] }
+  | { ask: "onward"; machine: string; images?: boolean }
+  | { ask: "deposit" | "takeBack" | "sent"; message: string }
+  | { ask: "stands" | "said" | "sealed" | "forget"; messages: string[] }
   | { ask: "orphans"; messages: string[]; gone: string[] };
 
 /** A message sealed on this phone that the saved words do not hold. */
-export interface MailOrphan { machine: string; token: string; message: string; text: string; from: string; written: number }
+export interface MailOrphan { machine: string; token: string; message: string; text: string; from: string; written: number; was?: string | null; answer?: MailAnswer | null; images?: import("./core").IntegratedImage[]; missingImages?: boolean }
 
 export interface Phone {
   /** Absent where messages are only sent directly. */

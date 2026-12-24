@@ -13,7 +13,7 @@
    * The conversation stays followed while the app is locked over it, and
    * catches up once the screen is back.
    */
-  import { setContext, untrack } from "svelte";
+  import { onDestroy, setContext, untrack } from "svelte";
   import { innerWidth } from "svelte/reactivity/window";
   import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
@@ -27,8 +27,10 @@
   import SessionMenu from "../components/SessionMenu.svelte";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
+  import AnswerCard from "../components/AnswerCard.svelte";
   import StepsBox from "../components/StepsBox.svelte";
-  import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
+  import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, SESSION_MOVED, UNREADABLE, outboxOf, outgoing, type Standing, type Unsent } from "../outbox.svelte";
+  import type { Unused } from "../answers.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
   import { core } from "../core";
   import { phone } from "../phone";
@@ -142,14 +144,15 @@
       const { id } = pending;
       actions.set(id, {
         reason: failureReason(pending),
-        ...(pending.error === CANT_TELL ? { again: "Send again" } : {}),
+        ...(pending.error === CANT_TELL && !pending.machineGone ? { again: "Send again" } : {}),
         retry: () => talk?.retryMessage(id),
         // Sent again, it would only end the same way.
-        ...(pending.error === EXPIRED ? { again: "Put back in the composer", retry: () => putBack(id) }
-          : pending.error === SESSION_GONE || pending.error === COMPUTER_GONE
-            ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) } : {}),
+        ...(pending.error === EXPIRED || pending.error === UNREADABLE ? { again: "Put back in the composer", retry: () => putBack(id) }
+          : pending.error === SESSION_GONE || pending.error === COMPUTER_GONE || pending.machineGone
+            ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) }
+          : pending.error === SESSION_MOVED ? movedAction(pending) : {}),
         // Back in the composer it is gone from here too.
-        ...(pending.error === EXPIRED ? {} : { remove: () => talk?.removeMessage(id) }),
+        ...(pending.error === EXPIRED || pending.error === UNREADABLE ? {} : { remove: () => talk?.removeMessage(id) }),
       });
     }
     return actions;
@@ -160,11 +163,27 @@
     if (message) talk?.putBack(message);
   }
 
+  /** The computer that has the session now, where the account lists it. */
+  function movedTo(pending: Unsent) {
+    const to = pending.movedTo ?? following.list?.sessions.find((row) => row.token === token && row.machine !== machine)?.machine;
+    return following.list?.machines.find((row) => row.device === to);
+  }
+
+  function movedAction(pending: Unsent) {
+    const to = movedTo(pending);
+    return to === undefined || pending.movedOut
+      ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) }
+      : { again: "Send it there", retry: () => outbox.sendThere(phone(), pending.id, to.device) };
+  }
+
   function failureReason(pending: Unsent) {
     return pending.error === MAY_ARRIVE ? MAY_ARRIVE
       : pending.error === SESSION_GONE ? `Not sent. This session was deleted on ${place}.`
-      : pending.error === EXPIRED ? `Not sent. ${place} was away for 30 days.`
+      : pending.error === SESSION_MOVED ? `Not sent. The session moved to ${machineName(movedTo(pending))}.`
+      : pending.error === EXPIRED ? `Not sent. It waited 3 days for ${place}.`
       : pending.error === COMPUTER_GONE ? `Not sent. ${place} was removed from your account.`
+      : pending.error === UNREADABLE ? "Not sent. An image could not be read."
+      : pending.machineGone ? `${place} was removed from your account. Chord can’t tell whether ${agent} read this message.`
       : pending.error === CANT_TELL ? `${place} can’t tell whether ${agent} read it.`
       : pending.missingImages ? pending.released ? MADE_ROOM : NO_IMAGE
       : pending.error === "Not confirmed by the agent. It may still arrive." ? pending.error
@@ -194,30 +213,62 @@
       : `On ${place}`;
   }
 
+  /** The time, while something waits to get to the computer. */
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!outbox.waits) return;
+    const tick = () => { now = Date.now(); };
+    tick();
+    const timer = setInterval(tick, 30_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  });
+
+  /** When what waited for a day is dropped, and what would keep it from
+      that. */
+  function dropsLine(at: string | null, { offline }: { offline?: boolean } = {}) {
+    return at === null ? null
+      : `Dropped ${at} if ${offline ? "still offline" : away ? `${place} stays away` : `${place} doesn’t take it`}`;
+  }
+
   function standing(id: string) {
     const waits = conversation?.messages[id]?.waits;
-    const at = outbox.standing(id);
+    const at = outbox.standing(id, now);
     if (at === null) return waits === undefined ? null : { icon: "checks", text: onComputer(waits), take: !conversation?.messages[id]?.sender, send: false };
+    return standingLine(at, waits);
+  }
+
+  function sendingImages(images: Standing["images"]) {
+    return images && images.of > 1 && images.sent > 0 ? `Sending, ${images.sent} of ${images.of} images` : "Sending";
+  }
+
+  function standingLine(at: Standing, waits?: Message["waits"]) {
     const { take } = at;
     switch (at.at) {
-      case "sending": return { icon: "ring", text: take && away ? `Goes when ${place} is back` : "Sending", take, send: false };
+      case "sending": return { icon: "ring", text: at.images !== undefined ? sendingImages(at.images) : take && away ? `Goes when ${place} is back` : "Sending", take, send: false };
       case "offline": return { icon: "phone", text: "Waits for internet", take, send: false };
       case "account": return { icon: "check", text: away ? `Sent, waits for ${place}` : "Sent", take, send: false };
       case "away": return { icon: "check", text: `Sent, waits for ${place}`, take, send: false };
       case "computer": return { icon: "checks", text: onComputer(waits), take, send: waits === undefined && !away && conversation?.turn != null && !conversation.open.length };
       case "back": return { icon: "ring", text: "Taking back", take, send: false };
       case "unsure": return { icon: "ring", text: "Not known if it was stopped", take, send: false };
+      case "onward": return { icon: "ring", text: `Goes on to ${machineName(following.list?.machines.find((row) => row.device === at.machine))}`, take, send: false };
+      case "unseen": return { icon: "ring", text: `Not known if ${place} got it`, take, send: false };
       case "late": return { icon: "checks", text: `${agent} had already read it`, take, send: false, read: true };
     }
   }
   const waiting = $derived({
     standing,
+    drops: (id: string) => dropsLine(outbox.drops(id, now), outbox.unsent.find((message) => message.id === id)?.mail),
     sendNow: () => void talk?.sendNow().catch(() => {}),
     remove: (id: string) => outbox.unsent.some(item => item.id === id && item.state === "waiting" && !item.heldBefore)
       ? () => talk?.removeMessage(id) : null,
     // One the agent took already stays in the thread.
     takeBack: (message: Message) => {
-      if (outbox.unsent.some((unsent) => unsent.id === message.id && !unsent.mail && unsent.state === "waiting" && !unsent.doubtful && !unsent.heldBefore)) talk?.putBack(message);
+      if (outbox.unsent.some((unsent) => unsent.id === message.id && !unsent.mail && unsent.state === "waiting" && !unsent.doubtful && !unsent.unsaid && !unsent.heldBefore)) talk?.putBack(message);
       else void talk?.takeBack(message).catch(() => {});
     },
     lineFor: (id: string) => outbox.unsent.some((message) => message.id === id && message.state === "waiting" && !message.heldBefore)
@@ -231,9 +282,33 @@
     takeChord: "",
   });
 
+  /** The requests with an answer that is not with the computer in a moment,
+      and those that wait for one. */
+  const answered = $derived(conversation?.open.flatMap(({ asked }) => {
+    const answer = outbox.answers.to(asked);
+    return answer === null || outbox.answers.going(answer) ? [] : [answer];
+  }) ?? []);
+  const toAnswer = $derived(conversation?.open.filter(({ asked }) => !answered.some((answer) => answer.request === asked.request)) ?? []);
+
+  /** An answer that was not used, in a line that asks for nothing. */
+  function unusedLine({ label, why, gone }: Unused) {
+    switch (why) {
+      case "late": return `Your answer, ${label}, came too late and was not used.`;
+      case "expired": return `Your answer, ${label}, was not used. It waited 3 days for ${place}.`;
+      case "computer-gone": return `Your answer, ${label}, was not used. ${place} was removed from your account.`;
+      case "session-gone": return `Your answer, ${label}, was not used. This session was deleted on ${place}.`;
+      case "moved": return `Your answer, ${label}, was not used. The session moved to another computer.`;
+      case "unknown": return gone ? `${place} was removed from your account. Chord can’t tell whether your answer, ${label}, was used.`
+        : `${place} can’t tell whether your answer, ${label}, was used.`;
+      case "used": return `Your answer, ${label}, had already been used.`;
+    }
+  }
+  // It stays until the user leaves the conversation or writes again.
+  onDestroy(() => { if (conversation !== null) outbox.answers.seen(); });
+
   let chosen = $state<string | null>(null);
   const target = $derived(notice?.request && !focused ? notice.request : null);
-  const asked = $derived(target ? conversation?.open.find(ask => ask.request === target) ?? null : conversation?.open.find((ask) => ask.request === chosen) ?? conversation?.open.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? conversation?.open[0] ?? null);
+  const asked = $derived(target ? toAnswer.find(ask => ask.request === target) ?? null : toAnswer.find((ask) => ask.request === chosen) ?? toAnswer.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? toAnswer[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
 
   let card = $state<HTMLElement | null>(null);
@@ -252,6 +327,9 @@
     stepsBox?.release();
     back();
   }
+  /** An answer waits in the account while the computer is away. */
+  const leaves = $derived(outbox.leaves && asked?.asked.mark !== undefined && talk?.instance != null);
+  const secretAway = $derived(away && leaves && asked?.asked.type === "questionAsked" && asked.asked.questions.some((question) => question.secret));
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
   $effect(() => followPresence(phone(), machine, token, () => {
     if (!reachable || failed || !talk?.followed || !conversation || terminal || where?.notifications === false) return null;
@@ -272,6 +350,7 @@
     void talk?.run;
     void talk?.instance;
     void asked?.request;
+    void asked?.asked.mark;
     settled = false;
     const timer = setTimeout(() => { settled = true; }, SETTLE);
     return () => clearTimeout(timer);
@@ -379,6 +458,16 @@
         </div>
       {/if}
       <StepsBox bind:this={stepsBox} {steps} onGone={toCard} />
+      {#if answered.length > 0}
+        <div class="answers">
+          {#each answered as answer (answer.id)}
+            <AnswerCard {answer} {conversation} line={standingLine(outbox.answers.standing(answer, now))} drops={dropsLine(outbox.answers.drops(answer, now), answer.mail)} onChange={() => outbox.answers.change(answer.id)} />
+          {/each}
+        </div>
+      {/if}
+      {#each outbox.answers.unused as unused (unused.id)}
+        <p class="gone-by" role="status" data-testid="answer-unused">{unusedLine(unused)}</p>
+      {/each}
       {#if asked !== null && onlyThere}
         <div class="dock">
           <div class="ask" data-testid="answer-there">
@@ -387,11 +476,12 @@
           </div>
         </div>
       {:else if asked !== null}
+        {#if secretAway}<p class="note" data-testid="secret-away">A secret answer is never left in your account. Answer when {place} is back.</p>{/if}
         <div class="dock" use:focusRequest data-testid="conversation-ask">
-          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && (reachable || restoring) && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
+          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && (reachable || restoring || leaves) && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if toAnswer.length > 1}<span>{toAnswer.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
 
         </div>
-      {:else}
+      {:else if answered.length === 0}
         <Composer
           {conversation}
           {agent}
@@ -610,6 +700,24 @@
 
   .note.error {
     color: var(--del);
+  }
+
+  .gone-by {
+    flex: none;
+    margin: 0 10px 10px;
+    font-size: 13.5px;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .answers {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 10px 10px;
   }
 
   .dock {

@@ -199,7 +199,9 @@ export function ownFor(project: string): Session[] {
   );
 }
 
-export type FinishedChild = { id: string; at: number; label: string } &
+/** A child's name is read as it is drawn: a starter can have a thousand of
+    them behind a fold that is closed. */
+export type FinishedChild = { id: string; at: number; readonly label: string } &
   ({ session: Session } | { path: string; transcript: HistoryEntry });
 
 /** A starter can have children in several projects and on several machines.
@@ -217,14 +219,14 @@ const finished = $derived.by(() => {
     if (parent && !isChatsFolder(parent.project)) continue;
     const owner = rowStarter(row);
     if (owner) add(owner, {
-      id: row.key, at: lastActive(row), label: shownName(row), session: row,
+      id: row.key, at: lastActive(row), get label() { return shownName(row); }, session: row,
     });
   }
   for (const path of Object.keys(sessions.history)) {
     for (const transcript of everyPast(path)) {
       const owner = pastStarter(path, transcript.id);
       if (owner) add(owner, {
-        id: transcript.id, at: turnAt(transcript), label: historyLabel(transcript), path, transcript,
+        id: transcript.id, at: turnAt(transcript), get label() { return historyLabel(transcript); }, path, transcript,
       });
     }
   }

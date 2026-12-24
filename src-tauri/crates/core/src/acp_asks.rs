@@ -119,8 +119,8 @@ pub(super) fn options(options: &Value, label: &str) -> Result<Options, &'static 
         offers.push(Offer {
             choice: Choice::AllowAlways,
             remembers: Some(match name.as_deref().filter(|name| !name.is_empty()) {
-                Some(name) => format!("{name}, as {label} keeps it"),
-                None => format!("this, as {label} keeps it"),
+                Some(name) => format!("{name}, as {label}{}", Offer::AGENT_KEEPS),
+                None => format!("this, as {label}{}", Offer::AGENT_KEEPS),
             }),
             message: false,
         });

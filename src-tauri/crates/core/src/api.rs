@@ -22,6 +22,8 @@ use crate::pty::Sessions;
 use crate::watch::Watchers;
 use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 
+#[path = "api_answers.rs"]
+pub(crate) mod answers;
 #[path = "api_goal_seat.rs"]
 mod goal_seat;
 #[path = "api_moving.rs"]
@@ -173,6 +175,8 @@ pub struct Core {
     old_agents: Arc<taken_in::OldAgents>,
     /// What collects the messages phones leave in the account.
     pub(crate) mailbox: std::sync::OnceLock<Arc<crate::mailbox::Mailbox>>,
+    /// The ids this process is served by, see [`Core::serves_as`].
+    instances: Mutex<std::collections::HashSet<String>>,
     pub watchers: Arc<Watchers>,
     pub sink: Arc<dyn Sink>,
     home: Option<PathBuf>,
@@ -708,6 +712,9 @@ impl Core {
             not(target_env = "musl")
         ))]
         if let Some(account) = &account {
+            if let Some(taken) = &integrated.taken {
+                account.moves_messages_of(taken);
+            }
             let sessions = Arc::downgrade(&integrated);
             account.on_went_elsewhere(move |conversation| {
                 if let Some(sessions) = sessions.upgrade() {
@@ -761,6 +768,7 @@ impl Core {
             runs,
             old_agents: Arc::default(),
             mailbox: Default::default(),
+            instances: Default::default(),
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
             running: Arc::default(),
@@ -2933,7 +2941,7 @@ impl Core {
 
     /// The machine the session `token` went on on, where it went on on
     /// another one: it starts there, not here, until it is brought back.
-    fn continues_on(&self, token: &str) -> Option<String> {
+    pub(crate) fn continues_on(&self, token: &str) -> Option<String> {
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
             not(target_env = "musl")
@@ -2945,6 +2953,31 @@ impl Core {
         }
         let _ = token;
         None
+    }
+
+    /// Where the session `token` goes on, for a message that waits for it in
+    /// the account.
+    pub(crate) fn went_on(&self, token: &str) -> crate::mailbox::WentOn {
+        use crate::mailbox::WentOn;
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows", target_os = "linux"),
+            not(target_env = "musl")
+        ))]
+        if let Some(away) = self
+            .account
+            .as_ref()
+            .and_then(|account| account.moved_away(token))
+        {
+            let claim_waits =
+                || (self.home()).is_some_and(|home| crate::held_moves::claim_waits(home, token));
+            return if self.held_for_move(token).is_some() || claim_waits() {
+                WentOn::Unsettled
+            } else {
+                WentOn::To(away.machine_id.parse().ok())
+            };
+        }
+        let _ = token;
+        WentOn::Here
     }
 
     /// Whether a session with this token runs here or is being started, as
@@ -4440,25 +4473,51 @@ impl Core {
             &crate::integrated::Control::McpApp { token, action },
         )
     }
-    /// Answers a permission request the session asked.
+    /// Answers a permission request the session asked. With `mark`, only
+    /// the request put with it takes the answer.
     pub fn integrated_answer(
         &self,
         id: &str,
         request: &str,
         choice: crate::integrated::Choice,
         message: Option<&str>,
+        mark: Option<&str>,
     ) -> Result<(), String> {
+        if let Some(mark) = mark {
+            return self.integrated_answer_put(
+                id,
+                &answers::Sent {
+                    request,
+                    given: crate::integrated::Given::Choice(choice, message),
+                    mark,
+                    signed: None,
+                },
+            );
+        }
         self.goes_on_here(id)?;
         crate::integrated::answer(&self.integrated, id, request, choice, message)
     }
 
-    /// Answers a question the session asked; None declines.
+    /// Answers a question the session asked; None declines. `mark` as in
+    /// [`Core::integrated_answer`].
     pub fn integrated_reply(
         &self,
         id: &str,
         request: &str,
         answers: Option<&[Vec<String>]>,
+        mark: Option<&str>,
     ) -> Result<(), String> {
+        if let Some(mark) = mark {
+            return self.integrated_answer_put(
+                id,
+                &answers::Sent {
+                    request,
+                    given: crate::integrated::Given::Answers(answers),
+                    mark,
+                    signed: None,
+                },
+            );
+        }
         self.goes_on_here(id)?;
         crate::integrated::reply(&self.integrated, id, request, answers)
     }
@@ -7730,6 +7789,7 @@ pub(crate) mod tests {
             runs,
             old_agents: Arc::default(),
             mailbox: Default::default(),
+            instances: Default::default(),
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),
             running: Arc::default(),
@@ -14199,7 +14259,7 @@ pub(crate) mod tests {
                     out.push_str(&format!(
                         "{id} records {} given {}\n",
                         shown(&ctx.dir),
-                        ctx.given.as_deref().map_or("none".into(), &shown)
+                        ctx.given.as_deref().map_or("none".into(), shown)
                     ));
                 }
                 if let Some(dir) = core.limits_dir(id, given, &vars) {
@@ -17340,6 +17400,7 @@ pub(crate) mod tests {
                     optional: false,
                 }],
                 before_restart: false,
+                mark: None,
             };
         }
         let offer = |choice| Offer {
@@ -17362,6 +17423,7 @@ pub(crate) mod tests {
             page: None,
             review: None,
             before_restart: false,
+            mark: None,
         }
     }
 

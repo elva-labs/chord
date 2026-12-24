@@ -471,6 +471,7 @@ fn permission(before_restart: bool) -> Event {
         choices: vec![],
         page: None,
         before_restart,
+        mark: None,
     }
 }
 
@@ -484,6 +485,7 @@ fn an_outside_start_notifies_the_phone_in_its_own_conversation() {
             parent: None,
             questions: vec![],
             before_restart: false,
+            mark: None,
         },
         permission(false),
         Event::TurnEnded {
@@ -545,6 +547,7 @@ fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once(
         parent: None,
         questions: Vec::<Question>::new(),
         before_restart: false,
+        mark: None,
     });
     assert_eq!(count(&host), 0);
     for before_restart in [false, false, true] {
@@ -714,6 +717,7 @@ fn message_ownership_is_decided_when_taken_and_ends_with_the_turn() {
         parent: None,
         questions: vec![],
         before_restart: false,
+        mark: None,
     });
     assert_eq!(count(&host), 0);
     end();

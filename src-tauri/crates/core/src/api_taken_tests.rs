@@ -16,7 +16,9 @@ const MINUTE: u64 = 60_000;
 /// project's folder, and says it took a message where `takes` is there. Where
 /// `busy` is there too the message begins a turn that lasts, with nothing
 /// read, until that is gone. Where `queues` is there as it starts, it queues
-/// what it is sent meanwhile and gives it back when asked. Its history is what the test wrote to
+/// what it is sent meanwhile and gives it back when asked. It says what is in
+/// `asks` as it starts, and what is in `next` once a permission is answered.
+/// Its history is what the test wrote to
 /// `history.json` there, or to one named after the conversation: `[id, text,
 /// at]` each, null where it is cut, and unreadable where the file is absent.
 struct Keeper;
@@ -40,6 +42,7 @@ impl crate::integrated::Protocol for Keeper {
         command.current_dir(launch.project).args([
             "-c",
             r#"echo "ready c-1"
+            [ -f asks ] && cat asks
             while read -r line; do
                 printf '%s\n' "$line" >> given
                 set -- $line
@@ -47,7 +50,8 @@ impl crate::integrated::Protocol for Keeper {
                     echo "start $2"
                     while [ -f busy ]; do sleep 0.02; done
                     echo end
-                elif [ "$1" = send ] && [ -f takes ]; then echo "took $2"; fi
+                elif [ "$1" = send ] && [ -f takes ]; then echo "took $2"
+                elif [ "$1" = answer ] && [ -f next ]; then cat next; rm next; fi
             done"#,
         ]);
         Ok(Prepared {
@@ -751,6 +755,58 @@ fn an_old_agent_that_ends_later_has_its_message_handed_over_with_nobody_asking()
 }
 
 #[test]
+fn a_message_an_old_agent_that_hangs_was_handed_is_unknown_after_hours() {
+    let place = Place::new("taken-hangs");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let before = place.core();
+    let old = start(&before);
+    sends(&before, &old, M1, Some(now())).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    let core = Arc::new(place.core());
+    core.knows_itself();
+    let id = start(&core);
+    taken(&core).handed_earlier(M1, HANGS / 2);
+    assert_eq!(state(&core, M1), Some(State::Handing));
+    assert_eq!(core.old_agents.watching(), 1);
+    taken(&core).handed_earlier(M1, HANGS);
+    // Nobody asks: the look in the background tells the conversation.
+    let told = || {
+        let now = crate::integrated::snapshot(&core.integrated, &id).unwrap();
+        now.messages.iter().any(|event| {
+            matches!(event, Event::Message {
+                message, state: MessageState::Dropped, error: Some(error), ..
+            } if message == M1 && error == UNKNOWN)
+        })
+    };
+    assert!(until(told));
+    assert!(until(|| core.old_agents.watching() == 0));
+    assert_eq!(state(&core, M1), Some(State::Unknown));
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+    stop(&before, &old);
+}
+
+#[test]
+fn a_message_on_its_way_always_says_since_when_and_is_not_overdue_before() {
+    let place = Place::new("taken-handed");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let before = place.core();
+    let old = start(&before);
+    let since = now();
+    sends(&before, &old, M1, Some(since)).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    let mut row = taken(&before).row(M1).unwrap().unwrap();
+    assert_eq!(row.state, State::Handing);
+    assert!(row.handed.is_some_and(|handed| handed >= since));
+    assert!(!overdue(&row));
+    row.handed = None;
+    assert!(!overdue(&row));
+    stop(&before, &old);
+}
+
+#[test]
 fn watching_an_old_agent_ends_with_the_app() {
     let place = Place::new("taken-watch-ends");
     std::fs::remove_file(place.project.join("takes")).unwrap();
@@ -1145,3 +1201,80 @@ fn a_session_going_back_takes_no_message_in_and_loses_none() {
 
 #[path = "mailbox_tests.rs"]
 mod mailbox;
+
+#[test]
+fn a_session_does_not_leave_with_a_message_its_old_agent_may_still_read() {
+    let place = Place::new("taken-move-old-agent");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let before = place.core();
+    let old = start(&before);
+    sends(&before, &old, M1, Some(now())).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    let core = place.core();
+    assert_eq!(core.settle_before_move("t-1", false), Ok(false));
+    assert_eq!(taken(&core).joins("t-1", vec![]), Ok(None));
+    // Moved now all the same, it goes along with nobody knowing.
+    assert_eq!(core.settle_before_move("t-1", true), Ok(true));
+    assert_eq!(state(&core, M1), Some(State::Unknown));
+    assert_eq!(taken(&core).joins("t-1", vec![]), Ok(Some(vec![])));
+    stop(&before, &old);
+}
+
+#[test]
+fn a_message_in_a_runs_queue_goes_along_once_and_says_whose_it_is() {
+    let place = Place::new("taken-move-run");
+    place.keeps_busy();
+    let core = place.core();
+    let id = start(&core);
+    sends(&core, &id, M1, Some(now())).unwrap();
+    assert!(until(|| works(&core, &id)));
+    sends(&core, &id, M2, Some(now())).unwrap();
+    let own = serde_json::json!({"message": M2, "text": "Open a PR", "images": []});
+    let queue = taken(&core).joins("t-1", vec![own]).unwrap().unwrap();
+    // The agent has the first.
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0]["message"], M2);
+    assert_eq!(queue[0]["device"], "");
+    assert_eq!(queue[0]["by"]["label"], "phone");
+    place.rests();
+    stop(&core, &id);
+}
+
+#[test]
+fn a_message_that_says_no_time_and_left_in_the_queue_of_a_move_is_not_told_as_dropped() {
+    let place = Place::new("taken-move-older");
+    place.keeps_busy();
+    let core = place.core();
+    let id = start(&core);
+    sends(&core, &id, M1, None).unwrap();
+    assert!(until(|| works(&core, &id)));
+    sends(&core, &id, M2, None).unwrap();
+    let mut left = vec![];
+    let mut freezes = || {
+        crate::integrated::moving::freeze(
+            &core.integrated,
+            &id,
+            "claim",
+            false,
+            false,
+            |queue, _| {
+                left = queue;
+                Ok(())
+            },
+        )
+        .unwrap()
+    };
+    assert!(!freezes());
+    place.rests();
+    let end = Instant::now() + Duration::from_secs(5);
+    while !freezes() {
+        assert!(Instant::now() < end, "the turn never ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["message"], M2);
+    assert!(until(|| state(&core, M2) != Some(State::Held)));
+    assert_eq!(state(&core, M2), Some(State::Unknown));
+    assert_eq!(state(&core, M1), Some(State::Given));
+}

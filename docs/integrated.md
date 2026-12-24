@@ -992,8 +992,9 @@ A message sent in the window of the machine itself does not go this way.
 | `handing` | The words are going to the harness. This is written just before they do. |
 | `given` | The agent took the message. |
 | `passed` | It was taken back, or its run ended without taking it. |
-| `refused` | The harness would not take it. |
-| `unknown` | Chord ended as the message was handed over, or the agent never confirmed it, and nothing tells whether the agent read it. |
+| `refused` | The harness would not take it, or its session is on another machine. |
+| `unknown` | Chord ended as the message was handed over, or the agent never confirmed it or hangs with it, and nothing tells whether the agent read it. |
+| `moved` | It went to another machine along with its session. The answer to a phone calls this `unknown`, since nothing here tells what becomes of it, and names the machine it went to. |
 
 The words are kept with the id only while the message is `held` or
 `handing`, and only for a message that says when it was written. A sender
@@ -1003,7 +1004,8 @@ its words, and one that is `passed`, `refused` or `unknown` is taken again
 from such a sender, though not by a run that was handed it before: that
 run answers that it was sent already. One that is `given` is never taken
 again. An id is kept for 60 days, and a message written longer ago than that
-is refused.
+is refused. One from a phone of the account is given to no agent
+[after 3 days](#messages-left-in-the-account).
 
 A message the agent does not confirm in time becomes `unknown`, and no
 later run is handed it. Where the agent says after all that it took the
@@ -1024,7 +1026,9 @@ the run ends while it is being handed over.
 While the harness's process from before still runs, a message in `handing`
 is left alone. The core looks in the background for the end of that
 process, at most five seconds apart, and then settles the message as above.
-It stops looking when Chord ends.
+A process that hangs may never end, so a message it was handed more than six
+hours ago becomes `unknown` unless a history has it. The core stops looking
+when Chord ends.
 
 A session that is going back to an earlier point takes no message. It is
 handed what was left once it has gone back, or could not.
@@ -1044,6 +1048,80 @@ Claude Code does, and read only once a long turn ends: the message is with
 the harness by then, and nothing can be put ahead of it. The conversation
 leaves out only a note that is word for word one Chord writes.
 
+#### When the session moves
+
+A message that is `held` goes along when its session is
+[held for a move](reference/sessions.md#holding-a-session-for-a-move). It
+stands in the queue of the move among the messages of the session's run, in
+the order written, and its entry names the device it is from. A message
+written in the window takes its place by the time it was first sent, which
+goes along with it. A phone's entry also names the message the phone wrote
+before it where that goes along too, and stands behind it even where the
+phone's clock was set back between them. Before the
+session is frozen, a claim the message still owes in the account is
+answered, and one in `handing` is settled. Where Chord ended after the
+account gave it a message and before it kept the words, the words are kept
+now, and the session does not leave before the account answers. The move waits while an old agent
+may still read a message, or while one is just being handed over. Move now
+does not wait for an old agent: the message it has becomes `unknown`.
+
+The message stays `held` on the source while the move can still be undone.
+Nothing is done with it there meanwhile: it starts no run, it can't be taken
+back, and the same message sent again is answered as sent already. A request
+to take it back that was left in the account is acted on once the move has
+been undone. When the account says that the move carried the queue, the
+message becomes `moved`, and only then is the source's record of the move
+let go. A move that is undone leaves the message `held`, and the next run on
+the source is handed it.
+
+The destination writes each such message down as `held` under the same id
+before it gives it to an agent, and then takes its entry out of the queue. A
+crash in between finds the message by its id and does not give it again. The
+destination asks the account whether the phone was removed, also where other
+devices may not open it, and drops the message of one that was. Where the
+account does not answer, the message waits there and is asked about again.
+That holds until the agent is given it, also where it first stands behind a
+turn or its run ends.
+
+A phone that asks the source about a message that is `moved` is told the
+machine it went to, and from then on asks that one, also before the phone
+lists the session there. The destination answers `held` for a message that
+stands in the queue it took in and has no record of its own yet. It takes
+in the queue just after the session, so the phone keeps the message until
+the destination knows it. Where the session moves on before a run was
+started on the destination, that machine writes down where the message went
+and answers with it. An earlier version of the phone app does not ask
+on. It says that the computer can't tell whether the agent read the message,
+and sends it again only where the user does.
+
+A message that says no time of writing goes along only as one of the run's
+queue, which does not name its device. The source keeps none of its words
+and answers `unknown` for it.
+
+A destination says that it takes in such entries when it asks for the hold,
+or in its answer to the checks where the source sends the session. An
+earlier version of Chord says nothing of it and is sent none of them, since
+it could lose one or give it twice. The messages stay on the source.
+
+A message that is still `held` on the source once the session is on another
+machine becomes `refused`, so that its phone says that it was not sent. This
+happens to one that came after the session was frozen, to those left behind
+for a destination that does not take them in, and to those of a session that
+was continued elsewhere without asking the source. Where the machine that took the session deleted its record, the messages that went
+along become `unknown`. A message the account gave the source as Chord
+ended there becomes `refused` likewise. One the source has not claimed in the account
+yet is no part of the move. It waits in the account while the session is held
+or a move back here is not answered, so a move that is undone changes nothing
+for it. Once the account says that the session is on another machine, the
+source refuses it with that reason and the machine the session went to, and
+[its phone sends it there](reference/phone.md#when-the-session-moved). The
+source looks as soon as it sees the move. It gives the message to no agent
+from then on, also where it still comes directly. Where the answer to the
+refusal is lost, that holds until the account says how the message stands,
+also after a restart and where the session is back here meanwhile. The
+message then becomes `refused` if the account ended it, and is given to the
+session's agent if the refusal never got there.
+
 ### Messages left in the account
 
 A phone can leave a message in the Chord account for a machine it cannot
@@ -1059,24 +1137,42 @@ an hour.
 
 Each message is checked before it is used. It must carry the signature of a
 phone of the account that has not been removed, be addressed to this machine
-and have been written in the last 35 days. Where the account's key or the
+and have been written in the last 3 days. Where the account's key or the
 phone's certificate changed while the machine read its messages, the message
 is left for the next time and not dropped. The core then goes on in this
 order, so that a crash at any point loses nothing and gives nothing twice:
 
 1. It writes the sealed message to its database.
-2. It has the session's run ready, starting the session again where none
+2. It reads the sealed parts of the message's images, one at a time, checks
+   each against what the phone signed and writes it to the database too.
+3. It has the session's run ready, starting the session again where none
    is up.
-3. It claims the message in the account. From then on the phone can no
-   longer take it back there, and the account deletes its copy. Where the
-   message ended there first, taken back, refused or expired, it goes no
-   further.
-4. It keeps the words as `held` and hands the message over as any other from
-   another device.
+4. It claims the message in the account. From then on the phone can no
+   longer take it back there, and the account deletes its copy with the
+   images. Where the message ended there first, taken back, refused or
+   expired, it goes no further.
+5. It keeps the words and images as `held`, deletes the sealed parts and
+   hands the message over as any other from another device.
 
-A claim whose answer was lost in a crash is made again, whatever the age of
-the message by then. Where the answer says that the phone has asked for the
-message back since, the message goes no further either.
+A message with images comes only to a machine that says in the device list that
+it collects those, and only once all parts are in the account. A part that is
+not what the phone signed is read once more. If it is still another, the
+message is refused, and the phone says that an image could not be read. The
+same holds for a part that has been missing for ten minutes and for an image
+of a type no agent takes, which is any but PNG, JPEG, GIF and WebP. Parts
+of messages not claimed yet take up at most 128 MiB on the machine, and
+those of others are read again when they are needed. While 256 MiB of messages
+wait here for their agents, those with images stay in the account.
+
+A claim whose answer was lost in a crash is made again. Where the answer says
+that the phone has asked for the message back since, the message goes no
+further either.
+
+The account keeps a message for 3 days from when it was written, and the
+machine gives none that is older to an agent, however it came: from the
+account, straight from a phone that kept it meanwhile, or held here for its
+session. Such a message becomes `passed`, and no session is started for it. One
+already in the queue of a running session stays there.
 
 A message the phone sent directly has the same id and is claimed too, and
 the same answers keep it from the agent. Where the account does not answer
@@ -1094,7 +1190,9 @@ of it, and at most 24 hours where it is here and still waits. A message sent
 directly names the one before it too where the agent is not known to have
 that one, so neither way overtakes the other.
 
-A message for a session the machine has not had for ten minutes is refused,
+A message for a session that went on on another machine is refused as
+[described above](#when-the-session-moves). One for a session the machine has
+not had for ten minutes, and that is not known to be elsewhere, is refused too,
 and the phone says that the session was deleted. Where a session can't be
 started, the message waits in the account and is tried again after half an
 hour.
@@ -1113,7 +1211,35 @@ behind it go, and is given once the account answers. A message in the
 agent's own queue is asked back from the agent when the machine hears that
 its phone was removed. An agent that has read it keeps it.
 
-What the account service can see of a message is described under
+#### An answer left in the account
+
+An answer to a permission or a question can come the same way. It is no
+message: it is kept in a table of its own that holds none of its words, and
+nothing that hands words to an agent reads it. It is used only for the very
+request it was given to. The core gives each request a random mark as it is
+put, and an answer names the request, the run, the core's process and that
+mark. A request put again under the same id has another mark, and so has
+one put back after a restart, so an answer never settles a request the user
+did not see. A window's answers name the mark as well; those to a core on
+another machine that gives none go by the request alone. An answer starts no
+session. One given to a request put back after a restart, which no harness
+waits on, reaches the agent as a message the core writes, as
+[below](#across-a-restart).
+
+The core claims an answer in the account only while its request is open, and
+gives it only once the account has said that its phone still belongs to the
+account. Where the request is over, the core refuses the answer with that as
+the reason, and the phone says that it was not used. An answer sent directly
+has the same id and is used once, whichever way it came first. Its states
+are those of a message: `given` once the request took it, `passed` where the
+request was over or the phone took the answer back, `refused` where the
+request does not take it and stays open, and `unknown` where a crash left no
+way to tell.
+
+A secret answer never comes this way: the phone sends it only directly.
+Declining a secret question can, since that says nothing secret.
+
+What the account service can see of a message or an answer is described under
 [privacy on the phone](reference/phone.md#privacy).
 
 ### Across a restart
@@ -1170,7 +1296,11 @@ with its answer; declining it sends nothing. A secret question's answer
 never goes as a message. A permission answered with an allow goes as a
 message asking the agent to make the same call again, and the next request
 for the same tool with the same input in that turn is answered with the
-user's choice, once; any other request is asked as usual. A string in a
+user's choice, once; any other request is asked as usual. A choice that
+allows more than the call is given only where the new request would remember
+exactly what the user saw. Where it would remember something else, the call
+alone is allowed, and where the two can't be compared, the user is asked
+again. A string in a
 tool's input longer than a request keeps is cut short in what is kept, so
 the call asked for again never matches it and is asked of the user as any
 other. A denial goes as a message saying the call is not allowed, and

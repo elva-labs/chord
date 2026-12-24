@@ -546,25 +546,49 @@ jobs:
 
   # The account-contract crate is its own workspace, so the steps above never
   # build it. It runs when the Rust area does, which covers the crate and the
-  # wire dependency's pin. Its tests need DynamoDB Local and are ignored, so
-  # this builds them all, which catches a broken include or a wire change the
-  # crate no longer compiles against, and runs the ones that need nothing.
+  # wire dependency's pins. Its tests drive the core's client against the
+  # account server's own handlers, on DynamoDB Local. The server's tag must be
+  # the wire crate's in the core and in chord-link, or the tests check another
+  # server than the one the client is built for; the first step fails when
+  # they differ.
   account-contract:
     name: Account contract
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: gate
     if: needs.gate.outputs.rust == 'true'
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:3.3.2
+        ports:
+          - 8000:8000
     steps:
       - uses: actions/checkout@v7
+      - name: Server's tag matches the wire crate's
+        run: |
+          tag() {
+            sed -nE "s|^$1 = .*elva-labs/chord-account\", tag = \"([^\"]+)\".*|\1|p" "src-tauri/crates/$2/Cargo.toml"
+          }
+          contract=$(tag chord-account-api account-contract)
+          core=$(tag chord-account-wire core)
+          link=$(tag chord-account-wire link)
+          if [ -z "$contract" ] || [ "$contract" != "$core" ] || [ "$contract" != "$link" ]; then
+            echo "::error::chord-account is pinned to '$contract' in account-contract, '$core' in core and '$link' in link. Give all three the same tag."
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri/crates/account-contract
       - run: cargo test --no-run
         working-directory: src-tauri/crates/account-contract
-      - run: cargo test
+      - run: cargo test -- --include-ignored
         working-directory: src-tauri/crates/account-contract
+        env:
+          AWS_ENDPOINT_URL_DYNAMODB: http://localhost:8000
+          AWS_REGION: eu-north-1
+          AWS_ACCESS_KEY_ID: local
+          AWS_SECRET_ACCESS_KEY: local
 
   # The remote daemon as the release builds it for Linux: against musl,
   # where the core leaves out what needs the operating system's keychain,

@@ -643,6 +643,14 @@ impl SessionData {
         next
     }
 
+    /// The parts of the window's record that say something of conversations
+    /// to whoever lists them: who started each, and which were opened by
+    /// hand. The rest is for the window's own next start.
+    fn desktop_shared(&self) -> [Option<&Value>; 3] {
+        let desktop = self.extra.get("desktop");
+        ["starters", "detached", "remoteDetached"].map(|part| desktop?.get(part))
+    }
+
     fn desktop_starts(&self) -> Option<impl Iterator<Item = (&String, &str)>> {
         let starters = self.extra.get("desktop")?.get("starters")?.as_object()?;
         Some(starters.iter().filter_map(|(id, value)| {
@@ -1259,6 +1267,10 @@ pub struct SessionStore {
     path: PathBuf,
     sink: Arc<dyn Sink>,
     writing: Mutex<()>,
+    /// The revision of the file this core's listeners know: the last one
+    /// told, or the window's own record written since. None where the next
+    /// write is to be told whatever it holds.
+    known: Mutex<Option<u64>>,
 }
 
 impl SessionStore {
@@ -1269,6 +1281,7 @@ impl SessionStore {
             path: store_path(home),
             sink,
             writing: Mutex::new(()),
+            known: Mutex::default(),
         }
     }
 
@@ -1743,6 +1756,11 @@ impl SessionStore {
             }
         }
 
+        let desktop = matches!(change, Change::Desktop { .. });
+        // Another Chord on the same file tells only its own listeners, so
+        // what it wrote is told here with the next write.
+        let known = *self.known() == Some(data.revision);
+        let shared = (desktop && known).then(|| data.desktop_shared().map(|part| part.cloned()));
         if data.apply(change) {
             data.revision = data.revision.saturating_add(1);
             write_atomic_resolved(&target, &render(&data)?)?;
@@ -1758,13 +1776,22 @@ impl SessionStore {
                     }
                 }
             }
-            self.announce(&data);
+            // The window writes its record many times over as sessions come
+            // up, and nobody else reads it: only what it shares is told.
+            if shared
+                .is_none_or(|before| data.desktop_shared() != before.each_ref().map(Option::as_ref))
+            {
+                self.announce(&data);
+            } else if let Some(known) = self.known().as_mut() {
+                *known = data.revision;
+            }
         }
         let revision = data.revision;
         Ok(UpdateOutcome {
             conflict: false,
             revision,
-            data: Some(data),
+            // The window that sent its record has it, and is told the rest.
+            data: (!desktop).then_some(data),
             entry: None,
             entries: Vec::new(),
         })
@@ -2195,18 +2222,29 @@ impl SessionStore {
         starts
     }
 
+    /// Reads the start of `token` again. Where a relay was told of the
+    /// conversation without it, the next write tells whose it is.
     pub(crate) fn usage_started(&self, token: &str) {
-        if let Some(cache) = self
+        let told_without = self
             .relay_starts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_mut()
-        {
-            cache.remove(token);
+            .and_then(|cache| cache.remove(token))
+            .is_some();
+        if told_without {
+            *self.known() = None;
         }
     }
 
+    fn known(&self) -> std::sync::MutexGuard<'_, Option<u64>> {
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn announce(&self, data: &SessionData) {
+        *self.known() = Some(data.revision);
         let mut data = data.clone();
         self.relay_history(&mut data, false);
         events::emit(
@@ -2645,6 +2683,108 @@ mod tests {
         let mut data = store.get().unwrap().data;
         assert_eq!(data.extra["desktop"], snapshot);
         assert!(!data.apply(&change));
+    }
+
+    #[test]
+    fn a_desktop_record_is_told_only_where_it_says_something_of_conversations() {
+        let (_home, sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        sink.take();
+        let write = |rows: Value, starters: Value| {
+            let snapshot =
+                serde_json::json!({"rows":{"open":rows}, "waiting":{}, "starters":starters});
+            store.update(&Change::Desktop { snapshot }, None).unwrap()
+        };
+        let row = |status: &str| serde_json::json!([{"id":"one","ran":status}]);
+
+        let outcome = write(row("starting"), serde_json::json!({"child":"parent"}));
+        assert!(outcome.data.is_none());
+        assert_eq!(told(&sink.take()), [SESSION_STORE_CHANGED]);
+
+        let outcome = write(row("running"), serde_json::json!({"child":"parent"}));
+        assert!(outcome.data.is_none());
+        assert!(sink.take().is_empty());
+        let kept = store.get().unwrap().data;
+        assert_eq!(kept.revision, outcome.revision);
+        assert_eq!(kept.extra["desktop"]["rows"]["open"], row("running"));
+
+        write(row("running"), serde_json::json!({"child":"other"}));
+        assert_eq!(told(&sink.take()), [SESSION_STORE_CHANGED]);
+
+        let by_hand = serde_json::json!([{"project":"chord://lab/work","id":"one","token":"kid","detached":true}]);
+        write(by_hand, serde_json::json!({"child":"other"}));
+        assert_eq!(told(&sink.take()), [SESSION_STORE_CHANGED]);
+    }
+
+    #[test]
+    fn a_desktop_write_tells_what_another_chord_on_the_same_store_changed() {
+        let (home, sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        let other_sink = Arc::new(RecordingSink::default());
+        let other = SessionStore::new(home.path(), Arc::clone(&other_sink) as Arc<dyn Sink>);
+        let write = |store: &SessionStore, status: &str| {
+            let snapshot = serde_json::json!({"rows":{"open":[{"id":"one","ran":status}]}});
+            store.update(&Change::Desktop { snapshot }, None).unwrap()
+        };
+        write(&store, "starting");
+        sink.take();
+
+        let name = Change::SetName {
+            id: "one".into(),
+            name: "Named elsewhere".into(),
+            own: Some(true),
+            placeholder: None,
+        };
+        other.update(&name, None).unwrap();
+        assert_eq!(told(&other_sink.take()), [SESSION_STORE_CHANGED]);
+        assert!(sink.take().is_empty());
+
+        write(&store, "running");
+        let events = sink.take();
+        assert_eq!(told(&events), [SESSION_STORE_CHANGED]);
+        assert_eq!(events[0].1["data"]["names"]["one"], "Named elsewhere");
+
+        write(&store, "starting");
+        assert!(sink.take().is_empty());
+
+        // A record the other wrote quietly is not known here either.
+        write(&other, "elsewhere");
+        write(&other, "elsewhere again");
+        write(&store, "running");
+        assert_eq!(told(&sink.take()), [SESSION_STORE_CHANGED]);
+    }
+
+    #[test]
+    fn a_desktop_write_tells_a_relay_whose_a_conversation_is_once_its_start_is_logged() {
+        let (home, sink, store) = make_store();
+        let held = serde_json::json!({"tokens":{"child":{"token":"kid","project":"/work"}}});
+        store
+            .hand_over(serde_json::from_value(held).unwrap())
+            .unwrap();
+        let write = |status: &str| {
+            let snapshot = serde_json::json!({"rows":{"open":[{"id":"child","ran":status}]}});
+            store.update(&Change::Desktop { snapshot }, None).unwrap()
+        };
+        write("starting");
+        let mut read = store.get().unwrap().data;
+        store.relay_history(&mut read, true);
+        assert!(!read.extra.contains_key("usageStarters"));
+        sink.take();
+
+        let start = serde_json::json!({"kind":"start","id":"child","starter":"lead"});
+        let start = start.as_object().unwrap().clone();
+        crate::usage::append(home.path(), "kid", start, 1).unwrap();
+        store.usage_started("kid");
+        write("running");
+        let events = sink.take();
+        assert_eq!(told(&events), [SESSION_STORE_CHANGED]);
+        assert_eq!(
+            events[0].1["data"]["usageStarters"],
+            serde_json::json!(["child"])
+        );
+
+        write("done");
+        assert!(sink.take().is_empty());
     }
 
     #[test]
