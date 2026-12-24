@@ -115,6 +115,10 @@ impl Evidence {
         &self == card
     }
 
+    pub(super) fn kind(&self) -> Option<&str> {
+        self.kind.as_ref()?.as_str()
+    }
+
     pub(super) fn input(&self) -> Result<Value, &'static str> {
         let mut fields = super::as_fields(self.raw.clone());
         for (key, place) in [("locations", &self.locations), ("diffs", &self.diffs)] {

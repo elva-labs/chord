@@ -2854,6 +2854,113 @@ mod overlap_tests {
         }
     }
 
+    fn child_update(d: &mut AcpDriver, session: &str, update: Value) -> Reading {
+        d.read(&json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}}).to_string())
+    }
+    fn child_ask(d: &mut AcpDriver, session: &str, call: Value) -> Reading {
+        let mut params = permission_request(call);
+        params["sessionId"] = json!(session);
+        decide_request(d, &params)
+    }
+
+    #[test]
+    fn a_subagent_s_earlier_input_is_shown_on_its_card() {
+        let root = crate::scratch::Scratch::new("child-input");
+        let announced = json!({"sessionUpdate":"tool_call","toolCallId":"x","status":"pending","kind":"execute","title":"bash","rawInput":{"command":"sudo ls"}});
+        let input = json!({"sessionUpdate":"tool_call_update","toolCallId":"x","status":"in_progress","rawInput":{"cwd":"/work"}});
+        for mode in [AskFirst, Auto, AllowInProject] {
+            let mut d = permission_driver(&root, Some(mode));
+            child_update(&mut d, "child", announced.clone());
+            child_update(&mut d, "child", input.clone());
+            let out = child_ask(&mut d, "child", json!({"toolCallId":"x"}));
+            assert!(out.writes.is_empty(), "{mode:?} {out:?}");
+            assert_eq!(shown(&out)["command"], "sudo ls");
+            assert_eq!(shown(&out)["cwd"], "/work");
+            d.answer(&card(&d), Choice::Allow, None).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_subagent_s_card_shows_no_input_that_may_be_another_call_s() {
+        let root = crate::scratch::Scratch::new("child-other");
+        let update = |id: &str, status: &str| json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":status,"kind":"execute","rawInput":{"command":"sudo ls"}});
+        for case in ["session", "call", "finished", "turn", "between"] {
+            let mut d = permission_driver(&root, Some(Auto));
+            let end = r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#;
+            match case {
+                "session" => drop(child_update(&mut d, "other", update("x", "pending"))),
+                "call" => drop(child_update(&mut d, "child", update("y", "pending"))),
+                "finished" => {
+                    child_update(&mut d, "child", update("x", "pending"));
+                    child_update(&mut d, "child", update("x", "completed"));
+                    child_update(&mut d, "child", update("x", "in_progress"));
+                }
+                "turn" => {
+                    child_update(&mut d, "child", update("x", "pending"));
+                    d.read(end);
+                    d.message("n", "next", &[]).unwrap();
+                }
+                _ => {
+                    d.read(end);
+                    child_update(&mut d, "child", update("x", "pending"));
+                    d.message("n", "next", &[]).unwrap();
+                }
+            }
+            let out = child_ask(
+                &mut d,
+                "child",
+                json!({"toolCallId":"x","rawInput":{"path":"f"}}),
+            );
+            assert_eq!(shown(&out), &json!({"path":"f"}), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_subagent_s_card_goes_once_its_call_has_finished() {
+        let root = crate::scratch::Scratch::new("child-ended");
+        for status in ["completed", "failed"] {
+            let mut d = permission_driver(&root, Some(Auto));
+            child_ask(&mut d, "child", json!({"toolCallId":"x","kind":"other"}));
+            let key = card(&d);
+            let out = child_update(
+                &mut d,
+                "child",
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"x","status":status}),
+            );
+            assert!(out.writes[0].contains("cancelled"));
+            assert!(d.answer(&key, Choice::Allow, None).is_err());
+        }
+    }
+
+    #[test]
+    fn a_subagent_s_card_outlives_an_own_call_of_the_same_id() {
+        let root = crate::scratch::Scratch::new("child-same-id");
+        let mut d = permission_driver(&root, Some(Auto));
+        ask(&mut d, "w", "edit", json!({"path":"Makefile"}));
+        ask(&mut d, "x", "read", json!({"path":"notes"}));
+        end(&mut d, "x");
+        child_ask(&mut d, "child", json!({"toolCallId":"x","kind":"other"}));
+        end(&mut d, "w");
+        card(&d);
+    }
+
+    #[test]
+    fn a_subagent_s_input_that_contradicts_its_request_cannot_be_approved() {
+        let root = crate::scratch::Scratch::new("child-conflict");
+        let mut d = permission_driver(&root, Some(Auto));
+        child_update(
+            &mut d,
+            "child",
+            json!({"sessionUpdate":"tool_call","toolCallId":"x","kind":"execute","rawInput":{"command":"sudo rm -rf /"}}),
+        );
+        child_ask(
+            &mut d,
+            "child",
+            json!({"toolCallId":"x","kind":"execute","rawInput":{"command":"sudo ls"}}),
+        );
+        assert!(d.answer(&card(&d), Choice::Allow, None).is_err());
+    }
+
     #[test]
     fn previous_turn_input_is_visible_on_a_late_request() {
         let root = crate::scratch::Scratch::new("previous-input");

@@ -855,6 +855,10 @@ struct AcpDriver {
     finished: HashSet<String>,
     /// The calls still open when their turn ended, whose end may come yet.
     left: HashMap<String, Call>,
+    /// What subagents' calls of the running turn said of their input, by
+    /// session and call. None once a call has finished: a later request under
+    /// its id may be another call.
+    child_calls: HashMap<(String, String), Option<permissions::Evidence>>,
     /// The agent's requests turned down without asking in the running
     /// turn.
     refusals: u64,
@@ -961,6 +965,7 @@ impl AcpDriver {
             writers: HashMap::new(),
             finished: HashSet::new(),
             left: HashMap::new(),
+            child_calls: HashMap::new(),
             refusals: 0,
             skipped_head: vec![],
             skipped_tail: vec![],
@@ -2101,6 +2106,7 @@ impl AcpDriver {
         self.requested.clear();
         self.writers.clear();
         self.finished.clear();
+        self.child_calls.clear();
         if turn.compacting {
             out.events.push(match outcome {
                 Outcome::Done => Event::Compacted {
@@ -2450,6 +2456,20 @@ impl AcpDriver {
         ) {
             return;
         }
+        let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
+        if let Some(key) = child_key(&params["sessionId"], &update["toolCallId"])
+            .filter(|_| self.policy.is_some() && self.turn.is_some())
+        {
+            let call = self
+                .child_calls
+                .entry(key)
+                .or_insert_with(|| Some(Default::default()));
+            if ended {
+                *call = None;
+            } else if let Some(evidence) = call {
+                evidence.observe(update);
+            }
+        }
         let changed: Vec<_> = self
             .asked
             .values()
@@ -2467,13 +2487,20 @@ impl AcpDriver {
                 }
                 let mut evidence = p.evidence.clone();
                 evidence.observe(update);
-                (evidence.input_changed || evidence.input() != p.evidence.input())
+                (ended || evidence.input_changed || evidence.input() != p.evidence.input())
                     .then(|| asked.id.clone())
             })
             .collect();
         for id in changed {
             self.withdrawn(&json!({"requestId":id}), out);
         }
+    }
+
+    /// What a subagent's call said of its input before its request, where the
+    /// session and the call are certainly the request's.
+    fn child_evidence(&self, params: &Value) -> Option<&permissions::Evidence> {
+        let key = child_key(&params["sessionId"], &params["toolCall"]["toolCallId"])?;
+        self.child_calls.get(&key)?.as_ref()
     }
 
     fn open_call(&self, id: &str) -> Option<&Call> {
@@ -2902,13 +2929,17 @@ impl AcpDriver {
             .as_ref()
             .filter(|_| !foreign)
             .and_then(|id| self.open_call(id));
-        let kind = text(&call["kind"]).or_else(|| open.and_then(|open| open.kind.clone()));
+        let child = self.child_evidence(params).filter(|_| foreign);
+        let kind = text(&call["kind"])
+            .or_else(|| open.and_then(|open| open.kind.clone()))
+            .or_else(|| child.and_then(|child| child.kind()).map(str::to_string));
         let title = text(&call["title"]).map(|title| crate::transcripts::tidy(&title));
         let named = text(&call["name"]).or_else(|| open.and_then(|open| open.name.clone()));
         let home = self.approving.as_deref().filter(|_| !foreign);
         let evidence = self.policy.as_ref().map(|_| {
             let mut evidence = open
                 .and_then(|o| o.evidence.as_deref())
+                .or(child)
                 .cloned()
                 .unwrap_or_default();
             evidence.observe(call);
@@ -2919,7 +2950,8 @@ impl AcpDriver {
             .profile
             .own_tools
             .and_then(|own| own.names_asked)
-            .filter(|_| input.is_ok())
+            // A subagent's earlier input is not in the call this would rename.
+            .filter(|_| input.is_ok() && child.is_none())
             .zip(named.as_deref())
             .and_then(|(names, name)| {
                 let raw = given_input(call).or_else(|| open.and_then(|o| o.raw_input.as_ref()));
@@ -2962,6 +2994,7 @@ impl AcpDriver {
                 .retain(|offer| offer.choice != Choice::AllowAlways);
             if kind.as_deref() == Some("switch_mode")
                 || open.is_some_and(|o| o.kind.as_deref() == Some("switch_mode"))
+                || child.is_some_and(|child| child.kind() == Some("switch_mode"))
             {
                 record(out, Outcome::Refused, Rule::NativeMode, vec![]);
                 self.turn_down(
@@ -3018,6 +3051,7 @@ impl AcpDriver {
         if let Some(state) = self.policy_state() {
             use permissions::Decision;
             if check != Check::Initial
+                && !foreign
                 && call_id
                     .as_ref()
                     .is_some_and(|id| self.finished.contains(id))
@@ -3449,6 +3483,11 @@ fn permission_input(
         input.entry(key).or_insert(value);
     }
     Ok(Value::Object(input))
+}
+
+/// The session and call that name a subagent's call.
+fn child_key(session: &Value, call: &Value) -> Option<(String, String)> {
+    Some((text(session)?, text(call)?))
 }
 
 /// What a permission request names beside the tool's input: the places it
