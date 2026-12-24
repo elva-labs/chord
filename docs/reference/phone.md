@@ -126,8 +126,8 @@ closed. An interrupted launch without a marker repeats the wipe.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
-Drafts and untaken messages, including their attachments, are sealed in
-app-private storage excluded from backup. Read conversations and cached
+Drafts, untaken messages with their attachments, and answers the computer
+has not used yet are sealed in app-private storage excluded from backup. Read conversations and cached
 pictures have separate envelopes, and so has what Settings shows: the
 account's display name, login and picture, computer and phone names, and
 notification choices. Each envelope is bound to the account and its
@@ -135,8 +135,8 @@ purpose. All use the same independent random key in the phone's
 keychain. The app deletes that key before clearing the files on
 sign-out, device removal or removal of the screen lock.
 
-A message left in the account is also kept as the sealed and signed request
-that carries it, in a file of its own in the same storage. The file is
+A message or an answer left in the account is also kept as the sealed and
+signed request that carries it, in a file of its own in the same storage. The file is
 encrypted with the account's keys and needs no key to be sent, so that it
 can go while the phone is locked. Where the message could not be saved with
 the others, the phone reads it back from this file when it next starts, and
@@ -184,6 +184,11 @@ computer is connected and gets it directly. A message that
 [goes on to another computer](#when-the-session-moved) is a new message to the
 service. It isn't told that the two belong together, but can guess it, since
 the second follows the refusal of the first and has the same time of writing.
+
+An [answer left in the account](#answers-left-in-the-account) is held and
+deleted in the same way. The service sees the same of it, not what was
+answered or to which request. A computer that refuses one since its request
+was over says so to the service. A secret answer is never left there.
 
 The service deletes the sealed message when the computer collects it or the
 phone takes it back, and after 30 days at most. It keeps the rest for 30
@@ -550,6 +555,11 @@ line.
 
 ## Answers during reconnection
 
+Where answers can be [left in the account](#answers-left-in-the-account), a
+permission or a question can be answered while the computer reconnects or is
+away. The rest of this section is for one that can't be, as where the
+service or the computer is too old for it, and for a secret answer.
+
 Permission and question buttons stay usable during the 12 seconds allowed
 for reconnection. A tap without a live connection sends and queues nothing.
 The card says “Not sent. Studio is reconnecting. Answer again when it is
@@ -558,6 +568,40 @@ connection returns or the request changes. The owner must tap again.
 Before sending, the phone checks that the same process, run and request
 are still current. Locking the phone or leaving
 the conversation clears secret drafts.
+
+### Answers left in the account
+
+An answer goes straight to the computer and is left in the account at the
+same time, as a [message](#messages-left-in-the-account) is. It is used only
+for the request it was given to, once, whichever way it came first. This
+needs the same as for a message, and a computer that marks its requests.
+
+While the computer is connected, the card waits a moment for it to take the
+answer. Otherwise the answer stands in the request's place, with one of the
+lines of a message under it, from “Sending” to “On studio”. It is kept when
+the app is closed, also where the computer stays away. A request that was
+not answered is not kept: after a restart of the app it shows once the
+computer is back.
+
+**Change** takes the answer back, in the account and, where it may have gone
+there, at the computer. The request opens with what was picked and written
+once neither will use the answer.
+
+| Line | What it means |
+| --- | --- |
+| Your answer, Allow once, came too late and was not used. | The request was answered elsewhere, or the agent went on. |
+| Your answer, Allow once, was not used. | The line goes on with why: the computer was away for 30 days or was removed from the account, or the session was deleted or moved. |
+| studio can't tell whether your answer, Allow once, was used. | Chord on the computer stopped while it gave the answer to the agent. |
+| Your answer, Allow once, had already been used. | It was taken back too late. |
+
+Words of the user's own in an answer that was not used go back to the
+composer. The line goes away when the user writes, answers something else or
+leaves the conversation.
+
+A secret answer only goes straight to the computer. It is never left in the
+account or written to the phone's disk. While the computer is away the card
+says so, and to answer when it is back. Skipping the question can wait in the
+account.
 
 ## Outgoing messages
 
@@ -672,8 +716,9 @@ the current file, with at most one set-aside copy. A second unreadable
 file replaces the previous set-aside copy so saving can continue.
 
 The saved envelope contains session destinations, draft and message
-text, attachments, ids, delivery state and receipt evidence. Answers to
-requests, including secret answers, stay in memory. Continuous typing is
+text, attachments, ids, delivery state and receipt evidence, and the answers
+left in the account with the requests they are for. An answer that was not
+sent and a secret answer stay in memory. Continuous typing is
 saved at least every three seconds. Attachment changes trigger a save
 immediately. All drafts and waiting messages share
 a limit of 12 images and 8 MiB of base64 data. A pick over either limit
@@ -788,7 +833,7 @@ phone is [removed from a desktop](#signing-out-on-the-phone).
 
 ### With the app closed on Android
 
-Once a message is sealed, Chord asks Android to send it as soon as there is a
+Once a message or an answer is sealed, Chord asks Android to send it as soon as there is a
 network. From the moment Android has stored that request, it does so with
 the app open, closed or stopped by the system, and after the phone restarts,
 once it has been unlocked for the first time. Where Android could not store
@@ -796,7 +841,8 @@ the request, Chord asks again when it next tries to send the message, looks
 at how messages stand, or goes into the background. Where the account can't
 be reached or takes no more for now, Android tries again after 30 seconds
 and then with growing pauses, up to five hours. Until then nothing written
-later to the same computer goes ahead of the message. Opening Chord tries at
+later to the same computer goes ahead of a message. An answer waits for
+nothing written before it, and holds nothing up. Opening Chord tries at
 once.
 
 This work sends the sealed file as it is. It opens no message, asks for no
