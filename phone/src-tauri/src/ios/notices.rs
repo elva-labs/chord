@@ -3,7 +3,7 @@
 use super::System;
 use crate::{sessions::Sessions, Pairing, Phone};
 use chord_link::account_crypto::wire::Id;
-use chord_link::account_inbox::{maintain_for, receive, PushTarget, Registration};
+use chord_link::account_inbox::{apple_delivery, maintain_for, PushTarget, Registration};
 use serde::{Deserialize, Serialize};
 use std::sync::{mpsc, OnceLock};
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -30,6 +30,7 @@ struct Report {
     wake: Option<Id>,
     delivered: Vec<Id>,
     register: bool,
+    periodic: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -41,6 +42,8 @@ struct Answer {
     cancel: Vec<Id>,
     request: bool,
     refresh: Option<u64>,
+    retry: bool,
+    changed: bool,
 }
 
 /// Tauri retains registered channels for the life of the app. A single
@@ -91,12 +94,12 @@ pub fn reports(app: &AppHandle) -> Reports {
                     match result {
                         Ok(Registration::RefreshIn(seconds)) => answer.refresh = Some(seconds),
                         Ok(Registration::Idle) if !answer.request => answer.clear = true,
-                        Err(_) => answer.refresh = Some(60),
+                        Err(_) => answer.retry = true,
                         _ => (),
                     }
                 }
                 if !answer.clear && (report.wake.is_some() || !report.delivered.is_empty()) {
-                    let mut delivery = receive(&held.client, report.wake);
+                    let mut delivery = apple_delivery(&held.client, report.wake, report.periodic);
                     delivery.suppress_visible(|machine, token, alert| {
                         app.state::<Phone>().gate.is_open()
                             && app
@@ -104,7 +107,8 @@ pub fn reports(app: &AppHandle) -> Reports {
                                 .presence
                                 .visible(machine, token, alert)
                     });
-                    answer.show = delivery.show.is_some() && !delivery.retry;
+                    answer.show = delivery.show.is_some();
+                    answer.changed = delivery.changed;
                     answer.clear = delivery.clear;
                     answer.cancel = delivery.cancel;
                     if let Some(waiting) = delivery.waiting {
@@ -125,9 +129,9 @@ pub fn reports(app: &AppHandle) -> Reports {
     Reports(channel)
 }
 
-pub fn changed(app: &AppHandle, leave: bool) {
-    let _ = app
-        .state::<System>()
-        .0
-        .run_mobile_plugin::<()>("noticeChange", serde_json::json!({"leave":leave}));
+pub fn changed(app: &AppHandle, saved: Option<(u64, bool)>) {
+    let _ = app.state::<System>().0.run_mobile_plugin::<()>(
+        "noticeChange",
+        serde_json::json!({"account":saved.map(|s|s.0),"on":saved.map(|s|s.1)}),
+    );
 }

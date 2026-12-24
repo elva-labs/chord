@@ -10,13 +10,14 @@ struct NoticeFollow: Decodable {
 }
 
 struct NoticeChange: Decodable {
-  let leave: Bool
+  let account: UInt64?
+  let on: Bool?
 }
 
 struct NoticeAnswer: Decodable {
   let account: UInt64
   let number: Int
-  let show, clear, request: Bool
+  let show, clear, request, retry, changed: Bool
   let cancel: [String]
   let refresh: UInt64?
 }
@@ -28,10 +29,14 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, WKScriptMessage
   private weak var page: WKWebView?
   private var owner: NoticeFollow?
   private var allowed = false
-  private var token: String?
+  private var address = NoticeAddress()
+  private var off = false
+  private var poll = NoticePoll()
+  private var listing: Int?
   private var pending: String?
   private var revision = 0
   private var number = 0
+  private var ignoreThrough = 0
   private var presentations: [Int: (UNNotificationPresentationOptions) -> Void] = [:]
   private var renewal: Timer?
   private var cleanup: Timer?
@@ -65,10 +70,9 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, WKScriptMessage
     guard let delegate = NSClassFromString("AppDelegate") else { return }
     let registered = #selector(UIApplicationDelegate.application(_:didRegisterForRemoteNotificationsWithDeviceToken:))
     let received: @convention(block) (AnyObject, UIApplication, Data) -> Void = { [weak self] _, _, data in
-      guard let self, self.allowed, self.owner != nil else { return }
+      guard let self, self.allowed, !self.off, self.owner != nil else { return }
       let address = data.map { String(format: "%02x", $0) }.joined()
-      guard !address.isEmpty, address != self.token else { return }
-      self.token = address
+      guard self.address.receive(address) else { return }
       self.sync()
     }
     class_addMethod(delegate, registered, imp_implementationWithBlock(received), "v@:@@")
@@ -122,6 +126,8 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, WKScriptMessage
   }
 
   func follow(_ next: NoticeFollow) {
+    address = NoticeAddress()
+    off = false
     owner = next
     active(force: true)
   }
@@ -130,30 +136,53 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, WKScriptMessage
     owner = nil
     revision += 1
     pending = nil
-    token = nil
+    clear()
+    tellPage()
+  }
+
+  func saved(_ account: UInt64, on: Bool) {
+    guard owner?.account == account else { return }
+    ignoreThrough = number
+    off = !on
+    if off { clear() }
+    active(force: true)
+  }
+
+  private func clear() {
+    ignoreThrough = number
+    UIApplication.shared.unregisterForRemoteNotifications()
+    address = NoticeAddress()
+    listing = nil
     renewal?.invalidate()
     cleanup?.invalidate()
     for done in presentations.values { done([]) }
     presentations.removeAll()
     center.removeAllDeliveredNotifications()
-    tellPage()
   }
 
   func active(force: Bool = false) {
     revision += 1
+    if force { address.changed() }
+    poll = NoticePoll()
+    cleanup?.invalidate()
     let asked = revision
     center.getNotificationSettings { settings in
       DispatchQueue.main.async { [self] in
         guard revision == asked else { return }
-        allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+        let enabled = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+        if enabled != allowed {
+          ignoreThrough = number
+          address.changed()
+        }
+        allowed = enabled
+        if !allowed, owner != nil { clear() }
         tellPage()
         // Ask Apple again on return, but only renew an unchanged address
         // when due or when the phone has choices to publish.
-        if !force, allowed, token != nil, renewal?.isValid == true, owner != nil {
+        if allowed, !off, address.settled, renewal?.isValid == true, owner != nil {
           UIApplication.shared.registerForRemoteNotifications()
           sync(register: false)
         } else {
-          token = nil
           sync()
         }
       }
@@ -167,40 +196,41 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, WKScriptMessage
     }
   }
 
-  private func tidyLater() {
+  private func tidyLater(reset: Bool = false) {
+    if reset { poll = NoticePoll() }
     cleanup?.invalidate()
-    cleanup = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
-      self?.sync(register: false)
+    cleanup = Timer.scheduledTimer(withTimeInterval: poll.delay, repeats: false) { [weak self] _ in
+      self?.sync(register: false, periodic: true)
     }
   }
 
-  private func sync(register: Bool = true) {
+  private func sync(register: Bool = true, periodic: Bool = false) {
     guard let owner, UIApplication.shared.applicationState == .active else { return }
     let asked = revision
     center.getDeliveredNotifications { list in
       DispatchQueue.main.async { [self] in
         guard revision == asked, self.owner?.account == owner.account else { return }
         let delivered = list.compactMap(Self.event)
-        if !delivered.isEmpty { tidyLater() }
+        _ = poll.observe(Set(delivered))
         guard register || !delivered.isEmpty else { return }
         number += 1
-        owner.channel.send(["account": owner.account, "number": number, "allowed": allowed, "token": token,
-          "delivered": delivered, "register": register])
+        if register { address.sending(number) }
+        listing = delivered.isEmpty ? nil : number
+        owner.channel.send(["account": owner.account, "number": number, "allowed": allowed, "token": address.token,
+          "delivered": delivered, "register": register, "periodic": periodic])
       }
     }
   }
 
   func answer(_ result: NoticeAnswer) {
     guard owner?.account == result.account else { return }
-    if let done = presentations.removeValue(forKey: result.number) {
-      let show = allowed && result.show && !result.clear
-      done(show ? [.banner, .list, .sound] : [])
-      if show { tidyLater() }
+    present(result.number, show: result.show && !result.clear)
+    if listing == result.number {
+      listing = nil
+      tidyLater(reset: result.changed || !result.cancel.isEmpty)
     }
     if result.clear {
-      token = nil
-      renewal?.invalidate()
-      center.removeAllDeliveredNotifications()
+      if result.number > ignoreThrough { clear() }
     } else if !result.cancel.isEmpty {
       let ended = Set(result.cancel)
       center.getDeliveredNotifications { [self] list in
@@ -208,8 +238,32 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, WKScriptMessage
         center.removeDeliveredNotifications(withIdentifiers: remove.map { $0.request.identifier })
       }
     }
-    if let seconds = result.refresh { renew(in: seconds) }
-    if result.request && allowed && token == nil { UIApplication.shared.registerForRemoteNotifications() }
+    guard result.number == address.latest else { return }
+    if result.retry {
+      // Retrying publication must not restart the withdrawal timer.
+      renewal?.invalidate()
+      renewal = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
+        guard let self, let owner, UIApplication.shared.applicationState == .active else { return }
+        number += 1
+        address.sending(number)
+        owner.channel.send(["account": owner.account, "number": number, "allowed": allowed,
+          "token": address.token, "delivered": [], "register": true, "periodic": false])
+      }
+    }
+    if let seconds = result.refresh {
+      address.accept(result.number)
+      renew(in: seconds)
+    }
+    if result.request && allowed && !off && address.token == nil {
+      UIApplication.shared.registerForRemoteNotifications()
+    }
+  }
+
+  private func present(_ number: Int, show: Bool) {
+    guard let done = presentations.removeValue(forKey: number) else { return }
+    let display = allowed && !off && show
+    done(display ? [.banner, .list, .sound] : [])
+    if display { tidyLater(reset: true) }
   }
 
   private static func event(_ notice: UNNotification) -> String? {
@@ -236,14 +290,14 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, WKScriptMessage
   func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
     withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
     DispatchQueue.main.async { [self] in
-      guard let owner, allowed, let id = Self.event(notification) else { return done([]) }
+      guard let owner, allowed, !off, let id = Self.event(notification) else { return done([]) }
       number += 1
       let asked = number
       presentations[asked] = done
-      owner.channel.send(["account": owner.account, "number": asked, "allowed": true, "wake": id, "delivered": [], "register": false])
+      owner.channel.send(["account": owner.account, "number": asked, "allowed": true, "wake": id, "delivered": [], "register": false, "periodic": false])
       // A stalled account must not keep the system waiting.
       DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [self] in
-        presentations.removeValue(forKey: asked)?([])
+        present(asked, show: true)
       }
     }
   }

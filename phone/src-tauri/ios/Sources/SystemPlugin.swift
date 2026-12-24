@@ -79,7 +79,11 @@ class SystemPlugin: Plugin {
   @objc func noticeChange(_ invoke: Invoke) throws {
     let change = try invoke.parseArgs(NoticeChange.self)
     DispatchQueue.main.async { [self] in
-      if change.leave { notices.leave() } else { notices.active(force: true) }
+      if let account = change.account, let on = change.on {
+        notices.saved(account, on: on)
+      } else {
+        notices.leave()
+      }
       invoke.resolve()
     }
   }

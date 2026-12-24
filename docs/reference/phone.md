@@ -1172,14 +1172,22 @@ the registration. An offline sign-out can require
 On iPhone, Chord checks permission on each return. With permission and
 notifications on, it asks Apple for an address and registers it with the
 account service in the environment the app was signed for. Blocking alerts
-in Settings takes effect at once. Chord removes the registration when it
-next runs, and also when you turn notifications off in Chord or sign out.
+in Settings takes effect at once. Chord checks that switch on return.
+Turning notifications off in Chord or signing out asks iOS to stop
+delivery and clears delivered alerts even when the phone is offline.
+
+Removing the address from the account needs a connection. Chord retries
+an opt-out while the phone remains paired. After an offline sign-out,
+pairing the same iPhone again can give it the same address. To stop the
+old account’s alerts for certain, [remove the old phone from a
+computer](#signing-out-on-the-phone).
 
 The Android push carries an event id. The iPhone push also carries the
 fixed words “A session needs you”. Apple can display the alert while
 Chord is closed. Even on an unlocked iPhone, the alert gives no details
 of the session. An alert answered elsewhere can stay until Chord runs
-and reaches the account. Leaving the account clears all its alerts.
+and reaches the account. Chord checks again at longer intervals while
+the same alerts remain or the account cannot be reached.
 
 Chord fetches and decrypts the details
 on the phone. The lock screen shows only “A session needs you”.
@@ -1191,15 +1199,17 @@ must still have the request open to accept an answer.
 While App lock is open and the conversation is in front and connected,
 the phone [reports it open](../remote.md#notification-reports). Once
 the page has caught up, it marks the finished turn or request it shows
-as seen. This clears the notice on the account's other phones too.
+as seen. Other phones clear the notice when they learn it was seen.
 Leaving the conversation, losing the connection, locking the app,
 going into the background or three minutes without input ends the report.
 
-In the foreground, Chord skips a late alert when that report is active
-and the page has caught up. The verified event must belong to the machine and
-session on screen. For a request, the page must show that request.
+In the foreground, Chord can skip a late alert when that report is active
+and the page has caught up. Chord must know the event belongs to the machine
+and session on screen. For a request, the page must show that request.
 For a finished turn, the page must show the turn as finished. An alert
-that arrives while the page is still catching up can appear.
+that arrives while the page is still catching up can appear. On iPhone,
+when the check fails or takes more than eight seconds, iOS can show the
+fixed alert even for the conversation on screen.
 
 ## Host notifications
 

@@ -159,6 +159,11 @@ test("a cold notification tap survives a cancelled unlock", async ({ page }) => 
   await page.getByTestId("unlock").click();
   await expect(page.getByTestId("conversation-title")).toContainText("Bound the relay");
   await expect.poll(() => page.evaluate(() => window.ChordSystem?.pendingNotice?.())).toBe("");
+  expect(await page.evaluate(() => {
+    const bridge = window.ChordSystem as unknown as { notices(on: boolean, id: string): void };
+    bridge.notices(true, "opaque");
+    return window.ChordSystem?.pendingNotice?.();
+  })).toBe("");
 });
 
 test("on its side, the phone's name is typed over the keyboard", async ({ page }) => {

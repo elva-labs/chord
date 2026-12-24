@@ -874,8 +874,14 @@ async fn phone_notifications(
         let changed = save.is_some();
         let result = app.state::<Pairing>().notifications(account, save, event);
         #[cfg(target_os = "ios")]
-        if changed && result.is_ok() {
-            ios::notices::changed(&app, false);
+        if changed {
+            if let Some(on) = result
+                .as_ref()
+                .ok()
+                .and_then(|saved| saved["choices"]["on"].as_bool())
+            {
+                ios::notices::changed(&app, Some((account, on)));
+            }
         }
         result
     })
@@ -991,7 +997,7 @@ impl pairing::Follower for ListFollower {
 
     fn stop(&self) -> bool {
         #[cfg(target_os = "ios")]
-        ios::notices::changed(&self.0, true);
+        ios::notices::changed(&self.0, None);
         let stopped = self.0.state::<sessions::Sessions>().stop();
         let cleared = self.0.state::<Phone>().gate.clear_outgoing().is_ok();
         sessions_emitter(self.0.clone())(&sessions::List::signed_out());
