@@ -663,9 +663,12 @@ async fn integrated_send(
     images: Option<Vec<chord_core::integrated::Image>>,
     answering: Option<Vec<String>>,
     sender: Option<Value>,
+    user_request: Option<String>,
 ) -> Result<Value, String> {
     let images = images.unwrap_or_default();
     let answering = answering.unwrap_or_default();
+    let user_request = user_request.filter(|_| sender.is_none());
+    let remote_request = user_request.clone();
     let sender = chord_core::integrated::MessageSender::read(sender);
     let author = sender.clone();
     let (named, sent, typed, replying) = (
@@ -680,9 +683,9 @@ async fn integrated_send(
         route(&id),
         "integrated_send",
         move |rest| {
-            json!({ "id": rest, "message": named, "text": typed, "images": sent, "answering": replying, "sender": author })
+            json!({ "id": rest, "message": named, "text": typed, "images": sent, "answering": replying, "sender": author, "userRequest": remote_request })
         },
-        move |core, id| core.integrated_send_as(id, &message, &text, &images, &answering, sender),
+        move |core, id| core.integrated_take_in(id, &message, &text, &images, &answering, sender, None, None, None, user_request.as_deref()),
     )
     .await
 }

@@ -102,6 +102,8 @@ impl State {
 /// What is handed over, kept until the agent has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Body {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_request: Option<String>,
     pub text: String,
     #[serde(default)]
     pub images: Vec<Image>,

@@ -11,6 +11,8 @@
   import { Attachments, MADE_ROOM } from "../attachments.svelte";
   import { screen } from "../screen.svelte";
 
+  import { userRequest } from "$lib/userRequest";
+
   interface Props {
     conversation: Conversation;
     /** The agent, by the name it speaks under. */
@@ -24,7 +26,7 @@
     controlsAvailable?: boolean;
     harnessModes?: HarnessMode[];
     onStop?: () => void;
-    onSend: (text: string, images: IntegratedImage[]) => void;
+    onSend: (text: string, images: IntegratedImage[], request?: string) => void;
     onConfigure: (change: Partial<Pick<IntegratedSettings, "model" | "effort" | "mode">>) => void;
     /** What is written, bound so a message taken back comes into it. */
     text?: string;
@@ -130,7 +132,7 @@
       text = text.replace(/^\/compact\s*/, "");
       return;
     }
-    onSend(text.trim(), images);
+    onSend(text.trim(), images, userRequest(text));
     text = "";
     attachments.images = [];
     field?.focus();

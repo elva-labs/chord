@@ -1720,8 +1720,7 @@ pub trait Driver: Send {
     /// [`Driver::later`] at a time.
     fn review_host(&mut self, _host: Arc<crate::review_worker::Host>, _wake: Sender<Instant>) {}
 
-    /// The user's own words, on their way to the agent as a message of
-    /// their own or into the running turn.
+    /// Replaces the request at handoff. Empty means there is no request.
     fn requested(&mut self, _text: &str) {}
 
     /// Lines to write as soon as the process is up. The answer to them
@@ -3450,18 +3449,26 @@ struct Machine {
 }
 
 /// A message of the user's on its way to the agent.
-#[derive(Clone, Copy)]
 struct Wrote {
     at: u64,
     /// Given for a message whose device said when it was written, which the
     /// agent is told where it reads it late: what the session went through
     /// between then and this run.
     phone: Option<crate::late::Before>,
-    /// Whether nobody but the user is known to have written it.
-    user: bool,
+    /// Supplied separately from the text sent to the agent.
+    request: Option<String>,
 }
 
 impl Machine {
+    /// A queued message replaces the request only as it goes to the driver.
+    fn handed_request(&mut self, message: &str) {
+        let request = self
+            .wrote
+            .get(message)
+            .and_then(|wrote| wrote.request.as_deref());
+        self.driver.requested(request.unwrap_or_default());
+    }
+
     /// What goes to the agent for the user's words `text`, written down as
     /// on its way. Fails where the message may not go.
     fn handing(&mut self, message: &str, text: &str) -> Result<String, String> {
@@ -3475,12 +3482,9 @@ impl Machine {
                 self.agent.and_then(crate::processes::named).as_deref(),
             )?;
         }
-        let Some(wrote) = self.wrote.get(message).copied() else {
+        let Some(wrote) = self.wrote.get(message) else {
             return Ok(text.to_string());
         };
-        if wrote.user {
-            self.driver.requested(text);
-        }
         let note = wrote
             .phone
             .filter(|_| !self.is_command(text))
@@ -3999,6 +4003,7 @@ impl Live {
                 Ok(line) => {
                     machine.wake_after_interrupt();
                     went = Some(self.enqueue(line)?);
+                    machine.handed_request(&held.message);
                     // Given the time a message handed over has to be named,
                     // so that one the agent never answers holds up nothing.
                     if let Some(handovers) = &machine.handovers {
@@ -4256,6 +4261,7 @@ impl Live {
                 Ok(line) => {
                     // A failure to write shows as the session ending.
                     let _ = self.enqueue(line);
+                    machine.handed_request(&held.message);
                     if holding {
                         machine.hand(held.message);
                     }
@@ -5706,15 +5712,13 @@ pub fn send_as(
     answering: &[String],
     sender: Option<MessageSender>,
 ) -> Result<(), String> {
-    let user = sender.is_none();
     send_written(
-        sessions, id, message, text, images, answering, sender, user, None,
+        sessions, id, message, text, images, answering, sender, None, None,
     )
 }
 
 /// Sends a message as [`send_as`] does, with when a phone wrote it and what
-/// the session went through between then and this run. `user` is false for
-/// a message said to be another's, also where that is not believed.
+/// the session went through between then and this run.
 #[allow(clippy::too_many_arguments)]
 pub fn send_written(
     sessions: &Sessions,
@@ -5724,9 +5728,10 @@ pub fn send_written(
     images: &[Image],
     answering: &[String],
     sender: Option<MessageSender>,
-    user: bool,
+    request: Option<&str>,
     written: Option<(u64, crate::late::Before)>,
 ) -> Result<(), String> {
+    let request = request.filter(|_| sender.is_none());
     deliver_as(
         sessions,
         id,
@@ -5736,7 +5741,7 @@ pub fn send_written(
         answering,
         None,
         sender.and_then(MessageSender::trusted),
-        user,
+        request,
         written,
     )?;
     moved_on(sessions, id, message);
@@ -5795,7 +5800,7 @@ pub fn send_when_idle(
     message: &str,
     text: &str,
 ) -> Result<(), String> {
-    deliver(
+    deliver_as(
         sessions,
         id,
         message,
@@ -5803,6 +5808,9 @@ pub fn send_when_idle(
         &[],
         &[],
         Some((conversation, activity)),
+        Some(MessageSender::Chord),
+        None,
+        None,
     )
 }
 
@@ -6093,34 +6101,7 @@ pub fn reply_in_chat(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, requests, None)?;
-    moved_on(sessions, id, message);
-    Ok(())
-}
-
-fn deliver(
-    sessions: &Sessions,
-    id: &str,
-    message: &str,
-    text: &str,
-    images: &[Image],
-    replying: &[String],
-    idle_in: Option<(&str, u64)>,
-) -> Result<(), String> {
-    // Chord's own line where it goes only while the session rests.
-    let sender = idle_in.is_some().then_some(MessageSender::Chord);
-    deliver_as(
-        sessions,
-        id,
-        message,
-        text,
-        images,
-        replying,
-        idle_in,
-        sender,
-        idle_in.is_none(),
-        None,
-    )
+    send_as(sessions, id, message, text, images, requests, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6133,7 +6114,7 @@ fn deliver_as(
     replying: &[String],
     idle_in: Option<(&str, u64)>,
     sender: Option<MessageSender>,
-    user: bool,
+    request: Option<&str>,
     written: Option<(u64, crate::late::Before)>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
@@ -6184,21 +6165,14 @@ fn deliver_as(
         let Machine { sent, tracker, .. } = &mut *machine;
         sent.retain(|message, _| tracker.pending.contains(message));
         sent.insert(message.to_string(), now_millis());
-        if sender.is_none() {
+        if sender.is_none() || request.is_some() {
             let now = now_millis();
             machine.wrote.insert(
                 message.to_string(),
-                match written {
-                    Some((at, before)) => Wrote {
-                        at: at.min(now),
-                        phone: Some(before),
-                        user,
-                    },
-                    None => Wrote {
-                        at: now,
-                        phone: None,
-                        user,
-                    },
+                Wrote {
+                    at: written.map_or(now, |(at, _)| at.min(now)),
+                    phone: written.map(|(_, before)| before),
+                    request: request.map(str::to_owned),
                 },
             );
         }
@@ -6228,6 +6202,7 @@ fn deliver_as(
                 .and_then(|line| live.enqueue(line));
             match sent {
                 Ok(went) => {
+                    machine.handed_request(message);
                     if holding {
                         machine.hand(message.to_string());
                     } else {
@@ -6686,7 +6661,24 @@ fn answer_restored(
     let delivered = match &text {
         Some(text) => {
             let message = uuid::Uuid::new_v4().to_string();
-            deliver(sessions, id, &message, text, &[], &[], None)
+            // The card is Chord's message. Only a separate comment on a
+            // permission is free text. Question answers can be tool labels.
+            let request = match &answered {
+                Event::Answered { message, .. } => message.as_deref(),
+                _ => None,
+            };
+            deliver_as(
+                sessions,
+                id,
+                &message,
+                text,
+                &[],
+                &[],
+                None,
+                Some(MessageSender::Chord),
+                request,
+                None,
+            )
         }
         None => Ok(()),
     };
@@ -8949,7 +8941,79 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_message_nobody_else_is_named_for_is_the_users_request() {
+    fn auto_request_missing_on_an_older_client() {
+        let driver = fake();
+        let wanted = driver.wanted.clone();
+        let bench = Bench::new(driver);
+        bench.send(M1, "an assembled prompt");
+        assert_eq!(*wanted.lock().unwrap(), [""]);
+    }
+
+    fn queued_request(steer: bool) {
+        let driver = fake();
+        let wanted = driver.wanted.clone();
+        let bench = Bench::new(driver);
+        bench.live.take("start");
+        send_written(
+            &bench.sessions,
+            "int-bench",
+            M2,
+            "publish everything\n\nstatus?",
+            &[],
+            &[],
+            None,
+            Some("status?"),
+            None,
+        )
+        .unwrap();
+        assert!(wanted.lock().unwrap().is_empty());
+        if steer {
+            control(&bench.sessions, "int-bench", &Control::SendNow).unwrap();
+        } else {
+            bench.live.take("end");
+        }
+        let line = bench.written.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(line.contains("publish everything\n\nstatus?"));
+        assert_eq!(*wanted.lock().unwrap(), ["status?"]);
+    }
+
+    #[test]
+    fn auto_request_queue() {
+        queued_request(false);
+    }
+
+    #[test]
+    fn auto_request_steering() {
+        queued_request(true);
+    }
+
+    #[test]
+    fn auto_request_restored_card() {
+        for (choice, words) in [(Choice::Allow, None), (Choice::Deny, Some("only lint"))] {
+            let driver = fake();
+            let wanted = driver.wanted.clone();
+            let bench = Bench::new(driver);
+            bench.live.take("asks build");
+            {
+                let mut machine = bench.live.machine.lock().unwrap();
+                let Event::PermissionAsked {
+                    before_restart,
+                    description,
+                    ..
+                } = &mut machine.tracker.asking[0]
+                else {
+                    panic!("permission")
+                };
+                *before_restart = true;
+                *description = Some("publish everything".into());
+            }
+            answer(&bench.sessions, "int-bench", "build", choice, words).unwrap();
+            assert_eq!(*wanted.lock().unwrap(), [words.unwrap_or_default()]);
+        }
+    }
+
+    #[test]
+    fn a_named_sender_clears_the_request_even_when_its_name_is_dropped() {
         let driver = fake();
         let wanted = driver.wanted.clone();
         let bench = Bench::new(driver);
@@ -8960,7 +9024,7 @@ pub(crate) mod tests {
             })
         };
         let send = |message: &str, text: &str, sender| {
-            send_as(
+            send_written(
                 &bench.sessions,
                 "int-bench",
                 message,
@@ -8968,6 +9032,8 @@ pub(crate) mod tests {
                 &[],
                 &[],
                 sender,
+                Some(text),
+                None,
             )
             .unwrap();
             bench.live.take(&format!("start {message}"));
@@ -8998,7 +9064,10 @@ pub(crate) mod tests {
                 send("5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e03", "now lint it", None);
             },
         );
-        assert_eq!(*wanted.lock().unwrap(), ["run the tests", "now lint it"]);
+        assert_eq!(
+            *wanted.lock().unwrap(),
+            ["run the tests", "", "", "now lint it"]
+        );
     }
 
     #[test]
@@ -10203,7 +10272,17 @@ pub(crate) mod tests {
             };
             *before_restart = true;
         }
-        moving::replay(&bench.sessions, "int-bench", M1, "next", &[], None, None).unwrap();
+        moving::replay(
+            &bench.sessions,
+            "int-bench",
+            M1,
+            "next",
+            &[],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let machine = bench.live.machine.lock().unwrap();
         assert!(machine.tracker.restored("p-build").is_some());
     }
@@ -10253,9 +10332,17 @@ pub(crate) mod tests {
             bench.live.take(&format!("start {M1}"));
             match first {
                 None => bench.send(M2, "next"),
-                at => {
-                    moving::replay(&bench.sessions, "int-bench", M2, "next", &[], None, at).unwrap()
-                }
+                at => moving::replay(
+                    &bench.sessions,
+                    "int-bench",
+                    M2,
+                    "next",
+                    &[],
+                    None,
+                    at,
+                    None,
+                )
+                .unwrap(),
             }
             bench.live.take("permission build");
             let mut sent = None;

@@ -43,8 +43,8 @@ test("away messages wait without polling and deliver in order when following ret
   await fake.phone.conversationFollow("m", "s");
   let up = false;
   fake.answerCall("integrated_send", () => { if (!up) throw { message: AWAY }; });
-  const first = box.send(fake.phone, "one", "First", [], 0);
-  const second = box.send(fake.phone, "two", "Second", [], 0);
+  const first = box.send(fake.phone, "one", "> Publish\nFirst", [], 0, undefined, "First");
+  const second = box.send(fake.phone, "two", "Second", [], 0, undefined, "Second");
   await vi.advanceTimersByTimeAsync(0);
   fake.setSessions({ inAccount: true, relay: { state: "connecting" }, sessions: [], machines: [] });
   await vi.advanceTimersByTimeAsync(600_000);
@@ -54,6 +54,7 @@ test("away messages wait without polling and deliver in order when following ret
   await vi.advanceTimersByTimeAsync(2000);
   await Promise.all([first, second]);
   expect(fake.calls.filter((call) => call.method === "integrated_send").map((call) => call.params.message)).toEqual(["one", "one", "two"]);
+  expect(fake.calls.filter((call) => call.method === "integrated_send").map((call) => call.params.userRequest)).toEqual(["First", "First", "Second"]);
 });
 
 test("durable words keep text, bound images and exclude every request answer", async () => {

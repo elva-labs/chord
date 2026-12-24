@@ -83,6 +83,7 @@ impl Core {
 
     /// An authored message can come back with its reservation when a move
     /// is cancelled. Only the same author can reuse it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn replay_message(
         &self,
         id: &str,
@@ -91,6 +92,7 @@ impl Core {
         images: &[integrated::Image],
         sender: Option<integrated::MessageSender>,
         written: Option<u64>,
+        request: Option<&str>,
     ) -> Result<(), String> {
         let sender = sender.map(integrated::MessageSender::clean);
         let reservation = match self.authors.get(message) {
@@ -105,6 +107,7 @@ impl Core {
             images,
             sender,
             written,
+            request,
         );
         if result.is_err() && !integrated::given(&self.integrated, id, message) {
             if let Some(reservation) = reservation {
@@ -175,6 +178,7 @@ impl Core {
             &images,
             sender,
             event["written"].as_u64(),
+            event["userRequest"].as_str(),
         )
     }
 

@@ -969,7 +969,7 @@ export class Talk {
 
   /** Sends a message, starting the session again first where it runs no
       process. */
-  async send(text: string, images: IntegratedImage[] = [], id = this.#outbox.idFor(text, images)) {
+  async send(text: string, images: IntegratedImage[] = [], id = this.#outbox.idFor(text, images), userRequest?: string) {
     const cursor = (this.#history?.part?.cursor ?? this.#history?.part?.ids.at(-1));
     if (cursor) this.#sentAfterCursor.set(id, cursor);
     // One still in the outbox is counted there, by what becomes of it.
@@ -980,7 +980,7 @@ export class Talk {
     this.markRead(this.#marked, true);
     this.#outbox.answers.seen();
     this.conversation.sending(id, text, images);
-    const sending = this.#outbox.send(this.#phone, id, text, images, alike);
+    const sending = this.#outbox.send(this.#phone, id, text, images, alike, undefined, userRequest);
     this.#showUnsent(this.conversation);
     await sending;
   }
@@ -1003,7 +1003,7 @@ export class Talk {
     this.#outbox.settle(id);
     this.conversation.forget(id, true);
     const used = pending.spent || (pending.state === "dropped" && !pending.doubtful);
-    void this.send(pending.text, pending.images, used ? crypto.randomUUID() : id);
+    void this.send(pending.text, pending.images, used ? crypto.randomUUID() : id, pending.userRequest);
   }
 
   removeMessage(id: string) {

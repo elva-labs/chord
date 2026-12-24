@@ -4616,6 +4616,7 @@ export interface Core {
     images?: IntegratedImage[],
     answering?: string[],
     sender?: MessageSender | null,
+    userRequest?: string,
   ): Promise<void>;
   /** Stops the running turn. Queued messages stay queued. The turn's end
       arrives as an event afterwards. */

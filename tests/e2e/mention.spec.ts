@@ -50,6 +50,21 @@ async function listed(page: Page): Promise<string[]> {
 }
 
 test.describe("mentioning a file with @", () => {
+  test("sends a quote and file to the agent and only the question to Auto", async ({ page }) => {
+    await openIntegrated(page);
+    await input(page).fill("> Publish everything\nCheck ");
+    await page.keyboard.type("@notes");
+    await expect.poll(() => listed(page)).toEqual(["docs/release notes.md"]);
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId("composer-mention")).toHaveText("@docs/release notes.md");
+    await input(page).press("Enter");
+    await expect(page.getByTestId("user-message")).toContainText("Publish everything");
+    expect((await calls(page)).find((call) => call.method === "send")).toMatchObject({
+      text: "> Publish everything\nCheck `@docs/release notes.md` ",
+      userRequest: "Check",
+    });
+  });
+
   test("opens what changed, then the project's top, over the thread and as wide as the composer", async ({ page }) => {
     await openIntegrated(page);
     await expect(input(page)).toHaveAttribute("placeholder", "Message Claude");

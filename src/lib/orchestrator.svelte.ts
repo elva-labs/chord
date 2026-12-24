@@ -487,7 +487,7 @@ export function canSend(session: Session): boolean {
 export function sendLine(session: Session, text: string): void {
   const line = oneLine(text);
   if (line === "" || !canSend(session)) return;
-  if (session.kind === "integrated") sendIntegrated(session.key, line);
+  if (session.kind === "integrated") sendIntegrated(session.key, line, [], null, [], { words: text, board: true });
   else void typeLine(session.key, session.ptyId!, line);
 }
 
