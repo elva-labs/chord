@@ -113,6 +113,9 @@
           moment it is sent until it is read, always one row: an icon, the
           words, and what can be done there. Null for any other. */
       standing?: (id: string) => Standing | null;
+      /** When one that waited for long is dropped, in a row of its own
+          under that. */
+      drops?: (id: string) => string | null;
       /** Whether they can be sent now. */
       canSend: boolean;
       /** Whether a message can be taken back: not while they are on
@@ -1800,6 +1803,11 @@
 <!-- A message to the agent: the user's, another session's under its name,
      or the workbench's own, sent to a session that was idle, which says
      what the sessions it started did, each by the name its row has. -->
+{#snippet drops(id: string)}
+  {@const line = waiting?.drops?.(id) ?? null}
+  {#if line !== null}<p class="state" data-testid="message-drops">{line}</p>{/if}
+{/snippet}
+
 {#snippet userMessage(said: Message)}
   {@const from = sender?.(said) ?? null}
   {@const at = said.at ?? timeOf(said.id)}
@@ -2018,6 +2026,7 @@
               >{/if}</span
           >{/if}
       </p>
+      {@render drops(said.id)}
     {:else if said.state === "queued"}
       {@const last = waiting !== undefined && said.id === lastQueued}
       {@const send = waiting !== undefined && last && waiting.canSend}
@@ -2049,6 +2058,7 @@
               >{/if}{#if remove}<button class="link" data-thread-item onclick={remove} data-testid="remove-message">Remove</button>{/if}</span
           >{/if}
       </p>
+      {@render drops(said.id)}
     {:else if said.state === "sending"}
       <p class="state">Sending</p>
     {:else if failure}

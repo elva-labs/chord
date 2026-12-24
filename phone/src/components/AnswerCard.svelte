@@ -8,10 +8,12 @@
   /** An answer given to what the agent asks, in the request's place until
       the computer has used it: what was answered, how far it came, and the
       way to answer something else. */
-  let { answer, conversation, line, onChange }: {
+  let { answer, conversation, line, drops, onChange }: {
     answer: SentAnswer;
     conversation: Conversation;
     line: { icon: string; text: string; take: boolean };
+    /** When it is dropped, once it waited for a while. */
+    drops: string | null;
     onChange: () => void;
   } = $props();
 
@@ -29,6 +31,7 @@
     <span class="say"><Icon name={line.icon} size={14} /><span class="words">{line.text}</span></span>
     {#if line.take}<button onclick={onChange} aria-label="Change the answer “{label}”" data-testid="answer-change">Change</button>{/if}
   </p>
+  {#if drops !== null}<p class="drops" data-testid="answer-drops">{drops}</p>{/if}
 </div>
 
 <style>
@@ -64,6 +67,13 @@
     margin-top: 6px;
     font-size: 13px;
     color: var(--ink-2);
+  }
+
+  .drops {
+    margin-top: 2px;
+    font-size: 13px;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
   }
 
   .say { display: flex; align-items: center; gap: 6px; min-width: 0; }

@@ -231,7 +231,7 @@ test("a message behind a request says that it waits for the answer", async ({ pa
 });
 
 for (const [state, reason, act] of [
-  ["expired", "Not sent. studio was away for 30 days.", "Put back in the composer"],
+  ["expired", "Not sent. It waited 3 days for studio.", "Put back in the composer"],
   ["computer-gone", "Not sent. studio was removed from your account.", "Copy the message"],
 ] as [MailState, string, string][]) {
   test(`a message that ended in the account says so once: ${state}`, async ({ page }) => {

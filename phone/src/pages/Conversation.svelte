@@ -180,7 +180,7 @@
     return pending.error === MAY_ARRIVE ? MAY_ARRIVE
       : pending.error === SESSION_GONE ? `Not sent. This session was deleted on ${place}.`
       : pending.error === SESSION_MOVED ? `Not sent. The session moved to ${machineName(movedTo(pending))}.`
-      : pending.error === EXPIRED ? `Not sent. ${place} was away for 30 days.`
+      : pending.error === EXPIRED ? `Not sent. It waited 3 days for ${place}.`
       : pending.error === COMPUTER_GONE ? `Not sent. ${place} was removed from your account.`
       : pending.error === CANT_TELL ? `${place} can’t tell whether ${agent} read it.`
       : pending.missingImages ? pending.released ? MADE_ROOM : NO_IMAGE
@@ -211,7 +211,29 @@
       : `On ${place}`;
   }
 
+  /** The time, while something waits to get to the computer. */
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!outbox.waits) return;
+    const tick = () => { now = Date.now(); };
+    tick();
+    const timer = setInterval(tick, 30_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  });
+
+  /** When what waited for a day is dropped, and what would keep it from
+      that. */
+  function dropsLine(at: string | null, { offline }: { offline?: boolean } = {}) {
+    return at === null ? null
+      : `Dropped ${at} if ${offline ? "the phone stays offline" : away ? `${place} stays away` : `${place} doesn’t take it`}`;
+  }
+
   function standing(id: string) {
+    void now;
     const waits = conversation?.messages[id]?.waits;
     const at = outbox.standing(id);
     if (at === null) return waits === undefined ? null : { icon: "checks", text: onComputer(waits), take: !conversation?.messages[id]?.sender, send: false };
@@ -229,11 +251,13 @@
       case "back": return { icon: "ring", text: "Taking back", take, send: false };
       case "unsure": return { icon: "ring", text: "Not known if it was stopped", take, send: false };
       case "onward": return { icon: "ring", text: `Goes on to ${machineName(following.list?.machines.find((row) => row.device === at.machine))}`, take, send: false };
+      case "unseen": return { icon: "ring", text: `Not known if ${place} got it`, take, send: false };
       case "late": return { icon: "checks", text: `${agent} had already read it`, take, send: false, read: true };
     }
   }
   const waiting = $derived({
     standing,
+    drops: (id: string) => dropsLine(outbox.drops(id, now), outbox.unsent.find((message) => message.id === id)?.mail),
     sendNow: () => void talk?.sendNow().catch(() => {}),
     remove: (id: string) => outbox.unsent.some(item => item.id === id && item.state === "waiting" && !item.heldBefore)
       ? () => talk?.removeMessage(id) : null,
@@ -265,7 +289,7 @@
   function unusedLine({ label, why }: Unused) {
     switch (why) {
       case "late": return `Your answer, ${label}, came too late and was not used.`;
-      case "expired": return `Your answer, ${label}, was not used. ${place} was away for 30 days.`;
+      case "expired": return `Your answer, ${label}, was not used. It waited 3 days for ${place}.`;
       case "computer-gone": return `Your answer, ${label}, was not used. ${place} was removed from your account.`;
       case "session-gone": return `Your answer, ${label}, was not used. This session was deleted on ${place}.`;
       case "moved": return `Your answer, ${label}, was not used. The session moved to another computer.`;
@@ -431,7 +455,7 @@
       {#if answered.length > 0}
         <div class="answers">
           {#each answered as answer (answer.id)}
-            <AnswerCard {answer} {conversation} line={standingLine(outbox.answers.standing(answer))} onChange={() => outbox.answers.change(answer.id)} />
+            <AnswerCard {answer} {conversation} line={standingLine(outbox.answers.standing(answer))} drops={dropsLine(outbox.answers.drops(answer, now), answer.mail)} onChange={() => outbox.answers.change(answer.id)} />
           {/each}
         </div>
       {/if}

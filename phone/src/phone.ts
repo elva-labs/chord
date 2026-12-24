@@ -294,6 +294,9 @@ export interface AccountSettings {
 export type MailState = "waiting" | "taken" | "taken-back" | "refused" | "expired" | "computer-gone" | "unfit" | "offline" | "busy";
 export interface MailStand {
   state: MailState;
+  /** When the account drops one that waits, in milliseconds by the phone's
+      clock. */
+  expires?: number;
   sessionGone: boolean;
   /** The computer refused it since its session moved, to the machine `to`
       where it said which. */
