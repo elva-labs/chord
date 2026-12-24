@@ -27,6 +27,9 @@ pub struct Mailbox {
     pub state: Option<MessagesState>,
     /// The messages held. One that waits has its envelope and signature.
     pub held: BTreeMap<Id, Message>,
+    /// The digest of what each deposit held signed, as long as the message is
+    /// known. One that ended before it was deposited has none.
+    digests: BTreeMap<Id, [u8; 32]>,
     /// Those asked back whose computer was told so, which are listed no
     /// more.
     pub told_back: BTreeSet<Id>,
@@ -52,6 +55,7 @@ impl Mailbox {
             }
             now < message.expires
         });
+        self.digests.retain(|id, _| self.held.contains_key(id));
     }
 
     fn on(&self) -> bool {
@@ -148,14 +152,21 @@ impl State {
     /// The answer to a message not held that is of no time it can be of: one
     /// too old has expired, of which nothing is kept, and one written too far
     /// ahead is refused.
-    fn of_another_time(&self, id: Id, from: Id, to: Id, written: u64) -> Option<Scripted> {
+    fn of_another_time(
+        &self,
+        status: u16,
+        id: Id,
+        from: Id,
+        to: Id,
+        written: u64,
+    ) -> Option<Scripted> {
         if written > self.now + AHEAD_SECONDS {
             let mut body = ErrorBody::new(ErrorCode::ClockSkew, "");
             body.time = Some(self.now);
             return Some(json(400, &body));
         }
         let expired = self.new_message(id, from, to, written, MessageState::Expired);
-        (self.now >= expired.expires).then(|| json(200, &expired))
+        (self.now >= expired.expires).then(|| json(status, &expired))
     }
 
     fn deposit(&mut self, sent: &Sent) -> Scripted {
@@ -165,18 +176,19 @@ impl State {
         if !self.mailbox.on() {
             return refuse(ErrorCode::NotFound);
         }
-        let hash: [u8; 32] = {
+        let digest = |bytes: &[u8]| -> [u8; 32] {
             use sha2::Digest;
-            sha2::Sha256::digest(request.sealed.as_slice()).into()
+            sha2::Sha256::digest(bytes).into()
         };
-        let signed = request.signing_bytes(&Sha256::from(hash));
+        let signed = request.signing_bytes(&Sha256::from(digest(request.sealed.as_slice())));
         if let Some(code) = self.between(&request.from, &request.to, &signed, &request.signature) {
             return refuse(code);
         }
+        let digest = digest(&signed);
         if let Some(held) = self.mailbox.held.get(&request.id) {
             let same = (held.from, held.to, held.written)
                 == (request.from, request.to, request.written)
-                && held.sealed.as_ref().is_none_or(|s| *s == request.sealed);
+                && (self.mailbox.digests.get(&request.id)).is_none_or(|held| *held == digest);
             return match same {
                 true => json(201, &bare(held)),
                 false => refuse(ErrorCode::BadRequest),
@@ -189,7 +201,7 @@ impl State {
             written,
             ..
         } = request;
-        if let Some(answer) = self.of_another_time(id, from, to, written) {
+        if let Some(answer) = self.of_another_time(201, id, from, to, written) {
             return answer;
         }
         if self.mailbox.full > 0 {
@@ -201,6 +213,7 @@ impl State {
         message.signature = Some(request.signature);
         let answer = json(201, &bare(&message));
         self.mailbox.held.insert(id, message);
+        self.mailbox.digests.insert(id, digest);
         answer
     }
 
@@ -219,7 +232,7 @@ impl State {
             let TakeBackMessage {
                 from, to, written, ..
             } = request;
-            if let Some(answer) = self.of_another_time(id, from, to, written) {
+            if let Some(answer) = self.of_another_time(200, id, from, to, written) {
                 return answer;
             }
             let mut message = self.new_message(id, from, to, written, MessageState::TakenBack);
@@ -247,7 +260,7 @@ impl State {
             if !self.mailbox.on() {
                 return refuse(ErrorCode::NotFound);
             }
-            if let Some(answer) = self.of_another_time(id, from, did, written) {
+            if let Some(answer) = self.of_another_time(200, id, from, did, written) {
                 return answer;
             }
             let mut message = self.new_message(id, from, did, written, MessageState::Taken);

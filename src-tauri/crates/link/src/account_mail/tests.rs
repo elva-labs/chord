@@ -1,8 +1,9 @@
 use super::*;
-use crate::account_api::fake::machine::id;
+use crate::account_api::fake::{machine::id, BASE};
 use crate::account_crypto::wire::{AnswerGiven, PermissionChoice};
 use crate::account_phone::tests::rotate;
 use crate::account_records::tests::Bench;
+use crate::account_signin::http::{Http, Method, Request};
 
 const NOW: &str = "2027-01-15T09:00:00+01:00";
 
@@ -350,6 +351,47 @@ fn a_message_waits_three_days_from_when_it_was_written() {
     api.deposit_message(&eleven.deposit).unwrap();
     let expires = bench.desk.server.state().mailbox.held[&id(11)].expires;
     assert_eq!(expires, began - 60 * 60 + WAITS);
+}
+
+#[test]
+fn the_fake_account_answers_a_deposit_as_the_service_does() {
+    let bench = bench();
+    let api = phone(&bench);
+    let state = |message: Message| message.state;
+    let status = |ready: &Ready| {
+        let deposit = serde_json::to_vec(&ready.deposit).unwrap();
+        let request = Request {
+            method: Method::Post,
+            body: Some(deposit.into()),
+            ..Request::get(&format!("{BASE}/v1/messages"))
+        };
+        bench.desk.world.fake.send(&request).unwrap().status
+    };
+    // An ended message is still known by what it held.
+    let nine = write(&bench, 9, "words", None);
+    let other = write(&bench, 9, "other words", None);
+    assert_eq!(status(&nine), 201);
+    let ended = api.take_back_message(&id(9), &nine.take_back);
+    assert_eq!(ended.map(state), Ok(MessageState::TakenBack));
+    assert_eq!(
+        api.deposit_message(&nine.deposit).map(state),
+        Ok(MessageState::TakenBack)
+    );
+    assert_eq!(status(&other), 400);
+
+    // One that ended before it was deposited held nothing yet.
+    let ten = write(&bench, 10, "words", None);
+    api.take_back_message(&id(10), &ten.take_back).unwrap();
+    assert_eq!(status(&ten), 201);
+    assert_eq!(status(&write(&bench, 10, "other words", None)), 201);
+
+    // One too old is answered as any other deposit, and is not kept.
+    let eleven = write(&bench, 11, "words", None);
+    bench.desk.server.state().now += 3 * 24 * 60 * 60;
+    assert_eq!(status(&eleven), 201);
+    let expired = Ok(MessageState::Expired);
+    assert_eq!(api.deposit_message(&eleven.deposit).map(state), expired);
+    assert_eq!(stands(&bench.client, &[id(11)]), Ok(vec![]));
 }
 
 #[test]
