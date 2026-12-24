@@ -2088,6 +2088,23 @@ test("one the app closed on before it was sealed is not sent only where the phon
   }
 });
 
+test("one so old that the phone kept no trace of it is not said to be not sent nor given back", async () => {
+  for (const back of [false, true]) {
+    const unsealed = JSON.stringify({ version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: A, text: "Message 1", images: [], state: "waiting", error: null, alike: 0, doubtful: false, asked: false, at: NOW, mail: { reached: "phone", ...(back ? { back } : {}) } }] }] });
+    const it = await account();
+    unreachable(it);
+    it.fake.answerCall("integrated_withdraw", () => { throw { message: AWAY }; });
+    vi.setSystemTime(NOW + 36 * DAY);
+    await it.crash(unsealed);
+    await settle(20_000);
+    expect(at(A), `${back}`).toBe(back ? "unsure" : "unseen");
+    expect(box().text, `${back}`).toBe("");
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    vi.setSystemTime(NOW);
+  }
+});
+
 test("one the account does not confirm it took back is asked of the computer, and only then the user's", async () => {
   for (const comes of ["sealed", "in the account", "file gone", "deposit refused later"] as const) {
     const it = await account();

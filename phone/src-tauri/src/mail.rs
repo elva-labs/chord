@@ -138,8 +138,8 @@ pub enum Ask {
     Forget {
         messages: Vec<String>,
     },
-    /// Forgets those `gone`, and answers what is sealed here and is not one
-    /// of `messages`, which the page then no longer knows of: its own copy
+    /// Forgets those `gone` and those too old to be kept, and answers what is
+    /// sealed here and is not one of `messages`, which the page then no longer knows of: its own copy
     /// could not be written.
     Orphans {
         messages: Vec<String>,
@@ -357,9 +357,10 @@ impl Mail {
         }
     }
 
-    /// What is sealed here besides `known`, in the order written. Only one
-    /// that was read and was written too long ago to be kept is deleted. The
-    /// page tells of one that is too old to be sent.
+    /// What is sealed here besides `known`, in the order written. One that
+    /// was read and was written too long ago to be kept is deleted, also one
+    /// of `known`, whose words the page has. The page tells of one that is
+    /// too old to be sent.
     /// One that can't be read or opened now stays for the next time.
     fn orphans(&self, client: &Client, known: &BTreeMap<Id, &str>, now: u64) -> serde_json::Value {
         let mut found = vec![];
@@ -373,14 +374,13 @@ impl Mail {
             .collect();
         self.forget(before.values());
         for id in sealed {
-            if known.contains_key(&id) {
-                continue;
-            }
             let Ok(Some(ready)) = folder.read(&id) else {
                 continue;
             };
             if folder.forgotten(&id, &ready, now) {
                 self.forget([&id]);
+            } else if known.contains_key(&id) {
+                continue;
             } else if let Some(content) = account_mail::reopen(client, &ready) {
                 let parts = folder.parts(&id, &ready);
                 let Ok(parts) = parts else {

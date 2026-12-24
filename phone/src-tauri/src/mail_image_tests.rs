@@ -136,10 +136,10 @@ fn a_message_with_images_sealed_as_the_app_ends_is_whole_or_not_there() {
             }
             // What was left of one that is not whole goes as the app opens.
             writer.mail.open(writer.phone.home.path(), NOW);
-            let name = crate::handover::name(id);
-            let left = writer.mail_files();
-            let left = left.iter().filter(|file| file.starts_with(&name)).count();
-            assert_eq!(left, if ready.is_some() { 5 } else { 0 });
+            let mut left = writer.mail_files();
+            left.retain(|file| file != crate::handover::KNOWN);
+            assert_eq!(left.len(), if ready.is_some() { 5 } else { 0 }, "{left:?}");
+            work.folder.forget([id]);
         },
     );
     assert!(steps >= 15, "{steps}");
@@ -304,6 +304,32 @@ fn nothing_is_asked_before_the_time_a_limit_names() {
     assert_eq!(deposits(NOW - 7_200_000), (Stood::Busy, 1));
     // A take-back has a limit of its own.
     assert_eq!(backs(NOW), (Stood::TakenBack, 1));
+}
+
+#[test]
+fn the_time_a_limit_names_counts_from_its_answer() {
+    const TOOK: Duration = Duration::from_secs(2);
+    let writer = writer();
+    let work = Work::of(&writer);
+    writer.seals_images(M1);
+    {
+        let mut state = writer.desk.server.state();
+        state.mailbox.full = 1;
+        state.mailbox.retry_after = Some(100);
+    }
+    // The answer takes a while to come.
+    let slow = AtomicBool::new(true);
+    writer.desk.world.fake.before(move |_| {
+        if slow.swap(false, Ordering::SeqCst) {
+            std::thread::sleep(TOOK);
+        }
+    });
+    assert_eq!(writer.sends("deposit", M1), json!("busy"));
+    let id = work.folder.sealed()[0];
+    let asked = writer.asked().len();
+    let later = NOW + 100_000 + TOOK.as_millis() as u64 - 1_000;
+    assert_eq!(work.folder.deposit(&id, &work.api, later), Stood::Busy);
+    assert_eq!(writer.asked().len(), asked);
 }
 
 #[test]

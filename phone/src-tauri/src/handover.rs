@@ -31,7 +31,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use chord_link::account_api::{Api, Error};
 use chord_link::account_crypto::message::digest;
@@ -190,11 +190,34 @@ pub struct Sent {
     pub of: usize,
 }
 
+/// The phone's time, going on from when it was handed in.
+#[derive(Clone, Copy)]
+struct Clock {
+    /// In milliseconds.
+    started: u64,
+    at: SystemTime,
+}
+
+impl Clock {
+    fn from(started: u64) -> Self {
+        Clock {
+            started,
+            at: SystemTime::now(),
+        }
+    }
+
+    /// The time now, in seconds. The system's clock counts on while the phone
+    /// sleeps.
+    fn now(&self) -> u64 {
+        let since = self.at.elapsed().unwrap_or_default();
+        self.started.saturating_add(since.as_millis() as u64) / 1000
+    }
+}
+
 /// What one try of a message has: the account, the time and when to end.
 struct Try<'a> {
     api: &'a Api,
-    /// The phone's time, in seconds.
-    now: u64,
+    clock: Clock,
     /// Whether it is to end, asked before each part.
     stopped: &'a mut dyn FnMut() -> bool,
 }
@@ -469,10 +492,12 @@ impl Folder {
             .collect()
     }
 
-    /// Deletes the marks and the parts whose messages are not here, as where
-    /// the process ended between them.
+    /// Deletes what a process that ended left half done: a file not written
+    /// to its end, and the marks and the parts whose messages are not here.
     pub fn tidy(&self) {
         let _files = self.files.lock();
+        // One that stays goes the next time, or is written over.
+        let _ = remove(&self.path.join(PARTIAL));
         let files = fs::read_dir(&self.path).into_iter().flatten().flatten();
         for file in files {
             let of = file.file_name();
@@ -528,7 +553,8 @@ impl Folder {
         (1..=LONGEST_PAUSE).contains(&until.saturating_sub(now))
     }
 
-    /// Keeps how long the account said to wait, where it did.
+    /// Keeps how long the account said to wait, where it did. That counts from
+    /// `now`, when the answer came.
     fn pauses(&self, answer: &Result<Message, Error>, of_back: bool, now: u64) {
         let Err(Error::RateLimited {
             retry_after: Some(after),
@@ -625,7 +651,7 @@ impl Folder {
                     return state;
                 }
             }
-            if !mark.back && self.paused(false, by.now) {
+            if !mark.back && self.paused(false, by.clock.now()) {
                 return Stood::Busy;
             }
             if !mark.back && !mark.tried {
@@ -638,7 +664,7 @@ impl Folder {
             (mark.back, first)
         };
         if back {
-            return self.ask_back(id, by.api, &ready, by.now);
+            return self.ask_back(id, by.api, &ready, by.clock);
         }
         let mut answer = self.ask_for(id, &ready, by);
         if matches!(&answer, Err(Error::Unreachable(cause)) if first && !cause.may_have_left()) {
@@ -668,7 +694,7 @@ impl Folder {
         step();
         let answer = by.api.deposit_message(&ready.deposit);
         step();
-        self.pauses(&answer, false, by.now);
+        self.pauses(&answer, false, by.clock.now());
         if matches!(answer, Err(Error::NotFound)) {
             let _files = self.files.lock();
             let _ = remove(&self.path.join(KNOWN));
@@ -695,7 +721,7 @@ impl Folder {
                 self.mark(id).back
             };
             if back {
-                return Some(self.ask_back(id, by.api, ready, by.now));
+                return Some(self.ask_back(id, by.api, ready, by.clock));
             }
             if (by.stopped)() {
                 return Some(Stood::Busy);
@@ -730,13 +756,13 @@ impl Folder {
         if !self.has(id) {
             return Stood::Unfit;
         }
-        if self.paused(true, by.now) {
+        if self.paused(true, by.clock.now()) {
             return Stood::Busy;
         }
         step();
         let answer = by.api.take_back_message(id, &ready.take_back);
         step();
-        self.pauses(&answer, true, by.now);
+        self.pauses(&answer, true, by.clock.now());
         match stood(answer.map(|held| held.state)) {
             Stood::TakenBack => self.heard(id, Stood::Unreadable, false),
             Stood::Waiting => Stood::Busy,
@@ -760,7 +786,7 @@ impl Folder {
     pub fn deposit(&self, id: &Id, api: &Api, now: u64) -> Stood {
         let mut by = Try {
             api,
-            now: now / 1000,
+            clock: Clock::from(now),
             stopped: &mut || false,
         };
         self.leave(id, &mut by, Instant::now() + TURN)
@@ -801,17 +827,16 @@ impl Folder {
         if kept {
             asked();
         }
-        self.ask_back(id, api, &ready, now / 1000)
+        self.ask_back(id, api, &ready, Clock::from(now))
     }
 
-    /// `now` is the phone's time in seconds.
-    fn ask_back(&self, id: &Id, api: &Api, ready: &Ready, now: u64) -> Stood {
-        if self.paused(true, now) {
+    fn ask_back(&self, id: &Id, api: &Api, ready: &Ready, clock: Clock) -> Stood {
+        if self.paused(true, clock.now()) {
             return Stood::Busy;
         }
         step();
         let answer = api.take_back_message(id, &ready.take_back);
-        self.pauses(&answer, true, now);
+        self.pauses(&answer, true, clock.now());
         let said = stood(answer.map(|held| held.state));
         step();
         self.heard(id, said, true)
@@ -882,6 +907,7 @@ impl Folder {
         until: Instant,
         mut stopped: impl FnMut() -> bool,
     ) -> bool {
+        let clock = Clock::from(now);
         let mut stopped = || stopped() || Instant::now() >= until;
         let mut asked = BTreeSet::new();
         let mut behind = BTreeSet::new();
@@ -905,7 +931,7 @@ impl Folder {
             }
             let mut by = Try {
                 api,
-                now: now / 1000,
+                clock,
                 stopped: &mut stopped,
             };
             match self.leave(id, &mut by, until) {

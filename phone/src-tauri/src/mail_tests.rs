@@ -285,12 +285,13 @@ fn a_sealed_message_the_page_does_not_know_is_answered_with_its_words() {
 }
 
 #[test]
-fn the_words_of_a_sealed_message_too_old_to_be_sent_are_still_found_for_a_month() {
+fn a_sealed_message_too_old_to_be_sent_is_kept_for_a_month_and_no_longer() {
     const DAY: u64 = 24 * 60 * 60 * 1000;
     let writer = Writer::new();
     writer.seals(M1, "words");
+    writer.seals(M2, "words the page knows");
     let orphans = |now: u64| {
-        let ask = json!({ "ask": "orphans", "messages": [], "gone": [] });
+        let ask = json!({ "ask": "orphans", "messages": [M2], "gone": [] });
         let ask = serde_json::from_value(ask).unwrap();
         let answer = writer
             .mail
@@ -298,6 +299,7 @@ fn the_words_of_a_sealed_message_too_old_to_be_sent_are_still_found_for_a_month(
         answer.unwrap().as_array().unwrap().len()
     };
     assert_eq!(orphans(NOW + 34 * DAY), 1);
+    assert_eq!(writer.files(), 2);
     assert_eq!(orphans(NOW + 36 * DAY), 0);
     assert_eq!(writer.files(), 0);
 }

@@ -97,9 +97,10 @@ export interface Post {
 }
 
 /** Whether what is kept as `id` was ever sealed, as far as the page and the
-    phone's disk can tell; null where the phone did not say. */
-export async function wasSealed(mail: (ask: MailAsk) => Promise<unknown>, id: string, { from, reached }: Mail): Promise<boolean | null> {
-  if (from !== undefined || reached !== "phone") return true;
+    phone's disk can tell; null where the phone did not say. The disk keeps
+    no trace of one that old, so it may have been. */
+export async function wasSealed(mail: (ask: MailAsk) => Promise<unknown>, id: string, { from, reached }: Mail, at?: number): Promise<boolean | null> {
+  if (from !== undefined || reached !== "phone" || forgotten({ at })) return true;
   const sealed = await mail({ ask: "sealed", messages: [id] }).catch(() => null) as string[] | null | undefined;
   return sealed ? sealed.includes(id) : null;
 }
@@ -603,7 +604,7 @@ export class Answers {
           if (state === "taken") atComputer = true;
           else if (state !== "offline" && state !== "busy" && state !== "waiting") {
             // What the computer refused it uses no more, however it came.
-            const sealed = state !== "unfit" || await wasSealed((ask) => this.#post.mail(ask), id, mail);
+            const sealed = state !== "unfit" || await wasSealed((ask) => this.#post.mail(ask), id, mail, answer.at);
             if (!this.#kept(answer)) return;
             const ended = state === "unfit" ? !sealed : state !== "expired" || !forgotten(answer);
             if (sealed !== null) {

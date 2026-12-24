@@ -865,8 +865,8 @@ export class Outbox {
     }
   }
 
-  #wasSealed({ id, mail }: Unsent): Promise<boolean | null> {
-    return wasSealed((ask) => this.#phone!.mail!(ask), id, mail!);
+  #wasSealed({ id, mail, at }: Unsent): Promise<boolean | null> {
+    return wasSealed((ask) => this.#phone!.mail!(ask), id, mail!, at);
   }
 
   /** The message waited too long, and no agent gets it. */
