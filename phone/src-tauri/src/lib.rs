@@ -35,6 +35,9 @@ pub mod ios_storage;
 mod mail;
 #[cfg(mobile)]
 mod mobile;
+// Only Android looks at messages beside the app.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod not_sent;
 mod outgoing;
 pub mod pairing;
 pub mod platform;
@@ -325,15 +328,20 @@ async fn outgoing(
     let words = words.map(Zeroizing::new);
     if let Some(words) = words.as_ref() {
         let gate = Arc::clone(&phone.gate);
+        let mail = Arc::clone(&sessions.mail);
         let words = words.clone();
         return blocking("outgoing", move || {
             gate.keep_outbox(account, &words)?;
+            mail.plan(&words);
             Ok(None)
         })
         .await;
     }
     guarded(&phone, "outgoing", || {
         let words = phone.gate.outbox(account)?;
+        if let Some(words) = &words {
+            sessions.mail.plan(words);
+        }
         if let Some(saved) = words.as_ref().and_then(|words| outgoing::metadata(words)) {
             if let Some(boxes) = saved["boxes"].as_array() {
                 for entry in boxes {
@@ -1246,6 +1254,10 @@ pub fn run() {
             app.state::<sessions::Sessions>()
                 .mail
                 .hand_over_by(Box::new(background_android::mail));
+            #[cfg(target_os = "android")]
+            app.state::<sessions::Sessions>()
+                .mail
+                .tell_by(Box::new(background_android::looks));
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 gate.start();

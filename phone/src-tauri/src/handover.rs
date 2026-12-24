@@ -43,6 +43,8 @@ use serde::{Deserialize, Serialize};
 /// What the phone last heard of the account's mailbox. Without it, the
 /// mailbox is off until the account is asked again.
 pub const KNOWN: &str = "known";
+/// What the user was told of messages that were not sent.
+const TOLD: &str = "told";
 const PARTIAL: &str = "partial";
 /// What the name of a message's mark ends in.
 const MARK: &str = ".mark";
@@ -295,6 +297,8 @@ pub struct Folder {
     /// The numbers of the parts the account lacks of each message that is
     /// being left there.
     missing: Mutex<BTreeMap<Id, BTreeSet<u32>>>,
+    /// Held while what the user was told is read and changed.
+    telling: Mutex<()>,
 }
 
 static FOLDERS: Mutex<BTreeMap<PathBuf, Weak<Folder>>> = Mutex::new(BTreeMap::new());
@@ -311,6 +315,7 @@ impl Folder {
             files: Mutex::default(),
             leaving: Mutex::default(),
             missing: Mutex::default(),
+            telling: Mutex::default(),
         });
         folders.insert(path.to_path_buf(), Arc::downgrade(&folder));
         folder
@@ -333,6 +338,38 @@ impl Folder {
         let _files = self.files.lock();
         fs::create_dir_all(&self.path)?;
         self.put(KNOWN, known)
+    }
+
+    pub fn told(&self) -> Option<Vec<u8>> {
+        fs::read(self.path.join(TOLD)).ok()
+    }
+
+    /// The caller holds [`Folder::telling`].
+    pub fn keep_told(&self, told: &[u8]) -> io::Result<()> {
+        let _files = self.files.lock();
+        fs::create_dir_all(&self.path)?;
+        self.put(TOLD, told)
+    }
+
+    pub fn telling(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.telling.lock()
+    }
+
+    /// Whether a message ended for a reason that only this phone knows.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn ended_here(&self) -> bool {
+        let ended = |id: &Id| {
+            matches!(
+                self.stood(id),
+                Some(Stood::ComputerGone | Stood::Unreadable)
+            )
+        };
+        self.sealed().iter().any(ended)
+    }
+
+    /// Whether the account may have the message by what is known here.
+    pub fn may_have_left(&self, id: &Id) -> bool {
+        self.has(id) && self.mark(id).tried
     }
 
     /// Whole or not at all, whenever the process ends. The caller holds

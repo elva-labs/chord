@@ -77,6 +77,16 @@ impl Words {
         self.read_current()
     }
 
+    /// The words for work beside the app, which leaves a file that does not
+    /// read where it is.
+    #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
+    pub fn peek(&self) -> Option<serde_json::Value> {
+        let key = self.key(false).ok()??;
+        let bytes = fs::read(self.folder.join(FILE)).ok()?;
+        let opened = Zeroizing::new(open_record(&key, &self.place(), &bytes).ok()?);
+        metadata(std::str::from_utf8(&opened).ok()?)
+    }
+
     fn read_current(&self) -> Result<Option<String>, String> {
         let Some(key) = self.key(false)? else {
             return Ok(None);

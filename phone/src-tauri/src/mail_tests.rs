@@ -565,3 +565,33 @@ fn an_answer_whose_request_was_over_says_so() {
         json!({ M1: { "state": "refused", "sessionGone": false, "requestOver": true } })
     );
 }
+
+#[test]
+fn the_system_is_asked_to_look_only_as_the_time_changes_or_a_notice_is_to_go() {
+    use crate::not_sent::{Told, Ways};
+    let writer = Writer::new();
+    let plans = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let to = plans.clone();
+    (writer.mail).tell_by(Box::new(move |plan| to.lock().unwrap().push(plan.clone())));
+    let words = |unsent: Value| {
+        let of = json!({ "machine": id(2).to_string(), "token": "t-1", "unsent": unsent });
+        json!({ "version": 1, "boxes": [of] })
+    };
+    let waits = words(json!([{ "id": M1, "state": "waiting", "at": NOW, "doubtful": false }]));
+    writer.mail.plan(&waits.to_string());
+    writer.mail.plan(&waits.to_string());
+    let next = plans.lock().unwrap()[0].next.unwrap();
+    assert_eq!(plans.lock().unwrap().len(), 1);
+    let told = Told(crate::mail::folder(writer.phone.home.path()));
+    let ways = Ways {
+        stands: &|_| panic!("the account never had it"),
+        collects: &|_| false,
+        in_front: &|_, _| false,
+    };
+    assert_eq!(told.look(&waits, next, &ways).0.len(), 1);
+    writer.ask(json!({ "ask": "seen", "messages": [M1] }));
+    let last = plans.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((last.next, last.withdraw.len()), (None, 1));
+    writer.mail.plan(&waits.to_string());
+    assert_eq!(plans.lock().unwrap().len(), 2);
+}

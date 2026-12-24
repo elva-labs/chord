@@ -1,5 +1,6 @@
 package com.elvalabs.chord
 
+import androidx.work.NetworkType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -35,15 +36,30 @@ class NotificationsTest {
         assertEquals("Claude wants to run a command", noticeTitle("permission", "claude", ""))
         assertEquals("Codex asks a question", noticeTitle("question", "codex", ""))
         assertEquals("Finished", noticeTitle("finished", null, ""))
+        assertEquals("Message not sent to chord on studio", noticeTitle("message", "claude", "chord on studio"))
+        assertEquals("Message not sent", noticeTitle("message", null, ""))
     }
 
     @Test fun permissionAndChannels() {
         assertEquals(false, needsPrompt(32, false))
         assertEquals(true, needsPrompt(33, false))
         assertEquals(false, needsPrompt(37, true))
-        assertEquals(listOf("Questions", "Permissions", "Finished turns"), channels.values.toList())
+        assertEquals(listOf("Questions", "Permissions", "Finished turns", "Messages not sent"), channels.values.toList())
         assertEquals(listOf("permission"), blockedChannels { if (it == "permission") 0 else 3 })
         assertEquals(emptyList<String>(), blockedChannels { null })
+        assertEquals(false, mayBeBlocked(listOf("message")))
+        assertEquals(true, mayBeBlocked(listOf("message", "finished")))
+    }
+
+    @Test fun messagesAreLookedAtAtTheirTimeAlsoWithoutANetwork() {
+        val work = messagesRequest(90_000, 30_000, false).workSpec
+        assertEquals(60_000L, work.initialDelay)
+        assertEquals(NetworkType.NOT_REQUIRED, work.constraints.requiredNetworkType)
+        assertEquals(mapOf<String, Any?>("id" to "messages"), work.input.keyValueMap)
+        val again = messagesRequest(0, 30_000, true).workSpec
+        assertEquals(0L, again.initialDelay)
+        assertEquals(NetworkType.CONNECTED, again.constraints.requiredNetworkType)
+        assertNull(wakeId(mapOf("id" to "messages")))
     }
 
     @Test fun onlyOneCanonicalWireIdReachesWorkManager() {

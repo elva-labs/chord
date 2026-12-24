@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edge::Failure;
 use crate::handover::{name, named, Beside, Folder, Stood};
+use crate::not_sent::{Plan, Told};
 use crate::pairing::{Account, Pairing};
 
 /// The folder of the files, in the app's no-backup folder.
@@ -138,6 +139,10 @@ pub enum Ask {
     Forget {
         messages: Vec<String>,
     },
+    /// The user sees in their conversation that the messages were not sent.
+    Seen {
+        messages: Vec<String>,
+    },
     /// Forgets those `gone` and those too old to be kept, and answers what is
     /// sealed here and is not one of `messages`, which the page then no longer knows of: its own copy
     /// could not be written.
@@ -201,6 +206,10 @@ impl Known {
 /// app was closed. Answers whether the system stored that.
 pub type Later = Box<dyn Fn() -> bool + Send + Sync>;
 
+/// Has the system look at a time for messages that were not sent, and take
+/// away the notices of others.
+pub type Looks = Box<dyn Fn(&Plan) + Send + Sync>;
+
 /// The files, while the phone is in an account.
 #[derive(Default)]
 pub struct Mail {
@@ -208,6 +217,9 @@ pub struct Mail {
     later: OnceLock<Later>,
     /// The system did not store the last of what was asked of it.
     owed: AtomicBool,
+    looks: OnceLock<Looks>,
+    /// When the system was last asked to look, by this process.
+    looks_at: Mutex<Option<Option<u64>>>,
 }
 
 /// The folder of the sealed messages in the no-backup folder `folder`.
@@ -230,6 +242,46 @@ impl Mail {
     #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
     pub fn hand_over_by(&self, later: Later) {
         let _ = self.later.set(later);
+    }
+
+    /// Tells the user of messages that were not sent by `looks` from here on.
+    /// Without it nothing is told while the app is closed.
+    #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
+    pub fn tell_by(&self, looks: Looks) {
+        let _ = self.looks.set(looks);
+    }
+
+    /// Takes in the page's words as they are on the disk.
+    pub fn plan(&self, words: &str) {
+        let (Some(looks), Some(folder)) = (self.looks.get(), self.files()) else {
+            return;
+        };
+        let Some(words) = crate::outgoing::metadata(words) else {
+            return;
+        };
+        let mut asked = self.looks_at.lock().unwrap_or_else(PoisonError::into_inner);
+        let plan = Told(folder).plan(&words);
+        if asked.replace(plan.next) != Some(plan.next) || !plan.withdraw.is_empty() {
+            looks(&plan);
+        }
+    }
+
+    /// The user sees that `ids` were not sent.
+    fn seen(&self, ids: impl IntoIterator<Item = Id>) {
+        let (Some(looks), Some(folder)) = (self.looks.get(), self.files()) else {
+            return;
+        };
+        let mut asked = self.looks_at.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = Told(folder);
+        let withdraw = told.seen(ids);
+        let next = told.next();
+        if asked.replace(next) != Some(next) || !withdraw.is_empty() {
+            looks(&Plan {
+                next,
+                withdraw,
+                ..Plan::default()
+            });
+        }
     }
 
     fn later(&self) {
@@ -261,6 +313,7 @@ impl Mail {
     /// Writes nothing more until it is opened again.
     pub fn close(&self) {
         *self.folder() = None;
+        *self.looks_at.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Keeps which computers collect messages, and which of them also those
@@ -567,6 +620,10 @@ impl Mail {
                 self.forget(page_ids(&messages).keys());
                 serde_json::Value::Null
             }
+            Ask::Seen { messages } => {
+                self.seen(page_ids(&messages).into_keys());
+                serde_json::Value::Null
+            }
             Ask::Orphans { messages, gone } => {
                 let known = page_ids(&messages);
                 let gone = page_ids(&gone);
@@ -637,7 +694,7 @@ fn page_ids(messages: &[String]) -> BTreeMap<Id, &str> {
 }
 
 /// The account's id of the message the page calls by the UUID `message`.
-fn page_id(message: &str) -> Option<Id> {
+pub(crate) fn page_id(message: &str) -> Option<Id> {
     named(&message.replace('-', ""))
 }
 
