@@ -2733,6 +2733,15 @@ impl AcpDriver {
         )
     }
 
+    // A file system may take names that differ in case or Unicode form for one
+    // file, and a file not made yet has no identity to compare. Such names
+    // count as one everywhere, so that where this is unknown the user is asked.
+    fn folded(path: &Path) -> PathBuf {
+        let form = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+        let name = form.normalize(&path.to_string_lossy()).to_lowercase();
+        PathBuf::from(form.normalize(&name.to_uppercase()).into_owned())
+    }
+
     // Canonical paths collapse symbolic links. Hard links have different
     // canonical paths but share a file identity.
     fn share_file(a: &Path, b: &Path) -> bool {
@@ -2759,10 +2768,8 @@ impl AcpDriver {
         // Only direct edits of independent targets may proceed alongside another writer.
         let conflicts = |other: Option<&Path>| match (candidate.edit_target(), other) {
             (Some(a), Some(b)) => {
-                a.starts_with(b)
-                    || b.starts_with(a)
-                    || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-                    || Self::share_file(a, b)
+                let (one, other) = (Self::folded(a), Self::folded(b));
+                one.starts_with(&other) || other.starts_with(&one) || Self::share_file(a, b)
             }
             _ => true,
         };

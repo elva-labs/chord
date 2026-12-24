@@ -3083,6 +3083,43 @@ mod overlap_tests {
         }
     }
 
+    #[test]
+    fn edits_whose_new_file_may_be_the_same_do_not_run_together() {
+        let root = crate::scratch::Scratch::new("unicode-edits");
+        let edit = |path: &str| json!({"filePath":path,"content":"b"});
+        for (first, second, same) in [
+            ("caf\u{e9}.txt", "cafe\u{301}.txt", true),
+            ("CAF\u{c9}.txt", "cafe\u{301}.txt", true),
+            ("caf\u{e9}", "cafe\u{301}/new.txt", true),
+            (
+                "\u{3a3}\u{391}\u{3a3}.txt",
+                "\u{3c3}\u{3b1}\u{3c2}.txt",
+                true,
+            ),
+            ("caf\u{e9}.txt", "cafe.txt", false),
+        ] {
+            for approved in [true, false] {
+                let mut d = permission_driver(&root, Some(Auto));
+                if approved {
+                    assert_eq!(ask(&mut d, "a", "edit", edit(first)).writes.len(), 1);
+                } else {
+                    progress(&mut d, "a", "edit", edit(first));
+                    progress(&mut d, "a", "edit", edit(first));
+                }
+                let out = ask(&mut d, "b", "edit", edit(second));
+                assert_eq!(
+                    out.writes.is_empty(),
+                    same,
+                    "{first} {second} {approved} {out:?}"
+                );
+                if same {
+                    advance_acp(&mut d, 2100);
+                    card(&d);
+                }
+            }
+        }
+    }
+
     fn ask(d: &mut AcpDriver, id: &str, kind: &str, input: Value) -> Reading {
         decide_request(
             d,

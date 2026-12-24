@@ -728,6 +728,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hmac 0.13.0",
  "html5ever",
+ "icu_normalizer",
  "if-addrs",
  "ignore",
  "image",
