@@ -531,3 +531,97 @@ fn offline_wake_uses_the_verified_channel_without_showing_cached_text() {
         Some(NotificationKind::Question)
     ));
 }
+
+fn not_sent(b: &Bench, n: u8, session: &str, why: Why) -> NotSent {
+    let not_sent = NotSent {
+        message: id(70),
+        host: id(2),
+        session: session.into(),
+        why,
+    };
+    event_with(b, n, |content| {
+        *content = not_sent.content(content.created);
+    });
+    not_sent
+}
+
+#[test]
+fn a_message_that_was_not_sent_is_told_once_and_shows_no_notice_of_its_own() {
+    let b = ready();
+    for (n, why) in [
+        (4, Why::SessionGone),
+        (5, Why::Moved { to: Some(id(3)) }),
+        (6, Why::Moved { to: None }),
+    ] {
+        let told = not_sent(&b, n, "session", why);
+        let out = receive(&b.client, Some(id(n)));
+        assert_eq!(out.not_sent, [told]);
+        assert!(out.show.is_none() && out.details.is_none() && !out.retry);
+        assert!(receive(&b.client, Some(id(n))).not_sent.is_empty());
+        assert!(receive(&b.client, None).not_sent.is_empty());
+    }
+    // A listing that comes before the wake tells of it too.
+    let told = not_sent(&b, 7, "session", Why::Waited);
+    assert_eq!(receive(&b.client, None).not_sent, [told]);
+}
+
+#[test]
+fn a_reason_a_newer_computer_gives_is_told_as_a_refusal() {
+    let b = ready();
+    event_with(&b, 4, |content| {
+        *content = NotSent {
+            message: id(70),
+            host: id(2),
+            session: "session".into(),
+            why: Why::Waited,
+        }
+        .content(content.created);
+        content.text = Some(r#"{"why":"new_one","more":1}"#.into());
+    });
+    let out = receive(&b.client, Some(id(4)));
+    assert_eq!(out.not_sent[0].why, Why::Refused);
+}
+
+#[test]
+fn a_phone_that_does_not_know_the_kind_ends_it_unsaid() {
+    let b = ready();
+    // Without its reason it is read as any unknown kind is.
+    event_with(&b, 4, |content| {
+        let known = NotSent {
+            message: id(70),
+            host: id(2),
+            session: "session".into(),
+            why: Why::Waited,
+        };
+        *content = known.content(content.created);
+        content.text = None;
+    });
+    let out = receive(&b.client, Some(id(4)));
+    assert!(out.show.is_none() && out.not_sent.is_empty() && !out.retry);
+    assert_eq!(out.cancel, [id(4)]);
+}
+
+#[test]
+fn a_message_that_was_not_sent_follows_the_choices_of_its_machine_and_project() {
+    let b = ready();
+    let project = b.put_project(1, 1, "github.com/a/private", true);
+    b.put_session("muted", 2, &project, 1);
+    b.reader.refresh().unwrap();
+    let host = id(2).to_string();
+    for (n, fields, told) in [
+        (
+            4,
+            json!({"on":true,"question":false,"finished":false}),
+            true,
+        ),
+        (5, json!({"on":true,"machines":[host]}), false),
+        (6, json!({"on":true,"projects":{(host):[project]}}), false),
+        (7, json!({"on":false}), false),
+    ] {
+        choices(&b, fields);
+        not_sent(&b, n, "muted", Why::Waited);
+        let out = receive(&b.client, Some(id(n)));
+        assert_eq!(!out.not_sent.is_empty(), told, "{n}");
+        assert!(out.show.is_none());
+    }
+}

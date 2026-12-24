@@ -23,7 +23,9 @@ use std::{
     path::Path,
 };
 
+mod not_sent;
 mod registration;
+pub use not_sent::{NotSent, Why};
 pub use registration::{maintain, maintain_with_publish, unregister, Registration};
 
 pub const FILE: &str = "inbox.json";
@@ -37,6 +39,9 @@ pub struct Delivery {
     pub details: Option<serde_json::Value>,
     destination: Option<serde_json::Value>,
     pub show: Option<(Id, u64)>,
+    /// Messages a computer says will reach no agent, each told once. Not
+    /// all are of this phone.
+    pub not_sent: Vec<NotSent>,
     pub cancel: Vec<Id>,
     pub clear: bool,
     pub retry: bool,
@@ -94,6 +99,15 @@ impl Choices {
             })
             && self.projects.values().all(Vec::is_empty)
             && ![self.question, self.permission, self.finished].contains(&Some(false))
+    }
+    /// Whether the phone wants to hear that a message for the session of
+    /// `event` was not sent. There is no switch of its own for these.
+    fn takes_not_sent(&self, own: Option<&Project>, event: &NotSent) -> bool {
+        let host = event.host.to_string();
+        let off = self.projects.get(&host);
+        self.on
+            && !self.machines.contains(&host)
+            && !own.is_some_and(|p| p.ids.iter().any(|id| off.is_some_and(|o| o.contains(id))))
     }
     fn takes(&self, projects: &[Project], body: &NotificationContent) -> bool {
         let host = body.host.to_string();
@@ -334,6 +348,25 @@ impl Cache {
                 open_notification(held.epoch_keys()?, &self.account, &id, &host, s.as_slice()).ok()
             });
             let now = client.phone_now();
+            let not_sent = body
+                .as_ref()
+                .filter(|b| b.host == host && b.expires > now)
+                .and_then(NotSent::read);
+            if let Some(not_sent) = not_sent {
+                // Its own notice is the phone's to show, under the
+                // message's id, so nothing stands under this one.
+                self.end(id, now, out);
+                let records = Reader::new(client.clone()).read().ok();
+                let own = records
+                    .iter()
+                    .flat_map(|records| &records.sessions)
+                    .find(|s| s.token == not_sent.session)
+                    .and_then(|s| projects.iter().find(|p| p.id == s.project));
+                if choices.takes_not_sent(own, &not_sent) {
+                    out.not_sent.push(not_sent);
+                }
+                continue;
+            }
             let mut expires = event.expires;
             let take = match body.as_ref() {
                 Some(b) if b.host != host || b.expires <= now => false,
@@ -604,6 +637,7 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
     };
     if let Err(e) = run() {
         out.show = None;
+        out.not_sent.clear();
         out.details = None;
         out.destination = None;
         if matches!(

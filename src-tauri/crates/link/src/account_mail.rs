@@ -390,6 +390,7 @@ pub enum Mail {
     /// The phone wrote it and this computer can't read it.
     Unreadable {
         id: Id,
+        from: Id,
     },
     /// This computer took it and the phone asked for it back since.
     AskedBack {
@@ -642,7 +643,7 @@ impl Letters {
         let place = self.place(&id, &from);
         match open_content(self.account.epoch_keys()?, &place, sealed.as_slice()) {
             Ok(content) if check_parts(&content, &message.part_sizes).is_err() => {
-                Some(Mail::Unreadable { id })
+                Some(Mail::Unreadable { id, from })
             }
             Ok(content) if content.kind == MessageKind::Message => {
                 let parts = message.parts.into_iter().zip(message.part_sizes);
@@ -669,7 +670,7 @@ impl Letters {
             }))),
             // This computer has not taken up the account's newest key yet.
             Err(crypto::Error::UnknownEpoch(_)) => None,
-            _ => Some(Mail::Unreadable { id }),
+            _ => Some(Mail::Unreadable { id, from }),
         }
     }
 
