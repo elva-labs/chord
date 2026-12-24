@@ -142,8 +142,8 @@ can go while the phone is locked. Where the message could not be saved with
 the others, the phone reads it back from this file when it next starts, and
 it goes on under the same id. A file that can't be read then stays for the
 next start. The file is deleted once the message has
-ended, or once the message is 35 days old and no computer takes it any more,
-and with everything else on sign-out, device removal or removal of the
+ended, or once the message is 35 days old, which is well after it can last be
+sent, and with everything else on sign-out, device removal or removal of the
 screen lock. A small file beside it says whether a request with the message
 has left the phone, whether the message was taken back and what the account
 last said of it. The phone also keeps the ids of the computers that collect
@@ -191,9 +191,10 @@ answered or to which request. A computer that refuses one since its request
 was over says so to the service. A secret answer is never left there.
 
 The service deletes the sealed message when the computer collects it or the
-phone takes it back, and after 30 days at most. It keeps the rest for 30
-days more, so that a copy sent again is recognised. Which phone wrote to
-which computer is therefore known there for up to 60 days.
+phone takes it back, and 3 days after it was written at most. It keeps the
+rest for 30 days after the message ended, so that a phone that was off can
+still learn how it ended. Which phone wrote to which computer is therefore
+known there for up to 33 days.
 
 Whoever runs the service can hold a message back, delay it, delete it or say
 that it was collected when it was not. They can't read it, change it or
@@ -590,9 +591,12 @@ once neither will use the answer.
 | Line | What it means |
 | --- | --- |
 | Your answer, Allow once, came too late and was not used. | The request was answered elsewhere, or the agent went on. |
-| Your answer, Allow once, was not used. | The line goes on with why: the computer was away for 30 days or was removed from the account, or the session was deleted or moved. |
-| studio can't tell whether your answer, Allow once, was used. | Chord on the computer stopped while it gave the answer to the agent. |
+| Your answer, Allow once, was not used. | The line goes on with why: it waited 3 days for the computer, the computer was removed from the account, or the session was deleted or moved. |
+| studio can't tell whether your answer, Allow once, was used. | Chord on the computer stopped while it gave the answer to the agent, or the answer is so old that nothing knows any more. |
 | Your answer, Allow once, had already been used. | It was taken back too late. |
+
+An answer [waits for 3 days](#how-long-a-message-waits), as a message does,
+and the card says when it is dropped once it has waited for one.
 
 Words of the user's own in an answer that was not used go back to the
 composer. The line goes away when the user writes, answers something else or
@@ -774,6 +778,7 @@ One line under the message says how far it has come:
 | No line | The agent has read it. |
 | Taking back | The account or the computer has not yet answered whether it could be taken back. |
 | Not known if it was stopped | The account gives it to no computer any more, but it was also sent to the computer directly, and the computer has not said whether its agent gets it. |
+| Not known if studio got it | It waited for 3 days. It was also sent to the computer directly, and the computer has not said whether it has it. |
 | Claude had already read it | It was taken back too late and stays in the conversation. |
 
 The line never goes back to an earlier one of Sending, Sent and On studio,
@@ -812,7 +817,7 @@ A message the account or the computer ends is marked in red:
 
 | Line | What can be done |
 | --- | --- |
-| Not sent. studio was away for 30 days. | **Put back in the composer** |
+| Not sent. It waited 3 days for studio. | **Put back in the composer** |
 | Not sent. This session was deleted on studio. | **Copy the message** or **Remove** |
 | Not sent. studio was removed from your account. | **Copy the message** or **Remove** |
 | Not sent. The session moved to juniper. | **Send it there** or **Remove**. **Copy the message** where the account does not list that computer. |
@@ -830,6 +835,30 @@ gives them to no one. Where the phone signs out without reaching the
 service, a computer can still collect those in the account, and one whose
 request was already under way on Android, until they run out of time or the
 phone is [removed from a desktop](#signing-out-on-the-phone).
+
+#### How long a message waits
+
+A message waits for 3 days from when it was written, in the account or on
+the phone alone, as without internet. The account counts from when the
+message reached it where the phone's clock was ahead. After that it goes to no
+agent, and the phone says that it was not sent. The words stay in the
+conversation until the user puts them back in the composer. Messages written
+later go on without it. Images, which wait only on the phone, end the same way.
+
+Once a message has waited for 24 hours, a second row under it says when it is
+dropped, such as “Dropped tomorrow at 14:20 if studio stays away”. The day is
+today, tomorrow or a weekday, and the time is in the phone's own format.
+Without internet the row ends in “if still offline”, and while the computer is
+connected in “if studio doesn't take it”. A long name is cut short. The row
+comes by itself while the conversation is open and when Chord is opened
+again. There is no notification.
+
+A message the computer may have is never said to be dropped. This is one
+that was also sent straight there without an answer. After 3 days its line
+says “Not known if studio got it” until the computer is back. It is marked as
+not sent only once the computer has said that it knows nothing of it. One the
+account may have is marked so only once the account has answered that it
+ended.
 
 ### With the app closed on Android
 

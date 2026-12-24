@@ -1004,7 +1004,8 @@ its words, and one that is `passed`, `refused` or `unknown` is taken again
 from such a sender, though not by a run that was handed it before: that
 run answers that it was sent already. One that is `given` is never taken
 again. An id is kept for 60 days, and a message written longer ago than that
-is refused.
+is refused. One from a phone of the account is given to no agent
+[after 3 days](#messages-left-in-the-account).
 
 A message the agent does not confirm in time becomes `unknown`, and no
 later run is handed it. Where the agent says after all that it took the
@@ -1136,7 +1137,7 @@ an hour.
 
 Each message is checked before it is used. It must carry the signature of a
 phone of the account that has not been removed, be addressed to this machine
-and have been written in the last 35 days. Where the account's key or the
+and have been written in the last 3 days. Where the account's key or the
 phone's certificate changed while the machine read its messages, the message
 is left for the next time and not dropped. The core then goes on in this
 order, so that a crash at any point loses nothing and gives nothing twice:
@@ -1151,9 +1152,15 @@ order, so that a crash at any point loses nothing and gives nothing twice:
 4. It keeps the words as `held` and hands the message over as any other from
    another device.
 
-A claim whose answer was lost in a crash is made again, whatever the age of
-the message by then. Where the answer says that the phone has asked for the
-message back since, the message goes no further either.
+A claim whose answer was lost in a crash is made again. Where the answer says
+that the phone has asked for the message back since, the message goes no
+further either.
+
+The account keeps a message for 3 days from when it was written, and the
+machine gives none that is older to an agent, however it came: from the
+account, straight from a phone that kept it meanwhile, or held here for its
+session. Such a message becomes `passed`, and no session is started for it. One
+already in the queue of a running session stays there.
 
 A message the phone sent directly has the same id and is claimed too, and
 the same answers keep it from the agent. Where the account does not answer
