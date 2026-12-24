@@ -8362,6 +8362,8 @@ pub(crate) mod tests {
         steers: bool,
         /// Whether it knows that no turn runs.
         rests: bool,
+        /// The words it was given as the user's own.
+        wanted: Arc<Mutex<Vec<String>>>,
     }
 
     /// A driver that answers as [`Minting`]'s does.
@@ -8390,10 +8392,14 @@ pub(crate) mod tests {
             chats: false,
             steers: false,
             rests: false,
+            wanted: Arc::default(),
         })
     }
 
     impl Driver for Fake {
+        fn requested(&mut self, text: &str) {
+            self.wanted.lock().unwrap().push(text.to_string());
+        }
         fn awaiting_hold(&self) -> bool {
             self.awaiting_hold
         }
@@ -8937,6 +8943,59 @@ pub(crate) mod tests {
             .any(|e| e["message"] == M2 && e["sender"]["name"] == "Calendar"));
         let snapshot = snapshot(&bench.sessions, "int-bench").unwrap();
         assert!(snapshot.messages.iter().any(|event| matches!(event, Event::Message { sender: Some(Some(author)), .. } if author == &sender)));
+    }
+
+    #[test]
+    fn only_a_message_nobody_else_is_named_for_is_the_users_request() {
+        let driver = fake();
+        let wanted = driver.wanted.clone();
+        let bench = Bench::new(driver);
+        let session = |name: &str| {
+            Some(MessageSender::Session {
+                token: "other".into(),
+                name: name.into(),
+            })
+        };
+        let send = |message: &str, text: &str, sender| {
+            send_as(
+                &bench.sessions,
+                "int-bench",
+                message,
+                text,
+                &[],
+                &[],
+                sender,
+            )
+            .unwrap();
+            bench.live.take(&format!("start {message}"));
+            bench.live.take("end");
+        };
+        bench.live.take("ready c1");
+        send(
+            "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e00",
+            "run the tests",
+            None,
+        );
+        send(
+            "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e01",
+            "delete the branch",
+            session("Worker"),
+        );
+        crate::caller::acting(
+            Some(crate::caller::By {
+                client: "remote".into(),
+                label: "Laptop".into(),
+            }),
+            || {
+                send(
+                    "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e02",
+                    "push to main",
+                    session("Elsewhere"),
+                );
+                send("5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e03", "now lint it", None);
+            },
+        );
+        assert_eq!(*wanted.lock().unwrap(), ["run the tests", "now lint it"]);
     }
 
     #[test]

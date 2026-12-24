@@ -203,10 +203,9 @@ impl AcpDriver {
                             ),
                         });
                     }
-                    Review::Ask(
-                        format!("The reviewer could not answer: {why}."),
-                        Some((reviewed(&why, false, None), took)),
-                    )
+                    let why = format!("The reviewer could not answer: {why}.");
+                    let reviewed = reviewed(&why, false, None);
+                    Review::Ask(why, Some((reviewed, took)))
                 }
             };
         }
