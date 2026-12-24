@@ -208,6 +208,12 @@ impl Api<'_> {
             body["shift"] = json!(false);
             if request.schema.is_object() {
                 body["format"] = request.schema.clone();
+                // Ollama can enforce the reason limit during generation.
+                // Other reviewer schemas need not have a reason at all.
+                if request.schema == &crate::command_review::schema() {
+                    body["format"]["properties"]["reason"]["maxLength"] =
+                        json!(crate::command_review::REASON_MOST);
+                }
             }
             "api/chat"
         } else {

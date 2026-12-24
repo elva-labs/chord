@@ -337,6 +337,28 @@ fn ollama_reviews_and_only_its_own_models_here_are_local() {
 }
 
 #[test]
+fn ollama_constrains_the_length_of_a_command_review_reason() {
+    let (url, seen) = serve(|_| (503, "{}".into()));
+    let machine = Machine::new(ollama(&url));
+    let services = machine.services();
+    let api = services.api(&machine.list["one"]).unwrap();
+    let request = Request {
+        policy: crate::command_review::POLICY,
+        input: &json!({"command":"cksum sample.txt"}),
+        schema: &crate::command_review::schema(),
+        deadline: Instant::now() + Duration::from_secs(60),
+        cancel: None,
+    };
+    assert_eq!(
+        api.send("m-1", &request).unwrap_err().failure,
+        Failure::Offline
+    );
+    let sent = held(&seen).pop().unwrap();
+    let body: Value = serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["format"]["properties"]["reason"]["maxLength"], 160);
+}
+
+#[test]
 fn an_endpoint_lists_its_models_or_those_the_user_named() {
     let mut service = openai("http://127.0.0.1:1");
     service["models"] = json!(["by-hand"]);
