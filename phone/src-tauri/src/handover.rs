@@ -10,7 +10,8 @@
 //! The first mark is on the disk before the message is, and each later one
 //! before the request it speaks of leaves. So whoever comes next, in this
 //! process or a later one, goes on from there, and a message no request left
-//! for is taken back without asking the account. One whose mark is missing or
+//! for is taken back without asking the account. A request that found no
+//! connection never left, and is marked so again. One whose mark is missing or
 //! does not read whole may be in the account. What the account said only goes
 //! on, never back.
 
@@ -22,7 +23,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use chord_link::account_api::{Api, Error};
-use chord_link::account_crypto::wire::{Id, MessageState};
+use chord_link::account_crypto::wire::{Id, MessageState, MESSAGE_SECONDS};
 use chord_link::account_mail::Ready;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -34,8 +35,10 @@ const PARTIAL: &str = "partial";
 /// What the name of a message's mark ends in.
 const MARK: &str = ".mark";
 
-/// How old a message is that no computer takes any more.
-pub const TOO_OLD: Duration = Duration::from_secs(35 * 24 * 60 * 60);
+/// How long after it was written a message is still kept here, by its
+/// sealed file alone where the page lost its words. That is well over how
+/// long it may wait to be sent, so that the words can be read again.
+const KEPT: Duration = Duration::from_secs(35 * 24 * 60 * 60);
 
 /// How long one try waits for another of the same message, from the page or
 /// from the system's work.
@@ -128,6 +131,11 @@ struct Beside {
     /// none up: an agent goes on once it is answered.
     #[serde(default)]
     answer: bool,
+    /// What the phone's clock was behind the account's as the message was
+    /// sealed, in seconds. The time it was signed with counts it in, and
+    /// the system's work has no other way to know it.
+    #[serde(default)]
+    clock: i64,
 }
 
 /// What is known of a message. One that lacks any of these is not read.
@@ -249,7 +257,8 @@ impl Folder {
         Ok(())
     }
 
-    /// Keeps the message `id` as it was sealed.
+    /// Keeps the message `id` as it was sealed, by a phone whose clock was
+    /// `clock` seconds behind the account's.
     pub fn seal(
         &self,
         id: &Id,
@@ -257,11 +266,13 @@ impl Folder {
         was: Option<Id>,
         after: Option<Id>,
         answer: bool,
+        clock: i64,
     ) -> io::Result<()> {
         let mut kept = serde_json::json!(ready);
         kept["was"] = serde_json::json!(was);
         kept["after"] = serde_json::json!(after);
         kept["answer"] = answer.into();
+        kept["clock"] = clock.into();
         let _files = self.files.lock();
         fs::create_dir_all(&self.path)?;
         // One here that does not read may have left.
@@ -291,6 +302,24 @@ impl Folder {
             .unwrap_or_default()
     }
 
+    /// How long ago the message was written, in seconds. `now` is the phone's
+    /// time in milliseconds.
+    fn age(&self, id: &Id, ready: &Ready, now: u64) -> u64 {
+        let now = (now / 1000).saturating_add_signed(self.beside(id).clock);
+        now.saturating_sub(ready.deposit.written)
+    }
+
+    /// Whether the message waited too long to be sent. No computer takes it
+    /// any more, and the account keeps none that old.
+    fn too_old(&self, id: &Id, ready: &Ready, now: u64) -> bool {
+        self.age(id, ready, now) >= MESSAGE_SECONDS
+    }
+
+    /// Whether not even the words of the message are kept any more.
+    pub fn forgotten(&self, id: &Id, ready: &Ready, now: u64) -> bool {
+        self.age(id, ready, now) > KEPT.as_secs()
+    }
+
     fn bytes(&self, id: &Id) -> io::Result<Option<Vec<u8>>> {
         match fs::read(self.path.join(name(id))) {
             Ok(kept) => Ok(Some(kept)),
@@ -301,6 +330,15 @@ impl Folder {
 
     fn has(&self, id: &Id) -> bool {
         self.path.join(name(id)).exists()
+    }
+
+    /// Whether the message was ever sealed here, as far as the disk can
+    /// tell: its file or its mark is there, or can't be looked for.
+    pub fn sealed_once(&self, id: &Id) -> bool {
+        let _files = self.files.lock();
+        [name(id), mark_name(id)]
+            .iter()
+            .any(|file| self.path.join(file).try_exists().unwrap_or(true))
     }
 
     /// What is known of the message.
@@ -418,12 +456,13 @@ impl Folder {
             Ok(None) => return Stood::Unfit,
             Ok(Some(ready)) => ready,
         };
-        let back = {
+        let (back, first) = {
             let _files = self.files.lock();
             if !self.has(id) {
                 return Stood::Unfit;
             }
             let mut mark = self.mark(id);
+            let first = !mark.tried;
             if let Some(state) = mark.state {
                 if state.ended() || mark.state != known {
                     return state;
@@ -436,7 +475,7 @@ impl Folder {
                     return Stood::Busy;
                 }
             }
-            mark.back
+            (mark.back, first)
         };
         if back {
             return self.ask_back(id, api, &ready);
@@ -444,12 +483,26 @@ impl Folder {
         step();
         let answer = api.deposit_message(&ready.deposit);
         step();
+        if matches!(&answer, Err(Error::Unreachable(cause)) if first && !cause.may_have_left()) {
+            self.never_left(id);
+        }
         if matches!(answer, Err(Error::NotFound)) {
             let _files = self.files.lock();
             let _ = remove(&self.path.join(KNOWN));
         }
         let said = stood(answer.map(|held| held.state));
         self.heard(id, said, false)
+    }
+
+    /// The first request for the message found no connection.
+    fn never_left(&self, id: &Id) {
+        let _files = self.files.lock();
+        let mut mark = self.mark(id);
+        if self.has(id) && !mark.back && mark.state.is_none() {
+            mark.tried = false;
+            // Not kept, the account is asked about it.
+            let _ = self.keep(id, &mark);
+        }
     }
 
     /// Leaves the message in the account for the page, which waits for it.
@@ -514,7 +567,8 @@ impl Folder {
             };
             let mark = self.mark(&id);
             let back = mark.back;
-            if mark.waits() && !too_old(&ready, now) && (back || !self.held_up(&id, now)) {
+            if mark.waits() && !self.too_old(&id, &ready, now) && (back || !self.held_up(&id, now))
+            {
                 let waits = Waits {
                     id,
                     to: ready.deposit.to,
@@ -535,7 +589,7 @@ impl Folder {
         let mut before = self.beside(id).after;
         while let Some(id) = before.filter(|id| seen.insert(*id)) {
             let here = self.read(&id).ok().flatten();
-            if here.is_none_or(|here| too_old(&here, now)) {
+            if here.is_none_or(|here| self.too_old(&id, &here, now)) {
                 return false;
             }
             let mark = self.mark(&id);
@@ -601,10 +655,6 @@ fn stood(answer: Result<MessageState, Error>) -> Stood {
         Ok(state) => state.into(),
         Err(error) => (&error).into(),
     }
-}
-
-pub fn too_old(ready: &Ready, now: u64) -> bool {
-    (now / 1000).saturating_sub(ready.deposit.written) > TOO_OLD.as_secs()
 }
 
 fn remove(file: &Path) -> io::Result<()> {

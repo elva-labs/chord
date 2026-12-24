@@ -112,7 +112,7 @@ pub(super) fn form(pairs: &[(&str, &str)]) -> Zeroizing<String> {
 
 pub(super) fn send(http: &dyn Http, request: Request) -> Result<Response, Refusal> {
     http.send(&request)
-        .map_err(|failure| Refusal::Network(failure.0))
+        .map_err(|failure| Refusal::Network(failure.0.into()))
 }
 
 /// A pushed request, as the issuer took it.

@@ -45,7 +45,7 @@ use crate::account_crypto::wire::{
     is_valid_kind, is_valid_record_id, ErrorBody, ErrorCode, Record, API_VERSION,
     CHORD_VERSION_HEADER,
 };
-use crate::account_signin::http::{Method, Request, Response};
+use crate::account_signin::http::{Cause, Method, Request, Response};
 use crate::account_signin::{self as signin, check_issuer};
 
 pub use crate::account_signin::http::{Failure, Http, Ureq};
@@ -163,7 +163,7 @@ pub enum Error {
     Status(u16),
     /// The server could not be reached, did not answer in time, or sent
     /// more than is read.
-    Unreachable(String),
+    Unreachable(Cause),
     /// An answer that is not what the endpoint returns.
     Invalid(&'static str),
     /// A request refused here before it was sent: a kind or record id
@@ -245,7 +245,7 @@ impl From<signin::Error> for Error {
             signin::Error::SessionChanged => Error::SessionChanged,
             signin::Error::NotSignedIn => Error::NotSignedIn,
             signin::Error::SignedOut => Error::SignedOut,
-            signin::Error::Network(why) => Error::Unreachable(why),
+            signin::Error::Network(why) => Error::Unreachable(why.into()),
             other => Error::SignIn(other),
         }
     }
@@ -438,6 +438,8 @@ impl<'a> ApiClient<'a> {
         };
         let mut renewed = false;
         let mut attempt = 1;
+        // An earlier try may have got there.
+        let mut left = false;
         loop {
             let answer = self.http.send(&self.request(call, &url, &token));
             let failed = match &answer {
@@ -445,11 +447,12 @@ impl<'a> ApiClient<'a> {
                 Ok(response) => matches!(response.status, 500 | 502 | 503 | 504),
             };
             if failed && call.repeatable && !self.once && attempt < ATTEMPTS {
+                left |= !matches!(&answer, Err(failure) if !failure.0.may_have_left());
                 (self.pause)(BACKOFF * 2u32.pow(attempt - 1));
                 attempt += 1;
                 continue;
             }
-            let response = answer.map_err(|failure| Error::Unreachable(failure.0))?;
+            let response = answer.map_err(|failure| Error::Unreachable(failure.0.after(left)))?;
             if (200..300).contains(&response.status) {
                 return Ok(response);
             }

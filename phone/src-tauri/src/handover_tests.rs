@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use chord_link::account_api::Api;
 use chord_link::account_crypto::wire::Id;
+use chord_link::account_mail;
 use parking_lot::{Condvar, Mutex};
 
 use super::*;
@@ -332,7 +333,8 @@ fn a_message_that_ended_is_tried_no_more() {
     let work = Work::of(&writer);
     writer.seals(M1, "words");
     let before = writer.asked().len();
-    let old = NOW + 36 * 24 * 60 * 60 * 1000;
+    let old = NOW + 3 * 24 * 60 * 60 * 1000;
+    assert!(work.folder.waits(old - 60_000));
     let until = Instant::now() + Duration::from_secs(60);
     assert!(!work.folder.hand_over(&work.api, old, until, || false));
     assert_eq!(writer.asked().len(), before);
@@ -346,6 +348,56 @@ fn a_message_that_ended_is_tried_no_more() {
 }
 
 #[test]
+fn a_phone_whose_clock_is_ahead_gives_a_message_no_less_time() {
+    const AHEAD: u64 = 20 * 60 * 60;
+    let mut writer = Writer::new();
+    let now = |seconds: u64| writer.desk.server.state().now = seconds;
+    let time = NOW / 1000;
+    now(time + AHEAD);
+    let account = writer.phone.account(&writer.desk);
+    now(time);
+    // The account says so as it refuses the time of a request.
+    account_mail::stands(&account.client, &[]).unwrap();
+    account
+        .client
+        .account_snapshot()
+        .unwrap()
+        .1
+        .account()
+        .unwrap();
+    assert_eq!(account.client.clock_correction(), -(AHEAD as i64));
+    let online = Network::Online {
+        metered: false,
+        identity: 0,
+    };
+    let before = writer.account;
+    writer
+        .phone
+        .pairing
+        .start(Some(account), PHONE_NAME.into(), online);
+    writer.phone.paired();
+    writer.account = writer.phone.pairing.seen().account.unwrap();
+    assert_ne!(writer.account, before);
+
+    let phone = NOW + AHEAD * 1000;
+    let ask = json!({
+        "ask": "seal", "machine": id(2).to_string(), "token": "t-1", "message": M1,
+        "text": "words", "written": phone, "at": "2026-12-23T10:00:00+01:00", "after": null,
+    });
+    let ask = serde_json::from_value(ask).unwrap();
+    let sealed = writer
+        .mail
+        .answer(&writer.phone.pairing, writer.account, ask, phone);
+    assert_eq!(sealed.unwrap()["written"], json!(time));
+
+    // The work knows only the phone's clock and what is on the disk.
+    let work = Work::of(&writer);
+    let out = phone + 3 * 24 * 60 * 60 * 1000;
+    assert!(work.folder.waits(out - 60_000));
+    assert!(!work.folder.waits(out));
+}
+
+#[test]
 fn a_message_taken_back_before_any_work_ran_never_leaves_the_phone() {
     let writer = Writer::new();
     let work = Work::of(&writer);
@@ -356,6 +408,30 @@ fn a_message_taken_back_before_any_work_ran_never_leaves_the_phone() {
     assert!(!work.runs());
     assert_eq!(writer.sends("deposit", M1), json!("taken-back"));
     assert_eq!(writer.asked().len(), before);
+}
+
+#[test]
+fn a_message_only_tried_without_a_connection_never_left_the_phone() {
+    let writer = Writer::new();
+    let work = Work::of(&writer);
+    writer.seals(M1, "words");
+    writer.desk.server.state().unreachable = ["messages".to_string()].into();
+    assert_eq!(writer.sends("deposit", M1), json!("offline"));
+    assert!(work.runs());
+    let before = writer.asked().len();
+    assert_eq!(writer.sends("takeBack", M1), json!("taken-back"));
+    assert_eq!(writer.asked().len(), before);
+
+    // The answer to one that did leave was lost, and no later try without a
+    // connection makes that untrue.
+    writer.desk.server.state().unreachable.clear();
+    writer.seals(M2, "words");
+    writer.desk.server.state().lose = ["messages".to_string()].into();
+    assert_eq!(writer.sends("deposit", M2), json!("offline"));
+    writer.desk.server.state().unreachable = ["messages".to_string()].into();
+    assert_eq!(writer.sends("deposit", M2), json!("offline"));
+    writer.desk.server.state().offline = true;
+    assert_eq!(writer.sends("takeBack", M2), json!("offline"));
 }
 
 #[test]

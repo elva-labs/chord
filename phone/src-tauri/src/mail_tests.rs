@@ -131,9 +131,11 @@ fn a_message_is_sealed_once_and_left_in_the_account_with_the_same_bytes() {
         assert_eq!(writer.sends("deposit", M1), json!("waiting"));
     }
     assert_eq!(writer.holds(), [MessageState::Waiting]);
+    // Three days after it was written, in milliseconds.
+    let expires = (signed["written"].as_u64().unwrap() + 3 * 24 * 60 * 60) * 1000;
     assert_eq!(
         writer.ask(json!({ "ask": "stands", "messages": [M1, M2] })),
-        json!({ M1: { "state": "waiting", "sessionGone": false } })
+        json!({ M1: { "state": "waiting", "sessionGone": false, "expires": expires } })
     );
 }
 
@@ -207,6 +209,26 @@ fn a_message_to_a_computer_that_left_the_account_says_so() {
 }
 
 #[test]
+fn the_page_is_told_which_messages_the_disk_has_any_trace_of() {
+    let writer = Writer::new();
+    writer.seals(M1, "words");
+    let sealed = |writer: &Writer| writer.ask(json!({ "ask": "sealed", "messages": [M1, M2] }));
+    assert_eq!(sealed(&writer), json!([M1]));
+    // Its file alone is gone, or does not read.
+    let file = writer.phone.home.path().join("mail");
+    let file = file.join(M1.replace('-', ""));
+    std::fs::write(&file, "no message").unwrap();
+    assert_eq!(writer.sends("takeBack", M1), json!("unfit"));
+    assert_eq!(sealed(&writer), json!([M1]));
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(sealed(&writer), json!([M1]));
+    writer.ask(json!({ "ask": "forget", "messages": [M1] }));
+    assert_eq!(sealed(&writer), json!([]));
+    writer.mail.close();
+    assert_eq!(sealed(&writer), Value::Null);
+}
+
+#[test]
 fn files_go_with_their_messages_and_with_the_account() {
     let writer = Writer::new();
     writer.seals(M1, "words");
@@ -261,7 +283,7 @@ fn a_sealed_message_the_page_does_not_know_is_answered_with_its_words() {
 }
 
 #[test]
-fn a_sealed_message_no_computer_takes_any_more_is_deleted() {
+fn the_words_of_a_sealed_message_too_old_to_be_sent_are_still_found_for_a_month() {
     const DAY: u64 = 24 * 60 * 60 * 1000;
     let writer = Writer::new();
     writer.seals(M1, "words");

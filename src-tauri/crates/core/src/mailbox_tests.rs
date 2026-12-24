@@ -386,6 +386,18 @@ fn over_after(
     after: Option<&str>,
 ) -> Result<(), String> {
     let written = signed.map_or_else(now, |signed| signed.written * 1_000);
+    over_written(device, core, id, message, written, signed, after)
+}
+
+fn over_written(
+    device: Option<Id>,
+    core: &Core,
+    id: &str,
+    message: &str,
+    written: u64,
+    signed: Option<&Signed>,
+    after: Option<&str>,
+) -> Result<(), String> {
     crate::caller::from_device(device.map(|device| device.to_string()), || {
         acting(phone(), || {
             core.integrated_take_in(
@@ -710,9 +722,9 @@ fn a_message_of_another_time_or_listed_again_is_not_taken() {
     let account = Account::new();
     let at = now() / 1_000;
     let day = 24 * 60 * 60;
-    account.deposit_at(M1, "old", None, at - 36 * day, "t-1");
+    account.deposit_at(M1, "old", None, at - 3 * day, "t-1");
     account.deposit_at(M2, "ahead", None, at + 2 * day, "t-1");
-    account.deposit_at(M3, "Open a PR", None, at, "t-1");
+    account.deposit_at(M3, "Open a PR", None, at - 3 * day + 600, "t-1");
     let core = collecting(&place, &account);
     visit(&core);
     assert!(place.given(1)[0].contains(M3));
@@ -1479,8 +1491,8 @@ fn a_direct_message_that_came_to_its_end_in_the_account_goes_to_no_agent() {
     let core = collecting(&place, &account);
     let id = start(&core);
     for (message, stands) in [(M1, Stands::Expired), (M2, Stands::Refused)] {
-        let month = 31 * 24 * 60 * 60;
-        let signed = account.deposit_at(message, "Open a PR", None, now() / 1_000 - month, "t-1");
+        let days = 2 * 24 * 60 * 60;
+        let signed = account.deposit_at(message, "Open a PR", None, now() / 1_000 - days, "t-1");
         account.now().held.last_mut().unwrap().stands = stands;
         assert_eq!(
             direct(&core, &id, message, &signed),
@@ -1562,13 +1574,18 @@ fn a_message_asked_back_before_its_claim_is_made_again_goes_to_no_agent() {
     }
 }
 
+/// When a message was written that has just waited too long.
+fn three_days_ago() -> u64 {
+    now() / 1_000 - 3 * 24 * 60 * 60
+}
+
 #[test]
-fn a_message_claimed_before_a_crash_is_given_however_old_it_is_by_then() {
+fn a_message_claimed_before_a_crash_is_not_given_once_it_is_three_days_old() {
     for claimed in [true, false] {
         let place = Place::new(&format!("mail-old-claim-{claimed}"));
         let account = Account::new();
-        let day = 24 * 60 * 60;
-        account.deposit_at(M1, "Open a PR", None, now() / 1_000 - 29 * day, "t-1");
+        let old = three_days_ago();
+        account.deposit_at(M1, "Open a PR", None, old + 600, "t-1");
         let core = collecting(&place, &account);
         taken(&core).dies_at(if claimed {
             Point::AfterClaim
@@ -1578,8 +1595,7 @@ fn a_message_claimed_before_a_crash_is_given_however_old_it_is_by_then() {
         visit(&core);
         end(core);
 
-        // A week goes by, and the account ended what nobody claimed.
-        let old = now() / 1_000 - 36 * day;
+        // The ten minutes go by, and the account ends what nobody claimed.
         let core = collecting(&place, &account);
         taken(&core).signed_at(M1, old);
         account.now().held[0].letter.written = old;
@@ -1587,13 +1603,110 @@ fn a_message_claimed_before_a_crash_is_given_however_old_it_is_by_then() {
             account.now().held[0].stands = Stands::Expired;
         }
         visit(&core);
-        let given = place.given(usize::from(claimed));
-        assert_eq!(given.len(), usize::from(claimed));
-        if !claimed {
-            assert_eq!(state(&core, M1), Some(State::Passed));
-        }
+        assert!(place.given(0).is_empty());
+        assert_eq!(state(&core, M1), Some(State::Passed));
         end(core);
     }
+}
+
+#[test]
+fn a_message_that_waited_here_for_three_days_is_dropped_and_starts_nothing() {
+    for runs in [true, false] {
+        let place = Place::new(&format!("mail-old-here-{runs}"));
+        let account = Account::new();
+        let core = collecting(&place, &account);
+        claimed(&core, M1, PHONE);
+        taken(&core).signed_at(M1, three_days_ago());
+        let id = runs.then(|| start(&core));
+        visit(&core);
+        assert_eq!(state(&core, M1), Some(State::Passed));
+        if let Some(id) = id {
+            let told = seen(&core, &id, M1).unwrap();
+            assert_eq!(told["state"], "dropped");
+            assert_eq!(told["error"], "it waited for more than 3 days");
+        } else {
+            assert!(core.live_run("t-1").is_none());
+        }
+        assert!(place.given(0).is_empty());
+        end(core);
+    }
+}
+
+#[test]
+fn a_direct_message_that_waited_on_its_phone_for_three_days_is_not_taken() {
+    let place = Place::new("mail-old-direct");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    // The account can't be asked, so its age alone decides.
+    account.now().down = true;
+    let old = signed(three_days_ago());
+    let too_old = || Err("the message is too old to be taken".to_string());
+    assert_eq!(direct(&core, &id, M1, &old), too_old());
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert_eq!(direct(&core, &id, M1, &old), Err(LET_GO.into()));
+    assert!(place.given(0).is_empty());
+
+    let nearly = signed(three_days_ago() + 600);
+    assert_eq!(direct(&core, &id, M2, &nearly), Ok(()));
+    assert!(place.given(1)[0].contains(M2));
+    end(core);
+}
+
+#[test]
+fn a_direct_message_is_as_old_as_the_earlier_of_the_times_it_names() {
+    let place = Place::new("mail-old-ahead");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    account.now().down = true;
+    let send = |message: &str, written: u64, signed: &Signed| {
+        let written = written * 1_000;
+        over_written(
+            Some(PHONE),
+            &core,
+            &id,
+            message,
+            written,
+            Some(signed),
+            None,
+        )
+    };
+    // No phone's clock is taken to be a week ahead.
+    let today = now() / 1_000;
+    let ahead = signed(today + 7 * 24 * 60 * 60);
+    assert!(send(M1, today, &ahead).is_err());
+    assert_eq!(state(&core, M1), None);
+    // Signed a little ahead, and written three days ago.
+    let ahead = signed(today + 60 * 60);
+    assert_eq!(
+        send(M2, three_days_ago(), &ahead),
+        Err("the message is too old to be taken".into())
+    );
+    assert!(place.given(0).is_empty());
+    assert_eq!(send(M3, today, &ahead), Ok(()));
+    assert!(place.given(1)[0].contains(M3));
+    end(core);
+}
+
+#[test]
+fn a_message_the_agent_has_is_told_so_however_late_its_phone_asks() {
+    let place = Place::new("mail-old-given");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let sent = account.deposit(M1, "Open a PR", None);
+    direct(&core, &id, M1, &sent).unwrap();
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+    let old = three_days_ago();
+    taken(&core).signed_at(M1, old);
+    assert_eq!(
+        direct(&core, &id, M1, &signed(old)),
+        Err("that message was sent already".into())
+    );
+    assert_eq!(state(&core, M1), Some(State::Given));
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
 }
 
 /// Asks as the phone does whether `message` is kept from every agent.

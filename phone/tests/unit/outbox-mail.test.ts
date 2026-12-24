@@ -109,6 +109,7 @@ async function account(list = GONE, from?: World, starts: (it: Around) => void =
         if (it.silent) return null;
         return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id): [string, MailStand] => [id, { state: held[id], sessionGone: it.gone, ...(held[id] === "refused" && it.moved !== undefined ? { moved: { to: it.moved } } : {}) }]));
       case "forget": ask.messages.forEach((id) => files.delete(id)); return null;
+      case "sealed": return ask.messages.filter((id) => files.has(id) || marks[id]);
       case "orphans":
         for (const id of [...files]) if (sealed.get(id)?.was) files.delete(sealed.get(id)!.was!);
         for (const id of ask.gone) if (!ask.messages.includes(id)) files.delete(id);
@@ -1702,4 +1703,439 @@ test("nothing written behind an image is sealed until the image went", async () 
   send(it, C);
   await settle(100);
   expect(it.of("seal").map((ask) => ask.ask === "seal" && ask.message)).toEqual([A]);
+});
+
+const HOUR = 60 * 60_000;
+const DAY = 24 * HOUR;
+const box = () => outboxOf("m", "s");
+/** The phone sleeps until `ms` after the messages were written, and looks. */
+const wakes = async (ms: number) => { vi.setSystemTime(NOW + ms); await settle(20_000); };
+const direct = (it: { fake: ReturnType<typeof fakePhone> }, how: () => unknown) => it.fake.answerCall("integrated_send", how);
+const lost = () => { throw { message: "lost", unsure: true }; };
+
+test("a message that never left the phone in three days is not sent, and its words stay", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  await settle(6000);
+  await wakes(3 * DAY - 60_000);
+  expect(at(A)).toBe("offline");
+  // The phone knows that no request got anywhere.
+  it.marks[A].tried = false;
+  await wakes(3 * DAY);
+  expect(box().unsent).toMatchObject([{ id: A, text: "Message 1", state: "dropped", error: EXPIRED, doubtful: false }]);
+  expect(box().standing(A)).toBeNull();
+  it.fails = null;
+  it.fake.setSessions(HERE);
+  it.system();
+  await settle(120_000);
+  expect(it.held).toEqual({});
+  expect(it.sent).toEqual([]);
+});
+
+test("one that may have reached the account is said to be not sent only once the account says so", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  await settle(6000);
+  await wakes(3 * DAY);
+  expect(at(A)).toBe("offline");
+  expect(box().unsent[0].state).not.toBe("dropped");
+  it.fails = null;
+  await settle(20_000);
+  expect(it.held).toEqual({ [A]: "taken-back" });
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: EXPIRED }]);
+});
+
+test("one that waited in the account for three days ends there, and what was written later goes on", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  vi.setSystemTime(NOW + DAY);
+  send(it, B);
+  await settle();
+  // The account's clock is behind, so it has A waiting still.
+  await wakes(3 * DAY);
+  expect(it.held).toEqual({ [A]: "taken-back", [B]: "waiting" });
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: EXPIRED }, { id: B, error: null }]);
+  expect(at(B)).toBe("account");
+  it.fake.setSessions(HERE);
+  await settle(5000);
+  expect(it.sent.map(({ message }) => message)).toEqual([B]);
+});
+
+test("the time the account names counts, for the line and for the end", async () => {
+  const it = await account();
+  const mail = it.fake.phone.mail!;
+  const expires = NOW + 3 * DAY - 2 * HOUR;
+  it.fake.phone.mail = async (ask) => {
+    const answer = await mail(ask);
+    if (ask.ask === "stands" && answer) for (const stand of Object.values(answer as Record<string, MailStand>)) if (stand.state === "waiting") stand.expires = expires;
+    return answer;
+  };
+  send(it, A);
+  await wakes(DAY - 60_000);
+  expect(box().drops(A, NOW + DAY - 1)).toBeNull();
+  await wakes(DAY);
+  const clock = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" }).format(expires);
+  expect(box().drops(A, Date.now())).toMatch(new RegExp(` at ${clock}$`));
+  await it.reopen();
+  expect(box().drops(A, Date.now())).toMatch(new RegExp(` at ${clock}$`));
+  await wakes(3 * DAY - 2 * HOUR);
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: EXPIRED }]);
+  expect(box().drops(A, Date.now())).toBeNull();
+});
+
+test("one the computer took in its last moment is the computer's", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.silent = true;
+  it.held[A] = "taken";
+  await wakes(3 * DAY);
+  it.silent = false;
+  await settle(20_000);
+  expect(at(A)).toBe("computer");
+  expect(box().drops(A, Date.now())).toBeNull();
+});
+
+test("an app opened after three days ends what waited, and sends none of it to a computer that is there", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  await settle(6000);
+  it.fails = null;
+  vi.setSystemTime(NOW + 4 * DAY);
+  it.fake.setSessions(HERE);
+  await it.reopen();
+  await settle(20_000);
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: EXPIRED }]);
+  expect(it.sent).toEqual([]);
+  expect(Object.values(it.held)).not.toContain("waiting");
+});
+
+test("an image, which waits only on the phone, ends after three days as well and holds nothing up", async () => {
+  const it = await account();
+  await box().asksLeaves(it.fake.phone);
+  void box().send(it.fake.phone, A, "Look", [{ mediaType: "image/png", data: "aa" }], 0);
+  await settle();
+  vi.setSystemTime(NOW + DAY);
+  send(it, B);
+  await settle();
+  expect(it.held).toEqual({});
+  await wakes(3 * DAY);
+  expect(box().unsent[0]).toMatchObject({ id: A, state: "dropped", error: EXPIRED });
+  expect(box().unsent[0].images).toHaveLength(1);
+  expect(it.held).toEqual({ [B]: "waiting" });
+});
+
+/** A message that went straight to the computer, whose answer was lost, on
+    a phone that has not reached it for three days. */
+async function unheard() {
+  const it = await account(HERE);
+  direct(it, lost);
+  send(it, A);
+  await settle(100);
+  it.fake.setSessions(GONE);
+  it.held[A] = "expired";
+  await wakes(3 * DAY);
+  return it;
+}
+
+test("one the computer may have is not said to be dropped nor not sent while the computer is away", async () => {
+  await unheard();
+  expect(box().unsent[0].state).not.toBe("dropped");
+  expect(box().standing(A)).toMatchObject({ at: "unseen" });
+  expect(box().drops(A, Date.now())).toBeNull();
+  expect(box().drops(A, NOW + 2 * DAY)).toBeNull();
+});
+
+test("one the computer never got ends once the computer says so, and is not sent then", async () => {
+  const it = await unheard();
+  const calls = () => it.fake.calls.filter(({ method }) => method === "integrated_send").length;
+  const before = calls();
+  it.fake.setSessions(HERE);
+  await settle(20_000);
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: EXPIRED, doubtful: false }]);
+  expect(calls()).toBe(before);
+});
+
+test("one the computer gave its agent is not said to be not sent", async () => {
+  const it = await unheard();
+  it.fake.answerCall("integrated_taken", () => ({ states: { [A]: "given" } }));
+  it.fake.setSessions(HERE);
+  await settle(20_000);
+  expect(box().unsent.filter(({ state }) => state === "dropped")).toEqual([]);
+});
+
+test("a computer that does not say what it has of one leaves that open", async () => {
+  const it = await unheard();
+  it.fake.answerCall("integrated_taken", () => { throw { message: "unknown method" }; });
+  it.fake.setSessions(HERE);
+  await settle(20_000);
+  const [message] = box().unsent;
+  expect(message.error).not.toBe(EXPIRED);
+  expect(message.doubtful).toBe(true);
+});
+
+test("a computer that finds one too old ends it as one that waited too long", async () => {
+  const it = await account();
+  it.on = false;
+  send(it, A);
+  await settle();
+  direct(it, () => { vi.setSystemTime(NOW + 3 * DAY); throw { message: "the message is too old to be taken", refused: true }; });
+  vi.setSystemTime(NOW + 3 * DAY - 10_000);
+  it.fake.setSessions(HERE);
+  await settle(5000);
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: EXPIRED }]);
+});
+
+test("one so old that the account may have forgotten it was taken is asked of the computer", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  delete it.held[A];
+  it.fails = "expired";
+  it.fake.answerCall("integrated_snapshot", () => { throw { message: AWAY }; });
+  await wakes(31 * DAY);
+  expect(box().unsent[0].state).not.toBe("dropped");
+  expect(at(A)).toBe("unseen");
+  it.fake.answerCall("integrated_snapshot", () => ({ run: "r", instance: "i", messages: [] }));
+  it.fake.answerCall("integrated_taken", () => ({ states: { [A]: "given" } }));
+  it.fake.setSessions(HERE);
+  await settle(20_000);
+  expect(box().unsent.filter(({ state }) => state === "dropped")).toEqual([]);
+  expect(it.sent).toEqual([]);
+});
+
+test("one that goes on to the computer its session moved to ends after three days too", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  movesOn(it);
+  it.onward.n = "later";
+  await old().look();
+  await settle();
+  expect(at(A)).toBe("onward");
+  await wakes(3 * DAY);
+  await settle(60_000);
+  expect([...old().unsent, ...there().unsent]).toMatchObject([{ id: A, state: "dropped", error: EXPIRED }]);
+  expect(it.texts()).toEqual([]);
+});
+
+/** The computer can't be asked, or says what it has of the messages. */
+const unreachable = (it: { fake: ReturnType<typeof fakePhone> }) => it.fake.answerCall("integrated_snapshot", () => { throw { message: AWAY }; });
+async function answers(it: { fake: ReturnType<typeof fakePhone> }, states: Record<string, string>) {
+  it.fake.answerCall("integrated_snapshot", () => ({ run: "r", instance: "i", messages: [] }));
+  it.fake.answerCall("integrated_taken", () => ({ states }));
+  it.fake.setSessions(HERE);
+  await settle(20_000);
+}
+
+const FORGOTTEN: [string, (it: Awaited<ReturnType<typeof account>>) => Promise<void>][] = [
+  ["what the phone kept of it as the app ended", async (it) => {
+    it.fails = "offline";
+    send(it, A);
+    await settle(6000);
+    it.marks[A] = { tried: true, back: true, said: "expired" };
+    vi.setSystemTime(NOW + 31 * DAY);
+    await it.reopen();
+  }],
+  ["a sealed file that went before the page kept the doubt", async (it) => {
+    it.fails = "offline";
+    send(it, A);
+    await settle(6000);
+    it.files.delete(A);
+    delete it.marks[A];
+    vi.setSystemTime(NOW + 31 * DAY);
+    await it.reopen();
+  }],
+  ["how the account says it stands", async (it) => {
+    send(it, A);
+    await settle();
+    it.held[A] = "expired";
+    await wakes(31 * DAY);
+  }],
+  ["a removal that is undone", async (it) => {
+    it.fails = "offline";
+    send(it, A);
+    await settle(6000);
+    vi.setSystemTime(NOW + 31 * DAY);
+    box().remove(A);
+    it.fails = "expired";
+    box().undoRemoval(it.fake.phone);
+    await settle(5000);
+  }],
+];
+
+test.each(FORGOTTEN)("one the account may have forgotten was taken is never said to be not sent: %s", async (_, comes) => {
+  const it = await account();
+  unreachable(it);
+  await comes(it);
+  await settle(20_000);
+  expect(box().unsent).toMatchObject([{ id: A, state: "waiting", doubtful: true }]);
+  expect(at(A)).toBe("unseen");
+  await answers(it, { [A]: "given" });
+  expect(box().unsent.filter(({ state }) => state === "dropped")).toEqual([]);
+  expect(it.sent).toEqual([]);
+});
+
+test("one the account may have forgotten was taken comes back only once the computer said so", async () => {
+  const it = await account();
+  unreachable(it);
+  let away = true;
+  it.fake.answerCall("integrated_withdraw", () => { if (away) throw { message: AWAY }; });
+  send(it, A);
+  await settle();
+  vi.setSystemTime(NOW + 31 * DAY);
+  it.fails = "expired";
+  box().takeBackMailed(it.fake.phone, A);
+  await settle(5000);
+  expect(at(A)).toBe("unsure");
+  expect(box().text).toBe("");
+  away = false;
+  await settle(60_000);
+  expect(box().text).toBe("Message 1");
+});
+
+test("the sealed file of one that is not known goes only once the page kept that", async () => {
+  const it = await account();
+  unreachable(it);
+  send(it, A);
+  await settle();
+  const outgoing = it.fake.phone.outgoing!;
+  it.fake.phone.outgoing = async (next) => { if (next !== undefined) throw new Error("no room"); return outgoing(next); };
+  it.held[A] = "expired";
+  await wakes(31 * DAY);
+  expect(at(A)).toBe("unseen");
+  expect(it.files.has(A)).toBe(true);
+  it.fake.phone.outgoing = outgoing;
+  await settle(5000);
+  expect(it.files.has(A)).toBe(false);
+  expect(JSON.parse(it.words()!).boxes[0].unsent).toMatchObject([{ id: A, doubtful: true }]);
+});
+
+test("a take-back the account does not take leaves open whether it got there, until the computer says", async () => {
+  for (const [states, left] of [[{}, [{ state: "dropped", error: EXPIRED }]], [{ [A]: "given" }, []]] as const) {
+    const it = await account();
+    unreachable(it);
+    it.fails = "offline";
+    send(it, A);
+    await settle(6000);
+    it.fails = "unfit";
+    await wakes(3 * DAY);
+    expect(box().unsent).toMatchObject([{ id: A, state: "waiting" }]);
+    expect(at(A)).toBe("unseen");
+    await answers(it, states);
+    expect(box().unsent).toMatchObject(left);
+    expect(it.sent).toEqual([]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    vi.setSystemTime(NOW);
+  }
+});
+
+test("one the account took no more word of after a try it did not answer is not said to be not sent", async () => {
+  const it = await account();
+  unreachable(it);
+  it.fails = "offline";
+  send(it, A);
+  await settle(6000);
+  it.fails = "unfit";
+  await settle(60_000);
+  expect(box().unsent[0].mail).toBeUndefined();
+  await wakes(2 * DAY);
+  expect(box().drops(A, Date.now())).toBeNull();
+  await it.reopen();
+  await wakes(3 * DAY);
+  expect(box().unsent).toMatchObject([{ id: A, state: "waiting" }]);
+  expect(at(A)).toBe("unseen");
+});
+
+test("one the account refused at its first try never got there, and is not sent", async () => {
+  const it = await account();
+  unreachable(it);
+  it.fails = "unfit";
+  send(it, A);
+  await settle(6000);
+  await wakes(3 * DAY);
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: EXPIRED }]);
+});
+
+test("one the app closed on before it was sealed is not sent only where the phone has no trace of it", async () => {
+  const unsealed = JSON.stringify({ version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: A, text: "Message 1", images: [], state: "sending", error: null, alike: 0, doubtful: false, asked: false, at: NOW, mail: { reached: "phone" } }] }] });
+  for (const trace of [false, true]) {
+    const it = await account();
+    unreachable(it);
+    it.fails = "unfit";
+    if (trace) { it.files.add(A); it.marks[A] = { tried: true }; }
+    vi.setSystemTime(NOW + 3 * DAY);
+    await it.crash(unsealed);
+    await settle(20_000);
+    if (trace) expect(at(A)).toBe("unseen");
+    else expect(box().unsent).toMatchObject([{ id: A, text: "Message 1", state: "dropped", error: EXPIRED }]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    vi.setSystemTime(NOW);
+  }
+});
+
+test("one the account does not confirm it took back is asked of the computer, and only then the user's", async () => {
+  for (const comes of ["sealed", "in the account", "file gone", "deposit refused later"] as const) {
+    const it = await account();
+    let reached = false;
+    const asked: unknown[] = [];
+    it.fake.answerCall("integrated_withdraw", (params) => { if (!reached) throw { message: AWAY }; asked.push(params); });
+    if (comes !== "in the account") it.fails = "offline";
+    send(it, A);
+    await settle(6000);
+    if (comes === "file gone") it.files.delete(A);
+    it.fails = "unfit";
+    if (comes === "deposit refused later") {
+      await settle(60_000);
+      expect(box().unsent[0].mail, comes).toBeUndefined();
+    }
+    expect(box().takeBackMailed(it.fake.phone, A), comes).toBe(true);
+    await settle(5000);
+    expect(box().standing(A), comes).toEqual({ at: "unsure", take: false });
+    expect(box().text, comes).toBe("");
+    await it.reopen();
+    await settle(5000);
+    expect(box().standing(A), comes).toEqual({ at: "unsure", take: false });
+    expect(box().text, comes).toBe("");
+    reached = true;
+    await settle(60_000);
+    expect(asked, comes).toEqual([{ message: A, signed: { from: "phone", written: NOW / 1000 } }]);
+    expect(box().text, comes).toBe("Message 1");
+    expect(box().unsent, comes).toEqual([]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    vi.setSystemTime(NOW);
+  }
+});
+
+test("one the page never kept as sealed comes back at once only where the phone has no trace of it", async () => {
+  const unsealed = JSON.stringify({ version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: A, text: "Message 1", images: [], state: "waiting", error: null, alike: 0, doubtful: false, asked: false, at: NOW, mail: { reached: "phone", back: true } }] }] });
+  for (const trace of [false, true]) {
+    const it = await account();
+    it.fails = "unfit";
+    if (trace) { it.files.add(A); it.marks[A] = { tried: true }; }
+    it.fake.answerCall("integrated_withdraw", () => { throw { message: "no such message", refused: true }; });
+    await it.crash(unsealed);
+    await settle(1000);
+    expect(box().text, `${trace}`).toBe(trace ? "" : "Message 1");
+    if (trace) {
+      expect(at(A)).toBe("unsure");
+      // The computer does not know it, and it may come there yet.
+      it.fake.setSessions(HERE);
+      await settle(120_000);
+      expect([at(A), box().text]).toEqual(["unsure", ""]);
+      await wakes(3 * DAY);
+      await settle(60_000);
+      expect(box().text).toBe("Message 1");
+    }
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    vi.setSystemTime(NOW);
+  }
 });

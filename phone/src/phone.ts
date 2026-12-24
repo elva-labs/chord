@@ -294,6 +294,9 @@ export interface AccountSettings {
 export type MailState = "waiting" | "taken" | "taken-back" | "refused" | "expired" | "computer-gone" | "unfit" | "offline" | "busy";
 export interface MailStand {
   state: MailState;
+  /** When the account drops one that waits, in milliseconds by the phone's
+      clock. */
+  expires?: number;
   sessionGone: boolean;
   /** The computer refused it since its session moved, to the machine `to`
       where it said which. */
@@ -317,13 +320,15 @@ export type MailAnswer = { request: string; run: string; instance: string; asked
     which has no text. A deposit and a take-back
     answer a state, also while the app is locked. `said` answers the state
     the account last gave of each message as it was left there or taken back,
-    also while the app was closed, and asks the account nothing. */
+    also while the app was closed, and asks the account nothing. `sealed`
+    answers which of the messages the phone's disk has any trace of, or null
+    where it can't be read. */
 export type MailAsk =
   | { ask: "leaves"; machine: string }
   | { ask: "seal"; machine: string; token: string; message: string; text: string; written: number; at: string; after: string | null; was?: string; answer?: MailAnswer }
   | { ask: "onward"; machine: string }
   | { ask: "deposit" | "takeBack"; message: string }
-  | { ask: "stands" | "said" | "forget"; messages: string[] }
+  | { ask: "stands" | "said" | "sealed" | "forget"; messages: string[] }
   | { ask: "orphans"; messages: string[]; gone: string[] };
 
 /** A message sealed on this phone that the saved words do not hold. */

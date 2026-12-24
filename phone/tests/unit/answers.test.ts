@@ -56,6 +56,7 @@ async function world(requests: unknown[] = [ASK]) {
         if (!held[ask.message] || held[ask.message].state === "waiting") held[ask.message] = { state: "taken-back", sessionGone: false };
         return held[ask.message].state;
       case "stands": return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id) => [id, held[id]]));
+      case "sealed": return ask.messages.filter((id) => files.has(id));
       case "forget": for (const id of ask.messages) files.delete(id); return null;
       case "orphans": return [...files.values()].filter(({ message }) => !ask.messages.includes(message));
       default: return {};
@@ -612,4 +613,315 @@ test("an answer taken back in the account whose direct copy was used is said to 
   took();
   await settle(100);
   expect(box().answers.unused).toHaveLength(1);
+});
+
+const DAY = 24 * 60 * 60_000;
+/** An answer given now, and the phone asleep until `ms` after that. */
+async function waited(it: Awaited<ReturnType<typeof world>>, talk: Talk, ms: number, message?: string) {
+  const gave = Date.now();
+  void talk.answer("r1", message === undefined ? "allow" : "deny", message);
+  await settle(6000);
+  const [answer] = box().answers.list;
+  const wakes = async (ms: number) => { vi.setSystemTime(gave + ms); await settle(20_000); };
+  await wakes(ms);
+  return { answer, gave, wakes };
+}
+
+test("an answer that waited three days in the account is not used, and its words are the user's again", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  const { answer, gave, wakes } = await waited(it, talk, DAY - 60_000, "Not yet");
+  expect(box().answers.drops(answer, gave + DAY - 1)).toBeNull();
+  await wakes(DAY);
+  expect(box().answers.drops(box().answers.list[0], Date.now())).toMatch(/^\w+ at \d/);
+  // The account's clock is behind, so it has it waiting still.
+  await wakes(3 * DAY);
+  expect(it.held[answer.id].state).toBe("taken-back");
+  expect(box().answers.list).toEqual([]);
+  expect(box().answers.unused).toEqual([{ id: answer.id, label: "Don't allow", why: "expired" }]);
+  expect(box().text).toBe("Not yet");
+});
+
+test("one that may have reached the account is over only once the account says so, and goes nowhere meanwhile", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  it.fails = "offline";
+  const { answer } = await waited(it, talk, 3 * DAY);
+  expect(box().answers.list).toHaveLength(1);
+  expect(box().answers.unused).toEqual([]);
+  it.fails = null;
+  await settle(20_000);
+  expect(it.held[answer.id].state).toBe("taken-back");
+  expect(box().answers.unused).toMatchObject([{ why: "expired" }]);
+  await it.back();
+  await settle(20_000);
+  expect(it.straight()).toEqual([]);
+});
+
+test("one the computer took in its last moment is the computer's", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  it.fails = "offline";
+  const { answer } = await waited(it, talk, 3 * DAY);
+  it.fails = null;
+  it.held[answer.id] = { state: "taken", sessionGone: false };
+  await settle(20_000);
+  expect(box().answers.unused).toEqual([]);
+  expect(box().answers.list.map((each) => box().answers.standing(each).at)).toEqual(["computer"]);
+});
+
+test("one that went straight is over only once the computer knows nothing of it", async () => {
+  for (const [state, why] of [[undefined, ["expired"]], ["given", []], ["unknown", ["unknown"]]] as const) {
+    const it = await world();
+    const talk = await it.open();
+    it.direct = () => { throw { message: "the connection closed", unsure: true }; };
+    it.fake.answerCall("integrated_taken", () => { throw { message: AWAY }; });
+    void talk.answer("r1", "allow");
+    await settle(100);
+    const gave = Date.now();
+    const [answer] = box().answers.list;
+    await it.away();
+    it.held[answer.id] = { state: "expired", sessionGone: false };
+    vi.setSystemTime(gave + 3 * DAY);
+    await settle(20_000);
+    expect(box().answers.unused, state).toEqual([]);
+    expect(box().answers.standing(box().answers.list[0]).at, state).toBe("unseen");
+    expect(box().answers.drops(box().answers.list[0], gave + 2 * DAY), state).toBeNull();
+    const before = it.straight().length;
+    it.fake.answerCall("integrated_taken", () => ({ states: state ? { [answer.id]: state } : {} }));
+    await it.back();
+    await talk.retry();
+    await settle(20_000);
+    expect(box().answers.list, state).toEqual([]);
+    expect(box().answers.unused.map((each) => each.why), state).toEqual(why);
+    expect(it.straight(), state).toHaveLength(before);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("an app opened after three days ends the answer that waited, and a computer that is there gets none", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  it.fails = "offline";
+  void talk.answer("r1", "allow");
+  await settle(6000);
+  it.fails = null;
+  vi.setSystemTime(Date.now() + 3 * DAY);
+  it.fake.setSessions(HERE);
+  await it.reopen();
+  await it.open();
+  await settle(20_000);
+  expect(box().answers.list).toEqual([]);
+  expect(box().answers.unused).toMatchObject([{ why: "expired" }]);
+  expect(it.straight()).toEqual([]);
+});
+
+test("one so old that the account may have forgotten it was taken can't be told of", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  const { answer, wakes } = await waited(it, talk, 1000);
+  delete it.held[answer.id];
+  it.fails = "expired";
+  await wakes(31 * DAY);
+  expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
+});
+
+test("one the account may have forgotten was taken is not known, also as the account says it ended", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  const { answer, wakes } = await waited(it, talk, 1000, "Not yet");
+  it.held[answer.id] = { state: "expired", sessionGone: false };
+  await wakes(31 * DAY);
+  expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
+  expect(box().text).toBe("Not yet");
+});
+
+test("one the account may have forgotten was taken is not the user's to change before the computer says", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  const { answer, gave } = await waited(it, talk, 1000);
+  it.fails = "expired";
+  vi.setSystemTime(gave + 31 * DAY);
+  box().answers.change(answer.id);
+  await settle(5000);
+  expect(box().answers.list.map((each) => box().answers.standing(each).at)).toEqual(["unsure"]);
+});
+
+test("an answer that could not be taken back is over only once the computer says so", async () => {
+  for (const [state, why] of [[undefined, ["expired"]], ["given", []]] as const) {
+    const it = await world();
+    const talk = await it.open();
+    await it.away();
+    it.fails = "offline";
+    const { answer, wakes } = await waited(it, talk, DAY);
+    it.fails = "unfit";
+    await wakes(3 * DAY);
+    expect(box().answers.unused, state).toEqual([]);
+    expect(box().answers.list.map((each) => box().answers.standing(each).at), state).toEqual(["unseen"]);
+    if (state) it.states[answer.id] = state;
+    await it.back();
+    await talk.retry();
+    await settle(20_000);
+    expect(box().answers.list, state).toEqual([]);
+    expect(box().answers.unused.map((each) => each.why), state).toEqual(why);
+    expect(it.straight(), state).toEqual([]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("the words of an answer that is not known are the user's again, and a secret never", async () => {
+  const it = await world([ASK]);
+  const talk = await it.open();
+  it.direct = () => { throw { message: "Chord can't tell whether that answer was used", refused: true }; };
+  void talk.answer("r1", "deny", "Not yet");
+  await settle(100);
+  expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
+  expect(box().text).toBe("Not yet");
+  box().text = "";
+  box().answers.give({ request: "q1", run: "r", instance: "i", mark: "mark-q" }, { ...SECRET, type: "questionAsked" } as never, { answers: [["hunter2"]] });
+  await settle(100);
+  expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
+  expect(box().text).toBe("");
+});
+
+test("an answer at a computer that let go of what it knew of it is not checked for ever", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  const { answer, gave } = await waited(it, talk, 1000, "Not yet");
+  it.held[answer.id] = { state: "taken", sessionGone: false };
+  await settle(20_000);
+  expect(box().answers.standing(box().answers.list[0]).at).toBe("computer");
+  await it.back();
+  await talk.retry();
+  vi.setSystemTime(gave + 29 * DAY);
+  await settle(5000);
+  expect(box().answers.list).toHaveLength(1);
+  vi.setSystemTime(gave + 61 * DAY);
+  await settle(5000);
+  expect(box().answers.list).toEqual([]);
+  expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
+  expect(box().text).toBe("Not yet");
+});
+
+test("an answer the account does not confirm it took back is asked of the computer before the request opens", async () => {
+  for (const state of [undefined, "given"] as const) {
+    const it = await world();
+    const talk = await it.open();
+    await it.away();
+    it.fails = "offline";
+    void talk.answer("r1", "deny", "Not yet");
+    await settle(6000);
+    it.fails = "unfit";
+    const [{ id }] = box().answers.list;
+    box().answers.change(id);
+    await settle(5000);
+    expect(box().answers.list.map((each) => box().answers.standing(each).at), state).toEqual(["unsure"]);
+    if (state) {
+      it.states[id] = state;
+      it.fake.answerCall("integrated_withdraw", () => { throw { message: "that answer was used already", refused: true }; });
+    } else it.fake.answerCall("integrated_withdraw", () => null);
+    await it.back();
+    await talk.retry();
+    await settle(60_000);
+    expect(box().answers.list, state).toEqual([]);
+    expect(box().answers.unused.map((each) => each.why), state).toEqual(state ? ["used"] : []);
+    expect(it.straight(), state).toEqual([]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("an answer that never left the phone can be changed at once", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  it.fails = "offline";
+  void talk.answer("r1", "allow");
+  await settle(6000);
+  it.fails = "taken-back";
+  box().answers.change(box().answers.list[0].id);
+  await settle();
+  expect(box().answers.list).toEqual([]);
+});
+
+test("a request opens again only once the computer says so where the account refuses an answer it may have", async () => {
+  for (const tried of ["unanswered", "by an app that ended", "lost by the account"] as const) for (const state of [undefined, "given"] as const) {
+    const of = `${tried}, ${state}`;
+    const it = await world();
+    let talk = await it.open();
+    await it.away();
+    if (tried !== "lost by the account") it.fails = "offline";
+    void talk.answer("r1", "deny", "Not yet");
+    await settle(1000);
+    const [{ id }] = box().answers.list;
+    it.fails = "unfit";
+    if (tried === "by an app that ended") {
+      await it.reopen();
+      talk = await it.open();
+    } else if (tried === "lost by the account") delete it.held[id];
+    await settle(60_000);
+    expect(box().answers.list.map((each) => [each.id, box().answers.standing(each).at]), of).toEqual([[id, "unsure"]]);
+    const asked: unknown[] = [];
+    if (state) it.states[id] = state;
+    it.fake.answerCall("integrated_withdraw", (params) => {
+      asked.push(params);
+      if (state) throw { message: "that answer was used already", refused: true };
+      return null;
+    });
+    await it.back();
+    await talk.retry();
+    await settle(60_000);
+    expect(asked, of).toEqual([{ message: id, signed: { from: "phone", written: 7 } }]);
+    expect(box().answers.list, of).toEqual([]);
+    expect(it.straight(), of).toEqual([]);
+    expect(talk.conversation.open[0], of).toMatchObject(state ? { answering: true } : { answering: false, error: "Not sent. Answer again." });
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("a request opens again at once where the account refuses an answer it was never asked to take before", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  it.fails = "unfit";
+  void talk.answer("r1", "allow");
+  await settle();
+  expect(box().answers.list).toEqual([]);
+  expect(talk.reconnectingRequest).not.toBeNull();
+});
+
+test("an answer that did not go straight after all is asked of the computer where the account may have it", async () => {
+  const it = await world();
+  const talk = await it.open();
+  let lose = () => {};
+  it.direct = () => new Promise((_, no) => { lose = () => no({ message: AWAY }); });
+  it.fails = "offline";
+  void talk.answer("r1", "allow");
+  await settle(1000);
+  it.fails = "unfit";
+  await settle(5000);
+  const withdrawn = () => it.fake.calls.filter(({ method }) => method === "integrated_withdraw");
+  expect(withdrawn()).toEqual([]);
+  await it.away();
+  lose();
+  await settle(5000);
+  expect(box().answers.list.map((each) => box().answers.standing(each).at)).toEqual(["unsure"]);
+  it.fake.answerCall("integrated_withdraw", () => null);
+  await it.back();
+  await talk.retry();
+  await settle(60_000);
+  expect(withdrawn()).toHaveLength(1);
+  expect(box().answers.list).toEqual([]);
+  expect(talk.conversation.open[0].answering).toBe(false);
 });

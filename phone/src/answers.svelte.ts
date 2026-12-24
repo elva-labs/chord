@@ -16,6 +16,7 @@
  * Refused, the request open      The request again, with why, once it is
  *                                taken back
  * Taken back                     The request again, as it was answered
+ * It waited for three days       A quiet line that it was not used
  *
  * An answer is taken back in the account first, and at the computer too
  * where it may have it. The request takes another only once no one uses the
@@ -32,6 +33,7 @@ import { cut } from "$lib/requestAsk";
 import { choiceLabel } from "$lib/thread";
 import type { PermissionChoice } from "./core";
 import { ANOTHER_RUN, NOT_RUNNING, completed, outOfReach, unsure, words, type ConversationMethod, type MailAsk, type MailStand, type MailState } from "./phone";
+import { dropsAt, forgotten, ranOut } from "./waits";
 import type { AskDraft, Mail, Standing, TakenStates } from "./outbox.svelte";
 
 type Asked = Request["asked"];
@@ -94,12 +96,21 @@ export interface Post {
   draft(text: string): void;
 }
 
+/** Whether what is kept as `id` was ever sealed, as far as the page and the
+    phone's disk can tell; null where the phone did not say. */
+export async function wasSealed(mail: (ask: MailAsk) => Promise<unknown>, id: string, { from, reached }: Mail): Promise<boolean | null> {
+  if (from !== undefined || reached !== "phone") return true;
+  const sealed = await mail({ ask: "sealed", messages: [id] }).catch(() => null) as string[] | null | undefined;
+  return sealed ? sealed.includes(id) : null;
+}
+
 const OFFLINE_AFTER = 5000;
 const TRIES = [2000, 60_000] as const;
 
 /** What the computer says where the request takes no answer any more. */
 const isOver = (why: string) => why === ANOTHER_RUN || why === NOT_RUNNING || why.includes("is not waiting on that") || why.includes("was taken back");
 const CANT_TELL = "can't tell whether that answer was used";
+const TOO_OLD = "that answer is too old";
 const BEING_GIVEN = "that answer is being given";
 
 /** Whether what `given` says holds a secret, which stays off the disk and
@@ -149,6 +160,8 @@ export class Answers {
   #sealing = new Map<string, Promise<void>>();
   #leaving = new Set<string>();
   #backing = new Set<string>();
+  /** Those that waited too long, while the account is asked. */
+  #ending = new Set<string>();
   #pauses = new Set<() => void>();
   #checksSoon = false;
   #looking = false;
@@ -169,10 +182,19 @@ export class Answers {
     return this.#going.has(answer.id) && !answer.mail.back;
   }
 
-  standing({ mail }: SentAnswer): Standing {
+  standing(answer: SentAnswer, now = Date.now()): Standing {
+    const { mail } = answer;
     if (mail.back) return { at: mail.gone ? "unsure" : "back", take: false };
+    if (mail.direct && mail.reached !== "computer" && ranOut(answer, now)) return { at: "unseen", take: true };
     if (mail.reached !== "phone") return { at: mail.reached, take: true };
     return mail.offline ? { at: "offline", take: true } : { at: "sending", take: mail.slow === true };
+  }
+
+  /** When the answer, which waited for a day, is dropped. Null for one the
+      computer may have, which is never said to be dropped. */
+  drops(answer: SentAnswer, now: number): string | null {
+    const { back, direct, reached } = answer.mail;
+    return back || direct || reached === "computer" ? null : dropsAt(answer, now);
   }
 
   computerAway() {
@@ -247,7 +269,7 @@ export class Answers {
     let wait: number = TRIES[0];
     try {
       await this.#seal(answer);
-      while (this.#waits(answer) && mail.reached === "phone" && !answer.only) {
+      while (this.#waits(answer) && mail.reached === "phone" && !answer.only && !ranOut(answer)) {
         const state = await this.#asked("deposit", answer.id);
         if (!this.#waits(answer)) return;
         if (state === "refused") {
@@ -258,6 +280,7 @@ export class Answers {
           return;
         }
         if (state !== "offline" && state !== "busy") return this.#stood(answer, state);
+        mail.asked = true;
         const left = since + OFFLINE_AFTER - Date.now();
         if (state === "busy") {
           mail.offline = false;
@@ -278,6 +301,7 @@ export class Answers {
     switch (state) {
       case "waiting":
         if (mail.reached === "phone") mail.reached = "account";
+        if (stand?.expires !== undefined) mail.expires = stand.expires;
         return;
       case "taken":
         mail.reached = "computer";
@@ -286,7 +310,7 @@ export class Answers {
       case "unfit":
         answer.only = true;
         this.#post.forget(answer.id);
-        if (!mail.direct) this.#reopen(answer, { away: true });
+        if (!mail.direct) this.#notTaken(answer);
         return;
       case "offline": case "busy":
         return;
@@ -300,13 +324,62 @@ export class Answers {
         if (stand?.sessionGone) return this.#over(answer, "session-gone");
         if (stand?.requestOver) return this.#over(answer, "late");
         return this.#reopen(answer, { why: "The computer refused the answer." });
-      case "expired": case "computer-gone":
+      case "expired":
+        // One that may have gone straight, only the computer knows.
+        if (mail.direct) void this.check([answer]);
+        else this.#over(answer, forgotten(answer) ? "unknown" : state);
+        return;
+      case "computer-gone":
         this.#over(answer, state);
+    }
+  }
+
+  /** Ends the answers that waited too long. Those the account holds are ended
+      once it was asked how they stand. */
+  #endOld() {
+    const old = this.list.filter((answer) => this.#waits(answer) && answer.mail.reached !== "computer" && ranOut(answer));
+    const straight = old.filter(({ mail }) => mail.direct);
+    if (straight.length > 0) void this.check(straight);
+    for (const answer of old) if (!answer.mail.direct && answer.mail.reached === "phone") void this.#end(answer);
+  }
+
+  async #end(answer: SentAnswer) {
+    const { id, mail } = answer;
+    if (this.#ending.has(id)) return;
+    this.#ending.add(id);
+    const still = () => this.#waits(answer) && ranOut(answer) && !mail.direct;
+    try {
+      await this.#post.ready();
+      await this.#sealing.get(id);
+      if (!still()) return;
+      if (mail.tried && !answer.only) {
+        const state = await this.#asked("takeBack", id);
+        if (!still() || state === "offline" || state === "busy" || state === "waiting") return;
+        if (state === "refused") {
+          mail.reached = "account";
+          void this.look();
+          return;
+        }
+        if (state === "taken" || state === "computer-gone") return this.#stood(answer, state);
+        // It may have been taken so long ago that the account forgot it.
+        if (state === "expired" && forgotten(answer)) return this.#over(answer, "unknown");
+        if (state !== "taken-back" && state !== "expired") {
+          // Not taken back, so the computer may have it from the account.
+          mail.direct = true;
+          void this.#post.save();
+          void this.check([answer]);
+          return;
+        }
+      }
+      this.#over(answer, "expired");
+    } finally {
+      this.#ending.delete(id);
     }
   }
 
   /** Asks the account about the answers it holds. */
   async look() {
+    this.#endOld();
     const there = this.list.filter(({ mail }) => (mail.reached === "account" || mail.reached === "away") && !mail.back);
     if (this.#looking || there.length === 0) return;
     this.#looking = true;
@@ -316,10 +389,16 @@ export class Answers {
       for (const answer of there) {
         if (!this.#waits(answer) || answer.mail.reached === "computer") continue;
         const stand = stands[answer.id];
-        if (stand) this.#stood(answer, stand.state, stand);
-        else {
+        if (stand) {
+          this.#stood(answer, stand.state, stand);
+          // The account's clock may be behind.
+          if (stand.state === "waiting" && ranOut(answer) && !answer.mail.direct) void this.#end(answer);
+        } else if (ranOut(answer)) {
+          if (!answer.mail.direct) void this.#end(answer);
+        } else {
           // One the account lost is left there once more.
           answer.mail.reached = "phone";
+          answer.mail.asked = true;
           void this.#leave(answer);
         }
       }
@@ -367,9 +446,10 @@ export class Answers {
       const why = words(error);
       if (outOfReach(error)) {
         if (first) this.#never(answer);
-        if (answer.only && first) this.#reopen(answer, { away: true });
+        if (answer.only && first) this.#notTaken(answer);
       } else if (unsure(error) || why === BEING_GIVEN) this.#checkSoon();
       else if (why.includes(CANT_TELL)) this.#over(answer, "unknown");
+      else if (why.includes(TOO_OLD) && ranOut(answer)) this.#over(answer, "expired");
       else if (isOver(why)) await this.check([answer], () => true);
       else this.#giveUp(answer, { why });
     } finally {
@@ -424,6 +504,9 @@ export class Answers {
           break;
         default:
           if (gone(answer)) this.#over(answer, "late");
+          // By then the computer may have let go of what it knew of it.
+          else if (forgotten(answer)) this.#over(answer, "unknown");
+          else if (answer.mail.reached !== "computer" && ranOut(answer)) this.#over(answer, "expired");
           else if (answer.mail.reached === "phone") void this.#straight(answer);
           else if (answer.mail.reached === "computer") this.#checkSoon();
       }
@@ -443,15 +526,15 @@ export class Answers {
     void this.#post.save();
   }
 
-  /** The answer is used for nothing. The user's own words are theirs
-      again. */
+  /** The answer is used for nothing, or no one can tell. The user's own
+      words are theirs again, except for a secret. */
   #over(answer: SentAnswer, why: Unused["why"]) {
     this.unused = [...this.unused, { id: answer.id, label: labelOf(answer), why }];
     this.#remove(answer);
     this.#post.letGo(answer.id);
-    const { own, deny } = draftOf(answer);
-    const text = [...own, deny].map((each) => each.trim()).filter((each) => each !== "").join("\n");
-    if (text !== "" && why !== "unknown") this.#post.draft(text);
+    const { own, secret, deny } = draftOf(answer);
+    const text = [...own.filter((_, at) => !secret[at]), deny].map((each) => each.trim()).filter((each) => each !== "").join("\n");
+    if (text !== "") this.#post.draft(text);
     this.shown?.over(answer);
     void this.#post.save();
   }
@@ -468,6 +551,13 @@ export class Answers {
     if (answer.mail.back) return;
     answer.why = why;
     this.#back(answer);
+  }
+
+  /** The account does not take the answer, and it did not go straight. Where
+      the account may have it from before, the computer is asked first. */
+  #notTaken(answer: SentAnswer) {
+    if (answer.mail.asked) this.#giveUp(answer, { why: "Answer again." });
+    else this.#reopen(answer, { away: true });
   }
 
   /** The request takes an answer again. No one uses this one any more. */
@@ -502,6 +592,8 @@ export class Answers {
         wait = Math.min(wait * 2, TRIES[1]);
       }
       wait = TRIES[0];
+      // The account takes no more word of it.
+      if (answer.only && mail.tried) mail.gone = true;
       let atComputer = mail.reached === "computer" || mail.gone === true || answer.only === true;
       if (this.#kept(answer) && !mail.tried && !mail.direct) return this.#reopen(answer, answer.why ?? null);
       while (this.#kept(answer)) {
@@ -511,9 +603,14 @@ export class Answers {
           if (state === "taken") atComputer = true;
           else if (state !== "offline" && state !== "busy" && state !== "waiting") {
             // What the computer refused it uses no more, however it came.
-            if (!mail.direct || state === "refused") return this.#reopen(answer, answer.why ?? null);
-            atComputer = mail.gone = true;
-            void this.#post.save();
+            const sealed = state !== "unfit" || await wasSealed((ask) => this.#post.mail(ask), id, mail);
+            if (!this.#kept(answer)) return;
+            const ended = state === "unfit" ? !sealed : state !== "expired" || !forgotten(answer);
+            if (sealed !== null) {
+              if ((ended && !mail.direct) || state === "refused") return this.#reopen(answer, answer.why ?? null);
+              atComputer = mail.gone = true;
+              void this.#post.save();
+            }
           }
         }
         if (atComputer && this.#live() && await this.#withdrawn(answer)) return;
@@ -535,11 +632,15 @@ export class Answers {
       if (!this.#kept(answer)) return true;
       if (!completed(error)) {
         if (outOfReach(error) || unsure(error)) return false;
-        const state = (await this.#states([id]))?.[id];
+        const states = await this.#states([id]);
+        const state = states?.[id];
         if (!this.#kept(answer)) return true;
+        // One it does not know may still come, until it is too old to be used.
+        const over = states !== null && state === undefined && ranOut(answer);
+        if (over && forgotten(answer)) { this.#over(answer, "unknown"); return true; }
         if (state === "given") { this.done(answer); return true; }
         if (state === "unknown") { this.#over(answer, "unknown"); return true; }
-        if (state !== "passed" && state !== "refused") return false;
+        if (state !== "passed" && state !== "refused" && !over) return false;
       }
     }
     if (this.#kept(answer)) this.#reopen(answer, answer.why ?? null);
@@ -554,7 +655,7 @@ export class Answers {
   edited() {
     void this.unused.length;
     for (const { mail, only, why } of this.list) {
-      void only; void why; void mail.from; void mail.reached; void mail.tried; void mail.offline; void mail.back; void mail.direct; void mail.gone;
+      void only; void why; void mail.from; void mail.reached; void mail.tried; void mail.offline; void mail.back; void mail.direct; void mail.gone; void mail.expires;
     }
   }
 
@@ -567,7 +668,7 @@ export class Answers {
     this.unused = [...unused.filter(({ id }) => !known(this.unused, id)), ...this.unused];
     // It may have been sealed as the app closed, and left there since. It
     // went straight too, unless the disk says that it did not.
-    const back = answers.filter(({ id }) => !known(this.list, id)).map((answer) => ({ ...answer, mail: { ...answer.mail, slow: false, tried: true, direct: answer.mail.direct !== false } }));
+    const back = answers.filter(({ id }) => !known(this.list, id)).map((answer) => ({ ...answer, mail: { ...answer.mail, slow: false, tried: true, asked: true, direct: answer.mail.direct !== false } }));
     if (back.length === 0) return;
     this.list = [...back, ...this.list];
     const restored = this.list.slice(0, back.length);

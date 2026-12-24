@@ -46,6 +46,8 @@ export interface FakePhone {
   /** The account takes messages. What it answers a deposit with is `mail`
       until the spec sets another with `setMail`; `held` answers nothing. */
   mail?: MailState | "held";
+  /** When the account drops what waits there, in milliseconds. */
+  expires?: number;
   /** What the account said of the saved messages with the app closed. */
   said?: MailState;
   /** Where the session of a refused message went, and whether messages may
@@ -259,6 +261,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "integrated_taken":
           return { states: Object.fromEntries((params.messages as string[]).filter((id) => used.has(id)).map((id) => [id, "given"])) };
         case "integrated_withdraw":
+          if (sessions.machines.some((row) => row.device === device && row.state === "asleep")) throw { message: "The machine is not reachable." };
           if (used.has(params.message as string)) throw { message: "that answer was used already", refused: true };
           if (followed.withdrawError !== undefined) throw { message: followed.withdrawError, refused: true };
           tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });
@@ -375,9 +378,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             if (now !== "waiting") return now;
             return mailed[ask.message] === "taken" ? "taken" : (mailed[ask.message] = "taken-back");
           }
-          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false, ...(answers.has(id) && mailed[id] === "refused" ? { requestOver: true } : {}), ...(options.moved && mailed[id] === "refused" ? { moved: { to: options.moved.to } } : {}) }]));
+          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false, ...(mailed[id] === "waiting" && options.expires ? { expires: options.expires } : {}), ...(answers.has(id) && mailed[id] === "refused" ? { requestOver: true } : {}), ...(options.moved && mailed[id] === "refused" ? { moved: { to: options.moved.to } } : {}) }]));
           case "onward": requireOpen(); return options.moved?.may ?? "gone";
           case "orphans": requireOpen(); return [];
+          case "sealed": return ask.messages.filter((id) => mailed[id]);
           default: return null;
         }
       } } satisfies Pick<Phone, "mail">),

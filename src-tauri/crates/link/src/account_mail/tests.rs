@@ -1,8 +1,9 @@
 use super::*;
-use crate::account_api::fake::machine::id;
+use crate::account_api::fake::{machine::id, BASE};
 use crate::account_crypto::wire::{AnswerGiven, PermissionChoice};
 use crate::account_phone::tests::rotate;
 use crate::account_records::tests::Bench;
+use crate::account_signin::http::{Http, Method, Request};
 
 const NOW: &str = "2027-01-15T09:00:00+01:00";
 
@@ -308,6 +309,89 @@ fn a_phone_reads_how_its_messages_stand_and_why_one_was_refused() {
             ),
         ]
     );
+}
+
+#[test]
+fn a_message_waits_three_days_from_when_it_was_written() {
+    const WAITS: u64 = 3 * 24 * 60 * 60;
+    let bench = bench();
+    let api = phone(&bench);
+    let state = |message: Message| message.state;
+    let at = |now: u64| bench.desk.server.state().now = now;
+    let began = bench.desk.server.state().now;
+    let nine = write(&bench, 9, "words", None);
+    let ten = write(&bench, 10, "words", None);
+    let written = nine.deposit.written;
+    let told = || stands(&bench.client, &[id(9)]).unwrap()[0].clone();
+
+    // Left there a day after it was written, it has two more.
+    at(written + WAITS / 3);
+    api.deposit_message(&nine.deposit).unwrap();
+    assert_eq!(told().expires, Some(written + WAITS));
+    at(written + WAITS - 1);
+    assert_eq!(told().state, MessageState::Waiting);
+    at(written + WAITS);
+    let ended = (told().state, told().expires);
+    assert_eq!(ended, (MessageState::Expired, None));
+    assert!(read(&bench).is_empty());
+
+    // One that comes only then is told the same however it is asked about.
+    let expired = Ok(MessageState::Expired);
+    assert_eq!(api.deposit_message(&ten.deposit).map(state), expired);
+    let back = api.take_back_message(&id(10), &ten.take_back);
+    assert_eq!(back.map(state), expired);
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    let claimed = letters.claim(&id(10), &bench.device, ten.deposit.written);
+    assert_eq!(claimed, Ok(Claimed::Ended));
+    assert_eq!(stands(&bench.client, &[id(10)]), Ok(vec![]));
+
+    // Written by a clock that is ahead, it counts from when it was left.
+    at(began - 60 * 60);
+    let eleven = write(&bench, 11, "words", None);
+    api.deposit_message(&eleven.deposit).unwrap();
+    let expires = bench.desk.server.state().mailbox.held[&id(11)].expires;
+    assert_eq!(expires, began - 60 * 60 + WAITS);
+}
+
+#[test]
+fn the_fake_account_answers_a_deposit_as_the_service_does() {
+    let bench = bench();
+    let api = phone(&bench);
+    let state = |message: Message| message.state;
+    let status = |ready: &Ready| {
+        let deposit = serde_json::to_vec(&ready.deposit).unwrap();
+        let request = Request {
+            method: Method::Post,
+            body: Some(deposit.into()),
+            ..Request::get(&format!("{BASE}/v1/messages"))
+        };
+        bench.desk.world.fake.send(&request).unwrap().status
+    };
+    // An ended message is still known by what it held.
+    let nine = write(&bench, 9, "words", None);
+    let other = write(&bench, 9, "other words", None);
+    assert_eq!(status(&nine), 201);
+    let ended = api.take_back_message(&id(9), &nine.take_back);
+    assert_eq!(ended.map(state), Ok(MessageState::TakenBack));
+    assert_eq!(
+        api.deposit_message(&nine.deposit).map(state),
+        Ok(MessageState::TakenBack)
+    );
+    assert_eq!(status(&other), 400);
+
+    // One that ended before it was deposited held nothing yet.
+    let ten = write(&bench, 10, "words", None);
+    api.take_back_message(&id(10), &ten.take_back).unwrap();
+    assert_eq!(status(&ten), 201);
+    assert_eq!(status(&write(&bench, 10, "other words", None)), 201);
+
+    // One too old is answered as any other deposit, and is not kept.
+    let eleven = write(&bench, 11, "words", None);
+    bench.desk.server.state().now += 3 * 24 * 60 * 60;
+    assert_eq!(status(&eleven), 201);
+    let expired = Ok(MessageState::Expired);
+    assert_eq!(api.deposit_message(&eleven.deposit).map(state), expired);
+    assert_eq!(stands(&bench.client, &[id(11)]), Ok(vec![]));
 }
 
 #[test]

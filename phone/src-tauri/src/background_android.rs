@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use chord_link::account_signin::http::{Failure, Http, Request, Response};
+use chord_link::account_signin::http::{Cause, Failure, Http, Request, Response};
 
 pub const BUDGET: Duration = Duration::from_secs(25);
 
@@ -14,7 +14,7 @@ impl<H: Http> Http for Bounded<H> {
     fn send(&self, request: &Request) -> Result<Response, Failure> {
         let left = self.until.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Failure("the work is out of time".into()));
+            return Err(Failure(Cause::not_connected("the work is out of time")));
         }
         self.http.send(&Request {
             method: request.method,
