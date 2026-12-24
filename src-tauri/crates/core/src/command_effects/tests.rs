@@ -4533,3 +4533,20 @@ fn cargo_registry_queries_bypass_review() {
     let report = check(&h, Posix, "cargo test search", Allow);
     assert!(!report.effects.iter().any(|e| e.kind == Network));
 }
+
+#[test]
+fn scoped_size_and_line_counts_check_actual_targets() {
+    let (_dir, mut h) = fixture();
+    h.identities.insert("du".into(), "fixture-v1".into());
+    fs::write(h.cwd.join("pkg/page"), "text").unwrap();
+    for platform in [Platform::Gnu, Platform::Bsd] {
+        h.platform = platform;
+        check(&h, Posix, "du -sh pkg", Allow);
+        check(&h, Posix, "du -sh ..", Ask);
+        check(&h, Posix, "du -shL pkg", Review);
+    }
+    check(&h, Posix, "find pkg -exec wc -l {} +", Allow);
+    check(&h, Posix, "find pkg -exec wc --files0-from={} +", Ask);
+    fs::write(h.cwd.join("pkg/.env"), "fake").unwrap();
+    check(&h, Posix, "find pkg -exec wc -l {} +", Ask);
+}

@@ -60,6 +60,15 @@ impl Scan<'_> {
             x => x,
         };
         let flags = match name {
+            "du" if !ps
+                && !cmd
+                && self.host.platform != Platform::Windows
+                && matches!(args, [flag, path] if flag == "-sh" && !path.starts_with('-') && s.cwd.join(path).is_dir()) =>
+            {
+                // Both GNU and BSD summarize metadata without following nested links.
+                self.list_tree(s, &args[1], true);
+                return;
+            }
             "ls" => "laAh1dtSrR",
             "head" | "tail" => "qv",
             "wc" => "clmwL",
@@ -1117,6 +1126,7 @@ impl Scan<'_> {
                     let dynamic = nested.iter().any(|a| a.contains("{}"));
                     let reader = match nested {
                         [tool, file] => matches!(tool.as_str(), "cat" | "ls") && file == "{}",
+                        [tool, flag, file] if tool == "wc" => flag == "-l" && file == "{}",
                         [tool, flags @ .., pattern, file] => {
                             tool == "grep"
                                 && file == "{}"
