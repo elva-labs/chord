@@ -333,7 +333,7 @@ export type MailAnswer = { request: string; run: string; instance: string; asked
 export type MailAsk =
   | { ask: "leaves"; machine: string; images?: boolean }
   | { ask: "seal"; machine: string; token: string; message: string; text: string; written: number; at: string; after: string | null; was?: string; answer?: MailAnswer; images?: readonly import("./core").IntegratedImage[] }
-  | { ask: "onward"; machine: string; images?: boolean }
+  | { ask: "onward"; machine: string; images: boolean; missing: boolean; hops: number }
   | { ask: "deposit" | "takeBack" | "sent"; message: string }
   | { ask: "stands" | "said" | "sealed" | "forget" | "seen"; messages: string[] }
   | { ask: "orphans"; messages: string[]; gone: string[] };
