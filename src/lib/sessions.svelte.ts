@@ -530,9 +530,12 @@ function persistSessionStoreChange(project: string, change: SessionStoreChange) 
 configureSessionStore({
   current: snapshotSessionStore,
   starts: takeRemoteStarts,
-  hostOfId(id) {
-    const project = projectOfConversation(id);
-    return project === null ? null : hostOf(project);
+  hostLookup() {
+    const projectOf = projectLookup();
+    return (id) => {
+      const project = projectOf(id);
+      return project === null ? null : hostOf(project);
+    };
   },
   projectOfId: projectOfConversation,
   flushMirror: flushSessionStoreMirror,
@@ -1654,11 +1657,33 @@ function directProjectOf(id: string): string | null {
 }
 
 function projectOfConversation(id: string): string | null {
+  return projectThrough(id, directProjectOf);
+}
+
+function projectThrough(id: string, direct: (id: string) => string | null): string | null {
   for (const at of lineageOf(id).reverse()) {
-    const project = directProjectOf(at);
+    const project = direct(at);
     if (project !== null) return project;
   }
   return null;
+}
+
+/** Answers `projectOfConversation` for as many ids as are asked for, from
+    the rows, tokens and history read once: a store of thousands of
+    conversations is asked about each of them. It holds what was known as
+    it was made, so it is made anew for each pass. */
+function projectLookup(): (id: string) => string | null {
+  const known = new Map<string, string>();
+  const add = (id: string | null, project: string) => {
+    if (id !== null && !known.has(id)) known.set(id, project);
+  };
+  // In the order `directProjectOf` looks.
+  for (const session of sessions.all) add(session.id, session.project);
+  for (const [id, kept] of Object.entries(sessions.tokens)) add(id, kept.project);
+  for (const [id, project] of ownership.firstProject) add(id, project);
+  for (const [project, entries] of Object.entries(sessions.history))
+    for (const entry of entries) add(entry.id, project);
+  return (id) => projectThrough(id, (at) => known.get(at) ?? null);
 }
 
 function saveNameState(
@@ -1752,33 +1777,41 @@ function closed(project: string): HistoryEntry[] {
     const replaced = marked.size > 1 ? hiddenConversations(project, visible, open, marked) : null;
     for (const id of marked) if (!replaced?.has(id)) hidden.delete(id);
   }
+  const writing = unnamedRows(project);
   return known.filter(
     (transcript) =>
       !open.has(transcript.id) &&
       !hidden.has(transcript.id) &&
       !leaving.has(transcript.id) &&
-      !mayBeWriting(project, transcript),
+      !writing.some((session) => mayBeWriting(session, project, transcript)),
   );
 }
 
-/** Whether a transcript may be the one a running row of the project is
+/** The running rows of a project whose agent makes its own id and has not
+    told it yet. */
+function unnamedRows(project: string): Session[] {
+  return forProject(project).filter(
+    (session) =>
+      session.id === null &&
+      session.status === "running" &&
+      session.startedAt !== null &&
+      capsOf(session.agent).mintsOwnId,
+  );
+}
+
+/** Whether a transcript may be the one an unnamed row of the project is
     writing though the row has no id yet: the row's agent mints its own and
     has not told it, and the transcript is that agent's, in the row's
     folder, and written to since the row's process came up. Such a row
     holds its id from its first prompt on, but the agent's records can list
     the conversation a moment before the id reaches the row, and a row
     whose agent's hooks are not installed never learns it. */
-function mayBeWriting(project: string, transcript: HistoryEntry): boolean {
-  const folder = transcript.cwd ?? project;
-  return forProject(project).some(
-    (session) =>
-      session.id === null &&
-      session.status === "running" &&
-      session.startedAt !== null &&
-      session.agent === transcript.agent &&
-      capsOf(session.agent).mintsOwnId &&
-      (session.startIn ?? project) === folder &&
-      transcript.modified * 1000 >= session.startedAt,
+function mayBeWriting(session: Session, project: string, transcript: HistoryEntry): boolean {
+  return (
+    session.startedAt !== null &&
+    session.agent === transcript.agent &&
+    (session.startIn ?? project) === (transcript.cwd ?? project) &&
+    transcript.modified * 1000 >= session.startedAt
   );
 }
 
