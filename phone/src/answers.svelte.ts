@@ -20,6 +20,10 @@
  * An answer is taken back in the account first, and at the computer too
  * where it may have it. The request takes another only once no one uses the
  * first.
+ *
+ * An answer goes straight only once the phone's disk says that it does, and
+ * is taken back only once that says so. So of one that an app left behind,
+ * only what its disk says did not go straight did not.
  */
 
 import { SvelteSet } from "svelte/reactivity";
@@ -78,6 +82,8 @@ export interface ShownAnswers {
 export interface Post {
   ready(): Promise<unknown>;
   save(): Promise<void>;
+  /** The same, answering whether it is on the phone's disk now. */
+  keeps(): Promise<boolean>;
   call<T>(method: ConversationMethod, params: Record<string, unknown>): Promise<T>;
   mail(ask: MailAsk): Promise<unknown>;
   seal(answer: SentAnswer): Promise<{ from: string; written: number } | null>;
@@ -136,6 +142,8 @@ export class Answers {
   shown: ShownAnswers | null = null;
   list = $state<SentAnswer[]>([]);
   unused = $state<Unused[]>([]);
+  /** Those the phone's disk says go straight to the computer. */
+  #direct = new Set<string>();
   /** Those on their way straight to the computer. */
   #going = new SvelteSet<string>();
   #sealing = new Map<string, Promise<void>>();
@@ -191,7 +199,7 @@ export class Answers {
   give(once: AskedOnce, asked: Asked, given: Given) {
     const live = this.#live();
     this.unused = [];
-    this.list.push({ ...once, id: crypto.randomUUID(), at: Date.now(), asked: $state.snapshot(asked) as Asked, given, mail: { reached: "phone", ...(live ? { direct: true } : {}) } });
+    this.list.push({ ...once, id: crypto.randomUUID(), at: Date.now(), asked: $state.snapshot(asked) as Asked, given, mail: { reached: "phone", direct: live } });
     const answer = this.list.at(-1)!;
     if (live) void this.#straight(answer, true);
     void this.#leave(answer);
@@ -330,13 +338,23 @@ export class Answers {
       await this.#seal(answer);
       if (!this.#waits(answer)) return;
       if (!this.#live()) {
-        if (first) mail.direct = undefined;
+        if (first) this.#never(answer);
         return;
       }
-      if (!mail.direct) {
+      if (!this.#direct.has(id)) {
+        const before = mail.direct && !first;
         mail.direct = true;
-        await this.#post.save();
+        if (await this.#post.keeps()) this.#direct.add(id);
         if (!this.#waits(answer)) return;
+        if (!this.#direct.has(id)) {
+          if (!before) this.#never(answer);
+          this.#checkSoon();
+          return;
+        }
+        if (!this.#live()) {
+          if (!before) this.#never(answer);
+          return;
+        }
       }
       await this.#post.call(asked.type === "permissionAsked" ? "integrated_answer" : "integrated_reply",
         { ...$state.snapshot(answer.given), request, run, instance, mark, answer: id, signed: { from: mail.from, written: mail.written } });
@@ -348,7 +366,7 @@ export class Answers {
       if (mail.back) return;
       const why = words(error);
       if (outOfReach(error)) {
-        if (first) mail.direct = undefined;
+        if (first) this.#never(answer);
         if (answer.only && first) this.#reopen(answer, { away: true });
       } else if (unsure(error) || why === BEING_GIVEN) this.#checkSoon();
       else if (why.includes(CANT_TELL)) this.#over(answer, "unknown");
@@ -357,6 +375,12 @@ export class Answers {
     } finally {
       this.#going.delete(id);
     }
+  }
+
+  /** The answer did not go straight, however far it was from that. */
+  #never(answer: SentAnswer) {
+    answer.mail.direct = false;
+    this.#direct.delete(answer.id);
   }
 
   #checkSoon() {
@@ -462,7 +486,6 @@ export class Answers {
 
   #back(answer: SentAnswer) {
     answer.mail.back = true;
-    void this.#post.save();
     this.nudge();
     void this.#takeBack(answer);
   }
@@ -474,6 +497,11 @@ export class Answers {
     let wait: number = TRIES[0];
     try {
       await this.#sealing.get(id);
+      while (this.#kept(answer) && !await this.#post.keeps()) {
+        await this.#pause(wait);
+        wait = Math.min(wait * 2, TRIES[1]);
+      }
+      wait = TRIES[0];
       let atComputer = mail.reached === "computer" || mail.gone === true || answer.only === true;
       if (this.#kept(answer) && !mail.tried && !mail.direct) return this.#reopen(answer, answer.why ?? null);
       while (this.#kept(answer)) {
@@ -537,8 +565,9 @@ export class Answers {
   restore({ answers = [], unused = [] }: { answers?: SentAnswer[]; unused?: Unused[] }) {
     const known = (list: { id: string }[], id: string) => list.some((each) => each.id === id);
     this.unused = [...unused.filter(({ id }) => !known(this.unused, id)), ...this.unused];
-    // It may have been sealed as the app closed, and left there since.
-    const back = answers.filter(({ id }) => !known(this.list, id)).map((answer) => ({ ...answer, mail: { ...answer.mail, slow: false, tried: true } }));
+    // It may have been sealed as the app closed, and left there since. It
+    // went straight too, unless the disk says that it did not.
+    const back = answers.filter(({ id }) => !known(this.list, id)).map((answer) => ({ ...answer, mail: { ...answer.mail, slow: false, tried: true, direct: answer.mail.direct !== false } }));
     if (back.length === 0) return;
     this.list = [...back, ...this.list];
     const restored = this.list.slice(0, back.length);

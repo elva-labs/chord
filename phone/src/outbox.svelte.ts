@@ -427,6 +427,7 @@ export class Outbox {
     this.answers = new Answers({
       ready: async () => { await loadingWords; },
       save: () => this.#save(),
+      keeps: () => this.#keeps(),
       call: (method, params) => this.#phone ? this.#call(this.#phone, method, params) : Promise.reject({ message: AWAY }),
       mail: async (ask) => this.#phone?.mail?.(ask),
       seal: (answer) => this.#sealAnswer(answer),
@@ -495,12 +496,17 @@ export class Outbox {
   /** Keeps that the message goes to the computer now. Answers whether it
       may: one the account may have too does not where that was not kept. */
   async #keptGoing(message: Unsent): Promise<boolean> {
+    return await this.#keeps() || message.mail === undefined;
+  }
+
+  /** Saves, and answers whether what is so now is on the disk. */
+  async #keeps(): Promise<boolean> {
     try {
       // Before the saved words are read, none of them say otherwise.
       if (persistNow) await persistNow();
-      else if (loaded) return message.mail === undefined;
+      else if (loaded) return false;
       return true;
-    } catch (error) { return message.mail === undefined || completed(error); }
+    } catch (error) { return completed(error); }
   }
 
   #forget(id: string) {

@@ -31,6 +31,8 @@ async function world(requests: unknown[] = [ASK]) {
   const it = {
     fake, held, files, asks, requests, on: true,
     fails: null as MailState | null,
+    /** The phone's disk takes nothing. */
+    full: false,
     /** What the computer says became of an answer. */
     states: {} as Record<string, string>,
     /** What it answers one that comes straight with. */
@@ -59,7 +61,7 @@ async function world(requests: unknown[] = [ASK]) {
       default: return {};
     }
   };
-  fake.phone.outgoing = async (next) => { if (next === undefined) return words; words = next; return null; };
+  fake.phone.outgoing = async (next) => { if (next === undefined) return words; if (it.full) throw new Error("no room"); words = next; return null; };
   fake.answerCall("integrated_snapshot", () => ({ run: "r", instance: "i", state: "asking", turn: true, settings: {}, efforts: [], ready: null, limits: null, messages: [], requests: it.requests }));
   fake.answerCall("integrated_history", () => ({ cut: false, items: [] }));
   fake.answerCall("integrated_taken", () => ({ states: it.states }));
@@ -427,7 +429,7 @@ test("a computer that is not reached leaves the answer in the account", async ()
   void talk.answer("r1", "allow");
   await settle();
   expect(box().answers.list).toMatchObject([{ mail: { reached: "account" } }]);
-  expect(box().answers.list[0].mail.direct).toBeUndefined();
+  expect(box().answers.list[0].mail.direct).toBe(false);
 });
 
 test("an answer is named by its choice, or by what was answered", () => {
@@ -521,4 +523,71 @@ test("an answer refused here that the account's copy was used of is said to be u
   expect(box().answers.unused).toMatchObject([{ why: "used" }]);
   // The computer tells it answered next.
   expect(talk.conversation.open[0].answering).toBe(true);
+});
+
+test("an answer goes straight only once the phone's disk says so", async () => {
+  const it = await world();
+  const talk = await it.open();
+  let kept: unknown;
+  it.direct = () => { kept = it.kept().answers; return null; };
+  it.full = true;
+  void talk.answer("r1", "allow");
+  await settle(100);
+  expect(it.straight()).toEqual([]);
+  // It waits in the account meanwhile, which hands it over.
+  expect(box().answers.list).toMatchObject([{ mail: { reached: "account", direct: false } }]);
+  clearOutboxes();
+
+  const other = await world();
+  const again = await other.open();
+  other.direct = () => { kept = other.kept().answers; return null; };
+  other.fails = "offline";
+  other.full = true;
+  void again.answer("r1", "allow");
+  await settle(100);
+  expect(other.straight()).toEqual([]);
+  other.full = false;
+  await settle(2100);
+  expect(other.straight()).toHaveLength(1);
+  expect(kept).toMatchObject([{ mail: { direct: true } }]);
+});
+
+test("a take-back is asked for only once the phone's disk says so", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  void talk.answer("r1", "allow");
+  await settle(400);
+  const [{ id }] = box().answers.list;
+  it.full = true;
+  box().answers.change(id);
+  await settle(100);
+  expect(it.asks.some(({ ask }) => ask === "takeBack")).toBe(false);
+  expect(talk.conversation.open[0].answering).toBe(true);
+  it.full = false;
+  await settle(2100);
+  expect(it.kept().answers ?? []).toEqual([]);
+  expect(it.held[id].state).toBe("taken-back");
+  expect(talk.conversation.open[0].answering).toBe(false);
+});
+
+test("an answer an app left behind may have gone straight, unless the disk says that it did not", async () => {
+  for (const said of [undefined, false]) {
+    const it = await world();
+    const talk = await it.open();
+    await it.away();
+    void talk.answer("r1", "allow");
+    await settle(400);
+    const words = JSON.parse(it.words()!);
+    const [answer] = words.boxes[0].answers;
+    expect(answer.mail.direct).toBe(false);
+    answer.mail.direct = said;
+    await it.reopen(JSON.stringify(words));
+    box().answers.change(answer.id);
+    await settle(100);
+    // The account let go of it. Only the computer can say it has none.
+    expect(it.held[answer.id].state).toBe("taken-back");
+    expect(box().answers.list.map((each) => box().answers.standing(each).at)).toEqual(said === undefined ? ["unsure"] : []);
+    clearOutboxes();
+  }
 });
