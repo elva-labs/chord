@@ -151,7 +151,7 @@ fn chat(model: &str, content: &str) -> String {
         "object": "chat.completion",
         "model": model,
         "choices": [{"finish_reason":"stop","message":{"role":"assistant","content":content}}],
-        "usage": {"prompt_tokens":12,"completion_tokens":3,"note":"left out"},
+        "usage": {"prompt_tokens":120,"completion_tokens":3,"note":"left out"},
     })
     .to_string()
 }
@@ -183,7 +183,7 @@ fn an_openai_endpoint_reviews_with_its_key() {
     assert_eq!(response.answer, json!({"choice":"yes"}));
     assert_eq!(
         response.usage,
-        Some(json!({"input_tokens":12,"output_tokens":3}))
+        Some(json!({"input_tokens":120,"output_tokens":3}))
     );
     let sent = held(&seen).pop().unwrap();
     assert!(sent.starts_with("POST /v1/chat/completions "), "{sent}");
@@ -195,6 +195,49 @@ fn an_openai_endpoint_reviews_with_its_key() {
         .as_str()
         .unwrap()
         .starts_with("the policy"));
+}
+
+#[test]
+fn an_answer_to_a_part_of_the_question_does_not_count() {
+    let reply = |count: u64| {
+        json!({"model":"m-1","message":{"role":"assistant","content":YES},"done":true,
+            "done_reason":"stop","prompt_eval_count":count})
+        .to_string()
+    };
+    for (count, whole) in [(3, false), (120, true), (8192, false), (7500, false)] {
+        let body = reply(count);
+        let (url, _) = serve(move |_| (200, body.clone()));
+        let asked = Machine::new(ollama(&url)).review();
+        assert_eq!(asked.is_ok(), whole, "{count}: {asked:?}");
+        if let Err(why) = asked {
+            assert_eq!(why.failure, Failure::Malformed);
+        }
+    }
+    let short = chat("m-1", YES).replace("120", "3");
+    let (url, _) = serve(move |_| (200, short.clone()));
+    assert_eq!(Machine::new(openai(&url)).failure(), Failure::Malformed);
+    let refused = r#"{"error":"the prompt exceeds the context length"}"#;
+    let (url, _) = serve(move |_| (400, refused.into()));
+    assert_eq!(Machine::new(ollama(&url)).failure(), Failure::Unavailable);
+}
+
+#[test]
+fn a_keychain_that_is_locked_for_a_moment_is_no_missing_login() {
+    let (url, seen) = serve(|_| (200, chat("m-1", YES)));
+    let mut machine = Machine::new(openai(&url));
+    let Some(Service::OpenAi(endpoint)) = machine.list.get_mut("one") else {
+        panic!();
+    };
+    endpoint.remote_key = Some("ref".into());
+    let chain = MemoryKeychain::default();
+    machine.keys.keep_in(chain.clone());
+    let key = format!("{url}\n{KEY}");
+    machine.keys.put("ref", Some(key.as_bytes())).unwrap();
+    chain.refuse(Some(KeychainError::Locked("locked".into())));
+    assert_eq!(machine.failure(), Failure::Unavailable);
+    assert!(held(&seen).is_empty());
+    chain.refuse(None);
+    assert!(machine.review().is_ok());
 }
 
 #[test]
@@ -255,7 +298,7 @@ fn ollama_reviews_and_only_its_own_models_here_are_local() {
                 {"name":"other:cloud"}]})
         } else {
             json!({"model":"m-1","message":{"role":"assistant","content":YES},"done":true,"done_reason":"stop",
-                "prompt_eval_count":7,"eval_count":2})
+                "prompt_eval_count":120,"eval_count":2})
         };
         (200, body.to_string())
     });
@@ -263,11 +306,15 @@ fn ollama_reviews_and_only_its_own_models_here_are_local() {
     let response = machine.review().unwrap();
     assert_eq!(
         response.usage,
-        Some(json!({"input_tokens":7,"output_tokens":2}))
+        Some(json!({"input_tokens":120,"output_tokens":2}))
     );
     let sent = held(&seen).pop().unwrap();
     assert!(sent.starts_with("POST /api/chat "));
     assert!(sent.contains(r#""format":{"#));
+    // It is to fail rather than judge a part of what it is sent.
+    let body: Value = serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["options"]["num_ctx"], 8192);
+    assert_eq!(body["truncate"], false);
 
     // What listens there is not Ollama, so it may hand requests on.
     let route = machine.services().routes().remove(0);
