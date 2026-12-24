@@ -89,10 +89,9 @@ pub struct Choices {
 impl Choices {
     fn all(&self, host: Option<&Id>) -> bool {
         self.on
-            && host.map_or_else(
-                || self.machines.is_empty(),
-                |h| !self.machines.contains(&h.to_string()),
-            )
+            && host.map_or(self.machines.is_empty(), |h| {
+                !self.machines.contains(&h.to_string())
+            })
             && self.projects.values().all(Vec::is_empty)
             && ![self.question, self.permission, self.finished].contains(&Some(false))
     }
