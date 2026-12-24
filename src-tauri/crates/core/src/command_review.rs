@@ -30,7 +30,7 @@ pub(crate) const VERSION: u32 = 1;
 /// ordinary text, and no more tokens than bytes however it is written.
 const EVIDENCE_BYTES: usize = 4000;
 /// The longest reason a reviewer may give, in characters.
-const REASON_MOST: usize = 160;
+pub(crate) const REASON_MOST: usize = 160;
 /// How long one verdict is used again, within its turn.
 const KEEP: Duration = Duration::from_secs(60);
 const ENTRIES: usize = 64;

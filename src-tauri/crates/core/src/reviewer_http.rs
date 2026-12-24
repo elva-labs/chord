@@ -200,11 +200,20 @@ impl Api<'_> {
         let path = if self.ollama {
             body["options"] =
                 json!({"temperature": 0, "num_predict": OUTPUT_TOKENS, "num_ctx": CONTEXT});
+
+            // Reasoning can use the entire review deadline before the verdict.
+            body["think"] = json!(false);
             // A question that does not fit is refused, not cut.
             body["truncate"] = json!(false);
             body["shift"] = json!(false);
             if request.schema.is_object() {
                 body["format"] = request.schema.clone();
+                // Ollama can enforce the reason limit during generation.
+                // Other reviewer schemas need not have a reason at all.
+                if request.schema == &crate::command_review::schema() {
+                    body["format"]["properties"]["reason"]["maxLength"] =
+                        json!(crate::command_review::REASON_MOST);
+                }
             }
             "api/chat"
         } else {
