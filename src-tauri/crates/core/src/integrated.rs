@@ -1124,6 +1124,25 @@ pub struct Offer {
     pub message: bool,
 }
 
+impl Offer {
+    /// What is remembered, where the agent did not say which command.
+    pub(crate) const THIS_COMMAND: &'static str = "this command for the rest of this session";
+    /// What is remembered, where the agent did not say which files.
+    pub(crate) const THESE_FILES: &'static str =
+        "changes to these files for the rest of this session";
+    /// What closes the words of an offer whose scope is the agent's own
+    /// to know, under a name it gave.
+    pub(crate) const AGENT_KEEPS: &'static str = " keeps it";
+
+    /// Whether the words of an offer name all it remembers, so that two
+    /// offers with the same words remember the same.
+    fn names_what(remembers: &str) -> bool {
+        remembers != Self::THIS_COMMAND
+            && remembers != Self::THESE_FILES
+            && !remembers.ends_with(Self::AGENT_KEEPS)
+    }
+}
+
 /// An image attached to a message: base64 data and its media type. An
 /// image of a history read with its images apart has no data and a `ref`
 /// in its place, which [`History::image`] finds it by in the same history
@@ -2306,6 +2325,36 @@ struct Allowed {
     tool: String,
     input: Value,
     choice: Choice,
+    /// What the offer the user picked said it remembers.
+    remembers: Option<String>,
+}
+
+impl Allowed {
+    /// The choice a new request for the same call takes, of the `offers`
+    /// it makes: the user's own only where it remembers exactly what the
+    /// user saw, else this call alone. None where the user is asked: a
+    /// choice that remembers something cannot be compared, or nothing
+    /// offered allows this call alone.
+    fn choice_among(&self, offers: &[Offer]) -> Option<Choice> {
+        let offered = |choice: Choice| offers.iter().find(|offer| offer.choice == choice);
+        if let Some(offer) = offered(self.choice) {
+            if offer.remembers == self.remembers
+                && (self.choice == Choice::Allow || self.remembers.is_some())
+                && self.remembers.as_deref().is_none_or(Offer::names_what)
+            {
+                return Some(self.choice);
+            }
+            let compared = [&offer.remembers, &self.remembers]
+                .into_iter()
+                .all(|words| words.as_deref().is_some_and(Offer::names_what));
+            if self.choice != Choice::Allow && !compared {
+                return None;
+            }
+        }
+        offered(Choice::Allow)
+            .filter(|offer| offer.remembers.is_none())
+            .map(|offer| offer.choice)
+    }
 }
 
 impl Tracker {
@@ -4415,8 +4464,9 @@ impl Live {
 
     /// Answers a request the user already allowed after a restart cut off
     /// the one before it: the same tool with the same input, once, with the
-    /// choice the user made where the request offers it, else allowing
-    /// this call alone. Hands back the answer to tell.
+    /// choice [`Allowed::choice_among`] finds. Where it finds none the user
+    /// is asked, and the call allowed before is spent. Hands back the
+    /// answer to tell.
     fn allowed_before(&self, machine: &mut Machine, event: &Event) -> Option<Event> {
         if machine.tracker.settings.policy.is_some() {
             return None;
@@ -4434,18 +4484,17 @@ impl Live {
         else {
             return None;
         };
+        // A call whose input the agent did not give is like no other.
+        if input.is_null() {
+            return None;
+        }
         let at = machine
             .allowed
             .iter()
             .position(|allowed| allowed.tool == *tool && allowed.input == *input)?;
-        let offered = |choice: Choice| choices.iter().any(|offer| offer.choice == choice);
-        let wanted = machine.allowed[at].choice;
-        let choice = [wanted, Choice::Allow]
-            .into_iter()
-            .find(|choice| offered(*choice))?;
+        let choice = machine.allowed.remove(at).choice_among(choices)?;
         let line = machine.driver.answer(request, choice, None).ok()?;
         self.enqueue(line).ok()?;
-        machine.allowed.remove(at);
         Some(Event::Answered {
             request: request.clone(),
             choice,
@@ -6596,11 +6645,24 @@ fn answer_restored(
     if machine.tracker.restored(request).is_none() {
         return Some(Ok(()));
     }
-    if let (Some(choice), Event::PermissionAsked { tool, input, .. }) = (allowed, &asked) {
+    if let (
+        Some(choice),
+        Event::PermissionAsked {
+            tool,
+            input,
+            choices,
+            ..
+        },
+    ) = (allowed, &asked)
+    {
         machine.allowed.push(Allowed {
             tool: tool.clone(),
             input: input.clone(),
             choice,
+            remembers: choices
+                .iter()
+                .find(|offer| offer.choice == choice)
+                .and_then(|offer| offer.remembers.clone()),
         });
     }
     let mut out = Vec::new();
@@ -7578,6 +7640,49 @@ pub(crate) mod codex_stand_in;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_whose_offer_cannot_be_compared_is_asked_of_the_user_again() {
+        let offer = |choice, remembers: Option<&str>| Offer {
+            choice,
+            remembers: remembers.map(str::to_string),
+            message: false,
+        };
+        let allowed = |choice, remembers: Option<&str>| Allowed {
+            tool: "fileChange".into(),
+            input: serde_json::json!({}),
+            choice,
+            remembers: remembers.map(str::to_string),
+        };
+        let wide = Choice::AllowSession;
+        let plain = offer(Choice::Allow, None);
+        for words in [
+            None,
+            Some(Offer::THIS_COMMAND),
+            Some(Offer::THESE_FILES),
+            Some("Always allow, as Gemini keeps it"),
+        ] {
+            let offers = [plain.clone(), offer(wide, words)];
+            assert_eq!(allowed(wide, words).choice_among(&offers), None);
+            assert_eq!(allowed(wide, Some("ls")).choice_among(&offers), None);
+            let named = [plain.clone(), offer(wide, Some("ls"))];
+            assert_eq!(allowed(wide, words).choice_among(&named), None);
+            // The user allowed the call alone: nothing is compared.
+            assert_eq!(
+                allowed(Choice::Allow, None).choice_among(&offers),
+                Some(Choice::Allow)
+            );
+        }
+        // An allowance that itself outlives the call goes only to the same.
+        let turn = [offer(Choice::Allow, Some("network access"))];
+        assert_eq!(
+            allowed(Choice::Allow, Some("network access")).choice_among(&turn),
+            Some(Choice::Allow)
+        );
+        for other in [allowed(Choice::Allow, None), allowed(wide, Some("ls"))] {
+            assert_eq!(other.choice_among(&turn), None);
+        }
+    }
 
     const M1: &str = "11111111-1111-4111-8111-111111111111";
     const M2: &str = "22222222-2222-4222-8222-222222222222";

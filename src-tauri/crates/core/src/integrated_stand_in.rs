@@ -3968,6 +3968,124 @@ fn a_permission_cut_off_is_never_taken_as_allowed_and_an_allow_lets_the_same_cal
     );
 }
 
+/// A request of `npm test` under the id `id` that suggests to remember
+/// `rule`, or nothing.
+fn asks_to_test_with(id: &str, rule: Option<&str>) -> String {
+    let suggestions: Vec<Value> = rule
+        .iter()
+        .map(|rule| {
+            json!({
+                "type": "addRules",
+                "rules": [{ "toolName": "Bash", "ruleContent": rule }],
+                "behavior": "allow",
+                "destination": "localSettings",
+            })
+        })
+        .collect();
+    format!(
+        "say {}",
+        json!({ "type": "control_request", "request_id": id, "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "Bash",
+            "input": { "command": "npm test" },
+            "tool_use_id": format!("call-{id}"),
+            "permission_suggestions": suggestions,
+        }})
+    )
+}
+
+/// What the core answered by itself, as the choice and the rules sent to
+/// the agent, once the user allowed `choice` for a restored request that
+/// remembers `npm test` and the same call is asked again with `again`.
+/// None where the user is asked.
+fn allowed_again(label: &str, choice: Choice, again: Option<&str>) -> Option<(String, Value)> {
+    let first = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        &asks_to_test_with("p1", Some("npm test")),
+        "drain",
+    ]
+    .join("\n");
+    let second = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        &asks_to_test_with("p2", again),
+        // A call of its own, so the end of what p2 leads to is seen.
+        r#"say {"type":"control_request","request_id":"p3","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"call-3"}}"#,
+        "drain",
+    ]
+    .join("\n");
+    let dir = two_runs(label, &first, &second);
+    let home = Scratch::new(&format!("{label}-home"));
+    let (recorder, waits) = (Arc::new(Recorder::default()), Waits::default());
+    let before = Arc::new(Sessions::with_deadlines(short_graces()));
+    let id = run_at_home(&dir, &home, label, false, &before, &recorder);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ready");
+    let message = uuid::Uuid::new_v4().to_string();
+    send(&before, &id, &message, "test it", &[]).unwrap();
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked"
+    });
+    stop_all(&before);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+
+    let after = Arc::new(Sessions::with_deadlines(short_graces()));
+    let waits = Waits::default();
+    let id = run_at_home(&dir, &home, label, true, &after, &recorder);
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked"
+    });
+    answer(&after, &id, "restored:p1", choice, None).unwrap();
+    let events = heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked" && event["request"] == "p3"
+    });
+    let answered = events
+        .iter()
+        .find(|event| event["type"] == "answered" && event["request"] == "p2")
+        .map(|event| event["choice"].as_str().unwrap().to_string());
+    stop(&after, &id).unwrap();
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+    let told = std::fs::read_to_string(dir.join("stdin"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| {
+            line["response"]["request_id"] == "p2"
+                && line["response"]["response"]["behavior"] == "allow"
+        });
+    assert_eq!(answered.is_some(), told.is_some());
+    answered.map(|choice| {
+        let rules = &told.unwrap()["response"]["response"]["updatedPermissions"];
+        (choice, rules.clone())
+    })
+}
+
+#[test]
+fn a_choice_kept_over_a_restart_remembers_only_what_the_user_saw() {
+    for (label, choice, name) in [
+        ("kept-session", Choice::AllowSession, "allowSession"),
+        ("kept-always", Choice::AllowAlways, "allowAlways"),
+    ] {
+        let (same, rules) = allowed_again(&format!("{label}-same"), choice, Some("npm test"))
+            .expect("the same offer takes the same choice");
+        assert_eq!(same, name);
+        assert_eq!(rules[0]["rules"][0]["ruleContent"], "npm test");
+
+        let (broader, rules) = allowed_again(&format!("{label}-broader"), choice, Some("npm:*"))
+            .expect("the call itself was allowed");
+        assert_eq!(broader, "allow", "a broader rule is not given");
+        assert!(!rules.to_string().contains("npm:*"), "{rules}");
+
+        let (alone, _) = allowed_again(&format!("{label}-alone"), choice, None)
+            .expect("the call itself was allowed");
+        assert_eq!(alone, "allow");
+    }
+}
+
 #[test]
 fn a_message_moves_on_from_a_permission_cut_off_and_a_stop_lets_a_question_go() {
     let first = [
