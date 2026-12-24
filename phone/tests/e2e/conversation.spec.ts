@@ -735,6 +735,16 @@ test("live MCP apps name the view and point to the computer", async ({ page }) =
   await shoot(page, "phone-inline");
 });
 
+test("a reviewer outage keeps the core's sentence as an ordinary note", async ({ page }) => {
+  const history = relayDone();
+  const message = "Auto is using rules only. No reviewer is available on this machine. Chord will ask about unfamiliar commands.";
+  history.items.push({ at: NOW, event: { type: "notice", level: "warning", message, reviewerOutage: "first" } });
+  await openConversation(page, { snapshot: null, history }, { sessions: list({ running: false, live: false }) });
+  await expect(page.getByTestId("note").filter({ hasText: message })).toHaveText(message);
+  await expect(page.getByTestId("review-settings")).toHaveCount(0);
+  await expect(page.getByTestId("review-dismiss")).toHaveCount(0);
+});
+
 test("an MCP app step keeps its text without desktop controls", async ({ page }) => {
   const history = relayDone();
   history.items.push(

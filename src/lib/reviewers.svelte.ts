@@ -1,6 +1,6 @@
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { core, type ListedReviewer, type ReviewerContext, type ReviewerGrant, type ReviewerPin,
-  type ReviewerRoute, type ReviewerStatus } from "./core";
+  type ReviewerRoute, type ReviewerStatus } from "$lib/core";
 import { hostOf } from "./remotePath";
 
 // Dismissal belongs to the window, even when a new thread is laid from history.

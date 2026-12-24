@@ -1,7 +1,4 @@
 <script lang="ts">
-  import { dismissedOutages } from "$lib/reviewers.svelte";
-  import { hostOf, machineName } from "$lib/remote.svelte";
-  import { openReviewer } from "$lib/settings.svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { setContext, tick, untrack } from "svelte";
   import { windowFrames, appFrames } from "$lib/mcpApp";
@@ -70,7 +67,12 @@
     recoveredApps?: import("svelte").Snippet;
     chatCards?: import("svelte").Snippet<[number]>;
     conversation: Conversation;
-    reviewerProject?: string;
+    reviewerNotice?: {
+      machine: string;
+      dismissed: (id: string) => boolean;
+      settings: () => void;
+      dismiss: (id: string) => void;
+    };
     /** The session's machine is out of reach: the thread stops where its
         stream stopped, with nothing said as live. */
     stalled?: boolean;
@@ -190,7 +192,7 @@
     conversation,
     stalled = false,
     root,
-    reviewerProject,
+    reviewerNotice,
     intro,
     agent,
     models = true,
@@ -1615,19 +1617,16 @@
           {@render commandEntry(command)}
         {/if}
       {:else if entry.kind === "note" && entry.key !== endedWith}
-        {#if reviewerProject !== undefined && entry.reviewerOutage}
-          {@const host = hostOf(reviewerProject)}
+        {#if reviewerNotice && entry.reviewerOutage}
+          {@const notice = reviewerNotice}
           {@const outage = entry.reviewerOutage}
-          {#if !dismissedOutages.has(outage)}
+          {#if !notice.dismissed(outage)}
             <div class="fallback" data-testid="reviewer-notice" data-find={entry.key}>
               <span role="status"><strong>Auto is using rules only</strong><br />
-                No reviewer is available on {host ? machineName(host) : "this machine"}. Chord will ask about unfamiliar commands.</span>
-              <button class="link" data-thread-item onclick={() => openReviewer(reviewerProject!)}
+                No reviewer is available on {notice.machine}. Chord will ask about unfamiliar commands.</span>
+              <button class="link" data-thread-item onclick={notice.settings}
                 data-testid="review-settings">Review settings</button>
-              <button class="act" data-thread-item aria-label="Dismiss notice" onclick={() => {
-                dismissedOutages.add(outage);
-                scroller?.closest("[data-session]")?.querySelector<HTMLElement>("[data-testid='composer-input']")?.focus();
-              }}
+              <button class="act" data-thread-item aria-label="Dismiss notice" onclick={() => notice.dismiss(outage)}
                 data-testid="review-dismiss">×</button>
             </div>
           {/if}
