@@ -115,6 +115,13 @@ impl Evidence {
         &self == card
     }
 
+    /// A subagent's card always asks, so whether its input is confirmed does
+    /// not count.
+    pub(super) fn matches_child_card(mut self, card: &Self) -> bool {
+        self.confirmed = card.confirmed;
+        self.matches_card(card)
+    }
+
     pub(super) fn kind(&self) -> Option<&str> {
         self.kind.as_ref()?.as_str()
     }

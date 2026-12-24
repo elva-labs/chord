@@ -2916,6 +2916,73 @@ mod overlap_tests {
     }
 
     #[test]
+    fn a_subagent_s_added_details_replace_its_card() {
+        let root = crate::scratch::Scratch::new("child-details");
+        for mode in [AskFirst, Auto, AllowInProject] {
+            let mut d = permission_driver(&root, Some(mode));
+            child_ask(
+                &mut d,
+                "child",
+                json!({"toolCallId":"x","kind":"other","rawInput":{"filepath":"../f"}}),
+            );
+            let old = card(&d);
+            let details = json!({"sessionUpdate":"tool_call_update","toolCallId":"x","kind":"edit","status":"in_progress","rawInput":{"filePath":"../f","content":"new"}});
+            let out = child_update(&mut d, "child", details.clone());
+            assert!(out.writes.is_empty(), "{mode:?} {out:?}");
+            assert!(matches!(&out.events[0], Event::Withdrawn { request } if *request == old));
+            assert_eq!(
+                shown(&out),
+                &json!({"filepath":"../f","filePath":"../f","content":"new"})
+            );
+            let new = card(&d);
+            assert_ne!(new, old);
+            assert!(d.answer(&old, Choice::Allow, None).is_err());
+            assert!(d.answer_or_refuse(&old, Choice::Allow, None).is_err());
+            assert_eq!(card(&d), new);
+            let out = child_update(&mut d, "child", details);
+            assert!(out.events.is_empty() && out.writes.is_empty());
+            let answer = d.answer(&new, Choice::Allow, None).unwrap();
+            assert!(answer.contains("\"id\":42") && answer.contains("\"one\""));
+        }
+    }
+
+    #[test]
+    fn a_status_alone_keeps_a_subagent_s_card() {
+        let root = crate::scratch::Scratch::new("child-status");
+        let mut d = permission_driver(&root, Some(AskFirst));
+        let raw = json!({"command":"sudo ls","cwd":root.path()});
+        child_ask(
+            &mut d,
+            "child",
+            json!({"toolCallId":"x","kind":"execute","rawInput":raw}),
+        );
+        let key = card(&d);
+        for update in [
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"x","status":"in_progress"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"x","status":"in_progress","kind":"execute","rawInput":raw}),
+        ] {
+            assert!(child_update(&mut d, "child", update).events.is_empty());
+            assert_eq!(card(&d), key);
+        }
+    }
+
+    #[test]
+    fn a_subagent_s_card_under_a_finished_id_goes_when_details_come() {
+        let root = crate::scratch::Scratch::new("child-reused");
+        let mut d = permission_driver(&root, Some(Auto));
+        let update = |status: &str, raw: Value| json!({"sessionUpdate":"tool_call_update","toolCallId":"x","status":status,"rawInput":raw});
+        child_update(&mut d, "child", update("completed", json!({"a":1})));
+        child_ask(
+            &mut d,
+            "child",
+            json!({"toolCallId":"x","kind":"other","rawInput":{"b":1}}),
+        );
+        card(&d);
+        let out = child_update(&mut d, "child", update("in_progress", json!({"c":1})));
+        assert!(out.writes[0].contains("cancelled") && d.asked.is_empty());
+    }
+
+    #[test]
     fn a_subagent_s_card_goes_once_its_call_has_finished() {
         let root = crate::scratch::Scratch::new("child-ended");
         for status in ["completed", "failed"] {

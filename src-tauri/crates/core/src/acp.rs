@@ -2456,24 +2456,26 @@ impl AcpDriver {
         ) {
             return;
         }
-        let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
-        if let Some(key) = child_key(&params["sessionId"], &update["toolCallId"])
+        let Some(key) = child_key(&params["sessionId"], &update["toolCallId"])
             .filter(|_| self.policy.is_some() && self.turn.is_some())
-        {
-            let call = self
-                .child_calls
-                .entry(key)
-                .or_insert_with(|| Some(Default::default()));
-            if ended {
-                *call = None;
-            } else if let Some(evidence) = call {
-                evidence.observe(update);
-            }
+        else {
+            return;
+        };
+        let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
+        let call = self
+            .child_calls
+            .entry(key.clone())
+            .or_insert_with(|| Some(Default::default()));
+        if ended {
+            *call = None;
+        } else if let Some(evidence) = call {
+            evidence.observe(update);
         }
+        let known = self.child_calls.get(&key).and_then(Option::as_ref);
         let changed: Vec<_> = self
             .asked
-            .values()
-            .filter_map(|asked| {
+            .iter()
+            .filter_map(|(request, asked)| {
                 let Asking::Permission {
                     pending: Some(p), ..
                 } = &asked.asking
@@ -2485,14 +2487,28 @@ impl AcpDriver {
                 {
                     return None;
                 }
-                let mut evidence = p.evidence.clone();
-                evidence.observe(update);
-                (ended || evidence.input_changed || evidence.input() != p.evidence.input())
-                    .then(|| asked.id.clone())
+                let Some(known) = known else {
+                    let mut evidence = p.evidence.clone();
+                    evidence.observe(update);
+                    return (ended
+                        || evidence.input_changed
+                        || evidence.input() != p.evidence.input())
+                    .then(|| (request.clone(), false));
+                };
+                let mut evidence = known.clone();
+                evidence.observe(&p.params["toolCall"]);
+                let contradicts = evidence.input_changed;
+                (contradicts || !evidence.matches_child_card(&p.evidence))
+                    .then(|| (request.clone(), !contradicts))
             })
             .collect();
-        for id in changed {
-            self.withdrawn(&json!({"requestId":id}), out);
+        for (request, replace) in changed {
+            if replace {
+                self.replace_card(request, out);
+            } else {
+                let id = self.asked[&request].id.clone();
+                self.withdrawn(&json!({"requestId":id}), out);
+            }
         }
     }
 
@@ -2831,8 +2847,27 @@ impl AcpDriver {
         self.judge_permission(id, params, out, Check::Initial)
     }
 
+    /// Judges a card's request again. A replacement gets a fresh key so a click
+    /// on the earlier card cannot approve it.
+    fn replace_card(&mut self, request: String, out: &mut Reading) {
+        let Some(Asked {
+            id,
+            asking: Asking::Permission {
+                pending: Some(p), ..
+            },
+        }) = self.asked.remove(&request)
+        else {
+            unreachable!("only a pending permission is replaced");
+        };
+        if let Some(at) = self.paused.iter().position(|(key, _)| key == &request) {
+            self.paused.remove(at);
+        } else {
+            out.events.push(Event::Withdrawn { request });
+        }
+        self.judge_permission(id, &p.params, out, Check::Refresh);
+    }
+
     fn reconsider(&mut self, id: &str, input: bool, out: &mut Reading) {
-        // A replacement gets a fresh key so a click on the earlier card cannot approve it.
         let cards: Vec<_> = self
             .asked
             .iter()
@@ -2855,17 +2890,11 @@ impl AcpDriver {
                 } else if !p.blockers.contains(id) {
                     return None;
                 }
-                Some((key.clone(), p.params.clone()))
+                Some(key.clone())
             })
             .collect();
-        for (request, params) in cards {
-            let asked = self.asked.remove(&request).expect("pending permission");
-            if let Some(at) = self.paused.iter().position(|(key, _)| key == &request) {
-                self.paused.remove(at);
-            } else {
-                out.events.push(Event::Withdrawn { request });
-            }
-            self.judge_permission(asked.id, &params, out, Check::Refresh);
+        for request in cards {
+            self.replace_card(request, out);
         }
         let mut ready = Vec::new();
         for w in std::mem::take(&mut self.waiting) {
