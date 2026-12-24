@@ -21,7 +21,7 @@ use crate::account_crypto::message::{
 use crate::account_crypto::wire::{
     Bytes, ClaimMessage, CloseReason, DepositMessage, Id, Message, MessageAnswer, MessageContent,
     MessageKind, MessageState, MessagesState, Platform, RefusalContent, RefusalReason,
-    RefuseMessage, TakeBackMessage, MESSAGE_CONTENT_VERSION, MESSAGE_IDS,
+    RefuseMessage, TakeBackMessage, MESSAGE_CONTENT_VERSION, MESSAGE_IDS, MESSAGE_SECONDS,
 };
 use crate::account_crypto::{self as crypto};
 use crate::account_devices::mark_collects;
@@ -157,6 +157,10 @@ pub fn reopen(client: &Client, ready: &Ready) -> Option<MessageContent> {
 pub struct Stand {
     pub id: Id,
     pub state: MessageState,
+    /// When one that waits is dropped, in seconds by the account's clock. The
+    /// computer gives none to an agent past [`MESSAGE_SECONDS`], also where
+    /// the account would keep it longer.
+    pub expires: Option<u64>,
     pub reason: Option<RefusalContent>,
 }
 
@@ -186,6 +190,8 @@ pub fn stands(client: &Client, ids: &[Id]) -> Result<Vec<Stand>, Error> {
             stands.push(Stand {
                 id: message.id,
                 state,
+                expires: (state == MessageState::Waiting)
+                    .then(|| message.expires.min(message.written + MESSAGE_SECONDS)),
                 reason,
             });
         }

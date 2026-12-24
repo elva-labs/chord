@@ -31,9 +31,10 @@
 //! is given to an agent only once the account says that device was not
 //! removed. A row that does not say is `unknown`.
 //!
-//! The words are kept only while the row is `held` or `handing`. Rows go
-//! [`KEEP`] after they were written, and a message older than that is not
-//! taken.
+//! The words are kept only while the row is `held` or `handing`. One that
+//! waited here for as long as the account keeps a message is `passed`. Rows
+//! go [`KEEP`] after they were written, and a message older than that is not
+//! taken from anyone.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -49,6 +50,10 @@ use crate::mailbox::Mailbox;
 
 /// How long a row is kept, which is longer than a message may wait.
 pub(crate) const KEEP: Duration = Duration::from_secs(60 * 24 * 60 * 60);
+
+/// Why a message that waited too long on its way is not taken. A phone knows
+/// this answer by its words.
+pub(crate) const TOO_OLD: &str = "the message is too old to be taken";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -267,6 +272,14 @@ impl Row {
     /// says how it stands.
     pub(crate) fn refusing(&self) -> bool {
         self.state == State::Held && self.went.is_some()
+    }
+
+    /// Whether it waited too long to be given to an agent. One of a client
+    /// that did not come by the account waits as long as it takes.
+    pub(crate) fn too_old(&self) -> bool {
+        let signed = self.claim.as_ref().map(|claim| claim.signed.written);
+        let written = signed.or(self.written.map(|at| at / 1_000));
+        self.sender != Sender::NoAccount && written.is_some_and(crate::mailbox::too_old)
     }
 
     /// Whether it waits for the mailbox to say it is this machine's.
@@ -493,7 +506,7 @@ impl Taken {
             .written
             .is_some_and(|at| now.saturating_sub(at) > KEEP.as_millis() as u64)
         {
-            return Err("the message is too old to be taken".into());
+            return Err(TOO_OLD.into());
         }
         if !self.reserve(new.message) {
             let known = self.row(new.message)?;

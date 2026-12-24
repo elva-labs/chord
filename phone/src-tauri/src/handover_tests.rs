@@ -332,7 +332,8 @@ fn a_message_that_ended_is_tried_no_more() {
     let work = Work::of(&writer);
     writer.seals(M1, "words");
     let before = writer.asked().len();
-    let old = NOW + 36 * 24 * 60 * 60 * 1000;
+    let old = NOW + 3 * 24 * 60 * 60 * 1000;
+    assert!(work.folder.waits(old - 60_000));
     let until = Instant::now() + Duration::from_secs(60);
     assert!(!work.folder.hand_over(&work.api, old, until, || false));
     assert_eq!(writer.asked().len(), before);
@@ -356,6 +357,30 @@ fn a_message_taken_back_before_any_work_ran_never_leaves_the_phone() {
     assert!(!work.runs());
     assert_eq!(writer.sends("deposit", M1), json!("taken-back"));
     assert_eq!(writer.asked().len(), before);
+}
+
+#[test]
+fn a_message_only_tried_without_a_connection_never_left_the_phone() {
+    let writer = Writer::new();
+    let work = Work::of(&writer);
+    writer.seals(M1, "words");
+    writer.desk.server.state().unreachable = ["messages".to_string()].into();
+    assert_eq!(writer.sends("deposit", M1), json!("offline"));
+    assert!(work.runs());
+    let before = writer.asked().len();
+    assert_eq!(writer.sends("takeBack", M1), json!("taken-back"));
+    assert_eq!(writer.asked().len(), before);
+
+    // The answer to one that did leave was lost, and no later try without a
+    // connection makes that untrue.
+    writer.desk.server.state().unreachable.clear();
+    writer.seals(M2, "words");
+    writer.desk.server.state().lose = ["messages".to_string()].into();
+    assert_eq!(writer.sends("deposit", M2), json!("offline"));
+    writer.desk.server.state().unreachable = ["messages".to_string()].into();
+    assert_eq!(writer.sends("deposit", M2), json!("offline"));
+    writer.desk.server.state().offline = true;
+    assert_eq!(writer.sends("takeBack", M2), json!("offline"));
 }
 
 #[test]

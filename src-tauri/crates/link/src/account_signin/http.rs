@@ -114,11 +114,67 @@ pub struct Response {
 /// answer in time, or sent more than is read. Its text holds nothing of
 /// the request but where it went.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Failure(pub String);
+pub struct Failure(pub Cause);
+
+/// What went wrong with a call, and whether its request may have got there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cause {
+    why: String,
+    may_have_left: bool,
+}
+
+impl Cause {
+    /// Of a call that made no connection, so nothing of its request left.
+    pub fn not_connected(why: impl Into<String>) -> Self {
+        Cause {
+            why: why.into(),
+            may_have_left: false,
+        }
+    }
+
+    /// Whether the server may have the request.
+    pub fn may_have_left(&self) -> bool {
+        self.may_have_left
+    }
+
+    /// The same of a call that was tried before, when its request may have
+    /// got there.
+    pub(crate) fn after(mut self, left_before: bool) -> Self {
+        self.may_have_left |= left_before;
+        self
+    }
+}
+
+impl From<String> for Cause {
+    fn from(why: String) -> Self {
+        Cause {
+            why,
+            may_have_left: true,
+        }
+    }
+}
+
+impl From<&str> for Cause {
+    fn from(why: &str) -> Self {
+        why.to_string().into()
+    }
+}
+
+impl From<Cause> for String {
+    fn from(cause: Cause) -> Self {
+        cause.why
+    }
+}
+
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.why)
+    }
+}
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        self.0.fmt(f)
     }
 }
 
@@ -206,13 +262,32 @@ impl Http for Ureq {
 
 /// ureq's errors name the address at most, never a header or a body.
 fn failure(error: ureq::Error) -> Failure {
-    Failure(error.to_string())
+    use std::io::ErrorKind;
+    use ureq::{Error, Timeout};
+    let why = error.to_string();
+    let connected = match &error {
+        Error::HostNotFound
+        | Error::ConnectionFailed
+        | Error::Timeout(Timeout::Resolve | Timeout::Connect) => false,
+        Error::Io(error) => !matches!(
+            error.kind(),
+            ErrorKind::ConnectionRefused
+                | ErrorKind::NetworkUnreachable
+                | ErrorKind::HostUnreachable
+                | ErrorKind::NetworkDown
+        ),
+        _ => true,
+    };
+    Failure(match connected {
+        true => why.into(),
+        false => Cause::not_connected(why),
+    })
 }
 
 /// A request the HTTP crate would not build: an address or a header it
 /// cannot send. The value is not repeated.
 fn not_built(_: ureq::http::Error) -> Failure {
-    Failure("the request could not be built".to_string())
+    Failure(Cause::not_connected("the request could not be built"))
 }
 
 fn is_loopback(address: &str) -> bool {
@@ -229,5 +304,30 @@ fn is_loopback(address: &str) -> bool {
 impl<T: Http + ?Sized> Http for std::sync::Arc<T> {
     fn send(&self, request: &Request) -> Result<Response, Failure> {
         (**self).send(request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::{Ipv4Addr, TcpListener};
+
+    #[test]
+    fn only_a_call_that_found_no_connection_never_left() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let failed = || match Ureq::new().send(&Request::get(&url)) {
+            Ok(answer) => panic!("answered {}", answer.status),
+            Err(failure) => failure.0.may_have_left(),
+        };
+        // The server reads the request and closes without an answer.
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+        });
+        assert!(failed());
+        server.join().unwrap();
+        assert!(!failed());
     }
 }

@@ -456,7 +456,8 @@ impl Server {
         let path = path.trim_start_matches("/v1/").to_string();
         state.calls.push((sent.method, path.clone()));
         if state.unreachable.contains(&path) {
-            return Err(crate::account_signin::http::Failure("unreachable".into()));
+            let cause = crate::account_signin::http::Cause::not_connected("unreachable");
+            return Err(crate::account_signin::http::Failure(cause));
         }
         let answer = state.route(sent, &path, query);
         if state.lose.remove(&path) || state.offline {

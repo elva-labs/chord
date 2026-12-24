@@ -11,7 +11,9 @@ use crate::held_moves::Mark;
 use crate::integrated::{Event, Image, MessageSender};
 use crate::late::Before;
 use crate::mailbox::Checked;
-use crate::taken::{Body, Found, Incoming, Row, Sender, Signed, State, Taken, Vouched, Waits};
+use crate::taken::{
+    Body, Found, Incoming, Row, Sender, Signed, State, Taken, Vouched, Waits, TOO_OLD,
+};
 
 /// Why a message the agent may have read is not handed over again. A phone
 /// knows this answer by its words.
@@ -19,6 +21,9 @@ pub(crate) const UNKNOWN: &str = "Chord can't tell whether the agent read the me
 
 /// Why a message of a phone that was removed is given to no agent.
 pub(crate) const REMOVED: &str = "the phone it came from was removed";
+
+/// Why a message that waited here too long is given to no agent.
+pub(crate) const WAITED: &str = "it waited for more than 3 days";
 
 /// Why a message that says another device signed it is not taken.
 const NOT_ITS_OWN: &str = "the message was signed by another device than the one connected";
@@ -285,6 +290,14 @@ impl Core {
                 return Err(ALREADY.into())
             }
         }
+        // One the agent has answered so above, however old it is.
+        let row = taken.row(message)?;
+        if row.is_some_and(|row| row.too_old()) {
+            taken.settle(message, State::Passed);
+            self.one_may_follow();
+            let left = found == Found::Left;
+            return Err(if left { LET_GO } else { TOO_OLD }.into());
+        }
         if signed.is_some_and(|signed| !self.claims(message, signed)) {
             return Err(LET_GO.into());
         }
@@ -486,6 +499,24 @@ impl Core {
         taken.settle(&row.message, State::Passed);
         if let Some(id) = self.live_run(&row.session) {
             self.tell_left(&id, row, REMOVED);
+        }
+    }
+
+    /// Settles a message that waited here too long, which goes to no agent.
+    /// False where a run has it.
+    pub(crate) fn drop_old(&self, taken: &Taken, row: &Row) -> bool {
+        if !taken.claim(&row.message) {
+            return false;
+        }
+        self.passed_old(taken, row);
+        true
+    }
+
+    /// The same for one the caller claimed here.
+    fn passed_old(&self, taken: &Taken, row: &Row) {
+        taken.settle(&row.message, State::Passed);
+        if let Some(id) = self.live_run(&row.session) {
+            self.tell_left(&id, row, WAITED);
         }
     }
 
@@ -825,6 +856,9 @@ impl Core {
         if self.has(row) {
             taken.settle(&row.message, State::Given);
             return;
+        }
+        if row.too_old() {
+            return self.passed_old(taken, row);
         }
         let owed = row.claim.as_ref().filter(|claim| claim.owed);
         if owed.is_some_and(|claim| !self.claims(&row.message, &claim.signed)) {

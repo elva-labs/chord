@@ -131,9 +131,11 @@ fn a_message_is_sealed_once_and_left_in_the_account_with_the_same_bytes() {
         assert_eq!(writer.sends("deposit", M1), json!("waiting"));
     }
     assert_eq!(writer.holds(), [MessageState::Waiting]);
+    // Three days after it was written, in milliseconds.
+    let expires = (signed["written"].as_u64().unwrap() + 3 * 24 * 60 * 60) * 1000;
     assert_eq!(
         writer.ask(json!({ "ask": "stands", "messages": [M1, M2] })),
-        json!({ M1: { "state": "waiting", "sessionGone": false } })
+        json!({ M1: { "state": "waiting", "sessionGone": false, "expires": expires } })
     );
 }
 
@@ -261,7 +263,7 @@ fn a_sealed_message_the_page_does_not_know_is_answered_with_its_words() {
 }
 
 #[test]
-fn a_sealed_message_no_computer_takes_any_more_is_deleted() {
+fn the_words_of_a_sealed_message_too_old_to_be_sent_are_still_found_for_a_month() {
     const DAY: u64 = 24 * 60 * 60 * 1000;
     let writer = Writer::new();
     writer.seals(M1, "words");

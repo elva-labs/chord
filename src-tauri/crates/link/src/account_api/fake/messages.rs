@@ -8,10 +8,16 @@ use super::server::{json, query_value, refuse, State};
 use super::{Method, Scripted, Sent};
 use crate::account_crypto::hybrid::verify_hybrid;
 use crate::account_crypto::wire::{
-    ClaimMessage, DepositMessage, ErrorCode, HybridSignature, Id, Message, MessagePage,
+    ClaimMessage, DepositMessage, ErrorBody, ErrorCode, HybridSignature, Id, Message, MessagePage,
     MessageState, MessagesCapability, MessagesState, Platform, RefuseMessage, Sha256,
     TakeBackMessage, MESSAGE_PAGE_MESSAGES, MESSAGE_SECONDS, REFUSAL_ENVELOPE_BYTES,
 };
+
+/// How long the account knows how a message ended, in seconds.
+const MESSAGE_RECORD_SECONDS: u64 = 30 * 24 * 60 * 60;
+
+/// How far ahead of the service's clock a message may say it was written.
+const AHEAD_SECONDS: u64 = 24 * 60 * 60;
 
 /// What the fake keeps of messages.
 #[derive(Default)]
@@ -35,6 +41,17 @@ pub struct Mailbox {
 impl Mailbox {
     pub(super) fn capability(&self) -> Option<MessagesCapability> {
         self.state.map(|state| MessagesCapability { state })
+    }
+
+    /// Ends what waited too long by `now`, and forgets what ended long ago.
+    fn goes_by(&mut self, now: u64) {
+        self.held.retain(|_, message| {
+            if message.state == MessageState::Waiting && now >= message.expires {
+                let over = message.expires;
+                end(message, MessageState::Expired, over);
+            }
+            now < message.expires
+        });
     }
 
     fn on(&self) -> bool {
@@ -62,6 +79,7 @@ impl State {
         sent: &Sent,
         parts: &[&str],
     ) -> Option<Scripted> {
+        self.mailbox.goes_by(self.now);
         match (sent.method, parts) {
             (Method::Post, ["messages"]) => Some(self.deposit(sent)),
             (Method::Post, ["messages", id, "take-back"]) => Some(self.take_back(sent, id)),
@@ -76,6 +94,7 @@ impl State {
         parts: &[&str],
         query: &str,
     ) -> Option<Scripted> {
+        self.mailbox.goes_by(self.now);
         match (sent.method, parts) {
             (Method::Get, ["messages"]) => Some(self.messages(did, query)),
             (Method::Post, ["messages", id, "claim"]) => Some(self.claim(sent, did, id)),
@@ -117,13 +136,26 @@ impl State {
             state,
             written,
             created: self.now,
-            expires: self.now + MESSAGE_SECONDS,
+            expires: written.min(self.now) + MESSAGE_SECONDS,
             take_back: false,
             sealed: None,
             signature: None,
             parts: vec![],
             reason: None,
         }
+    }
+
+    /// The answer to a message not held that is of no time it can be of: one
+    /// too old has expired, of which nothing is kept, and one written too far
+    /// ahead is refused.
+    fn of_another_time(&self, id: Id, from: Id, to: Id, written: u64) -> Option<Scripted> {
+        if written > self.now + AHEAD_SECONDS {
+            let mut body = ErrorBody::new(ErrorCode::ClockSkew, "");
+            body.time = Some(self.now);
+            return Some(json(400, &body));
+        }
+        let expired = self.new_message(id, from, to, written, MessageState::Expired);
+        (self.now >= expired.expires).then(|| json(200, &expired))
     }
 
     fn deposit(&mut self, sent: &Sent) -> Scripted {
@@ -157,9 +189,8 @@ impl State {
             written,
             ..
         } = request;
-        if self.now >= written + MESSAGE_SECONDS {
-            let expired = self.new_message(id, from, to, written, MessageState::Expired);
-            return json(201, &expired);
+        if let Some(answer) = self.of_another_time(id, from, to, written) {
+            return answer;
         }
         if self.mailbox.full > 0 {
             self.mailbox.full -= 1;
@@ -188,12 +219,16 @@ impl State {
             let TakeBackMessage {
                 from, to, written, ..
             } = request;
-            let message = self.new_message(id, from, to, written, MessageState::TakenBack);
+            if let Some(answer) = self.of_another_time(id, from, to, written) {
+                return answer;
+            }
+            let mut message = self.new_message(id, from, to, written, MessageState::TakenBack);
+            end(&mut message, MessageState::TakenBack, self.now);
             self.mailbox.held.insert(id, message);
         }
         let message = self.mailbox.held.get_mut(&id).expect("put above");
         match message.state {
-            MessageState::Waiting => end(message, MessageState::TakenBack),
+            MessageState::Waiting => end(message, MessageState::TakenBack, self.now),
             MessageState::Taken => message.take_back = true,
             _ => {}
         }
@@ -212,7 +247,11 @@ impl State {
             if !self.mailbox.on() {
                 return refuse(ErrorCode::NotFound);
             }
-            let message = self.new_message(id, from, did, written, MessageState::Taken);
+            if let Some(answer) = self.of_another_time(id, from, did, written) {
+                return answer;
+            }
+            let mut message = self.new_message(id, from, did, written, MessageState::Taken);
+            end(&mut message, MessageState::Taken, self.now);
             self.mailbox.held.insert(id, message);
         }
         let message = self.mailbox.held.get_mut(&id).expect("put above");
@@ -221,7 +260,7 @@ impl State {
         }
         let answer = match message.state {
             MessageState::Waiting => {
-                end(message, MessageState::Taken);
+                end(message, MessageState::Taken, self.now);
                 bare(message)
             }
             _ => bare(message),
@@ -247,7 +286,7 @@ impl State {
             return refuse(ErrorCode::NotFound);
         };
         if message.state == MessageState::Waiting {
-            end(message, MessageState::Refused);
+            end(message, MessageState::Refused, self.now);
             message.reason = Some(request.reason);
         }
         json(200, &bare(message))
@@ -299,8 +338,10 @@ impl State {
     }
 }
 
-fn end(message: &mut Message, state: MessageState) {
+/// Ends a message at `now`, from when on it is known how it ended.
+fn end(message: &mut Message, state: MessageState, now: u64) {
     message.state = state;
+    message.expires = now.max(message.written) + MESSAGE_RECORD_SECONDS;
     message.sealed = None;
     message.signature = None;
 }

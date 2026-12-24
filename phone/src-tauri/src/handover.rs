@@ -10,7 +10,8 @@
 //! The first mark is on the disk before the message is, and each later one
 //! before the request it speaks of leaves. So whoever comes next, in this
 //! process or a later one, goes on from there, and a message no request left
-//! for is taken back without asking the account. One whose mark is missing or
+//! for is taken back without asking the account. A request that found no
+//! connection never left, and is marked so again. One whose mark is missing or
 //! does not read whole may be in the account. What the account said only goes
 //! on, never back.
 
@@ -22,7 +23,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use chord_link::account_api::{Api, Error};
-use chord_link::account_crypto::wire::{Id, MessageState};
+use chord_link::account_crypto::wire::{Id, MessageState, MESSAGE_SECONDS};
 use chord_link::account_mail::Ready;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -34,8 +35,10 @@ const PARTIAL: &str = "partial";
 /// What the name of a message's mark ends in.
 const MARK: &str = ".mark";
 
-/// How old a message is that no computer takes any more.
-pub const TOO_OLD: Duration = Duration::from_secs(35 * 24 * 60 * 60);
+/// How long after it was written a message is still kept here, by its
+/// sealed file alone where the page lost its words. That is well over how
+/// long it may wait to be sent, so that the words can be read again.
+const KEPT: Duration = Duration::from_secs(35 * 24 * 60 * 60);
 
 /// How long one try waits for another of the same message, from the page or
 /// from the system's work.
@@ -418,12 +421,13 @@ impl Folder {
             Ok(None) => return Stood::Unfit,
             Ok(Some(ready)) => ready,
         };
-        let back = {
+        let (back, first) = {
             let _files = self.files.lock();
             if !self.has(id) {
                 return Stood::Unfit;
             }
             let mut mark = self.mark(id);
+            let first = !mark.tried;
             if let Some(state) = mark.state {
                 if state.ended() || mark.state != known {
                     return state;
@@ -436,7 +440,7 @@ impl Folder {
                     return Stood::Busy;
                 }
             }
-            mark.back
+            (mark.back, first)
         };
         if back {
             return self.ask_back(id, api, &ready);
@@ -444,12 +448,26 @@ impl Folder {
         step();
         let answer = api.deposit_message(&ready.deposit);
         step();
+        if matches!(&answer, Err(Error::Unreachable(cause)) if first && !cause.may_have_left()) {
+            self.never_left(id);
+        }
         if matches!(answer, Err(Error::NotFound)) {
             let _files = self.files.lock();
             let _ = remove(&self.path.join(KNOWN));
         }
         let said = stood(answer.map(|held| held.state));
         self.heard(id, said, false)
+    }
+
+    /// The first request for the message found no connection.
+    fn never_left(&self, id: &Id) {
+        let _files = self.files.lock();
+        let mut mark = self.mark(id);
+        if self.has(id) && !mark.back && mark.state.is_none() {
+            mark.tried = false;
+            // Not kept, the account is asked about it.
+            let _ = self.keep(id, &mark);
+        }
     }
 
     /// Leaves the message in the account for the page, which waits for it.
@@ -603,8 +621,19 @@ fn stood(answer: Result<MessageState, Error>) -> Stood {
     }
 }
 
-pub fn too_old(ready: &Ready, now: u64) -> bool {
-    (now / 1000).saturating_sub(ready.deposit.written) > TOO_OLD.as_secs()
+fn age(ready: &Ready, now: u64) -> u64 {
+    (now / 1000).saturating_sub(ready.deposit.written)
+}
+
+/// Whether the message waited too long to be sent. No computer takes it any
+/// more, and the account keeps none that old.
+fn too_old(ready: &Ready, now: u64) -> bool {
+    age(ready, now) >= MESSAGE_SECONDS
+}
+
+/// Whether not even the words of the message are kept any more.
+pub fn forgotten(ready: &Ready, now: u64) -> bool {
+    age(ready, now) > KEPT.as_secs()
 }
 
 fn remove(file: &Path) -> io::Result<()> {

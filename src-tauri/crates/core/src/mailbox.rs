@@ -20,7 +20,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use chord_link::account_crypto::wire::{
-    Id, MessageContent, MessageState, MessagesState, RefusalReason,
+    Id, MessageContent, MessageState, MessagesState, RefusalReason, MESSAGE_SECONDS,
 };
 use chord_link::account_mail::{Claimed, Letters, Mail, Phone};
 use chord_link::account_signin::Client;
@@ -65,12 +65,14 @@ const KNOWN_BEFORE: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a message that came directly waits for its claim.
 const CLAIM_WAIT: Duration = Duration::from_secs(2);
 
-/// How old a message may say it is, which is over the 30 days one may wait
-/// in the account, and how far ahead of this machine's clock. Both together
-/// stay well under how long a taken message is remembered, so one that
-/// comes again after it was forgotten is too old.
-const OLDEST: u64 = 35 * 24 * 60 * 60;
+/// How old a message is when no agent is given it any more, which is how
+/// long the account keeps one, and how far ahead of this machine's clock it
+/// may say it was written. It holds for every way a message comes, and for
+/// one that waits here. Both together stay under how long a taken message is
+/// remembered, so one that comes again after it was forgotten is too old.
+const OLDEST: u64 = MESSAGE_SECONDS;
 const AHEAD: u64 = 24 * 60 * 60;
+const _: () = assert!(OLDEST + AHEAD < crate::taken::KEEP.as_secs());
 
 /// The account's mailbox as this machine reaches it.
 pub(crate) trait Post: Send + Sync {
@@ -186,8 +188,13 @@ pub(crate) fn names(message: &str, signed: &Signed) -> bool {
 
 /// Whether a message signed at `written` is of a time it can be of.
 pub(crate) fn timely(written: u64) -> bool {
-    let now = now_millis() / 1_000;
-    written <= now + AHEAD && now.saturating_sub(written) <= OLDEST
+    written <= now_millis() / 1_000 + AHEAD && !too_old(written)
+}
+
+/// Whether a message written at `written`, in seconds, is given to no agent
+/// any more.
+pub(crate) fn too_old(written: u64) -> bool {
+    (now_millis() / 1_000).saturating_sub(written) >= OLDEST
 }
 
 /// The collector of a core.
@@ -675,9 +682,9 @@ impl Mailbox {
                 return Ok(Step::Stays);
             };
             // Its phone reached this machine, and starts the session itself.
-            let live = core.live_run(&row.session).is_some();
+            let goes_on = core.live_run(&row.session).is_some() || row.too_old();
             return match from.parse() {
-                Ok(from) if live => self.left(core, taken, opened, row, &from),
+                Ok(from) if goes_on => self.left(core, taken, opened, row, &from),
                 _ => Ok(Step::Stays),
             };
         };
@@ -713,14 +720,11 @@ impl Mailbox {
             Ok(None) => return gone(&row.message),
             Err(_) => return Ok(Step::Waits(REGULAR)),
         };
-        // Claimed while it was of its time and not heard so before a crash,
-        // it is this machine's alone however old it is by now.
-        let old = !timely(claim.signed.written);
-        if old {
+        // Also where it was claimed in time and a crash kept that from being
+        // heard. The account says whether it was refused before.
+        if !timely(claim.signed.written) {
             let claimed = ask()?;
-            if claimed != (Claimed::Taken { asked_back: false }) {
-                return over(&row.message, ended(row, claimed));
-            }
+            return over(&row.message, ended(row, claimed));
         }
         match core.went_on(&row.session) {
             WentOn::Here => {}
@@ -811,6 +815,13 @@ impl Mailbox {
             State::Held => {}
             State::Handing => return Ok(Step::Waits(REGULAR)),
             _ => return Ok(Step::Stays),
+        }
+        if row.too_old() && !core.leaves_with(taken, &row.message) {
+            // Before a session is started for it.
+            return Ok(match core.drop_old(taken, row) {
+                true => Step::Went,
+                false => Step::Stays,
+            });
         }
         if let Some(wait) = self.behind(core, taken, row)? {
             return Ok(Step::Waits(wait));

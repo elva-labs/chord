@@ -36,7 +36,7 @@ use chord_link::account_signin::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::edge::Failure;
-use crate::handover::{name, named, too_old, Folder, Stood};
+use crate::handover::{forgotten, name, named, Folder, Stood};
 use crate::pairing::{Account, Pairing};
 
 /// The folder of the files, in the app's no-backup folder.
@@ -282,7 +282,8 @@ impl Mail {
     }
 
     /// What is sealed here besides `known`, in the order written. Only one
-    /// that was read and that no computer would take any more is deleted.
+    /// that was read and was written too long ago to be kept is deleted. The
+    /// page tells of one that is too old to be sent.
     /// One that can't be read or opened now stays for the next time.
     fn orphans(&self, client: &Client, known: &BTreeMap<Id, &str>, now: u64) -> serde_json::Value {
         let mut found = vec![];
@@ -302,7 +303,7 @@ impl Mail {
             let Ok(Some(ready)) = folder.read(&id) else {
                 continue;
             };
-            if too_old(&ready, now) {
+            if forgotten(&ready, now) {
                 self.forget([&id]);
             } else if let Some(content) = account_mail::reopen(client, &ready) {
                 found.push((ready.deposit, content));
@@ -472,6 +473,11 @@ impl Mail {
             let gone = because(RefusalReason::SessionGone).is_some();
             let mut told =
                 serde_json::json!({ "state": Stood::from(stand.state), "sessionGone": gone });
+            if let Some(expires) = stand.expires {
+                // By the phone's clock, which the page counts with.
+                let expires = expires as i64 - account.client.clock_correction();
+                told["expires"] = (expires * 1000).into();
+            }
             if because(RefusalReason::RequestOver).is_some() {
                 told["requestOver"] = true.into();
             }
