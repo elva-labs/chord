@@ -25,6 +25,7 @@ use serde_json::Value;
 
 use crate::{
     command_review::{self, Answer, Cache, Question, Tokens},
+    reviewer::automatic::{has_recommendations, Catalogue, Context, Outages, Pick},
     reviewer::{AskUser, Failure, Pin, Request, Response},
     short_lived::Cancel,
 };
@@ -51,6 +52,12 @@ pub(crate) trait Reviewers: Send + Sync {
     /// The reviewer that answers for this machine, none where the rules
     /// decide alone. It is known without waiting on anything.
     fn selected(&self) -> Option<Pin>;
+    fn automatic(&self) -> Option<Arc<Catalogue>> {
+        None
+    }
+    fn discover(&self) -> Result<Arc<Catalogue>, String> {
+        Err("Reviewer discovery is unavailable.".into())
+    }
     /// Reads who is selected anew, and says whether that changed.
     fn refresh(&self) -> bool {
         false
@@ -73,13 +80,14 @@ pub struct Host {
     running: Arc<Mutex<HashMap<Account, usize>>>,
     /// The accounts whose reviewer failed, until it answers again or the
     /// user chooses one.
-    failed: Arc<Mutex<HashMap<Account, Failed>>>,
+    failed: Arc<Mutex<HashMap<Pin, Failed>>>,
+    outages: Mutex<Outages>,
+    scanning: AtomicBool,
     work: Arc<Work>,
 }
 
 /// A reviewer left alone after it failed.
 struct Failed {
-    pin: Pin,
     why: AskUser,
     /// What it ran as, where that was known.
     standing: Option<String>,
@@ -206,6 +214,8 @@ impl Host {
             reviewers,
             running: Arc::default(),
             failed: Arc::default(),
+            outages: Mutex::default(),
+            scanning: AtomicBool::default(),
             work: Arc::default(),
         })
     }
@@ -257,6 +267,9 @@ impl Host {
         if self.reviewers.refresh() {
             self.chosen();
         }
+        if self.reviewers.automatic().is_none() {
+            *open(&self.outages) = Outages::default();
+        }
     }
 
     /// The user chose a reviewer, the same one it may be.
@@ -268,16 +281,115 @@ impl Host {
     pub(crate) fn refresh_soon(self: &Arc<Self>) {
         let host = Arc::clone(self);
         self.spawn("reviewer-settings", Cancel::default(), move || {
-            host.refresh()
+            host.refresh();
+            if has_recommendations() && host.reviewers.automatic().is_some() {
+                host.prepare(Context::default());
+            }
         });
     }
 
+    pub(crate) fn discover(&self) -> Result<Arc<Catalogue>, String> {
+        let catalogue = self.reviewers.discover()?;
+        let check: Vec<_> = open(&self.failed)
+            .iter()
+            .filter(|(_, f)| f.until.is_none())
+            .map(|(pin, f)| (pin.clone(), f.standing.clone()))
+            .collect();
+        for (pin, old) in check {
+            if self.reviewers.standing(&pin).ok() != old {
+                let mut failed = open(&self.failed);
+                if failed
+                    .get(&pin)
+                    .is_some_and(|f| f.until.is_none() && f.standing == old)
+                {
+                    failed.remove(&pin);
+                }
+            }
+        }
+        Ok(catalogue)
+    }
+
+    pub(crate) fn pick(&self, catalogue: &Catalogue, context: &Context, now: Instant) -> Pick {
+        self.pick_for(catalogue, context, now, None)
+    }
+
+    /// The request admitted for a trial can take its answer while
+    /// everyone else still sees the reviewer as paused.
+    fn pick_for(
+        &self,
+        catalogue: &Catalogue,
+        context: &Context,
+        now: Instant,
+        settling: Option<&Pin>,
+    ) -> Pick {
+        let previous = open(&self.outages).last(context).cloned();
+        let failures = open(&self.failed);
+        let active = |pin: &Pin, f: &Failed| {
+            !(f.trying && settling == Some(pin)) && f.until.is_none_or(|until| now < until)
+        };
+        // A rate-limited endpoint may also stop listing its models.
+        let limited = previous.as_ref().is_some_and(|pin| {
+            failures
+                .get(pin)
+                .is_some_and(|f| active(pin, f) && f.why.failure == Failure::Limited)
+        });
+        catalogue.pick(context, |pin| {
+            if limited
+                && !catalogue
+                    .candidates
+                    .iter()
+                    .any(|c| c.local && c.pin == *pin)
+            {
+                return Some(Failure::Limited);
+            }
+            if failures.iter().any(|(p, f)| {
+                p.route == pin.route
+                    && p.account == pin.account
+                    && f.why.failure == Failure::Limited
+                    && active(p, f)
+            }) {
+                return Some(Failure::Limited);
+            }
+            failures
+                .get(pin)
+                .filter(|f| active(pin, f))
+                .map(|f| f.why.failure)
+        })
+    }
+
+    pub(crate) fn outage(
+        &self,
+        context: &Context,
+        pin: Option<&Pin>,
+        announce: bool,
+    ) -> (Option<Pin>, bool) {
+        // An expired pause admits a single trial. Only its answer
+        // establishes recovery and rearms the notice.
+        if pin.is_some_and(|p| open(&self.failed).contains_key(p)) {
+            return (open(&self.outages).last(context).cloned(), false);
+        }
+        open(&self.outages).observe(context, pin, announce)
+    }
+
     /// Gets the selected reviewer ready, without the caller waiting.
-    fn prepare(self: &Arc<Self>) {
+    fn prepare(self: &Arc<Self>, context: Context) {
         let (host, cancel) = (Arc::clone(self), Cancel::default());
         self.spawn("review-prepare", cancel.clone(), move || {
             host.refresh();
-            if let Some(pin) = host.reviewers.selected() {
+            let selected = if host.reviewers.automatic().is_some() {
+                if !has_recommendations() || host.scanning.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let catalogue = host.discover();
+                host.scanning.store(false, Ordering::SeqCst);
+                let Ok(catalogue) = catalogue else { return };
+                let pick = host.pick(&catalogue, &context, Instant::now());
+                host.outage(&context, pick.pin.as_ref(), false);
+                pick.pin
+            } else {
+                host.reviewers.selected()
+            };
+            if let Some(pin) = selected {
                 host.reviewers.prepare(&pin, &cancel);
             }
         });
@@ -343,9 +455,8 @@ impl Host {
     /// Why this reviewer is not asked now, where it is left alone. Where its
     /// pause is over it is tried by one request at a time.
     fn paused(&self, pin: &Pin, now: Instant) -> Option<String> {
-        let account = account(pin);
         let mut all = open(&self.failed);
-        let failed = all.get_mut(&account).filter(|failed| failed.pin == *pin)?;
+        let failed = all.get_mut(pin)?;
         let reason = command_review::plain(&failed.why.reason);
         match failed.until {
             Some(until) if now < until => Some(format!(
@@ -359,7 +470,7 @@ impl Host {
             None => {
                 if !std::mem::replace(&mut failed.looking, true) {
                     drop(all);
-                    self.look(pin.clone(), account);
+                    self.look(pin.clone());
                 }
                 Some(format!(
                     "The reviewer cannot answer until you see to it: {reason}."
@@ -370,15 +481,15 @@ impl Host {
 
     /// Looks whether a reviewer only the user can mend runs as something
     /// else by now, and has it tried again if so.
-    fn look(&self, pin: Pin, account: Account) {
+    fn look(&self, pin: Pin) {
         let (reviewers, all) = (Arc::clone(&self.reviewers), Arc::clone(&self.failed));
         self.spawn("reviewer-look", Cancel::default(), move || {
             let now = reviewers.standing(&pin).ok();
             let mut all = open(&all);
-            if let Some(failed) = all.get_mut(&account).filter(|failed| failed.pin == pin) {
+            if let Some(failed) = all.get_mut(&pin) {
                 failed.looking = false;
                 if failed.standing != now {
-                    all.remove(&account);
+                    all.remove(&pin);
                 }
             }
         });
@@ -388,7 +499,7 @@ impl Host {
     /// news.
     fn fails(&self, pin: &Pin, why: AskUser, standing: Option<String>, now: Instant) -> bool {
         let mut all = open(&self.failed);
-        let before = all.get(&account(pin)).filter(|failed| failed.pin == *pin);
+        let before = all.get(pin);
         // Two requests can fail at once, which is one failure.
         if before
             .is_some_and(|failed| !failed.trying && failed.until.is_none_or(|until| now < until))
@@ -401,9 +512,8 @@ impl Host {
             _ => Some(now + PAUSE.saturating_mul(1 << times.min(5)).min(PAUSE_MOST)),
         };
         all.insert(
-            account(pin),
+            pin.clone(),
             Failed {
-                pin: pin.clone(),
                 why,
                 standing,
                 until,
@@ -416,7 +526,7 @@ impl Host {
     }
 
     fn succeeds(&self, pin: &Pin) {
-        open(&self.failed).remove(&account(pin));
+        open(&self.failed).remove(pin);
     }
 }
 
@@ -530,6 +640,8 @@ pub(crate) enum Consulted {
 type Done = (u64, Result<Answered, Trouble>);
 
 pub(crate) struct Desk {
+    pub(crate) context: Context,
+    pub(crate) reassessing: Option<Pin>,
     host: Option<Arc<Host>>,
     /// Wakes the session's driver at a time.
     wake: Option<Sender<Instant>>,
@@ -549,6 +661,8 @@ impl Default for Desk {
     fn default() -> Self {
         let (done, answers) = mpsc::channel();
         Self {
+            context: Context::default(),
+            reassessing: None,
             host: None,
             wake: None,
             done,
@@ -570,13 +684,27 @@ impl Desk {
         self.wake = Some(wake);
     }
 
-    pub(crate) fn selected(&self) -> Option<Pin> {
-        self.host.as_ref()?.reviewers.selected()
+    pub(crate) fn selected(&self, now: Instant, settling: Option<&Pin>) -> (Option<Pin>, bool) {
+        let Some(host) = &self.host else {
+            return (None, false);
+        };
+        let Some(catalogue) = host.reviewers.automatic() else {
+            return (host.reviewers.selected(), false);
+        };
+        let pin = host.pick_for(&catalogue, &self.context, now, settling).pin;
+        let (_, news) = host.outage(&self.context, pin.as_ref(), true);
+        (pin, news)
+    }
+
+    pub(crate) fn automatic(&self) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|host| host.reviewers.automatic().is_some())
     }
 
     pub(crate) fn prepare(&self) {
         if let Some(host) = &self.host {
-            host.prepare();
+            host.prepare(self.context.clone());
         }
     }
 
@@ -646,6 +774,9 @@ impl Desk {
     pub(crate) fn succeeds(&self, pin: &Pin) {
         if let Some(host) = &self.host {
             host.succeeds(pin);
+            if self.automatic() {
+                host.outage(&self.context, Some(pin), false);
+            }
         }
     }
 

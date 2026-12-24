@@ -1091,3 +1091,51 @@ fn the_app_and_chord_remote_each_keep_a_key_for_one_endpoint() {
     choose();
     reviewed(&app).unwrap();
 }
+
+#[test]
+fn automatic_consent_is_for_one_machine_and_one_version_of_the_endpoint() {
+    let (url, seen) = serve(|_| (200, json!({"data":[{"id":"tiny"}]}).to_string()));
+    let home = Scratch::new("automatic-service");
+    let other = Scratch::new("automatic-other");
+    let (here, _) = core(&home);
+    let (there, _) = core(&other);
+    let service = openai(&url);
+    let added = call(
+        &here,
+        "reviewer_service_add",
+        json!({"service":service,"key":KEY}),
+    )
+    .unwrap();
+    let page = || call(&here, "reviewer_status", json!({})).unwrap();
+    let group = page()["routes"][0].clone();
+    assert_eq!(group["models"], json!(["tiny"]));
+    assert_eq!(group["recommended"], json!([]));
+    let grant = &group["grant"];
+    assert!(grant.is_object());
+    let pin = json!({"model":"manual","route":group["route"],"binding":group["binding"]});
+    call(
+        &here,
+        "reviewer_configure",
+        json!({"change":{"choice":{"kind":"pinned","pin":pin}}}),
+    )
+    .unwrap();
+    assert!(page()["routes"][0]["order"].is_null());
+    let enable = json!({"change":{"choice":{"kind":"automatic"},"hosted":[grant]}});
+    assert!(call(&there, "reviewer_configure", enable.clone()).is_err());
+    call(&here, "reviewer_configure", enable.clone()).unwrap();
+    let enabled = page();
+    assert_eq!(enabled["routes"][0]["order"], 0);
+    assert!(enabled["automatic"]["pin"].is_null());
+    assert!(!enabled.to_string().contains(KEY));
+    call(
+        &here,
+        "reviewer_service_change",
+        json!({"id":added["id"],"service":service,"key":"replacement"}),
+    )
+    .unwrap();
+    assert!(page()["routes"][0]["order"].is_null());
+    assert!(call(&here, "reviewer_configure", enable).is_err());
+    assert!(held(&seen)
+        .iter()
+        .all(|request| request.starts_with("GET ")));
+}

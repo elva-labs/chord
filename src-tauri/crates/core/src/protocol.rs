@@ -1606,6 +1606,16 @@ fn run(
                 &p.refs,
             )?)
         }
+        "reviewer_status" => core.reviewer_status(
+            reviewer_params::<Option<_>>(params.get("context").cloned().unwrap_or_default())?
+                .unwrap_or_default(),
+        ),
+        "reviewer_configure" => {
+            core.reviewer_configure(reviewer_params(
+                params.get("change").cloned().unwrap_or_default(),
+            )?)?;
+            Ok(Value::Null)
+        }
         "reviewer_routes" => value(core.reviewer_routes()?),
         "reviewer_get" => value(core.reviewer_get()?),
         "reviewer_set" => {
@@ -2726,6 +2736,40 @@ mod tests {
         let none = dispatch(&core(), "integrated_history", params("nobody"), no_output).unwrap();
         assert_eq!(none, Value::Null);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reviewer_automatic_is_machine_local_and_never_looks_pinned() {
+        crate::scratch::isolate();
+        let home = Scratch::new("automatic");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.path().to_owned()),
+            crate::adapter::Registry::for_test(vec![]),
+        );
+        let call = |name, params| dispatch(&core, name, params, no_output);
+        let status = || call("reviewer_status", json!({})).unwrap();
+        assert_eq!(status()["choice"]["kind"], "rules");
+        call(
+            "reviewer_set",
+            json!({"pin":{"route":"fixture","model":"tiny"}}),
+        )
+        .unwrap();
+        assert_eq!(status()["choice"]["kind"], "pinned");
+        call(
+            "reviewer_configure",
+            json!({"change":{"choice":{"kind":"automatic"}}}),
+        )
+        .unwrap();
+        assert_eq!(call("reviewer_get", json!({})).unwrap(), Value::Null);
+        let page = status();
+        assert_eq!(page["choice"]["kind"], "automatic");
+        assert_eq!(page["automatic"]["reason"], "No model is recommended yet.");
+        assert_eq!(page["automatic"]["pin"], Value::Null);
+        assert_eq!(page["outage"], Value::Null);
+        assert!(call("reviewer_configure", json!({"change":{"hosted":["stale"]}})).is_err());
+        call("reviewer_set", json!({"pin":null})).unwrap();
+        assert_eq!(status()["choice"]["kind"], "rules");
     }
 
     #[test]

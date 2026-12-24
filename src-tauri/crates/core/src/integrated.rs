@@ -1718,7 +1718,13 @@ pub trait Driver: Send {
 
     /// Who may review what the rules leave unresolved, and what wakes
     /// [`Driver::later`] at a time.
-    fn review_host(&mut self, _host: Arc<crate::review_worker::Host>, _wake: Sender<Instant>) {}
+    fn review_host(
+        &mut self,
+        _host: Arc<crate::review_worker::Host>,
+        _wake: Sender<Instant>,
+        _account: Option<String>,
+    ) {
+    }
 
     /// Replaces the request at handoff. Empty means there is no request.
     fn requested(&mut self, _text: &str) {}
@@ -4986,6 +4992,18 @@ pub fn start(
     on_start: Box<dyn FnOnce(&Started) + Send>,
     on_end: Box<dyn FnOnce(&str) + Send>,
 ) -> Result<Started, String> {
+    start_for_account(sink, sessions, protocol, launch, None, on_start, on_end)
+}
+
+pub(crate) fn start_for_account(
+    sink: Arc<dyn Sink>,
+    sessions: Arc<Sessions>,
+    protocol: &dyn Protocol,
+    launch: &Launch,
+    review_account: Option<String>,
+    on_start: Box<dyn FnOnce(&Started) + Send>,
+    on_end: Box<dyn FnOnce(&str) + Send>,
+) -> Result<Started, String> {
     let Prepared { mut command, files } = protocol.command(launch)?;
     command
         .stdin(Stdio::piped())
@@ -5081,7 +5099,7 @@ pub fn start(
     if let Some(host) = sessions.reviews.clone().filter(|_| launch.policy.is_some()) {
         let mut machine = live.machine.lock().expect("machine lock");
         if let Some(wake) = machine.laters.clone() {
-            machine.driver.review_host(host, wake);
+            machine.driver.review_host(host, wake, review_account);
         }
     }
 

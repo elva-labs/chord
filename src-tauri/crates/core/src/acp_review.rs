@@ -141,9 +141,12 @@ impl AcpDriver {
             };
             if check == Check::Reviewed {
                 self.settled.replace(Some(Settled { running, result }));
+            } else {
+                self.desk.get_mut().reassessing = Some(running.pin.clone());
             }
             self.judge_permission(waiting.id, &waiting.params, out, check);
             self.settled.take();
+            self.desk.get_mut().reassessing = None;
         }
     }
 
@@ -184,7 +187,29 @@ impl AcpDriver {
         let now = (self.now)();
         let mut desk = self.desk.borrow_mut();
         let settled = self.settled.take();
-        let Some(pin) = desk.selected() else {
+        let fallback = || Event::Notice {
+            level: NoticeLevel::Warning,
+            message: concat!(
+                "Auto is using rules only. No reviewer is available on this machine. ",
+                "Chord will ask about unfamiliar commands."
+            )
+            .into(),
+        };
+        let (pin, news) = desk.selected(now, settled.as_ref().map(|s| &s.running.pin));
+        if news {
+            out.events.push(fallback());
+        }
+        if desk
+            .reassessing
+            .as_ref()
+            .is_some_and(|old| Some(old) != pin.as_ref())
+        {
+            return Review::Ask(
+                "The reviewer changed while checking this command.".into(),
+                None,
+            );
+        }
+        let Some(pin) = pin else {
             return Review::Rules;
         };
         let question = self.review_question(request, snapshot, desk.request(), &pin);
@@ -223,13 +248,21 @@ impl AcpDriver {
                 }
                 Err(Trouble::Moved) => {
                     desk.changed();
+                    if desk.automatic() {
+                        desk.prepare();
+                    }
                     Review::Ask(CHANGED.into(), None)
                 }
                 Err(Trouble::Failed { why, standing }) => {
                     let news =
                         !running.was_rushed(&why) && desk.fails(&pin, why.clone(), standing, now);
                     let why = crate::command_review::plain(&why.reason);
-                    if news {
+                    if desk.automatic() {
+                        if desk.selected(now, None).1 {
+                            out.events.push(fallback());
+                        }
+                        desk.prepare();
+                    } else if news {
                         out.events.push(Event::Notice {
                             level: NoticeLevel::Warning,
                             message: format!(

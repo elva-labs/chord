@@ -307,7 +307,10 @@ pub struct UnreadEntry {
 
 impl UnreadEntry {
     fn is_withheld(&self) -> bool {
-        matches!(self.field.as_str(), "reviewer" | "reviewerServices")
+        matches!(
+            self.field.as_str(),
+            "reviewer" | "reviewerServices" | "reviewerHosted"
+        )
     }
 }
 
@@ -739,6 +742,11 @@ pub struct Settings {
     pub hooks: Hooks,
     /// The harnesses' logins kept apart, and which project runs under which.
     pub accounts: Accounts,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reviewer_automatic: bool,
+    /// Ordered grants. Entries a later version understands survive edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewer_hosted: Vec<Value>,
     /// The machine's explicit reviewer, independent of synced harnesses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<crate::reviewer::Pin>,
@@ -915,6 +923,8 @@ impl Default for Settings {
             },
             accounts: Accounts::default(),
             reviewer: None,
+            reviewer_automatic: false,
+            reviewer_hosted: Vec::new(),
             reviewer_services: BTreeMap::new(),
             workflows: Workflows::default(),
             agents: Vec::new(),
@@ -2023,6 +2033,15 @@ fn set_field(
             settings.hooks = hooks(value)?;
             mend(&before, settings, "hooks");
         }
+        "reviewerAutomatic" => {
+            settings.reviewer_automatic = value.as_bool().ok_or("reviewerAutomatic is a switch")?
+        }
+        "reviewerHosted" => {
+            settings.reviewer_hosted = value
+                .as_array()
+                .ok_or("reviewerHosted is an ordered list")?
+                .clone()
+        }
         "reviewer" => {
             let pin: Option<crate::reviewer::Pin> = serde_json::from_value(value.clone())
                 .map_err(|_| "the reviewer is a route, an account, a model and a binding")?;
@@ -2266,6 +2285,19 @@ pub fn apply(
     let mut next = settings.clone();
     for (field, value) in in_order(fields) {
         set_field(registry, &mut next, field, value)?;
+    }
+    if fields.contains_key("reviewer") && !fields.contains_key("reviewerAutomatic")
+        || next.reviewer.is_some()
+    {
+        next.reviewer_automatic = false;
+    }
+    if fields.contains_key("accounts") || fields.contains_key("reviewerServices") {
+        let mut grants = std::mem::take(&mut next.reviewer_hosted);
+        grants.retain(|v| {
+            serde_json::from_value::<crate::reviewer::automatic::Grant>(v.clone())
+                .map_or(true, |g| g.unchanged(settings, &next))
+        });
+        next.reviewer_hosted = grants;
     }
     settle_palette(&mut next);
     Ok(next)

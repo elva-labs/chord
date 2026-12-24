@@ -1099,6 +1099,63 @@ async fn refresh_limits(
 }
 
 #[tauri::command]
+async fn reviewer_status(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    context: Option<Value>,
+) -> Result<Value, String> {
+    let remote_context = context.clone();
+    let result = routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_status",
+        move |_| json!({"context":remote_context}),
+        move |core, _| {
+            core.reviewer_status(
+                serde_json::from_value(context.unwrap_or_else(|| json!({})))
+                    .map_err(|_| "bad reviewer context")?,
+            )
+        },
+    )
+    .await;
+    match result {
+        Err(e) if chord_core::protocol::unknown_method(&e) => Ok(json!({"supported":false})),
+        other => other,
+    }
+}
+
+#[tauri::command]
+async fn reviewer_configure(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    change: Value,
+) -> Result<Value, String> {
+    let remote_change = change.clone();
+    let result = routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_configure",
+        move |_| json!({"change":remote_change}),
+        move |core, _| {
+            core.reviewer_configure(
+                serde_json::from_value(change).map_err(|_| "bad reviewer change")?,
+            )
+        },
+    )
+    .await;
+    match result {
+        Err(e) if chord_core::protocol::unknown_method(&e) => {
+            Err("Update Chord on this machine to choose a reviewer.".into())
+        }
+        other => other,
+    }
+}
+
+#[tauri::command]
 async fn reviewer_get(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -5878,6 +5935,8 @@ pub fn run() {
             integrated_snapshot,
             integrated_history,
             history_images,
+            reviewer_status,
+            reviewer_configure,
             reviewer_routes,
             reviewer_get,
             reviewer_set,

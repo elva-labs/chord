@@ -15,6 +15,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[path = "reviewer_automatic.rs"]
+pub mod automatic;
 #[path = "reviewer_bridge.rs"]
 mod bridge;
 #[path = "reviewer_http.rs"]
@@ -24,7 +26,7 @@ pub(crate) mod opencode;
 #[path = "reviewer_services.rs"]
 pub mod services;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
     pub route: String,
@@ -288,7 +290,11 @@ pub(crate) fn digest(hash: sha2::Sha256) -> String {
 }
 
 impl Harnesses<'_> {
-    fn directory(&self, id: &str, name: Option<&str>) -> Result<Option<PathBuf>, String> {
+    pub(crate) fn directory(
+        &self,
+        id: &str,
+        name: Option<&str>,
+    ) -> Result<Option<PathBuf>, String> {
         let Some(name) = name else { return Ok(None) };
         let dir = self
             .accounts
@@ -354,6 +360,52 @@ impl Harnesses<'_> {
             &|h, _| h.id() == id,
         )
         .map_err(AskUser::from)
+    }
+
+    /// Bind consent to the effective login, excluding unrelated changes
+    /// to the shell environment and executable.
+    pub(crate) fn identity(&self, pin: &Pin) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let h = self.registry.adapter_for(&pin.route)?;
+        let dir = self.directory(&pin.route, pin.account.as_deref()).ok()?;
+        let vars = self.environment(h, dir.as_deref());
+        let ctx = AccountCtx {
+            home: self.home,
+            vars: &vars,
+            keychain: &crate::setup::keychain_holds,
+        };
+        if h.signed_in(&ctx) != Some(true) {
+            return None;
+        }
+        let login = h.reviewer_login(&ctx);
+        // A credential file alone can say someone is signed in without
+        // identifying the account. Such a login can only be pinned.
+        let named = |at: usize| login[at].as_str().is_some_and(|id| !id.is_empty());
+        let identified = match pin.route.as_str() {
+            "codex" => named(1) || named(2),
+            "claude-code" => named(0) || named(2),
+            _ => !login.is_null(),
+        };
+        let override_key = [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+        ]
+        .iter()
+        .any(|key| {
+            h.reviewer_login_vars().contains(key) && vars.get(*key).is_some_and(|v| !v.is_empty())
+        });
+        if !identified && !override_key {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        hash.update(format!("{dir:?} {login}"));
+        for key in h.reviewer_login_vars() {
+            hash.update(format!("{key} {:?}", vars.get(*key)));
+        }
+        Some(digest(hash))
     }
 
     /// A digest of what a review for a built-in harness's `pin` runs as: its

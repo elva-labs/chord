@@ -110,6 +110,7 @@ read_page_file
 read_page_file_anyhow
 refresh_limits
 review_next
+reviewer_configure
 reviewer_get
 reviewer_routes
 reviewer_service_add
@@ -117,6 +118,7 @@ reviewer_service_change
 reviewer_service_remove
 reviewer_services
 reviewer_set
+reviewer_status
 run_allow_round
 run_end
 run_state

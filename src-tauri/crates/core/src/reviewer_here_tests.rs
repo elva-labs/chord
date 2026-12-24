@@ -79,6 +79,7 @@ esac
         registry,
         settings: settings.clone(),
         keys: Keys::new(None),
+        limits: Arc::new(crate::limits::Limits::new(None)),
         projects: Box::new(Vec::new),
         vars: Box::new(move || vars),
         managed: |_| false,
@@ -232,4 +233,28 @@ fn what_a_reviewer_runs_as_changes_with_its_login_its_pin_and_its_service() {
     assert_eq!(changed.failure, crate::reviewer::Failure::Changed);
     assert!(bench.here.refresh());
     assert!(!bench.here.refresh());
+}
+
+#[test]
+fn automatic_consent_on_an_added_route_tracks_the_login_across_models() {
+    let bench = bench("review-login", "");
+    let identity = |pin: &Pin| {
+        bench
+            .here
+            .machine
+            .identity(&bench.here.machine.settings(), pin)
+            .unwrap()
+    };
+    let first = identity(&pin());
+    let mut other = pin();
+    other.model = "demo/large".into();
+    assert_eq!(identity(&other), first);
+    let login = bench.dir.join(".local/share/opencode");
+    fs::create_dir_all(&login).unwrap();
+    fs::write(
+        login.join("auth.json"),
+        r#"{"demo":{"type":"api","key":"replacement"}}"#,
+    )
+    .unwrap();
+    assert_ne!(identity(&other), first);
 }

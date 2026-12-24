@@ -1,0 +1,254 @@
+use super::*;
+
+fn entry(route: &'static str, model: &'static str, ms: u32, cost: u32) -> Recommendation {
+    Recommendation {
+        route,
+        model,
+        policy: VERSION,
+        rules: PROFILE_VERSION,
+        p95_ms: ms,
+        micro_usd: cost,
+    }
+}
+
+fn candidate(route: &'static str, account: Option<&str>, local: bool, order: usize) -> Candidate {
+    Candidate {
+        pin: Pin {
+            route: route.into(),
+            account: account.map(String::from),
+            model: "tiny".into(),
+            binding: None,
+        },
+        local,
+        order: Some(order),
+        score: entry(route, "tiny", 10, 2),
+        identity: "login".into(),
+        limited: false,
+    }
+}
+
+#[test]
+fn badges_require_the_exact_route_model_and_current_evaluation() {
+    let mut row = entry("a", "tiny", 10, 2);
+    assert!(badge(&[row], "a", "tiny").is_some());
+    assert!(badge(&[row], "b", "tiny").is_none());
+    assert!(badge(&[row], "a", "tiny-2").is_none());
+    row.policy += 1;
+    assert!(badge(&[row], "a", "tiny").is_none());
+    row.policy = VERSION;
+    row.rules += 1;
+    assert!(badge(&[row], "a", "tiny").is_none());
+    assert_eq!(
+        Catalogue::default()
+            .pick(&Context::default(), |_| None)
+            .reason,
+        "No model is recommended yet."
+    );
+}
+
+#[test]
+fn locality_session_and_consent_order_precede_measurements() {
+    let context = Context {
+        route: "own".into(),
+        account: Some("Work".into()),
+    };
+    let mut work = candidate("other", Some("Work"), false, 1);
+    work.order = None;
+    let mut catalogue = Catalogue {
+        candidates: vec![candidate("a", Some("First"), false, 0), work],
+        ..Default::default()
+    };
+    let take = |c: &Catalogue| c.pick(&context, |_| None).pin.unwrap().route;
+    assert_eq!(take(&catalogue), "a");
+    catalogue.candidates[1].order = Some(1);
+    assert_eq!(take(&catalogue), "other");
+    catalogue.candidates.push(candidate("b", None, true, 0));
+    assert_eq!(take(&catalogue), "b");
+    catalogue.candidates.push(candidate("own", None, true, 0));
+    catalogue.candidates[3].score.p95_ms = 500;
+    assert_eq!(take(&catalogue), "own");
+    catalogue.candidates[3].pin.route = "c".into();
+    assert_eq!(take(&catalogue), "b");
+    catalogue.candidates[3].score.p95_ms = 10;
+    catalogue.candidates[3].score.micro_usd = 1;
+    assert_eq!(take(&catalogue), "c");
+    catalogue.candidates[3].score.micro_usd = 2;
+    assert_eq!(take(&catalogue), "b");
+}
+
+#[test]
+fn a_pause_can_move_the_next_command_but_a_limit_cannot_spend_another_subscription() {
+    let mut c = Catalogue {
+        candidates: vec![
+            candidate("a", None, false, 0),
+            candidate("b", None, false, 1),
+        ],
+        ..Default::default()
+    };
+    let context = Context::default();
+    let pick = |failure| {
+        c.pick(&context, |p| (p.route == "a").then_some(failure))
+            .pin
+    };
+    assert_eq!(pick(Failure::Offline).unwrap().route, "b");
+    assert_eq!(pick(Failure::Limited), None);
+    c.candidates[0].limited = true;
+    assert_eq!(c.pick(&context, |_| None).pin, None);
+}
+
+#[test]
+fn an_outage_is_shared_and_recovery_rearms_it() {
+    let mut outages = Outages::default();
+    let context = Context::default();
+    let pin = candidate("a", None, false, 0).pin;
+    let mut check = |p: Option<&Pin>, announce| outages.observe(&context, p, announce);
+    assert!(!check(None, true).1);
+    for _ in 0..2 {
+        assert!(!check(Some(&pin), true).1);
+        assert!(check(None, false).0.is_some());
+        assert!(check(None, true).1);
+        assert!(!check(None, true).1);
+    }
+}
+
+#[test]
+fn only_the_matching_login_can_use_a_grant_and_removal_forgets_it() {
+    use serde_json::json;
+    let grant = json!({"route":"codex","account":"Work","identity":"first"});
+    let route = || Route {
+        route: "codex".into(),
+        account: Some("Work".into()),
+        name: "Demo".into(),
+        models: vec!["tiny".into(), "other".into()],
+        local: false,
+        local_models: vec![],
+        binding: None,
+        unavailable: None,
+        failure: None,
+    };
+    for (identity, enabled) in [("first", true), ("second", false)] {
+        let mut c = Catalogue::default();
+        c.add(
+            route(),
+            Some(identity.into()),
+            std::slice::from_ref(&grant),
+            vec![],
+            &[entry("codex", "tiny", 10, 2)],
+        );
+        assert_eq!(c.groups[0].recommended, ["tiny"]);
+        assert_eq!(c.pick(&Context::default(), |_| None).pin.is_some(), enabled);
+    }
+    let old = crate::settings::test_parse(
+        &json!({
+            "reviewer":{"route":"codex","account":"Work","model":"tiny"},
+            "accounts":{"list":{"Work":{"directories":{"codex":"~/demo"}}}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(matches!(Choice::of(&old), Choice::Pinned { .. }));
+    let auto = crate::settings::test_apply(
+        &old,
+        &json!({"reviewer":null,"reviewerAutomatic":true,"reviewerHosted":[grant,{"future":true}]}),
+    )
+    .unwrap();
+    assert!(serde_json::to_value(&auto)
+        .unwrap()
+        .get("reviewer")
+        .is_none());
+    let removed = crate::settings::test_apply(&auto, &json!({"accounts":{"list":{}}})).unwrap();
+    assert_eq!(removed.reviewer_hosted, [json!({"future":true})]);
+}
+
+#[test]
+fn the_sessions_account_can_name_a_login_only_on_the_reviewers_route() {
+    use crate::{
+        account::Dirs,
+        settings::{Account, Accounts},
+    };
+    let mut accounts = Accounts::default();
+    let dirs = Dirs::one("codex", "~/work");
+    accounts.list.insert(
+        "Work".into(),
+        Account {
+            directories: dirs.clone(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        session_account(&accounts, "added", Some(&dirs), None).as_deref(),
+        Some("Work")
+    );
+    assert_eq!(session_account(&accounts, "added", None, None), None);
+    assert_eq!(
+        session_account(&accounts, "codex", Some(&dirs), Some("~/other")),
+        None
+    );
+}
+
+#[test]
+fn the_worker_shares_pauses_and_only_rearms_after_a_successful_trial() {
+    use crate::{
+        review_worker::{Desk, Host, Reviewers},
+        reviewer::{AskUser, Request, Response},
+    };
+    use std::{
+        sync::{mpsc, Arc},
+        time::{Duration, Instant},
+    };
+    struct List(Arc<Catalogue>);
+    impl Reviewers for List {
+        fn automatic(&self) -> Option<Arc<Catalogue>> {
+            Some(self.0.clone())
+        }
+        fn selected(&self) -> Option<Pin> {
+            unreachable!()
+        }
+        fn standing(&self, _: &Pin) -> Result<String, AskUser> {
+            Err(AskUser::new(Failure::Limited, "quota"))
+        }
+        fn review(&self, _: &Pin, _: &Request) -> Result<Response, AskUser> {
+            unreachable!()
+        }
+    }
+    let one = candidate("first", None, false, 0);
+    let pin = one.pin.clone();
+    let host = Host::new(Arc::new(List(Arc::new(Catalogue {
+        candidates: vec![one, candidate("second", None, false, 1)],
+        ..Default::default()
+    }))));
+    let session = || {
+        let mut desk = Desk::default();
+        desk.open(host.clone(), mpsc::channel().0);
+        desk
+    };
+    let (a, mut b) = (session(), session());
+    let now = Instant::now();
+    let limited = || AskUser::new(Failure::Limited, "quota");
+    assert_eq!(a.selected(now, None).0, Some(pin.clone()));
+    assert!(a.fails(&pin, limited(), None, now));
+    assert_eq!(a.selected(now, None), (None, true));
+    assert_eq!(b.selected(now, None), (None, false));
+    let trial = now + Duration::from_secs(31);
+    assert_eq!(b.selected(trial, None).0, Some(pin.clone()));
+    let question = crate::command_review::Question {
+        input: Value::Null,
+        key: [1; 32],
+    };
+    let started = b.consult(pin.clone(), question, trial, trial, false);
+    assert!(matches!(
+        started,
+        crate::review_worker::Consulted::Started(_)
+    ));
+    assert_eq!(a.selected(trial, None), (None, false));
+    assert_eq!(b.selected(trial, Some(&pin)).0, Some(pin.clone()));
+    b.fails(&pin, limited(), None, trial);
+    assert_eq!(b.selected(trial, None), (None, false));
+    let later = trial + Duration::from_secs(61);
+    a.succeeds(&pin);
+    b.fails(&pin, limited(), None, later);
+    assert_eq!(b.selected(later, None), (None, true));
+    b.succeeds(&pin);
+    a.fails(&pin, AskUser::timed_out(), None, later);
+    assert_eq!(b.selected(later, None).0.unwrap().route, "second");
+}

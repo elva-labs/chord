@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use super::Core;
 use crate::adapter::Registry;
 use crate::env;
+use crate::reviewer::automatic::{Change, Choice, Context, Grant};
 use crate::reviewer::services::{chosen, Editor, KeyChange, Keys, Listed, Machine, Services};
 use crate::reviewer::{review, AskUser, Harnesses, Pin, Request, Response, Route, Transport};
 use crate::settings::Settings;
@@ -31,6 +32,82 @@ pub(super) fn project_folders(
 }
 
 impl Core {
+    pub fn reviewer_status(&self, context: Context) -> Result<Value, String> {
+        let host = self.reviews.as_ref().ok_or("no reviewer host")?;
+        let catalogue = host.discover()?;
+        let settings = self.settings()?.load().settings;
+        let choice = Choice::of(&settings);
+        let automatic = host.pick(&catalogue, &context, std::time::Instant::now());
+        let outage = if matches!(choice, Choice::Automatic) {
+            host.outage(&context, automatic.pin.as_ref(), false).0
+        } else {
+            None
+        };
+        Ok(
+            json!({"supported":true,"choice":choice,"routes":catalogue.groups,"automatic":automatic,"outage":outage}),
+        )
+    }
+
+    /// The window returns the login identities it actually showed, in
+    /// order. A stale page cannot authorize a replacement login.
+    pub fn reviewer_configure(&self, change: Change) -> Result<(), String> {
+        let host = self.reviews.as_ref().ok_or("no reviewer host")?;
+        let mut patch = json!({});
+        if let Some(choice) = change.choice {
+            let automatic = matches!(choice, Choice::Automatic);
+            let pin = match choice {
+                Choice::Pinned { pin } => Some(pin),
+                _ => None,
+            };
+            patch = json!({"reviewer":pin,"reviewerAutomatic":automatic});
+        }
+        if let Some(hosted) = change.hosted {
+            let catalogue = host.discover()?;
+            for (index, g) in hosted.iter().enumerate() {
+                if hosted[..index].contains(g)
+                    || !catalogue
+                        .groups
+                        .iter()
+                        .any(|group| group.grant.as_ref() == Some(g))
+                {
+                    return Err("Refresh the reviewer accounts and choose each login once.".into());
+                }
+            }
+            patch["reviewerHosted"] = json!(hosted);
+        }
+        let before = self.settings()?.load().settings;
+        self.settings()?.update(&mut |now, _| {
+            if before.accounts != now.accounts
+                || before.reviewer_services != now.reviewer_services
+                || before.reviewer_hosted != now.reviewer_hosted
+            {
+                return Err("Reviewer accounts changed.".into());
+            }
+            if let Some(pin) = patch.get("reviewer").filter(|p| !p.is_null()) {
+                let pin = serde_json::from_value(pin.clone()).map_err(|_| "invalid reviewer")?;
+                chosen(&now.reviewer_services, &pin).map_err(|why| why.reason)?;
+            }
+            let mut change = patch.clone();
+            if let Some(list) = change
+                .get_mut("reviewerHosted")
+                .and_then(Value::as_array_mut)
+            {
+                list.extend(
+                    now.reviewer_hosted
+                        .iter()
+                        .filter(|v| serde_json::from_value::<Grant>((*v).clone()).is_err())
+                        .cloned(),
+                );
+            }
+            Ok(change)
+        })?;
+        host.refresh();
+        if patch.get("reviewer").is_some_and(|pin| !pin.is_null()) {
+            host.chosen();
+        }
+        Ok(())
+    }
+
     /// Every route on this machine with its models. The endpoints are asked
     /// for theirs, so this waits on the network.
     pub fn reviewer_routes(&self) -> Result<Vec<Route>, String> {

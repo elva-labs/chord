@@ -3010,10 +3010,14 @@ impl AcpDriver {
         for w in ready {
             let check = match w.reason {
                 WaitFor::Writers(_) => Check::Retry(w.deadline),
-                WaitFor::Review(..) => Check::Reassess(w.deadline),
+                WaitFor::Review(running, _) => {
+                    self.desk.get_mut().reassessing = Some(running.pin.clone());
+                    Check::Reassess(w.deadline)
+                }
                 _ => Check::InputReady,
             };
             self.judge_permission(w.id, &w.params, out, check);
+            self.desk.get_mut().reassessing = None;
         }
     }
 
@@ -4361,7 +4365,12 @@ impl Driver for AcpDriver {
         &mut self,
         host: std::sync::Arc<crate::review_worker::Host>,
         wake: std::sync::mpsc::Sender<Instant>,
+        account: Option<String>,
     ) {
+        self.desk.get_mut().context = crate::reviewer::automatic::Context {
+            route: self.profile.name.into(),
+            account,
+        };
         self.open_reviews(host, wake);
     }
 

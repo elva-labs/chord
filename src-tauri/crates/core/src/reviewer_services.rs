@@ -637,6 +637,15 @@ impl Services<'_> {
         })
     }
 
+    pub(crate) fn still_local(&self, pin: &Pin, deadline: Instant) -> bool {
+        chosen(self.list, pin)
+            .ok()
+            .flatten()
+            .and_then(|s| self.api(s))
+            .and_then(|api| api.models(deadline).ok())
+            .is_some_and(|models| models.local.contains(&pin.model))
+    }
+
     fn route(&self, id: &str, service: &Service) -> Route {
         let (mut models, found) = match service {
             Service::Bridge(bridge) => {

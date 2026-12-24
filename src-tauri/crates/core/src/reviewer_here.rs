@@ -1,8 +1,8 @@
-//! The reviewer this machine's settings pin, and what it runs on.
+//! Reviewers on this machine, their logins and their availability.
 //!
 //! The settings, the accounts and the harnesses are read for each review,
 //! so a change of any of them holds from the next one on. Which reviewer is
-//! pinned is kept in memory as well, for the thread that reads an agent,
+//! chosen is kept in memory as well, for the thread that reads an agent,
 //! which must not wait on a file. Built-in harnesses, endpoints and bridges
 //! are asked anew each time. An added harness is kept running between
 //! reviews, in [`crate::reviewer_pool`].
@@ -25,6 +25,7 @@ use crate::{
     command_review::POLICY,
     review_worker::Reviewers,
     reviewer::{
+        automatic::{Catalogue, Choice, Grant, RECOMMENDED},
         opencode, review,
         services::{self, Keys, Service, Services},
         AskUser, Harnesses, Pin, Request, Response, Route, Transport,
@@ -46,6 +47,7 @@ pub(crate) struct Machine {
     pub settings: Arc<Store>,
     /// The endpoints' keys.
     pub keys: Arc<Keys>,
+    pub limits: Arc<crate::limits::Limits>,
     /// The folders no bridge is started from.
     pub projects: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
     pub vars: Box<Vars>,
@@ -81,6 +83,58 @@ impl Machine {
                 runs_here: crate::listeners::only_ollama,
             },
         })
+    }
+
+    fn identity(&self, settings: &Settings, pin: &Pin) -> Option<String> {
+        if self.keeps(pin) {
+            // The pool key includes the requested model. Consent belongs
+            // to the login shared by all models in the group.
+            let mut group = pin.clone();
+            group.model.clear();
+            return self
+                .key(settings, &group)
+                .ok()
+                .map(|key| format!("{key:02x?}"));
+        }
+        self.reviewers(settings, |m| {
+            if Services::has(&pin.route) {
+                m.standing(pin).ok()
+            } else {
+                m.harnesses.identity(pin)
+            }
+        })
+    }
+
+    fn limited(
+        &self,
+        settings: &Settings,
+        route: &str,
+        account: Option<&str>,
+        models: &[String],
+    ) -> Vec<String> {
+        use crate::integrated::{now_seconds, Event, LimitSeverity};
+        let registry = self.registry.snapshot();
+        let Some(h) = registry.adapter_for(route).filter(|h| h.limits().is_some()) else {
+            return vec![];
+        };
+        let directory =
+            account.and_then(|name| settings.accounts.list.get(name)?.directories.of(route));
+        let dir = crate::account::harness_dir(h.describe(), &self.home, directory, (self.vars)());
+        let Some(Event::Limits { windows, .. }) = self.limits.held(route, &dir) else {
+            return vec![];
+        };
+        let now = now_seconds();
+        models
+            .iter()
+            .filter(|model| {
+                windows.iter().any(|w| {
+                    (w.percent >= 100. || w.severity == Some(LimitSeverity::Reached))
+                        && w.resets_at.is_none_or(|at| at > now)
+                        && w.model.as_ref().is_none_or(|m| m == *model)
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     /// Whether a route's reviewer is kept running.
@@ -147,12 +201,18 @@ fn question(deadline: Instant, cancel: Option<Cancel>) -> Request<'static> {
 #[derive(Clone, PartialEq)]
 struct Chosen {
     pin: Option<Pin>,
+    automatic: bool,
+    hosted: Vec<Value>,
+    accounts: crate::settings::Accounts,
     services: BTreeMap<String, Service>,
 }
 
 impl Chosen {
     fn of(settings: Settings) -> Self {
         Self {
+            automatic: matches!(Choice::of(&settings), Choice::Automatic),
+            hosted: settings.reviewer_hosted,
+            accounts: settings.accounts,
             pin: settings.reviewer,
             services: settings.reviewer_services,
         }
@@ -164,6 +224,8 @@ pub(crate) struct Here {
     pool: Arc<Pool<Kept>>,
     tidying: Arc<AtomicBool>,
     chosen: Mutex<Chosen>,
+    catalogue: Mutex<Arc<Catalogue>>,
+    discovering: Mutex<()>,
     /// Held while the settings are read into `chosen`, so that what is read
     /// last is what is kept.
     reading: Mutex<()>,
@@ -180,6 +242,8 @@ impl Here {
         Arc::new(Self {
             chosen: Mutex::new(Chosen::of(machine.settings())),
             reading: Mutex::default(),
+            catalogue: Mutex::default(),
+            discovering: Mutex::default(),
             machine,
             pool: Arc::new(Pool::new(
                 move |pin, key, deadline, cancel| starting.start(pin, key, deadline, cancel),
@@ -194,9 +258,41 @@ impl Here {
         let _reading = open(&self.reading);
         let now = Chosen::of(self.machine.settings());
         let mut chosen = open(&self.chosen);
-        let changed = *chosen != now;
+        let changed = chosen.pin != now.pin || chosen.services != now.services;
+        if *chosen != now {
+            *open(&self.catalogue) = Arc::default();
+        }
         *chosen = now;
         changed
+    }
+
+    /// Recheck the login and permission on the worker, even when a
+    /// settings notification or a discovery result is still in flight.
+    fn authorized(&self, settings: &Settings, pin: &Pin, deadline: Option<Instant>) -> bool {
+        if let Some(chosen) = &settings.reviewer {
+            return chosen == pin;
+        }
+        if !settings.reviewer_automatic {
+            return false;
+        }
+        let catalogue = open(&self.catalogue).clone();
+        let Some(c) = catalogue.candidates.iter().find(|c| c.pin == *pin) else {
+            return false;
+        };
+        if self.machine.identity(settings, pin).as_ref() != Some(&c.identity) {
+            return false;
+        }
+        if c.local {
+            return deadline.is_none_or(|at| {
+                self.machine
+                    .reviewers(settings, |m| m.services.still_local(pin, at))
+            });
+        }
+        settings.reviewer_hosted.contains(&serde_json::json!(Grant {
+            route: pin.route.clone(),
+            account: pin.account.clone(),
+            identity: c.identity.clone()
+        }))
     }
 
     /// Tidies now and then for as long as an agent is kept.
@@ -236,7 +332,7 @@ fn tidy(machine: &Machine, pool: &Pool<Kept>) -> bool {
     }
     let settings = machine.settings();
     pool.sweep(|pin, key| {
-        settings.reviewer.as_ref() == Some(pin)
+        (settings.reviewer.as_ref() == Some(pin) || settings.reviewer_automatic)
             && machine.key(&settings, pin).is_ok_and(|now| now == *key)
     })
 }
@@ -244,6 +340,74 @@ fn tidy(machine: &Machine, pool: &Pool<Kept>) -> bool {
 impl Reviewers for Here {
     fn selected(&self) -> Option<Pin> {
         open(&self.chosen).pin.clone()
+    }
+
+    fn automatic(&self) -> Option<Arc<Catalogue>> {
+        open(&self.chosen)
+            .automatic
+            .then(|| open(&self.catalogue).clone())
+    }
+
+    fn discover(&self) -> Result<Arc<Catalogue>, String> {
+        let _scan = open(&self.discovering);
+        let settings = self.machine.settings();
+        let routes = self.machine.reviewers(&settings, |m| m.routes());
+        let mut catalogue = Catalogue::default();
+        for route in routes {
+            let pin = Pin {
+                route: route.route.clone(),
+                account: route.account.clone(),
+                model: String::new(),
+                binding: route.binding.clone(),
+            };
+            let identity = self.machine.identity(&settings, &pin);
+            let limited = self.machine.limited(
+                &settings,
+                &route.route,
+                route.account.as_deref(),
+                &route.models,
+            );
+            catalogue.add(
+                route,
+                identity,
+                &settings.reviewer_hosted,
+                limited,
+                RECOMMENDED,
+            );
+        }
+        let grants: Vec<_> = settings
+            .reviewer_hosted
+            .iter()
+            .filter(|v| {
+                let Ok(g) = serde_json::from_value::<Grant>((*v).clone()) else {
+                    return true;
+                };
+                catalogue
+                    .groups
+                    .iter()
+                    .any(|group| group.grant.as_ref() == Some(&g))
+            })
+            .collect();
+        if grants.len() != settings.reviewer_hosted.len() {
+            self.machine.settings.update(&mut |now, _| {
+                if now.reviewer_hosted != settings.reviewer_hosted {
+                    return Err("Reviewer accounts changed.".into());
+                }
+                Ok(serde_json::json!({"reviewerHosted":grants}))
+            })?;
+        }
+        let _reading = open(&self.reading);
+        let now = Chosen::of(self.machine.settings());
+        let mut expected = Chosen::of(settings.clone());
+        expected.hosted = grants.into_iter().cloned().collect();
+        if now != expected {
+            return Err("Reviewer settings changed during discovery.".into());
+        }
+        let catalogue = Arc::new(catalogue);
+        let mut chosen = open(&self.chosen);
+        *chosen = now;
+        *open(&self.catalogue) = catalogue.clone();
+        Ok(catalogue)
     }
 
     fn refresh(&self) -> bool {
@@ -266,7 +430,23 @@ impl Reviewers for Here {
 
     fn standing(&self, pin: &Pin) -> Result<String, AskUser> {
         let settings = self.machine.settings();
-        if settings.reviewer.as_ref() != Some(pin) {
+        if settings.reviewer_automatic
+            && !self
+                .machine
+                .limited(
+                    &settings,
+                    &pin.route,
+                    pin.account.as_deref(),
+                    std::slice::from_ref(&pin.model),
+                )
+                .is_empty()
+        {
+            return Err(AskUser::new(
+                crate::reviewer::Failure::Limited,
+                "the reviewer account has reached its limit",
+            ));
+        }
+        if !self.authorized(&settings, pin, None) {
             self.read();
             return Err("another reviewer was chosen".into());
         }
@@ -280,6 +460,9 @@ impl Reviewers for Here {
 
     fn review(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser> {
         let settings = self.machine.settings();
+        if !self.authorized(&settings, pin, Some(request.deadline)) {
+            return Err("another reviewer was chosen".into());
+        }
         self.machine.reviewers(&settings, |machine| {
             if self.machine.keeps(pin) && request.policy == POLICY {
                 let warm = Warm {

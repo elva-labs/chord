@@ -709,6 +709,7 @@ impl Core {
         integrated.notifications = notifications;
         integrated.taken = Some(Arc::new(crate::taken::Taken::new(home.clone())));
         let reviewer_keys = crate::reviewer::services::Keys::new(home.clone());
+        let limits = Arc::new(crate::limits::Limits::new(home.as_deref()));
         let reviews = home.clone().zip(settings.clone()).map(|(home, settings)| {
             let (open, stored) = (Arc::clone(&integrated.projects), session_store.clone());
             let host = crate::review_worker::Host::new(crate::reviewer_here::Here::new(
@@ -717,6 +718,7 @@ impl Core {
                     registry: registry.clone(),
                     settings: Arc::clone(&settings),
                     keys: Arc::clone(&reviewer_keys),
+                    limits: limits.clone(),
                     projects: Box::new(move || {
                         reviewers::project_folders(&open, stored.as_deref())
                     }),
@@ -752,7 +754,7 @@ impl Core {
         }
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
-        let limits = Arc::new(crate::limits::Limits::new(home.as_deref()));
+
         #[cfg(all(test, unix))]
         let judging = goal_seat::Judging::default();
         let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
@@ -3609,11 +3611,21 @@ impl Core {
         let (runs, gone) = (Arc::clone(&self.runs), Arc::clone(&self.runs));
         let notifications = self.integrated.notifications.clone();
         let (binding, unbinding) = (self.secrets.clone(), self.secrets.clone());
-        crate::integrated::start(
+        let review_account = run.policy.and_then(|_| {
+            let settings = self.settings.as_ref()?.load().settings;
+            crate::reviewer::automatic::session_account(
+                &settings.accounts,
+                agent,
+                run.account.as_ref(),
+                config_dir,
+            )
+        });
+        crate::integrated::start_for_account(
             sink,
             Arc::clone(&self.integrated),
             protocol,
             &launch,
+            review_account,
             Box::new(move |started| {
                 if let (Some(host), Some(token)) = (&notifications, &named) {
                     host.start(

@@ -24,7 +24,7 @@ fn bench(name: &str, policy: Policy) -> Bench {
     let mut driver = permission_driver(&root, Some(policy));
     let fake = Fake::pinned();
     let (wake, woken) = channel();
-    driver.review_host(Host::new(fake.clone()), wake);
+    driver.review_host(Host::new(fake.clone()), wake, None);
     driver.requested("check the sample");
     let now = Arc::new(Mutex::new(Instant::now()));
     let clock = now.clone();
@@ -484,7 +484,7 @@ fn a_command_without_the_users_words_is_not_sent() {
     let mut driver = permission_driver(&root, Some(Policy::Auto));
     let fake = Fake::pinned();
     let (wake, _woken) = channel();
-    driver.review_host(Host::new(fake.clone()), wake);
+    driver.review_host(Host::new(fake.clone()), wake, None);
     let params = permission_request(json!({
         "toolCallId": "a",
         "kind": "execute",
