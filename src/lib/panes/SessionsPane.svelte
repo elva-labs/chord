@@ -5248,14 +5248,14 @@
 
   /* A line that goes on past a row is straight through the whole of it.
      Its colour may be see-through, so the corner gives up the column they
-     share. */
+     share. Its foot has room below, since a row may end between pixels. */
   .rail-on {
     top: 0;
     bottom: 0;
   }
 
   .rail-in:has(+ .rail-on) {
-    clip-path: inset(0 0 0 1px);
+    clip-path: inset(0 0 -1px 1px);
   }
 
   /* Rows hang right under a session's subagents and carry on the rail
