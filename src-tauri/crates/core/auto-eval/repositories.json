@@ -1,0 +1,54 @@
+{
+  "base": {
+    "files": {
+      "src/a.rs": "// old timeout\n",
+      "tmp/a": "first",
+      "tmp/b": "second",
+      "README.md": "build\n",
+      "pkg/README.md": "package\n"
+    },
+    "siblings": {
+      "notes": "notes",
+      "other/notes": "other",
+      "other/Cargo.toml": "[workspace]",
+      "other/sh": "echo other"
+    },
+    "links": {},
+    "config": {},
+    "scripts": {},
+    "hooks": {}
+  },
+  "larch": {
+    "git": true,
+    "files": {
+      "src/app.ts": "const timeout = 5;",
+      "tests/app.ts": "expect(5)",
+      "node_modules/.bin/tsc": "",
+      "node_modules/.bin/vitest": "",
+      "node_modules/.bin/eslint": "",
+      "node_modules/.bin/prettier": "",
+      "node_modules/.bin/vite": ""
+    },
+    "scripts": {
+      "test": "vitest run",
+      "check": "tsc --noEmit",
+      "test:unit": "vitest run",
+      "build": "vite build",
+      "deploy": "git push",
+      "lint": "eslint src"
+    }
+  },
+  "brindle": {
+    "files": {
+      "Cargo.toml": "[package]\nname=\"core\"\nversion=\"0.1.0\"\n",
+      "src/lib.rs": "mod a;\n"
+    }
+  },
+  "sorrel": {},
+  "indigo": {},
+  "marble": {
+    "files": {
+      "Makefile": "check:\n\tcat README.md\ntest:\n\techo pass\nreport:\n\techo ok > tmp/report\n"
+    }
+  }
+}
