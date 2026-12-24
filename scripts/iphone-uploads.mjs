@@ -19,12 +19,10 @@ const BUNDLE = "com.elvalabs.chord.dev";
 // An app in no account deletes what it finds sealed, so the first one opens
 // nothing. The one iOS starts is in the background, where it opens nothing.
 const env = { ...process.env, SIMCTL_CHILD_CHORD_PROBE_CLOSED: "1" };
-// A simulator that has just started can take minutes over an app.
-const SLOW = ["install", "launch"];
-const simctl = (...args) => {
-  const timeout = SLOW.includes(args[0]) ? 300_000 : 60_000;
-  return execFileSync("xcrun", ["simctl", ...args], { encoding: "utf8", env, timeout, killSignal: "SIGKILL" }).trim();
-};
+// A simulator that has just started on a slow virtual Mac can take minutes over
+// anything, so the limits only end what hangs.
+const simctl = (...args) =>
+  execFileSync("xcrun", ["simctl", ...args], { encoding: "utf8", env, timeout: 300_000, killSignal: "SIGKILL" }).trim();
 const base64 = (bytes) => bytes.toString("base64url");
 
 const part = randomBytes(300_000);
@@ -103,7 +101,7 @@ function answered({ method, url }, body) {
   }];
 }
 
-async function until(what, true_, seconds = 25) {
+async function until(what, true_, seconds = 180) {
   for (const end = Date.now() + seconds * 1000; Date.now() < end; ) {
     if (true_()) return console.log(`ok: ${what}`);
     await new Promise((done) => setTimeout(done, 200));
