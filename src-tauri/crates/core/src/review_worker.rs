@@ -47,7 +47,7 @@ pub(crate) trait Reviewers: Send + Sync {
 
 type Account = (String, Option<String>);
 
-pub(crate) struct Host {
+pub struct Host {
     reviewers: Arc<dyn Reviewers>,
     running: Arc<Mutex<HashMap<Account, usize>>>,
     /// The reviewers whose failure was told, until one of theirs succeeds.

@@ -318,6 +318,9 @@ pub enum Event {
         text: String,
         done: bool,
     },
+    /// A reviewer is asked about the call's command, and has not answered
+    /// at once. The call's decision or its card ends it.
+    PermissionChecking { call: String },
     PermissionDecision {
         mode_label: &'static str,
         call: String,
@@ -1709,6 +1712,14 @@ pub trait Driver: Send {
         _command: &std::process::Command,
     ) {
     }
+
+    /// Who may review what the rules leave unresolved, and what wakes
+    /// [`Driver::later`] at a time.
+    fn review_host(&mut self, _host: Arc<crate::review_worker::Host>, _wake: Sender<Instant>) {}
+
+    /// The user's own words, on their way to the agent as a message of
+    /// their own or into the running turn.
+    fn requested(&mut self, _text: &str) {}
 
     /// Lines to write as soon as the process is up. The answer to them
     /// produces [`Event::Ready`].
@@ -3443,6 +3454,8 @@ struct Wrote {
     /// agent is told where it reads it late: what the session went through
     /// between then and this run.
     phone: Option<crate::late::Before>,
+    /// Whether nobody but the user is known to have written it.
+    user: bool,
 }
 
 impl Machine {
@@ -3462,6 +3475,9 @@ impl Machine {
         let Some(wrote) = self.wrote.get(message).copied() else {
             return Ok(text.to_string());
         };
+        if wrote.user {
+            self.driver.requested(text);
+        }
         let note = wrote
             .phone
             .filter(|_| !self.is_command(text))
@@ -4846,6 +4862,8 @@ pub struct Sessions {
     pub(crate) projects: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) notifications: Option<Arc<crate::notifications::Host>>,
     pub(crate) taken: Option<Arc<Taken>>,
+    /// Who reviews commands in Auto, none where no reviewer can be chosen.
+    pub(crate) reviews: Option<Arc<crate::review_worker::Host>>,
     inner: Mutex<HashMap<String, Arc<Live>>>,
     /// The deadlines each session started here keeps.
     deadlines: Deadlines,
@@ -4865,6 +4883,7 @@ impl Sessions {
             inner: Mutex::default(),
             notifications: None,
             taken: None,
+            reviews: None,
             deadlines,
             last_words: Mutex::default(),
         }
@@ -5050,6 +5069,12 @@ pub fn start(
         .insert(id.clone(), Arc::clone(&live));
     watch_handovers(&live);
     watch_laters(&live);
+    if let Some(host) = sessions.reviews.clone().filter(|_| launch.policy.is_some()) {
+        let mut machine = live.machine.lock().expect("machine lock");
+        if let Some(wake) = machine.laters.clone() {
+            machine.driver.review_host(host, wake);
+        }
+    }
 
     std::thread::spawn({
         let id = id.clone();
@@ -5678,11 +5703,15 @@ pub fn send_as(
     answering: &[String],
     sender: Option<MessageSender>,
 ) -> Result<(), String> {
-    send_written(sessions, id, message, text, images, answering, sender, None)
+    let user = sender.is_none();
+    send_written(
+        sessions, id, message, text, images, answering, sender, user, None,
+    )
 }
 
 /// Sends a message as [`send_as`] does, with when a phone wrote it and what
-/// the session went through between then and this run.
+/// the session went through between then and this run. `user` is false for
+/// a message said to be another's, also where that is not believed.
 #[allow(clippy::too_many_arguments)]
 pub fn send_written(
     sessions: &Sessions,
@@ -5692,6 +5721,7 @@ pub fn send_written(
     images: &[Image],
     answering: &[String],
     sender: Option<MessageSender>,
+    user: bool,
     written: Option<(u64, crate::late::Before)>,
 ) -> Result<(), String> {
     deliver_as(
@@ -5703,6 +5733,7 @@ pub fn send_written(
         answering,
         None,
         sender.and_then(MessageSender::trusted),
+        user,
         written,
     )?;
     moved_on(sessions, id, message);
@@ -6076,7 +6107,16 @@ fn deliver(
     // Chord's own line where it goes only while the session rests.
     let sender = idle_in.is_some().then_some(MessageSender::Chord);
     deliver_as(
-        sessions, id, message, text, images, replying, idle_in, sender, None,
+        sessions,
+        id,
+        message,
+        text,
+        images,
+        replying,
+        idle_in,
+        sender,
+        idle_in.is_none(),
+        None,
     )
 }
 
@@ -6090,6 +6130,7 @@ fn deliver_as(
     replying: &[String],
     idle_in: Option<(&str, u64)>,
     sender: Option<MessageSender>,
+    user: bool,
     written: Option<(u64, crate::late::Before)>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
@@ -6148,10 +6189,12 @@ fn deliver_as(
                     Some((at, before)) => Wrote {
                         at: at.min(now),
                         phone: Some(before),
+                        user,
                     },
                     None => Wrote {
                         at: now,
                         phone: None,
+                        user,
                     },
                 },
             );

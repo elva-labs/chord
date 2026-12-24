@@ -186,6 +186,8 @@ impl crate::events::Sink for ChildSink {
 pub enum Outcome {
     Allowed,
     Refused,
+    /// Put to the user after a reviewer was asked.
+    Asked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -219,18 +221,40 @@ pub struct Decision {
     pub rule: Rule,
     pub targets: Vec<String>,
     pub elapsed_ms: u64,
+    /// The review the decision rests on, absent where the rules decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Reviewed>,
+}
+
+/// Who reviewed a command and what came of it. It holds neither the command
+/// nor the user's request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reviewed {
+    pub route: String,
+    pub account: Option<String>,
+    pub model: String,
+    pub reason: String,
+    /// Whether the verdict was one the turn had already, which took no model.
+    pub cached: bool,
+    /// Absent where the harness did not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::command_review::Tokens>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     pub mode_label: &'static str,
-    pub reason: &'static str,
+    pub reason: String,
     pub mode: Policy,
     pub rule: Rule,
     pub project: String,
     pub branch: Option<String>,
     pub harness: String,
+    /// The review that left the request to the user, where one was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<Reviewed>,
 }
 
 pub(crate) struct DecisionSink {

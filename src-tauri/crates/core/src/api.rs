@@ -4358,6 +4358,7 @@ impl Core {
         sender: Option<crate::integrated::MessageSender>,
         written: Option<(u64, crate::late::Before)>,
     ) -> Result<(), String> {
+        let user = sender.is_none();
         let sender = sender.and_then(crate::integrated::MessageSender::trusted);
         if crate::integrated::given(&self.integrated, id, message) {
             return Err("that message was sent already".into());
@@ -4372,6 +4373,7 @@ impl Core {
             images,
             answering,
             sender,
+            user,
             written,
         ) {
             if !crate::integrated::given(&self.integrated, id, message) {
@@ -7112,6 +7114,7 @@ pub(crate) mod tests {
                     rule: Rule::Write,
                     targets: vec!["retry.ts".into()],
                     elapsed_ms: 2,
+                    review: None,
                 },
             )
             .unwrap();

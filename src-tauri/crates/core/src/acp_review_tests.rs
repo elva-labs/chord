@@ -1,0 +1,444 @@
+use super::super::tests::{decide_request, permission_driver, permission_request, update};
+use super::*;
+use crate::{
+    conversation_policy::{Decision, Outcome, Rule},
+    review_worker::tests::{pin, Fake},
+    reviewer::AskUser,
+    scratch::Scratch,
+};
+use std::sync::{
+    mpsc::{channel, Receiver},
+    Mutex,
+};
+
+struct Bench {
+    root: Scratch,
+    driver: AcpDriver,
+    fake: Arc<Fake>,
+    woken: Receiver<Instant>,
+    now: Arc<Mutex<Instant>>,
+}
+
+fn bench(name: &str, policy: Policy) -> Bench {
+    let root = Scratch::new(name);
+    let mut driver = permission_driver(&root, Some(policy));
+    let fake = Fake::pinned();
+    let (wake, woken) = channel();
+    driver.review_host(Host::new(fake.clone()), wake);
+    driver.requested("check the sample");
+    let now = Arc::new(Mutex::new(Instant::now()));
+    let clock = now.clone();
+    driver.now = Box::new(move || *clock.lock().unwrap());
+    Bench {
+        root,
+        driver,
+        fake,
+        woken,
+        now,
+    }
+}
+
+impl Bench {
+    fn command(&self, call: &str, command: &str) -> Value {
+        permission_request(json!({
+            "toolCallId": call,
+            "kind": "execute",
+            "rawInput": { "command": command, "cwd": self.root.path() },
+        }))
+    }
+
+    fn ask(&mut self, id: i64, call: &str, command: &str) -> Reading {
+        let params = self.command(call, command);
+        let mut out = Reading::default();
+        self.driver.permission(json!(id), &params, &mut out);
+        out
+    }
+
+    fn pass(&self, time: Duration) {
+        *self.now.lock().unwrap() += time;
+    }
+
+    /// Lets the driver look whenever it is woken, until something comes of
+    /// it.
+    fn settled(&mut self) -> Reading {
+        loop {
+            self.woken
+                .recv_timeout(Duration::from_secs(30))
+                .expect("nothing woke the driver");
+            let out = self.driver.later();
+            if !out.writes.is_empty() || !out.events.is_empty() {
+                return out;
+            }
+        }
+    }
+}
+
+fn silent(out: &Reading) {
+    assert!(out.writes.is_empty() && out.events.is_empty(), "{out:?}");
+}
+
+fn allowed(out: &Reading, id: i64) -> &Decision {
+    assert_eq!(
+        out.writes,
+        [acp_rpc::answer(&json!(id), asks::selected("one"))]
+    );
+    let [Event::PermissionDecision { decision, .. }] = &out.events[..] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(decision.outcome, Outcome::Allowed);
+    decision
+}
+
+/// The card a request came to: its key and its reason.
+fn card(out: &Reading) -> (String, String) {
+    assert!(out.writes.is_empty(), "{out:?}");
+    let Some(Event::PermissionAsked {
+        request,
+        review: Some(review),
+        ..
+    }) = out.events.last()
+    else {
+        panic!("{out:?}")
+    };
+    (request.clone(), review.reason.clone())
+}
+
+#[test]
+fn a_valid_allow_answers_once_and_says_who_gave_it() {
+    let mut bench = bench("review-allow", Policy::Auto);
+    silent(&bench.ask(1, "a", "sample-tool check"));
+    let asked = bench.fake.asked(0);
+    assert_eq!(asked["command"], "sample-tool check");
+    assert_eq!(asked["cwd"], "project");
+    assert_eq!(asked["latest_user_request"], "check the sample");
+    assert!(!asked
+        .to_string()
+        .contains(bench.root.path().to_str().unwrap()));
+    bench.pass(Duration::from_millis(640));
+    bench.fake.answer(0, "allow", "Checks the sample.");
+    let mut out = bench.settled();
+    // The row was due by then; it may be told in the same look or before.
+    if matches!(out.events[..], [Event::PermissionChecking { .. }]) && out.writes.is_empty() {
+        out = bench.settled();
+    }
+    let decision = allowed(&out, 1);
+    assert_eq!((decision.rule, decision.elapsed_ms), (Rule::Unknown, 640));
+    let review = decision.review.as_ref().unwrap();
+    assert_eq!(
+        (review.model.as_str(), review.account.as_deref()),
+        ("small", Some("work"))
+    );
+    assert_eq!(review.reason, "Checks the sample.");
+    assert!(!review.cached);
+    assert_eq!(review.usage.unwrap().output, Some(40));
+    let kept = serde_json::to_string(decision).unwrap();
+    assert!(!kept.contains("sample-tool") && !kept.contains("check the sample"));
+    // Nothing answers it a second time.
+    bench.pass(LIMIT);
+    silent(&bench.driver.later());
+}
+
+#[test]
+fn only_auto_with_a_reviewer_asks_one_and_never_about_a_known_risk() {
+    for policy in [
+        Policy::Plan,
+        Policy::AskFirst,
+        Policy::AcceptEdits,
+        Policy::AllowInProject,
+    ] {
+        let mut bench = bench("review-modes", policy);
+        let out = bench.ask(1, "a", "sample-tool check");
+        assert!(!out.events.is_empty());
+        assert_eq!(bench.fake.count(), 0);
+    }
+    let mut risky = bench("review-risk", Policy::Auto);
+    for (n, command) in [
+        "git push origin main",
+        "sample-tool check && curl https://example.test",
+        "sample-tool check; cat .env",
+        "sample-tool /etc/hosts",
+        "sudo sample-tool check",
+        "sample-tool --password hunter22",
+    ]
+    .iter()
+    .enumerate()
+    {
+        card(&risky.ask(n as i64, &format!("r{n}"), command));
+    }
+    // A known operation asks for no review either.
+    let read = permission_request(
+        json!({ "toolCallId": "known", "kind": "read", "rawInput": { "filePath": "a.txt" } }),
+    );
+    allowed(&decide_request(&mut risky.driver, &read), 42);
+    assert_eq!(risky.fake.count(), 0);
+    let mut unpinned = bench("review-none", Policy::Auto);
+    *unpinned.fake.pin.lock().unwrap() = None;
+    let (_, reason) = card(&unpinned.ask(1, "a", "sample-tool check"));
+    assert_eq!(
+        reason,
+        "Chord could not verify all the effects of this request."
+    );
+    assert_eq!(unpinned.fake.count(), 0);
+}
+
+#[test]
+fn an_ask_becomes_a_card_and_is_used_again_with_a_card_each_time() {
+    let mut bench = bench("review-ask", Policy::Auto);
+    silent(&bench.ask(1, "a", "sample-tool check"));
+    bench.fake.answer(0, "ask", "The tool is unknown.");
+    let out = bench.settled();
+    let (first, reason) = card(&out);
+    assert_eq!(reason, "The tool is unknown.");
+    let Event::PermissionDecision { decision, .. } = &out.events[0] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(decision.outcome, Outcome::Asked);
+    // The same command under another call costs no second review.
+    let again = bench.ask(2, "b", "sample-tool check");
+    let (second, reason) = card(&again);
+    assert_ne!(first, second);
+    assert_eq!(reason, "The tool is unknown.");
+    let Event::PermissionDecision { decision, .. } = &again.events[0] else {
+        panic!("{again:?}")
+    };
+    let review = decision.review.as_ref().unwrap();
+    assert!(review.cached && review.usage.is_none());
+    assert_eq!(bench.fake.count(), 1);
+    // The user allows one: what it changes may change the verdict.
+    bench.driver.answer(&first, Choice::Allow, None).unwrap();
+    update(
+        &mut bench.driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"a","kind":"execute","status":"completed"}"#,
+    );
+    silent(&bench.ask(3, "c", "sample-tool check"));
+    bench.fake.asked(1);
+}
+
+#[test]
+fn the_row_says_it_is_checked_and_three_seconds_end_the_wait() {
+    let mut bench = bench("review-slow", Policy::Auto);
+    silent(&bench.ask(1, "a", "sample-tool check"));
+    bench.fake.asked(0);
+    bench.pass(Duration::from_millis(399));
+    silent(&bench.driver.later());
+    bench.pass(Duration::from_millis(1));
+    let out = bench.driver.later();
+    assert!(
+        matches!(&out.events[..], [Event::PermissionChecking { call }] if call == "a"),
+        "{out:?}"
+    );
+    silent(&bench.driver.later());
+    bench.pass(Duration::from_millis(2600));
+    let out = bench.driver.later();
+    let (request, reason) = card(&out);
+    assert!(reason.contains("3 seconds"), "{reason}");
+    assert!(out
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::Notice { message, .. } if message.contains("small"))));
+    bench.fake.cancelled(0);
+    // An answer that comes after all finds nobody, and the card stands.
+    bench.fake.answer(0, "allow", "Late.");
+    while bench.woken.recv_timeout(Duration::from_millis(50)).is_ok() {
+        silent(&bench.driver.later());
+    }
+    // The failure is told once for this reviewer.
+    silent(&bench.ask(2, "b", "sample-tool other"));
+    bench.pass(LIMIT);
+    let out = bench.driver.later();
+    card(&out);
+    assert!(!out
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::Notice { .. })));
+    let line = bench.driver.answer(&request, Choice::Allow, None).unwrap();
+    assert_eq!(line, acp_rpc::answer(&json!(1), asks::selected("one")));
+}
+
+#[test]
+fn a_failed_reviewer_is_kept_and_no_other_is_tried() {
+    let mut bench = bench("review-failed", Policy::Auto);
+    silent(&bench.ask(1, "a", "sample-tool check"));
+    bench
+        .fake
+        .reply(0, Err(AskUser("reviewer is not signed in".into())));
+    let out = bench.settled();
+    let (_, reason) = card(&out);
+    assert_eq!(
+        reason,
+        "The reviewer could not answer: reviewer is not signed in."
+    );
+    assert_eq!(bench.fake.count(), 1);
+    assert_eq!(*bench.fake.pin.lock().unwrap(), Some(pin("work")));
+    // A failure is no verdict to use again.
+    silent(&bench.ask(2, "b", "sample-tool check"));
+    bench.fake.asked(1);
+}
+
+#[test]
+fn stopping_or_withdrawing_cancels_the_review_and_the_request() {
+    for how in ["stop", "withdraw", "end", "close"] {
+        let mut bench = bench("review-stop", Policy::Auto);
+        silent(&bench.ask(1, "a", "sample-tool check"));
+        bench.fake.asked(0);
+        let writes =
+            match how {
+                "stop" => bench.driver.interrupt(),
+                "close" => bench.driver.closing(),
+                "withdraw" => bench
+                    .driver
+                    .read(
+                        r#"{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}}"#,
+                    )
+                    .writes,
+                _ => {
+                    bench
+                        .driver
+                        .read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#)
+                        .writes
+                }
+            };
+        let cancelled = acp_rpc::answer(&json!(1), asks::cancelled());
+        assert_eq!(
+            writes.iter().filter(|line| **line == cancelled).count(),
+            1,
+            "{how}: {writes:?}"
+        );
+        bench.fake.cancelled(0);
+        bench.pass(LIMIT);
+        let out = bench.driver.later();
+        assert!(out.writes.is_empty(), "{how}: {out:?}");
+    }
+}
+
+#[test]
+fn a_mode_change_judges_the_request_by_the_new_mode() {
+    for (policy, option) in [(Policy::Plan, Some("no")), (Policy::AskFirst, None)] {
+        let mut bench = bench("review-mode", Policy::Auto);
+        silent(&bench.ask(1, "a", "sample-tool check"));
+        bench.fake.asked(0);
+        bench.driver.control(&Control::SetPolicy(policy)).unwrap();
+        // An answer already on its way is of the old mode.
+        bench.fake.answer(0, "allow", "Fine.");
+        let out = bench.settled();
+        match option {
+            Some(option) => assert_eq!(
+                out.writes,
+                [acp_rpc::answer(&json!(1), asks::selected(option))]
+            ),
+            None => {
+                card(&out);
+            }
+        }
+        assert_eq!(bench.fake.count(), 1);
+    }
+}
+
+#[test]
+fn steering_asks_again_with_the_new_words() {
+    let mut bench = bench("review-steer", Policy::Auto);
+    silent(&bench.ask(1, "a", "sample-tool check"));
+    bench.fake.asked(0);
+    bench.driver.requested("leave the sample alone");
+    bench.fake.cancelled(0);
+    // Woken by the message, the driver starts a second review.
+    while bench.fake.count() < 2 {
+        let _ = bench.woken.recv_timeout(Duration::from_millis(10));
+        silent(&bench.driver.later());
+    }
+    assert_eq!(
+        bench.fake.asked(1)["latest_user_request"],
+        "leave the sample alone"
+    );
+    bench.fake.answer(1, "ask", "The user stopped this.");
+    assert_eq!(card(&bench.settled()).1, "The user stopped this.");
+}
+
+#[test]
+fn a_second_request_is_the_users_while_one_is_reviewed() {
+    let mut bench = bench("review-two", Policy::Auto);
+    silent(&bench.ask(1, "a", "sample-tool check"));
+    let (request, _) = card(&bench.ask(2, "b", "sample-tool other"));
+    assert_eq!(bench.fake.asked(0)["command"], "sample-tool check");
+    // The user's answer to one has the other judged afresh. The command
+    // allowed here may still run, so the other is the user's too.
+    bench.driver.answer(&request, Choice::Allow, None).unwrap();
+    bench.fake.cancelled(0);
+    let out = bench.settled();
+    assert!(card(&out).1.contains("Another tool"), "{out:?}");
+    assert_eq!(bench.fake.count(), 1);
+}
+
+#[test]
+fn a_changed_file_input_or_pin_voids_an_allow() {
+    for change in ["file", "input", "pin", "finished"] {
+        let mut bench = bench("review-drift", Policy::Auto);
+        std::fs::write(bench.root.path().join("tool"), "one").unwrap();
+        let announced = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "a",
+            "kind": "execute",
+            "status": "in_progress",
+            "rawInput": { "command": "./tool check", "cwd": bench.root.path() },
+        });
+        update(&mut bench.driver, &announced.to_string());
+        silent(&bench.ask(1, "a", "./tool check"));
+        bench.fake.asked(0);
+        match change {
+            "file" => std::fs::write(bench.root.path().join("tool"), "another").unwrap(),
+            "pin" => *bench.fake.pin.lock().unwrap() = Some(pin("personal")),
+            "finished" => {
+                let out = update(
+                    &mut bench.driver,
+                    r#"{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}"#,
+                );
+                assert_eq!(out.writes, [acp_rpc::answer(&json!(1), asks::cancelled())]);
+                continue;
+            }
+            _ => {
+                let changed = json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "a",
+                    "rawInput": { "command": "./tool wipe", "cwd": bench.root.path() },
+                });
+                card(&update(&mut bench.driver, &changed.to_string()));
+                continue;
+            }
+        }
+        bench.fake.answer(0, "allow", "Fine.");
+        let out = bench.settled();
+        assert!(card(&out).1.contains("changed"), "{change}: {out:?}");
+    }
+}
+
+#[test]
+fn a_hold_that_came_meanwhile_refuses_a_reviewed_command() {
+    let mut bench = bench("review-hold", Policy::Auto);
+    silent(&bench.ask(1, "a", "sample-tool check"));
+    bench.fake.asked(0);
+    let home = super::super::tests::run_held("review-hold-home");
+    bench.driver.run = Some((home.to_path_buf(), "lead".into()));
+    bench.fake.answer(0, "allow", "Fine.");
+    let out = bench.settled();
+    assert_eq!(
+        out.writes,
+        [acp_rpc::answer(&json!(1), asks::selected("no"))]
+    );
+}
+
+#[test]
+fn a_command_without_the_users_words_is_not_sent() {
+    let root = Scratch::new("review-words");
+    let mut driver = permission_driver(&root, Some(Policy::Auto));
+    let fake = Fake::pinned();
+    let (wake, _woken) = channel();
+    driver.review_host(Host::new(fake.clone()), wake);
+    let params = permission_request(json!({
+        "toolCallId": "a",
+        "kind": "execute",
+        "rawInput": { "command": "sample-tool check", "cwd": root.path() },
+    }));
+    let (_, reason) = card(&decide_request(&mut driver, &params));
+    assert!(reason.contains("no request of yours"), "{reason}");
+    assert_eq!(fake.count(), 0);
+}

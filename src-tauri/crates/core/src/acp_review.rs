@@ -1,0 +1,295 @@
+//! Where an Auto session asks its reviewer about a command the rules leave
+//! unresolved. The request waits among the others that wait on something,
+//! so whatever settles one of those settles it, and dropping it ends the
+//! review. A verdict changes nothing by itself: the request is judged again
+//! from the start, and only then may a valid allow stand for the user's.
+
+use super::*;
+use crate::{
+    command_effects::{Lookup, Platform},
+    command_review::Evidence,
+    conversation_policy::{Policy, Reviewed},
+    review_worker::{Answered, Consulted, Host, Running, LIMIT, SHOW_AFTER},
+};
+use std::{
+    sync::{mpsc::Sender, Arc},
+    time::Duration,
+};
+
+/// How a review ended, until the request is judged with it.
+pub(super) struct Settled {
+    running: Box<Running>,
+    result: Result<Answered, String>,
+    /// Whether it ran out of less time than a review has.
+    short: bool,
+}
+
+/// What reviewing a request came to.
+pub(super) enum Review {
+    /// There is no reviewer, so the rules' answer stands.
+    Rules,
+    Wait(Box<Running>, Duration),
+    Allow(Reviewed, Duration),
+    Ask(String, Option<(Reviewed, Duration)>),
+}
+
+impl AcpDriver {
+    pub(super) fn open_reviews(&mut self, host: Arc<Host>, wake: Sender<Instant>) {
+        self.desk.get_mut().open(host, wake);
+        self.prepare_review();
+    }
+
+    /// Gets the reviewer ready where this session may soon ask it.
+    pub(super) fn prepare_review(&self) {
+        if self
+            .policy_state()
+            .is_some_and(|state| state.effective == Policy::Auto)
+        {
+            self.desk.borrow().prepare();
+        }
+    }
+
+    /// The user wrote: what they want now is what a command is held to.
+    pub(super) fn review_requested(&mut self, text: &str) {
+        self.desk.get_mut().requested(text);
+        self.reassess();
+    }
+
+    /// Has a request under review judged afresh, by what holds now.
+    pub(super) fn reassess(&mut self) {
+        let desk = self.desk.get_mut();
+        desk.changed();
+        for waiting in &mut self.waiting {
+            if let WaitFor::Review(running, _) = &mut waiting.reason {
+                running.outdated();
+                desk.look();
+            }
+        }
+    }
+
+    /// Whether an update changed what a review was asked about, or ended
+    /// the call it is for.
+    pub(super) fn review_moved(
+        &self,
+        id: &str,
+        input: bool,
+        params: &Value,
+        asked: &permissions::Evidence,
+    ) -> bool {
+        if params["toolCall"]["toolCallId"] != id {
+            return false;
+        }
+        if !input {
+            return true;
+        }
+        self.open_call(id)
+            .and_then(|call| call.evidence.as_deref())
+            .is_some_and(|evidence| {
+                let mut evidence = evidence.clone();
+                evidence.observe(&params["toolCall"]);
+                !evidence.matches_card(asked)
+            })
+    }
+
+    /// Judges the requests whose review ended, ran out of time or no longer
+    /// asks what holds, and has the rows of the others say they wait.
+    pub(super) fn settle_reviews(&mut self, out: &mut Reading) {
+        let now = (self.now)();
+        let mut answers = Vec::new();
+        while let Some(answer) = self.desk.get_mut().answered() {
+            answers.push(answer);
+        }
+        let mut ready = Vec::new();
+        for mut waiting in std::mem::take(&mut self.waiting) {
+            let WaitFor::Review(running, _) = &mut waiting.reason else {
+                self.waiting.push(waiting);
+                continue;
+            };
+            let answer = answers.iter().position(|(ticket, _)| running.is(*ticket));
+            let check = if running.stale {
+                Check::Reassess(waiting.deadline)
+            } else if answer.is_some() || waiting.deadline <= now {
+                Check::Reviewed
+            } else {
+                if !running.shown && now.saturating_duration_since(running.since) >= SHOW_AFTER {
+                    running.shown = true;
+                    if let Some(call) = text(&waiting.params["toolCall"]["toolCallId"]) {
+                        out.events.push(Event::PermissionChecking { call });
+                    }
+                }
+                self.waiting.push(waiting);
+                continue;
+            };
+            // What comes once the time is over is not waited for any more.
+            let result = answer
+                .map(|at| answers.swap_remove(at).1)
+                .filter(|_| waiting.deadline > now)
+                .unwrap_or_else(|| Err("it did not answer within 3 seconds".into()));
+            ready.push((waiting, check, result));
+        }
+        for (waiting, check, result) in ready {
+            let WaitFor::Review(running, _) = waiting.reason else {
+                continue;
+            };
+            if check == Check::Reviewed {
+                let short = waiting.deadline <= now && waiting.deadline < running.since + LIMIT;
+                self.settled.replace(Some(Settled {
+                    running,
+                    result,
+                    short,
+                }));
+            }
+            self.judge_permission(waiting.id, &waiting.params, out, check);
+            self.settled.take();
+        }
+    }
+
+    /// Asks the reviewer about a command, or reads what it answered. The
+    /// caller has just judged the request by the rules, which found nothing
+    /// known against it and something not known.
+    pub(super) fn consult(
+        &self,
+        request: &PendingPermission,
+        snapshot: &permissions::Snapshot,
+        check: Check,
+        out: &mut Reading,
+    ) -> Review {
+        let now = (self.now)();
+        let mut desk = self.desk.borrow_mut();
+        let settled = self.settled.take();
+        let Some(pin) = desk.selected() else {
+            return Review::Rules;
+        };
+        let question = self.review_question(request, snapshot, desk.request(), &pin);
+        let reviewed = |reason: &str, cached, usage| Reviewed {
+            route: pin.route.clone(),
+            account: pin.account.clone(),
+            model: pin.model.clone(),
+            reason: reason.to_string(),
+            cached,
+            usage,
+        };
+        if let Some(Settled {
+            running,
+            result,
+            short,
+        }) = settled
+        {
+            let took = now.saturating_duration_since(running.since);
+            if running.pin != pin || question.as_ref().map(|asked| asked.key) != Ok(running.key) {
+                return Review::Ask(
+                    "What this command depends on changed while it was being checked.".into(),
+                    None,
+                );
+            }
+            return match result {
+                Ok(Answered { answer, usage }) => {
+                    desk.succeeds(&pin);
+                    desk.keep(running.key, now, answer.clone());
+                    let reviewed = reviewed(&answer.reason, false, usage);
+                    if answer.allow {
+                        Review::Allow(reviewed, took)
+                    } else {
+                        Review::Ask(answer.reason, Some((reviewed, took)))
+                    }
+                }
+                Err(why) => {
+                    if !short && desk.fails(&pin) {
+                        out.events.push(Event::Notice {
+                            level: NoticeLevel::Warning,
+                            message: format!(
+                                "Auto's reviewer {} could not answer: {why}. Chord asks you instead and uses no other model.",
+                                pin.model
+                            ),
+                        });
+                    }
+                    Review::Ask(
+                        format!("The reviewer could not answer: {why}."),
+                        Some((reviewed(&why, false, None), took)),
+                    )
+                }
+            };
+        }
+        let question = match question {
+            Ok(question) => question,
+            Err(why) => return Review::Ask(why.into(), None),
+        };
+        let left = match check {
+            Check::Reassess(deadline) => deadline.saturating_duration_since(now),
+            _ => LIMIT,
+        };
+        let busy = self
+            .waiting
+            .iter()
+            .any(|waiting| matches!(waiting.reason, WaitFor::Review(..)));
+        match desk.consult(pin.clone(), question, now, left, busy) {
+            Consulted::Kept(answer) => {
+                let reviewed = reviewed(&answer.reason, true, None);
+                if answer.allow {
+                    Review::Allow(reviewed, Duration::ZERO)
+                } else {
+                    Review::Ask(answer.reason, Some((reviewed, Duration::ZERO)))
+                }
+            }
+            Consulted::Started(running) => Review::Wait(running, left),
+            Consulted::Ask(why) => Review::Ask(why.into(), None),
+        }
+    }
+
+    fn review_question(
+        &self,
+        request: &PendingPermission,
+        snapshot: &permissions::Snapshot,
+        words: Option<&str>,
+        pin: &crate::reviewer::Pin,
+    ) -> Result<crate::command_review::Question, &'static str> {
+        let unclear = "Chord could not verify all the effects of this request.";
+        let proposed = request.evidence.proposed(&self.project).ok_or(unclear)?;
+        let host = self.analysis_host();
+        if host.projects.is_empty() {
+            return Err(unclear);
+        }
+        let shell = match (&host.lookup, host.platform) {
+            _ if !proposed.text => "none".into(),
+            (
+                Lookup::Session {
+                    interpreter: Some(shell),
+                },
+                _,
+            ) => shell
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            (_, Platform::Windows) => "unknown Windows shell".into(),
+            _ => "unknown POSIX shell".into(),
+        };
+        let (effects, unresolved) = snapshot.known();
+        let call = &request.params["toolCall"];
+        Evidence {
+            command: proposed.command,
+            shell,
+            // The roots are resolved already.
+            cwd: dunce::canonicalize(&proposed.cwd).map_err(|_| unclear)?,
+            roots: &host.projects,
+            effects,
+            unresolved,
+            request: words,
+            environment: &self.environment,
+            identity: json!([call["name"], call["kind"], request.fingerprints]),
+        }
+        .question(pin)
+    }
+}
+
+/// Puts who reviewed a command beside the decision just recorded.
+pub(super) fn attribute(out: &mut Reading, reviewed: Reviewed, took: Duration) {
+    if let Some(Event::PermissionDecision { decision, .. }) = out.events.last_mut() {
+        decision.review = Some(reviewed);
+        decision.elapsed_ms = took.as_millis() as u64;
+    }
+}
+
+#[cfg(test)]
+#[path = "acp_review_tests.rs"]
+mod tests;

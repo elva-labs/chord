@@ -167,7 +167,19 @@ pub(crate) fn replay(
     sender: Option<MessageSender>,
     written: Option<u64>,
 ) -> Result<(), String> {
-    deliver_as(sessions, id, message, text, images, &[], None, sender, None)?;
+    let user = sender.is_none();
+    deliver_as(
+        sessions,
+        id,
+        message,
+        text,
+        images,
+        &[],
+        None,
+        sender,
+        user,
+        None,
+    )?;
     if let (Some(at), Ok(live)) = (written, sessions.get(id)) {
         let mut machine = live.machine.lock().expect("machine lock");
         if let Some(sent) = machine.sent.get_mut(message) {
