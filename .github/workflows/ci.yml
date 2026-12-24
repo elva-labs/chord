@@ -881,6 +881,10 @@ jobs:
       - name: Make the emulator's snapshot
         if: steps.avd.outputs.cache-hit != 'true'
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          # In seconds. Saving takes about 20, and an emulator killed before
+          # it ends leaves the snapshot's lock behind.
+          ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: 150
         with:
           api-level: "37.0"
           target: google_apis
