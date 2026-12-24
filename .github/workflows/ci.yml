@@ -82,7 +82,9 @@ jobs:
   # job, which builds the page with the production bundler, and leaves the
   # APK to the changes that reach its crate or its lock file. The gate also
   # names the tests a pull request adds or changes, for the stress jobs. A
-  # push to main is a warming run, and the jobs read that from here.
+  # push to main is a warming run, and the jobs read that from here. Only runs
+  # on main save the build caches: what another ref saves only that ref can
+  # read, and it would push main's out of the space the repository has.
   gate:
     name: Gate
     runs-on: ubuntu-24.04
@@ -365,6 +367,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: needs.gate.outputs.warm != 'true'
         run: cargo fmt --all --check
         working-directory: src-tauri
@@ -412,7 +415,7 @@ jobs:
         with:
           workspaces: src-tauri
           shared-key: core
-          save-if: ${{ matrix.part == 1 }}
+          save-if: ${{ matrix.part == 1 && github.ref == 'refs/heads/main' }}
       - if: matrix.part == 1 && needs.gate.outputs.warm != 'true'
         run: cargo fmt --all --check
         working-directory: src-tauri
@@ -580,6 +583,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri/crates/account-contract
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --no-run
         working-directory: src-tauri/crates/account-contract
       - run: cargo test -- --include-ignored
@@ -615,6 +619,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: daemon-debug-x86_64-unknown-linux-musl
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build -p chord-core --bin chord-remote --target x86_64-unknown-linux-musl
         working-directory: src-tauri
 
@@ -648,6 +653,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: link-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: runner.os == 'Linux'
         run: scripts/link-boundary.sh
       # The NDK's compiler for Android 7, API 24, the oldest the keychain
@@ -702,6 +708,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: phone-apk
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: NDK 30
         run: |
           ndk="$ANDROID_HOME/ndk/30.0.16248370"
@@ -839,6 +846,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: phone-emulator
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: NDK 30
         run: |
           ndk="$ANDROID_HOME/ndk/30.0.16248370"
@@ -913,7 +921,7 @@ jobs:
           ls -la ~/.android/avd/test.avd ~/.android/avd/test.avd/snapshots/default_boot
           test ! -e ~/.android/avd/test.avd/snapshot.lock.lock
       - name: Keep the emulator's snapshot
-        if: steps.avd.outputs.cache-hit != 'true'
+        if: steps.avd.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -979,6 +987,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: tauri-driver
         uses: actions/cache@v6
         id: tauri-driver
@@ -1035,6 +1044,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Edge WebDriver matching the WebView2 runtime
         shell: pwsh
         run: |
