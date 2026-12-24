@@ -43,9 +43,18 @@ impl Core {
         } else {
             None
         };
-        Ok(
-            json!({"supported":true,"choice":choice,"routes":catalogue.groups,"automatic":automatic,"outage":outage}),
-        )
+        let selected = match &choice {
+            Choice::Pinned { pin } => Some(pin),
+            Choice::Automatic => outage.as_ref(),
+            Choice::Rules => None,
+        };
+        let pause = selected
+            .and_then(|pin| host.pause_reason(pin, std::time::Instant::now()))
+            .map(|(failure, reason)| json!({ "failure": failure, "reason": reason }));
+        Ok(json!({
+            "supported": true, "choice": choice, "routes": catalogue.groups,
+            "automatic": automatic, "outage": outage, "pause": pause
+        }))
     }
 
     /// The window returns the login identities it actually showed, in

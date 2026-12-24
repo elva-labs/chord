@@ -458,6 +458,15 @@ impl Host {
         })
     }
 
+    /// Settings can inspect a pause without starting a trial or a login check.
+    pub(crate) fn pause_reason(&self, pin: &Pin, now: Instant) -> Option<(Failure, String)> {
+        let failed = open(&self.failed);
+        let f = failed.get(pin)?;
+        f.until
+            .is_none_or(|until| now < until)
+            .then(|| (f.why.failure, command_review::plain(&f.why.reason)))
+    }
+
     /// Why this reviewer is not asked now, where it is left alone. Where its
     /// pause is over it is tried by one request at a time.
     fn paused(&self, pin: &Pin, now: Instant) -> Option<String> {
@@ -1186,6 +1195,10 @@ pub(crate) mod tests {
             let why = AskUser::new(failure, "sign in");
             assert!(host.fails(&pin("work"), why, Some(String::new()), now));
             let later = now + 100 * PAUSE_MOST;
+            assert_eq!(
+                host.pause_reason(&pin("work"), later),
+                Some((failure, "sign in".into()))
+            );
             let idle = || {
                 while !open(&host.work.state).running.is_empty() {
                     std::thread::yield_now();
