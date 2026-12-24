@@ -638,16 +638,20 @@ impl Services<'_> {
         })
     }
 
-    pub(crate) fn still_local(&self, pin: &Pin, deadline: Instant) -> bool {
+    pub(crate) fn still_local(&self, pin: &Pin, deadline: Instant, digest: Option<&str>) -> bool {
         chosen(self.list, pin)
             .ok()
             .flatten()
             .and_then(|s| self.api(s))
-            .and_then(|api| api.models(deadline).ok())
-            .is_some_and(|models| models.local.contains(&pin.model))
+            .and_then(|api| api.models(deadline, None).ok())
+            .is_some_and(|models| {
+                models.local.contains(&pin.model)
+                    && digest.is_some()
+                    && models.digests.get(&pin.model).map(String::as_str) == digest
+            })
     }
 
-    fn route(&self, id: &str, service: &Service) -> Route {
+    fn route(&self, id: &str, service: &Service, cancel: &crate::short_lived::Cancel) -> Route {
         let (mut models, found) = match service {
             Service::Bridge(bridge) => {
                 let ready = bridge::program(self, bridge, None).map(|_| http::Models::default());
@@ -657,7 +661,7 @@ impl Services<'_> {
                 let api = self.api(service).expect("an endpoint has an API");
                 (
                     endpoint.models.clone(),
-                    api.models(Instant::now() + LIST_WAIT),
+                    api.models(Instant::now() + LIST_WAIT, Some(cancel.clone())),
                 )
             }
         };
@@ -676,6 +680,7 @@ impl Services<'_> {
             account: None,
             local: !models.is_empty() && models.iter().all(|model| found.local.contains(model)),
             models,
+            ollama: matches!(service, Service::Ollama(_)).then_some(found.digests),
             local_models: found.local,
             binding: Some(service.binding()),
             failure: refused.as_ref().map(|why| why.failure),
@@ -698,18 +703,34 @@ impl Services<'_> {
     }
 }
 
-impl Transport for Services<'_> {
-    fn routes(&self) -> Vec<Route> {
+impl Services<'_> {
+    pub(crate) fn scan(
+        &self,
+        cancel: &crate::short_lived::Cancel,
+        only_ollama: bool,
+    ) -> Vec<Route> {
         std::thread::scope(|scope| {
             let jobs: Vec<_> = self
                 .list
                 .iter()
-                .map(|(id, service)| scope.spawn(move || self.route(id, service)))
+                .filter(|(_, s)| !only_ollama || matches!(s, Service::Ollama(_)))
+                .map(|(id, service)| {
+                    scope.spawn(move || {
+                        (!cancel.load(std::sync::atomic::Ordering::SeqCst))
+                            .then(|| self.route(id, service, cancel))
+                    })
+                })
                 .collect();
-            jobs.into_iter().map(|job| job.join().unwrap()).collect()
+            jobs.into_iter()
+                .filter_map(|job| job.join().unwrap())
+                .collect()
         })
     }
-
+}
+impl Transport for Services<'_> {
+    fn routes(&self) -> Vec<Route> {
+        self.scan(&Default::default(), false)
+    }
     fn send(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser> {
         let service = chosen(self.list, pin)?.ok_or("not an endpoint or a bridge")?;
         if pin.account.is_some() {

@@ -294,7 +294,7 @@ fn what_went_wrong_at_an_endpoint_is_told_apart() {
 fn ollama_reviews_and_only_its_own_models_here_are_local() {
     let (url, seen) = serve(|first| {
         let body = if first.starts_with("GET /api/tags ") {
-            json!({"models":[{"name":"m-1"},{"name":"big","remote_host":"https://ollama.com"},
+            json!({"models":[{"name":"m-1","digest":"a".repeat(64)},{"name":"big","remote_host":"https://ollama.com"},
                 {"name":"other:cloud"}]})
         } else {
             json!({"model":"m-1","message":{"role":"assistant","content":YES},"done":true,"done_reason":"stop",
@@ -324,6 +324,7 @@ fn ollama_reviews_and_only_its_own_models_here_are_local() {
     let route = machine.services().routes().remove(0);
     assert!(!route.local);
     assert_eq!(route.local_models, ["m-1"]);
+    assert_eq!(route.ollama.unwrap()["m-1"], "a".repeat(64));
     assert_eq!((route.name.as_str(), route.unavailable), ("Mine", None));
 
     // No other API says where its models run.
@@ -1167,10 +1168,22 @@ fn automatic_consent_is_for_one_machine_and_one_version_of_the_endpoint() {
     )
     .unwrap();
     assert!(page()["routes"][0]["order"].is_null());
-    let enable = json!({"change":{"choice":{"kind":"automatic"},"hosted":[grant]}});
+    let enable =
+        json!({"change":{"choice":{"kind":"automatic"},"hosted_before":[],"hosted":[grant]}});
     assert!(call(&there, "reviewer_configure", enable.clone()).is_err());
     call(&here, "reviewer_configure", enable.clone()).unwrap();
     let enabled = page();
+    assert!(call(&here, "reviewer_configure", json!({"change":{"hosted":[]}})).is_err());
+    let withdraw = json!({"change":{"hosted_before":[grant],"hosted":[]}});
+    call(&here, "reviewer_configure", withdraw).unwrap();
+    assert!(call(
+        &here,
+        "reviewer_configure",
+        json!({"change":{"hosted_before":[grant],"hosted":[grant]}})
+    )
+    .unwrap_err()
+    .contains("again"));
+    call(&here, "reviewer_configure", enable.clone()).unwrap();
     assert_eq!(enabled["routes"][0]["order"], 0);
     assert!(enabled["automatic"]["pin"].is_null());
     assert!(!enabled.to_string().contains(KEY));

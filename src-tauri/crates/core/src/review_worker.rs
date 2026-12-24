@@ -55,7 +55,7 @@ pub(crate) trait Reviewers: Send + Sync {
     fn automatic(&self) -> Option<Arc<Catalogue>> {
         None
     }
-    fn discover(&self) -> Result<Arc<Catalogue>, String> {
+    fn discover(&self, _prompt: bool, _cancel: &Cancel) -> Result<Arc<Catalogue>, String> {
         Err("Reviewer discovery is unavailable.".into())
     }
     fn signed_in(&self, _route: &str) {}
@@ -90,7 +90,7 @@ pub struct Host {
     /// user chooses one.
     failed: Arc<Mutex<HashMap<Pin, Failed>>>,
     outages: Mutex<Outages>,
-    scanning: AtomicBool,
+    discovery: Mutex<Cancel>,
     work: Arc<Work>,
 }
 
@@ -223,7 +223,7 @@ impl Host {
             running: Arc::default(),
             failed: Arc::default(),
             outages: Mutex::default(),
-            scanning: AtomicBool::default(),
+            discovery: Mutex::default(),
             work: Arc::default(),
         })
     }
@@ -267,6 +267,7 @@ impl Host {
         {
             let mut threads = open(&self.work.state);
             threads.closed = true;
+            open(&self.discovery).store(true, Ordering::SeqCst);
             for (cancel, _) in threads.running.values() {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -276,7 +277,7 @@ impl Host {
             .work
             .ended
             .wait_timeout_while(open(&self.work.state), END, |threads| {
-                !threads.running.is_empty()
+                threads.running.values().any(|(_, under)| under.is_some())
             });
         // A session opened meanwhile keeps its reviewer.
         if !open(&self.work.state).closed {
@@ -285,7 +286,12 @@ impl Host {
     }
 
     fn open(&self) {
-        open(&self.work.state).closed = false;
+        let mut threads = open(&self.work.state);
+        if threads.closed {
+            *open(&self.discovery) = Cancel::default();
+        }
+        threads.closed = false;
+        drop(threads);
         self.reviewers.open();
     }
 
@@ -305,11 +311,20 @@ impl Host {
     pub(crate) fn refresh(&self) {
         if self.reviewers.refresh() {
             self.moved();
-            self.chosen();
+            *open(&self.outages) = Outages::default();
+            if self.reviewers.automatic().is_none() {
+                self.chosen();
+            }
         }
         if self.reviewers.automatic().is_none() {
             *open(&self.outages) = Outages::default();
         }
+    }
+
+    /// A deliberate withdrawal is silent even when discovery has already
+    /// read the settings before the listener.
+    pub(crate) fn withdrawn(&self) {
+        *open(&self.outages) = Outages::default();
     }
 
     /// The user chose a reviewer, the same one it may be.
@@ -334,7 +349,15 @@ impl Host {
     }
 
     pub(crate) fn discover(&self) -> Result<Arc<Catalogue>, String> {
-        let catalogue = self.reviewers.discover()?;
+        let cancel = open(&self.discovery).clone();
+        self.scan(false, &cancel)
+    }
+
+    fn scan(&self, prompt: bool, cancel: &Cancel) -> Result<Arc<Catalogue>, String> {
+        let catalogue = self.reviewers.discover(prompt, cancel)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Discovery cancelled.".into());
+        }
         let check: Vec<_> = open(&self.failed)
             .iter()
             .filter(|(_, f)| f.until.is_none())
@@ -355,49 +378,44 @@ impl Host {
     }
 
     pub(crate) fn pick(&self, catalogue: &Catalogue, context: &Context, now: Instant) -> Pick {
-        self.pick_for(catalogue, context, now, None)
-    }
-
-    /// The request admitted for a trial can take its answer while
-    /// everyone else still sees the reviewer as paused.
-    fn pick_for(
-        &self,
-        catalogue: &Catalogue,
-        context: &Context,
-        now: Instant,
-        settling: Option<&Pin>,
-    ) -> Pick {
         let previous = open(&self.outages).last(context).cloned();
         let failures = open(&self.failed);
-        let active = |pin: &Pin, f: &Failed| {
-            !(f.trying && settling == Some(pin)) && f.until.is_none_or(|until| now < until)
-        };
+        let active = |f: &Failed| f.until.is_none_or(|until| now < until);
         // A rate-limited endpoint may also stop listing its models.
-        let limited = previous.as_ref().is_some_and(|pin| {
+        let stopped = previous.as_ref().and_then(|pin| {
             failures
                 .get(pin)
-                .is_some_and(|f| active(pin, f) && f.why.failure == Failure::Limited)
+                .filter(|f| {
+                    active(f) && matches!(f.why.failure, Failure::Unavailable | Failure::Limited)
+                })
+                .filter(|_| {
+                    !catalogue
+                        .candidates
+                        .iter()
+                        .any(|c| c.local && c.pin == *pin)
+                })
+                .map(|f| f.why.failure)
         });
         catalogue.pick(context, |pin| {
-            if limited
+            if stopped.is_some()
                 && !catalogue
                     .candidates
                     .iter()
                     .any(|c| c.local && c.pin == *pin)
             {
-                return Some(Failure::Limited);
+                return stopped;
             }
             if failures.iter().any(|(p, f)| {
                 p.route == pin.route
                     && p.account == pin.account
                     && f.why.failure == Failure::Limited
-                    && active(p, f)
+                    && active(f)
             }) {
                 return Some(Failure::Limited);
             }
             failures
                 .get(pin)
-                .filter(|f| active(pin, f))
+                .filter(|f| active(f))
                 .map(|f| f.why.failure)
         })
     }
@@ -420,13 +438,15 @@ impl Host {
     fn prepare(self: &Arc<Self>, context: Context) {
         let (host, cancel) = (Arc::clone(self), Cancel::default());
         self.spawn("review-prepare", cancel.clone(), move || {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
             host.refresh();
             let selected = if host.reviewers.automatic().is_some() {
-                if !has_recommendations() || host.scanning.swap(true, Ordering::SeqCst) {
+                if !has_recommendations() || cancel.load(Ordering::SeqCst) {
                     return;
                 }
-                let catalogue = host.discover();
-                host.scanning.store(false, Ordering::SeqCst);
+                let catalogue = host.scan(true, &cancel);
                 let Ok(catalogue) = catalogue else { return };
                 let pick = host.pick(&catalogue, &context, Instant::now());
                 host.outage(&context, pick.pin.as_ref(), false);
@@ -434,7 +454,7 @@ impl Host {
             } else {
                 host.reviewers.selected()
             };
-            if let Some(pin) = selected {
+            if let Some(pin) = selected.filter(|_| !cancel.load(Ordering::SeqCst)) {
                 host.reviewers.prepare(&pin, &cancel);
             }
         });
@@ -752,11 +772,17 @@ impl Desk {
         let Some(host) = &self.host else {
             return (None, false);
         };
-        self.choice=host.reviewers.choice();
+        self.choice = host.reviewers.choice();
         let Some(catalogue) = host.reviewers.automatic() else {
             return (host.reviewers.selected(), false);
         };
-        let pin = host.pick_for(&catalogue, &self.context, now, settling).pin;
+        if let Some(pin) = settling {
+            return (Some(pin.clone()), false);
+        }
+        if catalogue.pending {
+            return (None, false);
+        }
+        let pin = host.pick(&catalogue, &self.context, now).pin;
         let (_, news) = host.outage(&self.context, pin.as_ref(), true);
         (pin, news)
     }
@@ -1232,7 +1258,7 @@ pub(crate) mod tests {
         let (mut desk, _woken) = desk(&host);
         let now = Instant::now();
         let mut consult = |n| {
-            let pin = desk.selected(Instant::now(),None).0.unwrap();
+            let pin = desk.selected(Instant::now(), None).0.unwrap();
             let running = started(desk.consult(pin, question(n), now + LONG, now, false));
             (running, done(&desk).1)
         };

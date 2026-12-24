@@ -526,6 +526,13 @@ impl Report {
     fn line(&mut self, previous: Option<&str>, text: &str, requested: &str) -> Result<(), String> {
         let text = text.trim();
         let lower = text.to_ascii_lowercase();
+        if (lower.starts_with("error")
+            || lower.contains(" error ")
+            || lower.starts_with("warning:"))
+            && crate::reviewer::quota(text)
+        {
+            return Err(crate::reviewer::QUOTA.into());
+        }
         if lower.starts_with("model rerouted:")
             || (lower.starts_with("warning:") && lower.contains("as a fallback"))
         {
@@ -694,6 +701,16 @@ impl Runner for CodexJudge {
 mod tests {
     use super::*;
     use std::borrow::Cow;
+
+    #[test]
+    fn reviewer_reports_quota_without_echoing_provider_output() {
+        let error = Report::default()
+            .line(None, "ERROR: You've hit your usage limit.", "demo")
+            .unwrap_err();
+        let why = crate::reviewer::AskUser::from(error);
+        assert_eq!(why.failure, crate::reviewer::Failure::Limited);
+        assert_eq!(why.reason, crate::reviewer::QUOTA);
+    }
 
     #[test]
     fn reviewer_rejects_reroute_events_even_with_a_matching_header() {

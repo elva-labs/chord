@@ -54,6 +54,17 @@ pub(crate) struct Machine {
     pub managed: fn(&HashMap<String, String>) -> bool,
 }
 
+fn matches_window(m: &str, model: &str, entries: &[crate::models::ModelEntry]) -> bool {
+    m.eq_ignore_ascii_case(model)
+        || entries.iter().any(|entry| {
+            entry.label.eq_ignore_ascii_case(m)
+                && (entry.id.as_ref() == model
+                    || model
+                        .split('-')
+                        .any(|part| part.eq_ignore_ascii_case(&entry.id)))
+        })
+}
+
 impl Machine {
     fn settings(&self) -> Settings {
         self.settings.load().settings
@@ -87,14 +98,20 @@ impl Machine {
 
     fn identity(&self, settings: &Settings, pin: &Pin) -> Option<String> {
         if self.keeps(pin) {
-            // The pool key includes the requested model. Consent belongs
-            // to the login shared by all models in the group.
-            let mut group = pin.clone();
-            group.model.clear();
-            return self
-                .key(settings, &group)
-                .ok()
-                .map(|key| format!("{key:02x?}"));
+            return self.reviewers(settings, |m| {
+                let mut group = pin.clone();
+                group.model.clear();
+                let place = Path::new("scratch");
+                m.harnesses
+                    .isolated(
+                        &group,
+                        place,
+                        place,
+                        &question(Instant::now() + Duration::from_secs(5), None),
+                    )
+                    .ok()
+                    .and_then(|prepared| prepared.identity())
+            });
         }
         self.reviewers(settings, |m| {
             if Services::has(&pin.route) {
@@ -130,7 +147,9 @@ impl Machine {
                 windows.iter().any(|w| {
                     (w.percent >= 100. || w.severity == Some(LimitSeverity::Reached))
                         && w.resets_at.is_none_or(|at| at > now)
-                        && w.model.as_ref().is_none_or(|m| m == *model)
+                        && w.model
+                            .as_ref()
+                            .is_none_or(|m| matches_window(m, model, &h.describe().models))
                 })
             })
             .cloned()
@@ -205,11 +224,13 @@ struct Chosen {
     hosted: Vec<Value>,
     accounts: crate::settings::Accounts,
     services: BTreeMap<String, Service>,
+    routes: Vec<(String, Option<String>)>,
 }
 
 impl Chosen {
-    fn of(settings: Settings) -> Self {
+    fn of(settings: Settings, machine: &Machine) -> Self {
         Self {
+            routes: machine.registry.snapshot().signature(),
             automatic: matches!(Choice::of(&settings), Choice::Automatic),
             hosted: settings.reviewer_hosted,
             accounts: settings.accounts,
@@ -225,7 +246,8 @@ pub(crate) struct Here {
     tidying: Arc<AtomicBool>,
     chosen: Mutex<Chosen>,
     catalogue: Mutex<Arc<Catalogue>>,
-    discovering: Mutex<()>,
+    /// Completion time, full settings scan, and selection generation.
+    discovering: Mutex<Option<(Instant, bool, u64)>>,
     /// How often `chosen` became another. The settings count what they
     /// announce themselves; a file changed under them is seen here.
     changes: AtomicU64,
@@ -243,10 +265,13 @@ impl Here {
         let machine = Arc::new(machine);
         let starting = Arc::clone(&machine);
         Arc::new(Self {
-            chosen: Mutex::new(Chosen::of(machine.settings())),
+            chosen: Mutex::new(Chosen::of(machine.settings(), &machine)),
             changes: AtomicU64::new(0),
             reading: Mutex::default(),
-            catalogue: Mutex::default(),
+            catalogue: Mutex::new(Arc::new(Catalogue {
+                pending: true,
+                ..Default::default()
+            })),
             discovering: Mutex::default(),
             machine,
             pool: Arc::new(Pool::new(
@@ -260,12 +285,15 @@ impl Here {
     /// Reads the settings into memory, and says whether who reviews changed.
     fn read(&self) -> bool {
         let _reading = open(&self.reading);
-        let now = Chosen::of(self.machine.settings());
+        let now = Chosen::of(self.machine.settings(), &self.machine);
         let mut chosen = open(&self.chosen);
         let changed = *chosen != now;
         if changed {
             self.changes.fetch_add(1, Ordering::SeqCst);
-            *open(&self.catalogue) = Arc::default();
+            *open(&self.catalogue) = Arc::new(Catalogue {
+                pending: true,
+                ..Default::default()
+            });
         }
         *chosen = now;
         changed
@@ -289,8 +317,9 @@ impl Here {
         }
         if c.local {
             return deadline.is_none_or(|at| {
-                self.machine
-                    .reviewers(settings, |m| m.services.still_local(pin, at))
+                self.machine.reviewers(settings, |m| {
+                    m.services.still_local(pin, at, c.score.digest)
+                })
             });
         }
         settings.reviewer_hosted.contains(&serde_json::json!(Grant {
@@ -353,12 +382,49 @@ impl Reviewers for Here {
             .then(|| open(&self.catalogue).clone())
     }
 
-    fn discover(&self) -> Result<Arc<Catalogue>, String> {
-        let _scan = open(&self.discovering);
+    fn discover(&self, prompt: bool, cancel: &Cancel) -> Result<Arc<Catalogue>, String> {
+        use crate::reviewer::automatic::wanted;
+        let requested = Instant::now();
+        // One scan owns the guard until publication. A waiter shares
+        // its result only while it covers the requested settings.
+        let mut scan = open(&self.discovering);
+        let check = || {
+            if cancel.load(Ordering::SeqCst) {
+                Err("Discovery cancelled.")
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        self.read();
+        let generation = self.choice();
+        if scan.is_some_and(|(at, full, version)| {
+            generation == version
+                && (full || prompt)
+                && (at >= requested || prompt && at.elapsed() < Duration::from_secs(10))
+        }) {
+            return Ok(open(&self.catalogue).clone());
+        }
         let settings = self.machine.settings();
-        let routes = self.machine.reviewers(&settings, |m| m.routes());
+        let mut expected = Chosen::of(settings.clone(), &self.machine);
+        let routes = self.machine.reviewers(&settings, |m| {
+            let mut routes = m.harnesses.scan(cancel, |route, account| {
+                !prompt
+                    || wanted(route)
+                        && settings
+                            .reviewer_hosted
+                            .iter()
+                            .any(|g| g["route"] == route && g["account"].as_str() == account)
+            });
+            if !prompt || wanted("ollama") {
+                routes.extend(m.services.scan(cancel, prompt));
+            }
+            routes
+        });
+        check()?;
         let mut catalogue = Catalogue::default();
         for route in routes {
+            check()?;
             let pin = Pin {
                 route: route.route.clone(),
                 account: route.account.clone(),
@@ -387,12 +453,18 @@ impl Reviewers for Here {
                 let Ok(g) = serde_json::from_value::<Grant>((*v).clone()) else {
                     return true;
                 };
-                catalogue
+                !catalogue
                     .groups
                     .iter()
-                    .any(|group| group.grant.as_ref() == Some(&g))
+                    .filter_map(|group| group.grant.as_ref())
+                    .any(|other| {
+                        other.route == g.route
+                            && other.account == g.account
+                            && other.identity != g.identity
+                    })
             })
             .collect();
+        check()?;
         if grants.len() != settings.reviewer_hosted.len() {
             self.machine.settings.update(&mut |now, _| {
                 if now.reviewer_hosted != settings.reviewer_hosted {
@@ -402,20 +474,34 @@ impl Reviewers for Here {
             })?;
         }
         let _reading = open(&self.reading);
-        let now = Chosen::of(self.machine.settings());
-        let mut expected = Chosen::of(settings.clone());
+        let now = Chosen::of(self.machine.settings(), &self.machine);
         expected.hosted = grants.into_iter().cloned().collect();
-        if now != expected {
+        if now != expected
+            || (generation != self.choice() && expected.hosted == settings.reviewer_hosted)
+        {
             return Err("Reviewer settings changed during discovery.".into());
         }
         let catalogue = Arc::new(catalogue);
         let mut chosen = open(&self.chosen);
+        check()?;
+        if *chosen != now {
+            self.changes.fetch_add(1, Ordering::SeqCst);
+        }
         *chosen = now;
         *open(&self.catalogue) = catalogue.clone();
+        *scan = Some((Instant::now(), !prompt, self.choice()));
         Ok(catalogue)
     }
 
     fn signed_in(&self, route: &str) {
+        {
+            let _reading = open(&self.reading);
+            self.changes.fetch_add(1, Ordering::SeqCst);
+            *open(&self.catalogue) = Arc::new(Catalogue {
+                pending: true,
+                ..Default::default()
+            });
+        }
         let settings = self.machine.settings();
         let mut grants = settings.reviewer_hosted.clone();
         grants.retain(|v| {
@@ -431,7 +517,9 @@ impl Reviewers for Here {
                 model: String::new(),
                 binding: None,
             };
-            self.machine.identity(&settings, &group).as_ref() == Some(&g.identity)
+            self.machine
+                .identity(&settings, &group)
+                .is_none_or(|id| id == g.identity)
         });
         if grants != settings.reviewer_hosted {
             // Discovery and the worker also check the identity if a
@@ -458,6 +546,9 @@ impl Reviewers for Here {
 
     fn prepare(&self, pin: &Pin, cancel: &Cancel) {
         // What keeps an agent from starting is said by the review it fails.
+        if cancel.load(Ordering::SeqCst) {
+            return;
+        }
         if let Some(key) = Some(pin)
             .filter(|pin| self.machine.keeps(pin))
             .and_then(|pin| self.machine.key(&self.machine.settings(), pin).ok())
@@ -469,7 +560,7 @@ impl Reviewers for Here {
 
     fn standing(&self, pin: &Pin) -> Result<String, AskUser> {
         let settings = self.machine.settings();
-        if settings.reviewer_automatic
+        if matches!(Choice::of(&settings), Choice::Automatic)
             && !self
                 .machine
                 .limited(

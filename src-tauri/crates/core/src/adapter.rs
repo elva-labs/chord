@@ -20,6 +20,7 @@ use crate::claude_harness::CLAUDE_CODE_HARNESS;
 use crate::claude_judge::{catalogue as claude_catalogue, CLAUDE_CODE_JUDGE};
 use crate::cmd_shim;
 use crate::codex_harness::CODEX_HARNESS;
+use crate::codex_models::{catalogue as codex_catalogue, CodexModels};
 use crate::env::find_on_path;
 
 /// What an agent can and cannot do. Be honest here: a pane greys itself out
@@ -1011,7 +1012,11 @@ pub trait Harness: Send + Sync {
     }
 
     /// Exact invocation ids, including those outside the goal judge's shortlist.
-    fn reviewer_models(&self, ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
+    fn reviewer_models(
+        &self,
+        ctx: &crate::models::ModelsCtx,
+        _cancel: &crate::short_lived::Cancel,
+    ) -> Result<Vec<String>, String> {
         Ok(self
             .models()
             .ok_or("no model catalogue")?
@@ -1857,8 +1862,12 @@ impl Harness for ClaudeCode {
         Some(&CLAUDE_CODE_JUDGE)
     }
 
-    fn reviewer_models(&self, ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
-        claude_catalogue(ctx)
+    fn reviewer_models(
+        &self,
+        ctx: &crate::models::ModelsCtx,
+        cancel: &crate::short_lived::Cancel,
+    ) -> Result<Vec<String>, String> {
+        claude_catalogue(ctx, cancel)
     }
 
     fn reviewer_login_vars(&self) -> &[&str] {
@@ -1869,9 +1878,37 @@ impl Harness for ClaudeCode {
         let dir = crate::account::harness_dir(&CLAUDE_CODE_HARNESS, ctx.home, None, ctx.vars);
         let state = read_json(&claude_state(ctx.home, ctx.vars));
         let account = &state["oauthAccount"];
+        let destination: std::collections::BTreeMap<_, _> = ctx
+            .vars
+            .iter()
+            .filter(|(k, _)| {
+                let key = k.to_ascii_uppercase();
+                [
+                    "ANTHROPIC_",
+                    "CLAUDE_CODE_",
+                    "AWS_",
+                    "GOOGLE_",
+                    "GCLOUD_",
+                    "CLOUDSDK_",
+                    "ALL_PROXY",
+                    "CLOUD_ML_",
+                    "VERTEX_",
+                    "AZURE_",
+                    "BEDROCK_",
+                    "HTTPS_PROXY",
+                    "HTTP_PROXY",
+                    "NO_PROXY",
+                    "GCP_",
+                    "FOUNDRY_",
+                ]
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+            })
+            .collect();
         serde_json::json!({
             "account":account["accountUuid"],
             "organization":account["organizationUuid"],
+            "destination":destination,
             "email":account["emailAddress"],
             "settings":std::fs::read_to_string(dir.join("settings.json")).ok(),
         })
@@ -2071,6 +2108,18 @@ fn own_default<'a>(ctx: &LaunchCtx<'a>) -> LaunchCtx<'a> {
     }
 }
 
+/// A change detector only. These claims are not authenticated.
+fn reviewer_member(token: &serde_json::Value) -> Option<String> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let body = token.as_str()?.split('.').nth(1)?;
+    let claims: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).ok()?).ok()?;
+    let auth = &claims["https://api.openai.com/auth"];
+    ["chatgpt_user_id", "user_id"]
+        .into_iter()
+        .find_map(|k| auth[k].as_str().filter(|s| !s.is_empty()).map(String::from))
+}
+
 impl Harness for Codex {
     fn carry(&self) -> Option<&dyn crate::carry::Carry> {
         Some(self)
@@ -2084,6 +2133,18 @@ impl Harness for Codex {
         Some(&crate::codex_judge::CODEX_JUDGE)
     }
 
+    fn reviewer_models(
+        &self,
+        ctx: &crate::models::ModelsCtx,
+        cancel: &crate::short_lived::Cancel,
+    ) -> Result<Vec<String>, String> {
+        Ok(codex_catalogue(ctx, Some(cancel.clone()))?
+            .models
+            .into_iter()
+            .map(|m| m.value)
+            .collect())
+    }
+
     fn reviewer_login_vars(&self) -> &[&str] {
         &["OPENAI_API_KEY", "CODEX_API_KEY"]
     }
@@ -2095,15 +2156,16 @@ impl Harness for Codex {
             "mode":login["auth_mode"],
             "key":login["OPENAI_API_KEY"],
             "account":login["tokens"]["account_id"],
+            "member":reviewer_member(&login["tokens"]["id_token"]),
             "settings":std::fs::read_to_string(dir.join("config.toml")).ok(),
         })
     }
 
     fn reviewer_account(&self, ctx: &AccountCtx<'_>) -> Option<serde_json::Value> {
         let login = self.reviewer_login(ctx);
-        let identified = ["account", "key"]
-            .into_iter()
-            .any(|at| login[at].as_str().is_some_and(|id| !id.is_empty()));
+        let identified = login["key"].as_str().is_some_and(|key| !key.is_empty())
+            || (login["member"].is_string()
+                && login["account"].as_str().is_some_and(|id| !id.is_empty()));
         let supplied = self
             .reviewer_login_vars()
             .iter()
@@ -2155,7 +2217,7 @@ impl Harness for Codex {
     }
 
     fn models(&self) -> Option<&dyn crate::models::Models> {
-        Some(&crate::codex_models::CodexModels)
+        Some(&CodexModels)
     }
 
     fn profiles(&self) -> Option<&dyn crate::profiles::Profiles> {

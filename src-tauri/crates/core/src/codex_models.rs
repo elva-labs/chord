@@ -26,13 +26,20 @@ pub struct CodexModels;
 
 impl crate::models::Models for CodexModels {
     fn read(&self, ctx: &crate::models::ModelsCtx<'_>) -> Result<ModelCatalog, String> {
-        let home = ctx.home.ok_or("there is no home folder")?;
-        let config_dir = ctx
-            .config_dir
-            .filter(|dir| !dir.trim().is_empty())
-            .map(|dir| crate::account::expand(home, dir));
-        read(ctx.env, config_dir.as_deref(), ctx.project)
+        catalogue(ctx, None)
     }
+}
+
+pub(crate) fn catalogue(
+    ctx: &crate::models::ModelsCtx<'_>,
+    cancel: Option<crate::short_lived::Cancel>,
+) -> Result<ModelCatalog, String> {
+    let home = ctx.home.ok_or("there is no home folder")?;
+    let config_dir = ctx
+        .config_dir
+        .filter(|dir| !dir.trim().is_empty())
+        .map(|dir| crate::account::expand(home, dir));
+    read_until(ctx.env, config_dir.as_deref(), ctx.project, cancel)
 }
 
 /// Codex's models for the account whose home is `config_dir`, or Codex's
@@ -43,7 +50,17 @@ pub fn read(
     config_dir: Option<&Path>,
     project: &Path,
 ) -> Result<ModelCatalog, String> {
-    let mut server = AppServer::start(env, config_dir, project, Instant::now() + READ_WAIT)?;
+    read_until(env, config_dir, project, None)
+}
+
+fn read_until(
+    env: &HashMap<String, String>,
+    config_dir: Option<&Path>,
+    project: &Path,
+    cancel: Option<crate::short_lived::Cancel>,
+) -> Result<ModelCatalog, String> {
+    let mut server =
+        AppServer::start_until(env, config_dir, project, Instant::now() + READ_WAIT, cancel)?;
     server.introduce()?;
     catalog_of(&mut server)
 }

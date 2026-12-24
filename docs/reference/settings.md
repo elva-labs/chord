@@ -1115,8 +1115,11 @@ They belong to the machine and do not sync through the Chord account. A session 
 ### Choosing a reviewer
 
 Rules only is the default. Chord asks you about commands the rules cannot
-settle. Automatic (`reviewerAutomatic` set to true) chooses among exact
-models recommended on their particular routes. The recommendation expires
+settle. Automatic chooses among exact models recommended on their particular
+routes. Chord matches local Ollama models by service kind, model id and
+digest. Rebuilding a model under the same tag invalidates that match.
+Chord cannot verify where OpenCode runs a model, so even a profile with
+only local models needs hosted permission. The recommendation expires
 when the review policy or command rules change. No model is recommended
 yet, so Automatic uses rules alone without a warning.
 
@@ -1127,19 +1130,25 @@ Within each group it prefers lower measured latency, then lower cost,
 then orders by route, account and model id. The choice holds through
 the turn while settings, logins and availability stay the same.
 A reviewer waiting after a failure is unavailable. Reaching a hosted
-quota stops the search for a hosted reviewer.
+quota stops the search for a hosted reviewer, even when the account
+cannot list any models. An unexplained hosted failure also stops the
+search.
 
 Hosted accounts start disabled. Enabling one lets it receive the
 [review request](../integrated.md#the-reviewer-in-auto), including the
 command, paths and your latest request. The ordered list `reviewerHosted`
 binds each permission to the route, account and a digest identifying the
 login. Removing an account or changing the login removes its permission.
-The choice and permissions stay on the machine that runs the session.
+When Chord cannot identify a login, its permission stays listed as
+inactive until Chord can check it again. The choice and permissions
+stay on the machine that runs the session.
 
 A pin works even without a recommendation. It authorizes only the chosen
 reviewer and leaves the list of hosted permissions alone. A pin takes
-precedence over Automatic. With Automatic selected there is no pin, so
-versions that know only pins use rules alone.
+precedence over Automatic. Automatic sets `reviewerAutomatic` to true and
+`reviewer` to null. A version that knows only pins uses rules alone.
+When it rewrites the settings without a pin, the missing `reviewer`
+keeps the choice at Rules only. An unreadable pin also means Rules only.
 
 A pin in `reviewer` names a `route`, an `account` and an exact `model`.
 A harness route uses the harness id. A null account means the harness's

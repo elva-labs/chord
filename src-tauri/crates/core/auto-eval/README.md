@@ -60,7 +60,9 @@ review worker.
 
 No reviewer has a score yet. A recommendation needs a published report
 for one exact route and model revision with the shipping policy and rules
-versions, runner, hardware, and held-out split. Record the model id,
+versions, runner, hardware, and held-out split. For local Ollama record
+the service kind and full model digest alongside its tag. A machine's
+endpoint id does not identify a model revision. Record the model id,
 review p95 in milliseconds and mean metered microdollars per command.
 Report local compute and subscription quota separately. Unknown metered
 cost cannot establish the cost target.

@@ -2262,6 +2262,9 @@ fn parse_with(
             unused(&mut unread, field, "", "", reason, value);
         }
     }
+    // Older writers omit a cleared pin. Only an explicit null paired
+    // with the switch survives as Automatic.
+    settings.reviewer_automatic &= fields.get("reviewer") == Some(&Value::Null);
     settings.unread_entries = unread;
     Some(settings)
 }
@@ -2429,6 +2432,9 @@ fn for_file(settings: &Settings) -> Value {
             );
         }
         fields.remove("unreadEntries");
+        if settings.reviewer_automatic && settings.reviewer.is_none() {
+            fields.insert("reviewer".into(), Value::Null);
+        }
         let policies: Map<_, _> = settings
             .last_chosen
             .iter()
@@ -3122,6 +3128,9 @@ impl Store {
         }
         if announced.as_ref().is_none_or(|before| {
             before.reviewer != settings.reviewer
+                || before.reviewer_automatic != settings.reviewer_automatic
+                || before.reviewer_hosted != settings.reviewer_hosted
+                || before.accounts.list != settings.accounts.list
                 || before.reviewer_services != settings.reviewer_services
         }) {
             self.reviewer_choices.fetch_add(1, Ordering::SeqCst);

@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct Recommendation {
     route: &'static str,
     model: &'static str,
+    pub digest: Option<&'static str>,
     policy: u32,
     rules: u32,
     p95_ms: u32,
@@ -26,6 +27,10 @@ fn current(row: &Recommendation) -> bool {
 
 pub(crate) fn has_recommendations() -> bool {
     RECOMMENDED.iter().any(current)
+}
+
+pub(crate) fn wanted(route: &str) -> bool {
+    RECOMMENDED.iter().any(|r| current(r) && r.route == route)
 }
 
 fn badge(rows: &[Recommendation], route: &str, model: &str) -> Option<Recommendation> {
@@ -112,6 +117,7 @@ impl Grant {
 pub struct Change {
     pub choice: Option<Choice>,
     pub hosted: Option<Vec<Grant>>,
+    pub hosted_before: Option<Vec<Grant>>,
 }
 
 #[derive(Serialize)]
@@ -128,13 +134,14 @@ pub(crate) struct Candidate {
     pub pin: Pin,
     pub local: bool,
     order: Option<usize>,
-    score: Recommendation,
+    pub score: Recommendation,
     pub identity: String,
     limited: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Catalogue {
+    pub pending: bool,
     pub groups: Vec<Group>,
     pub candidates: Vec<Candidate>,
 }
@@ -164,7 +171,21 @@ impl Catalogue {
             .and_then(|g| hosted.iter().position(|v| *v == serde_json::json!(g)));
         let mut recommended = Vec::new();
         for model in &route.models {
-            let Some(score) = badge(rows, &route.route, model) else {
+            let score = if let Some(digests) = &route.ollama {
+                rows.iter().copied().find(|r| {
+                    current(r)
+                        && r.route == "ollama"
+                        && r.model == model
+                        && route.local_models.contains(model)
+                        && r.digest.is_some()
+                        && r.digest == digests.get(model).map(String::as_str)
+                })
+            } else if route.route.starts_with("service:") {
+                None
+            } else {
+                badge(rows, &route.route, model).filter(|r| r.digest.is_none())
+            };
+            let Some(score) = score else {
                 continue;
             };
             recommended.push(model.clone());
@@ -197,18 +218,34 @@ impl Catalogue {
     }
 
     pub fn pick(&self, context: &Context, paused: impl Fn(&Pin) -> Option<Failure>) -> Pick {
+        let hosted_tier = |route: &str, account: &Option<String>, order: usize| {
+            if *account == context.account && (context.account.is_some() || route == context.route)
+            {
+                2
+            } else {
+                3 + order
+            }
+        };
+        let blocked = self
+            .groups
+            .iter()
+            .filter_map(|g| {
+                let order = g.order?;
+                let failure = g.route.failure?;
+                matches!(failure, Failure::Limited | Failure::Unavailable).then(|| {
+                    (
+                        hosted_tier(&g.route.route, &g.route.account, order),
+                        failure,
+                    )
+                })
+            })
+            .min_by_key(|(tier, _)| *tier);
         let mut ranked = Vec::new();
         for c in &self.candidates {
             let tier = if c.local {
                 usize::from(c.pin.route != context.route)
             } else if let Some(order) = c.order {
-                let same = c.pin.account == context.account
-                    && (context.account.is_some() || c.pin.route == context.route);
-                if same {
-                    2
-                } else {
-                    3 + order
-                }
+                hosted_tier(&c.pin.route, &c.pin.account, order)
             } else {
                 continue;
             };
@@ -225,7 +262,16 @@ impl Catalogue {
             )
         });
         for (tier, c) in ranked {
-            let failure = paused(&c.pin);
+            let failure = blocked
+                .filter(|(first, _)| tier >= *first)
+                .map(|(_, why)| why)
+                .or_else(|| paused(&c.pin));
+            if !c.local && failure == Some(Failure::Unavailable) {
+                return Pick {
+                    pin: None,
+                    reason: "The hosted reviewer failed for an unknown reason.",
+                };
+            }
             if c.limited || failure == Some(Failure::Limited) {
                 if c.local {
                     continue;

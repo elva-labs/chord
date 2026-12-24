@@ -147,6 +147,9 @@ impl Session {
             match self.rpc.read(&line) {
                 Incoming::Answer { outcome, .. } => {
                     let result = outcome.map_err(|e| match e.code {
+                        _ if e.code == 429 || crate::reviewer::quota(&e.message) => {
+                            crate::reviewer::QUOTA.into()
+                        }
                         acp_rpc::AUTH_REQUIRED => "review agent requires sign-in".to_string(),
                         _ if method == "session/set_config_option"
                             || method == "session/set_model" =>
@@ -230,7 +233,11 @@ impl Session {
         deadline: Instant,
         cancel: Option<Cancel>,
     ) -> Result<(Self, Value), String> {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline
+            || cancel
+                .as_ref()
+                .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+        {
             return Err(gone(Gone::Late));
         }
         let mut session = Self {
@@ -323,9 +330,10 @@ pub(crate) fn discover(
     command: Command,
     cwd: &Path,
     deadline: Instant,
+    cancel: Option<Cancel>,
     list: &mut Vec<String>,
 ) -> Result<(), String> {
-    let (_session, data) = Session::start(command, cwd, deadline, None)?;
+    let (_session, data) = Session::start(command, cwd, deadline, cancel)?;
     models(&data, list);
     Ok(())
 }

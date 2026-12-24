@@ -93,6 +93,7 @@ impl Resolver for Here {
 /// The models a server lists, and those of them known to run here.
 #[derive(Default)]
 pub(super) struct Models {
+    pub digests: std::collections::HashMap<String, String>,
     pub all: Vec<String>,
     pub local: Vec<String>,
 }
@@ -112,9 +113,13 @@ struct Answer {
 }
 
 impl Api<'_> {
-    pub fn models(&self, deadline: Instant) -> Result<Models, AskUser> {
+    pub fn models(
+        &self,
+        deadline: Instant,
+        cancel: Option<crate::short_lived::Cancel>,
+    ) -> Result<Models, AskUser> {
         let path = if self.ollama { "api/tags" } else { "models" };
-        let (answer, key) = self.call(path, None, (deadline, None), LIST_MOST)?;
+        let (answer, key) = self.call(path, None, (deadline, cancel.as_ref()), LIST_MOST)?;
         // A server need not list its models. The user names them then.
         if !self.ollama && matches!(answer.status, 404 | 405 | 501) {
             return Ok(Models::default());
@@ -146,6 +151,17 @@ impl Api<'_> {
                 || model.ends_with(":cloud");
             if elsewhere {
                 remote.insert(model.to_owned());
+            }
+            if self.ollama {
+                let digest = entry["digest"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim_start_matches("sha256:");
+                if models.all.iter().any(|known| known == model) {
+                    models.digests.remove(model);
+                } else if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    models.digests.insert(model.into(), digest.into());
+                }
             }
             if !models.all.iter().any(|known| known == model) {
                 models.all.push(model.to_owned());
@@ -200,7 +216,7 @@ impl Api<'_> {
             .call(
                 path,
                 Some(&body),
-                (request.deadline, Some(request)),
+                (request.deadline, request.cancel.as_ref()),
                 ANSWER_MOST,
             )?
             .0
@@ -299,13 +315,17 @@ impl Api<'_> {
         &self,
         path: &str,
         body: Option<&Value>,
-        (deadline, review): (Instant, Option<&Request>),
+        (deadline, cancel): (Instant, Option<&crate::short_lived::Cancel>),
         most: u64,
     ) -> Result<(Answer, Option<Zeroizing<String>>), AskUser> {
+        let cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst));
+        if cancelled() {
+            return Err(AskUser::timed_out());
+        }
         let base = address(self.endpoint)?;
         let key = self.keys.key_for(self.endpoint, &origin(&base), deadline)?;
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || review.is_some_and(Request::is_over) {
+        if left.is_zero() || cancelled() {
             return Err(AskUser::timed_out());
         }
         let url = format!("{}/{path}", base.as_str().trim_end_matches('/'));
@@ -326,15 +346,22 @@ impl Api<'_> {
         std::thread::spawn(move || {
             let _ = sender.send(exchange(&asking, &url, body, authorization, most));
         });
-        let left = deadline.saturating_duration_since(Instant::now());
-        match answered.recv_timeout(left) {
-            Ok(answer) => Ok((answer?, key)),
-            Err(RecvTimeoutError::Timeout) => {
-                // Closes the connection, which ends the thread.
-                agent.shutdown();
-                Err(AskUser::timed_out())
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match answered.recv_timeout(left.min(Duration::from_millis(50))) {
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline && !cancelled() => {
+                    continue
+                }
+                Ok(answer) => return Ok((answer?, key)),
+                Err(RecvTimeoutError::Timeout) => {
+                    // Closes the connection, which ends the thread.
+                    agent.shutdown();
+                    return Err(AskUser::timed_out());
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("the endpoint could not be asked".into())
+                }
             }
-            Err(RecvTimeoutError::Disconnected) => Err("the endpoint could not be asked".into()),
         }
     }
 }

@@ -208,7 +208,11 @@ impl ShortLived {
         deadline: Instant,
         cancel: Option<Cancel>,
     ) -> Result<String, String> {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline
+            || cancel
+                .as_ref()
+                .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+        {
             return Err("probe timed out".into());
         }
         let mut process = Self::review(command, deadline, false, 1024 * 1024)?.cancelled_by(cancel);

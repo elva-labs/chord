@@ -70,10 +70,24 @@ reply {"jsonrpc":"2.0","id":@ID@,"result":{"stopReason":"end_turn","usage":{"tot
     }
 
     #[test]
+    fn reviewer_reports_quota_without_echoing_provider_output() {
+        let error = run(&format!(
+            r#"{SELECT}
+reply {{"jsonrpc":"2.0","id":@ID@,"error":{{"code":429,"message":"busy"}}}}"#
+        ))
+        .0
+        .err()
+        .unwrap();
+        let why = crate::reviewer::AskUser::from(error);
+        assert_eq!(why.failure, crate::reviewer::Failure::Limited);
+        assert_eq!(why.reason, crate::reviewer::QUOTA);
+    }
+
+    #[test]
     fn discovery_stops_before_prompt() {
         let dir = Scratch::new("review-list");
         let mut list = vec!["first".to_owned()];
-        discover(start(&dir, ""), &dir, deadline(), &mut list).unwrap();
+        discover(start(&dir, ""), &dir, deadline(), None, &mut list).unwrap();
         assert_eq!(list, ["first", "live"]);
         assert!(!fs::read_to_string(dir.join("stdin"))
             .unwrap()
