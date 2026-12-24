@@ -668,3 +668,131 @@ fn the_devices_are_read_once_for_all_notices() {
     }
     assert_eq!(listed(), before + 1);
 }
+
+#[test]
+fn apple_requires_the_signed_environment_and_a_hex_token() {
+    let b = with_sender();
+    let target = PushTarget::AppleSandbox;
+    let register =
+        |token: &str| maintain_for(&b.client, target, true, || Some(token.into()), || {});
+    assert_eq!(register("ab").unwrap(), Registration::Unsupported);
+    b.desk
+        .server
+        .state()
+        .notifications
+        .as_mut()
+        .unwrap()
+        .senders
+        .push(PushSender {
+            provider: PushProvider::Apns,
+            environment: PushEnvironment::Sandbox,
+            address_versions: vec![APNS_DEVICE_TOKEN],
+        });
+    assert_eq!(
+        settings_for(&b.client, None, PushTarget::AppleProduction).unwrap()["unsupported"],
+        true
+    );
+    assert_eq!(
+        settings_for(&b.client, None, target).unwrap()["unsupported"],
+        false
+    );
+    assert!(register("abc").is_err());
+    assert!(matches!(register("abcd"), Ok(Registration::RefreshIn(_))));
+    register("012345").unwrap();
+    let address = b.desk.server.state().registrations[&b.device].clone();
+    assert_eq!(address.provider, PushProvider::Apns);
+    assert_eq!(address.environment, PushEnvironment::Sandbox);
+    assert_eq!(address.address, "012345");
+    maintain_for(&b.client, target, false, || panic!(), || {}).unwrap();
+    assert!(b.desk.server.state().registrations.is_empty());
+}
+
+#[test]
+fn apple_can_display_before_the_app_has_a_receipt() {
+    let b = ready();
+    let e = event(&b, 13);
+    assert_eq!(destination(&b.client, e.id), "expired");
+    assert_eq!(
+        apple_destination(&b.client, e.id)["token"],
+        "private session"
+    );
+    b.desk.server.state().offline = true;
+    assert!(receive(&b.client, None).waiting.is_none());
+    b.desk.server.state().offline = false;
+    assert_eq!(receive(&b.client, None).waiting, Some(vec![e.id]));
+    b.desk.server.state().events.remove(&e.id);
+    assert_eq!(receive(&b.client, None).waiting, Some(vec![]));
+    assert_eq!(apple_destination(&b.client, e.id), "expired");
+}
+
+#[test]
+fn periodic_apple_checks_only_list_until_a_new_event_arrives() {
+    let b = ready();
+    let first = event(&b, 13);
+    receive(&b.client, None);
+    b.desk.server.state().calls.clear();
+    assert_eq!(
+        apple_delivery(&b.client, None, true).waiting,
+        Some(vec![first.id])
+    );
+    {
+        let server = b.desk.server.state();
+        assert_eq!(server.calls.len(), 1);
+        assert_eq!(server.calls[0].1, "notifications");
+    }
+    let next = event(&b, 14);
+    b.desk.server.state().events.remove(&first.id);
+    let changed = apple_delivery(&b.client, None, true);
+    assert_eq!(changed.waiting, Some(vec![next.id]));
+    assert!(changed.cancel.contains(&first.id));
+    b.desk.server.state().events.remove(&next.id);
+    assert!(apple_delivery(&b.client, None, true)
+        .cancel
+        .contains(&next.id));
+}
+
+#[test]
+fn an_iphone_shows_no_notice_of_a_message_that_was_not_sent() {
+    let b = ready();
+    not_sent(&b, 14, "session", Why::Refused);
+    let woken = apple_delivery(&b.client, Some(id(14)), false);
+    assert!(woken.show.is_none() && woken.cancel.contains(&id(14)));
+    // One that iOS showed while the app was closed goes at the next check.
+    not_sent(&b, 15, "session", Why::Refused);
+    let checked = apple_delivery(&b.client, None, false);
+    assert!(checked.show.is_none() && checked.cancel.contains(&id(15)));
+    assert_eq!(checked.waiting, Some(vec![]));
+}
+
+#[test]
+fn an_unreachable_apple_event_can_sound_unless_known_over_or_off() {
+    let b = ready();
+    let e = event(&b, 13);
+    b.desk.server.state().events.remove(&e.id);
+    receive(&b.client, Some(e.id));
+    choices(&b, json!({"on":true,"finished":false}));
+    b.desk.server.state().offline = true;
+    assert!(apple_delivery(&b.client, Some(e.id), false).show.is_none());
+    assert!(apple_delivery(&b.client, Some(id(14)), false)
+        .show
+        .is_some());
+    choices(&b, json!({"on":false}));
+    assert!(apple_delivery(&b.client, Some(id(15)), false)
+        .show
+        .is_none());
+}
+
+#[test]
+fn apple_retry_keeps_known_mutes_and_the_visible_request_silent() {
+    let b = ready();
+    let e = event(&b, 9);
+    receive(&b.client, None);
+    choices(&b, json!({"on":true,"finished":false}));
+    b.desk.server.state().offline = true;
+    let mut delivery = apple_delivery(&b.client, Some(e.id), false);
+    assert!(delivery.retry && delivery.show.is_some());
+    delivery.suppress_visible(|_, token, _| token == "private session");
+    assert!(delivery.show.is_none());
+    choices(&b, json!({"on":true,"question":false}));
+    assert!(apple_delivery(&b.client, Some(e.id), false).show.is_none());
+}

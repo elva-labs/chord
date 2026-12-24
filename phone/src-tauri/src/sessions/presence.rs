@@ -100,7 +100,7 @@ impl Presence {
         (state.front.as_ref()).is_some_and(|(of, front)| of == device && front == token)
     }
 
-    #[cfg(any(test, target_os = "android"))]
+    #[cfg(any(test, target_os = "android", target_os = "ios"))]
     pub fn visible(&self, device: &str, token: &str, alert: &Alert) -> bool {
         self.0.lock().unwrap().view.as_ref().is_some_and(|v| {
             v.matches(device, token) && v.alert.as_ref() == Some(alert) && v.open.live()

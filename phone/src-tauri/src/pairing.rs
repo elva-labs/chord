@@ -274,6 +274,18 @@ impl State {
     }
 }
 
+#[cfg(target_os = "ios")]
+use chord_link::account_inbox::apple_destination as destination;
+#[cfg(not(target_os = "ios"))]
+use chord_link::account_inbox::destination;
+
+fn push_target() -> chord_link::account_inbox::PushTarget {
+    #[cfg(target_os = "ios")]
+    return crate::ios::notices::target();
+    #[cfg(not(target_os = "ios"))]
+    chord_link::account_inbox::PushTarget::Firebase
+}
+
 impl Pairing {
     pub fn new(told: Told, follower: Arc<dyn Follower>, timing: Timing) -> Self {
         Pairing {
@@ -381,12 +393,13 @@ impl Pairing {
                 let id = event
                     .parse()
                     .map_err(|_| Failure::new("Invalid notification."))?;
-                return Ok(chord_link::account_inbox::destination(&account.client, id));
+                return Ok(destination(&account.client, id));
             }
             #[cfg(target_os = "android")]
             let changed = save.is_some();
-            let result = chord_link::account_inbox::settings(&account.client, save)
-                .map_err(|_| Failure::new("Could not load notifications."))?;
+            let result =
+                chord_link::account_inbox::settings_for(&account.client, save, push_target())
+                    .map_err(|_| Failure::new("Could not load notifications."))?;
             #[cfg(target_os = "android")]
             if changed && !result.is_null() {
                 crate::background_android::registration();
@@ -422,7 +435,9 @@ impl Pairing {
             });
             // Choices that could not be read are left out, apart from null,
             // which says the service has none.
-            if let Ok(choices) = chord_link::account_inbox::settings(&account.client, None) {
+            if let Ok(choices) =
+                chord_link::account_inbox::settings_for(&account.client, None, push_target())
+            {
                 settings["notifications"] = choices;
             }
             Ok(settings)

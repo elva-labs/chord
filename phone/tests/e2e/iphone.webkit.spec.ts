@@ -118,14 +118,52 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("Settings says what an iPhone has and offers no notifications", async ({ page }) => {
+test("Settings says what an iPhone has and offers notifications", async ({ page }) => {
   await open(page, signedIn());
   await page.getByTestId("settings-button").click();
   const settings = page.getByTestId("settings");
   await expect(settings).toContainText("Its key is kept in the iPhone keychain.");
   await expect(settings).toContainText(/for iPhone\./);
   await expect(settings).not.toContainText("Android");
-  await expect(page.getByTestId("settings-notifications")).toHaveCount(0);
+  await page.getByTestId("settings-notifications").click();
+  await expect(page.getByTestId("notifications")).toContainText("A session needs you");
+});
+
+test("one permission follows opt-in and the phone keeps its choices across a refusal", async ({ page }) => {
+  await open(page, signedIn({
+    system: { enabled: false, blocked: [], services: true },
+    accountSettings: { ...ACCOUNT, notifications: { choices: { on: false, machines: [], projects: {} }, projects: [] } },
+  }));
+  await page.getByTestId("settings-button").click();
+  await page.getByTestId("settings-notifications").click();
+  await expect(page.getByText("When a session needs you")).toBeVisible();
+  await expect(page.locator("body")).not.toHaveAttribute("data-prompt", "requested");
+  await page.getByTestId("notification-enable").click();
+  await expect(page.locator("body")).toHaveAttribute("data-prompt", "requested");
+  await expect(page.getByTestId("notification-blocked")).toHaveCount(1);
+  await page.getByText("Open Settings", { exact: true }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-channel", "");
+  await page.evaluate(() => (window.ChordSystem as unknown as { notices(on: boolean, id: string): void }).notices(true, ""));
+  await expect(page.getByTestId("notification-blocked")).toHaveCount(0);
+  for (const name of ["Questions", "Permissions", "Finished turns"])
+    await expect(page.getByRole("switch", { name })).toBeChecked();
+});
+
+test("a cold notification tap survives a cancelled unlock", async ({ page }) => {
+  await open(page, signedIn({ gate: "locked", unlocks: ["cancelled"], resolutions: [{
+    machine: STUDIO, token: "relay", request: null, title: "Relay", project: null, name: null,
+  }] }));
+  await expect(page.getByTestId("locked")).toBeVisible();
+  await expect(page.getByTestId("conversation-title")).toHaveCount(0);
+  expect(await page.evaluate(() => window.ChordSystem?.pendingNotice?.())).toBe("opaque");
+  await page.getByTestId("unlock").click();
+  await expect(page.getByTestId("conversation-title")).toContainText("Bound the relay");
+  await expect.poll(() => page.evaluate(() => window.ChordSystem?.pendingNotice?.())).toBe("");
+  expect(await page.evaluate(() => {
+    const bridge = window.ChordSystem as unknown as { notices(on: boolean, id: string): void };
+    bridge.notices(true, "opaque");
+    return window.ChordSystem?.pendingNotice?.();
+  })).toBe("");
 });
 
 test("on its side, the phone's name is typed over the keyboard", async ({ page }) => {

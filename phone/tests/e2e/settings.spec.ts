@@ -202,9 +202,7 @@ for (const mode of ['light', 'dark'] as const) {
     await page.getByTestId('settings-button').click();
     await expect(page.getByTestId('settings-avatar').locator('img')).toBeVisible();
     await expect(page.getByTestId('rename-phone')).toContainText('Sample Pixel');
-    // The iPhone app offers no notifications.
-    if (onIphone(page)) await expect(page.getByTestId('settings-notifications')).toHaveCount(0);
-    else await expect(page.getByTestId('settings-notifications')).toContainText('On');
+    await expect(page.getByTestId('settings-notifications')).toContainText('On');
     const first = await places(page);
     await shot(page, `settings-known-${mode}`);
     await answerSettings(page);
@@ -222,12 +220,12 @@ for (const mode of ['light', 'dark'] as const) {
     await page.getByTestId('settings-button').click();
     await expect(page.getByTestId('settings')).toContainText('Loading account…');
     await expect(page.getByTestId('settings')).not.toContainText('No computers');
-    if (!onIphone(page)) await expect(page.getByTestId('settings-notifications')).toBeDisabled();
+    await expect(page.getByTestId('settings-notifications')).toBeDisabled();
     const first = await places(page);
     await shot(page, `settings-first-loading-${mode}`);
     await answerSettings(page);
     await expect(page.getByTestId('settings-avatar').locator('img')).toBeVisible();
-    if (!onIphone(page)) await expect(page.getByTestId('settings-notifications')).toBeEnabled();
+    await expect(page.getByTestId('settings-notifications')).toBeEnabled();
     const distance = moved(first, await places(page));
     record(`first-${mode}`, distance);
     expect(distance).toBe(0);
