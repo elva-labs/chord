@@ -41,13 +41,22 @@ impl Pin {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Route {
     pub route: String,
+    /// What the user calls it.
+    pub name: String,
     pub account: Option<String>,
+    /// Whether every model listed is known to run on this machine. A route
+    /// that could not be checked is not local.
     pub local: bool,
     /// Discovery is advisory. A manual id need not be listed.
     pub models: Vec<String>,
+    /// The listed models known to run on this machine.
+    pub local_models: Vec<String>,
     pub unavailable: Option<String>,
+    /// Which kind of failure `unavailable` tells of.
+    pub failure: Option<Failure>,
 }
 
 pub struct Request<'a> {
@@ -64,13 +73,65 @@ pub struct Response {
     pub usage: Option<Value>,
 }
 
-#[derive(Debug, PartialEq)]
-pub struct AskUser(pub String);
+/// Why a review has no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Failure {
+    /// Nothing answers at the reviewer's address.
+    Offline,
+    /// The key or login is missing or was refused.
+    SignedOut,
+    UnknownModel,
+    /// Another model than the pinned one answered.
+    AnotherModel,
+    TimedOut,
+    /// The reply is not what was asked for.
+    Malformed,
+    /// A quota or a rate is used up.
+    Limited,
+    /// Anything else, which the reason tells.
+    Unavailable,
+}
+
+/// No verdict: the user is asked, and told the reason. It holds no key and
+/// nothing a server or a program wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskUser {
+    pub failure: Failure,
+    pub reason: String,
+}
+
+impl AskUser {
+    pub(crate) fn new(failure: Failure, reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        Self { failure, reason }
+    }
+
+    pub(crate) fn timed_out() -> Self {
+        Self::new(Failure::TimedOut, "review timed out")
+    }
+
+    fn malformed(reason: impl Into<String>) -> Self {
+        Self::new(Failure::Malformed, reason)
+    }
+}
+
+impl From<String> for AskUser {
+    fn from(reason: String) -> Self {
+        Self::new(Failure::Unavailable, reason)
+    }
+}
+
+impl From<&str> for AskUser {
+    fn from(reason: &str) -> Self {
+        reason.to_owned().into()
+    }
+}
 
 /// The transport receives the exact pin even when discovery is unavailable.
 pub trait Transport {
     fn routes(&self) -> Vec<Route>;
-    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, String>;
+    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser>;
 }
 
 /// Maximum encoded size of a review reply, including any result envelope.
@@ -81,6 +142,11 @@ pub fn text_reply(text: &str) -> Result<Value, String> {
     if text.len() > REPLY_BYTES {
         return Err("review reply too large".into());
     }
+    document(text)
+}
+
+/// Exactly one JSON document, in which no object repeats a key.
+fn document(text: &str) -> Result<Value, String> {
     // Value alone keeps the last occurrence of a repeated key. Check
     // the original document before a conflicting verdict can be lost.
     struct Unique;
@@ -154,12 +220,12 @@ pub fn review(
     pin: &Pin,
     request: &Request,
 ) -> Result<Response, AskUser> {
-    pin.check().map_err(AskUser)?;
-    let schema = jsonschema::validator_for(request.schema)
-        .map_err(|_| AskUser("invalid reviewer schema".into()))?;
+    pin.check()?;
+    let schema =
+        jsonschema::validator_for(request.schema).map_err(|_| "invalid reviewer schema")?;
     let in_time = || {
         if Instant::now() >= request.deadline {
-            Err(AskUser("review timed out".into()))
+            Err(AskUser::timed_out())
         } else {
             Ok(())
         }
@@ -167,12 +233,15 @@ pub fn review(
     in_time()?;
     let response = transport.send(pin, request);
     in_time()?;
-    let response = response.map_err(AskUser)?;
+    let response = response?;
     if response.model != pin.model {
-        return Err(AskUser("another model answered the review".into()));
+        return Err(AskUser::new(
+            Failure::AnotherModel,
+            "another model answered the review",
+        ));
     }
     if !schema.is_valid(&response.answer) {
-        return Err(AskUser("review did not match the schema".into()));
+        return Err(AskUser::malformed("review did not match the schema"));
     }
     in_time()?;
     Ok(response)
@@ -217,7 +286,7 @@ impl Harnesses<'_> {
         id: &str,
         dir: Option<&Path>,
         vars: &HashMap<String, String>,
-    ) -> Result<judge::Chosen<'a>, String> {
+    ) -> Result<judge::Chosen<'a>, AskUser> {
         let harness = self
             .registry
             .adapter_for(id)
@@ -235,7 +304,10 @@ impl Harnesses<'_> {
             keychain: &crate::setup::keychain_holds,
         });
         if signed_in != Some(true) {
-            return Err("reviewer is not signed in".into());
+            return Err(AskUser::new(
+                Failure::SignedOut,
+                "reviewer is not signed in",
+            ));
         }
         // With no cross-harness directories choose can only return this route.
         judge::choose(
@@ -249,6 +321,7 @@ impl Harnesses<'_> {
             self.home,
             &|h, _| h.id() == id,
         )
+        .map_err(AskUser::from)
     }
 
     fn added<T>(
@@ -278,25 +351,33 @@ impl Harnesses<'_> {
                 .err();
             return Route {
                 route: h.id().to_owned(),
+                name: h.describe().name.to_string(),
                 account,
                 local: false,
                 models,
+                local_models: vec![],
+                failure: unavailable.is_some().then_some(Failure::Unavailable),
                 unavailable,
             };
         }
         let vars = self.environment(h, dir);
+        let refused = self.choose(h.id(), dir, &vars).err();
         let mut route = Route {
             route: h.id().to_owned(),
+            name: h.describe().name.to_string(),
             account,
             local: false,
             models: vec![],
-            unavailable: self.choose(h.id(), dir, &vars).err(),
+            local_models: vec![],
+            failure: refused.as_ref().map(|why| why.failure),
+            unavailable: refused.map(|why| why.reason),
         };
         if h.detect(&vars).is_none() {
             return route;
         }
         let Ok(folder) = tempfile::tempdir() else {
             route.unavailable = Some("could not create the reviewer scratch directory".into());
+            route.failure = Some(Failure::Unavailable);
             return route;
         };
         let models = h.reviewer_models(&crate::models::ModelsCtx {
@@ -340,19 +421,20 @@ impl Transport for Harnesses<'_> {
         result
     }
 
-    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, String> {
+    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser> {
         let dir = self.directory(&pin.route, pin.account.as_deref())?;
         let harness = self
             .registry
             .adapter_for(&pin.route)
             .ok_or("unknown reviewer route")?;
         if harness.source().is_some() {
-            return self.added(
+            let sent = self.added(
                 harness,
                 dir.as_deref(),
                 Some((&pin.model, request)),
                 |cmd, cwd| crate::acp::reviewer::send(cmd.command, cwd, &pin.model, request),
             );
+            return sent.map_err(AskUser::from);
         }
         if pin.model.starts_with('-') {
             return Err("a reviewer model cannot be a command line option".into());
@@ -370,7 +452,7 @@ impl Transport for Harnesses<'_> {
             exact: true,
         };
         if Instant::now() >= ctx.deadline {
-            return Err("review timed out".into());
+            return Err(AskUser::timed_out());
         }
         let ran = chosen.runner.answer(
             &ctx,
@@ -549,7 +631,7 @@ mod tests {
         fn routes(&self) -> Vec<Route> {
             vec![]
         }
-        fn send(&self, pin: &Pin, _: &Request) -> Result<Response, String> {
+        fn send(&self, pin: &Pin, _: &Request) -> Result<Response, AskUser> {
             assert_eq!(pin.model, "manual");
             Ok(Response {
                 model: self.0.into(),
