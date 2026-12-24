@@ -982,8 +982,9 @@ approval.
 
 #### The reviewer in Auto
 
-A machine can have one reviewer: a harness, an account and a model, kept as
-`reviewer` in its settings and set with the core's `reviewer_set` method.
+A machine can have one reviewer: a harness with an account, an endpoint or a
+bridge, and a model. [Reviewers](reference/settings.md#permission-reviewers) says how it
+is chosen.
 Without one, Auto asks you about every command the rules cannot settle.
 With one, Auto asks that model about a command only when the rules found no
 known risk and something they could not verify. Publishing, network access,
@@ -993,19 +994,42 @@ you, and a team gate still refuses what it holds.
 The reviewer is sent the command, its shell and folder, what the rules know
 and do not know about it, and your latest message to the session. A message
 another agent or a plugin sent is never given as yours. The reviewer has no
-tools. Where any of this looks like it holds a secret or is too long to send
-whole, nothing is sent and Chord asks you.
+tools. What the rules do not know is told in fixed words, never with the value
+of a variable or the text of a script. Where any of this may hold a secret,
+nothing is sent and Chord asks you. In doubt it counts as one: "the password
+is" with anything after it does, and so does a value the agent's environment
+holds under a name like `API_TOKEN`. It also asks you where the command, your
+message and the rest come to more than about 900 bytes together, since
+nothing is cut to fit.
+
+Where the command runs a file through an interpreter, such as `node
+script.js`, or names a file in an option, such as `--env-file=.env`, that
+file is part of what is checked, and a change of it during the review voids
+the answer. A file outside the project, or one Chord cannot find, comes to
+you. The files a script imports are not followed: one of them can change
+while the review runs, or do what the command does not show.
 
 The reviewer can allow the command once or leave it to you with a reason.
 Before Chord passes on an allow, it checks the rules, the gate, the mode and
 the command again. A message from you, a change of mode or a changed command
-has the request judged afresh, and stopping the turn ends the review.
+has the request judged afresh, and stopping the turn ends the review. An
+answer also counts for nothing where the reviewer's login, settings, address
+or program changed while it answered.
 
-A review has 3 seconds. After 0.4 seconds the row says “Checking command…”.
+A review has 3 seconds, counted from the request. After 0.4 seconds the row says “Checking command…”.
 A session reviews one command at a time and at most 20 in a turn, and an
 account on the machine at most two at once; Chord asks you about the rest.
 When the reviewer is signed out, offline or fails, Chord says why once and
-asks you. It never turns to another model, account or provider.
+asks you. It never turns to another model, account or provider. The reviewer
+is then left alone in every session on the machine, for 30 seconds at first
+and twice as long after each further failure, up to 10 minutes. One that is
+signed out, or that is not what you chose any more, is not tried again until
+you sign in or choose it again.
+
+A reviewer may write 80 tokens where an endpoint or a bridge takes such a
+limit, and 1,024 in Claude Code and OpenCode, whose own words count too.
+Codex has no setting for it, so only the time and the size of the reply bound
+a review there.
 
 An added harness that serves as the reviewer keeps one process running
 between reviews, with a new conversation for each. The process ends after

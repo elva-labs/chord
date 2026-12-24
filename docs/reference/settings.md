@@ -1126,6 +1126,8 @@ A key is given through the commands and is kept in the system keychain, with the
 
 An answer counts only when it is whole: status 200 with a JSON body that holds no `error`, one message from the assistant, and `stop` as the reason it ended. The body of an `openai` endpoint also says `chat.completion` as its `object`, and that of an `ollama` one that it is `done`. Where any of this is missing, the answer is `malformed`.
 
+Chord asks the server to stop the model after 80 tokens, which holds a verdict and its reason. A model that writes its thinking first can spend them before it answers, and that is `malformed` too.
+
 ### What counts as local
 
 A model counts as local only where Chord has established that it runs on this machine: the endpoint is an `ollama` one on a loopback address, nothing but Ollama itself listens on that port, and Ollama does not say, in any entry it lists for the model, that it hands it on to a server elsewhere. A proxy on a loopback address is not enough. Every `openai` endpoint and every bridge counts as hosted, also where it is on this machine, since nothing tells where its models run.
@@ -1134,14 +1136,15 @@ A model counts as local only where Chord has established that it runs on this ma
 
 A bridge is a program that takes a review to whatever Chord does not speak to. `program` is its absolute path. It is started with `args` as they are written, then `modelArg` where there is one, then the model, with no shell and nothing filled in, in an empty folder. It gets one JSON object on its standard input:
 
-| Field       | What it holds                                     |
-| ----------- | ------------------------------------------------- |
-| `version`   | `1`                                               |
-| `model`     | The model to ask                                  |
-| `policy`    | The instructions for the reviewer, as text        |
-| `input`     | What to review, as JSON                           |
-| `schema`    | The JSON schema the answer has to match           |
-| `timeoutMs` | How long is left before the review is given up on |
+| Field             | What it holds                                     |
+| ----------------- | ------------------------------------------------- |
+| `version`         | `1`                                               |
+| `model`           | The model to ask                                  |
+| `policy`          | The instructions for the reviewer, as text        |
+| `input`           | What to review, as JSON                           |
+| `schema`          | The JSON schema the answer has to match           |
+| `maxOutputTokens` | The most the model may write, in tokens           |
+| `timeoutMs`       | How long is left before the review is given up on |
 
 It writes one JSON object of 8,192 bytes at most on its standard output, and nothing else, and ends with exit code 0:
 
@@ -1174,6 +1177,8 @@ A review without an answer says which of these it was, and you are asked instead
 | `unavailable`  | Anything else, which the reason tells                                      |
 
 The reason is in Chord's words. It never quotes what a server or a bridge wrote, nor a key.
+
+In a conversation Chord then [leaves the reviewer alone](../integrated.md#the-reviewer-in-auto) for a while. Choosing a reviewer, the same one included, or changing an endpoint or a bridge has it tried again at once.
 
 ## Plugins
 
