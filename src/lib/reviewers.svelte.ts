@@ -18,16 +18,25 @@ export function modelPin(r: ReviewerRoute, model: string): ReviewerPin {
 }
 
 export function enabled(routes: ReviewerRoute[]) {
-  return routes.filter(r => r.order !== null && r.grant).sort((a, b) => a.order! - b.order!);
+  return routes.filter(r => r.order !== null).sort((a, b) => a.order! - b.order!);
 }
 
-export function reorder(routes: ReviewerRoute[], route: ReviewerRoute, move: "toggle" | number): ReviewerGrant[] {
+export function accountReason(route: ReviewerRoute) {
+  if (route.order !== null && (route.inactive || !route.grant || route.unavailable)) {
+    const why = route.inactive || route.unavailable || "Chord can’t check who is signed in. Refresh to check again.";
+    return "On, but not in use. " + why;
+  }
+  return !route.grant ? route.unavailable ?? "Sign in and refresh." : "";
+}
+
+export function accountChange(routes: ReviewerRoute[], route: ReviewerRoute, move: "toggle" | number) {
   const list = enabled(routes);
+  const hosted_before: ReviewerGrant[] = list.map(r => r.grant!);
   const index = list.indexOf(route);
   if (index >= 0) list.splice(index, 1);
   if (move !== "toggle") list.splice(index + move, 0, route);
   else if (index < 0) list.push(route);
-  return list.map(r => r.grant!);
+  return { hosted_before, hosted: list.map(r => r.grant!) };
 }
 
 export function current(status: ReviewerStatus) {

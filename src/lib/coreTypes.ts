@@ -4504,6 +4504,8 @@ export interface ReviewerRoute extends ReviewerContext {
   failure: string | null;
   recommended: string[];
   grant: ReviewerGrant | null;
+  /** A saved login Chord cannot currently verify. */
+  inactive?: string | null;
   order: number | null;
   limited: string[];
 }
@@ -4526,7 +4528,10 @@ export type ListedReviewer = ReviewerService & { id: string; route: string; keye
 
 export interface Core {
   reviewerStatus(project: string, context?: ReviewerContext): Promise<ReviewerStatus | { supported: false }>;
-  reviewerConfigure(project: string, change: { choice?: ReviewerChoice; hosted?: ReviewerGrant[] }): Promise<void>;
+  reviewerConfigure(project: string, change: { choice: ReviewerChoice } | {
+    hosted: ReviewerGrant[];
+    hosted_before: ReviewerGrant[];
+  }): Promise<void>;
   reviewerServices(project: string): Promise<ListedReviewer[]>;
   reviewerServiceAdd(project: string, service: ReviewerService, key?: string): Promise<ListedReviewer>;
   reviewerServiceChange(project: string, id: string, service: ReviewerService, key?: string, removeKey?: boolean): Promise<ListedReviewer>;

@@ -37,8 +37,12 @@ async function open(page: Page, appearance = "light", look = "modern", projects 
         automatic: { pin: null, reason: "No model is recommended yet." }, outage: null };
     };
     core.reviewerConfigure = async (project, change) => {
-      if (change.hosted) grants.set(project, change.hosted);
-      if (change.choice) choices.set(project, change.choice);
+      if ("choice" in change) choices.set(project, change.choice);
+      else {
+        if (JSON.stringify(change.hosted_before) !== JSON.stringify(grants.get(project) ?? []))
+          throw "Reviewer accounts changed. Choose again.";
+        grants.set(project, change.hosted);
+      }
     };
     core.reviewerServices = async project => project ? [] : services;
     core.reviewerServiceAdd = async (_, service, key) => {
@@ -194,4 +198,51 @@ test("a slow local catalogue cannot replace the remote or move its picker", asyn
   await expect(page.getByTestId("reviewer-accounts")).toContainText("Build · Remote");
   await expect(picker).not.toContainText("OpenCode");
   expect(await picker.boundingBox()).toEqual(before);
+});
+
+test("a stale grant change reloads once and keeps an inactive login on until the user decides", async ({ page, browserName }) => {
+  await open(page);
+  await settings(page);
+  const accounts = page.getByTestId("reviewer-accounts");
+  await accounts.locator("summary").click();
+  const work = accounts.getByRole("switch", { name: "OpenCode · Work" });
+  const personal = accounts.getByRole("switch", { name: "OpenCode · Personal" });
+  await expect(work).not.toBeChecked();
+  await page.evaluate(async () => {
+    const core = window.__CHORD_CORE__!;
+    const read = core.reviewerStatus;
+    const status = await read("");
+    if (!status.supported) throw new Error("Missing reviewer fixture");
+    // Another window enables Work while this page still shows both accounts off.
+    await core.reviewerConfigure("", { hosted_before: [], hosted: [status.routes[0].grant!] });
+    core.reviewerStatus = async project => {
+      const current = await read(project);
+      if (current.supported) current.routes[0].inactive = "The keychain is locked.";
+      return current;
+    };
+  });
+
+  await personal.click();
+  const alert = page.getByTestId("reviewer").getByRole("alert");
+  await expect(alert).toHaveText("Reviewer accounts changed. Choose again.");
+  await expect(work).toBeChecked();
+  await expect.poll(() => work.evaluate(button => {
+    const track = button.getBoundingClientRect();
+    const knob = button.firstElementChild!.getBoundingClientRect();
+    return knob.right - track.left > track.right - knob.left;
+  })).toBe(true);
+  await expect(work).toHaveAccessibleDescription(/On, but not in use. The keychain is locked/);
+  await expect(personal).not.toBeChecked();
+  await expect(personal).toBeEnabled();
+  if (process.env.CHORD_SHOTS) await page.screenshot({
+    animations: "disabled", path: `${process.env.CHORD_SHOTS}/${browserName}-inactive.png`,
+  });
+
+  await personal.click();
+  await expect(alert).toHaveCount(0);
+  await expect(personal).toBeChecked();
+  await expect(work).toBeChecked();
+  await work.click();
+  await expect(work).not.toBeChecked();
+  await expect(personal).toBeChecked();
 });
