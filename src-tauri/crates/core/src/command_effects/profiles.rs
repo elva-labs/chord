@@ -331,6 +331,15 @@ impl Scan<'_> {
                     return;
                 }
                 self.unknown("unknown program");
+                for (interpreter, key) in [
+                    ("ruby", "RUBYOPT"),
+                    ("perl", "PERL5OPT"),
+                    ("python", "PYTHONSTARTUP"),
+                ] {
+                    if name.starts_with(interpreter) {
+                        self.inherits_options(s, key);
+                    }
+                }
                 self.probe_suffixes(s, args, d);
                 for a in args {
                     self.unknown(if a.starts_with('-') {
@@ -1236,6 +1245,9 @@ impl Scan<'_> {
     /// word whole, what follows an equals sign, and what follows a one-letter
     /// option at once.
     pub(super) fn value(&mut self, s: &State, arg: &str) {
+        if brings_options(arg) {
+            self.opaque("may bring options to an interpreter");
+        }
         let attached = arg
             .strip_prefix('-')
             .filter(|rest| !rest.starts_with('-'))
@@ -1272,8 +1284,17 @@ impl Scan<'_> {
             if protected_path(Path::new(part)) {
                 self.effect(Secret);
             }
-            // Something of this name may be what the command runs or reads.
-            if fs::symlink_metadata(s.cwd.join(part)).is_ok() {
+            // Something of this name may be what the command runs, reads or
+            // is about to make. Where a new file goes is settled by the
+            // folders above it that exist, any of which can be a link.
+            let nearest = Path::new(part)
+                .ancestors()
+                .filter(|path| !path.as_os_str().is_empty())
+                .find_map(|path| {
+                    let meta = fs::symlink_metadata(s.cwd.join(path)).ok()?;
+                    Some((path, meta))
+                });
+            if nearest.is_some_and(|(path, meta)| path == Path::new(part) || !meta.is_file()) {
                 let file = self.path(s, Execute, part);
                 self.contents(&file);
                 // Under a root it is no known effect: what becomes of it
@@ -1285,6 +1306,14 @@ impl Scan<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// The session's own setting of an interpreter's options, which can name
+    /// files nothing here has read.
+    fn inherits_options(&mut self, s: &State, key: &str) {
+        if s.env.get(key).is_some_and(|value| !value.is_empty()) {
+            self.opaque("inherited interpreter options");
         }
     }
 
@@ -1309,8 +1338,8 @@ impl Scan<'_> {
 
     /// A file an interpreter runs or loads. Its scope and content are both
     /// established, or the user is asked.
-    fn runs(&mut self, s: &State, kind: Kind, name: &str) {
-        let file = self.path(s, kind, name);
+    fn runs(&mut self, s: &State, name: &str) {
+        let file = self.path(s, Execute, name);
         if !file.is_file() || self.body(&file).is_none() {
             self.opaque("cannot establish the file it runs");
         }
@@ -1321,6 +1350,9 @@ impl Scan<'_> {
     fn interpreted(&mut self, s: &State, python: bool, args: &[String]) {
         self.path(s, Execute, ".");
         self.unknown("interpreter arguments");
+        if python {
+            self.inherits_options(s, "PYTHONSTARTUP");
+        }
         let mut inherited = vec![];
         if !python {
             if let Some(options) = s.env.get("NODE_OPTIONS") {
@@ -1347,7 +1379,7 @@ impl Scan<'_> {
             self.opaque("interpreter without a file");
         }
         for script in scripts {
-            self.runs(s, Execute, script);
+            self.runs(s, script);
         }
         for arg in rest {
             self.value(s, arg);
@@ -1414,27 +1446,24 @@ impl Scan<'_> {
                 return None;
             }
             match flag {
-                "--env-file"
-                | "--env-file-if-exists"
-                | "-r"
-                | "--require"
-                | "--import"
-                | "--loader"
-                | "--experimental-loader" => {
+                // What such a file sets can name more files to load.
+                "--env-file" | "--env-file-if-exists" => {
+                    self.opaque("may bring options to an interpreter");
+                    at += usize::from(attached.is_none());
+                }
+                "-r" | "--require" | "--import" | "--loader" | "--experimental-loader" => {
                     let value = attached.map(str::to_owned).or_else(|| {
                         at += 1;
                         args.get(at - 1).cloned()
                     });
-                    let environment = flag.starts_with("--env-file");
                     match value {
                         // A bare name is looked up among installed packages.
                         Some(file)
-                            if environment
-                                || file.starts_with("./")
+                            if file.starts_with("./")
                                 || file.starts_with("../")
                                 || Path::new(&file).is_absolute() =>
                         {
-                            self.runs(s, if environment { Read } else { Execute }, &file)
+                            self.runs(s, &file)
                         }
                         _ => {
                             self.opaque("cannot establish the file it runs");
@@ -1471,6 +1500,42 @@ impl Scan<'_> {
         }
         Some(at.min(args.len()))
     }
+}
+
+/// Whether a word names a file of variables, or sets one that an interpreter
+/// or a loader takes options or code from.
+fn brings_options(word: &str) -> bool {
+    const LOADS: &[&str] = &[
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "BUN_OPTIONS",
+        "PYTHONSTARTUP",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "RUBYOPT",
+        "RUBYLIB",
+        "PERL5OPT",
+        "PERL5LIB",
+        "PERL5DB",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "_JAVA_OPTIONS",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+    ];
+    let option = word.split('=').next().unwrap_or(word);
+    let plain: String = option
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let upper = word.to_ascii_uppercase();
+    option.starts_with('-') && plain.contains("envfile")
+        || LOADS.iter().any(|name| upper.contains(name))
 }
 
 /// Whether a word names another machine as a remote shell or Git would, as
