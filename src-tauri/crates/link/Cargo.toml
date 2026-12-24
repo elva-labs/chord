@@ -33,7 +33,7 @@ x-wing = { version = "=0.1.1", features = ["zeroize"] }
 # Not used directly: pinned here so that the ML-KEM-768 inside X-Wing is the
 # version the account design names.
 ml-kem = "=0.3.4"
-ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 spake2 = { version = "=0.4.0", default-features = false }
 # The random number traits spake2 0.4 takes, which predate rand_core 0.10.
 rand_core_06 = { package = "rand_core", version = "0.6.4" }
