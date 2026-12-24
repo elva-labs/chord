@@ -13,7 +13,8 @@
  * What became of it              What is shown
  * The computer used it           Nothing: the agent goes on
  * The request was over           A quiet line that it was not used
- * Refused, the request open      The request again, with why
+ * Refused, the request open      The request again, with why, once it is
+ *                                taken back
  * Taken back                     The request again, as it was answered
  *
  * An answer is taken back in the account first, and at the computer too
@@ -47,6 +48,8 @@ export interface SentAnswer extends AskedOnce {
   mail: Mail;
   /** The account does not take it, so it goes only straight. */
   only?: boolean;
+  /** Why it is taken back, where the user did not ask for that. */
+  why?: Reopened;
 }
 
 /** An answer that was not used, or whose use can't be told, until it was
@@ -206,6 +209,8 @@ export class Answers {
       const sealed = await this.#post.seal(answer);
       if (sealed === null) {
         if (!this.#kept(answer)) return;
+        // One of an app that ended may be in the account all the same.
+        if (answer.mail.tried) return this.#giveUp(answer, { away: true });
         if (!this.#live() || answer.mail.back) return this.#reopen(answer, answer.mail.back ? null : { away: true });
         this.#remove(answer);
         this.#post.keepAsk(askKeyOf(answer), draftOf(answer));
@@ -348,7 +353,7 @@ export class Answers {
       } else if (unsure(error) || why === BEING_GIVEN) this.#checkSoon();
       else if (why.includes(CANT_TELL)) this.#over(answer, "unknown");
       else if (isOver(why)) await this.check([answer], () => true);
-      else this.#reopen(answer, { why });
+      else this.#giveUp(answer, { why });
     } finally {
       this.#going.delete(id);
     }
@@ -387,7 +392,7 @@ export class Answers {
       switch (states[answer.id]) {
         case "given": this.done(answer); break;
         case "passed": this.#over(answer, "late"); break;
-        case "refused": this.#reopen(answer, { why: "The computer refused the answer." }); break;
+        case "refused": this.#giveUp(answer, { why: "The computer refused the answer." }); break;
         case "unknown": this.#over(answer, "unknown"); break;
         case "held": case "handing":
           answer.mail.reached = "computer";
@@ -433,7 +438,15 @@ export class Answers {
     void this.#post.save();
   }
 
-  /** The request takes an answer again. */
+  /** Has the request take an answer again, with why, once no one uses this
+      one: what the computer refused may still be in the account. */
+  #giveUp(answer: SentAnswer, why: Reopened) {
+    if (answer.mail.back) return;
+    answer.why = why;
+    this.#back(answer);
+  }
+
+  /** The request takes an answer again. No one uses this one any more. */
   #reopen(answer: SentAnswer, why: Reopened) {
     this.#remove(answer);
     this.#post.letGo(answer.id);
@@ -444,7 +457,10 @@ export class Answers {
       way. */
   change(id: string) {
     const answer = this.list.find((each) => each.id === id);
-    if (answer === undefined || answer.mail.back) return;
+    if (answer !== undefined && !answer.mail.back) this.#back(answer);
+  }
+
+  #back(answer: SentAnswer) {
     answer.mail.back = true;
     void this.#post.save();
     this.nudge();
@@ -459,7 +475,7 @@ export class Answers {
     try {
       await this.#sealing.get(id);
       let atComputer = mail.reached === "computer" || mail.gone === true || answer.only === true;
-      if (this.#kept(answer) && !mail.tried && !mail.direct) return this.#reopen(answer, null);
+      if (this.#kept(answer) && !mail.tried && !mail.direct) return this.#reopen(answer, answer.why ?? null);
       while (this.#kept(answer)) {
         if (!atComputer) {
           const state = await this.#asked("takeBack", id);
@@ -467,7 +483,7 @@ export class Answers {
           if (state === "taken") atComputer = true;
           else if (state !== "offline" && state !== "busy" && state !== "waiting") {
             // What the computer refused it uses no more, however it came.
-            if (!mail.direct || state === "refused") return this.#reopen(answer, null);
+            if (!mail.direct || state === "refused") return this.#reopen(answer, answer.why ?? null);
             atComputer = mail.gone = true;
             void this.#post.save();
           }
@@ -498,7 +514,7 @@ export class Answers {
         if (state !== "passed" && state !== "refused") return false;
       }
     }
-    if (this.#kept(answer)) this.#reopen(answer, null);
+    if (this.#kept(answer)) this.#reopen(answer, answer.why ?? null);
     return true;
   }
 
@@ -509,8 +525,8 @@ export class Answers {
 
   edited() {
     void this.unused.length;
-    for (const { mail, only } of this.list) {
-      void only; void mail.from; void mail.reached; void mail.tried; void mail.offline; void mail.back; void mail.direct; void mail.gone;
+    for (const { mail, only, why } of this.list) {
+      void only; void why; void mail.from; void mail.reached; void mail.tried; void mail.offline; void mail.back; void mail.direct; void mail.gone;
     }
   }
 

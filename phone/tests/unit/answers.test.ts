@@ -476,3 +476,49 @@ test("what was begun for a request goes into no other put under its id", async (
   expect(box().ask(talk.askKey("r1"))).toBeNull();
   expect(box().text).toBe("Not in main");
 });
+
+test("a refused answer opens the request only once the account let go of it", async () => {
+  const it = await world();
+  const talk = await it.open();
+  it.direct = () => { it.fails = "offline"; throw { message: "that choice is not offered", refused: true }; };
+  void talk.answer("r1", "allow");
+  await settle();
+  const [{ id }] = box().answers.list;
+  expect(box().answers.standing(box().answers.list[0])).toEqual({ at: "back", take: false });
+  expect(talk.conversation.open[0].answering).toBe(true);
+  // Another answer is not taken while the first may still be used.
+  void talk.answer("r1", "deny");
+  await settle();
+  expect(box().answers.list.map((answer) => answer.id)).toEqual([id]);
+  // Why is known also after a restart.
+  await it.reopen();
+  const again = await it.open();
+  it.direct = null;
+  it.fails = null;
+  await settle(2100);
+  expect(it.held[id].state).toBe("taken-back");
+  expect(it.fake.calls.some(({ method }) => method === "integrated_withdraw")).toBe(true);
+  expect(again.conversation.open[0]).toMatchObject({ answering: false, error: "Not sent. that choice is not offered" });
+  void again.answer("r1", "deny");
+  await settle();
+  expect(it.straight().at(-1)?.params).toMatchObject({ choice: "deny" });
+  expect(it.straight().at(-1)?.params.answer).not.toBe(id);
+});
+
+test("an answer refused here that the account's copy was used of is said to be used", async () => {
+  const it = await world();
+  const talk = await it.open();
+  it.direct = () => {
+    const [{ id }] = box().answers.list;
+    it.held[id] = { state: "taken", sessionGone: false };
+    it.states[id] = "given";
+    throw { message: "the agent is busy", refused: true };
+  };
+  it.fake.answerCall("integrated_withdraw", () => { throw { message: "that answer was used already", refused: true }; });
+  void talk.answer("r1", "allow");
+  await settle();
+  expect(box().answers.list).toEqual([]);
+  expect(box().answers.unused).toMatchObject([{ why: "used" }]);
+  // The computer tells it answered next.
+  expect(talk.conversation.open[0].answering).toBe(true);
+});
