@@ -587,3 +587,62 @@ fn apple_can_display_before_the_app_has_a_receipt() {
     assert_eq!(receive(&b.client, None).waiting, Some(vec![]));
     assert_eq!(apple_destination(&b.client, e.id), "expired");
 }
+
+#[test]
+fn periodic_apple_checks_only_list_until_a_new_event_arrives() {
+    let b = ready();
+    let first = event(&b, 13);
+    receive(&b.client, None);
+    b.desk.server.state().calls.clear();
+    assert_eq!(
+        apple_delivery(&b.client, None, true).waiting,
+        Some(vec![first.id])
+    );
+    {
+        let server = b.desk.server.state();
+        assert_eq!(server.calls.len(), 1);
+        assert_eq!(server.calls[0].1, "notifications");
+    }
+    let next = event(&b, 14);
+    b.desk.server.state().events.remove(&first.id);
+    let changed = apple_delivery(&b.client, None, true);
+    assert_eq!(changed.waiting, Some(vec![next.id]));
+    assert!(changed.cancel.contains(&first.id));
+    b.desk.server.state().events.remove(&next.id);
+    assert!(apple_delivery(&b.client, None, true)
+        .cancel
+        .contains(&next.id));
+}
+
+#[test]
+fn an_unreachable_apple_event_can_sound_unless_known_over_or_off() {
+    let b = ready();
+    let e = event(&b, 13);
+    b.desk.server.state().events.remove(&e.id);
+    receive(&b.client, Some(e.id));
+    choices(&b, json!({"on":true,"finished":false}));
+    b.desk.server.state().offline = true;
+    assert!(apple_delivery(&b.client, Some(e.id), false).show.is_none());
+    assert!(apple_delivery(&b.client, Some(id(14)), false)
+        .show
+        .is_some());
+    choices(&b, json!({"on":false}));
+    assert!(apple_delivery(&b.client, Some(id(15)), false)
+        .show
+        .is_none());
+}
+
+#[test]
+fn apple_retry_keeps_known_mutes_and_the_visible_request_silent() {
+    let b = ready();
+    let e = event(&b, 9);
+    receive(&b.client, None);
+    choices(&b, json!({"on":true,"finished":false}));
+    b.desk.server.state().offline = true;
+    let mut delivery = apple_delivery(&b.client, Some(e.id), false);
+    assert!(delivery.retry && delivery.show.is_some());
+    delivery.suppress_visible(|_, token, _| token == "private session");
+    assert!(delivery.show.is_none());
+    choices(&b, json!({"on":true,"question":false}));
+    assert!(apple_delivery(&b.client, Some(e.id), false).show.is_none());
+}

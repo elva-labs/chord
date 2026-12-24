@@ -42,6 +42,8 @@ pub struct Delivery {
     /// Complete listing after a successful sync, including events that
     /// the system may have displayed without running the app.
     pub waiting: Option<Vec<Id>>,
+    /// A periodic listing found an envelope that needs fresh checks.
+    pub changed: bool,
     pub cancel: Vec<Id>,
     pub clear: bool,
     pub retry: bool,
@@ -191,6 +193,7 @@ impl Cache {
     }
     fn refresh(
         &mut self,
+        recheck: bool,
         client: &Client,
         api: &Api,
         wake: Option<Id>,
@@ -208,6 +211,29 @@ impl Cache {
         for id in expired {
             self.end(id, now, out)
         }
+        // A periodic withdrawal check can reuse the verified envelopes.
+        // Taps, changed preferences and new events still get full checks.
+        let listed = if recheck {
+            let batch = self.fetch(api, None, now, out)?;
+            if batch.iter().all(|e| {
+                self.events.get(&e.id) == Some(e)
+                    || self.ended.contains_key(&e.id)
+                    || e.state != NotificationState::Waiting
+                    || e.expires <= now
+            }) {
+                for event in batch {
+                    if self.events.contains_key(&event.id)
+                        && (event.state != NotificationState::Waiting || event.expires <= now)
+                    {
+                        self.end(event.id, now, out);
+                    }
+                }
+                return Ok(());
+            }
+            Some(batch)
+        } else {
+            None
+        };
         let account = api.account()?;
         if account.id != self.account || !account.notifications.is_some_and(|c| c.is_available()) {
             self.available = false;
@@ -221,8 +247,13 @@ impl Cache {
             out.clear = true;
             return Ok(());
         };
-        let batch = self.fetch(api, wake, now, out)?;
-        self.verify(client, api, &choices, batch, wake, out)
+        let batch = match listed {
+            Some(batch) => batch,
+            None => self.fetch(api, wake, now, out)?,
+        };
+        self.verify(client, api, &choices, batch, wake, out)?;
+        out.changed = recheck;
+        Ok(())
     }
 
     fn fetch(
@@ -556,6 +587,16 @@ pub(crate) fn enabled(client: &Client) -> bool {
 /// Run under the phone's account operation lock through application of the
 /// returned actions. A missing wake means a silent reconciliation.
 pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
+    receive_inner(client, wake, false, false)
+}
+
+/// A foreground Apple push already contains the fixed alert. A failed
+/// lookup can still show it unless the phone knows to suppress it.
+pub fn apple_delivery(client: &Client, wake: Option<Id>, periodic: bool) -> Delivery {
+    receive_inner(client, wake, true, periodic && wake.is_none())
+}
+
+fn receive_inner(client: &Client, wake: Option<Id>, apple: bool, periodic: bool) -> Delivery {
     let mut out = Delivery::default();
     let path = client.store().folder().join(FILE);
     let mut run = || -> Result<(), Error> {
@@ -569,7 +610,41 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
         if wake.is_none() && (!cache.available || !cache.choices(&record).is_some_and(|c| c.on)) {
             return Ok(());
         }
-        match cache.refresh(client, &api.asking_once(), wake, &mut out) {
+        if let Some(id) = wake.filter(|_| apple) {
+            let choices = cache.choices(&record);
+            let mut silent =
+                cache.ended.contains_key(&id) || choices.as_ref().is_some_and(|c| !c.on);
+            if let Some(event) = cache.events.get(&id) {
+                let now = client.phone_now();
+                silent |= event.expires <= now || event.created.saturating_add(WINDOW) <= now;
+                if let Some(body) = event
+                    .sealed
+                    .as_ref()
+                    .and_then(|sealed| {
+                        open_notification(
+                            record.epoch_keys()?,
+                            record.id(),
+                            &id,
+                            &event.host,
+                            sealed.as_slice(),
+                        )
+                        .ok()
+                    })
+                    .filter(|body| {
+                        body.version == NOTIFICATION_CONTENT_VERSION && body.host == event.host
+                    })
+                {
+                    silent |= body.expires <= now
+                        || choices.as_ref().is_some_and(|c| !c.takes(&[], &body));
+                    out.identify(&body);
+                }
+            }
+            if silent {
+                out.cancel.push(id);
+                return Ok(());
+            }
+        }
+        match cache.refresh(periodic, client, &api.asking_once(), wake, &mut out) {
             Ok(()) => (),
             Err(Error::NotFound) => {
                 cache.available = false;
@@ -641,6 +716,11 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
             let _ = fs::remove_file(path.with_extension("json.partial"));
         } else {
             out.retry = true
+        }
+    }
+    if apple && out.retry && !out.clear {
+        if let Some(id) = wake.filter(|id| !out.cancel.contains(id)) {
+            out.show.get_or_insert((id, WINDOW));
         }
     }
     out
