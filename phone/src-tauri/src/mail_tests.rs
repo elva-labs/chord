@@ -53,8 +53,9 @@ impl Writer {
 
     fn learns(&self) {
         let client = self.phone.account(&self.desk).client;
+        let collect = BTreeSet::from([id(2)]);
         self.mail
-            .learn(&client, BTreeSet::from([id(2)]), NOW / 1000);
+            .learn(&client, collect.clone(), collect, NOW / 1000);
     }
 
     fn ask(&self, ask: Value) -> Value {
@@ -148,7 +149,8 @@ fn nothing_is_left_where_no_mailbox_is_on_or_the_computer_does_not_collect() {
 
     let writer = Writer::new();
     let client = writer.phone.account(&writer.desk).client;
-    writer.mail.learn(&client, BTreeSet::new(), NOW / 1000);
+    let none = BTreeSet::new();
+    writer.mail.learn(&client, none.clone(), none, NOW / 1000);
     assert_eq!(writer.seals(M1, "words"), Value::Null);
     assert_eq!(writer.files(), 0);
 }
@@ -261,7 +263,7 @@ fn a_sealed_message_the_page_does_not_know_is_answered_with_its_words() {
         json!({
             "machine": id(2).to_string(), "token": "t-1", "message": message,
             "text": text, "from": phone, "written": written / 1000, "was": null,
-            "answer": null,
+            "answer": null, "images": [], "missingImages": false,
         })
     };
     let first = told(M2, "The first", NOW - 9_000);

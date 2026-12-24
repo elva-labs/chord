@@ -14,6 +14,17 @@
 //! connection never left, and is marked so again. One whose mark is missing or
 //! does not read whole may be in the account. What the account said only goes
 //! on, never back.
+//!
+//! The images of a message are sealed in parts, each in a file of its own
+//! that is on the disk before the message is. The account answers a deposit
+//! with an address for each part it lacks. Those are put there one by one,
+//! and the same deposit again says what is still missing, so an upload that
+//! was cut off goes on from the first part that did not get there. A message
+//! with a part that does not read here is taken back in the account, since a
+//! part that was cut off may still arrive there.
+//!
+//! Where the account names a time to wait, nothing of the kind it limits is
+//! asked before that, by the app or by the system's work.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -23,7 +34,8 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use chord_link::account_api::{Api, Error};
-use chord_link::account_crypto::wire::{Id, MessageState, MESSAGE_SECONDS};
+use chord_link::account_crypto::message::digest;
+use chord_link::account_crypto::wire::{Id, Message, MessageState, MESSAGE_SECONDS};
 use chord_link::account_mail::Ready;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -34,6 +46,18 @@ pub const KNOWN: &str = "known";
 const PARTIAL: &str = "partial";
 /// What the name of a message's mark ends in.
 const MARK: &str = ".mark";
+/// What the name of a part ends in, after the message's and its number.
+const PART: &str = ".part";
+/// Until when the account is asked nothing of a kind it limits.
+const PAUSE: &str = "pause";
+
+/// The longest the account is not asked for, in seconds. Its limits are by
+/// the hour, and the phone's clock may be set back meanwhile.
+const LONGEST_PAUSE: u64 = 60 * 60;
+
+/// How often one try puts the parts the account lacks. A part it says it
+/// lacks right after it was put there is one it could not take.
+const ROUNDS: usize = 3;
 
 /// How long after it was written a message is still kept here, by its
 /// sealed file alone where the page lost its words. That is well over how
@@ -58,6 +82,8 @@ pub enum Stood {
     /// The message cannot be left in the account: it takes none, or not
     /// this one.
     Unfit,
+    /// An image of it can't be read, so it goes nowhere.
+    Unreadable,
     /// The account was not reached.
     Offline,
     /// The account answered that it cannot now, or the message can't be
@@ -75,7 +101,11 @@ impl Stood {
     fn ended(self) -> bool {
         matches!(
             self,
-            Stood::TakenBack | Stood::Refused | Stood::Expired | Stood::ComputerGone
+            Stood::TakenBack
+                | Stood::Refused
+                | Stood::Expired
+                | Stood::ComputerGone
+                | Stood::Unreadable
         )
     }
 
@@ -92,12 +122,13 @@ impl Stood {
 impl From<MessageState> for Stood {
     fn from(state: MessageState) -> Self {
         match state {
-            MessageState::Waiting | MessageState::Arriving => Stood::Waiting,
+            MessageState::Waiting => Stood::Waiting,
             MessageState::Taken => Stood::Taken,
             MessageState::TakenBack => Stood::TakenBack,
             MessageState::Refused => Stood::Refused,
             MessageState::Expired => Stood::Expired,
-            MessageState::Unknown => Stood::Busy,
+            // Its parts are not all there.
+            MessageState::Arriving | MessageState::Unknown => Stood::Busy,
         }
     }
 }
@@ -121,21 +152,51 @@ impl From<&Error> for Stood {
 }
 
 /// What the file of a message says besides the request.
-#[derive(Default, Deserialize)]
-struct Beside {
+#[derive(Default, Serialize, Deserialize)]
+pub struct Beside {
     /// The message its words were in before.
-    was: Option<Id>,
+    pub was: Option<Id>,
     /// The message written before it to the same session.
-    after: Option<Id>,
+    pub after: Option<Id>,
     /// It is an answer to a request, which waits for no message and holds
     /// none up: an agent goes on once it is answered.
     #[serde(default)]
-    answer: bool,
+    pub answer: bool,
     /// What the phone's clock was behind the account's as the message was
     /// sealed, in seconds. The time it was signed with counts it in, and
     /// the system's work has no other way to know it.
     #[serde(default)]
-    clock: i64,
+    pub clock: i64,
+    /// How many parts each of its images is in.
+    #[serde(default)]
+    pub images: Vec<u32>,
+}
+
+/// Until when the account is asked for no deposit and for no take-back, in
+/// seconds by the phone's clock.
+#[derive(Default, Serialize, Deserialize)]
+struct Pause {
+    #[serde(default)]
+    deposits: u64,
+    #[serde(default)]
+    backs: u64,
+}
+
+/// How far the images of a message got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Sent {
+    /// Those the account has.
+    pub sent: usize,
+    pub of: usize,
+}
+
+/// What one try of a message has: the account, the time and when to end.
+struct Try<'a> {
+    api: &'a Api,
+    /// The phone's time, in seconds.
+    now: u64,
+    /// Whether it is to end, asked before each part.
+    stopped: &'a mut dyn FnMut() -> bool,
 }
 
 /// What is known of a message. One that lacks any of these is not read.
@@ -195,6 +256,9 @@ pub struct Folder {
     files: Mutex<()>,
     /// Held for a message while it is left in the account.
     leaving: Mutex<BTreeMap<Id, Arc<Mutex<()>>>>,
+    /// The numbers of the parts the account lacks of each message that is
+    /// being left there.
+    missing: Mutex<BTreeMap<Id, BTreeSet<u32>>>,
 }
 
 static FOLDERS: Mutex<BTreeMap<PathBuf, Weak<Folder>>> = Mutex::new(BTreeMap::new());
@@ -210,6 +274,7 @@ impl Folder {
             path: path.to_path_buf(),
             files: Mutex::default(),
             leaving: Mutex::default(),
+            missing: Mutex::default(),
         });
         folders.insert(path.to_path_buf(), Arc::downgrade(&folder));
         folder
@@ -257,22 +322,23 @@ impl Folder {
         Ok(())
     }
 
-    /// Keeps the message `id` as it was sealed, by a phone whose clock was
-    /// `clock` seconds behind the account's.
+    /// Keeps the message `id` as it was sealed, with the parts its images
+    /// are in.
     pub fn seal(
         &self,
         id: &Id,
         ready: &Ready,
-        was: Option<Id>,
-        after: Option<Id>,
-        answer: bool,
-        clock: i64,
+        parts: &[Vec<u8>],
+        beside: &Beside,
     ) -> io::Result<()> {
-        let mut kept = serde_json::json!(ready);
-        kept["was"] = serde_json::json!(was);
-        kept["after"] = serde_json::json!(after);
-        kept["answer"] = answer.into();
-        kept["clock"] = clock.into();
+        #[derive(Serialize)]
+        struct Kept<'a> {
+            #[serde(flatten)]
+            ready: &'a Ready,
+            #[serde(flatten)]
+            beside: &'a Beside,
+        }
+        let kept = serde_json::to_vec(&Kept { ready, beside })?;
         let _files = self.files.lock();
         fs::create_dir_all(&self.path)?;
         // One here that does not read may have left.
@@ -281,7 +347,46 @@ impl Folder {
             false => Mark::default(),
         };
         self.keep(id, &mark)?;
-        self.put(&name(id), kept.to_string().as_bytes())
+        for (part, number) in parts.iter().zip(1..) {
+            self.put(&part_name(id, number), part)?;
+        }
+        self.put(&name(id), &kept)
+    }
+
+    /// The part `number` of the message, or nothing where it is not here as
+    /// it was sealed. An error is one of reading it, which may work later.
+    fn part(&self, id: &Id, ready: &Ready, number: u32) -> io::Result<Option<Vec<u8>>> {
+        let at = (number as usize).checked_sub(1);
+        let signed = at.and_then(|at| ready.deposit.parts.get(at));
+        let part = match fs::read(self.path.join(part_name(id, number))) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            part => part.ok(),
+        };
+        Ok(part.filter(|part| signed == Some(&digest(part))))
+    }
+
+    /// All parts of the message, or nothing where one is not here as it was
+    /// sealed.
+    pub fn parts(&self, id: &Id, ready: &Ready) -> io::Result<Option<Vec<Vec<u8>>>> {
+        let numbers = (1..).zip(&ready.deposit.parts).map(|(number, _)| number);
+        numbers.map(|number| self.part(id, ready, number)).collect()
+    }
+
+    /// How far the images of the message got, while it is being left in the
+    /// account and that has answered.
+    pub fn sent(&self, id: &Id) -> Option<Sent> {
+        let missing = self.missing.lock().get(id).cloned()?;
+        let images = self.beside(id).images;
+        let mut first = 1;
+        let sent = images.iter().filter(|parts| {
+            let own = first..first + **parts;
+            first = own.end;
+            missing.range(own).next().is_none()
+        });
+        Some(Sent {
+            sent: sent.count(),
+            of: images.len(),
+        })
     }
 
     /// The message as it was sealed, or nothing where it is not here. An
@@ -364,15 +469,15 @@ impl Folder {
             .collect()
     }
 
-    /// Deletes the marks whose messages are not here, as where the process
-    /// ended between the two.
+    /// Deletes the marks and the parts whose messages are not here, as where
+    /// the process ended between them.
     pub fn tidy(&self) {
         let _files = self.files.lock();
         let files = fs::read_dir(&self.path).into_iter().flatten().flatten();
         for file in files {
             let of = file.file_name();
             let of = of.to_string_lossy();
-            let of = of.strip_suffix(MARK).and_then(named);
+            let of = of.strip_suffix(MARK).and_then(named).or(part_of(&of));
             if of.is_some_and(|id| !self.has(&id)) {
                 // One that stays goes the next time.
                 let _ = remove(&file.path());
@@ -383,15 +488,63 @@ impl Folder {
     /// Forgets the messages `gone`.
     pub fn forget<'a>(&self, gone: impl IntoIterator<Item = &'a Id>) {
         let _files = self.files.lock();
+        let mut forgotten = BTreeSet::new();
         for id in gone {
             step();
             // One that stays is forgotten the next time. The mark goes last:
             // without it the message would be left in the account again.
             if remove(&self.path.join(name(id))).is_ok() {
                 step();
-                let _ = remove(&self.path.join(mark_name(id)));
+                forgotten.insert(*id);
             }
         }
+        if forgotten.is_empty() {
+            return;
+        }
+        let files = fs::read_dir(&self.path).into_iter().flatten().flatten();
+        for file in files {
+            let of = part_of(&file.file_name().to_string_lossy());
+            if of.is_some_and(|id| forgotten.contains(&id)) {
+                // One that stays goes as the app opens.
+                let _ = remove(&file.path());
+                step();
+            }
+        }
+        for id in &forgotten {
+            let _ = remove(&self.path.join(mark_name(id)));
+        }
+    }
+
+    fn pause(&self) -> Pause {
+        let kept = fs::read(self.path.join(PAUSE)).ok();
+        kept.and_then(|kept| serde_json::from_slice(&kept).ok())
+            .unwrap_or_default()
+    }
+
+    /// Whether the account named a time to wait that is not over at `now`.
+    fn paused(&self, of_back: bool, now: u64) -> bool {
+        let Pause { deposits, backs } = self.pause();
+        let until = if of_back { backs } else { deposits };
+        (1..=LONGEST_PAUSE).contains(&until.saturating_sub(now))
+    }
+
+    /// Keeps how long the account said to wait, where it did.
+    fn pauses(&self, answer: &Result<Message, Error>, of_back: bool, now: u64) {
+        let Err(Error::RateLimited {
+            retry_after: Some(after),
+        }) = answer
+        else {
+            return;
+        };
+        let until = now + after.as_secs().min(LONGEST_PAUSE);
+        let _files = self.files.lock();
+        let mut pause = self.pause();
+        match of_back {
+            true => pause.backs = until,
+            false => pause.deposits = until,
+        }
+        // Not kept, the account says it again.
+        let _ = self.put(PAUSE, serde_json::json!(pause).to_string().as_bytes());
     }
 
     /// What the account said of the message, as far as is known here.
@@ -435,12 +588,16 @@ impl Folder {
     /// Leaves the message in the account, or takes it back there where the
     /// user asked for that. Another try of the same message is waited for
     /// until `until`, and its answer counts for this one.
-    fn leave(&self, id: &Id, api: &Api, until: Instant) -> Stood {
+    fn leave(&self, id: &Id, by: &mut Try, until: Instant) -> Stood {
         let known = self.stood(id);
         let one = Arc::clone(self.leaving.lock().entry(*id).or_default());
         let left = {
             let turn = one.try_lock_until(until);
-            turn.map(|_turn| self.leave_now(id, api, known))
+            turn.map(|_turn| {
+                let stood = self.leave_now(id, by, known);
+                self.missing.lock().remove(id);
+                stood
+            })
         };
         let mut leaving = self.leaving.lock();
         drop(one);
@@ -450,7 +607,7 @@ impl Folder {
         left.unwrap_or(Stood::Busy)
     }
 
-    fn leave_now(&self, id: &Id, api: &Api, known: Option<Stood>) -> Stood {
+    fn leave_now(&self, id: &Id, by: &mut Try, known: Option<Stood>) -> Stood {
         let ready = match self.read(id) {
             Err(_) => return Stood::Busy,
             Ok(None) => return Stood::Unfit,
@@ -468,6 +625,9 @@ impl Folder {
                     return state;
                 }
             }
+            if !mark.back && self.paused(false, by.now) {
+                return Stood::Busy;
+            }
             if !mark.back && !mark.tried {
                 mark.tried = true;
                 // Taken back later, it would seem never to have left.
@@ -478,20 +638,110 @@ impl Folder {
             (mark.back, first)
         };
         if back {
-            return self.ask_back(id, api, &ready);
+            return self.ask_back(id, by.api, &ready, by.now);
         }
-        step();
-        let answer = api.deposit_message(&ready.deposit);
-        step();
+        let mut answer = self.ask_for(id, &ready, by);
         if matches!(&answer, Err(Error::Unreachable(cause)) if first && !cause.may_have_left()) {
             self.never_left(id);
         }
+        for _ in 0..ROUNDS {
+            match &mut answer {
+                Ok(held) if held.state == MessageState::Arriving && !held.uploads.is_empty() => {
+                    if let Some(stood) = self.upload(id, &ready, held, by) {
+                        return stood;
+                    }
+                }
+                _ => break,
+            }
+            answer = self.ask_for(id, &ready, by);
+        }
+        let mut said = stood(answer.map(|held| held.state));
+        // Taken back for that by a process that ended before it kept it.
+        if said == Stood::TakenBack && matches!(self.parts(id, &ready), Ok(None)) {
+            said = Stood::Unreadable;
+        }
+        self.heard(id, said, false)
+    }
+
+    /// Asks the account to hold the message, or what it lacks of it.
+    fn ask_for(&self, id: &Id, ready: &Ready, by: &Try) -> Result<Message, Error> {
+        step();
+        let answer = by.api.deposit_message(&ready.deposit);
+        step();
+        self.pauses(&answer, false, by.now);
         if matches!(answer, Err(Error::NotFound)) {
             let _files = self.files.lock();
             let _ = remove(&self.path.join(KNOWN));
         }
-        let said = stood(answer.map(|held| held.state));
-        self.heard(id, said, false)
+        if let Ok(held) = &answer {
+            if !ready.deposit.parts.is_empty() {
+                let missing = held.uploads.iter().map(|upload| upload.part).collect();
+                self.missing.lock().insert(*id, missing);
+            }
+        }
+        answer
+    }
+
+    /// Puts the parts the account lacks of `held` to the addresses it gave.
+    /// Answers how the message stands where the account is not to be asked
+    /// for it again now.
+    fn upload(&self, id: &Id, ready: &Ready, held: &mut Message, by: &mut Try) -> Option<Stood> {
+        for wanted in std::mem::take(&mut held.uploads) {
+            let back = {
+                let _files = self.files.lock();
+                if !self.has(id) {
+                    return Some(Stood::Unfit);
+                }
+                self.mark(id).back
+            };
+            if back {
+                return Some(self.ask_back(id, by.api, ready, by.now));
+            }
+            if (by.stopped)() {
+                return Some(Stood::Busy);
+            }
+            let part = match self.part(id, ready, wanted.part) {
+                Err(_) => return Some(Stood::Busy),
+                Ok(Some(part)) => part,
+                Ok(None) => return Some(self.unreadable(id, ready, by)),
+            };
+            step();
+            let put = by.api.upload_part(wanted.upload, &part);
+            step();
+            match put {
+                Ok(()) => {
+                    if let Some(missing) = self.missing.lock().get_mut(id) {
+                        missing.remove(&wanted.part);
+                    }
+                }
+                // The address may be out of time, and the account gives another.
+                Err(Error::Storage(_)) => return None,
+                Err(Error::Unreachable(_)) => return Some(Stood::Offline),
+                Err(_) => return Some(Stood::Busy),
+            }
+        }
+        None
+    }
+
+    /// An image of the message does not read, so it is taken back. It is
+    /// said to be unreadable once no computer can get it.
+    fn unreadable(&self, id: &Id, ready: &Ready, by: &Try) -> Stood {
+        // Forgotten since, its parts are gone for that.
+        if !self.has(id) {
+            return Stood::Unfit;
+        }
+        if self.paused(true, by.now) {
+            return Stood::Busy;
+        }
+        step();
+        let answer = by.api.take_back_message(id, &ready.take_back);
+        step();
+        self.pauses(&answer, true, by.now);
+        match stood(answer.map(|held| held.state)) {
+            Stood::TakenBack => self.heard(id, Stood::Unreadable, false),
+            Stood::Waiting => Stood::Busy,
+            said => self.heard(id, said, false),
+        }
     }
 
     /// The first request for the message found no connection.
@@ -506,14 +756,21 @@ impl Folder {
     }
 
     /// Leaves the message in the account for the page, which waits for it.
-    pub fn deposit(&self, id: &Id, api: &Api) -> Stood {
-        self.leave(id, api, Instant::now() + TURN)
+    /// `now` is the phone's time in milliseconds.
+    pub fn deposit(&self, id: &Id, api: &Api, now: u64) -> Stood {
+        let mut by = Try {
+            api,
+            now: now / 1000,
+            stopped: &mut || false,
+        };
+        self.leave(id, &mut by, Instant::now() + TURN)
     }
 
     /// Takes the message back. One that never left the phone never will, and
     /// any other is the account's to end. `asked` runs once it is on the disk
-    /// that the account is to be asked.
-    pub fn take_back(&self, id: &Id, api: &Api, asked: impl FnOnce()) -> Stood {
+    /// that the account is to be asked. `now` is the phone's time in
+    /// milliseconds.
+    pub fn take_back(&self, id: &Id, api: &Api, now: u64, asked: impl FnOnce()) -> Stood {
         let ready = match self.read(id) {
             Err(_) => return Stood::Busy,
             Ok(None) => return Stood::Unfit,
@@ -544,12 +801,17 @@ impl Folder {
         if kept {
             asked();
         }
-        self.ask_back(id, api, &ready)
+        self.ask_back(id, api, &ready, now / 1000)
     }
 
-    fn ask_back(&self, id: &Id, api: &Api, ready: &Ready) -> Stood {
+    /// `now` is the phone's time in seconds.
+    fn ask_back(&self, id: &Id, api: &Api, ready: &Ready, now: u64) -> Stood {
+        if self.paused(true, now) {
+            return Stood::Busy;
+        }
         step();
         let answer = api.take_back_message(id, &ready.take_back);
+        self.pauses(&answer, true, now);
         let said = stood(answer.map(|held| held.state));
         step();
         self.heard(id, said, true)
@@ -608,7 +870,8 @@ impl Folder {
 
     /// Asks the account all it is still to be asked, for the work the system
     /// runs while the app may be closed. Answers whether the system is to
-    /// run it again. `stopped` is asked before each message. One that could
+    /// run it again. `stopped` is asked before each message and each part of
+    /// one. A message that could
     /// not be left there for now holds back those written after it to the
     /// same computer, so that they get there in order.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -619,6 +882,7 @@ impl Folder {
         until: Instant,
         mut stopped: impl FnMut() -> bool,
     ) -> bool {
+        let mut stopped = || stopped() || Instant::now() >= until;
         let mut asked = BTreeSet::new();
         let mut behind = BTreeSet::new();
         loop {
@@ -636,10 +900,15 @@ impl Folder {
             else {
                 return !waiting.is_empty();
             };
-            if stopped() || Instant::now() >= until {
+            if stopped() {
                 return true;
             }
-            match self.leave(id, api, until) {
+            let mut by = Try {
+                api,
+                now: now / 1000,
+                stopped: &mut stopped,
+            };
+            match self.leave(id, &mut by, until) {
                 Stood::Offline => return true,
                 Stood::Busy if !back && !answer => _ = behind.insert(*to),
                 _ => {}
@@ -672,6 +941,17 @@ pub fn name(id: &Id) -> String {
 
 fn mark_name(id: &Id) -> String {
     name(id) + MARK
+}
+
+/// The file of the part `number` of the message `id`.
+fn part_name(id: &Id, number: u32) -> String {
+    format!("{}.{number}{PART}", name(id))
+}
+
+/// The message the file called `file` holds a part of.
+fn part_of(file: &str) -> Option<Id> {
+    let (id, _) = file.strip_suffix(PART)?.split_once('.')?;
+    named(id)
 }
 
 /// The message whose file is called `name`.
@@ -742,7 +1022,7 @@ mod tests {
         assert_eq!(Waiting.after(Some(Taken)), Taken);
         assert_eq!(TakenBack.after(Some(Taken)), TakenBack);
         assert_eq!(Waiting.after(Some(Unfit)), Waiting);
-        for ended in [TakenBack, Refused, Expired, ComputerGone] {
+        for ended in [TakenBack, Refused, Expired, ComputerGone, Unreadable] {
             for said in [Waiting, Taken, Unfit, Refused] {
                 assert_eq!(Stood::after(said, Some(ended)), ended);
             }
