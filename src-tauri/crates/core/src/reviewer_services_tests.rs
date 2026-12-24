@@ -124,6 +124,7 @@ impl Machine {
             input: &json!({"command":"$(touch nowhere) \"'"}),
             schema: &schema,
             deadline: Instant::now() + time,
+            cancel: None,
         };
         review(&self.services(), &pin, &request)
     }
@@ -450,6 +451,7 @@ fn a_service_and_its_key_are_changed_together() {
         input: &json!({}),
         schema: &json!(true),
         deadline: Instant::now() + Duration::from_secs(60),
+        cancel: None,
     };
     assert_eq!(
         core.review(&request).unwrap_err().failure,
@@ -757,6 +759,7 @@ fn reviewed(core: &Core) -> Result<Response, AskUser> {
         input: &json!({}),
         schema: &json!(true),
         deadline: Instant::now() + Duration::from_secs(60),
+        cancel: None,
     })
 }
 

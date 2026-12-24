@@ -95,6 +95,7 @@ fn pin() -> Pin {
         route: "kestrel".into(),
         account: None,
         model: "demo/small".into(),
+        binding: None,
     }
 }
 

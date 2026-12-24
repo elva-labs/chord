@@ -261,7 +261,7 @@ fn a_failed_reviewer_is_kept_and_no_other_is_tried() {
     silent(&bench.ask(1, "a", "sample-tool check"));
     bench
         .fake
-        .reply(0, Err(AskUser("reviewer is not signed in".into())));
+        .reply(0, Err(AskUser::from("reviewer is not signed in")));
     let out = bench.settled();
     let (_, reason) = card(&out);
     assert_eq!(

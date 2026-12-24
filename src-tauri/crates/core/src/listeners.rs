@@ -38,7 +38,7 @@ fn pids(port: u16) -> Option<BTreeSet<u32>> {
     let mut command = std::process::Command::new("/usr/sbin/lsof");
     command.args(["-nP", "-a", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fp"]);
     let deadline = Instant::now() + Duration::from_secs(2);
-    let found = crate::short_lived::ShortLived::probe(command, deadline).ok()?;
+    let found = crate::short_lived::ShortLived::probe(command, deadline, None).ok()?;
     found
         .lines()
         .filter_map(|line| line.strip_prefix('p'))

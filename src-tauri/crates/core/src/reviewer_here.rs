@@ -236,10 +236,10 @@ impl Transport for Warm<'_> {
         self.routes.routes()
     }
 
-    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, String> {
+    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser> {
         let key = self.here.machine.key(pin)?;
         self.here.watch();
-        self.here.pool.review(pin, key, request)
+        Ok(self.here.pool.review(pin, key, request)?)
     }
 }
 

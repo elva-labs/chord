@@ -45,6 +45,7 @@ enum Stand<A> {
 }
 
 struct Slot<A> {
+    pin: Pin,
     /// Tells this agent from one that took its place.
     id: u64,
     key: Key,
@@ -100,6 +101,7 @@ impl<A: Agent> Inner<A> {
         let old = state.slots.insert(
             name(pin),
             Slot {
+                pin: pin.clone(),
                 id,
                 key,
                 cancel: cancel.clone(),
@@ -331,15 +333,10 @@ impl<A: Agent> Pool<A> {
     pub(crate) fn sweep(&self, wanted: impl Fn(&Pin, &Key) -> bool) -> bool {
         let held: Vec<_> = {
             let state = self.0.state();
-            let pins = state.slots.iter().map(|((route, account, model), slot)| {
-                let pin = Pin {
-                    route: route.clone(),
-                    account: account.clone(),
-                    model: model.clone(),
-                };
-                (pin, slot.id, slot.key)
-            });
-            pins.collect()
+            let slots = state.slots.values();
+            slots
+                .map(|slot| (slot.pin.clone(), slot.id, slot.key))
+                .collect()
         };
         let turned_down: Vec<_> = held
             .into_iter()
@@ -471,6 +468,7 @@ mod tests {
             route: "added".into(),
             account: None,
             model: model.into(),
+            binding: None,
         }
     }
 

@@ -413,6 +413,7 @@ mod tests {
             route: "fake".into(),
             account: None,
             model: "small".into(),
+            binding: None,
         }
     }
 

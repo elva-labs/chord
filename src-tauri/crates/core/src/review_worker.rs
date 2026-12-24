@@ -207,7 +207,7 @@ fn ask(
                 cancel: Some(cancel),
             },
         )
-        .map_err(|AskUser(why)| command_review::plain(&why))?;
+        .map_err(|AskUser { reason, .. }| command_review::plain(&reason))?;
     if response.model != pin.model {
         return Err("another model answered the review".into());
     }
@@ -433,6 +433,7 @@ pub(crate) mod tests {
             route: "fake".into(),
             account: Some(account.into()),
             model: "small".into(),
+            binding: None,
         }
     }
 
@@ -519,7 +520,7 @@ pub(crate) mod tests {
                 if cancel.load(Ordering::SeqCst) || Instant::now() >= request.deadline {
                     state.cancelled.insert(n);
                     self.moved.notify_all();
-                    return Err(AskUser("review timed out".into()));
+                    return Err(AskUser::timed_out());
                 }
                 state = self
                     .moved
