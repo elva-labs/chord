@@ -982,11 +982,15 @@ approval.
 
 #### The reviewer in Auto
 
-A machine can have one reviewer: a harness with an account, an endpoint or a
-bridge, and a model. [Reviewers](reference/settings.md#permission-reviewers) says how it
-is chosen.
-Without one, Auto asks you about every command the rules cannot settle.
-With one, Auto asks that model about a command only when the rules found no
+Each machine starts with Rules only. You can pin a reviewer or choose
+Automatic. Automatic prefers recommended local models. A hosted account
+can receive a command only with your permission for that account.
+[Reviewer settings](reference/settings.md#permission-reviewers) describes
+the order and what goes to each account. No model is recommended yet,
+so Automatic uses rules alone.
+
+Without a reviewer, Auto asks you about every command the rules cannot
+settle. Auto consults a reviewer only when the rules found no
 known risk and something they could not verify. Publishing, network access,
 secrets, paths outside the project and other known risks always come to
 you, and a team gate still refuses what it holds.
@@ -1029,9 +1033,15 @@ A review has 3 seconds, counted from the request. After 0.4 seconds the row
 says “Checking command…”.
 A session reviews one command at a time and at most 20 in a turn, and an
 account on the machine at most two at once; Chord asks you about the rest.
-When the reviewer is signed out, offline or fails, Chord says why once and
-asks you. It never turns to another model, account or provider. The reviewer
-is then left alone in every session on the machine, for 30 seconds at first
+When a reviewer cannot answer, Chord asks you and never sends the same
+command to another reviewer. A pin stays in place and Chord tells you
+once why it failed. Automatic can choose another available reviewer
+for the next command. It never moves to another subscription to get
+past a quota. When Automatic loses its last reviewer, Chord says so
+once for the affected account across sessions on that machine. The notice
+can appear again after recovery.
+
+Chord leaves the failed reviewer alone in every session for 30 seconds at first
 and twice as long after each further failure, up to 10 minutes. One that is
 signed out, or that is not what you chose any more, is not tried again until
 you sign in or choose it again.

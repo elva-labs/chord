@@ -48,6 +48,12 @@ matching [capability](#what-a-harness-can-do) in the description, and the
 | [Carry](#carrying-a-conversation) | Takes a conversation out and places it on another machine | `carries` | Its conversations cannot continue on another machine. |
 | [Judge](reference/sessions.md#chords-judge) | Answers Chord's goal judge in one run, given no tool, on the first small model its description's `judge_models` names that the account has | none | It is not chosen to judge a goal. |
 
+A built-in harness that can review commands identifies the login that
+would receive the request. Chord keeps a digest to check that the login
+still has [permission for Automatic](reference/settings.md#choosing-a-reviewer).
+A harness that can confirm only that someone is signed in remains
+available for a pin.
+
 A conversation protocol gives the harness's name as the window is told it,
 the process to start with its arguments, environment and directory, and a
 fresh driver that reads and writes the harness's lines for one session. It

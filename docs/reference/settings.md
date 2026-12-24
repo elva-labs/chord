@@ -1112,7 +1112,46 @@ A permission reviewer is a model that is asked whether an action an agent wants 
 
 They belong to the machine and do not sync through the Chord account. A session on another machine is reviewed by that machine's own reviewers, and the same commands change them there.
 
-The reviewer in use is `reviewer`, with a `route`, an `account`, a `model` and a `binding`. The route is `service:` and the entry's id, such as `service:ollama`, and the account is null for all of these. The binding is a digest of what was chosen: the kind and address of an endpoint and which key it has, or a bridge's program, `args` and `modelArg`. It comes with the route when Chord lists the reviewers, so a reviewer is chosen through the commands rather than by hand. Once any of that changes, a new key included, the choice stays but reviews nothing until you choose again. A new name or other `models` change nothing. Chord never takes another model, reviewer or account in place of the one chosen. One that names an entry that was removed stays, and reviews nothing.
+### Choosing a reviewer
+
+Rules only is the default. Chord asks you about commands the rules cannot
+settle. Automatic (`reviewerAutomatic` set to true) chooses among exact
+models recommended on their particular routes. The recommendation expires
+when the review policy or command rules change. No model is recommended
+yet, so Automatic uses rules alone without a warning.
+
+Automatic looks for a local model on the session's route first, then on
+other local routes. Next it considers enabled hosted accounts, starting
+with the session's account and continuing in the order you chose.
+Within each group it prefers lower measured latency, then lower cost,
+then orders by route, account and model id. The choice holds through
+the turn while settings, logins and availability stay the same.
+A reviewer waiting after a failure is unavailable. Reaching a hosted
+quota stops the search for a hosted reviewer.
+
+Hosted accounts start disabled. Enabling one lets it receive the
+[review request](../integrated.md#the-reviewer-in-auto), including the
+command, paths and your latest request. The ordered list `reviewerHosted`
+binds each permission to the route, account and a digest identifying the
+login. Removing an account or changing the login removes its permission.
+The choice and permissions stay on the machine that runs the session.
+
+A pin works even without a recommendation. It authorizes only the chosen
+reviewer and leaves the list of hosted permissions alone. A pin takes
+precedence over Automatic. With Automatic selected there is no pin, so
+versions that know only pins use rules alone.
+
+A pin in `reviewer` names a `route`, an `account` and an exact `model`.
+A harness route uses the harness id. A null account means the harness's
+own login. You can enter a model id even when discovery does not list it.
+
+For an endpoint or bridge the route is `service:` followed by the entry's
+id, such as `service:ollama`. Its account is null. The pin also holds
+the `binding` returned with the route. This digest identifies the kind,
+address and key of an endpoint or the program, `args` and `modelArg` of a
+bridge. Changing these or removing the entry leaves the pin in place
+and stops reviews until you choose again. Changing the display name or
+the list of models leaves the binding intact.
 
 ### Endpoints
 
