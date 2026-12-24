@@ -69,7 +69,7 @@ cleanup() {
       grep -iE 'cancel|error|fail|interactive|evaluat' | tail -n 60 || true
   fi
   simctl 60 shutdown "$device" || true
-  simctl 60 delete "$device"
+  simctl 60 delete "$device" || true
   if [ -n "${screen:-}" ]; then
     rm -f "$screen/page.png" "$screen/read"
     rmdir "$screen"
@@ -77,9 +77,11 @@ cleanup() {
 }
 trap cleanup EXIT
 simctl 600 bootstatus "$device" -b
-simctl 60 install "$device" "$app"
+simctl 180 install "$device" "$app"
 
 screen=$(mktemp -d)
+xcrun swiftc phone/src-tauri/ios/Sources/NoticeState.swift scripts/iphone-notices.swift -o "$screen/read"
+"$screen/read"
 xcrun swiftc scripts/iphone-screen.swift -o "$screen/read"
 # Waits for the first text, failing if any of the others shows meanwhile.
 check_screen() {
@@ -124,7 +126,7 @@ done
 
 face -s com.apple.BiometricKit.enrollmentChanged 1
 face -p com.apple.BiometricKit.enrollmentChanged
-launch=$(simctl 60 launch "$device" "$bundle")
+launch=$(simctl 180 launch "$device" "$bundle")
 echo "$launch"
 
 echo "It starts locked, and the page is covered while the scene is inactive."
