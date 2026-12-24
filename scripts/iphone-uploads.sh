@@ -18,19 +18,12 @@ apple=phone/src-tauri/gen/apple
 npm run phone:tauri -- ios build --ci --debug --target aarch64-sim \
   --config "$PWD/phone/src-tauri/tauri.ios.dev.conf.json"
 
-# simctl can hang with a simulator that does not answer.
-simctl() {
-  local seconds=$1
-  shift
-  perl -e 'alarm shift; exec @ARGV' "$seconds" xcrun simctl "$@"
-}
+. scripts/iphone-boot.sh
 
 scratch=$(mktemp -d)
 name="Chord uploads $$"
 cleanup() {
-  # By name, since a device may be there whose making was cut off.
-  simctl 60 shutdown "$name" 2> /dev/null || true
-  simctl 60 delete "$name" || true
+  remove_iphone "$name"
   rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -43,11 +36,5 @@ cp -R "$apple/build/arm64-sim/Chord.app" "$app"
 plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$app/Info.plist"
 codesign --force --sign - --preserve-metadata=entitlements,identifier "$app"
 
-model=com.apple.CoreSimulator.SimDeviceType.iPhone-17
-runtime=$(simctl 60 list runtimes -j | jq -er --arg model "$model" '
-  [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-"))
-    and any(.supportedDeviceTypes[]; .identifier == $model))]
-  | max_by(.version | split(".") | map(tonumber)) | .identifier')
-device=$(simctl 60 create "$name" "$model" "$runtime")
-simctl 600 bootstatus "$device" -b
+start_iphone "$name"
 node scripts/iphone-uploads.mjs "$device" "$app"

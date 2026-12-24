@@ -35,23 +35,10 @@ for key in CFBundleShortVersionString CFBundleVersion; do
   test "$(plutil -extract "$key" raw "$app/Info.plist")" = "$expected"
 done
 
-# A simulator can stop answering, even during cleanup.
-simctl() {
-  local seconds=$1
-  shift
-  perl -e 'alarm shift; exec @ARGV' "$seconds" xcrun simctl "$@"
-}
-
-# The runner's available runtimes can differ from its installed SDKs, and some
-# support a single other model.
-model=com.apple.CoreSimulator.SimDeviceType.iPhone-17
-runtime=$(simctl 60 list runtimes -j | jq -er --arg model "$model" '
-  [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-"))
-    and any(.supportedDeviceTypes[]; .identifier == $model))]
-  | max_by(.version | split(".") | map(tonumber)) | .identifier')
+. scripts/iphone-boot.sh
+name="Chord $$"
 screen=
 answering=
-device=$(simctl 60 create "Chord $$" "$model" "$runtime")
 stop_answering() {
   if [ -n "$answering" ]; then
     kill "$answering" || true
@@ -68,15 +55,14 @@ cleanup() {
       --predicate 'subsystem == "com.apple.LocalAuthentication" AND (process == "Chord" OR process == "coreauthd")' |
       grep -iE 'cancel|error|fail|interactive|evaluat' | tail -n 60 || true
   fi
-  simctl 60 shutdown "$device" || true
-  simctl 60 delete "$device" || true
+  remove_iphone "$name"
   if [ -n "${screen:-}" ]; then
     rm -f "$screen/page.png" "$screen/read"
     rmdir "$screen"
   fi
 }
 trap cleanup EXIT
-simctl 600 bootstatus "$device" -b
+start_iphone "$name"
 simctl 300 install "$device" "$app"
 
 screen=$(mktemp -d)

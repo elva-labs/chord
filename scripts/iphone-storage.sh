@@ -6,13 +6,11 @@ cd "$(dirname "$0")/../src-tauri"
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
 export IPHONEOS_DEPLOYMENT_TARGET=18.0
+. ../scripts/iphone-boot.sh
 scratch=$(mktemp -d)
-device=
+name="Chord storage $$"
 cleanup() {
-  if [ -n "$device" ]; then
-    xcrun simctl shutdown "$device" || true
-    xcrun simctl delete "$device"
-  fi
+  remove_iphone "$name"
   rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -62,13 +60,7 @@ ASN1
 PLIST
 done
 
-model=com.apple.CoreSimulator.SimDeviceType.iPhone-17
-runtime=$(xcrun simctl list runtimes -j | jq -er --arg model "$model" '
-  [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-"))
-    and any(.supportedDeviceTypes[]; .identifier == $model))]
-  | max_by(.version | split(".") | map(tonumber)) | .identifier')
-device=$(xcrun simctl create "Chord storage $$" "$model" "$runtime")
-xcrun simctl bootstatus "$device" -b
+start_iphone "$name"
 # The tests keep the app from finishing its launch, which iOS ends after a
 # time a slow virtual Mac can reach.
 xcrun simctl spawn "$device" defaults write com.apple.springboard FBLaunchWatchdogScale 10
