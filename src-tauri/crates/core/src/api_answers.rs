@@ -20,7 +20,8 @@ const ANOTHER_TIME: &str = "that answer is too old, or the phone's clock is wron
 
 const TAKEN_BACK: &str = "that answer was taken back";
 
-/// An answer as a phone sends it over its own connection.
+/// An answer that names the one time its request was put, from a window or
+/// over a phone's own connection.
 pub(crate) struct Sent<'a> {
     pub request: &'a str,
     pub given: Given<'a>,
@@ -74,6 +75,7 @@ impl Core {
         let put = Put {
             mark: sent.mark,
             mailed: false,
+            opens: sent.signed.is_none(),
         };
         let (Some((answer, signed)), Some(taken)) = (sent.signed, &self.integrated.taken) else {
             return Ok(give(
@@ -168,6 +170,7 @@ impl Core {
         let put = Put {
             mark: &answer.asked,
             mailed: true,
+            opens: false,
         };
         still_put(
             &self.integrated,
@@ -325,6 +328,7 @@ impl Core {
         let put = Put {
             mark: &of.asked,
             mailed: true,
+            opens: false,
         };
         let used = acting(Some(by), || {
             self.use_answer(taken, &of.run, answer, &of.request, given(&of.given), &put)

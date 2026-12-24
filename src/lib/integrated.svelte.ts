@@ -4141,14 +4141,20 @@ export async function undoGoBack(key: string): Promise<string | null> {
   return null;
 }
 
+/** The mark the request `request` was last put with, if any. An answer
+    names it, so that it settles no other request put under the same id. */
+const markOf = (link: Link | undefined, request: string) =>
+  link?.conversation.requests.find((known) => known.request === request)?.asked.mark;
+
 /** Answers a permission request with one of the choices it offered. */
 export function answer(key: string, request: string, choice: PermissionChoice, words?: string) {
   const link = links.get(key);
   if (link === undefined || link.handle === null) return;
+  const mark = markOf(link, request);
   link.conversation.answering(request, true);
   core()
-    .integratedAnswer(link.handle, request, choice, words?.trim() ? words.trim() : undefined)
-    .catch((error) => answerRefused(link, request, message(error)));
+    .integratedAnswer(link.handle, request, choice, words?.trim() ? words.trim() : undefined, mark)
+    .catch((error) => answerRefused(link, request, mark, message(error)));
 }
 
 /** Opens the page an MCP server asked the user to open, in the browser,
@@ -4158,16 +4164,22 @@ export function openPage(key: string, request: string, page: string) {
   const link = links.get(key);
   const handle = link?.handle ?? null;
   if (link === undefined || handle === null) return;
+  const mark = markOf(link, request);
   link.conversation.answering(request, true);
   core()
     .openUrl(page)
     .then(
-      // Only the run that asked takes the answer.
+      // Only the run that asked takes the answer, and only for the request
+      // whose page opened.
       () => {
+        if (markOf(link, request) !== mark) return;
         if (link.handle === handle) answer(key, request, "allow");
         else link.conversation.answering(request, false);
       },
-      (error) => link.conversation.answering(request, false, `The page did not open: ${message(error)}`),
+      (error) => {
+        if (markOf(link, request) === mark)
+          link.conversation.answering(request, false, `The page did not open: ${message(error)}`);
+      },
     );
 }
 
@@ -4210,10 +4222,6 @@ export function questionsAMessageAnswers(link: Link): string[] {
     .map((request) => request.request);
 }
 
-/** The mark the request `request` was last put with, if any. */
-const markOf = (link: Link | undefined, request: string) =>
-  link?.conversation.requests.find((known) => known.request === request)?.asked.mark;
-
 /** What a question's draft goes by in the window: its request and mark. */
 const draftKey = (request: string, mark: string | undefined) => JSON.stringify([request, mark ?? null]);
 
@@ -4250,10 +4258,11 @@ export function keepQuestionDraft(key: string, request: string, questions: Integ
 export function reply(key: string, request: string, answers: string[][] | null) {
   const link = links.get(key);
   if (link === undefined || link.handle === null) return;
+  const mark = markOf(link, request);
   link.conversation.answering(request, true);
   core()
-    .integratedReply(link.handle, request, answers)
-    .catch((error) => answerRefused(link, request, message(error)));
+    .integratedReply(link.handle, request, answers, mark)
+    .catch((error) => answerRefused(link, request, mark, message(error)));
 }
 
 /** What the core answers an answer to a request the agent waits on no
@@ -4266,13 +4275,18 @@ const ANSWERED_ELSEWHERE_MS = 1000;
 
 /** The core refused this window's answer. One refused for an answer that
     came first on another computer is held until word of that answer
-    closes the request with no error; where none comes, it shows. */
-function answerRefused(link: Link, request: string, error: string) {
+    closes the request with no error; where none comes, it shows. Nothing
+    is said on a request put in the place of the one answered. */
+function answerRefused(link: Link, request: string, mark: string | undefined, error: string) {
+  if (markOf(link, request) !== mark) return;
   if (!error.includes(NOT_WAITING)) {
     link.conversation.answering(request, false, error);
     return;
   }
-  const open = () => link.conversation.requests.find((known) => known.request === request)?.state === "open";
+  const open = () =>
+    link.conversation.requests.some(
+      (known) => known.request === request && known.state === "open" && known.asked.mark === mark,
+    );
   if (!open()) return;
   setTimeout(() => {
     if (open()) link.conversation.answering(request, false, error);

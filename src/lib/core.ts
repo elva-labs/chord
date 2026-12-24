@@ -305,15 +305,16 @@ const tauriCore: Core = {
   integratedReview: (id, target) => invoke<void>("integrated_review", { id, target }),
   integratedMcpApp: (id, token, action) => invoke("integrated_mcp_app", { id, token, action }),
   integratedSignIn: (id, server) => invoke<string>("integrated_sign_in", { id, server }),
-  integratedAnswer: (id, request, choice, message) =>
+  integratedAnswer: (id, request, choice, message, mark) =>
     invoke<void>("integrated_answer", {
       id,
       request,
       choice,
       message: message ?? null,
+      mark: mark ?? null,
     }),
-  integratedReply: (id, request, answers) =>
-    invoke<void>("integrated_reply", { id, request, answers }),
+  integratedReply: (id, request, answers, mark) =>
+    invoke<void>("integrated_reply", { id, request, answers, mark: mark ?? null }),
   integratedConfigure: (id, settings) =>
     invoke<IntegratedRunsOn>("integrated_configure", {
       id,

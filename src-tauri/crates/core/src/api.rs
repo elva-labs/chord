@@ -4521,25 +4521,51 @@ impl Core {
             &crate::integrated::Control::McpApp { token, action },
         )
     }
-    /// Answers a permission request the session asked.
+    /// Answers a permission request the session asked. With `mark`, only
+    /// the request put with it takes the answer.
     pub fn integrated_answer(
         &self,
         id: &str,
         request: &str,
         choice: crate::integrated::Choice,
         message: Option<&str>,
+        mark: Option<&str>,
     ) -> Result<(), String> {
+        if let Some(mark) = mark {
+            return self.integrated_answer_put(
+                id,
+                &answers::Sent {
+                    request,
+                    given: crate::integrated::Given::Choice(choice, message),
+                    mark,
+                    signed: None,
+                },
+            );
+        }
         self.goes_on_here(id)?;
         crate::integrated::answer(&self.integrated, id, request, choice, message)
     }
 
-    /// Answers a question the session asked; None declines.
+    /// Answers a question the session asked; None declines. `mark` as in
+    /// [`Core::integrated_answer`].
     pub fn integrated_reply(
         &self,
         id: &str,
         request: &str,
         answers: Option<&[Vec<String>]>,
+        mark: Option<&str>,
     ) -> Result<(), String> {
+        if let Some(mark) = mark {
+            return self.integrated_answer_put(
+                id,
+                &answers::Sent {
+                    request,
+                    given: crate::integrated::Given::Answers(answers),
+                    mark,
+                    signed: None,
+                },
+            );
+        }
         self.goes_on_here(id)?;
         crate::integrated::reply(&self.integrated, id, request, answers)
     }

@@ -1201,9 +1201,11 @@ request it was given to. The core gives each request a random mark as it is
 put, and an answer names the request, the run, the core's process and that
 mark. A request put again under the same id has another mark, and so has
 one put back after a restart, so an answer never settles a request the user
-did not see. An answer starts no session. One given to a request put back
-after a restart, which no harness waits on, reaches the agent as a message
-the core writes, as [below](#across-a-restart).
+did not see. A window's answers name the mark as well; those to a core on
+another machine that gives none go by the request alone. An answer starts no
+session. One given to a request put back after a restart, which no harness
+waits on, reaches the agent as a message the core writes, as
+[below](#across-a-restart).
 
 The core claims an answer in the account only while its request is open, and
 gives it only once the account has said that its phone still belongs to the

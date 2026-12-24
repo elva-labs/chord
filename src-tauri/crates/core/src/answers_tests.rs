@@ -169,7 +169,7 @@ fn an_answer_to_a_request_that_is_over_is_refused_and_not_used() {
     let first = asking.mark("p1");
     let deny = asking
         .core
-        .integrated_answer(&asking.run, "p1", Choice::Deny, None);
+        .integrated_answer(&asking.run, "p1", Choice::Deny, None, None);
     deny.unwrap();
     assert!(until(|| asking
         .open()
@@ -644,5 +644,46 @@ fn a_method_that_names_another_mark_answers_nothing_of_an_open_request() {
     }
     assert_eq!(used(&place, 2).len(), 2);
     assert_eq!(asking.open(), []);
+    asking.end();
+}
+
+#[test]
+fn a_window_that_names_the_mark_answers_only_the_request_put_with_it() {
+    let place = Place::new("answer-window");
+    let account = Account::new();
+    let asking = asking_with(&place, &account, "asks p1\nquestion q1\nasks page1\n");
+    assert!(until(|| asking.open().len() == 3));
+    let answer = |request: &str, mark: &str| {
+        let core = &asking.core;
+        if request == "q1" {
+            core.integrated_reply(&asking.run, request, None, Some(mark))
+        } else {
+            core.integrated_answer(&asking.run, request, Choice::Allow, None, Some(mark))
+        }
+    };
+    for request in ["p1", "q1", "page1"] {
+        assert_eq!(answer(request, "m").unwrap_err(), OVER, "{request}");
+    }
+    assert_eq!(used(&place, 0), Vec::<String>::new());
+    // Also a page, which a window opens before it lets the server go on.
+    for request in ["p1", "q1", "page1"] {
+        answer(request, &asking.mark(request)).unwrap();
+    }
+    assert_eq!(used(&place, 3).len(), 3);
+    assert_eq!(asking.open(), []);
+    asking.end();
+}
+
+#[test]
+fn a_page_is_never_allowed_by_an_answer_left_in_the_account() {
+    let place = Place::new("answer-page");
+    let account = Account::new();
+    let asking = asking_with(&place, &account, "asks page1\n");
+    let allows = asking.answer("page1", picks(PermissionChoice::Allow));
+    leave(&account, M1, allows);
+    visit(&asking.core);
+    assert_eq!(refused(&account, M1), Some(RefusalReason::Unreadable));
+    assert_eq!(used(&place, 0), Vec::<String>::new());
+    assert_eq!(asking.open().len(), 1);
     asking.end();
 }

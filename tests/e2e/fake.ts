@@ -1914,9 +1914,10 @@ export async function installFakeCore(
           request: string,
           choice: Parameters<FakeIntegrated["answer"]>[2],
           message?: string,
-        ) => integrated().answer(id, request, choice, message),
-        integratedReply: async (id: string, request: string, answers: string[][] | null) =>
-          integrated().reply(id, request, answers),
+          mark?: string,
+        ) => integrated().answer(id, request, choice, message, mark),
+        integratedReply: async (id: string, request: string, answers: string[][] | null, mark?: string) =>
+          integrated().reply(id, request, answers, mark),
         integratedConfigure: async (
           id: string,
           settings: Parameters<FakeIntegrated["configure"]>[1],

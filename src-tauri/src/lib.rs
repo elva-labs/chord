@@ -868,15 +868,16 @@ async fn integrated_answer(
     request: String,
     choice: chord_core::integrated::Choice,
     message: Option<String>,
+    mark: Option<String>,
 ) -> Result<Value, String> {
-    let (asked, said) = (request.clone(), message.clone());
+    let (asked, said, put) = (request.clone(), message.clone(), mark.clone());
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&id),
         "integrated_answer",
-        move |rest| json!({ "id": rest, "request": asked, "choice": choice, "message": said }),
-        move |core, id| core.integrated_answer(id, &request, choice, message.as_deref()),
+        move |rest| json!({ "id": rest, "request": asked, "choice": choice, "message": said, "mark": put }),
+        move |core, id| core.integrated_answer(id, &request, choice, message.as_deref(), mark.as_deref()),
     )
     .await
 }
@@ -888,15 +889,16 @@ async fn integrated_reply(
     id: String,
     request: String,
     answers: Option<Vec<Vec<String>>>,
+    mark: Option<String>,
 ) -> Result<Value, String> {
-    let (asked, said) = (request.clone(), answers.clone());
+    let (asked, said, put) = (request.clone(), answers.clone(), mark.clone());
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&id),
         "integrated_reply",
-        move |rest| json!({ "id": rest, "request": asked, "answers": said }),
-        move |core, id| core.integrated_reply(id, &request, answers.as_deref()),
+        move |rest| json!({ "id": rest, "request": asked, "answers": said, "mark": put }),
+        move |core, id| core.integrated_reply(id, &request, answers.as_deref(), mark.as_deref()),
     )
     .await
 }

@@ -1480,7 +1480,13 @@ fn run(
             match p.put.of(&p.request, given) {
                 Some(sent) => core.integrated_answer_put(&p.id, &sent)?,
                 None => {
-                    core.integrated_answer(&p.id, &p.request, p.choice, p.message.as_deref())?;
+                    core.integrated_answer(
+                        &p.id,
+                        &p.request,
+                        p.choice,
+                        p.message.as_deref(),
+                        None,
+                    )?;
                 }
             }
             Ok(Value::Null)
@@ -1490,7 +1496,7 @@ fn run(
             let given = crate::integrated::Given::Answers(p.answers.as_deref());
             match p.put.of(&p.request, given) {
                 Some(sent) => core.integrated_answer_put(&p.id, &sent)?,
-                None => core.integrated_reply(&p.id, &p.request, p.answers.as_deref())?,
+                None => core.integrated_reply(&p.id, &p.request, p.answers.as_deref(), None)?,
             }
             Ok(Value::Null)
         }

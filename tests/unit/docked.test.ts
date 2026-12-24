@@ -3,7 +3,7 @@ import { flushSync } from "svelte";
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import { dockedFor, askDockedIn } from "$lib/docked.svelte";
-import { handleOf, launch, linkFor, listenIntegrated, resetIntegrated, send } from "$lib/integrated.svelte";
+import { answer, handleOf, launch, linkFor, listenIntegrated, openPage, reply, resetIntegrated, send } from "$lib/integrated.svelte";
 import { presented, resetMedia } from "$lib/media.svelte";
 import { closeViewer, files } from "$lib/files.svelte";
 import { byKey, create, reset as resetSessions, sessions, started, type Session } from "$lib/sessions.svelte";
@@ -77,9 +77,10 @@ beforeEach(async () => {
     integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
     integratedSend: async (id: string, message: string, text: string, images?: never[], answering?: string[]) =>
       fake.send(id, message, text, images, answering),
-    integratedAnswer: async (id: string, request: string, choice: never, message?: string) =>
-      fake.answer(id, request, choice, message),
-    integratedReply: async (id: string, request: string, given: string[][] | null) => fake.reply(id, request, given),
+    integratedAnswer: async (id: string, request: string, choice: never, message?: string, mark?: string) =>
+      fake.answer(id, request, choice, message, mark),
+    integratedReply: async (id: string, request: string, given: string[][] | null, mark?: string) =>
+      fake.reply(id, request, given, mark),
     integratedStop: async (id: string) => fake.stop(id),
     onIntegratedEvent: async (handler: Parameters<FakeIntegrated["subscribe"]>[0]) => fake.subscribe(handler),
     projectInfo: async (path: string) => ({ path, name: "one", repository: path, isGit: true }),
@@ -1013,6 +1014,84 @@ describe("a request asked before Chord restarted", () => {
     flushSync();
     await fireEvent.click(screen.getByTestId("choice-allow"));
     expect(answers()).toMatchObject([{ request: "p-1", choice: "allow" }]);
+  });
+
+  describe("answered as another takes its place under its id", () => {
+    const permission = (handle: string, mark: string, page?: string) =>
+      fake.emit(handle, {
+        type: "permissionAsked",
+        request: "r-1",
+        call: null,
+        parent: null,
+        tool: "Bash",
+        input: { command: mark },
+        truncated: false,
+        description: null,
+        path: null,
+        readsOnly: false,
+        choices: [{ choice: "allow", remembers: null, message: false }, { choice: "deny", remembers: null, message: false }],
+        mark,
+        ...(page === undefined ? {} : { page }),
+      });
+    const question = (handle: string, mark: string) =>
+      fake.emit(handle, {
+        type: "questionAsked",
+        request: "r-1",
+        call: null,
+        parent: null,
+        mark,
+        questions: [{ header: null, question: mark, options: [], multiple: false, secret: false, other: true, optional: false }],
+      });
+    const seam = () => (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+
+    for (const [kind, put, give] of [
+      ["permission", permission, (key: string) => answer(key, "r-1", "allow")],
+      ["question", question, (key: string) => reply(key, "r-1", [["blue"]])],
+    ] as const)
+      it(`leaves the ${kind} that took the place open, with no error, and answers it by its own mark`, async () => {
+        const { session, handle } = await docked("Clean up");
+        put(handle, "m1");
+        const link = linkFor(session.key);
+        // The agent asks again while the answer is on its way.
+        const method = kind === "permission" ? "integratedAnswer" : "integratedReply";
+        const given = seam()[method] as (...args: unknown[]) => Promise<void>;
+        seam()[method] = async (...args: unknown[]) => {
+          await settle();
+          put(handle, "m2");
+          return given(...args);
+        };
+        give(session.key);
+        await settle();
+        await settle();
+        const told = () => fake.calls.filter((call) => call.method === "answer" || call.method === "reply");
+        expect(told()).toEqual([]);
+        expect(link.conversation.open).toMatchObject([{ request: "r-1", answering: false, error: null, asked: { mark: "m2" } }]);
+        // Nor once the refusal was held for word of another answer.
+        await new Promise((resolve) => setTimeout(resolve, 1100));
+        expect(link.conversation.open).toMatchObject([{ request: "r-1", answering: false, error: null }]);
+        seam()[method] = given;
+        give(session.key);
+        await settle();
+        expect(told()).toMatchObject([{ request: "r-1", mark: "m2" }]);
+        expect(link.conversation.open).toEqual([]);
+      });
+
+    it("lets no server go on for a page opened for the request before it", async () => {
+      const { session, handle } = await docked("Sign in");
+      permission(handle, "m1", "https://one.example");
+      const opening = Promise.withResolvers<void>();
+      seam().openUrl = () => opening.promise;
+      openPage(session.key, "r-1", "https://one.example");
+      permission(handle, "m2", "https://two.example");
+      opening.resolve();
+      await settle();
+      expect(answers()).toEqual([]);
+      const { open } = linkFor(session.key).conversation;
+      expect(open).toMatchObject([{ answering: false, error: null }]);
+      openPage(session.key, "r-1", "https://two.example");
+      await settle();
+      expect(answers()).toMatchObject([{ request: "r-1", choice: "allow", mark: "m2" }]);
+    });
   });
 
   it("goes by the id alone where the core gives no mark", async () => {

@@ -2862,7 +2862,7 @@ impl Tracker {
         }
         let refused = |why: &str| Err(Unused::Refused(why.into()));
         match (asked, given) {
-            (Event::PermissionAsked { page: Some(_), .. }, _) => {
+            (Event::PermissionAsked { page: Some(_), .. }, _) if !put.opens => {
                 refused("that page is opened on the machine that shows it")
             }
             (Event::PermissionAsked { choices, .. }, Given::Choice(choice, _)) => {
@@ -6423,6 +6423,10 @@ pub(crate) struct Put<'a> {
     pub mark: &'a str,
     /// The answer came by the account's mailbox.
     pub mailed: bool,
+    /// Whoever answers may have opened the page a request offers, as a
+    /// window does before it allows one. An answer that is left in the
+    /// account never comes from there.
+    pub opens: bool,
 }
 
 /// Why an answer was not used.
@@ -8446,7 +8450,9 @@ pub(crate) mod tests {
                             message: choice == Choice::Deny,
                         })
                         .into(),
-                    page: None,
+                    page: request
+                        .starts_with("page")
+                        .then(|| "https://chord.example/".into()),
                     review: None,
                     before_restart: false,
                     mark: None,

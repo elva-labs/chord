@@ -4636,19 +4636,23 @@ export interface Core {
   integratedSignIn(id: string, server: string): Promise<string>;
   integratedMcpApp(id: string, token: string, action: unknown): Promise<unknown>;
   /** Answers a permission request with a choice it offered; `message`
-      goes with a choice that takes one. */
+      goes with a choice that takes one. With `mark`, the one the request
+      was put with, no other request under its id takes the answer. */
   integratedAnswer(
     id: string,
     request: string,
     choice: PermissionChoice,
     message?: string,
+    mark?: string,
   ): Promise<void>;
   /** Answers a question: per question, the labels picked or, where the
-      question takes them, the user's own words. Null declines to answer. */
+      question takes them, the user's own words. Null declines to answer. `mark` as with
+      `integratedAnswer`. */
   integratedReply(
     id: string,
     request: string,
     answers: string[][] | null,
+    mark?: string,
   ): Promise<void>;
   /** Switches the model, mode or effort, and turns reading only on or
       off, each that is given. Resolves to what the session now runs on. */
