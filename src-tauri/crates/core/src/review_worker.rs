@@ -59,6 +59,11 @@ pub(crate) trait Reviewers: Send + Sync {
         Err("Reviewer discovery is unavailable.".into())
     }
     fn signed_in(&self, _route: &str) {}
+    /// A number that grows each time another is selected, or the same with
+    /// other settings. It is known without waiting on anything.
+    fn choice(&self) -> u64 {
+        0
+    }
     /// Reads who is selected anew, and says whether that changed.
     fn refresh(&self) -> bool {
         false
@@ -70,8 +75,10 @@ pub(crate) trait Reviewers: Send + Sync {
     /// login and settings. A verdict holds only while this stays the same.
     fn standing(&self, pin: &Pin) -> Result<String, AskUser>;
     fn review(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser>;
-    /// Ends whatever is kept running for the next review.
+    /// Ends whatever is kept running for the next review. Nothing is kept
+    /// from here on, until [`Self::open`].
     fn end_all(&self) {}
+    fn open(&self) {}
 }
 
 type Account = (String, Option<String>);
@@ -113,8 +120,8 @@ struct Work {
 struct Threads {
     closed: bool,
     ids: u64,
-    /// What ends each thread that runs.
-    running: HashMap<u64, Cancel>,
+    /// What ends each thread that runs, with the choice it reviews under.
+    running: HashMap<u64, (Cancel, Option<u64>)>,
 }
 
 struct Working(Arc<Work>, u64);
@@ -223,6 +230,17 @@ impl Host {
 
     /// Runs `job` on a thread that the end waits for, unless it has come.
     fn spawn(&self, name: &str, cancel: Cancel, job: impl FnOnce() + Send + 'static) -> bool {
+        self.spawn_under(name, (cancel, None), job)
+    }
+
+    /// [`Self::spawn`] for a review, which ends once `under` is not the
+    /// choice any more.
+    fn spawn_under(
+        &self,
+        name: &str,
+        under: (Cancel, Option<u64>),
+        job: impl FnOnce() + Send + 'static,
+    ) -> bool {
         // Counted before the thread is there, so the end cannot miss it.
         let working = {
             let mut threads = open(&self.work.state);
@@ -231,7 +249,7 @@ impl Host {
             }
             threads.ids += 1;
             let id = threads.ids;
-            threads.running.insert(id, cancel);
+            threads.running.insert(id, under);
             Working(Arc::clone(&self.work), id)
         };
         std::thread::Builder::new()
@@ -249,7 +267,7 @@ impl Host {
         {
             let mut threads = open(&self.work.state);
             threads.closed = true;
-            for cancel in threads.running.values() {
+            for (cancel, _) in threads.running.values() {
                 cancel.store(true, Ordering::SeqCst);
             }
         }
@@ -260,12 +278,33 @@ impl Host {
             .wait_timeout_while(open(&self.work.state), END, |threads| {
                 !threads.running.is_empty()
             });
+        // A session opened meanwhile keeps its reviewer.
+        if !open(&self.work.state).closed {
+            self.reviewers.open();
+        }
+    }
+
+    fn open(&self) {
+        open(&self.work.state).closed = false;
+        self.reviewers.open();
+    }
+
+    /// Ends the reviews begun under a choice that holds no more. It reads
+    /// no file, so whoever hears of new settings may call it.
+    pub(crate) fn moved(&self) {
+        let now = self.reviewers.choice();
+        for (cancel, under) in open(&self.work.state).running.values() {
+            if under.is_some_and(|under| under != now) {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        }
     }
 
     /// Reads who reviews now. A change is the user's doing, so a reviewer
     /// that failed is tried again.
     pub(crate) fn refresh(&self) {
         if self.reviewers.refresh() {
+            self.moved();
             self.chosen();
         }
         if self.reviewers.automatic().is_none() {
@@ -412,10 +451,11 @@ impl Host {
         Some(Place(Arc::clone(&self.running), account))
     }
 
-    /// Starts a review, unless its account has as many as it may.
+    /// Starts a review under the choice given, unless its account has as
+    /// many as it may.
     fn start(
         &self,
-        pin: Pin,
+        (pin, choice): (Pin, u64),
         input: Value,
         deadline: Instant,
         cancel: Cancel,
@@ -426,10 +466,10 @@ impl Host {
             return false;
         };
         let reviewers = Arc::clone(&self.reviewers);
-        self.spawn("review", cancel.clone(), move || {
+        self.spawn_under("review", (cancel.clone(), Some(choice)), move || {
             let _place = place;
             let result = match seat.take(deadline) {
-                Some(_seated) => ask(&*reviewers, &pin, &input, deadline, cancel),
+                Some(_seated) => ask(&*reviewers, &pin, choice, &input, deadline, cancel),
                 None => Err(AskUser::timed_out().into()),
             };
             done(result);
@@ -439,7 +479,7 @@ impl Host {
     /// Looks whether a verdict given earlier is still its reviewer's.
     fn confirm(
         &self,
-        pin: Pin,
+        (pin, choice): (Pin, u64),
         (answer, standing): (Answer, String),
         cancel: Cancel,
         done: impl FnOnce(Result<Answered, Trouble>) + Send + 'static,
@@ -447,7 +487,7 @@ impl Host {
         let reviewers = Arc::clone(&self.reviewers);
         self.spawn("review-kept", cancel, move || {
             done(match reviewers.standing(&pin) {
-                Ok(now) if now == standing => Ok(Answered {
+                Ok(now) if now == standing && reviewers.choice() == choice => Ok(Answered {
                     answer,
                     usage: None,
                     standing,
@@ -540,18 +580,31 @@ fn account(pin: &Pin) -> Account {
     (pin.route.clone(), pin.account.clone())
 }
 
-/// Asks a reviewer, which has to be the same before and after.
+/// Asks a reviewer, which has to be the same before and after. Whoever is
+/// chosen once `choice` moved, the same one too, is not asked and does not
+/// answer for it.
 fn ask(
     reviewers: &dyn Reviewers,
     pin: &Pin,
+    choice: u64,
     input: &Value,
     deadline: Instant,
     cancel: Cancel,
 ) -> Result<Answered, Trouble> {
+    let moved = || reviewers.choice() != choice;
+    if moved() {
+        return Err(Trouble::Moved);
+    }
     if cancel.load(Ordering::SeqCst) {
         return Err(AskUser::from("review cancelled").into());
     }
-    let standing = reviewers.standing(pin)?;
+    let standing = reviewers.standing(pin);
+    // What moves from here on also sets `cancel`, which each route looks at
+    // before it sends.
+    if moved() {
+        return Err(Trouble::Moved);
+    }
+    let standing = standing?;
     let verdict = reviewers
         .review(
             pin,
@@ -574,7 +627,7 @@ fn ask(
                 .map_err(|why| AskUser::new(Failure::Malformed, why))?;
             Ok((answer, response.usage.as_ref().and_then(Tokens::of)))
         });
-    if reviewers.standing(pin).as_ref() != Ok(&standing) {
+    if moved() || reviewers.standing(pin).as_ref() != Ok(&standing) || moved() {
         return Err(Trouble::Moved);
     }
     match verdict {
@@ -598,6 +651,8 @@ pub(crate) struct Running {
     /// The turn it was asked in.
     turn: u64,
     pub pin: Pin,
+    /// The choice the pin was selected under.
+    choice: u64,
     pub key: [u8; 32],
     pub since: Instant,
     /// How long it was given.
@@ -659,6 +714,8 @@ pub(crate) struct Desk {
     /// The reviews of the running turn.
     used: u32,
     tickets: u64,
+    /// The choice who is selected was last read under.
+    choice: u64,
     /// The turns that are over.
     turns: u64,
 }
@@ -678,6 +735,7 @@ impl Default for Desk {
             cache: Cache::default(),
             used: 0,
             tickets: 0,
+            choice: 0,
             turns: 0,
         }
     }
@@ -685,15 +743,16 @@ impl Default for Desk {
 
 impl Desk {
     pub(crate) fn open(&mut self, host: Arc<Host>, wake: Sender<Instant>) {
-        open(&host.work.state).closed = false;
+        host.open();
         self.host = Some(host);
         self.wake = Some(wake);
     }
 
-    pub(crate) fn selected(&self, now: Instant, settling: Option<&Pin>) -> (Option<Pin>, bool) {
+    pub(crate) fn selected(&mut self, now: Instant, settling: Option<&Pin>) -> (Option<Pin>, bool) {
         let Some(host) = &self.host else {
             return (None, false);
         };
+        self.choice=host.reviewers.choice();
         let Some(catalogue) = host.reviewers.automatic() else {
             return (host.reviewers.selected(), false);
         };
@@ -706,6 +765,13 @@ impl Desk {
         self.host
             .as_ref()
             .is_some_and(|host| host.reviewers.automatic().is_some())
+    }
+
+    /// Whether nobody was chosen since `running` was given its reviewer.
+    pub(crate) fn is_chosen(&self, running: &Running) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|host| host.reviewers.choice() == running.choice)
     }
 
     pub(crate) fn prepare(&self) {
@@ -821,7 +887,7 @@ impl Desk {
         let kept = self.cache.get(&question.key, now);
         let running_kept = kept.is_some();
         if let Some(kept) = kept {
-            if !host.confirm(pin.clone(), kept, Arc::clone(&cancel), told) {
+            if !host.confirm((pin.clone(), self.choice), kept, Arc::clone(&cancel), told) {
                 return ask("The reviewer could not be asked.");
             }
         } else {
@@ -837,7 +903,7 @@ impl Desk {
                 return Consulted::Ask(why);
             }
             let started = host.start(
-                pin.clone(),
+                (pin.clone(), self.choice),
                 question.input,
                 start + left,
                 Arc::clone(&cancel),
@@ -856,6 +922,7 @@ impl Desk {
             turn: self.turns,
             kept: running_kept,
             pin,
+            choice: self.choice,
             key: question.key,
             since,
             given: left,
@@ -886,6 +953,9 @@ pub(crate) mod tests {
         pub pin: Mutex<Option<Pin>>,
         /// What it runs as.
         pub standing: Mutex<String>,
+        pub choice: std::sync::atomic::AtomicU64,
+        /// Whether another is chosen, and this one again, as it is looked up.
+        pub moves: AtomicBool,
         state: Mutex<State>,
         moved: Condvar,
     }
@@ -952,7 +1022,14 @@ pub(crate) mod tests {
             open(&self.pin).clone()
         }
 
+        fn choice(&self) -> u64 {
+            self.choice.load(Ordering::SeqCst)
+        }
+
         fn standing(&self, _: &Pin) -> Result<String, AskUser> {
+            if self.moves.load(Ordering::SeqCst) {
+                self.choice.fetch_add(2, Ordering::SeqCst);
+            }
             Ok(open(&self.standing).clone())
         }
 
@@ -1110,6 +1187,7 @@ pub(crate) mod tests {
             ask(
                 &*fake,
                 &pin("work"),
+                0,
                 &json!({}),
                 Instant::now() + LONG,
                 Arc::default(),
@@ -1131,6 +1209,7 @@ pub(crate) mod tests {
         let moved = ask(
             &*fake,
             &pin("work"),
+            0,
             &json!({}),
             Instant::now() + LONG,
             Arc::default(),
@@ -1144,6 +1223,45 @@ pub(crate) mod tests {
         assert!(fails("personal"));
         host.succeeds(&pin("work"));
         assert!(fails("work"));
+    }
+
+    #[test]
+    fn a_review_is_bound_to_the_choice_it_was_begun_under() {
+        let fake = Fake::pinned();
+        let host = Host::new(fake.clone());
+        let (mut desk, _woken) = desk(&host);
+        let now = Instant::now();
+        let mut consult = |n| {
+            let pin = desk.selected(Instant::now(),None).0.unwrap();
+            let running = started(desk.consult(pin, question(n), now + LONG, now, false));
+            (running, done(&desk).1)
+        };
+        // Another was chosen before anything was sent, and this one again.
+        fake.moves.store(true, Ordering::SeqCst);
+        assert_eq!(consult(1).1, Err(Trouble::Moved));
+        assert_eq!(fake.count(), 0);
+        fake.moves.store(false, Ordering::SeqCst);
+        // The same while it was at work, which ends the review.
+        let changing = std::thread::spawn({
+            let (fake, host) = (fake.clone(), host.clone());
+            move || {
+                fake.asked(0);
+                fake.choice.fetch_add(2, Ordering::SeqCst);
+                host.moved();
+                fake.cancelled(0);
+            }
+        });
+        assert_eq!(consult(2).1, Err(Trouble::Moved));
+        changing.join().unwrap();
+        // The same after it answered.
+        fake.answer(1, "allow", "Fine.");
+        let (running, answered) = consult(3);
+        assert!(answered.unwrap().answer.allow);
+        assert!(desk.is_chosen(&running));
+        fake.choice.fetch_add(2, Ordering::SeqCst);
+        assert!(!desk.is_chosen(&running));
+        // None of it is held against the reviewer.
+        assert_eq!(host.paused(&pin("work"), now), None);
     }
 
     #[test]

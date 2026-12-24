@@ -222,7 +222,7 @@ fn the_worker_shares_pauses_and_only_rearms_after_a_successful_trial() {
         desk.open(host.clone(), mpsc::channel().0);
         desk
     };
-    let (a, mut b) = (session(), session());
+    let (mut a, mut b) = (session(), session());
     let now = Instant::now();
     let limited = || AskUser::new(Failure::Limited, "quota");
     assert_eq!(a.selected(now, None).0, Some(pin.clone()));

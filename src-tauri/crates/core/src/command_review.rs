@@ -98,6 +98,14 @@ impl Evidence<'_> {
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .ok_or("There is no request of yours to check this command against.")?;
+        let text = |path: &Path| path.to_str().is_some();
+        let targets = self.effects.iter().flat_map(|(_, target)| target);
+        if !(text(&self.cwd)
+            && self.roots.iter().all(|root| text(root))
+            && targets.into_iter().all(|(path, _)| text(path)))
+        {
+            return Err("The name of a file here cannot be told to the reviewer.");
+        }
         let place = |path: &Path| {
             (0..self.roots.len())
                 .find_map(|root| label(path, root, self.roots))
@@ -272,6 +280,79 @@ static VARIABLE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"^\$\{?[A-Z_][A-Z0-9_]*\}?[;,)]*$").expect("variable pattern")
 });
 
+/// An option or a variable by its name, what joins it to a value, and the
+/// value.
+static GIVEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(-{0,2}[A-Za-z_][\w.\-]*)(=|:\s*|\s+)(\S+)").expect("given pattern")
+});
+
+/// Whether an option or a variable of this name holds a secret. What its
+/// last word says it is instead, such as a file, it is taken for.
+fn holds_secret(name: &str) -> bool {
+    let mut words = vec![String::new()];
+    let mut lower = false;
+    for c in name.chars() {
+        if !c.is_alphanumeric() || lower && c.is_uppercase() {
+            words.push(String::new());
+        }
+        if c.is_alphanumeric() {
+            let word = words.last_mut().expect("a word");
+            word.extend(c.to_lowercase());
+        }
+        lower = c.is_lowercase() || c.is_numeric();
+    }
+    words.retain(|word| !word.is_empty());
+    let other = |word: &String| {
+        matches!(
+            word.as_str(),
+            "binding" | "bindings" | "map" | "file" | "path" | "name" | "type" | "size" | "stdin"
+        )
+    };
+    !words.last().is_some_and(other)
+        && words.iter().any(|word| {
+            matches!(
+                word.as_str(),
+                "key" | "keys" | "pass" | "pwd" | "cred" | "creds" | "passkey"
+            ) || !word.starts_with("tokeniz")
+                && [
+                    "secret",
+                    "token",
+                    "passw",
+                    "passphrase",
+                    "passcode",
+                    "credential",
+                    "apikey",
+                    "accesskey",
+                    "privatekey",
+                    "authkey",
+                    "signingkey",
+                ]
+                .iter()
+                .any(|part| word.contains(part))
+        })
+}
+
+/// Whether `text`, without its quotes, gives a value to an option or a
+/// variable that holds a secret, whatever the value looks like.
+fn gives_secret(text: &str) -> bool {
+    let mut from = 0;
+    while let Some(found) = GIVEN.captures_at(text, from) {
+        let (name, by, value) = (&found[1], &found[2], &found[3]);
+        let option = name.starts_with('-');
+        let given = match by {
+            "=" => !value.starts_with('='),
+            // A word before a colon is a header's name or prose.
+            _ if by.starts_with(':') => option || name.contains(['-', '_']),
+            _ => option && !value.starts_with('-'),
+        };
+        if given && holds_secret(name) && !VARIABLE.is_match(value) {
+            return true;
+        }
+        from = found.get(3).expect("the value").start();
+    }
+    false
+}
+
 /// Whether `text` may give the value of something it names as a secret. It
 /// is where the two are joined by a sign, a verb or a quote, and else where
 /// the next word has a digit, as few words do. In doubt it is.
@@ -299,7 +380,7 @@ fn tells_secret(text: &str) -> bool {
         }
         from = found.get(2).expect("the value").start();
     }
-    QUOTED.is_match(text) || secret_text(&bare)
+    QUOTED.is_match(text) || gives_secret(&bare) || secret_text(&bare)
 }
 
 fn is_quoting(c: char) -> bool {
@@ -552,6 +633,33 @@ mod tests {
         assert!(ask("tool", Some(&"語".repeat(1400))).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_no_text_is_the_user_s_to_judge() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"a\xff.sh"));
+        let plain = std::env::temp_dir().join("sample");
+        for (root, cwd, target) in [
+            (plain.clone(), plain.clone(), plain.join(odd)),
+            (plain.clone(), plain.join(odd), plain.join("a")),
+            (plain.join(odd), plain.join(odd), plain.join(odd)),
+        ] {
+            let asked = Evidence {
+                command: json!("tool"),
+                shell: "bash".into(),
+                cwd,
+                roots: &[root],
+                effects: vec![("Execute".into(), Some((target, 0)))],
+                unresolved: vec![],
+                request: Some("go"),
+                environment: &BTreeMap::new(),
+                identity: json!([]),
+            }
+            .question(&pin());
+            assert!(asked.is_err());
+        }
+    }
+
     #[test]
     fn a_suspected_secret_is_never_sent() {
         // Built from pieces so that no scanner takes them for real ones.
@@ -581,6 +689,20 @@ mod tests {
             "tool pass\\word=hunter".into(),
             "tool --password 'hunt'er22".into(),
             "password=$ecret1".into(),
+            "tool --client-secret sunshine".into(),
+            "tool --client-secret=sunshine".into(),
+            "tool --db-password 'sunshine'".into(),
+            "tool --clientSecret sunshine".into(),
+            "tool -ClientSecret sunshine".into(),
+            "tool --key sunshine".into(),
+            "tool --signing_key sun".into(),
+            "tool --aws-credentials-value sunshine".into(),
+            "tool --refresh-token-value a".into(),
+            "SIGNING_KEY=sunshine tool".into(),
+            "tool --set auth.clientSecret=sunshine".into(),
+            "tool --set-env KEY=sunshine".into(),
+            "tool -H 'X-Signing-Key: sunshine'".into(),
+            "tool --user a --app-key b".into(),
             "password -> hunter22".into(),
             "tokens secret is x".into(),
         ] {
@@ -592,6 +714,11 @@ mod tests {
             "tool TOKEN=$TOKEN",
             "tool a_very_long_name_of_a_test_with_words_and_no_key_in_it",
             "tool --passes 3 https://example.test/a",
+            "tool --key-bindings vim --keyboard us --monkey x",
+            "tool --client-secret $CLIENT_SECRET --verbose",
+            "tool --api-key --verbose",
+            "tool --password-stdin registry",
+            "tool --token-file src/a.txt --tokenizer fast",
             "tool TOKEN=${TOKEN} src/token/list.rs",
             "fix the token parser and its password field",
             "run the tests of secrets.rs",

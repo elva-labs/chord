@@ -83,6 +83,18 @@ pub struct Request<'a> {
     pub(crate) cancel: Option<crate::short_lived::Cancel>,
 }
 
+impl Request<'_> {
+    /// Whether nobody waits for the answer any more, or its time is over.
+    /// Nothing is sent from then on.
+    pub(crate) fn is_over(&self) -> bool {
+        Instant::now() >= self.deadline
+            || self
+                .cancel
+                .as_ref()
+                .is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::SeqCst))
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Response {
     pub model: String,
@@ -255,7 +267,9 @@ pub fn review(
             Ok(())
         }
     };
-    in_time()?;
+    if request.is_over() {
+        return Err(AskUser::timed_out());
+    }
     let response = transport.send(pin, request);
     in_time()?;
     let response = response?;
@@ -569,7 +583,7 @@ impl Transport for Harnesses<'_> {
             exact: true,
             cancel: request.cancel.clone(),
         };
-        if Instant::now() >= ctx.deadline {
+        if request.is_over() {
             return Err(AskUser::timed_out());
         }
         let ran = chosen.runner.answer(

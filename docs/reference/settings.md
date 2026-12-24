@@ -1167,6 +1167,8 @@ An answer counts only when it is whole: status 200 with a JSON body that holds n
 
 Chord asks the server to stop the model after 1,024 tokens, which holds a verdict and its reason. A model that writes its thinking first can spend them before it answers, and that is `malformed` too.
 
+An answer to a part of the question could allow what the model never saw, so a question that does not fit must be refused, not cut. Chord asks Ollama for a context of 8,192 tokens, which holds the longest question and its answer, and tells it to refuse one that does not fit. Ollama does so from version 0.12.6 on; an earlier one may cut it, so use a model with a context of at least 8,192 tokens there. An `openai` endpoint has no such setting: the server itself has to refuse a prompt longer than its context, and be started with room for 8,192 tokens. Do not use one that cuts or shifts the prompt. Where the server says how many tokens it read, and they are fewer than the question can have or leave no room in Ollama's context, the answer is `malformed`.
+
 ### What counts as local
 
 A model counts as local only where Chord has established that it runs on this machine: the endpoint is an `ollama` one on a loopback address, nothing but Ollama itself listens on that port, and Ollama does not say, in any entry it lists for the model, that it hands it on to a server elsewhere. A proxy on a loopback address is not enough. Every `openai` endpoint and every bridge counts as hosted, also where it is on this machine, since nothing tells where its models run.
@@ -1213,7 +1215,7 @@ A review without an answer says which of these it was, and you are asked instead
 | `timedOut`     | There was no answer in time                                                |
 | `malformed`    | The answer is not in the shape asked for, or is too long                   |
 | `limited`      | A rate or a quota is used up                                               |
-| `unavailable`  | Anything else, which the reason tells                                      |
+| `unavailable`  | Anything else, which the reason tells, such as a keychain that is locked   |
 
 The reason is in Chord's words. It never quotes what a server or a bridge wrote, nor a key.
 

@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard, Weak,
     },
     time::{Duration, Instant},
@@ -226,6 +226,9 @@ pub(crate) struct Here {
     chosen: Mutex<Chosen>,
     catalogue: Mutex<Arc<Catalogue>>,
     discovering: Mutex<()>,
+    /// How often `chosen` became another. The settings count what they
+    /// announce themselves; a file changed under them is seen here.
+    changes: AtomicU64,
     /// Held while the settings are read into `chosen`, so that what is read
     /// last is what is kept.
     reading: Mutex<()>,
@@ -241,6 +244,7 @@ impl Here {
         let starting = Arc::clone(&machine);
         Arc::new(Self {
             chosen: Mutex::new(Chosen::of(machine.settings())),
+            changes: AtomicU64::new(0),
             reading: Mutex::default(),
             catalogue: Mutex::default(),
             discovering: Mutex::default(),
@@ -258,8 +262,9 @@ impl Here {
         let _reading = open(&self.reading);
         let now = Chosen::of(self.machine.settings());
         let mut chosen = open(&self.chosen);
-        let changed = chosen.pin != now.pin || chosen.services != now.services;
-        if *chosen != now {
+        let changed = *chosen != now;
+        if changed {
+            self.changes.fetch_add(1, Ordering::SeqCst);
             *open(&self.catalogue) = Arc::default();
         }
         *chosen = now;
@@ -440,6 +445,10 @@ impl Reviewers for Here {
         }
     }
 
+    fn choice(&self) -> u64 {
+        self.changes.load(Ordering::SeqCst) + self.machine.settings.reviewer_choices()
+    }
+
     fn refresh(&self) -> bool {
         let changed = self.read();
         // An agent no longer pinned, or pinned under another login, goes.
@@ -491,6 +500,7 @@ impl Reviewers for Here {
     fn review(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser> {
         let settings = self.machine.settings();
         if !self.authorized(&settings, pin, Some(request.deadline)) {
+            self.read();
             return Err("another reviewer was chosen".into());
         }
         self.machine.reviewers(&settings, |machine| {
@@ -509,6 +519,10 @@ impl Reviewers for Here {
 
     fn end_all(&self) {
         self.pool.end_all();
+    }
+
+    fn open(&self) {
+        self.pool.open();
     }
 }
 

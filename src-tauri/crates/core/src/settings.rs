@@ -2575,7 +2575,9 @@ pub struct Store {
     /// the store made it or the watcher saw it, and a write that changes
     /// nothing is not announced at all.
     announced: Mutex<Option<Settings>>,
-    /// The same, for the stylesheet.
+    /// How often who reviews commands was announced as another.
+    reviewer_choices: AtomicU64,
+    /// The same as `announced`, for the stylesheet.
     styles_announced: Mutex<Option<Styles>>,
     /// Held while a change is read, laid over and written, so two changes
     /// at once both land.
@@ -2622,6 +2624,7 @@ impl Store {
             path: settings_path(home),
             sink,
             announced: Mutex::new(None),
+            reviewer_choices: AtomicU64::new(0),
             styles_announced: Mutex::new(None),
             writing: Mutex::new(()),
             existed: AtomicBool::new(false),
@@ -2647,6 +2650,13 @@ impl Store {
             listeners.push((number, listener));
         }
         number
+    }
+
+    /// Grows each time another reviewer or another setting of one is
+    /// announced, before the listeners are told. It takes no lock, so a
+    /// listener may read it.
+    pub(crate) fn reviewer_choices(&self) -> u64 {
+        self.reviewer_choices.load(Ordering::SeqCst)
     }
 
     /// Stops calling the listener [`listen`](Self::listen) answered
@@ -3109,6 +3119,12 @@ impl Store {
         };
         if announced.as_ref() == Some(settings) {
             return;
+        }
+        if announced.as_ref().is_none_or(|before| {
+            before.reviewer != settings.reviewer
+                || before.reviewer_services != settings.reviewer_services
+        }) {
+            self.reviewer_choices.fetch_add(1, Ordering::SeqCst);
         }
         *announced = Some(settings.clone());
         events::emit(&self.sink, SETTINGS_CHANGED, settings);

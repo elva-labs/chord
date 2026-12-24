@@ -59,6 +59,8 @@ struct State<A> {
     ids: u64,
     /// The threads that hold an agent, or are starting one.
     working: usize,
+    /// Whether every agent was ended, so that none is started.
+    closed: bool,
 }
 
 struct Inner<A> {
@@ -94,8 +96,10 @@ impl<A> Inner<A> {
 
 impl<A: Agent> Inner<A> {
     /// Takes the place of what is there with an agent about to start, and
-    /// hands back the old one, to be ended without the lock held.
+    /// hands back the old one, to be ended without the lock held. The pool
+    /// must not be closed.
     fn begin(&self, state: &mut State<A>, pin: &Pin, key: Key) -> (u64, Cancel, Option<Slot<A>>) {
+        debug_assert!(!state.closed);
         state.ids += 1;
         let (id, cancel) = (state.ids, Cancel::default());
         let old = state.slots.insert(
@@ -164,6 +168,7 @@ impl<A: Agent> Pool<A> {
                 slots: HashMap::new(),
                 ids: 0,
                 working: 0,
+                closed: false,
             }),
             moved: Condvar::new(),
             start: Box::new(start),
@@ -176,7 +181,7 @@ impl<A: Agent> Pool<A> {
     pub(crate) fn prepare(&self, pin: &Pin, key: Key, cancel: &Cancel) {
         let mut state = self.0.state();
         // Read under the lock: whoever sets it ends the agents after.
-        if cancel.load(Ordering::SeqCst) {
+        if state.closed || cancel.load(Ordering::SeqCst) {
             return;
         }
         if state
@@ -225,6 +230,9 @@ impl<A: Agent> Pool<A> {
             let left = request.deadline.saturating_duration_since(Instant::now());
             if cancelled || left.is_zero() {
                 return Err("review timed out".into());
+            }
+            if state.closed {
+                return Err("the reviewer was ended".into());
             }
             let current = &mut *state;
             let slot = current.slots.get_mut(&name(pin));
@@ -321,7 +329,7 @@ impl<A: Agent> Pool<A> {
     /// its place.
     fn replace(&self, pin: &Pin, key: Key, id: u64) {
         let mut state = self.0.state();
-        if state.slots.get(&name(pin)).is_none_or(|slot| slot.id != id) {
+        if state.closed || state.slots.get(&name(pin)).is_none_or(|slot| slot.id != id) {
             return;
         }
         let (id, cancel, _old) = self.0.begin(&mut state, pin, key);
@@ -373,13 +381,27 @@ impl<A: Agent> Pool<A> {
     }
 
     /// Ends every agent, those at work too, and waits a moment for them to
-    /// be gone. A later review starts one again.
+    /// be gone. None is started from here on, until [`Self::open`].
     pub(crate) fn end_all(&self) {
-        self.sweep(|_, _| false);
+        let ended = {
+            let mut state = self.0.state();
+            state.closed = true;
+            for slot in state.slots.values() {
+                slot.cancel.store(true, Ordering::SeqCst);
+            }
+            std::mem::take(&mut state.slots)
+        };
+        self.0.moved.notify_all();
+        drop(ended);
         let _ = self
             .0
             .moved
             .wait_timeout_while(self.0.state(), END, |state| state.working > 0);
+    }
+
+    /// Lets agents be started again after [`Self::end_all`].
+    pub(crate) fn open(&self) {
+        self.0.state().closed = false;
     }
 }
 
@@ -417,6 +439,13 @@ mod tests {
     impl Agent for Fake {
         fn review(&mut self, request: &Request) -> Result<Response, String> {
             assert!(std::mem::take(&mut self.fresh), "a session was used twice");
+            if request.input == "wait" {
+                let cancel = request.cancel.as_ref().unwrap();
+                while !cancel.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                return Err("review cancelled".into());
+            }
             if request.input == "die" {
                 return Err("review agent disconnected".into());
             }
@@ -578,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn ending_all_stops_a_start_and_a_later_review_begins_anew() {
+    fn ending_all_stops_a_start_and_an_opened_pool_begins_anew() {
         let (pool, world, _) = pool();
         world.0.lock().unwrap().held = true;
         let pool = Arc::new(pool);
@@ -592,7 +621,45 @@ mod tests {
         assert!(heard.recv_timeout(LONG).unwrap().is_err());
         thread.join().unwrap();
         world.0.lock().unwrap().held = false;
+        pool.open();
         assert_eq!(review(&pool, 1, json!("x"), LONG), Ok(json!(2)));
+    }
+
+    #[test]
+    fn an_ended_pool_starts_and_replaces_nothing() {
+        for _ in 0..50 {
+            let (pool, world, _) = pool();
+            let pool = Arc::new(pool);
+            pool.prepare(&pin("small"), [1; 32], &Cancel::default());
+            until_idle(&pool);
+            let cancel = Cancel::default();
+            let (reviewing, stop) = (Arc::clone(&pool), cancel.clone());
+            let thread = std::thread::spawn(move || {
+                let input = json!("wait");
+                let request = Request {
+                    policy: "",
+                    input: &input,
+                    schema: &Value::Null,
+                    deadline: Instant::now() + LONG,
+                    cancel: Some(stop),
+                };
+                assert!(reviewing.review(&pin("small"), [1; 32], &request).is_err());
+            });
+            while pool.0.state().working == 0 {
+                std::thread::yield_now();
+            }
+            cancel.store(true, Ordering::SeqCst);
+            pool.end_all();
+            thread.join().unwrap();
+            until_idle(&pool);
+            assert!(!pool.holds_any());
+            assert_eq!(world.0.lock().unwrap().alive, 0);
+            let started = world.0.lock().unwrap().started;
+            pool.prepare(&pin("small"), [1; 32], &Cancel::default());
+            assert!(!pool.holds_any());
+            assert!(review(&pool, 1, json!("x"), LONG).is_err());
+            assert_eq!(world.0.lock().unwrap().started, started);
+        }
     }
 
     #[test]

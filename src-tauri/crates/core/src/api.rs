@@ -730,6 +730,7 @@ impl Core {
             let heard = Arc::downgrade(&host);
             settings.listen(Arc::new(move || {
                 if let Some(host) = heard.upgrade() {
+                    host.moved();
                     host.refresh_soon();
                 }
             }));

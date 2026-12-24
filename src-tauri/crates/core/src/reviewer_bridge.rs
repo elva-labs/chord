@@ -153,6 +153,9 @@ pub(super) fn send(
         "maxOutputTokens": OUTPUT_TOKENS,
         "timeoutMs": u64::try_from(left.as_millis()).unwrap_or(u64::MAX),
     });
+    if request.is_over() {
+        return Err(AskUser::timed_out());
+    }
     let ran = process_tree::run(
         command,
         input.to_string().into_bytes(),

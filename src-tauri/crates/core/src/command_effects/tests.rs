@@ -4549,14 +4549,6 @@ fn an_interpreter_is_held_to_the_file_it_runs() {
         ("node --test script.js", "script.js"),
         ("node -r ./hook.js script.js", "hook.js"),
         ("node --import=./hook.js script.js", "hook.js"),
-        (
-            "node --env-file=conf/local.vars script.js",
-            "conf/local.vars",
-        ),
-        (
-            "node --env-file conf/local.vars script.js",
-            "conf/local.vars",
-        ),
         ("python3 script.py", "script.py"),
         ("python3 -B -W ignore script.py", "script.py"),
         ("ruby a.rb", "a.rb"),
@@ -4591,7 +4583,9 @@ fn an_interpreter_is_held_to_the_file_it_runs() {
         "node --test",
         "node -r dotenv script.js",
         "node --env-file=.env script.js",
-        "node --env-file=../local.vars script.js",
+        "node --env-file=conf/local.vars script.js",
+        "node --env-file conf/local.vars script.js",
+        "node --env-file-if-exists=conf/local.vars script.js",
         "node --env-file=missing script.js",
         "node --mystery script.js",
         "node --mystery=x script.js",
@@ -4619,6 +4613,71 @@ fn an_interpreter_is_held_to_the_file_it_runs() {
             first.fingerprint,
             check(&h, Posix, "node near.js", Review).fingerprint
         );
+    }
+}
+
+#[test]
+fn what_can_bring_an_interpreter_options_is_the_user_s() {
+    let (_dir, mut h) = fixture();
+    for file in ["script.js", "script.py", "a.rb", "a.pl", "hook.js", "vars"] {
+        fs::write(h.cwd.join(file), "one").unwrap();
+    }
+    for line in [
+        "sample-tool --env-file=vars run",
+        "sample-tool --env-file vars run",
+        "sample-tool --envFile=vars run",
+        "NODE_OPTIONS=--require=./hook.js node script.js",
+        "RUBYOPT=-r./hook ruby a.rb",
+        "env PERL5OPT=-Mhook perl a.pl",
+        "cross-env NODE_OPTIONS=--require=./hook.js node script.js",
+        "cross-env RUBYOPT=-r./hook ruby a.rb",
+        "cross-env PERL5OPT=-Mhook perl a.pl",
+        "sample-tool --env=PYTHONSTARTUP=hook",
+        "sample-tool -eBASH_ENV=hook",
+        "sample-tool -e BASH_ENV=hook",
+        "sample-tool PYTHONSTARTUP=hook",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    for (key, line) in [
+        ("RUBYOPT", "ruby a.rb"),
+        ("PERL5OPT", "perl a.pl"),
+        ("PYTHONSTARTUP", "python3 script.py"),
+    ] {
+        check(&h, Posix, line, Review);
+        h.environment.insert(key.into(), "hook".into());
+        check(&h, Posix, line, Ask);
+    }
+    check(&h, Posix, "sample-tool --options=x MODE=fast", Review);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_not_made_yet_is_placed_by_the_folders_that_exist() {
+    let (_dir, h) = fixture();
+    let outside = h.cwd.parent().unwrap().join("elsewhere");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, h.cwd.join("out")).unwrap();
+    std::os::unix::fs::symlink(outside.join("gone"), h.cwd.join("dangling")).unwrap();
+    std::os::unix::fs::symlink(h.cwd.join("pkg"), h.cwd.join("near")).unwrap();
+    fs::write(h.cwd.join("file"), "").unwrap();
+    for line in [
+        "sample-tool --output=out/new.txt",
+        "sample-tool --output out/new.txt",
+        "sample-tool -oout/new.txt",
+        "sample-tool out/a/b/new.txt",
+        "sample-tool --output=dangling/new.txt",
+        "sample-tool --output=dangling",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    for line in [
+        "sample-tool --output=near/new.txt",
+        "sample-tool --output=pkg/a/new.txt",
+        "sample-tool --output=none/new.txt",
+        "sample-tool --name=file/b",
+    ] {
+        check(&h, Posix, line, Review);
     }
 }
 

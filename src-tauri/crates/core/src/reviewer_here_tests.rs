@@ -150,6 +150,24 @@ fn one_agent_reviews_twice_in_sessions_of_their_own_and_ends_on_request() {
 }
 
 #[test]
+fn a_reviewer_no_longer_chosen_is_sent_nothing() {
+    let bench = bench("warm-unchosen", &turn("one", ALLOW));
+    assert!(bench.here.standing(&pin()).is_ok());
+    bench.settings.set(&json!({ "reviewer": null })).unwrap();
+    // It counts as soon as it is written, before anyone reads it again.
+    let choice = bench.here.choice();
+    assert!(bench.review().is_err());
+    assert_eq!(bench.starts(), 0);
+    bench.settings.set(&json!({ "reviewer": pin() })).unwrap();
+    assert!(bench.here.choice() > choice);
+    bench.here.refresh();
+    let choice = bench.here.choice();
+    bench.settings.set(&json!({ "notesOn": false })).unwrap();
+    bench.here.refresh();
+    assert_eq!(bench.here.choice(), choice);
+}
+
+#[test]
 fn another_pin_or_login_ends_the_agent() {
     let bench = bench("warm-changed", &turn("one", ALLOW));
     bench.here.prepare(&pin(), &Cancel::default());
@@ -187,6 +205,7 @@ fn an_agent_that_dies_fails_the_review_and_is_started_again() {
     let failed = bench.review();
     assert!(failed.is_err(), "{failed:?}");
     bench.here.end_all();
+    bench.here.open();
     fs::write(&scenario, good).unwrap();
     assert!(bench.review().is_ok());
 }

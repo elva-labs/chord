@@ -156,7 +156,7 @@ impl ShortLived {
         self.cancel = cancel;
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.cancel
             .as_ref()
             .is_some_and(|cancel| cancel.load(Ordering::SeqCst))
@@ -274,6 +274,9 @@ impl ShortLived {
     /// left to a thread of its own, which ends once the process is ended
     /// when this is dropped.
     pub(crate) fn send_input(&mut self, text: &str) -> Result<(), Gone> {
+        if self.cancelled() {
+            return Err(Gone::Late);
+        }
         let Some(mut stdin) = self.stdin.take() else {
             return Err(Gone::Ended);
         };

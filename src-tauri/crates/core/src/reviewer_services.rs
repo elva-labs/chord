@@ -393,7 +393,8 @@ impl Keys {
         let kept = kept
             .as_ref()
             .as_ref()
-            .map_err(|_| signed_out("the endpoint's key could not be read from the keychain"))?
+            // A keychain can be locked for a moment, which is no lost login.
+            .map_err(|_| "the endpoint's key could not be read from the keychain")?
             .as_ref()
             .ok_or_else(|| signed_out("this machine holds no key for the endpoint"))?;
         let (given_for, key) = std::str::from_utf8(kept)
