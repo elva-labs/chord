@@ -190,6 +190,7 @@ fn an_openai_endpoint_reviews_with_its_key() {
     assert!(sent.contains(&format!("Bearer {KEY}")));
     let body: Value = serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body["model"], "m-1");
+    assert_eq!(body["max_tokens"], 80);
     assert!(body["messages"][0]["content"]
         .as_str()
         .unwrap()
@@ -523,6 +524,7 @@ printf '{"model":"m-1",\n"answer":{"choice":"yes"},"usage":{"input_tokens":4}}\n
         assert_eq!(given["policy"], "the policy");
         assert_eq!(given["input"]["command"], "$(touch nowhere) \"'");
         assert!(given["schema"].is_object() && given["timeoutMs"].is_u64());
+        assert_eq!(given["maxOutputTokens"], 80);
         let route = machine.services().routes().remove(0);
         assert!(!route.local && route.unavailable.is_none());
         assert_eq!(route.models, ["m-1"]);

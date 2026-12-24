@@ -197,7 +197,7 @@ pub struct Core {
     /// Chord's goal loop, which hears the integrated sessions' turns.
     goal_loop: Arc<crate::goal_loop::GoalLoop>,
     /// The reviewer of commands pinned here, none without a home directory.
-    reviewers: Option<Arc<crate::reviewer_here::Here>>,
+    reviews: Option<Arc<crate::review_worker::Host>>,
     /// What judges in a test in place of a harness's judge.
     #[cfg(all(test, unix))]
     judging: goal_seat::Judging,
@@ -708,21 +708,32 @@ impl Core {
         let mut integrated = crate::integrated::Sessions::default();
         integrated.notifications = notifications;
         integrated.taken = Some(Arc::new(crate::taken::Taken::new(home.clone())));
-        let reviewers = home
-            .as_deref()
-            .zip(settings.clone())
-            .map(|(home, settings)| {
-                crate::reviewer_here::Here::new(
+        let reviewer_keys = crate::reviewer::services::Keys::new(home.clone());
+        let reviews = home.clone().zip(settings.clone()).map(|(home, settings)| {
+            let (open, stored) = (Arc::clone(&integrated.projects), session_store.clone());
+            let host = crate::review_worker::Host::new(crate::reviewer_here::Here::new(
+                crate::reviewer_here::Machine {
                     home,
-                    registry.clone(),
-                    settings,
-                    || &env::environment().vars,
-                    crate::reviewer::opencode::managed,
-                )
-            });
-        integrated.reviews = reviewers
-            .clone()
-            .map(|reviewers| crate::review_worker::Host::new(reviewers));
+                    registry: registry.clone(),
+                    settings: Arc::clone(&settings),
+                    keys: Arc::clone(&reviewer_keys),
+                    projects: Box::new(move || {
+                        reviewers::project_folders(&open, stored.as_deref())
+                    }),
+                    vars: Box::new(|| &env::environment().vars),
+                    managed: crate::reviewer::opencode::managed,
+                },
+            ));
+            // The settings are read on a thread, since a listener may not.
+            let heard = Arc::downgrade(&host);
+            settings.listen(Arc::new(move || {
+                if let Some(host) = heard.upgrade() {
+                    host.refresh_soon();
+                }
+            }));
+            host
+        });
+        integrated.reviews = reviews.clone();
         let integrated = Arc::new(integrated);
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -773,7 +784,7 @@ impl Core {
             session_store,
             goal_lanes,
             goal_loop,
-            reviewers,
+            reviews,
             #[cfg(all(test, unix))]
             judging,
             #[cfg(all(
@@ -795,7 +806,7 @@ impl Core {
             move_gate: Default::default(),
             pictures: Default::default(),
             sessions_held: Arc::default(),
-            reviewer_keys: crate::reviewer::services::Keys::new(home.clone()),
+            reviewer_keys,
             home,
         }
     }
@@ -1945,9 +1956,12 @@ impl Core {
         change: &serde_json::Value,
     ) -> Result<crate::settings::Settings, String> {
         let settings = self.settings()?.set(change)?;
-        // A reviewer no longer pinned, or pinned under another login, goes.
-        if let Some(reviewers) = &self.reviewers {
-            reviewers.tidy();
+        if let Some(reviews) = &self.reviews {
+            reviews.refresh();
+            // Choosing the same reviewer again is a wish to try it again.
+            if change.get("reviewer").is_some() {
+                reviews.chosen();
+            }
         }
         Ok(settings)
     }
@@ -5373,8 +5387,8 @@ impl Core {
     /// be gone: for the end of the app or the daemon.
     pub fn integrated_stop_all(&self) {
         crate::integrated::stop_all(&self.integrated);
-        if let Some(reviewers) = &self.reviewers {
-            reviewers.end_all();
+        if let Some(reviews) = &self.reviews {
+            reviews.end_all();
         }
     }
 
@@ -7806,7 +7820,7 @@ pub(crate) mod tests {
             ))),
             goal_lanes,
             goal_loop,
-            reviewers: None,
+            reviews: None,
             #[cfg(all(test, unix))]
             judging,
             #[cfg(all(

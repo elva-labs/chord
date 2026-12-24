@@ -674,6 +674,20 @@ impl Services<'_> {
     }
 }
 
+impl Services<'_> {
+    /// What a review for `pin` goes to now, or why it cannot. For a bridge
+    /// its files as they are now have a part in it.
+    pub(crate) fn standing(&self, pin: &Pin) -> Result<String, AskUser> {
+        let service = chosen(self.list, pin)?.ok_or("not an endpoint or a bridge")?;
+        let mut hash = Sha256::new();
+        hash.update(service.binding());
+        if let Service::Bridge(bridge) = service {
+            hash.update(bridge::files(self, bridge, None)?);
+        }
+        Ok(super::digest(hash))
+    }
+}
+
 impl Transport for Services<'_> {
     fn routes(&self) -> Vec<Route> {
         std::thread::scope(|scope| {
@@ -708,6 +722,18 @@ impl Transport for Services<'_> {
 pub(crate) struct Machine<'a> {
     pub harnesses: super::Harnesses<'a>,
     pub services: Services<'a>,
+}
+
+impl Machine<'_> {
+    /// What a review for `pin` runs as now. It differs once the service, the
+    /// login or the harness is another.
+    pub(crate) fn standing(&self, pin: &Pin) -> Result<String, AskUser> {
+        if Services::has(&pin.route) {
+            self.services.standing(pin)
+        } else {
+            self.harnesses.standing(pin)
+        }
+    }
 }
 
 impl Transport for Machine<'_> {

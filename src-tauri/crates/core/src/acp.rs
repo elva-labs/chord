@@ -3022,6 +3022,7 @@ impl AcpDriver {
         let label = self.profile.label;
         use crate::conversation_policy::{Decision as Record, Outcome, Review, Rule};
         let started = std::time::Instant::now();
+        let began = (self.now)();
         let call = &params["toolCall"];
         let call_id = text(&call["toolCallId"]);
         let foreign = self.foreign(params);
@@ -3306,11 +3307,11 @@ impl AcpDriver {
                 && self.asked.len() + self.waiting.len() < ASKED_KEEP
             {
                 if let Some(allow) = options.answer(Choice::Allow) {
-                    reviewed = self.consult(&p, &snapshot, check, out);
+                    reviewed = self.consult(&p, &snapshot, check, began, out);
                     match reviewed {
-                        review::Review::Wait(running, left) => {
+                        review::Review::Wait(running) => {
                             self.waiting.push(WaitingInput {
-                                deadline: running.since + left,
+                                deadline: running.since + crate::review_worker::LIMIT,
                                 reason: WaitFor::Review(running, Box::new(p.evidence)),
                                 id,
                                 params: params.clone(),

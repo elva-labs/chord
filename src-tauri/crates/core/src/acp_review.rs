@@ -9,7 +9,8 @@ use crate::{
     command_effects::{Lookup, Platform},
     command_review::Evidence,
     conversation_policy::{Policy, Reviewed},
-    review_worker::{Answered, Consulted, Host, Running, LIMIT, SHOW_AFTER},
+    review_worker::{Answered, Consulted, Host, Running, Trouble, LIMIT, SHOW_AFTER},
+    reviewer::{AskUser, Failure},
 };
 use std::{
     sync::{mpsc::Sender, Arc},
@@ -19,16 +20,14 @@ use std::{
 /// How a review ended, until the request is judged with it.
 pub(super) struct Settled {
     running: Box<Running>,
-    result: Result<Answered, String>,
-    /// Whether it ran out of less time than a review has.
-    short: bool,
+    result: Result<Answered, Trouble>,
 }
 
 /// What reviewing a request came to.
 pub(super) enum Review {
     /// There is no reviewer, so the rules' answer stands.
     Rules,
-    Wait(Box<Running>, Duration),
+    Wait(Box<Running>),
     Allow(Reviewed, Duration),
     Ask(String, Option<(Reviewed, Duration)>),
 }
@@ -130,7 +129,10 @@ impl AcpDriver {
             let result = answer
                 .map(|at| answers.swap_remove(at).1)
                 .filter(|_| waiting.deadline > now)
-                .unwrap_or_else(|| Err("it did not answer within 3 seconds".into()));
+                .unwrap_or_else(|| {
+                    let why = AskUser::new(Failure::TimedOut, "it did not answer within 3 seconds");
+                    Err(why.into())
+                });
             ready.push((waiting, check, result));
         }
         for (waiting, check, result) in ready {
@@ -138,12 +140,7 @@ impl AcpDriver {
                 continue;
             };
             if check == Check::Reviewed {
-                let short = waiting.deadline <= now && waiting.deadline < running.since + LIMIT;
-                self.settled.replace(Some(Settled {
-                    running,
-                    result,
-                    short,
-                }));
+                self.settled.replace(Some(Settled { running, result }));
             }
             self.judge_permission(waiting.id, &waiting.params, out, check);
             self.settled.take();
@@ -174,12 +171,14 @@ impl AcpDriver {
 
     /// Asks the reviewer about a command, or reads what it answered. The
     /// caller has just judged the request by the rules, which found nothing
-    /// known against it and something not known.
+    /// known against it and something not known. The time a review has runs
+    /// from when judging the request `began`.
     pub(super) fn consult(
         &self,
         request: &PendingPermission,
         snapshot: &permissions::Snapshot,
         check: Check,
+        began: Instant,
         out: &mut Reading,
     ) -> Review {
         let now = (self.now)();
@@ -197,32 +196,40 @@ impl AcpDriver {
             cached,
             usage,
         };
-        if let Some(Settled {
-            running,
-            result,
-            short,
-        }) = settled
-        {
+        const CHANGED: &str = "What this command depends on changed while it was being checked.";
+        if let Some(Settled { running, result }) = settled {
             let took = now.saturating_duration_since(running.since);
             if running.pin != pin || question.as_ref().map(|asked| asked.key) != Ok(running.key) {
-                return Review::Ask(
-                    "What this command depends on changed while it was being checked.".into(),
-                    None,
-                );
+                return Review::Ask(CHANGED.into(), None);
             }
             return match result {
-                Ok(Answered { answer, usage }) => {
-                    desk.succeeds(&pin);
-                    desk.keep(running.key, now, answer.clone());
-                    let reviewed = reviewed(&answer.reason, false, usage);
+                Ok(answered) => {
+                    if !answered.kept {
+                        desk.succeeds(&pin);
+                        desk.keep(running.key, now, &answered);
+                    }
+                    let Answered {
+                        answer,
+                        usage,
+                        kept,
+                        ..
+                    } = answered;
+                    let reviewed = reviewed(&answer.reason, kept, usage);
                     if answer.allow {
                         Review::Allow(reviewed, took)
                     } else {
                         Review::Ask(answer.reason, Some((reviewed, took)))
                     }
                 }
-                Err(why) => {
-                    if !short && desk.fails(&pin) {
+                Err(Trouble::Moved) => {
+                    desk.changed();
+                    Review::Ask(CHANGED.into(), None)
+                }
+                Err(Trouble::Failed { why, standing }) => {
+                    let news =
+                        !running.was_rushed(&why) && desk.fails(&pin, why.clone(), standing, now);
+                    let why = crate::command_review::plain(&why.reason);
+                    if news {
                         out.events.push(Event::Notice {
                             level: NoticeLevel::Warning,
                             message: format!(
@@ -241,25 +248,17 @@ impl AcpDriver {
             Ok(question) => question,
             Err(why) => return Review::Ask(why.into(), None),
         };
-        let left = match check {
-            Check::Reassess(deadline) => deadline.saturating_duration_since(now),
-            _ => LIMIT,
+        let since = match check {
+            Check::Reassess(deadline) => deadline.checked_sub(LIMIT).unwrap_or(began),
+            _ => began,
         };
         let busy = self
             .waiting
             .iter()
-            .any(|waiting| matches!(waiting.reason, WaitFor::Review(..)));
-        match desk.consult(pin.clone(), question, now, left, busy) {
-            Consulted::Kept(answer) => {
-                let reviewed = reviewed(&answer.reason, true, None);
-                if answer.allow {
-                    Review::Allow(reviewed, Duration::ZERO)
-                } else {
-                    Review::Ask(answer.reason, Some((reviewed, Duration::ZERO)))
-                }
-            }
-            Consulted::Started(running) => Review::Wait(running, left),
-            Consulted::Ask(why) => Review::Ask(why.into(), None),
+            .any(|waiting| matches!(&waiting.reason, WaitFor::Review(running, _) if !running.kept));
+        match desk.consult(pin.clone(), question, since, now, busy) {
+            Consulted::Started(running) => Review::Wait(running),
+            Consulted::Ask(why) => Review::Ask(why, None),
         }
     }
 

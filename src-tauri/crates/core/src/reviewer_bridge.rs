@@ -5,7 +5,8 @@
 //! last one, no shell between, in an empty folder. It reads one JSON object
 //! and writes one:
 //!
-//! - in: `version`, `model`, `policy`, `input`, `schema` and `timeoutMs`;
+//! - in: `version`, `model`, `policy`, `input`, `schema`, `maxOutputTokens`
+//!   and `timeoutMs`;
 //! - out: `model`, the one that answered, with `answer`, the JSON asked for,
 //!   or `text`, a model's words that hold it, and `usage` where known; or
 //!   `error`, one of the names of [`Failure`].
@@ -18,7 +19,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::services::{Bridge, Services};
-use super::{text_reply, unstructured_reply, AskUser, Failure, Request, Response, REPLY_BYTES};
+use super::{
+    text_reply, unstructured_reply, AskUser, Failure, Request, Response, OUTPUT_TOKENS, REPLY_BYTES,
+};
 use crate::process_tree::{self, Stopped};
 use crate::{adapter, cmd_shim};
 
@@ -39,6 +42,24 @@ pub(super) fn check(bridge: &Bridge) -> Result<(), String> {
     Ok(())
 }
 
+/// The bridge's files as they are now: where they are, how long and since
+/// when.
+pub(super) fn files(
+    services: &Services,
+    bridge: &Bridge,
+    model: Option<&str>,
+) -> Result<String, AskUser> {
+    let stood: Vec<_> = started(services, bridge, model)?
+        .into_iter()
+        .map(|file| {
+            let meta = std::fs::metadata(&file).ok();
+            let length = meta.as_ref().map(std::fs::Metadata::len);
+            (file, length, meta.and_then(|meta| meta.modified().ok()))
+        })
+        .collect();
+    Ok(format!("{stood:?}"))
+}
+
 /// The bridge's program, ready to start for `model` where one is given, or
 /// why it is not started.
 pub(super) fn program(
@@ -46,6 +67,16 @@ pub(super) fn program(
     bridge: &Bridge,
     model: Option<&str>,
 ) -> Result<Command, AskUser> {
+    started(services, bridge, model)?;
+    Ok(adapter::process(Path::new(&bridge.program), services.vars))
+}
+
+/// The files a bridge is started from, or why it is not started.
+fn started(
+    services: &Services,
+    bridge: &Bridge,
+    model: Option<&str>,
+) -> Result<Vec<PathBuf>, AskUser> {
     let program = Path::new(&bridge.program);
     if !program.is_file() {
         return Err("the bridge's program is not there".into());
@@ -72,7 +103,7 @@ pub(super) fn program(
     if files.iter().any(|file| in_a_project(services, file)) {
         return Err("a bridge is not started from a project's folder".into());
     }
-    Ok(adapter::process(program, services.vars))
+    Ok(files)
 }
 
 /// Whether `file`, or what it links to, is in a project. The home folder
@@ -119,6 +150,7 @@ pub(super) fn send(
         "policy": request.policy,
         "input": request.input,
         "schema": request.schema,
+        "maxOutputTokens": OUTPUT_TOKENS,
         "timeoutMs": u64::try_from(left.as_millis()).unwrap_or(u64::MAX),
     });
     let ran = process_tree::run(
@@ -126,6 +158,7 @@ pub(super) fn send(
         input.to_string().into_bytes(),
         request.deadline,
         REPLY_BYTES,
+        request.cancel.as_ref(),
     )
     .map_err(|stopped| match stopped {
         Stopped::Late => AskUser::timed_out(),

@@ -1,7 +1,7 @@
 //! The permission reviewers of the machine: the one chosen, the routes to
 //! choose from, and the endpoints and bridges the user configured.
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
@@ -11,6 +11,24 @@ use crate::env;
 use crate::reviewer::services::{chosen, Editor, KeyChange, Keys, Listed, Machine, Services};
 use crate::reviewer::{review, AskUser, Harnesses, Pin, Request, Response, Route, Transport};
 use crate::settings::Settings;
+
+/// The folders of the projects open here and of those with sessions Chord
+/// knows.
+pub(super) fn project_folders(
+    open: &Mutex<Vec<PathBuf>>,
+    store: Option<&crate::session_store::SessionStore>,
+) -> Vec<PathBuf> {
+    let mut folders = open.lock().expect("open projects").clone();
+    if let Some(Ok(stored)) = store.map(|store| store.get()) {
+        let data = stored.data;
+        let kept = data.tokens.into_values().map(|token| token.project);
+        folders.extend(data.mine.into_keys().chain(kept).map(PathBuf::from));
+    }
+    folders.retain(|folder| folder.is_absolute());
+    folders.sort();
+    folders.dedup();
+    folders
+}
 
 impl Core {
     /// Every route on this machine with its models. The endpoints are asked
@@ -54,21 +72,7 @@ impl Core {
     /// The folders of the projects open here and of those with sessions
     /// Chord knows.
     fn project_folders(&self) -> Vec<PathBuf> {
-        let mut folders = self
-            .integrated
-            .projects
-            .lock()
-            .expect("open projects")
-            .clone();
-        if let Some(Ok(stored)) = self.session_store.as_ref().map(|store| store.get()) {
-            let data = stored.data;
-            let kept = data.tokens.into_values().map(|token| token.project);
-            folders.extend(data.mine.into_keys().chain(kept).map(PathBuf::from));
-        }
-        folders.retain(|folder| folder.is_absolute());
-        folders.sort();
-        folders.dedup();
-        folders
+        project_folders(&self.integrated.projects, self.session_store.as_deref())
     }
 
     pub fn review(&self, request: &Request) -> Result<Response, AskUser> {

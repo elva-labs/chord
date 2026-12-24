@@ -37,13 +37,14 @@ pub(crate) enum Stopped {
 }
 
 /// Runs `command` with `input` on its standard input, and answers with its
-/// output, `limit` bytes at most, once it has ended. Its errors are
-/// dropped. Nothing it started outlives the run.
+/// output, `limit` bytes at most, once it has ended. It is late once
+/// `cancel` is set too. Its errors are dropped. Nothing it started outlives the run.
 pub(crate) fn run(
     mut command: Command,
     input: Vec<u8>,
     deadline: Instant,
     limit: usize,
+    cancel: Option<&crate::short_lived::Cancel>,
 ) -> Result<Ran, Stopped> {
     if Instant::now() >= deadline {
         return Err(Stopped::Late);
@@ -72,7 +73,9 @@ pub(crate) fn run(
     let left = || deadline.saturating_duration_since(Instant::now());
     let mut output = None;
     while !tree.ended() {
-        if left().is_zero() {
+        let cancelled =
+            cancel.is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::SeqCst));
+        if cancelled || left().is_zero() {
             return Err(Stopped::Late);
         }
         let wait = left().min(LOOK);
@@ -557,7 +560,7 @@ mod tests {
         let file = dir.join("pid");
         // It holds the output open, so the run ends only once it is gone.
         let deadline = Instant::now() + Duration::from_secs(60);
-        let ran = run(command(&file, "exit 0;"), vec![], deadline, 100).unwrap();
+        let ran = run(command(&file, "exit 0;"), vec![], deadline, 100, None).unwrap();
         assert!(ran.success);
         assert_eq!(ran.output, b"said");
         if let Some(left) = written(&file) {
@@ -591,7 +594,13 @@ mod tests {
                     None
                 })
             };
-            let ran = run(command(&file, then), vec![], Instant::now() + time, 100);
+            let ran = run(
+                command(&file, then),
+                vec![],
+                Instant::now() + time,
+                100,
+                None,
+            );
             assert_eq!(ran.err(), Some(Stopped::Late));
             if let Some(name) = watched.join().unwrap() {
                 wait_until_gone(&name);

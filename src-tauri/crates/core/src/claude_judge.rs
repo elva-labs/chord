@@ -201,6 +201,14 @@ impl Runner for ClaudeCodeJudge {
         if let Some(dir) = ctx.config_dir {
             command.env(CLAUDE_CONFIG_VAR, dir);
         }
+        if ctx.exact {
+            command
+                .env(
+                    "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+                    crate::reviewer::HARNESS_OUTPUT_TOKENS.to_string(),
+                )
+                .env("MAX_THINKING_TOKENS", "0");
+        }
         let mut run = if ctx.exact {
             ShortLived::review(command, ctx.deadline, false, crate::reviewer::REPLY_BYTES)?
                 .cancelled_by(ctx.cancel.clone())

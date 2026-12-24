@@ -152,6 +152,12 @@ pub trait Transport {
     fn send(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser>;
 }
 
+/// The most a reviewer may write for one verdict, in tokens, where the way
+/// it is reached takes a limit.
+pub(crate) const OUTPUT_TOKENS: u32 = 80;
+/// The same for a harness, which spends tokens of its own around a verdict.
+pub(crate) const HARNESS_OUTPUT_TOKENS: u32 = 1024;
+
 /// Maximum encoded size of a review reply, including any result envelope.
 pub(crate) const REPLY_BYTES: usize = 8192;
 
@@ -273,6 +279,15 @@ pub(crate) struct Harnesses<'a> {
     pub managed: fn(&HashMap<String, String>) -> bool,
 }
 
+/// A finished digest as text.
+pub(crate) fn digest(hash: sha2::Sha256) -> String {
+    use sha2::Digest;
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 impl Harnesses<'_> {
     fn directory(&self, id: &str, name: Option<&str>) -> Result<Option<PathBuf>, String> {
         let Some(name) = name else { return Ok(None) };
@@ -340,6 +355,36 @@ impl Harnesses<'_> {
             &|h, _| h.id() == id,
         )
         .map_err(AskUser::from)
+    }
+
+    /// A digest of what a review for a built-in harness's `pin` runs as: its
+    /// binary, environment and login. It changes as the user signs in as
+    /// another or changes the harness, and not as a login renews itself.
+    pub(crate) fn standing(&self, pin: &Pin) -> Result<String, AskUser> {
+        use sha2::{Digest, Sha256};
+        let dir = self.directory(&pin.route, pin.account.as_deref())?;
+        let harness = self
+            .registry
+            .adapter_for(&pin.route)
+            .ok_or("unknown reviewer route")?;
+        let vars = self.environment(harness, dir.as_deref());
+        let binary = harness.detect(&vars).ok_or("reviewer is not installed")?;
+        let ctx = AccountCtx {
+            home: self.home,
+            vars: &vars,
+            keychain: &crate::setup::keychain_holds,
+        };
+        let meta = std::fs::metadata(&binary).ok();
+        let ordered: std::collections::BTreeMap<_, _> = vars.iter().collect();
+        let mut hash = Sha256::new();
+        hash.update(format!(
+            "{pin:?} {binary:?} {:?} {:?} {:?} {ordered:?} {}",
+            meta.as_ref().map(|meta| meta.len()),
+            meta.as_ref().and_then(|meta| meta.modified().ok()),
+            harness.signed_in(&ctx),
+            harness.reviewer_login(&ctx),
+        ));
+        Ok(digest(hash))
     }
 
     /// The isolated profile an added route's reviewer runs with.

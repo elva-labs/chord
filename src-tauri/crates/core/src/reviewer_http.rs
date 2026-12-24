@@ -18,7 +18,9 @@ use url::{Host, Url};
 use zeroize::Zeroizing;
 
 use super::services::{valid_model, Endpoint, Keys};
-use super::{document, unstructured_reply, AskUser, Failure, Request, Response, REPLY_BYTES};
+use super::{
+    document, unstructured_reply, AskUser, Failure, Request, Response, OUTPUT_TOKENS, REPLY_BYTES,
+};
 
 /// The most read of an answer to a review. A model may write its thinking
 /// beside a short reply.
@@ -177,12 +179,13 @@ impl Api<'_> {
             "stream": false,
         });
         let path = if self.ollama {
-            body["options"] = json!({"temperature": 0});
+            body["options"] = json!({"temperature": 0, "num_predict": OUTPUT_TOKENS});
             if request.schema.is_object() {
                 body["format"] = request.schema.clone();
             }
             "api/chat"
         } else {
+            body["max_tokens"] = json!(OUTPUT_TOKENS);
             "chat/completions"
         };
         let answer = self

@@ -74,13 +74,15 @@ esac
         Arc::new(Quiet),
         registry.clone(),
     ));
-    let here = Here::new(
-        dir.path(),
+    let here = Here::new(Machine {
+        home: dir.path().into(),
         registry,
-        settings.clone(),
-        move || vars,
-        |_| false,
-    );
+        settings: settings.clone(),
+        keys: Keys::new(None),
+        projects: Box::new(Vec::new),
+        vars: Box::new(move || vars),
+        managed: |_| false,
+    });
     let bench = Bench {
         dir,
         here,
@@ -102,6 +104,7 @@ fn pin() -> Pin {
 impl Bench {
     fn pin(&self, pin: Option<Pin>) {
         self.settings.set(&json!({ "reviewer": pin })).unwrap();
+        self.here.refresh();
     }
 
     fn review(&self) -> Result<Response, AskUser> {
@@ -148,7 +151,7 @@ fn one_agent_reviews_twice_in_sessions_of_their_own_and_ends_on_request() {
 #[test]
 fn another_pin_or_login_ends_the_agent() {
     let bench = bench("warm-changed", &turn("one", ALLOW));
-    bench.here.prepare(&pin());
+    bench.here.prepare(&pin(), &Cancel::default());
     assert!(bench.review().is_ok());
     let login = bench.dir.join(".local/share/opencode");
     fs::create_dir_all(&login).unwrap();
@@ -160,10 +163,10 @@ fn another_pin_or_login_ends_the_agent() {
     // The next review runs on the login that holds now.
     assert!(bench.review().is_ok());
     assert_eq!(bench.starts(), 2);
-    bench.here.tidy();
+    bench.here.refresh();
     assert!(bench.here.pool.holds_any());
     bench.pin(None);
-    bench.here.tidy();
+    bench.here.refresh();
     assert!(!bench.here.pool.holds_any());
 }
 
@@ -177,7 +180,7 @@ fn an_agent_that_dies_fails_the_review_and_is_started_again() {
         good.replace("expect session/prompt\n", "expect session/prompt\ndie\n"),
     )
     .unwrap();
-    bench.here.prepare(&pin());
+    bench.here.prepare(&pin(), &Cancel::default());
     // The agent reads its scenario as it goes, so it has to be at the prompt
     // before the next one's is put in place.
     let failed = bench.review();
@@ -185,4 +188,48 @@ fn an_agent_that_dies_fails_the_review_and_is_started_again() {
     bench.here.end_all();
     fs::write(&scenario, good).unwrap();
     assert!(bench.review().is_ok());
+}
+
+#[test]
+fn what_a_reviewer_runs_as_changes_with_its_login_its_pin_and_its_service() {
+    let bench = bench("warm-standing", "");
+    let first = bench.here.standing(&pin()).unwrap();
+    assert_eq!(bench.here.standing(&pin()), Ok(first.clone()));
+    let login = bench.dir.join(".local/share/opencode");
+    fs::create_dir_all(&login).unwrap();
+    fs::write(
+        login.join("auth.json"),
+        r#"{"demo":{"type":"api","key":"changed"}}"#,
+    )
+    .unwrap();
+    assert_ne!(bench.here.standing(&pin()).unwrap(), first);
+
+    let program = bench.dir.join("bridge");
+    fs::write(&program, "one").unwrap();
+    let service = |args: &[&str]| json!({ "b": { "kind": "bridge", "name": "Mine", "program": program, "args": args } });
+    let list = bench
+        .settings
+        .set(&json!({ "reviewerServices": service(&[]) }))
+        .unwrap()
+        .reviewer_services;
+    let bridged = Pin {
+        route: "service:b".into(),
+        account: None,
+        model: "small".into(),
+        binding: Some(list["b"].binding()),
+    };
+    // Whoever is not the reviewer chosen has no standing at all.
+    assert!(bench.here.standing(&bridged).is_err());
+    bench.pin(Some(bridged.clone()));
+    let first = bench.here.standing(&bridged).unwrap();
+    fs::write(&program, "another").unwrap();
+    assert_ne!(bench.here.standing(&bridged).unwrap(), first);
+    bench
+        .settings
+        .set(&json!({ "reviewerServices": service(&["more"]) }))
+        .unwrap();
+    let changed = bench.here.standing(&bridged).unwrap_err();
+    assert_eq!(changed.failure, crate::reviewer::Failure::Changed);
+    assert!(bench.here.refresh());
+    assert!(!bench.here.refresh());
 }

@@ -163,7 +163,7 @@ impl Evidence<'_> {
             return Err("This may contain a secret, so Chord did not send it to the reviewer.");
         }
         let text = input.to_string();
-        if tokens(POLICY) + tokens(&text) > INPUT_TOKENS {
+        if policy_tokens() + text.len() > INPUT_TOKENS {
             return Err("The command and your request are too long for the reviewer.");
         }
         let mut hash = Sha256::new();
@@ -199,11 +199,11 @@ fn words_of(line: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// An upper estimate of the tokens in `text`: three characters of ASCII to
-/// a token, and a token for every byte of anything else.
-fn tokens(text: &str) -> usize {
-    let ascii = text.bytes().filter(u8::is_ascii).count();
-    ascii.div_ceil(3) + (text.len() - ascii)
+/// The tokens of [`POLICY`], which is plain English: three characters to one
+/// is more than any model needs for it. Of the evidence every byte counts as
+/// one, since a command can be written so that a model reads it byte by byte.
+fn policy_tokens() -> usize {
+    POLICY.len().div_ceil(3)
 }
 
 /// Whether a name says that its value is a secret.
@@ -376,13 +376,13 @@ impl Tokens {
     }
 }
 
-/// Verdicts of the running turn, used again for the identical question. A
-/// verdict is no permission: the rules run again before one is used.
+/// Verdicts of the running turn with what their reviewer ran as, used again
+/// for the identical question.
 #[derive(Debug, Default)]
-pub(crate) struct Cache(Vec<([u8; 32], Instant, Answer)>);
+pub(crate) struct Cache(Vec<([u8; 32], Instant, (Answer, String))>);
 
 impl Cache {
-    pub(crate) fn get(&mut self, key: &[u8; 32], now: Instant) -> Option<Answer> {
+    pub(crate) fn get(&mut self, key: &[u8; 32], now: Instant) -> Option<(Answer, String)> {
         self.0
             .retain(|(_, at, _)| now.saturating_duration_since(*at) < KEEP);
         self.0
@@ -391,7 +391,7 @@ impl Cache {
             .map(|(.., answer)| answer.clone())
     }
 
-    pub(crate) fn put(&mut self, key: [u8; 32], now: Instant, answer: Answer) {
+    pub(crate) fn put(&mut self, key: [u8; 32], now: Instant, answer: (Answer, String)) {
         self.0.retain(|(kept, ..)| *kept != key);
         if self.0.len() == ENTRIES {
             self.0.remove(0);
@@ -486,8 +486,8 @@ mod tests {
         for missing in [None, Some(" \n")] {
             assert!(ask("tool", missing).is_err());
         }
-        assert!(ask(&"tool a ".repeat(200), Some("go")).is_ok());
-        assert!(ask(&"tool a ".repeat(500), Some("go")).is_err());
+        assert!(ask(&"tool a ".repeat(80), Some("go")).is_ok());
+        assert!(ask(&"tool a ".repeat(200), Some("go")).is_err());
         assert!(ask("tool", Some(&"long words ".repeat(400))).is_err());
         assert!(ask("tool", Some(&"語".repeat(400))).is_err());
     }
@@ -570,6 +570,7 @@ mod tests {
             allow: false,
             reason: "x".into(),
         };
+        let answer = (answer, "who".to_string());
         let mut cache = Cache::default();
         for n in 0..=ENTRIES as u8 {
             cache.put([n; 32], start, answer.clone());

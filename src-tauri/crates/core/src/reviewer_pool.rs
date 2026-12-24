@@ -171,9 +171,14 @@ impl<A: Agent> Pool<A> {
         }))
     }
 
-    /// Has an agent start for `pin`, unless one of `key` is there.
-    pub(crate) fn prepare(&self, pin: &Pin, key: Key) {
+    /// Has an agent start for `pin`, unless one of `key` is there or `cancel`
+    /// is set.
+    pub(crate) fn prepare(&self, pin: &Pin, key: Key, cancel: &Cancel) {
         let mut state = self.0.state();
+        // Read under the lock: whoever sets it ends the agents after.
+        if cancel.load(Ordering::SeqCst) {
+            return;
+        }
         if state
             .slots
             .get(&name(pin))
@@ -500,8 +505,8 @@ mod tests {
     #[test]
     fn one_agent_answers_review_after_review_each_in_a_fresh_session() {
         let (pool, world, _) = pool();
-        pool.prepare(&pin("small"), [1; 32]);
-        pool.prepare(&pin("small"), [1; 32]);
+        pool.prepare(&pin("small"), [1; 32], &Cancel::default());
+        pool.prepare(&pin("small"), [1; 32], &Cancel::default());
         for _ in 0..3 {
             assert_eq!(review(&pool, 1, json!("x"), LONG), Ok(json!(1)));
         }
@@ -588,5 +593,16 @@ mod tests {
         thread.join().unwrap();
         world.0.lock().unwrap().held = false;
         assert_eq!(review(&pool, 1, json!("x"), LONG), Ok(json!(2)));
+    }
+
+    #[test]
+    fn what_is_readied_after_the_end_is_not_started() {
+        let (pool, world, _) = pool();
+        let cancel = Cancel::default();
+        cancel.store(true, Ordering::SeqCst);
+        pool.end_all();
+        pool.prepare(&pin("small"), [1; 32], &cancel);
+        assert!(!pool.holds_any());
+        assert_eq!(world.0.lock().unwrap().started, 0);
     }
 }

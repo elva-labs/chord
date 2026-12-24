@@ -194,7 +194,8 @@ fn an_ask_becomes_a_card_and_is_used_again_with_a_card_each_time() {
     };
     assert_eq!(decision.outcome, Outcome::Asked);
     // The same command under another call costs no second review.
-    let again = bench.ask(2, "b", "sample-tool check");
+    silent(&bench.ask(2, "b", "sample-tool check"));
+    let again = bench.settled();
     let (second, reason) = card(&again);
     assert_ne!(first, second);
     assert_eq!(reason, "The tool is unknown.");
@@ -242,11 +243,10 @@ fn the_row_says_it_is_checked_and_three_seconds_end_the_wait() {
     while bench.woken.recv_timeout(Duration::from_millis(50)).is_ok() {
         silent(&bench.driver.later());
     }
-    // The failure is told once for this reviewer.
-    silent(&bench.ask(2, "b", "sample-tool other"));
-    bench.pass(LIMIT);
-    let out = bench.driver.later();
-    card(&out);
+    // It is left alone for a while, and its failure was told already.
+    let out = bench.ask(2, "b", "sample-tool other");
+    assert!(card(&out).1.contains("left alone"), "{out:?}");
+    assert_eq!(bench.fake.count(), 1);
     assert!(!out
         .events
         .iter()
@@ -270,9 +270,54 @@ fn a_failed_reviewer_is_kept_and_no_other_is_tried() {
     );
     assert_eq!(bench.fake.count(), 1);
     assert_eq!(*bench.fake.pin.lock().unwrap(), Some(pin("work")));
-    // A failure is no verdict to use again.
-    silent(&bench.ask(2, "b", "sample-tool check"));
+    // A failure is no verdict to use again, once its pause is over.
+    bench.pass(Duration::from_secs(29));
+    card(&bench.ask(2, "b", "sample-tool check"));
+    assert_eq!(bench.fake.count(), 1);
+    bench.pass(Duration::from_secs(1));
+    silent(&bench.ask(3, "c", "sample-tool check"));
     bench.fake.asked(1);
+}
+
+#[test]
+fn a_reviewer_that_became_another_meanwhile_gives_no_verdict() {
+    let mut bench = bench("review-moved", Policy::Auto);
+    for n in 0..2 {
+        silent(&bench.ask(n, &format!("call{n}"), "sample-tool check"));
+        bench.fake.asked(n as usize);
+        // Its key, its login or its settings changed under the same pin.
+        *bench.fake.standing.lock().unwrap() = format!("another{n}");
+        bench.fake.answer(n as usize, "allow", "Fine.");
+        let out = bench.settled();
+        assert!(card(&out).1.contains("changed"), "{out:?}");
+        // That is no failure of the reviewer's.
+        assert_eq!(out.events.len(), 1, "{out:?}");
+    }
+}
+
+#[test]
+fn the_time_a_review_has_runs_from_the_request() {
+    let mut bench = bench("review-began", Policy::Auto);
+    // A clock that moves as it is read stands for slow work on the way.
+    let clock = bench.now.clone();
+    bench.driver.now = Box::new(move || {
+        let mut now = clock.lock().unwrap();
+        *now += Duration::from_millis(100);
+        *now
+    });
+    let before = *bench.now.lock().unwrap();
+    silent(&bench.ask(1, "a", "sample-tool check"));
+    let took = *bench.now.lock().unwrap() - before;
+    assert!(took >= Duration::from_millis(200));
+    let waiting = &bench.driver.waiting[0];
+    assert_eq!(
+        waiting.deadline,
+        before + Duration::from_millis(100) + LIMIT
+    );
+    let WaitFor::Review(running, _) = &waiting.reason else {
+        panic!("not under review")
+    };
+    assert!(running.given < LIMIT);
 }
 
 #[test]

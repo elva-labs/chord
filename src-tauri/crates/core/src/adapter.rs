@@ -1027,6 +1027,13 @@ pub trait Harness: Send + Sync {
         &[]
     }
 
+    /// Whose login and which settings a review runs on, besides the
+    /// variables. It stays the same as a login renews itself. Only a digest
+    /// of it is kept.
+    fn reviewer_login(&self, _ctx: &AccountCtx<'_>) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+
     fn profiles(&self) -> Option<&dyn crate::profiles::Profiles> {
         None
     }
@@ -1852,6 +1859,20 @@ impl Harness for ClaudeCode {
         &CLAUDE_SIGNED_IN_VARS
     }
 
+    fn reviewer_login(&self, ctx: &AccountCtx<'_>) -> serde_json::Value {
+        let dir = crate::account::harness_dir(&CLAUDE_CODE_HARNESS, ctx.home, None, ctx.vars);
+        let state = read_json(&crate::claude_install::claude_json(
+            ctx.home, None, ctx.vars,
+        ));
+        let account = &state["oauthAccount"];
+        serde_json::json!([
+            account["accountUuid"],
+            account["organizationUuid"],
+            account["emailAddress"],
+            std::fs::read_to_string(dir.join("settings.json")).ok(),
+        ])
+    }
+
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
         Some(claude_signed_in(ctx.home, ctx.vars, ctx.keychain))
     }
@@ -2046,6 +2067,17 @@ impl Harness for Codex {
 
     fn reviewer_login_vars(&self) -> &[&str] {
         &["OPENAI_API_KEY", "CODEX_API_KEY"]
+    }
+
+    fn reviewer_login(&self, ctx: &AccountCtx<'_>) -> serde_json::Value {
+        let dir = crate::account::harness_dir(&CODEX_HARNESS, ctx.home, None, ctx.vars);
+        let login = read_json(&dir.join("auth.json"));
+        serde_json::json!([
+            login["auth_mode"],
+            login["OPENAI_API_KEY"],
+            login["tokens"]["account_id"],
+            std::fs::read_to_string(dir.join("config.toml")).ok(),
+        ])
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -2669,6 +2701,14 @@ fn claude_signed_in(
     }
     records_account(&crate::claude_install::claude_json(home, None, vars))
         || keychain(CLAUDE_KEYCHAIN)
+}
+
+/// A file's JSON, null where there is none to read.
+fn read_json(path: &Path) -> serde_json::Value {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// Whether Claude Code's state file records an account. The file is read as
