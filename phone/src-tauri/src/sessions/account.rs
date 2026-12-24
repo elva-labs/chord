@@ -163,6 +163,7 @@ impl AccountRelay {
     fn listed(&self) -> Vec<Listed> {
         let client = self.client.clone();
         let mail = Arc::clone(&self.mail);
+        let life = mail.life();
         self.listing.ask(
             move || {
                 let machines = account_devices::list(&client).map_err(|error| error.to_string())?;
@@ -177,7 +178,7 @@ impl AccountRelay {
                 let collect = collect.map(|machine| machine.id).collect();
                 let (asking, now) = (client.clone(), crate::mail::now_millis() / 1000);
                 // It may ask the account, which the list does not wait for.
-                thread::spawn(move || mail.learn(&asking, collect, images, now));
+                thread::spawn(move || mail.learn(&asking, life, collect, images, now));
                 Ok(machines
                     .devices
                     .into_iter()

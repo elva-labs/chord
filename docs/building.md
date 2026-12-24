@@ -45,6 +45,8 @@ on a fresh simulator. The tests check the keychain class, service deletion
 and the data folder's backup exclusion after a save. They use temporary
 keychain services. The check deletes the simulator when it finishes.
 
+Run `scripts/iphone-uploads.sh` to test that a message sealed on an iPhone reaches the account while the app is ended. It builds the debug app for a stand-in account service on port 47321 of the Mac, puts a sealed message with an image in the app's folder on a fresh simulator, and ends the app before the service answers. iOS then has to start the app again, and the message has to arrive whole. A debug build launched with `CHORD_PROBE_CLOSED` in its environment opens no storage, which keeps the app from clearing the message of an account it does not know. The check deletes the simulator when it finishes.
+
 ## Verifying it
 
 ```
