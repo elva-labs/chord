@@ -138,16 +138,19 @@ sign-out, device removal or removal of the screen lock.
 A message or an answer left in the account is also kept as the sealed and
 signed request that carries it, in a file of its own in the same storage. The file is
 encrypted with the account's keys and needs no key to be sent, so that it
-can go while the phone is locked. Where the message could not be saved with
+can go while the phone is locked. Its images are kept the same way, sealed
+in parts of up to 900 KiB, each in a file beside it. Where the message could not be saved with
 the others, the phone reads it back from this file when it next starts, and
 it goes on under the same id. A file that can't be read then stays for the
-next start. The file is deleted once the message has
+next start. The files are deleted once the message has
 ended, or once the message is 35 days old, which is well after it can last be
 sent, and with everything else on sign-out, device removal or removal of the
 screen lock. A small file beside it says whether a request with the message
 has left the phone, whether the message was taken back and what the account
 last said of it. The phone also keeps the ids of the computers that collect
-messages. None of these files holds a word of a message.
+messages and of those that collect images, and until when the account asked it
+to wait before it sends more. None of these files holds a word or an image
+of a message in clear.
 
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
@@ -165,6 +168,9 @@ service sees:
   collected, taken back, refused or ran out of time;
 - how large it is sealed, which is padded so that it says less of the
   length of the words;
+- for a message with images, how many sealed parts they are in and how large
+  each is, which is padded too. That tells that there are images and about
+  how large they are together;
 - how many messages the account has waiting, and how many it left in the
   latest minute and that day.
 
@@ -176,8 +182,10 @@ Android itself runs the work, and its request for that names neither the
 message nor the computer. Nothing of the message goes through Google's
 services.
 
-The service does not see the words, the session, the project or why a
-computer refused the message. It can often tell which session a message was
+The service does not see the words, the images, how many there are or of what
+type, the session, the project or why a computer refused the message. The
+sealed parts are put into and read from the service's storage at Amazon,
+which sees the network address of the phone and of the computer. It can often tell which session a message was
 for by comparing its time with that of the records the computer syncs just
 after. This holds for every message left in the account, also when the
 computer is connected and gets it directly. A message that
@@ -190,9 +198,15 @@ deleted in the same way. The service sees the same of it, not what was
 answered or to which request. A computer that refuses one since its request
 was over says so to the service. A secret answer is never left there.
 
-The service deletes the sealed message when the computer collects it or the
-phone takes it back, and 3 days after it was written at most. It keeps the
-rest for 30 days after the message ended, so that a phone that was off can
+Once the computer collects a message or the phone takes it back, and 3 days
+after it was written at most, the service gives it to no computer any more and
+deletes the sealed message. The sealed parts of its images are deleted from the
+storage a little later, by work that runs every minute. A part that was still
+being uploaded as the message ended may arrive after that, so the parts are
+deleted once more 76 minutes after the phone was last given an address to
+upload one to. A computer that asked for a part just before the message ended
+can still read the sealed part for up to 2 minutes, but gives the message to no
+agent. The service keeps the rest for 30 days after the message ended, so that a phone that was off can
 still learn how it ended. Which phone wrote to which computer is therefore
 known there for up to 33 days.
 
@@ -595,6 +609,7 @@ that it will not use the answer.
 | --- | --- |
 | Your answer, Allow once, came too late and was not used. | The request was answered elsewhere, or the agent went on. |
 | Your answer, Allow once, was not used. | The line goes on with why: it waited 3 days for the computer, the computer was removed from the account, or the session was deleted or moved. |
+| studio was removed from your account. Chord can't tell whether your answer, Allow once, was used. | The account or the computer may have had the answer before the computer was removed. |
 | studio can't tell whether your answer, Allow once, was used. | Chord on the computer stopped while it gave the answer to the agent, or the answer is so old that nothing knows any more. |
 | Your answer, Allow once, had already been used. | It was taken back too late. |
 
@@ -752,11 +767,14 @@ or out of reach. The computer collects it when it is back and
 [gives it to the agent once](../integrated.md#messages-left-in-the-account),
 whichever way it came first. This needs three things: the service offers
 messages to the account, the computer says in the account's device list
-that it collects them, and the message has words, no images and at most
-64 KiB once sealed. Any other message goes only straight to the computer.
+that it collects them, and the words are at most 64 KiB once sealed. A
+message with images also needs a service and a computer that say they take
+those. With the words they may be 16 MiB and 24 parts once sealed. The phone's
+[limit for attached images](#privacy) keeps a message under that. Any other
+message goes only straight to the computer.
 
 Send seals the message and signs it with the phone's device key, once. The
-sealed copy is written to a file on the phone and then sent. Every later
+sealed copy is written to files on the phone and then sent. Every later
 try sends the same bytes, also after the app was closed or the phone
 restarted. The words themselves are kept with the
 [drafts and untaken messages](#privacy). The phone also keeps with them that
@@ -764,15 +782,24 @@ a message goes straight to the computer, before it does. Where that can't be
 saved, the message goes only by way of the account, and the phone tries
 again to save it every two seconds while the computer is connected. Messages
 written one after another are each sealed at once, also without internet. One
-written behind a message with images is sealed once that message has gone. A
+written behind a message that goes only straight to the computer is sealed
+once that message has gone. A
 lock right after Send does not stop a message that is already sealed. One not
 sealed yet is sealed after the next unlock.
+
+An image is sent in parts of up to 900 KiB, one after another. The message is
+in the account once all of them are, and no computer is told of it before
+that. Where the connection is lost, or the app is closed, the phone goes on
+with the first part that is not there. Messages written later to the same
+computer wait for it. A message whose images are not all there after
+[3 days](#how-long-a-message-waits) ends as any other does.
 
 One line under the message says how far it has come:
 
 | Line | What it means |
 | --- | --- |
 | Sending | It is on the phone and on its way. |
+| Sending, 1 of 2 images | The first of its two images is in the account. **Take back** ends the message there and stops the rest. |
 | Waits for internet | It is on the phone. The system reports no network, or the account has been out of reach for five seconds. |
 | Sent | The account has it. The phone is no longer needed. |
 | Sent, waits for studio | The account has it, and the computer named is away. |
@@ -824,9 +851,25 @@ A message the account or the computer ends is marked in red:
 | Line | What can be done |
 | --- | --- |
 | Not sent. It waited 3 days for studio. | **Put back in the composer** |
+| Not sent. An image could not be read. | **Put back in the composer** |
 | Not sent. This session was deleted on studio. | **Copy the message** or **Remove** |
 | Not sent. studio was removed from your account. | **Copy the message** or **Remove** |
+| studio was removed from your account. Chord can't tell whether Claude read this message. | **Copy the message** or **Remove** |
 | Not sent. The session moved to juniper. | **Send it there** or **Remove**. **Copy the message** where the account does not list that computer. |
+
+Where a computer is removed from the account while a message is on its way to
+it, the message is said to be not sent only where neither the account nor the
+computer may have had it. The computer may otherwise have collected it before
+it was removed, and can no longer be asked.
+
+An image could not be read where its sealed copy on the phone is damaged or
+gone, or where the computer found it altered, missing or of a type no agent
+takes. The phone says so of its own copy only once the account has answered
+that the message is taken back. **Put back in the composer** brings back the
+words and the images the phone still has. Where the phone lost its own copy of a
+message and an image does not read in the sealed one, only the words come back.
+The composer then says that the image is not on the phone, and sends the words
+once the image was picked again or left out.
 
 A message that ends on the phone, by **Remove** or because the computer
 refused it, is taken back in the account too, so it does not arrive later.
@@ -849,7 +892,8 @@ the phone alone, as without internet. The account counts from when the
 message reached it where the phone's clock was ahead. After that it goes to no
 agent, and the phone says that it was not sent. The words stay in the
 conversation until the user puts them back in the composer. Messages written
-later go on without it. Images, which wait only on the phone, end the same way.
+later go on without it. A message that waits only on the phone, as one the
+account does not take, ends the same way.
 
 Once a message has waited for 24 hours, a second row under it says when it is
 dropped, such as “Dropped tomorrow at 14:20 if studio stays away”. The day is
@@ -877,12 +921,20 @@ once it has been unlocked for the first time. Where Android could not store
 the request, Chord asks again when it next tries to send the message, looks
 at how messages stand, or goes into the background. Where the account can't
 be reached or takes no more for now, Android tries again after 30 seconds
-and then with growing pauses, up to five hours. Until then nothing written
+and then with growing pauses, up to five hours. Android may hold such a later
+try back for up to half an hour more, to run it along with other work, and
+does the same after the app was ended in the middle of sending. Where the account said how
+long to wait, at most an hour, neither this work nor the app asks it before
+that. Until then nothing written
 later to the same computer goes ahead of a message. An answer waits for
 nothing written before it, and holds nothing up. Opening Chord tries at
 once.
 
-This work sends the sealed file as it is. It opens no message, asks for no
+One run lasts up to 50 seconds. Images that need longer go on in the next
+run, from the first part that is not there. On a connection too slow for one
+part in that time, about 150 kbit/s, they wait for Chord to be opened.
+
+This work sends the sealed files as they are. It opens no message, asks for no
 unlock and uses no key or sign-in. It shows no notification. It stops for a
 message the account has, one that was taken back, one no computer takes any
 more, and when the phone leaves the account. A request already under way when
@@ -898,7 +950,8 @@ account or already collected by the computer, never both.
 
 What waits for Chord to be opened:
 
-- a message not sealed yet, as behind one with images or after a lock;
+- a message not sealed yet, as behind one that goes only straight to the
+  computer or after a lock;
 - a message whose app was stopped in the instant between sealing it and
   Android having stored the request, unless a later request sends it too;
 - every message after **Force stop** in Android's settings, which stops all
@@ -919,7 +972,8 @@ straight to that computer. The phone then sends the same words to the new
 computer as a new message, which keeps the time they were written.
 
 The words go on by themselves only to a computer that the account lists with
-a verified certificate and that collects messages. Several go on in the order
+a verified certificate and that collects messages, and images where the
+message has any. Several go on in the order
 written. One waits for those written before it, for ten minutes at most.
 While the account can't be reached or the phone is locked, they wait. Where
 the session moved again meanwhile they follow it, five times at most. A new

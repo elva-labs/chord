@@ -683,6 +683,7 @@ fn relabel(api: &Api, account: &Id, device: &Id, keys: &EpochKeys) {
             chord_version: None,
             label: Some(sealed),
             collects_messages: None,
+            collects_parts: None,
         };
         let _ = api.update_this_device(&update);
         return;

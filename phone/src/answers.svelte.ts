@@ -61,7 +61,7 @@ export interface SentAnswer extends AskedOnce {
 /** An answer that was not used, or whose use can't be told, until it was
     seen: `late` where the request was over, `used` where it was taken back
     after it was used. */
-export interface Unused { id: string; label: string; why: "late" | "expired" | "computer-gone" | "session-gone" | "moved" | "unknown" | "used" }
+export interface Unused { id: string; label: string; why: "late" | "expired" | "computer-gone" | "session-gone" | "moved" | "unknown" | "used"; /** Its computer is no longer in the account. */ gone?: boolean }
 
 /** Why a request takes an answer again: the phone could not leave it in the
     account, or what the computer said. */
@@ -97,9 +97,10 @@ export interface Post {
 }
 
 /** Whether what is kept as `id` was ever sealed, as far as the page and the
-    phone's disk can tell; null where the phone did not say. */
-export async function wasSealed(mail: (ask: MailAsk) => Promise<unknown>, id: string, { from, reached }: Mail): Promise<boolean | null> {
-  if (from !== undefined || reached !== "phone") return true;
+    phone's disk can tell; null where the phone did not say. The disk keeps
+    no trace of one that old, so it may have been. */
+export async function wasSealed(mail: (ask: MailAsk) => Promise<unknown>, id: string, { from, reached }: Mail, at?: number): Promise<boolean | null> {
+  if (from !== undefined || reached !== "phone" || forgotten({ at })) return true;
   const sealed = await mail({ ask: "sealed", messages: [id] }).catch(() => null) as string[] | null | undefined;
   return sealed ? sealed.includes(id) : null;
 }
@@ -329,8 +330,8 @@ export class Answers {
         if (mail.direct) void this.check([answer]);
         else this.#over(answer, forgotten(answer) ? "unknown" : state);
         return;
-      case "computer-gone":
-        this.#over(answer, state);
+      case "computer-gone": case "computer-gone-unsure":
+        this.#computerGone(answer, state);
     }
   }
 
@@ -360,7 +361,7 @@ export class Answers {
           void this.look();
           return;
         }
-        if (state === "taken" || state === "computer-gone") return this.#stood(answer, state);
+        if (state === "taken" || state === "computer-gone" || state === "computer-gone-unsure") return this.#stood(answer, state);
         // It may have been taken so long ago that the account forgot it.
         if (state === "expired" && forgotten(answer)) return this.#over(answer, "unknown");
         if (state !== "taken-back" && state !== "expired") {
@@ -528,8 +529,8 @@ export class Answers {
 
   /** The answer is used for nothing, or no one can tell. The user's own
       words are theirs again, except for a secret. */
-  #over(answer: SentAnswer, why: Unused["why"]) {
-    this.unused = [...this.unused, { id: answer.id, label: labelOf(answer), why }];
+  #over(answer: SentAnswer, why: Unused["why"], gone = false) {
+    this.unused = [...this.unused, { id: answer.id, label: labelOf(answer), why, ...(gone ? { gone } : {}) }];
     this.#remove(answer);
     this.#post.letGo(answer.id);
     const { own, secret, deny } = draftOf(answer);
@@ -537,6 +538,13 @@ export class Answers {
     if (text !== "") this.#post.draft(text);
     this.shown?.over(answer);
     void this.#post.save();
+  }
+
+  /** The computer is no longer in the account. Where it may have had the
+      answer before, no one can tell whether it used it. */
+  #computerGone(answer: SentAnswer, state: "computer-gone" | "computer-gone-unsure") {
+    if (state === "computer-gone-unsure" || answer.mail.direct) this.#over(answer, "unknown", true);
+    else this.#over(answer, state);
   }
 
   #open(answer: SentAnswer, why: Reopened) {
@@ -600,10 +608,11 @@ export class Answers {
         if (!atComputer) {
           const state = await this.#asked("takeBack", id);
           if (!this.#kept(answer)) return;
+          if (state === "computer-gone-unsure" || (state === "computer-gone" && mail.direct)) return this.#computerGone(answer, state);
           if (state === "taken") atComputer = true;
           else if (state !== "offline" && state !== "busy" && state !== "waiting") {
             // What the computer refused it uses no more, however it came.
-            const sealed = state !== "unfit" || await wasSealed((ask) => this.#post.mail(ask), id, mail);
+            const sealed = state !== "unfit" || await wasSealed((ask) => this.#post.mail(ask), id, mail, answer.at);
             if (!this.#kept(answer)) return;
             const ended = state === "unfit" ? !sealed : state !== "expired" || !forgotten(answer);
             if (sealed !== null) {

@@ -252,7 +252,7 @@ test("a message behind a request says that it waits for the answer", async ({ pa
 
 for (const [state, reason, act] of [
   ["expired", "Not sent. It waited 3 days for studio.", "Put back in the composer"],
-  ["computer-gone", "Not sent. studio was removed from your account.", "Copy the message"],
+  ["computer-gone-unsure", "studio was removed from your account. Chord can’t tell whether Claude read this message.", "Copy the message"],
 ] as [MailState, string, string][]) {
   test(`a message that ended in the account says so once: ${state}`, async ({ page }) => {
     await open(page, idle());
@@ -272,6 +272,14 @@ for (const [state, reason, act] of [
     await expect(page.getByTestId("message-failure")).toHaveCount(0);
   });
 }
+
+test("a message whose computer was removed before the account had it is not sent", async ({ page }) => {
+  await open(page, idle(), { mail: "computer-gone" });
+  await setSessions(page, list(AWAY));
+  await send(page);
+  await expect(page.getByTestId("message-failure")).toContainText("Not sent. studio was removed from your account.");
+  await expect(page.getByTestId("retry-message")).toHaveText("Copy the message");
+});
 
 test("a message reads the same when the app is opened again", async ({ page, context }) => {
   await open(page, idle());
@@ -637,4 +645,41 @@ test.describe("what waited for a day says when it is dropped", () => {
     await expect(sent(page)).toContainText("Not known if studio got it");
     await expect(page.getByTestId("answer-drops")).toHaveCount(0);
   });
+});
+
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+async function sendImages(page: Page) {
+  const choosing = page.waitForEvent("filechooser");
+  await page.getByTestId("attach").click();
+  await (await choosing).setFiles(["one.png", "two.png"].map((name) => ({ name, mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") })));
+  await expect(page.getByTestId("send")).toBeEnabled();
+  await send(page);
+}
+
+test("a message with images says how many got there, in one row, and can be taken back meanwhile", async ({ page }) => {
+  await open(page, idle(), { mail: "held", sentImages: { sent: 1, of: 2 }, sessions: list(AWAY) });
+  await watch(page);
+  await sendImages(page);
+  await expect(line(page)).toHaveText(/^\s*Sending, 1 of 2 images\s*Take back\s*$/);
+  await fits(page);
+  await shoot(page, "sending-images");
+  const [seal] = await seals(page);
+  expect(seal.images).toHaveLength(2);
+  await setMail(page, "waiting");
+  await expect(line(page)).toHaveText(/^\s*Sent, waits for studio\s*Take back\s*$/);
+  const seen = await lines(page);
+  expect(new Set(seen.map(({ height }) => height)).size, JSON.stringify(seen)).toBe(1);
+  expect(new Set(seen.map(({ top }) => top)).size, JSON.stringify(seen)).toBe(1);
+});
+
+test("a message with an image that does not read is not sent, and goes back into the composer whole", async ({ page }) => {
+  await open(page, idle(), { mail: "unreadable", sessions: list(AWAY) });
+  await sendImages(page);
+  await expect(page.getByText("Not sent. An image could not be read.")).toBeVisible();
+  await shoot(page, "unreadable-image");
+  await page.getByRole("button", { name: "Put back in the composer" }).click();
+  await expect(field(page)).toHaveValue(WORDS);
+  await expect(page.getByText("Not sent. An image could not be read.")).toHaveCount(0);
+  await expect(page.getByTestId("remove-image")).toHaveCount(2);
 });

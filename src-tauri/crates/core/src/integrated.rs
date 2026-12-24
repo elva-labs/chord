@@ -1143,6 +1143,9 @@ impl Offer {
     }
 }
 
+/// The media types agents take an image in.
+pub(crate) const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
+
 /// An image attached to a message: base64 data and its media type. An
 /// image of a history read with its images apart has no data and a `ref`
 /// in its place, which [`History::image`] finds it by in the same history

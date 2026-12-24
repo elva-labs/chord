@@ -62,6 +62,7 @@ impl Rig {
             current: false,
             added_by: Some(id(1)),
             collects_messages: false,
+            collects_parts: false,
         };
         store
             .update(&id(1), |record| {

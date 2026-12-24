@@ -433,6 +433,7 @@ impl DesktopPairing {
                     chord_version: join.chord_version.clone(),
                     label: Bytes::from(seal_label(epochs, account, &phone, &join.name)),
                     collects_messages: false,
+                    collects_parts: false,
                 },
             };
             let Stage::Revealed { revealed, .. } = std::mem::replace(

@@ -312,6 +312,25 @@ test("an answer whose reply was lost is asked for and not said to have failed", 
   expect(box().answers.unused).toEqual([]);
 });
 
+test("an answer its computer may have had before it was removed is not said to be not used", async () => {
+  for (const how of ["looked", "taken back"]) {
+    const it = await world();
+    const talk = await it.open();
+    await it.away();
+    void talk.answer("r1", "allow");
+    await settle();
+    const [answer] = box().answers.list;
+    delete it.held[answer.id];
+    it.fails = "computer-gone-unsure";
+    if (how === "taken back") box().answers.change(answer.id);
+    await settle(20_000);
+    expect(box().answers.list, how).toEqual([]);
+    expect(box().answers.unused, how).toMatchObject([{ id: answer.id, why: "unknown", gone: true }]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
 test("one the computer can't tell of is said so", async () => {
   const it = await world();
   const talk = await it.open();

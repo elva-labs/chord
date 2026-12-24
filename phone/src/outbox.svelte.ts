@@ -45,9 +45,10 @@
  * A delayed restore merges saved words with edits already made. Delivery
  * waits for the read and sends saved messages before newer queued ones.
  *
- * Where the account takes messages and the computer collects them, words
- * without images are also left in the account, beside the direct way and
- * under the same id, which the computer takes once. Such a message is done
+ * Where the account takes messages and the computer collects them, words are
+ * also left in the account, beside the direct way and under the same id,
+ * which the computer takes once. Images go with them where both take those,
+ * and else only directly. Such a message is done
  * with the phone once the account has it. How far it came only goes on,
  * never back. It is sealed as soon as it is written, and from then on the
  * phone's system may leave it there too, also while the app is closed. What
@@ -136,8 +137,13 @@ export interface Mail {
   expires?: number;
 }
 
+/** How many images of a message the account has. */
+export interface SentImages { sent: number; of: number }
+
 /** Where a message left in the account is, for its line. */
 export interface Standing {
+  /** Its images are on their way into the account. */
+  images?: SentImages | null;
   at: "sending" | "offline" | "account" | "away" | "computer" | "back" | "unsure" | "unseen" | "late" | "onward";
   /** The computer it goes on to. */
   machine?: string;
@@ -197,6 +203,9 @@ export interface Unsent {
   movedTo?: string;
   /** The account says that this machine is not of it. */
   movedOut?: boolean;
+  /** Its computer is no longer in the account and may have taken it before,
+      so no one can tell whether an agent read it. */
+  machineGone?: boolean;
 }
 
 /** What the computer kept of a message it was sent. */
@@ -239,6 +248,7 @@ export const EXPIRED = "it waited for the computer for 3 days";
 export const COMPUTER_GONE = "the computer was removed from the account";
 export const NOT_ACCEPTED = "the computer refused the message";
 export const SESSION_MOVED = "the session moved to another machine";
+export const UNREADABLE = "an image could not be read";
 const ENDS: Partial<Record<MailState, string>> = { refused: NOT_ACCEPTED, expired: EXPIRED, "computer-gone": COMPUTER_GONE };
 
 /** What the computer answers a signed message with as its session's run
@@ -249,6 +259,9 @@ const NO_RUN = "the session does not run";
     waits for internet, and the waits between two tries. */
 const OFFLINE_AFTER = 5000;
 const TRIES = [2000, 60_000] as const;
+
+/** How often the phone is asked how far the images of a message are. */
+const COUNT_EVERY = 500;
 
 /** How often the account is asked about what it holds while the page is
     shown. */
@@ -277,6 +290,9 @@ export function localTime(at: number): string {
 /** Whether the account has not answered yet what became of a message whose
     removal was undone. */
 const asksBack = ({ state, mail, undone }: Unsent) => state === "waiting" && undone === true && mail !== undefined && !mail.back && mail.reached !== "computer";
+
+/** Whether the message has images, here or no more. */
+const pictured = ({ images, missingImages }: Pick<Unsent, "images" | "missingImages">) => images.length > 0 || missingImages === true;
 
 /** Whether the message still goes to the computer from here. */
 const goes = (message: Unsent) => (message.state === "sending" || message.state === "waiting") && !message.mail?.back && !message.onward && !asksBack(message);
@@ -409,6 +425,10 @@ export class Outbox {
   /** The account took the last message sealed for this computer, or would
       take one. */
   leaves = $state(false);
+  /** The same of a message with images. */
+  #leavesImages = $state(false);
+  /** The message whose images are on their way into the account. */
+  #uploading = $state.raw<{ id: string; images: SentImages | null } | null>(null);
   /** Messages taken back after the agent had read them. */
   #late = $state<string[]>([]);
   /** Messages that ended here, to be taken back in the account. */
@@ -465,19 +485,23 @@ export class Outbox {
   standing(id: string, now = Date.now()): Standing | null {
     if (this.#late.includes(id)) return { at: "late", take: false };
     const at = this.#unsent.findIndex((message) => message.id === id);
-    const { mail, state, onward, was } = this.#unsent[at] ?? {};
+    const message = this.#unsent[at];
+    const { mail, state, onward, was } = message ?? {};
     if (onward) return { at: "onward", machine: onward.to, take: true };
     if (state === "failed" || state === "dropped") return null;
-    if (at >= 0 && this.#unseen(this.#unsent[at], now)) return { at: "unseen", take: true };
+    if (at >= 0 && this.#unseen(message, now)) return { at: "unseen", take: true };
     if (mail === undefined) return null;
     if (was !== undefined && mail.reached === "phone" && !mail.offline && !mail.back) return { at: "onward", machine: this.machine, take: true };
     if (mail.back) return { at: mail.gone ? "unsure" : "back", take: false };
-    if ((mail.from === undefined && !this.leaves)) return null;
-    if (asksBack(this.#unsent[at])) return { at: mail.offline ? "offline" : "sending", take: true };
+    if (mail.from === undefined && !(pictured(message) ? this.#leavesImages : this.leaves)) return null;
+    if (asksBack(message)) return { at: mail.offline ? "offline" : "sending", take: true };
     if (mail.reached !== "phone") return { at: mail.reached, take: true };
     // It goes once those before it went, which only the computer takes.
     if (this.#unsent.slice(0, at).some((before) => goes(before) && !lapsed(before) && before.mail === undefined)) return null;
-    return mail.offline ? { at: "offline", take: true } : { at: "sending", take: mail.slow === true };
+    if (mail.offline) return { at: "offline", take: true };
+    // Images may take minutes, and can be taken back all the while.
+    if (this.#uploading?.id === id) return { at: "sending", take: true, images: this.#uploading.images };
+    return { at: "sending", take: mail.slow === true };
   }
 
   /** Whether the message waited too long to be sent, and only the computer
@@ -510,8 +534,10 @@ export class Outbox {
   async asksLeaves(phone: Phone) {
     const scoped = accountPhone(phone);
     this.#phone ??= scoped;
-    const leaves = await scoped.mail?.({ ask: "leaves", machine: this.machine }).catch(() => null);
+    const asks = (images: boolean) => scoped.mail?.({ ask: "leaves", machine: this.machine, images }).catch(() => null);
+    const [leaves, images] = await Promise.all([asks(false), asks(true)]);
     if (typeof leaves === "boolean") this.leaves = leaves;
+    if (typeof images === "boolean") this.#leavesImages = images;
   }
 
   /** Ends the pauses between tries, as once there is internet again. */
@@ -573,7 +599,7 @@ export class Outbox {
       if (!ours()) return;
       const before = this.#unsent.slice(0, this.#unsent.indexOf(message)).findLast((item) => item.state !== "failed" && item.state !== "dropped" && !item.mail?.back && !asksBack(item));
       const at = message.at ?? Date.now();
-      const ask = { ask: "seal", machine: this.machine, token: this.token, message: message.id, text: message.text, written: at, at: localTime(at), after: before?.id ?? message.behind ?? null, ...(message.was === undefined ? {} : { was: message.was }) } as const;
+      const ask = { ask: "seal", machine: this.machine, token: this.token, message: message.id, text: message.text, written: at, at: localTime(at), after: before?.id ?? message.behind ?? null, ...(message.was === undefined ? {} : { was: message.was }), ...(message.images.length ? { images: message.images } : {}) } as const;
       this.#gone = this.#gone.filter((each) => each !== message.id);
       const seal = async (): Promise<{ from: string; written: number } | null> => {
         try { return await onceOpen(() => phone.mail!(ask)) as { from: string; written: number } | null; } catch (error) {
@@ -581,14 +607,16 @@ export class Outbox {
           return completed(error) && ours() ? seal() : null;
         }
       };
-      const sealed = await seal();
+      // Without its images it is another message.
+      const sealed = message.missingImages ? null : await seal();
       if (!ours()) {
         const undone = this.#unsent.find((item) => item.id === message.id && asksBack(item))?.mail;
         if (sealed !== null && undone) Object.assign(undone, { from: sealed.from, written: sealed.written });
         else if (sealed !== null && !this.#cancels.includes(message.id)) this.#forget(message.id);
         return;
       }
-      this.leaves = sealed !== null;
+      if (pictured(message)) this.#leavesImages = sealed !== null;
+      else this.leaves = sealed !== null;
       if (sealed !== null) {
         mail.from = sealed.from;
         mail.written = sealed.written;
@@ -670,7 +698,8 @@ export class Outbox {
           await this.#save();
           if (!goes(message) || !this.#unsent.includes(message)) continue;
         }
-        const state = await this.#asked({ ask: "deposit", message: message.id });
+        const counted = pictured(message) ? this.#counts(message) : null;
+        const state = await this.#asked({ ask: "deposit", message: message.id }).finally(counted);
         if (this.#cleared) return;
         if (!this.#unsent.includes(message) || message.mail !== mail || mail.back) continue;
         if (state !== "offline" && state !== "busy") {
@@ -695,6 +724,28 @@ export class Outbox {
 
   async #asked(ask: { ask: "deposit" | "takeBack"; message: string }): Promise<MailState> {
     try { return await this.#phone!.mail!(ask) as MailState; } catch { return "busy"; }
+  }
+
+  /** Follows how many of the message's images the account has, until what it
+      answers is called. */
+  #counts(message: Unsent): () => void {
+    const { id, mail } = message;
+    let asking = false;
+    const own = () => this.#uploading?.id === id;
+    const count = async () => {
+      if (mail) mail.offline = !online();
+      if (asking) return;
+      asking = true;
+      const images = await this.#phone?.mail?.({ ask: "sent", message: id }).catch(() => null) as SentImages | null | undefined;
+      asking = false;
+      if (own() && images) this.#uploading = { id, images };
+    };
+    this.#uploading = { id, images: null };
+    const timer = setInterval(() => void count(), COUNT_EVERY);
+    return () => {
+      clearInterval(timer);
+      if (own()) this.#uploading = null;
+    };
   }
 
   /** Takes in what the account said of the message as it was left there. */
@@ -739,8 +790,9 @@ export class Outbox {
         return;
       case "offline": case "busy":
         return;
-      case "taken-back":
-        // Taken back by an app that ended before it kept that.
+      case "taken-back": case "unreadable":
+        // Taken back by an app that ended before it kept that, or since an
+        // image does not read.
         if (!mightHave(message)) break;
         mail.back = true;
         void this.#save();
@@ -752,6 +804,11 @@ export class Outbox {
         if (message.error === MAY_ARRIVE) this.withdrawn(message.id);
         else this.#movedOn(message, stand.moved.to);
         return;
+      case "computer-gone":
+        if (!mightHave(message)) break;
+        return this.#goneUnsure(message);
+      case "computer-gone-unsure":
+        return this.#goneUnsure(message);
     }
     const old = ranOut(message);
     const might = mightHave(message);
@@ -760,13 +817,15 @@ export class Outbox {
     message.spent = true;
     this.#forget(message.id);
     if (state === "taken-back" && !old) this.#letGo(message);
-    else if ((message.doubtful && state !== "computer-gone") || (might && state === "expired")) {
+    else if (message.doubtful || (might && state === "expired")) {
       message.doubtful = true;
       return;
     }
     else {
       message.state = "dropped";
-      message.error = stand?.sessionGone ? SESSION_GONE : state === "taken-back" ? EXPIRED : ENDS[state] ?? NOT_ACCEPTED;
+      // The computer calls a message it can't open unreadable too.
+      const unreadable = pictured(message) && (stand?.unreadable === true || state === "unreadable");
+      message.error = stand?.sessionGone ? SESSION_GONE : unreadable ? UNREADABLE : state === "taken-back" ? EXPIRED : ENDS[state] ?? NOT_ACCEPTED;
       message.doubtful = false;
     }
     this.#wake?.(message.id);
@@ -795,7 +854,7 @@ export class Outbox {
       if (!message.onward && inAccount(message) && this.#phone?.mail) {
         const state = await this.#asked({ ask: "takeBack", message: id });
         if (!still() || state === "offline" || state === "busy" || state === "waiting") return;
-        if (state === "taken" || state === "refused" || state === "computer-gone") return this.#answered(message, state);
+        if (state === "taken" || state === "refused" || state === "computer-gone" || state === "computer-gone-unsure") return this.#answered(message, state);
         if (state === "expired" && forgotten(message)) return this.#mayBeThere(message);
         if (state === "unfit") {
           // Not taken back, so the account may have it, unless it was never
@@ -814,8 +873,8 @@ export class Outbox {
     }
   }
 
-  #wasSealed({ id, mail }: Unsent): Promise<boolean | null> {
-    return wasSealed((ask) => this.#phone!.mail!(ask), id, mail!);
+  #wasSealed({ id, mail, at }: Unsent): Promise<boolean | null> {
+    return wasSealed((ask) => this.#phone!.mail!(ask), id, mail!, at);
   }
 
   /** The message waited too long, and no agent gets it. */
@@ -929,8 +988,8 @@ export class Outbox {
           behind.waited += Math.min(Date.now() - since, TRIES[1]);
           continue;
         }
-        const may = (message.hops ?? 0) >= MOST_HOPS ? "collects-none"
-          : await onceOpen(() => phone.mail!({ ask: "onward", machine: onward.to })).catch(() => "later") as MailOnward;
+        const may = (message.hops ?? 0) >= MOST_HOPS || message.missingImages ? "collects-none"
+          : await onceOpen(() => phone.mail!({ ask: "onward", machine: onward.to, images: pictured(message) })).catch(() => "later") as MailOnward;
         if (this.#cleared) return;
         // It was taken back or removed meanwhile.
         if (!this.#unsent.includes(message) || message.onward !== onward) continue;
@@ -958,7 +1017,7 @@ export class Outbox {
     this.#doubts = this.#doubts.filter((doubt) => doubt.id !== was);
     this.#gone = [...this.#gone.filter((each) => each !== was), was];
     const kept = outboxOf(to, this.token).#takeOver(this.#phone!, {
-      at, id, was, text, hops, images: message.images, state: "waiting", error: null, alike: -1, doubtful: false, asked: false,
+      at, id, was, text, hops, images: message.images, ...(message.missingImages ? { missingImages: true } : {}), state: "waiting", error: null, alike: -1, doubtful: false, asked: false,
       ...(behind === undefined ? {} : { behind }), mail: { reached: "phone" },
     });
     // Until then its sealed file may be all that is left of the words.
@@ -1118,7 +1177,7 @@ export class Outbox {
   #cameBack(message: Unsent) {
     this.settle(message.id);
     this.shown?.removed?.(message.id);
-    this.draft(message.text, message.images);
+    this.#intoDraft(message.text, message.images, message);
     void this.#save();
   }
 
@@ -1153,9 +1212,9 @@ export class Outbox {
             void this.#save();
           }
         } else if (state !== "offline" && state !== "busy" && state !== "waiting") {
+          if (state === "computer-gone-unsure" || (state === "computer-gone" && mightHave(message))) return this.#goneUnsure(message);
           const known = state !== "expired" || !forgotten(message);
           if (state === "refused" || (known && !mightHave(message))) return this.#cameBack(message);
-          if (state === "computer-gone") return this.#uncertain(message);
           atComputer = true;
           message.mail!.gone = true;
           void this.#save();
@@ -1193,6 +1252,19 @@ export class Outbox {
   #uncertain(message: Unsent) {
     this.#cantTell(message);
     this.shown?.uncertain?.(message.id, message.error!);
+  }
+
+  /** Its computer may have taken the message before it was removed from the
+      account, and can't be asked any more. */
+  #goneUnsure(message: Unsent) {
+    message.mail = message.unsaid = message.undone = undefined;
+    message.spent = message.machineGone = true;
+    this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
+    this.#forget(message.id);
+    this.#uncertain(message);
+    this.#wake?.(message.id);
+    void this.#save();
+    void this.#leave();
   }
 
   /** Asks the computer to give the message to no agent, also one that has
@@ -1381,6 +1453,7 @@ export class Outbox {
       void this.#leave();
       return;
     }
+    if (state === "computer-gone-unsure" || (state === "computer-gone" && mightHave(message))) return this.#goneUnsure(message);
     if (state === "expired" && forgotten(message)) return this.#mayBeThere(message);
     // The account gives out nothing more under the old id. Both change in
     // one step, and nothing goes under the new one until that is kept.
@@ -1462,8 +1535,17 @@ export class Outbox {
   putBack(message: Message) {
     const here = this.#unsent.find((unsent) => unsent.id === message.id);
     this.settle(message.id);
-    this.draft(message.text, message.images);
+    this.#intoDraft(message.text, message.images, here);
     if (!here?.spent && (here?.doubtful || here?.asked)) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
+  }
+
+  /** The same for the words of `message`, which says so where its images are
+      not here any more. */
+  #intoDraft(text: string, images: readonly IntegratedImage[], message: Unsent | undefined) {
+    this.draft(text, images);
+    if (!message?.missingImages || this.#cleared) return;
+    this.attachments.failed = true;
+    this.attachments.problem ??= message.released ? MADE_ROOM : NO_IMAGE;
   }
 
   /** The messages of the same words that words in the history may be of
@@ -1572,7 +1654,7 @@ export class Outbox {
     this.#withdrawals.delete(id);
     this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
     this.settle(id);
-    if (draft) this.draft(draft.text, draft.images);
+    if (draft) this.#intoDraft(draft.text, draft.images, message);
   }
 
   #held(message: Unsent) {
@@ -1789,7 +1871,7 @@ export class Outbox {
     const behind = this.#unsent.some(goes);
     const scoped = accountPhone(phone);
     this.#phone = scoped;
-    const left = scoped.mail !== undefined && images.length === 0 && text.trim() !== "";
+    const left = scoped.mail !== undefined && (images.length > 0 || text.trim() !== "");
     let message: Unsent = { at: Date.now(), id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false, ...(left ? { mail: { reached: "phone" as const } } : {}) };
     this.#unsent.push(message);
     message = this.#unsent[this.#unsent.length - 1];
@@ -1843,6 +1925,13 @@ export class Outbox {
         if (ranOut(message) && await this.#endThere(phone, message)) return;
         if (!waits()) return;
         if (message.missingImages) {
+          // What is sealed on the phone or in the account has them.
+          if (message.mail?.from !== undefined) {
+            message.state = "waiting";
+            this.shown?.waiting?.(id);
+            await this.#whenBack(phone, message);
+            continue;
+          }
           message.state = "dropped";
           message.error = NO_IMAGE;
           this.shown?.uncertain?.(id, NO_IMAGE);
@@ -2185,6 +2274,7 @@ export class Outbox {
     message.images = [];
     message.missingImages = true;
     message.released = true;
+    if (goes(message)) this.#ended(message);
     message.state = "dropped";
     message.error = MADE_ROOM;
     this.#wake?.(message.id);
@@ -2200,6 +2290,7 @@ export class Outbox {
       if (!message.images.length) continue;
       message.images = [];
       message.missingImages = true;
+      this.#ended(message);
       message.state = "dropped";
       message.error = "Session gone. Its images were removed.";
     }
@@ -2224,13 +2315,13 @@ export class Outbox {
     this.#removed = [...new Set([...(saved.removed ?? []), ...this.#removed])];
     const omitted = new Set(this.#removed);
     for (const message of saved.unsent) {
-      if (!message.released && !message.text.trim() && !message.images.some(image => image.data)) omitted.add(message.id);
+      if (!message.released && message.mail?.from === undefined && !message.text.trim() && !message.images.some(image => image.data)) omitted.add(message.id);
     }
     this.#doubts = [...saved.doubts.filter(item => !omitted.has(item.id) && !this.#doubts.some(live => live.id === item.id)), ...this.#doubts];
     const remaining = saved.unsent.filter(item => !omitted.has(item.id));
     const restored = remaining.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
       if (message.moved || (message.released && message.state === "dropped")) return message;
-      if (message.missingImages && message.state !== "held") return { ...message, state: "dropped" as const, error: NO_IMAGE, doubtful: true };
+      if (message.missingImages && message.state !== "held" && message.mail?.from === undefined) return { ...message, state: "dropped" as const, error: NO_IMAGE, doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
         // It may have been sealed as the app closed, and left there since.
         const mail = message.mail && { ...message.mail, slow: false, tried: true, asked: true };
@@ -2400,7 +2491,7 @@ async function withOrphans(phone: Phone, saved: Saved[]): Promise<Saved[]> {
   const gone = [...before, ...saved.flatMap((box) => [...(box.gone ?? []), ...(box.removed ?? [])])];
   // Left where they are, they are found the next time.
   const orphans = await phone.mail?.({ ask: "orphans", messages: known, gone }).catch(() => null) as MailOrphan[] | null | undefined;
-  for (const { machine, token, message: id, text, from, written, was, answer } of orphans ?? []) {
+  for (const { machine, token, message: id, text, from, written, was, answer, images = [], missingImages } of orphans ?? []) {
     // The words went on under this id, which the page could not keep.
     if (was) for (const box of saved) {
       box.unsent = box.unsent.filter((message) => message.id !== was);
@@ -2413,10 +2504,13 @@ async function withOrphans(phone: Phone, saved: Saved[]): Promise<Saved[]> {
       box.cancels = [...(box.cancels ?? []), id];
       continue;
     }
+    // The app ended as this was sent, before it kept that the draft is gone.
+    if (!was && !missingImages && !box.missingImages && box.text.trim() === text.trim() && JSON.stringify(box.images) === JSON.stringify(images))
+      Object.assign(box, { text: "", images: [], addedAt: undefined });
     const at = written * 1000;
     const next = box.unsent.findIndex((message) => (message.at ?? 0) > at);
     box.unsent.splice(next < 0 ? box.unsent.length : next, 0,
-      { at, id, text, images: [], state: "waiting", error: null, alike: -1, doubtful: true, asked: false, ...(was ? { was } : {}), mail: { reached: "phone", from, written, tried: true, direct: true } });
+      { at, id, text, images, ...(missingImages ? { missingImages } : {}), state: "waiting", error: null, alike: -1, doubtful: true, asked: false, ...(was ? { was } : {}), mail: { reached: "phone", from, written, tried: true, direct: true } });
   }
   return saved;
 }

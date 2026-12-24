@@ -172,10 +172,12 @@ impl AccountRelay {
                 }
                 let collect = machines.devices.iter();
                 let collect = collect.filter(|machine| machine.collects_messages);
+                let images = collect.clone().filter(|machine| machine.collects_parts);
+                let images = images.map(|machine| machine.id).collect();
                 let collect = collect.map(|machine| machine.id).collect();
                 let (asking, now) = (client.clone(), crate::mail::now_millis() / 1000);
                 // It may ask the account, which the list does not wait for.
-                thread::spawn(move || mail.learn(&asking, collect, now));
+                thread::spawn(move || mail.learn(&asking, collect, images, now));
                 Ok(machines
                     .devices
                     .into_iter()
@@ -349,6 +351,7 @@ mod tests {
             current,
             added_by: None,
             collects_messages: false,
+            collects_parts: false,
         }
     }
 

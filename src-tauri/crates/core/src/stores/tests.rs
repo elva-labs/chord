@@ -96,6 +96,13 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
         "53e513e55be0752b",
     ),
     (
+        "runs",
+        12,
+        "taken parts",
+        "fdb950ff7f8c6002",
+        "54c045df332f5f15",
+    ),
+    (
         "notifications",
         1,
         "waits",

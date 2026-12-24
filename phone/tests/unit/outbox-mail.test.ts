@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NOT_ACCEPTED, Outbox, SESSION_GONE, SESSION_MOVED, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
+import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NOT_ACCEPTED, NO_IMAGE, Outbox, SESSION_GONE, SESSION_MOVED, UNREADABLE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
 import { followGate, lock } from "../../src/gate.svelte";
 import { Talk } from "../../src/talk.svelte";
 import { AWAY, NOT_RUNNING, type MailAsk, type MailOnward, type MailOrphan, type MailStand, type MailState, type SessionsList } from "../../src/phone";
@@ -55,6 +55,13 @@ async function account(list = GONE, from?: World, starts: (it: Around) => void =
   const it = {
     fake, held, files, marks, asks, direct,
     on: true,
+    /** The account and the computer take messages with images. */
+    pictures: false,
+    /** While set, a deposit is answered once it resolves, and this many
+        images are there meanwhile. */
+    uploads: null as { done: Promise<void>; sent: number; of: number } | null,
+    /** The computer refused what it could not read. */
+    unreadable: false,
     /** The answer to every deposit and take-back while set. */
     fails: null as MailState | null,
     /** Deposits get there and their answers are lost. */
@@ -85,15 +92,16 @@ async function account(list = GONE, from?: World, starts: (it: Around) => void =
   fake.phone.mail = async (ask) => {
     asks.push(ask);
     switch (ask.ask) {
-      case "leaves": return it.on;
+      case "leaves": return it.on && (!ask.images || it.pictures);
       case "seal":
-        if (!it.on) return null;
+        if (!it.on || (ask.images?.length && !it.pictures)) return null;
         if (!files.has(ask.message)) delete marks[ask.message];
         files.add(ask.message);
-        sealed.set(ask.message, { machine: ask.machine, token: ask.token, message: ask.message, text: ask.text, from: "phone", written: Math.floor(ask.written / 1000), was: ask.was ?? null });
+        sealed.set(ask.message, { machine: ask.machine, token: ask.token, message: ask.message, text: ask.text, from: "phone", written: Math.floor(ask.written / 1000), was: ask.was ?? null, images: [...ask.images ?? []] });
         if (ask.was) files.delete(ask.was);
         return { from: "phone", written: Math.floor(ask.written / 1000) };
-      case "deposit": return deposit(ask.message);
+      case "deposit": await it.uploads?.done; return deposit(ask.message);
+      case "sent": return it.uploads && { sent: it.uploads.sent, of: it.uploads.of };
       case "said": return Object.fromEntries(ask.messages.flatMap((id) => files.has(id) && marks[id]?.said ? [[id, marks[id].said]] : []));
       case "takeBack": {
         if (!files.has(ask.message)) return "unfit";
@@ -107,7 +115,7 @@ async function account(list = GONE, from?: World, starts: (it: Around) => void =
       case "onward": return it.onward[ask.machine] ?? "gone";
       case "stands":
         if (it.silent) return null;
-        return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id): [string, MailStand] => [id, { state: held[id], sessionGone: it.gone, ...(held[id] === "refused" && it.moved !== undefined ? { moved: { to: it.moved } } : {}) }]));
+        return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id): [string, MailStand] => [id, { state: held[id], sessionGone: it.gone, ...(it.unreadable ? { unreadable: true } : {}), ...(held[id] === "refused" && it.moved !== undefined ? { moved: { to: it.moved } } : {}) }]));
       case "forget": ask.messages.forEach((id) => files.delete(id)); return null;
       case "sealed": return ask.messages.filter((id) => files.has(id) || marks[id]);
       case "orphans":
@@ -279,7 +287,7 @@ test("several are left in the order written, each naming the one before", async 
   expect(it.of("seal").map((ask) => ask.ask === "seal" && ask.after)).toEqual([null, A, B]);
 });
 
-test("one behind an image waits for it, since the account does not take images", async () => {
+test("one behind an image waits for it, since the computer does not take images from the account", async () => {
   const it = await account();
   await outboxOf("m", "s").asksLeaves(it.fake.phone);
   void outboxOf("m", "s").send(it.fake.phone, A, "Look", [{ mediaType: "image/png", data: "aa" }], 0);
@@ -518,7 +526,7 @@ test("a message taken back before it went anywhere is only the phone's", async (
   expect(it.files.size).toBe(0);
 });
 
-test.each([["expired", false, EXPIRED], ["computer-gone", false, COMPUTER_GONE], ["refused", true, SESSION_GONE], ["refused", false, NOT_ACCEPTED]] as const)(
+test.each([["expired", false, EXPIRED], ["refused", true, SESSION_GONE], ["refused", false, NOT_ACCEPTED]] as const)(
   "one the account says is %s is not sent, and its words stay", async (state, gone, error) => {
     const it = await account();
     send(it, A);
@@ -528,6 +536,46 @@ test.each([["expired", false, EXPIRED], ["computer-gone", false, COMPUTER_GONE],
     await settle(20_000);
     expect(outboxOf("m", "s").unsent).toMatchObject([{ id: A, text: "Message 1", state: "dropped", error, spent: true }]);
   });
+
+test("one whose computer was removed is said to be not sent only where the account never had it", async () => {
+  const it = await account();
+  it.fails = "computer-gone";
+  send(it, A);
+  await settle();
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: COMPUTER_GONE }]);
+  expect(box().unsent[0].machineGone).toBeUndefined();
+  it.fails = null;
+  send(it, B);
+  await settle();
+  // The account has nothing of it, and does not know the computer.
+  delete it.held[B];
+  it.fails = "computer-gone-unsure";
+  await settle(20_000);
+  const left = { id: B, text: "Message 2", state: "dropped", error: CANT_TELL, machineGone: true, spent: true };
+  expect(box().unsent[1]).toMatchObject(left);
+  expect(box().standing(B)).toBeNull();
+  await it.reopen();
+  expect(box().unsent[1]).toMatchObject(left);
+});
+
+test("one that waited too long or whose removal is undone is no more said to be not sent where its computer may have had it", async () => {
+  for (const how of ["old", "undone"]) {
+    const it = await account();
+    send(it, A);
+    await settle();
+    it.fails = "computer-gone-unsure";
+    if (how === "old") {
+      delete it.held[A];
+      await wakes(3 * DAY);
+    } else await undone(it);
+    await settle(20_000);
+    expect(box().unsent, how).toMatchObject([{ id: A, text: "Message 1", state: "dropped", error: CANT_TELL, machineGone: true }]);
+    expect(it.of("seal"), how).toHaveLength(1);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    vi.setSystemTime(NOW);
+  }
+});
 
 test("a message the computer refuses is taken back in the account before anything else can take it", async () => {
   const it = await account();
@@ -734,7 +782,7 @@ test("one whose computer left the account before it answered can't be told", asy
   const box = outboxOf("m", "s");
   box.takeBackMailed(it.fake.phone, A);
   await settle();
-  expect(box.unsent).toMatchObject([{ id: A, state: "dropped", error: CANT_TELL }]);
+  expect(box.unsent).toMatchObject([{ id: A, state: "dropped", error: CANT_TELL, machineGone: true }]);
   expect(box.text).toBe("");
 });
 
@@ -1695,14 +1743,14 @@ test("all that ended here is asked back at once, though the account does not ans
   expect(Object.values(it.held)).not.toContain("waiting");
 });
 
-test("nothing written behind an image is sealed until the image went", async () => {
+test("nothing written behind an image the computer does not take there is sealed until the image went", async () => {
   const it = await account();
   it.fails = "offline";
   send(it, A);
   void outboxOf("m", "s").send(it.fake.phone, B, "Look", [{ mediaType: "image/png", data: "aa" }], 0);
   send(it, C);
   await settle(100);
-  expect(it.of("seal").map((ask) => ask.ask === "seal" && ask.message)).toEqual([A]);
+  expect(it.of("seal").map((ask) => ask.ask === "seal" && ask.message)).toEqual([A, B]);
 });
 
 const HOUR = 60 * 60_000;
@@ -2080,6 +2128,23 @@ test("one the app closed on before it was sealed is not sent only where the phon
   }
 });
 
+test("one so old that the phone kept no trace of it is not said to be not sent nor given back", async () => {
+  for (const back of [false, true]) {
+    const unsealed = JSON.stringify({ version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: A, text: "Message 1", images: [], state: "waiting", error: null, alike: 0, doubtful: false, asked: false, at: NOW, mail: { reached: "phone", ...(back ? { back } : {}) } }] }] });
+    const it = await account();
+    unreachable(it);
+    it.fake.answerCall("integrated_withdraw", () => { throw { message: AWAY }; });
+    vi.setSystemTime(NOW + 36 * DAY);
+    await it.crash(unsealed);
+    await settle(20_000);
+    expect(at(A), `${back}`).toBe(back ? "unsure" : "unseen");
+    expect(box().text, `${back}`).toBe("");
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    vi.setSystemTime(NOW);
+  }
+});
+
 test("one the account does not confirm it took back is asked of the computer, and only then the user's", async () => {
   for (const comes of ["sealed", "in the account", "file gone", "deposit refused later"] as const) {
     const it = await account();
@@ -2138,4 +2203,190 @@ test("one the page never kept as sealed comes back at once only where the phone 
     clearOutboxes();
     vi.setSystemTime(NOW);
   }
+});
+
+const PICTURES = ["aa", "bb"].map((data) => ({ mediaType: "image/png", data }));
+const sendPictures = (it: { fake: ReturnType<typeof fakePhone> }, id: string, text = "Look") => void outboxOf("m", "s").send(it.fake.phone, id, text, PICTURES, 0);
+const takesPictures = (it: Around) => { (it as unknown as { pictures: boolean }).pictures = true; };
+
+test("a message with images is left in the account in its order, with or without words", async () => {
+  const it = await account(GONE, undefined, takesPictures);
+  sendPictures(it, A, ""); send(it, B);
+  await settle();
+  expect(it.held).toEqual({ [A]: "waiting", [B]: "waiting" });
+  expect(it.deposits()).toEqual([A, B]);
+  expect(it.of("seal")[0]).toMatchObject({ message: A, images: PICTURES });
+  expect(at(A)).toBe("account");
+  await it.reopen();
+  await settle();
+  expect(at(A)).toBe("account");
+  expect(box().unsent[0].images).toEqual(PICTURES);
+  expect(it.sent).toEqual([]);
+});
+
+test("images that go only directly keep no words behind them out of the account once they went", async () => {
+  const it = await account(HERE);
+  await box().asksLeaves(it.fake.phone);
+  sendPictures(it, A);
+  await settle();
+  expect(box().leaves).toBe(true);
+  expect(it.sent).toMatchObject([{ message: A, images: PICTURES }]);
+  send(it, B);
+  await settle();
+  expect(it.deposits()).toContain(B);
+});
+
+test("while images are on their way it says how many are there, and can be taken back", async () => {
+  const it = await account(GONE, undefined, takesPictures);
+  let done = () => {};
+  it.uploads = { done: new Promise((resolve) => { done = resolve; }), sent: 0, of: 2 };
+  sendPictures(it, A);
+  await settle(600);
+  expect(box().standing(A)).toEqual({ at: "sending", take: true, images: { sent: 0, of: 2 } });
+  it.uploads.sent = 1;
+  await settle(600);
+  expect(box().standing(A)).toEqual({ at: "sending", take: true, images: { sent: 1, of: 2 } });
+  box().takeBackMailed(it.fake.phone, A);
+  await settle();
+  expect(box().text).toBe("Look");
+  expect(box().images).toEqual(PICTURES);
+  it.uploads = null;
+  done();
+  await settle();
+  expect(box().unsent).toEqual([]);
+  expect(Object.values(it.held)).not.toContain("waiting");
+  const asked = it.of("sent").length;
+  await settle(5000);
+  expect(it.of("sent")).toHaveLength(asked);
+});
+
+test("a message with an image the phone can't read is not sent, and goes again as another", async () => {
+  const it = await account(GONE, undefined, takesPictures);
+  it.fails = "unreadable";
+  sendPictures(it, A);
+  await settle();
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: UNREADABLE, images: PICTURES, doubtful: false }]);
+  expect(box().idFor("Look", PICTURES)).not.toBe(A);
+  expect(it.files.has(A)).toBe(false);
+});
+
+test("a message with an image the computer can't read says so", async () => {
+  const it = await account(GONE, undefined, takesPictures);
+  sendPictures(it, A);
+  await settle();
+  it.held[A] = "refused";
+  it.unreadable = true;
+  await box().look();
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: UNREADABLE, images: PICTURES }]);
+});
+
+test("a message of words alone the computer can't read says it was refused", async () => {
+  const it = await account(GONE);
+  void box().send(it.fake.phone, A, "Look", [], 0);
+  await settle();
+  expect(it.held[A]).toBe("waiting");
+  it.held[A] = "refused";
+  it.unreadable = true;
+  await box().look();
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", error: NOT_ACCEPTED, images: [] }]);
+});
+
+test("a sealed message the page lost comes back with its images, and without them waits for the account", async () => {
+  for (const missingImages of [false, true]) {
+    const it = await account(GONE, undefined, (it) => {
+      takesPictures(it);
+      const mail = it.fake.phone.mail!;
+      it.fake.phone.mail = async (ask) => {
+        const answer = await mail(ask);
+        return ask.ask === "orphans" && missingImages ? (answer as MailOrphan[]).map((orphan) => ({ ...orphan, images: [], missingImages })) : answer;
+      };
+    });
+    it.fails = "offline";
+    sendPictures(it, A, "");
+    await settle();
+    await it.crash(null);
+    expect(box().unsent).toMatchObject([{ id: A, text: "", images: missingImages ? [] : PICTURES, state: "waiting" }]);
+    it.fake.setSessions(HERE);
+    it.fails = null;
+    await settle(65_000);
+    expect(it.held).toEqual({ [A]: "waiting" });
+    // It never goes to the computer as words alone.
+    if (missingImages) expect(it.sent).toEqual([]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("an app that ends as a message is sealed holds its words and images once", async () => {
+  for (const drafted of ["the same", "other words", "another image"]) {
+    const it = await account(GONE, undefined, takesPictures);
+    it.fails = "offline";
+    box().text = drafted === "other words" ? "Look here" : "Look ";
+    box().images = drafted === "another image" ? [PICTURES[0]] : [...PICTURES];
+    await settle(400);
+    const before = it.words();
+    expect(JSON.parse(before!).boxes[0].images).not.toEqual([]);
+    box().text = "";
+    box().images = [];
+    sendPictures(it, A);
+    await settle();
+    expect(it.files.has(A)).toBe(true);
+    await it.crash(before);
+    expect(box().unsent, drafted).toMatchObject([{ id: A, text: "Look", images: PICTURES }]);
+    expect([box().text, box().images.length], drafted).toEqual(drafted === "the same" ? ["", 0] : drafted === "other words" ? ["Look here", 2] : ["Look ", 1]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("words whose images are lost say so in the composer", async () => {
+  for (const how of ["put back", "taken back"]) {
+    const it = await account(GONE, undefined, (it) => {
+      takesPictures(it);
+      const mail = it.fake.phone.mail!;
+      it.fake.phone.mail = async (ask) => {
+        const answer = await mail(ask);
+        return ask.ask === "orphans" ? (answer as MailOrphan[]).map((orphan) => ({ ...orphan, images: [], missingImages: true })) : answer;
+      };
+    });
+    it.fake.answerCall("integrated_withdraw", () => null);
+    it.fails = "offline";
+    sendPictures(it, A);
+    await settle();
+    await it.crash(null);
+    expect(box().attachments.needsReattachment, how).toBe(false);
+    it.fails = null;
+    if (how === "taken back") {
+      it.fake.setSessions(HERE);
+      box().takeBackMailed(it.fake.phone, A);
+      await settle(20_000);
+    } else box().putBack({ id: A, text: "Look", images: [] } as unknown as Message);
+    expect(box().text, how).toBe("Look");
+    expect([box().attachments.failed, box().attachments.problem], how).toEqual([true, NO_IMAGE]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("the images of a session that is gone are asked back from the account", async () => {
+  const it = await account(GONE, undefined, takesPictures);
+  sendPictures(it, A);
+  await settle();
+  box().forgetImages();
+  await settle();
+  expect(it.held).toEqual({ [A]: "taken-back" });
+  expect(box().unsent).toMatchObject([{ id: A, state: "dropped", images: [] }]);
+});
+
+test("a message sent on asks for a computer that takes images", async () => {
+  const it = await account(GONE, undefined, takesPictures);
+  sendPictures(it, A);
+  await settle();
+  it.held[A] = "refused";
+  it.moved = "n";
+  it.onward.n = "collects";
+  await box().look();
+  await settle(100);
+  expect(it.of("onward")).toEqual([{ ask: "onward", machine: "n", images: true }]);
+  expect(outboxOf("n", "s").unsent).toMatchObject([{ text: "Look", images: PICTURES, was: A }]);
 });

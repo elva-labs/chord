@@ -106,6 +106,13 @@ enum Content<'a> {
         from: &'a Id,
         to: &'a Id,
     },
+    /// One sealed part of a message's images, by its number from 1.
+    MessagePart {
+        message: &'a Id,
+        from: &'a Id,
+        to: &'a Id,
+        part: u32,
+    },
     /// Why a computer refused a message.
     Refusal {
         message: &'a Id,
@@ -145,6 +152,7 @@ impl Content<'_> {
                 .raw(kind.as_bytes()),
             Content::Notification { .. } => ByteString::default().raw(b"chord notification v1"),
             Content::Message { .. } => ByteString::default().raw(b"chord message v1"),
+            Content::MessagePart { .. } => ByteString::default().raw(b"chord message part v1"),
             Content::Refusal { .. } => ByteString::default().raw(b"chord message refused v1"),
             Content::Label { .. } => ByteString::default().raw(b"chord device label v1"),
             Content::Segment { .. } => ByteString::default().raw(b"chord transcript v1"),
@@ -195,6 +203,19 @@ impl Content<'_> {
                 .lp(message.as_bytes())
                 .lp(from.as_bytes())
                 .lp(to.as_bytes())
+                .u32(epoch),
+            Content::MessagePart {
+                message,
+                from,
+                to,
+                part,
+            } => ByteString::default()
+                .lp(b"chord message part v1")
+                .lp(account)
+                .lp(message.as_bytes())
+                .lp(from.as_bytes())
+                .lp(to.as_bytes())
+                .u32(*part)
                 .u32(epoch),
             Content::Refusal { message, computer } => ByteString::default()
                 .lp(b"chord message refused v1")
@@ -384,6 +405,15 @@ impl<'a> MessagePlace<'a> {
             to: self.to,
         }
     }
+
+    fn part(&self, part: u32) -> Content<'a> {
+        Content::MessagePart {
+            message: self.message,
+            from: self.from,
+            to: self.to,
+            part,
+        }
+    }
 }
 
 /// Seals a message's JSON under the newest epoch, padded as a record is.
@@ -410,6 +440,35 @@ pub(super) fn open_message(
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
     let padded = open_content(keys, place.account, &place.content(), envelope)?;
     unpad_record(&padded).map(|json| Zeroizing::new(json.to_vec()))
+}
+
+/// Seals the piece of an image that is the message's part `part`, padded as
+/// a record is.
+pub(super) fn seal_part_with(
+    rng: &mut impl CryptoRng,
+    keys: &EpochKeys,
+    place: &MessagePlace<'_>,
+    part: u32,
+    piece: &[u8],
+) -> Result<Vec<u8>, Error> {
+    seal_content(
+        rng,
+        keys,
+        place.account,
+        &place.part(part),
+        &pad_record(piece),
+    )
+}
+
+/// Opens the message's part `part` and strips its padding.
+pub(super) fn open_part(
+    keys: &EpochKeys,
+    place: &MessagePlace<'_>,
+    part: u32,
+    envelope: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let padded = open_content(keys, place.account, &place.part(part), envelope)?;
+    unpad_record(&padded).map(|piece| Zeroizing::new(piece.to_vec()))
 }
 
 /// Seals the JSON of why `computer` refused `message`, padded to a fixed

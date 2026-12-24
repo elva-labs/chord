@@ -1143,14 +1143,26 @@ is left for the next time and not dropped. The core then goes on in this
 order, so that a crash at any point loses nothing and gives nothing twice:
 
 1. It writes the sealed message to its database.
-2. It has the session's run ready, starting the session again where none
+2. It reads the sealed parts of the message's images, one at a time, checks
+   each against what the phone signed and writes it to the database too.
+3. It has the session's run ready, starting the session again where none
    is up.
-3. It claims the message in the account. From then on the phone can no
-   longer take it back there, and the account deletes its copy. Where the
-   message ended there first, taken back, refused or expired, it goes no
-   further.
-4. It keeps the words as `held` and hands the message over as any other from
-   another device.
+4. It claims the message in the account. From then on the phone can no
+   longer take it back there, and the account deletes its copy with the
+   images. Where the message ended there first, taken back, refused or
+   expired, it goes no further.
+5. It keeps the words and images as `held`, deletes the sealed parts and
+   hands the message over as any other from another device.
+
+A message with images comes only to a machine that says in the device list that
+it collects those, and only once all parts are in the account. A part that is
+not what the phone signed is read once more. If it is still another, the
+message is refused, and the phone says that an image could not be read. The
+same holds for a part that has been missing for ten minutes and for an image
+of a type no agent takes, which is any but PNG, JPEG, GIF and WebP. Parts
+of messages not claimed yet take up at most 128 MiB on the machine, and
+those of others are read again when they are needed. While 256 MiB of messages
+wait here for their agents, those with images stay in the account.
 
 A claim whose answer was lost in a crash is made again. Where the answer says
 that the phone has asked for the message back since, the message goes no

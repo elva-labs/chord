@@ -53,8 +53,9 @@ impl Writer {
 
     fn learns(&self) {
         let client = self.phone.account(&self.desk).client;
+        let collect = BTreeSet::from([id(2)]);
         self.mail
-            .learn(&client, BTreeSet::from([id(2)]), NOW / 1000);
+            .learn(&client, collect.clone(), collect, NOW / 1000);
     }
 
     fn ask(&self, ask: Value) -> Value {
@@ -148,7 +149,8 @@ fn nothing_is_left_where_no_mailbox_is_on_or_the_computer_does_not_collect() {
 
     let writer = Writer::new();
     let client = writer.phone.account(&writer.desk).client;
-    writer.mail.learn(&client, BTreeSet::new(), NOW / 1000);
+    let none = BTreeSet::new();
+    writer.mail.learn(&client, none.clone(), none, NOW / 1000);
     assert_eq!(writer.seals(M1, "words"), Value::Null);
     assert_eq!(writer.files(), 0);
 }
@@ -206,6 +208,13 @@ fn a_message_to_a_computer_that_left_the_account_says_so() {
     writer.seals(M1, "words");
     writer.desk.remove(&id(2));
     assert_eq!(writer.sends("deposit", M1), json!("computer-gone"));
+
+    // Asked back, one the account had may have been collected before.
+    let writer = Writer::new();
+    writer.seals(M1, "words");
+    writer.sends("deposit", M1);
+    writer.desk.remove(&id(2));
+    assert_eq!(writer.sends("takeBack", M1), json!("computer-gone-unsure"));
 }
 
 #[test]
@@ -261,7 +270,7 @@ fn a_sealed_message_the_page_does_not_know_is_answered_with_its_words() {
         json!({
             "machine": id(2).to_string(), "token": "t-1", "message": message,
             "text": text, "from": phone, "written": written / 1000, "was": null,
-            "answer": null,
+            "answer": null, "images": [], "missingImages": false,
         })
     };
     let first = told(M2, "The first", NOW - 9_000);
@@ -283,12 +292,13 @@ fn a_sealed_message_the_page_does_not_know_is_answered_with_its_words() {
 }
 
 #[test]
-fn the_words_of_a_sealed_message_too_old_to_be_sent_are_still_found_for_a_month() {
+fn a_sealed_message_too_old_to_be_sent_is_kept_for_a_month_and_no_longer() {
     const DAY: u64 = 24 * 60 * 60 * 1000;
     let writer = Writer::new();
     writer.seals(M1, "words");
+    writer.seals(M2, "words the page knows");
     let orphans = |now: u64| {
-        let ask = json!({ "ask": "orphans", "messages": [], "gone": [] });
+        let ask = json!({ "ask": "orphans", "messages": [M2], "gone": [] });
         let ask = serde_json::from_value(ask).unwrap();
         let answer = writer
             .mail
@@ -296,6 +306,7 @@ fn the_words_of_a_sealed_message_too_old_to_be_sent_are_still_found_for_a_month(
         answer.unwrap().as_array().unwrap().len()
     };
     assert_eq!(orphans(NOW + 34 * DAY), 1);
+    assert_eq!(writer.files(), 2);
     assert_eq!(orphans(NOW + 36 * DAY), 0);
     assert_eq!(writer.files(), 0);
 }

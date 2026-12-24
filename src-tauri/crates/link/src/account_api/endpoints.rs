@@ -538,6 +538,12 @@ impl ApiClient<'_> {
         Ok(page.messages)
     }
 
+    /// `GET /v1/messages/<id>/parts/<n>`, as the computer a waiting message
+    /// is for: where its part `part`, from 1, is read.
+    pub fn message_part(&self, id: &Id, part: u32) -> Result<Download, Error> {
+        self.call(Call::get(format!("messages/{id}/parts/{part}")))
+    }
+
     /// `POST /v1/messages/<id>/claim`. Its answer is the same however often
     /// this computer claims the message.
     pub fn claim_message(&self, id: &Id, claim: &ClaimMessage) -> Result<Message, Error> {

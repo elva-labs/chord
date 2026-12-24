@@ -4,7 +4,8 @@
 //! whole in one place at least: its envelope is written down here, it is
 //! claimed in the account, which is what a phone that takes it back loses
 //! to, its words are kept, and it is handed over as any other that waits
-//! for its session. After a crash the next visit goes on from what was
+//! for its session. The images of one that has any are read before it is
+//! claimed, which deletes the account's own. After a crash the next visit goes on from what was
 //! written down. A message that came directly as well owes the same claim.
 //!
 //! One thread visits the mailbox when told something may wait there and
@@ -20,9 +21,11 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use chord_link::account_crypto::wire::{
-    Id, MessageContent, MessageState, MessagesState, RefusalReason, MESSAGE_SECONDS,
+    Id, MessageContent, MessageState, MessagesCapability, MessagesState, RefusalReason,
+    MESSAGE_SECONDS,
 };
-use chord_link::account_mail::{Claimed, Letters, Mail, Phone};
+use chord_link::account_devices::Collects;
+use chord_link::account_mail::{self, Claimed, Fetched, Letters, Mail, Part, Phone};
 use chord_link::account_signin::Client;
 
 use crate::api::answers::Stands;
@@ -30,6 +33,11 @@ use crate::caller::{acting, By};
 use crate::integrated::now_millis;
 use crate::taken::{Body, Mailed, Row, Sender, Signed, State, Taken, Vouched, Waits};
 use crate::Core;
+
+#[path = "mailbox_parts.rs"]
+mod parts;
+
+use parts::Images;
 
 /// How often the mailbox is read without being told to.
 const REGULAR: Duration = Duration::from_secs(5 * 60);
@@ -54,7 +62,8 @@ const OFF_LEAST: Duration = Duration::from_secs(5 * 60);
 /// How long a session that could not be started is left alone.
 const NOT_STARTED: Duration = Duration::from_secs(30 * 60);
 
-/// How long a session must be missing before its message is refused.
+/// How long a session must be missing before its message is refused, and an
+/// image of the message.
 const MISSING: Duration = Duration::from_secs(10 * 60);
 
 /// How long a message waits for the one it names before it, where that is
@@ -84,9 +93,10 @@ pub(crate) trait Post: Send + Sync {
 pub(crate) trait Opened {
     /// This machine, as the account knows it.
     fn me(&self) -> Id;
-    /// Has the device list say whether this machine collects messages.
-    fn mark(&self, collects: bool) -> Result<(), String>;
-    fn state(&self) -> Result<MessagesState, String>;
+    /// Has the device list say what this machine collects of the messages
+    /// phones leave.
+    fn mark(&self, collects: Collects) -> Result<(), String>;
+    fn offers(&self) -> Result<MessagesCapability, String>;
     fn read(&self, take: &mut dyn FnMut(Mail)) -> Result<(), String>;
     fn phone(&self, from: &Id) -> Result<Phone, String>;
     /// What the envelope holds, `None` where that can't be read any more.
@@ -97,7 +107,20 @@ pub(crate) trait Opened {
         from: &Id,
         sealed: &[u8],
     ) -> Result<Option<MessageContent>, String>;
-    /// Claims the message. An error is no answer.
+    /// Reads part `number` of a message. `None` where the message does not
+    /// wait any more, and an error is no answer.
+    fn part(&self, message: &Id, number: u32, part: &Part) -> Result<Option<Fetched>, String>;
+    /// What the images of a message hold, from the envelopes of its parts.
+    /// The answers are as of [`Opened::content`].
+    fn images(
+        &self,
+        message: &Id,
+        from: &Id,
+        content: &MessageContent,
+        parts: &[Vec<u8>],
+    ) -> Result<Option<Vec<account_mail::Opened>>, String>;
+    /// Claims the message, which has the account delete the parts it has of
+    /// its images. An error is no answer.
     fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String>;
     /// Ends the message in the account. `moved_to` is the machine its
     /// session went to. False where this machine had claimed it before.
@@ -121,13 +144,13 @@ impl Opened for Letters {
         *self.device()
     }
 
-    fn mark(&self, collects: bool) -> Result<(), String> {
+    fn mark(&self, collects: Collects) -> Result<(), String> {
         self.mark_collects(collects)
             .map_err(|error| error.to_string())
     }
 
-    fn state(&self) -> Result<MessagesState, String> {
-        Letters::state(self).map_err(|error| error.to_string())
+    fn offers(&self) -> Result<MessagesCapability, String> {
+        Letters::offers(self).map_err(|error| error.to_string())
     }
 
     fn read(&self, take: &mut dyn FnMut(Mail)) -> Result<(), String> {
@@ -147,8 +170,27 @@ impl Opened for Letters {
         Letters::content(self, message, from, sealed).map_err(|error| error.to_string())
     }
 
+    fn part(&self, message: &Id, number: u32, part: &Part) -> Result<Option<Fetched>, String> {
+        use chord_link::account_api::Error;
+        match Letters::part(self, message, number, part) {
+            Ok(fetched) => Ok(Some(fetched)),
+            Err(Error::NotFound) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn images(
+        &self,
+        message: &Id,
+        from: &Id,
+        content: &MessageContent,
+        parts: &[Vec<u8>],
+    ) -> Result<Option<Vec<account_mail::Opened>>, String> {
+        Letters::images(self, message, from, content, parts).map_err(|error| error.to_string())
+    }
+
     fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String> {
-        Letters::claim(self, message, from, written).map_err(|error| error.to_string())
+        Letters::claim(self, message, from, written, true).map_err(|error| error.to_string())
     }
 
     fn refuse(
@@ -212,19 +254,22 @@ pub struct Mailbox {
     told: Mutex<bool>,
     wake: Condvar,
     /// What the account last said of its mailbox, and when.
-    known: Mutex<Option<(MessagesState, Instant)>>,
+    known: Mutex<Option<(MessagesCapability, Instant)>>,
     /// Whether it last said that it has one, which an account that is not
     /// reached now does not change.
     collects: Mutex<Option<bool>>,
     /// What the device list was last left saying of this machine, by the
     /// device it was then, and when.
-    marked: Mutex<Option<(Id, bool, Instant)>>,
+    marked: Mutex<Option<(Id, Collects, Instant)>>,
     /// When the account's feed was last read here.
     fed: Mutex<Option<Instant>>,
     /// The sessions that could not be started, and when.
     not_started: Mutex<HashMap<String, Instant>>,
     /// The messages whose session is not here, and since when.
     missing: Mutex<HashMap<String, Instant>>,
+    /// The parts of images that the account does not have, each by its
+    /// message and number, and since when.
+    lost: Mutex<HashMap<(String, u32), Instant>>,
     /// The messages the account last listed as not claimed.
     listed: Mutex<HashSet<String>>,
     /// The last visit left a message for its session.
@@ -248,6 +293,7 @@ impl Mailbox {
             fed: Mutex::default(),
             not_started: Mutex::default(),
             missing: Mutex::default(),
+            lost: Mutex::default(),
             listed: Mutex::default(),
             waits: AtomicBool::new(false),
         }
@@ -272,9 +318,9 @@ impl Mailbox {
         }
     }
 
-    /// Has the account's list say whether messages are collected here. Not
-    /// being able to is tried again by the next visit.
-    fn mark(&self, opened: &dyn Opened, collects: bool) -> Result<(), String> {
+    /// Has the account's list say what is collected here. Not being able to
+    /// is tried again by the next visit.
+    fn mark(&self, opened: &dyn Opened, collects: Collects) -> Result<(), String> {
         let mut marked = lock(&self.marked);
         let me = opened.me();
         let stands = marked
@@ -294,7 +340,7 @@ impl Mailbox {
         self.waits.store(false, Ordering::SeqCst);
         let told = self.post.open().and_then(|opened| {
             if self.has_mail(&*opened)? {
-                self.mark(&*opened, false)?;
+                self.mark(&*opened, Collects::Nothing)?;
             }
             self.settle(core, taken, &*opened, |row| row.along)
         });
@@ -320,11 +366,17 @@ impl Mailbox {
         std::mem::take(&mut *lock(&self.told))
     }
 
-    /// Has the session of `message` have been missing for `by`.
+    /// Has the session of `message`, and those of its parts found missing,
+    /// have been missing for `by`.
     #[cfg(test)]
     pub(crate) fn missing_for(&self, message: &str, by: Duration) {
         let since = Instant::now().checked_sub(by).expect("a clock past that");
         lock(&self.missing).insert(message.into(), since);
+        for ((of, _), at) in lock(&self.lost).iter_mut() {
+            if of == message {
+                *at = since;
+            }
+        }
     }
 
     /// Waits for a hint, at most `most`.
@@ -377,18 +429,34 @@ impl Mailbox {
     }
 
     /// Whether the account has a mailbox to read, asked again only after a
-    /// while where it had none.
+    /// while where it had none or takes no images.
     fn has_mail(&self, opened: &dyn Opened) -> Result<bool, String> {
         let mut known = lock(&self.known);
-        if let Some((state, at)) = *known {
-            if state != MessagesState::Off || at.elapsed() < OFF_LEAST {
-                return Ok(state != MessagesState::Off);
+        if let Some((offers, at)) = *known {
+            let on = offers.state != MessagesState::Off;
+            let again = match (on, offers.parts) {
+                (true, true) => None,
+                (true, false) => Some(OFF),
+                (false, _) => Some(OFF_LEAST),
+            };
+            if again.is_none_or(|again| at.elapsed() < again) {
+                return Ok(on);
             }
         }
-        let state = opened.state()?;
-        *known = Some((state, Instant::now()));
-        *lock(&self.collects) = Some(state != MessagesState::Off);
-        Ok(state != MessagesState::Off)
+        let offers = opened.offers()?;
+        let on = offers.state != MessagesState::Off;
+        *known = Some((offers, Instant::now()));
+        *lock(&self.collects) = Some(on);
+        Ok(on)
+    }
+
+    /// What is collected here of an account with a mailbox: messages with
+    /// images only where that says that it takes them.
+    fn takes(&self) -> Collects {
+        match *lock(&self.known) {
+            Some((MessagesCapability { parts: true, .. }, _)) => Collects::All,
+            _ => Collects::Words,
+        }
     }
 
     /// Reads the mailbox and takes every message as far as it can go now.
@@ -400,7 +468,7 @@ impl Mailbox {
         let visited = self.post.open().and_then(|opened| {
             let mail = self.has_mail(&*opened)?;
             if mail {
-                if self.mark(&*opened, true).is_err() {
+                if self.mark(&*opened, self.takes()).is_err() {
                     again = REGULAR;
                 }
                 self.write_down(core, taken, &*opened)?;
@@ -452,6 +520,7 @@ impl Mailbox {
                         sealed: letter.sealed.as_slice(),
                         after: letter.content.after.as_ref().map(message_id).as_deref(),
                         label: &label,
+                        parts: &letter.parts,
                     })?;
                 }
                 // The account ends one that is too old by itself.
@@ -515,7 +584,9 @@ impl Mailbox {
     ) -> Result<Option<Duration>, String> {
         loop {
             let rows = taken.in_the_mail()?;
-            lock(&self.missing).retain(|id, _| rows.iter().any(|row| row.message == *id));
+            let still = |id: &String| rows.iter().any(|row| row.message == *id);
+            lock(&self.missing).retain(|id, _| still(id));
+            lock(&self.lost).retain(|(id, _), _| still(id));
             let (mut went, mut soon) = (false, None::<Duration>);
             for row in rows.into_iter().filter(&which) {
                 // A row before it may have changed this one's.
@@ -538,7 +609,8 @@ impl Mailbox {
 
     /// Has the claims the messages of `session` still owe answered, as it is
     /// about to leave this machine: the account knows them as this
-    /// machine's. One the account still lists is not, and stays there.
+    /// machine's. One the account still lists is not, nor one whose images
+    /// were not all read, and those stay there.
     pub(crate) fn claims_owed(
         &self,
         core: &Core,
@@ -558,7 +630,13 @@ impl Mailbox {
             let mut mail = vec![];
             opened.read(&mut |one| mail.push(one))?;
             let listed = letters(&mail);
-            rows.retain(|row| !row.unclaimed() || !listed.contains(&row.message));
+            for row in std::mem::take(&mut rows) {
+                let stays = row.unclaimed()
+                    && (listed.contains(&row.message) || taken.lacks_parts(&row.message)?);
+                if !stays {
+                    rows.push(row);
+                }
+            }
         }
         for row in &rows {
             if row.unclaimed() {
@@ -594,15 +672,28 @@ impl Mailbox {
             Phone::Gone => None,
             Phone::Allowed(label) => {
                 let content = opened.content(&id, &from, sealed);
-                content.map_err(|_| NOT_YET)?.map(|content| Body {
-                    text: content.text,
-                    images: vec![],
-                    answering: vec![],
-                    by: By {
-                        client: String::new(),
-                        label,
-                    },
-                })
+                match content.map_err(|_| NOT_YET)? {
+                    None => None,
+                    Some(content) => {
+                        let ids = (&id, &from);
+                        let images =
+                            parts::kept_images(taken, opened, &row.message, ids, &content)?;
+                        let images = match images {
+                            Images::Here(images) => Some(images),
+                            Images::Wait(_) => return Err(NOT_YET.into()),
+                            Images::Ended | Images::Unreadable => None,
+                        };
+                        images.map(|images| Body {
+                            text: content.text,
+                            images,
+                            answering: vec![],
+                            by: By {
+                                client: String::new(),
+                                label,
+                            },
+                        })
+                    }
+                }
             }
         };
         let claimed = opened.claim(&id, &from, claim.signed.written)?;
@@ -738,7 +829,8 @@ impl Mailbox {
             WentOn::Unsettled => return Ok(Step::Waits(REGULAR)),
             WentOn::To(to) => {
                 let known = (&id, &from, claim.signed.written);
-                if !lock(&self.listed).contains(&row.message) {
+                let listed = lock(&self.listed).contains(&row.message);
+                if !listed && !taken.lacks_parts(&row.message)? {
                     return self.refuse_left(taken, opened, row, known);
                 }
                 return self.refuse_moved(taken, opened, row, known, to);
@@ -761,6 +853,26 @@ impl Mailbox {
             return Ok(Step::Went);
         }
         lock(&self.missing).remove(&row.message);
+        if !content.images.is_empty() && self.cannot_start(core, &row.session) {
+            return Ok(Step::Waits(NOT_STARTED));
+        }
+        let unreadable = || opened.refuse(&id, RefusalReason::Unreadable, None);
+        let images = match self.images(taken, opened, row, (&id, &from), &content)? {
+            Images::Here(images) => images,
+            Images::Wait(wait) => return Ok(Step::Waits(wait)),
+            Images::Unreadable => {
+                unreadable()?;
+                return over(&row.message, State::Refused);
+            }
+            Images::Ended => {
+                // One that ended stays as it did.
+                let state = match unreadable()? {
+                    true => ended(row, Claimed::Ended),
+                    false => State::Refused,
+                };
+                return over(&row.message, state);
+            }
+        };
         let by = By {
             client: String::new(),
             label,
@@ -768,6 +880,9 @@ impl Mailbox {
         let Some(run) = self.run(core, &row.session, Some(by.clone())) else {
             return Ok(Step::Waits(NOT_STARTED));
         };
+        if !images.is_empty() {
+            taken.claims_parts(&row.message)?;
+        }
         match ask()? {
             Claimed::Taken { asked_back: false } => {}
             claimed @ (Claimed::Taken { asked_back: true } | Claimed::Ended) => {
@@ -777,7 +892,7 @@ impl Mailbox {
         }
         let body = Body {
             text: content.text,
-            images: vec![],
+            images,
             answering: vec![],
             by,
         };
@@ -878,6 +993,13 @@ impl Mailbox {
         })
     }
 
+    /// Whether the session has no run and is left alone after it could not
+    /// be started.
+    fn cannot_start(&self, core: &Core, session: &str) -> bool {
+        core.live_run(session).is_none()
+            && (lock(&self.not_started).get(session)).is_some_and(|at| at.elapsed() < NOT_STARTED)
+    }
+
     /// The run of the session, started where it has none. `None` where it
     /// cannot start now.
     fn run(&self, core: &Core, session: &str, by: Option<By>) -> Option<String> {
@@ -889,10 +1011,8 @@ impl Mailbox {
             // Not for long: the end of the move has the mailbox visited.
             return None;
         }
-        if let Some(at) = lock(&self.not_started).get(session) {
-            if at.elapsed() < NOT_STARTED {
-                return None;
-            }
+        if self.cannot_start(core, session) {
+            return None;
         }
         match acting(by, || core.sessions_held_resume(session)) {
             Ok(started) => {

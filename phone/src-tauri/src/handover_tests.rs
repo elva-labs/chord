@@ -311,6 +311,17 @@ fn a_message_that_ended_is_tried_no_more() {
     assert!(!work.runs());
     assert_eq!(writer.said(M1), json!("computer-gone"));
 
+    // The account had it, so the computer may have collected it before.
+    let writer = Writer::new();
+    let work = Work::of(&writer);
+    writer.seals(M1, "words");
+    assert!(!work.runs());
+    writer.desk.remove(&id(2));
+    writer.desk.server.state().mailbox.held.clear();
+    assert_eq!(writer.sends("deposit", M1), json!("computer-gone-unsure"));
+    assert_eq!(writer.said(M1), json!("computer-gone-unsure"));
+    assert!(!work.folder.waits(NOW));
+
     // The phone left it.
     let writer = Writer::new();
     let work = Work::of(&writer);
@@ -514,7 +525,10 @@ fn the_page_and_the_work_leave_a_message_once() {
     std::thread::scope(|scope| {
         let runs = scope.spawn(|| work.runs());
         held.came();
-        let page = scope.spawn(|| work.folder.deposit(&work.folder.sealed()[0], &work.api));
+        let page = scope.spawn(|| {
+            work.folder
+                .deposit(&work.folder.sealed()[0], &work.api, NOW)
+        });
         held.goes();
         assert!(!runs.join().unwrap());
         assert_eq!(page.join().unwrap(), Stood::Waiting);
@@ -693,3 +707,6 @@ fn what_the_work_learned_is_told_while_the_app_is_locked() {
     assert_eq!(asked(&writer), json!({ M1: "waiting" }));
     assert_eq!(writer.asked().len(), before);
 }
+
+#[path = "mail_image_tests.rs"]
+mod mail_image_tests;

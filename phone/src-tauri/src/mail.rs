@@ -12,6 +12,9 @@
 //! before it. That is what is left of the link where the page's own words
 //! are lost, so that the same words are not sent on twice.
 //!
+//! The images of a message are sealed along with it, where the account takes
+//! them and the computer collects them, and are given back with its words.
+//!
 //! An answer to a permission request or a question is left the same way, as a
 //! message of its own kind that holds no words for the agent.
 //!
@@ -30,13 +33,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chord_link::account_crypto::wire::{Id, MessageAnswer, MessagesState, RefusalReason};
+pub(crate) use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use chord_link::account_crypto::message::Image;
+use chord_link::account_crypto::wire::{
+    Id, MessageAnswer, MessagesState, RefusalReason, MESSAGE_PART_CONTENT_BYTES,
+};
 use chord_link::account_mail::{self, Computer, Written};
 use chord_link::account_signin::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::edge::Failure;
-use crate::handover::{name, named, Folder, Stood};
+use crate::handover::{name, named, Beside, Folder, Stood};
 use crate::pairing::{Account, Pairing};
 
 /// The folder of the files, in the app's no-backup folder.
@@ -45,6 +53,22 @@ const FOLDER: &str = "mail";
 /// How long the account's word on its mailbox is good for.
 const ASK_EVERY: Duration = Duration::from_secs(60 * 60);
 
+/// An image as the page has it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Picture {
+    media_type: String,
+    /// Its bytes in base64.
+    data: String,
+}
+
+/// Nothing of the image is printed.
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Picture").finish_non_exhaustive()
+    }
+}
+
 /// What the page asks of the mailbox.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "ask", rename_all = "camelCase")]
@@ -52,6 +76,9 @@ pub enum Ask {
     /// Whether a message to the computer would be left in the account.
     Leaves {
         machine: String,
+        /// One with images.
+        #[serde(default)]
+        images: bool,
     },
     /// Seals a message, or finds it sealed already. Answers what the
     /// computer knows it by, or nothing where it cannot be left.
@@ -72,13 +99,23 @@ pub enum Ask {
         /// and follows no message.
         #[serde(default)]
         answer: Option<Box<MessageAnswer>>,
+        #[serde(default)]
+        images: Vec<Picture>,
     },
     /// Whether a message may be sent on to the computer, which another
     /// device of the account named.
     Onward {
         machine: String,
+        /// It has images.
+        #[serde(default)]
+        images: bool,
     },
     Deposit {
+        message: String,
+    },
+    /// How many images of the message the account has, while it is being
+    /// left there; null at any other time. It asks the account nothing.
+    Sent {
         message: String,
     },
     TakeBack {
@@ -101,8 +138,8 @@ pub enum Ask {
     Forget {
         messages: Vec<String>,
     },
-    /// Forgets those `gone`, and answers what is sealed here and is not one
-    /// of `messages`, which the page then no longer knows of: its own copy
+    /// Forgets those `gone` and those too old to be kept, and answers what is
+    /// sealed here and is not one of `messages`, which the page then no longer knows of: its own copy
     /// could not be written.
     Orphans {
         messages: Vec<String>,
@@ -125,9 +162,10 @@ impl Ask {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Onward {
-    /// The account holds messages for it, and its certificate is verified.
+    /// The account holds such messages for it, and its certificate is
+    /// verified.
     Collects,
-    /// It is of the account, which holds no messages for it.
+    /// It is of the account, which holds no such messages for it.
     CollectsNone,
     Gone,
     /// Not to be told now.
@@ -143,6 +181,20 @@ struct Known {
     asked: u64,
     /// The computers that collect messages.
     collect: BTreeSet<Id>,
+    /// The account takes messages with images.
+    #[serde(default)]
+    images: bool,
+    /// The computers that also collect those.
+    #[serde(default)]
+    collect_images: BTreeSet<Id>,
+}
+
+impl Known {
+    /// Whether a message to the computer is left in the account.
+    fn leaves(&self, to: &Id, images: bool) -> bool {
+        let one = self.on && self.collect.contains(to);
+        one && (!images || (self.images && self.collect_images.contains(to)))
+    }
 }
 
 /// Has the system run the hand-over once there is a network, also after the
@@ -211,23 +263,32 @@ impl Mail {
         *self.folder() = None;
     }
 
-    /// Keeps which computers collect messages, and asks `client`'s account
-    /// whether it takes any, where it was not asked lately.
-    pub fn learn(&self, client: &Client, collect: BTreeSet<Id>, now: u64) {
+    /// Keeps which computers collect messages, and which of them also those
+    /// with images, and asks `client`'s account whether it takes any, where
+    /// it was not asked lately.
+    pub fn learn(
+        &self,
+        client: &Client,
+        collect: BTreeSet<Id>,
+        collect_images: BTreeSet<Id>,
+        now: u64,
+    ) {
         let before = self.known();
         let old = now.abs_diff(before.asked) >= ASK_EVERY.as_secs();
         // Without a computer that collects, it is no matter yet.
         let answer = (old && !collect.is_empty())
             .then(|| client.account_snapshot())
             .and_then(Result::ok)
-            .and_then(|(_, api, _)| account_mail::state(&api.asking_once()).ok());
+            .and_then(|(_, api, _)| account_mail::offers(&api.asking_once()).ok());
         let mut known = Known {
             collect,
+            collect_images,
             ..before.clone()
         };
-        if let Some(state) = answer {
+        if let Some(offers) = answer {
             // A paused one takes the message later.
-            known.on = matches!(state, MessagesState::On | MessagesState::Paused);
+            known.on = matches!(offers.state, MessagesState::On | MessagesState::Paused);
+            known.images = offers.parts;
             known.asked = now;
         }
         if known != before {
@@ -249,27 +310,37 @@ impl Mail {
         }
     }
 
-    /// Whether a message may be sent on to `machine`, as the account says
+    /// Whether a message, with `images` or without, may be sent on to
+    /// `machine`, as the account says
     /// now. One that may be is known from then on to collect messages, and
     /// one that is gone no more.
-    fn onward(&self, account: &Account, machine: &str) -> Onward {
+    fn onward(&self, account: &Account, machine: &str, images: bool) -> Onward {
         let Ok(to) = machine.parse::<Id>() else {
             return Onward::Gone;
         };
         match account_mail::computer(&account.client, &to) {
-            Ok(Computer::Collects) => {
+            Ok(Computer::Collects { images: also }) => {
                 let mut known = self.known();
                 if !known.on {
                     return Onward::CollectsNone;
                 }
-                if known.collect.insert(to) {
+                let new = known.collect.insert(to);
+                let changed = match also {
+                    true => known.collect_images.insert(to),
+                    false => known.collect_images.remove(&to),
+                };
+                if new || changed {
                     self.keep(&known);
                 }
-                Onward::Collects
+                match known.leaves(&to, images) {
+                    true => Onward::Collects,
+                    false => Onward::CollectsNone,
+                }
             }
             Ok(Computer::CollectsNone) => Onward::CollectsNone,
             Ok(Computer::Gone) => {
                 let mut known = self.known();
+                known.collect_images.remove(&to);
                 if known.collect.remove(&to) {
                     self.keep(&known);
                 }
@@ -286,9 +357,10 @@ impl Mail {
         }
     }
 
-    /// What is sealed here besides `known`, in the order written. Only one
-    /// that was read and was written too long ago to be kept is deleted. The
-    /// page tells of one that is too old to be sent.
+    /// What is sealed here besides `known`, in the order written. One that
+    /// was read and was written too long ago to be kept is deleted, also one
+    /// of `known`, whose words the page has. The page tells of one that is
+    /// too old to be sent.
     /// One that can't be read or opened now stays for the next time.
     fn orphans(&self, client: &Client, known: &BTreeMap<Id, &str>, now: u64) -> serde_json::Value {
         let mut found = vec![];
@@ -302,26 +374,41 @@ impl Mail {
             .collect();
         self.forget(before.values());
         for id in sealed {
-            if known.contains_key(&id) {
-                continue;
-            }
             let Ok(Some(ready)) = folder.read(&id) else {
                 continue;
             };
             if folder.forgotten(&id, &ready, now) {
                 self.forget([&id]);
+            } else if known.contains_key(&id) {
+                continue;
             } else if let Some(content) = account_mail::reopen(client, &ready) {
-                found.push((ready.deposit, content));
+                let parts = folder.parts(&id, &ready);
+                let Ok(parts) = parts else {
+                    continue;
+                };
+                let images = parts
+                    .filter(|parts| !parts.is_empty())
+                    .and_then(|parts| account_mail::reopen_images(client, &ready, &parts));
+                found.push((ready.deposit, content, images));
             }
         }
-        found.sort_by_key(|(deposit, _)| deposit.written);
-        let told = found.into_iter().map(|(deposit, content)| {
+        found.sort_by_key(|(deposit, ..)| deposit.written);
+        let told = found.into_iter().map(|(deposit, content, images)| {
+            let images = images.unwrap_or_default().into_iter();
+            let images: Vec<Picture> = images
+                .map(|image| Picture {
+                    data: BASE64.encode(&*image.bytes),
+                    media_type: image.media_type,
+                })
+                .collect();
             serde_json::json!({
                 "machine": deposit.to,
                 "token": content.session,
                 "message": page_name(&deposit.id),
                 "text": content.text,
                 "answer": content.answer,
+                "missingImages": images.len() < content.images.len(),
+                "images": images,
                 "from": deposit.from,
                 "written": deposit.written,
                 "was": before.get(&deposit.id).map(page_name),
@@ -346,10 +433,9 @@ impl Mail {
             self.later_again(now);
         }
         let answer = match ask {
-            Ask::Leaves { machine } => {
-                let known = self.known();
+            Ask::Leaves { machine, images } => {
                 let to = machine.parse::<Id>();
-                serde_json::json!(known.on && to.is_ok_and(|to| known.collect.contains(&to)))
+                serde_json::json!(to.is_ok_and(|to| self.known().leaves(&to, images)))
             }
             Ask::Seal {
                 machine,
@@ -361,6 +447,7 @@ impl Mail {
                 after,
                 was,
                 answer,
+                images,
             } => {
                 let was = was.as_deref().and_then(page_id);
                 let (Ok(to), Some(id)) = (machine.parse::<Id>(), page_id(&message)) else {
@@ -374,10 +461,19 @@ impl Mail {
                     Some(ready) if ready.deposit.to == to => Some(ready),
                     Some(_) => None,
                     None => {
-                        let known = self.known();
-                        if !known.on || !known.collect.contains(&to) {
+                        if !self.known().leaves(&to, !images.is_empty()) {
                             return Ok(serde_json::Value::Null);
                         }
+                        let read = images.iter().map(|image| BASE64.decode(&image.data));
+                        let Ok(read) = read.collect::<Result<Vec<_>, _>>() else {
+                            return Ok(serde_json::Value::Null);
+                        };
+                        let pictures: Vec<Image> = (images.iter().zip(&read))
+                            .map(|(image, bytes)| Image {
+                                media_type: &image.media_type,
+                                bytes,
+                            })
+                            .collect();
                         let ready = account_mail::ready(
                             &account.client,
                             &Written {
@@ -389,17 +485,26 @@ impl Mail {
                                 after,
                                 ago: now.saturating_sub(written) / 1000,
                                 answer: answer.as_deref(),
+                                images: &pictures,
                             },
                         );
-                        let clock = account.client.clock_correction();
+                        let in_parts =
+                            |bytes: &Vec<u8>| bytes.len().div_ceil(MESSAGE_PART_CONTENT_BYTES);
+                        let beside = Beside {
+                            was,
+                            after,
+                            answer: answer.is_some(),
+                            clock: account.client.clock_correction(),
+                            images: read.iter().map(|bytes| in_parts(bytes) as u32).collect(),
+                        };
                         // Without it on the disk, it goes only directly.
-                        let ready = ready.ok().filter(|ready| {
+                        let ready = ready.ok().filter(|(ready, parts)| {
                             let kept = pairing.in_account(generation, || {
                                 let folder = self.folder();
                                 let folder = folder.as_ref();
                                 let folder = folder.ok_or_else(|| Failure::new("closed"))?;
                                 folder
-                                    .seal(&id, ready, was, after, answer.is_some(), clock)
+                                    .seal(&id, ready, parts, &beside)
                                     .map_err(|error| Failure::new(error.to_string()))
                             });
                             if kept.is_err() {
@@ -411,7 +516,7 @@ impl Mail {
                         if ready.is_some() {
                             self.later();
                         }
-                        ready
+                        ready.map(|(ready, _)| ready)
                     }
                 };
                 if let (Some(was), Some(_)) = (&was, &ready) {
@@ -422,18 +527,24 @@ impl Mail {
                     "written": ready.deposit.written,
                 })))
             }
-            Ask::Onward { machine } => serde_json::json!(self.onward(&account, &machine)),
+            Ask::Onward { machine, images } => {
+                serde_json::json!(self.onward(&account, &machine, images))
+            }
             Ask::Deposit { message } => {
                 let stood = self.of(&message, |folder, id| {
-                    folder.deposit(id, &account.api.asking_once())
+                    folder.deposit(id, &account.api.asking_once(), now)
                 });
                 serde_json::json!(stood)
             }
             Ask::TakeBack { message } => {
                 let stood = self.of(&message, |folder, id| {
-                    folder.take_back(id, &account.api.asking_once(), || self.later())
+                    folder.take_back(id, &account.api.asking_once(), now, || self.later())
                 });
                 serde_json::json!(stood)
+            }
+            Ask::Sent { message } => {
+                let sent = page_id(&message).zip(self.files());
+                serde_json::json!(sent.and_then(|(id, folder)| folder.sent(&id)))
             }
             Ask::Said { messages } => {
                 let folder = self.files();
@@ -491,6 +602,9 @@ impl Mail {
                 // By the phone's clock, which the page counts with.
                 let expires = expires as i64 - account.client.clock_correction();
                 told["expires"] = (expires * 1000).into();
+            }
+            if because(RefusalReason::Unreadable).is_some() {
+                told["unreadable"] = true.into();
             }
             if because(RefusalReason::RequestOver).is_some() {
                 told["requestOver"] = true.into();

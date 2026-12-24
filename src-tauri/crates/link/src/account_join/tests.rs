@@ -118,6 +118,7 @@ impl Machine {
                 current: false,
                 added_by: None,
                 collects_messages: false,
+                collects_parts: false,
             },
         );
         machine
