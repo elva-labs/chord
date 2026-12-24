@@ -1032,9 +1032,15 @@ The reviewer can allow the command once or leave it to you with a reason.
 Before Chord passes on an allow, it checks the rules, the gate, the mode and
 the command again. A new message, a change of mode or a changed command
 has the request judged afresh, and stopping the turn ends the review.
-Choosing another reviewer ends it too: nothing more is sent, and choosing the
-first one again does not bring its answer back. An answer also counts for nothing where the reviewer's login, settings, address
-or program changed while it answered.
+Choosing another reviewer or changing hosted permissions or their order
+ends the review. Restoring the previous choice does not bring its answer
+back. A change to the reviewer's login, settings, address or program also
+voids the answer.
+
+Automatic checks the session's choice again just before sending. Once
+sent, the command stays with that reviewer. Losing permission or reaching
+a limit voids the review. A pause caused by another session or the recovery
+of a preferred account affects the next command.
 
 A review has 3 seconds, counted from the request until Chord passes on the
 allow. After 0.4 seconds the row

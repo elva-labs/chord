@@ -400,3 +400,47 @@ fn a_missing_program_or_an_update_keeps_consent() {
         .identity(&bench.here.machine.settings(), &group)
         .is_none());
 }
+
+#[test]
+fn automatic_choice_counts_every_grant_edit_and_checks_the_actual_reviewer() {
+    let bench = bench("review-automatic-binding", &turn("one", ALLOW));
+    let here = &bench.here;
+    let mut c = crate::reviewer::automatic::tests::candidate("kestrel", None, false, 0);
+    c.pin = pin();
+    c.identity = here
+        .machine
+        .identity(&here.machine.settings(), &pin())
+        .unwrap();
+    let grant = json!({"route":c.pin.route,"account":null,"identity":c.identity});
+    let other = json!({"route":"other","account":null,"identity":"demo"});
+    bench.pin(None);
+    let change = |patch: Value| {
+        let before = bench.settings.reviewer_choices();
+        bench.settings.set(&patch).unwrap();
+        assert!(bench.settings.reviewer_choices() > before);
+    };
+    change(json!({"reviewer":null,"reviewerAutomatic":true}));
+    change(json!({"reviewerHosted":[other,grant]}));
+    change(json!({"reviewerHosted":[grant,other]}));
+    here.refresh();
+    *open(&here.catalogue) = Arc::new(Catalogue {
+        candidates: vec![c],
+        ..Default::default()
+    });
+    assert_eq!(bench.review().unwrap().answer["verdict"], "allow");
+    let choice = here.choice();
+    let original = here.automatic().unwrap();
+    here.discover(true, &Cancel::default()).unwrap();
+    assert!(here.choice() > choice);
+    assert!(bench.review().is_err());
+    *open(&here.catalogue) = original.clone();
+    // The listener has not yet refreshed the catalogue. Both grants
+    // are still present but the old order no longer authorizes dispatch.
+    change(json!({"reviewerHosted":[other,grant]}));
+    assert!(bench.review().is_err());
+    *open(&here.catalogue) = original;
+    change(json!({"reviewerHosted":[other]}));
+    assert!(bench.review().is_err());
+    assert_eq!(bench.starts(), 1);
+    here.end_all();
+}

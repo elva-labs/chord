@@ -12,7 +12,12 @@ fn entry(route: &'static str, model: &'static str, ms: u32, cost: u32) -> Recomm
     }
 }
 
-fn candidate(route: &'static str, account: Option<&str>, local: bool, order: usize) -> Candidate {
+pub(crate) fn candidate(
+    route: &'static str,
+    account: Option<&str>,
+    local: bool,
+    order: usize,
+) -> Candidate {
     Candidate {
         pin: Pin {
             route: route.into(),

@@ -308,8 +308,18 @@ impl Here {
         if !settings.reviewer_automatic {
             return false;
         }
-        let catalogue = open(&self.catalogue).clone();
-        let Some(c) = catalogue.candidates.iter().find(|c| c.pin == *pin) else {
+        // A settings announcement advances choice before its listener
+        // refreshes the catalogue. Refuse even a still-enabled account
+        // if the ranking was made under a different grant order.
+        let current = Chosen::of(settings.clone(), &self.machine);
+        let catalogue = {
+            let chosen = open(&self.chosen);
+            if *chosen != current {
+                return false;
+            }
+            open(&self.catalogue).clone()
+        };
+        let Some(c) = catalogue.eligible(pin) else {
             return false;
         };
         if self.machine.identity(settings, pin).as_ref() != Some(&c.identity) {
@@ -484,11 +494,12 @@ impl Reviewers for Here {
         let catalogue = Arc::new(catalogue);
         let mut chosen = open(&self.chosen);
         check()?;
-        if *chosen != now {
+        let mut previous = open(&self.catalogue);
+        if *chosen != now || (now.automatic && catalogue.withdraws_from(&previous)) {
             self.changes.fetch_add(1, Ordering::SeqCst);
         }
         *chosen = now;
-        *open(&self.catalogue) = catalogue.clone();
+        *previous = catalogue.clone();
         *scan = Some((Instant::now(), !prompt, self.choice()));
         Ok(catalogue)
     }

@@ -153,6 +153,24 @@ pub struct Pick {
 }
 
 impl Catalogue {
+    /// Back-off affects new requests only. A lost login, recommendation
+    /// or permission also invalidates a request already sent.
+    pub(crate) fn eligible(&self, pin: &Pin) -> Option<&Candidate> {
+        self.candidates
+            .iter()
+            .find(|c| c.pin == *pin && !c.limited && (c.local || c.order.is_some()))
+    }
+
+    pub(crate) fn withdraws_from(&self, previous: &Self) -> bool {
+        previous.candidates.iter().any(|old| {
+            !old.limited
+                && (old.local || old.order.is_some())
+                && self
+                    .eligible(&old.pin)
+                    .is_none_or(|new| new.identity != old.identity || new.local != old.local)
+        })
+    }
+
     pub fn add(
         &mut self,
         route: Route,
@@ -351,4 +369,4 @@ impl Outages {
 
 #[cfg(test)]
 #[path = "reviewer_automatic_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -354,7 +354,11 @@ impl Host {
     }
 
     fn scan(&self, prompt: bool, cancel: &Cancel) -> Result<Arc<Catalogue>, String> {
+        let before = self.reviewers.choice();
         let catalogue = self.reviewers.discover(prompt, cancel)?;
+        if self.reviewers.choice() != before {
+            self.moved();
+        }
         if cancel.load(Ordering::SeqCst) {
             return Err("Discovery cancelled.".into());
         }
@@ -378,15 +382,30 @@ impl Host {
     }
 
     pub(crate) fn pick(&self, catalogue: &Catalogue, context: &Context, now: Instant) -> Pick {
+        self.pick_for(catalogue, context, now, None)
+    }
+
+    /// The one trial reserved by paused() belongs to this request.
+    /// Other commands still see that reviewer as busy.
+    fn pick_for(
+        &self,
+        catalogue: &Catalogue,
+        context: &Context,
+        now: Instant,
+        reserved: Option<&Pin>,
+    ) -> Pick {
         let previous = open(&self.outages).last(context).cloned();
         let failures = open(&self.failed);
-        let active = |f: &Failed| f.until.is_none_or(|until| now < until);
+        let active = |pin: &Pin, f: &Failed| {
+            !(f.trying && reserved == Some(pin)) && f.until.is_none_or(|until| now < until)
+        };
         // A rate-limited endpoint may also stop listing its models.
         let stopped = previous.as_ref().and_then(|pin| {
             failures
                 .get(pin)
                 .filter(|f| {
-                    active(f) && matches!(f.why.failure, Failure::Unavailable | Failure::Limited)
+                    active(pin, f)
+                        && matches!(f.why.failure, Failure::Unavailable | Failure::Limited)
                 })
                 .filter(|_| {
                     !catalogue
@@ -409,13 +428,13 @@ impl Host {
                 p.route == pin.route
                     && p.account == pin.account
                     && f.why.failure == Failure::Limited
-                    && active(f)
+                    && active(p, f)
             }) {
                 return Some(Failure::Limited);
             }
             failures
                 .get(pin)
-                .filter(|f| active(f))
+                .filter(|f| active(pin, f))
                 .map(|f| f.why.failure)
         })
     }
@@ -474,8 +493,8 @@ impl Host {
     /// Starts a review under the choice given, unless its account has as
     /// many as it may.
     fn start(
-        &self,
-        (pin, choice): (Pin, u64),
+        self: &Arc<Self>,
+        (pin, choice, context): (Pin, u64, Context),
         input: Value,
         deadline: Instant,
         cancel: Cancel,
@@ -485,11 +504,11 @@ impl Host {
         let Some(place) = self.place(&pin) else {
             return false;
         };
-        let reviewers = Arc::clone(&self.reviewers);
+        let host = Arc::clone(self);
         self.spawn_under("review", (cancel.clone(), Some(choice)), move || {
             let _place = place;
             let result = match seat.take(deadline) {
-                Some(_seated) => ask(&*reviewers, &pin, choice, &input, deadline, cancel),
+                Some(_seated) => ask(&host, &context, &pin, choice, &input, deadline, cancel),
                 None => Err(AskUser::timed_out().into()),
             };
             done(result);
@@ -604,13 +623,15 @@ fn account(pin: &Pin) -> Account {
 /// chosen once `choice` moved, the same one too, is not asked and does not
 /// answer for it.
 fn ask(
-    reviewers: &dyn Reviewers,
+    host: &Host,
+    context: &Context,
     pin: &Pin,
     choice: u64,
     input: &Value,
     deadline: Instant,
     cancel: Cancel,
 ) -> Result<Answered, Trouble> {
+    let reviewers = &host.reviewers;
     let moved = || reviewers.choice() != choice;
     if moved() {
         return Err(Trouble::Moved);
@@ -625,6 +646,15 @@ fn ask(
         return Err(Trouble::Moved);
     }
     let standing = standing?;
+    // Ranking is per session. A recovered account can change this
+    // session's destination while the worker waits for its seat. Once
+    // dispatched, the original binding governs the answer.
+    if let Some(list) = reviewers.automatic() {
+        let current = host.pick_for(&list, context, Instant::now(), Some(pin));
+        if current.pin.as_ref() != Some(pin) || moved() {
+            return Err(Trouble::Moved);
+        }
+    }
     let verdict = reviewers
         .review(
             pin,
@@ -929,7 +959,7 @@ impl Desk {
                 return Consulted::Ask(why);
             }
             let started = host.start(
-                (pin.clone(), self.choice),
+                (pin.clone(), self.choice, self.context.clone()),
                 question.input,
                 start + left,
                 Arc::clone(&cancel),
@@ -977,6 +1007,7 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct Fake {
         pub pin: Mutex<Option<Pin>>,
+        pub catalogue: Mutex<Option<Arc<Catalogue>>>,
         /// What it runs as.
         pub standing: Mutex<String>,
         pub choice: std::sync::atomic::AtomicU64,
@@ -1044,6 +1075,10 @@ pub(crate) mod tests {
     }
 
     impl Reviewers for Fake {
+        fn automatic(&self) -> Option<Arc<Catalogue>> {
+            open(&self.catalogue).clone()
+        }
+
         fn selected(&self) -> Option<Pin> {
             open(&self.pin).clone()
         }
@@ -1211,7 +1246,8 @@ pub(crate) mod tests {
                 }),
             );
             ask(
-                &*fake,
+                &host,
+                &Context::default(),
                 &pin("work"),
                 0,
                 &json!({}),
@@ -1233,7 +1269,8 @@ pub(crate) mod tests {
             }
         });
         let moved = ask(
-            &*fake,
+            &host,
+            &Context::default(),
             &pin("work"),
             0,
             &json!({}),
@@ -1249,6 +1286,59 @@ pub(crate) mod tests {
         assert!(fails("personal"));
         host.succeeds(&pin("work"));
         assert!(fails("work"));
+    }
+
+    #[test]
+    fn automatic_rechecks_the_session_pick_before_dispatch_but_keeps_an_answer_in_flight() {
+        use crate::reviewer::automatic::tests::candidate;
+        let fake = Fake::pinned();
+        let host = Host::new(fake.clone());
+        let (mut desk, _wake) = desk(&host);
+        let work = pin("work");
+        desk.context.account = work.account.clone();
+        let publish = |recovered: bool| {
+            let mut list = Catalogue::default();
+            for (name, order) in [("personal", 0), ("work", 1)] {
+                if name == "work" && !recovered {
+                    continue;
+                }
+                let mut c = candidate("fake", Some(name), false, order);
+                c.pin = pin(name);
+                list.candidates.push(c);
+            }
+            *open(&fake.catalogue) = Some(Arc::new(list));
+        };
+        publish(false);
+        let now = Instant::now();
+        let old = desk.selected(now, None).0.unwrap();
+        assert_eq!(old, pin("personal"));
+        publish(true);
+        fake.answer(0, "allow", "Fine.");
+        let stale = started(desk.consult(old, question(1), now + LONG, now, false));
+        assert_eq!(done(&desk).1, Err(Trouble::Moved));
+        assert_eq!(fake.count(), 0);
+        drop(stale);
+        open(&fake.state).answers.clear();
+        assert_eq!(desk.selected(now, None).0, Some(work.clone()));
+        let running = started(desk.consult(work.clone(), question(2), now + LONG, now, false));
+        fake.asked(0);
+        host.fails(&work, AskUser::timed_out(), None, now);
+        fake.answer(0, "allow", "Fine.");
+        assert_eq!(desk.selected(now, None).0, Some(pin("personal")));
+        assert!(done(&desk).1.unwrap().answer.allow);
+        assert!(desk.is_chosen(&running));
+        assert_eq!(desk.selected(now, Some(&work)).0, Some(work.clone()));
+        desk.succeeds(&work);
+        assert_eq!(desk.selected(now, None).0, Some(work.clone()));
+
+        // The reservation itself must not disqualify the first trial.
+        host.fails(&work, AskUser::new(Failure::Limited, "quota"), None, now);
+        assert_eq!(desk.selected(now, None).0, None);
+        let trial = now + PAUSE;
+        assert_eq!(desk.selected(trial, None).0, Some(work.clone()));
+        fake.answer(1, "allow", "Fine.");
+        let _trial = started(desk.consult(work, question(3), trial + LONG, trial, false));
+        assert!(done(&desk).1.unwrap().answer.allow);
     }
 
     #[test]
