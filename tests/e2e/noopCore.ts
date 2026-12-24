@@ -16,6 +16,12 @@ export const noopCore = (): Core => {
   return {
     harnesses: nothing,
     detect: nothing,
+    reviewerStatus: async () => ({ supported: false }),
+    reviewerConfigure: nothing,
+    reviewerServices: async () => [],
+    reviewerServiceAdd: nothing,
+    reviewerServiceChange: nothing,
+    reviewerServiceRemove: nothing,
     setupChecks: nothing,
     welcomeContinue: nothing,
     welcomeShow: nothing,

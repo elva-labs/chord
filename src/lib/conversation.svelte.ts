@@ -366,6 +366,7 @@ export type Entry =
       /** The note tells where signing in again to an MCP server stands,
           and changes with it. */
       signIn?: SignIn;
+      dismissed?: boolean;
     }
   | {
       kind: "compaction";

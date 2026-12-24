@@ -130,6 +130,8 @@
   import Plain from "./Plain.svelte";
   import { shown } from "$lib/unseen";
   import { actionOf, chordFromEvent } from "$lib/keys.svelte";
+  import { hostOf, machineName } from "$lib/remote.svelte";
+  import { rulesOnly } from "$lib/reviewers.svelte";
   import { isMac } from "$lib/platform";
   import { byName, closedName, emojiWord, find as findEmoji, LEAST, type Found as EmojiFound } from "$lib/emoji";
   import { emojis, loadEmojis } from "$lib/emojiList.svelte";
@@ -2094,7 +2096,11 @@
       });
     if (catalogue) {
       const label = activePolicy?.label ?? "Mode";
-      const text = limit ? `${label} · ${limit}` : label;
+      const host = hostOf(row?.project ?? "");
+      const fallback = activePolicy?.id === "auto" && rulesOnly.get(host)
+        ? "Rules only · " + (host ? machineName(host) : isMac() ? "This Mac" : "This machine")
+        : null;
+      const text = [label, limit ?? fallback].filter(Boolean).join(" · ");
       list.push({ key: "mode", name: "Mode", value: label, text, label: `Mode: ${text}`,
         title: policyHelp, shows: true, set: true, data: { "data-policy": "" }, offered: true, disabled: !ready || !activePolicy,
         icon: limit ? "lock" : undefined, tone: "accent",

@@ -69,6 +69,7 @@ import { goesAsCommand, readsAsCommand } from "$lib/slash";
 import { aroundSnapshot, seqOf } from "$lib/snapshotPlace";
 import { offeredModel, thoughtAnswers, waitLine } from "$lib/thread";
 import { heardLimits } from "$lib/limits.svelte";
+import { outageMessage, rulesOnly } from "./reviewers.svelte";
 import { hostOf, pathOn } from "$lib/remote.svelte";
 import { theOtherOn } from "$lib/computers.svelte";
 import {
@@ -797,6 +798,10 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "ended") compactedAtFigure.delete(key);
   const session = byKey(key);
   if (session === null) return;
+  if (body.type === "notice" && body.level === "warning" && body.message === outageMessage)
+    rulesOnly.set(hostOf(session.project), true);
+  if (body.type === "permissionDecision" && body.decision.review)
+    rulesOnly.set(hostOf(session.project), false);
   // A run seen below its figure compacts at it again once it is back.
   if (body.type === "context" && body.used !== null && body.used < (goesOnAt(session) ?? 0))
     compactedAtFigure.delete(key);

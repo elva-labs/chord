@@ -781,6 +781,7 @@
     {/snippet}
     {#if active || seen}
       <Thread
+        reviewerProject={session.project}
         {recoveredApps}
         {chatCards}
         bind:this={thread}

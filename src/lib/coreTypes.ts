@@ -4480,7 +4480,57 @@ export interface AccountKeySaid {
   error: boolean;
 }
 
+export interface ReviewerContext {
+  route: string;
+  account: string | null;
+}
+
+export interface ReviewerPin extends ReviewerContext {
+  model: string;
+  binding?: string | null;
+}
+
+export interface ReviewerGrant extends ReviewerContext {
+  identity: string;
+}
+
+export interface ReviewerRoute extends ReviewerContext {
+  name: string;
+  models: string[];
+  local: boolean;
+  localModels: string[];
+  binding: string | null;
+  unavailable: string | null;
+  failure: string | null;
+  recommended: string[];
+  grant: ReviewerGrant | null;
+  order: number | null;
+  limited: string[];
+}
+
+export type ReviewerChoice = { kind: "rules" | "automatic" } | { kind: "pinned"; pin: ReviewerPin };
+export interface ReviewerStatus {
+  supported: true;
+  choice: ReviewerChoice;
+  routes: ReviewerRoute[];
+  automatic: { pin: ReviewerPin | null; reason: string };
+  outage: ReviewerPin | null;
+  pause?: { failure: string; reason: string } | null;
+}
+
+export type ReviewerService = { name: string; models?: string[] } & (
+  | { kind: "ollama" | "openai"; url: string; plainHttp?: boolean }
+  | { kind: "bridge"; program: string; args?: string[]; modelArg?: string }
+);
+export type ListedReviewer = ReviewerService & { id: string; route: string; keyed: boolean };
+
 export interface Core {
+  reviewerStatus(project: string, context?: ReviewerContext): Promise<ReviewerStatus | { supported: false }>;
+  reviewerConfigure(project: string, change: { choice?: ReviewerChoice; hosted?: ReviewerGrant[] }): Promise<void>;
+  reviewerServices(project: string): Promise<ListedReviewer[]>;
+  reviewerServiceAdd(project: string, service: ReviewerService, key?: string): Promise<ListedReviewer>;
+  reviewerServiceChange(project: string, id: string, service: ReviewerService, key?: string, removeKey?: boolean): Promise<ListedReviewer>;
+  reviewerServiceRemove(project: string, id: string): Promise<void>;
   /** The current desktop document and any one-time recovery from its predecessor. */
   pageRecovery(): Promise<[string, [string[], string, string?] | null]>;
   pageWatch(document: string, revision: number, live: string[], snapshot: string, images?: string): Promise<void>;

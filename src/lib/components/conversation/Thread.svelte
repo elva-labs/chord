@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { outageMessage } from "$lib/reviewers.svelte";
+  import { hostOf, machineName } from "$lib/remote.svelte";
+  import { openReviewer } from "$lib/settings.svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { setContext, tick, untrack } from "svelte";
   import { windowFrames, appFrames } from "$lib/mcpApp";
@@ -67,6 +70,7 @@
     recoveredApps?: import("svelte").Snippet;
     chatCards?: import("svelte").Snippet<[number]>;
     conversation: Conversation;
+    reviewerProject?: string;
     /** The session's machine is out of reach: the thread stops where its
         stream stopped, with nothing said as live. */
     stalled?: boolean;
@@ -186,6 +190,7 @@
     conversation,
     stalled = false,
     root,
+    reviewerProject,
     intro,
     agent,
     models = true,
@@ -1610,6 +1615,19 @@
           {@render commandEntry(command)}
         {/if}
       {:else if entry.kind === "note" && entry.key !== endedWith}
+        {#if reviewerProject !== undefined && entry.tone === "warning" && entry.text === outageMessage}
+          {@const host = hostOf(reviewerProject)}
+          {#if !entry.dismissed}
+            <div class="fallback" data-testid="reviewer-notice" data-find={entry.key}>
+              <span role="status"><strong>Auto is using rules only</strong><br />
+                No reviewer is available on {host ? machineName(host) : "this machine"}. Chord will ask about unfamiliar commands.</span>
+              <button class="link" data-thread-item onclick={() => openReviewer(reviewerProject!)}
+                data-testid="review-settings">Review settings</button>
+              <button class="act" data-thread-item aria-label="Dismiss notice" onclick={() => entry.dismissed = true}
+                data-testid="review-dismiss">×</button>
+            </div>
+          {/if}
+        {:else}
         {@const signIn = entry.signIn ?? null}
         <p class="note {entry.tone}" data-testid="note" data-find={entry.key} data-sign-in={signIn?.state}>
           {#if signIn?.state === "signingIn"}<span class="spin" aria-hidden="true"></span>{:else}<Icon
@@ -1629,6 +1647,7 @@
             >
           {/if}
         </p>
+        {/if}
       {:else if entry.kind === "rewound"}
         {@const place = elsewhere(entry.by)}
         <div class="divider" data-testid="rewound">
@@ -2702,6 +2721,30 @@
 
   .more-earlier { border: 0; background: none; padding: 4px; font: inherit; color: inherit; cursor: pointer; }
   .more-earlier:hover { color: var(--ink); text-decoration: underline; }
+
+  .fallback {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    background: color-mix(in srgb, var(--ansi-yellow) 14%, var(--surface));
+    color: color-mix(in srgb, var(--ansi-yellow) 50%, var(--ink));
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    font-size: var(--conv-meta);
+    line-height: 1.5;
+  }
+  .fallback .act {
+    color: inherit;
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-sm);
+    width: 28px;
+    height: 28px;
+    cursor: pointer;
+  }
+  .fallback span { flex: 1 1 220px; overflow-wrap: anywhere; }
+  .fallback .link { color: inherit; text-decoration: underline; }
 
   .note.warning {
     color: var(--ink-2);

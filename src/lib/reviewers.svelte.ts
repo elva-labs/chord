@@ -1,0 +1,98 @@
+import { SvelteMap } from "svelte/reactivity";
+import { core, type ListedReviewer, type ReviewerContext, type ReviewerGrant, type ReviewerPin,
+  type ReviewerRoute, type ReviewerStatus } from "./core";
+import { hostOf } from "./remotePath";
+
+export const outageMessage = "Auto is using rules only. No reviewer is available on this machine. Chord will ask about unfamiliar commands.";
+
+export function sameLogin(a: ReviewerContext, b: ReviewerContext) {
+  return a.route === b.route && a.account === b.account;
+}
+
+export function loginName(r: ReviewerRoute) {
+  return r.name + (r.account ? " · " + r.account : r.route.startsWith("service:") ? "" : " · Default");
+}
+
+export function modelPin(r: ReviewerRoute, model: string): ReviewerPin {
+  return { route: r.route, account: r.account, binding: r.binding, model };
+}
+
+export function enabled(routes: ReviewerRoute[]) {
+  return routes.filter(r => r.order !== null && r.grant).sort((a, b) => a.order! - b.order!);
+}
+
+export function reorder(routes: ReviewerRoute[], route: ReviewerRoute, move: "toggle" | number): ReviewerGrant[] {
+  const list = enabled(routes);
+  const index = list.indexOf(route);
+  if (index >= 0) list.splice(index, 1);
+  if (move !== "toggle") list.splice(index + move, 0, route);
+  else if (index < 0) list.push(route);
+  return list.map(r => r.grant!);
+}
+
+export function current(status: ReviewerStatus) {
+  const { choice, automatic, pause } = status;
+  const auto = choice.kind === "automatic";
+  const pin = choice.kind === "pinned" ? choice.pin : auto ? automatic.pin ?? status.outage : null;
+  const route = pin && status.routes.find(r => sameLogin(r, pin));
+  const changed = pin && route && (pin.binding ?? null) !== route.binding;
+  const failure = changed ? "changed" : pause?.failure ?? (pin && route?.limited.includes(pin.model) ? "limited" : route?.failure);
+  const reason = changed ? "This route has changed." : pause ? "Paused. " + pause.reason :
+    pin && !route ? "This route is no longer available." : route?.unavailable ?? "";
+  const advice = failure === "changed" ? "Choose the reviewer again." :
+    failure === "signedOut" ? (pin?.route.startsWith("service:") ? "Edit the endpoint and enter its key." : "Sign in and refresh.") :
+    failure === "limited" ? "Usage limit reached. Wait for it to reset." :
+    failure === "offline" ? "Reconnect and refresh." :
+    pause ? "Check the route and try again." : reason ? "Check the route or choose another reviewer." : "";
+  const name = pin ? [route ? loginName(route) : [pin.route, pin.account].filter(Boolean).join(" · "), pin.model].join(" · ") : "";
+  const active = !!pin && !reason && !failure && (!auto || !!automatic.pin);
+  const local = !!pin && !!route?.localModels.includes(pin.model);
+  const detail = [
+    auto ? automatic.reason : "",
+    !active && name ? name + "." : "",
+    reason, advice,
+    active ? local ? "Only this local model reviews unresolved commands." : "This account receives commands, paths and your latest request." :
+      "Chord asks about unresolved commands.",
+  ].filter(Boolean).join(" ");
+  return { name, active, local, detail, pin, route, changed };
+}
+
+// Each mounted machine owns its reads. A late reply cannot populate another machine's page.
+export class Reviewers {
+  status = $state.raw<ReviewerStatus | null>(null);
+  services = $state.raw<ListedReviewer[]>([]);
+  busy = $state(false);
+  unsupported = $state(false);
+  error = $state("");
+  serviceError = $state("");
+  readError = $state("");
+
+  constructor(readonly project: string) {}
+
+  async refresh(write?: () => Promise<unknown>, service = false) {
+    if (this.busy) return false;
+    this.busy = true;
+    this.error = this.serviceError = this.readError = "";
+    try {
+      if (write) await write();
+    } catch (e) {
+      this[service ? "serviceError" : "error"] = e instanceof Error ? e.message : String(e);
+    }
+    try {
+      const status = await core().reviewerStatus(this.project);
+      this.unsupported = !status.supported;
+      if (status.supported) {
+        this.status = status;
+        this.services = await core().reviewerServices(this.project);
+        rulesOnly.set(hostOf(this.project), !current(status).active);
+      }
+    } catch (e) {
+      this.readError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.busy = false;
+    }
+    return !this.serviceError && !this.error && !this.readError && !this.unsupported;
+  }
+}
+
+export const rulesOnly = new SvelteMap<string | null, boolean>();

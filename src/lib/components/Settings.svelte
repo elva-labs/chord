@@ -5,6 +5,7 @@
     | "sessions"
     | "agents"
     | "setup"
+    | "harnesses"
     | "chordAccount"
     | "accounts"
     | "machines"
@@ -19,6 +20,8 @@
 </script>
 
 <script lang="ts">
+  import ReviewerSettings from "./ReviewerSettings.svelte";
+  import { hostOf, machineName } from "$lib/remote.svelte";
   import HarnessAccounts from "$lib/components/HarnessAccounts.svelte";
   let accountForm = $state<HarnessAccounts>();
   let accountFormOpen = $state(false);
@@ -167,6 +170,7 @@
     { name: "sessions", label: "Sessions" },
     { name: "agents", label: "Agents" },
     { name: "setup", label: "Setup" },
+    { name: "harnesses", label: "Harnesses" },
     { name: "accounts", label: "Harness accounts" },
     { name: "machines", label: "Remote machines" },
     { name: "plugins", label: "Plugins" },
@@ -206,9 +210,26 @@
     measureList();
     return () => watch.disconnect();
   });
+  let reviewerHost = $state(hostOf(settings.reviewerProject ?? ""));
+  function reviewerMachine(host: string) {
+    const name = machineName(host);
+    const id = host.slice("chord://".length);
+    return name === id || name === "another machine" ? id : name;
+  }
+  const reviewerMachines = $derived.by(() => {
+    const hosts = new Set(workspace.open.map(p => hostOf(p.path)));
+    if (reviewerHost) hosts.add(reviewerHost);
+    return [...hosts].filter((h): h is string => !!h && h.startsWith("chord://"));
+  });
+  onMount(() => {
+    if (settings.reviewerProject !== null) {
+      remembered = "harnesses";
+      settings.reviewerProject = null;
+    }
+  });
   let tab = $state<Tab>(
     landing(
-      settings.setup
+      settings.reviewerProject !== null ? "harnesses" : settings.setup
         ? "setup"
         : settings.chordAccount
           ? "chordAccount"
@@ -1243,6 +1264,22 @@
             </section>
           {:else if tab === "chordAccount"}
             <ChordAccountTab />
+          {:else if tab === "harnesses"}
+            <section data-testid="settings-harnesses">
+              <div class="s-head">
+                <h3 class="s-title">Command review</h3>
+                <select class="s-sel machine" aria-label="Reviewer machine" data-testid="reviewer-machine"
+                  value={reviewerHost ?? ""} onchange={e => reviewerHost = e.currentTarget.value || null}>
+                  <option value="">{isMac() ? "This Mac" : "This machine"}</option>
+                  {#each reviewerMachines as host (host)}
+                    <option value={host}>Remote / {reviewerMachine(host)}</option>
+                  {/each}
+                </select>
+              </div>
+              {#key reviewerHost}
+                <ReviewerSettings project={reviewerHost ? reviewerHost + "/" : ""} />
+              {/key}
+            </section>
           {:else if tab === "machines"}
             <RemoteMachinesTab />
           {:else if tab === "accounts"}
@@ -1619,6 +1656,8 @@
 </div>
 
 <style>
+  .machine { margin-left: auto; max-width: 60%; }
+
   .scrim {
     position: fixed;
     inset: 0;
