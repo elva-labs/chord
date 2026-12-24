@@ -972,6 +972,33 @@ describe("a request asked before Chord restarted", () => {
     expect(keptDraft(conversation, request)).toEqual({ picked: [[]], own: [""] });
   });
 
+  for (const secret of [false, true])
+    it(`starts empty for a question put in the place of ${secret ? "a secret one" : "another"} under its id`, async () => {
+      const { session, handle, conversation } = await docked("Sign in");
+      const put = (mark: string, question: string, hidden: boolean) =>
+        fake.emit(handle, {
+          type: "questionAsked",
+          request: "q-1",
+          call: null,
+          parent: null,
+          mark,
+          questions: [{ header: null, question, options: [], multiple: false, secret: hidden, other: true, optional: false }],
+        });
+      put("m1", "The first?", secret);
+      flushSync();
+      await fireEvent.input(screen.getByTestId(secret ? "question-secret" : "question-words"), { target: { value: "hunter2" } });
+      const drafts = linkFor(session.key).questionDrafts;
+      expect(JSON.stringify([...drafts.values()])).toContain("hunter2");
+      put("m2", "The second?", false);
+      expect(JSON.stringify([...drafts.values()])).not.toContain("hunter2");
+      flushSync();
+      expect(screen.getByTestId("question-dock")).toHaveTextContent("The second?");
+      expect(screen.getByTestId("question-words")).toHaveValue("");
+      await fireEvent.input(screen.getByTestId("question-words"), { target: { value: "blue" } });
+      expect(keptDraft(conversation, "q-1", "m2")).toEqual({ picked: [[]], own: ["blue"] });
+      expect(JSON.stringify(localStorage)).not.toContain("hunter2");
+    });
+
   it("offers a permission's answers but the one that stops the turn, and says an allow asks for the call again", async () => {
     const { handle } = await docked("Run the tests");
     const request = fake.ask(handle, "Bash", { command: "npm test" }, { beforeRestart: true });

@@ -840,6 +840,27 @@ test.describe("what the agent waits on the user for", () => {
     await expect(page.getByTestId("conversation")).not.toContainText("hunter2");
   });
 
+  test("starts empty for a question put in the place of a secret one under its id", async ({ page }) => {
+    await openIntegrated(page);
+    const put = (mark: string, question: string, secret: boolean) =>
+      agent(
+        page,
+        `f.emit("${H}", { type: "questionAsked", request: "q-1", call: null, parent: null, mark: "${mark}", questions: [{ header: null, question: "${question}", options: [], multiple: false, secret: ${secret}, other: true, optional: false }] });`,
+      );
+    await agent(page, `f.send("${H}", crypto.randomUUID(), "deploy"); f.startTurn("${H}");`);
+    await put("m1", "The deploy token?", true);
+    await page.getByTestId("question-secret").fill("hunter2");
+    await put("m2", "Which stage?", false);
+    await expect(page.getByTestId("question-dock")).toContainText("Which stage?");
+    const words = page.getByTestId("question-words");
+    await expect(words).toHaveValue("");
+    await words.fill("dev");
+    await page.getByTestId("question-send").click();
+    await expect(page.getByTestId("question-dock")).toHaveCount(0);
+    expect((await calls(page)).filter((call) => call.method === "reply")).toMatchObject([{ answers: [["dev"]] }]);
+    await expect(page.getByTestId("conversation")).not.toContainText("hunter2");
+  });
+
   test("unpicks a question's options as an answer is typed, and the words as one is picked", async ({ page }) => {
     await openIntegrated(page);
     await agent(

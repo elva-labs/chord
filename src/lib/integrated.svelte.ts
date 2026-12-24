@@ -278,7 +278,7 @@ export class Link {
       ends. */
   offered = new Set<string>();
   /** What the user picked and wrote of each question still open, by its
-      request, kept while it waits however often the dock is drawn again
+      request and the mark it was put with, kept while it waits however often the dock is drawn again
       or shows something else. */
   questionDrafts = new Map<string, QuestionDraft>();
   /** The commands the agent offered that ended with a record no turn has
@@ -719,9 +719,18 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   // What the user gave a question goes with it once it is settled; one
   // withdrawn as the app ends stays kept for when it comes back.
   if (body.type === "answered" && link.conversation.sessionId !== null) dropDraft(link.conversation.sessionId, body.request);
-  if (link.questionDrafts.size > 0 && (body.type === "answered" || body.type === "withdrawn" || body.type === "ended"))
-    for (const request of [...link.questionDrafts.keys()])
-      if (!link.conversation.open.some((open) => open.request === request)) link.questionDrafts.delete(request);
+  // So does what was given to one another request took the place of.
+  if (
+    link.questionDrafts.size > 0 &&
+    (body.type === "answered" ||
+      body.type === "withdrawn" ||
+      body.type === "ended" ||
+      body.type === "questionAsked" ||
+      body.type === "permissionAsked")
+  ) {
+    const open = new Set(link.conversation.open.map((each) => draftKey(each.request, each.asked.mark)));
+    for (const key of [...link.questionDrafts.keys()]) if (!open.has(key)) link.questionDrafts.delete(key);
+  }
   if (body.type === "readsOnly") agentReadsOnly(key, byKey(key)?.id ?? null, body.on);
   if (granting !== null) link.granted = [...link.granted, granting];
   if (back !== undefined) restore(key, back);
@@ -4201,6 +4210,13 @@ export function questionsAMessageAnswers(link: Link): string[] {
     .map((request) => request.request);
 }
 
+/** The mark the request `request` was last put with, if any. */
+const markOf = (link: Link | undefined, request: string) =>
+  link?.conversation.requests.find((known) => known.request === request)?.asked.mark;
+
+/** What a question's draft goes by in the window: its request and mark. */
+const draftKey = (request: string, mark: string | undefined) => JSON.stringify([request, mark ?? null]);
+
 /** What the user has picked and written so far of the question `request`
     the session `key` waits on, kept with the session until the question is
     settled, and in the window's storage by conversation, so a question
@@ -4208,12 +4224,13 @@ export function questionsAMessageAnswers(link: Link): string[] {
     it waits gives the same draft. */
 export function questionDraft(key: string, request: string): QuestionDraft {
   const link = links.get(key);
-  const kept = link?.questionDrafts.get(request);
+  const mark = markOf(link, request);
+  const kept = link?.questionDrafts.get(draftKey(request, mark));
   if (kept !== undefined) return kept;
   const conversation = link?.conversation.sessionId ?? null;
-  const stored = conversation === null ? null : keptDraft(conversation, request);
+  const stored = conversation === null ? null : keptDraft(conversation, request, mark);
   const draft = $state<QuestionDraft>(stored ?? { picked: [], own: [] });
-  link?.questionDrafts.set(request, draft);
+  link?.questionDrafts.set(draftKey(request, mark), draft);
   return draft;
 }
 
@@ -4221,10 +4238,11 @@ export function questionDraft(key: string, request: string): QuestionDraft {
     it now stands. */
 export function keepQuestionDraft(key: string, request: string, questions: IntegratedQuestion[]) {
   const link = links.get(key);
-  const draft = link?.questionDrafts.get(request);
+  const mark = markOf(link, request);
+  const draft = link?.questionDrafts.get(draftKey(request, mark));
   const conversation = link?.conversation.sessionId ?? null;
   if (draft === undefined || conversation === null) return;
-  keepDraft(conversation, request, draft, questions);
+  keepDraft(conversation, request, draft, questions, mark);
 }
 
 /** Answers a question: per question, the options picked or the user's own
