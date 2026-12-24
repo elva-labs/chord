@@ -921,7 +921,9 @@ once it has been unlocked for the first time. Where Android could not store
 the request, Chord asks again when it next tries to send the message, looks
 at how messages stand, or goes into the background. Where the account can't
 be reached or takes no more for now, Android tries again after 30 seconds
-and then with growing pauses, up to five hours. Where the account said how
+and then with growing pauses, up to five hours. Android may hold such a later
+try back for up to half an hour more, to run it along with other work, and
+does the same after the app was ended in the middle of sending. Where the account said how
 long to wait, at most an hour, neither this work nor the app asks it before
 that. Until then nothing written
 later to the same computer goes ahead of a message. An answer waits for
