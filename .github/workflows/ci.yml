@@ -773,12 +773,18 @@ jobs:
           path: phone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           retention-days: 7
 
+  # Each script builds and boots what it needs, so they run side by side. The
+  # merge queue alone runs this job, and no other run could read a build cache
+  # saved there, so it keeps none.
   phone-simulator:
-    name: Phone on an iPhone simulator
+    name: Phone on an iPhone simulator (${{ matrix.check }})
     runs-on: xcode-27
     timeout-minutes: 45
     needs: gate
     if: github.event_name == 'merge_group' && needs.gate.outputs.simulator == 'true'
+    strategy:
+      matrix:
+        check: [simulator, storage, uploads]
     env:
       # Tauri builds only with an Xcode whose own simulator runtime is installed,
       # and 27.2 is the newest the image has both for.
@@ -792,15 +798,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios-sim
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          key: phone-simulator
       - run: brew install xcodegen
       - run: npm ci
-      - run: scripts/iphone-simulator.sh
-      - run: scripts/iphone-storage.sh
-      - run: scripts/iphone-uploads.sh
+      - run: scripts/iphone-${{ matrix.check }}.sh
 
   # The phone app on an Android emulator: a debug x86_64 APK installed on an
   # x86_64 image under KVM. Instrumentation tests exercise the notification
