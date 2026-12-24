@@ -361,8 +361,24 @@ permission already given for the edit.
 
 Set `read`, `external_directory`, `edit` and `bash` to `ask` in the
 OpenCode agent that the manifest marks as `asks_first`. Check the
-permissions of the read-only agent too. Deny delegation through `task`
-unless the agents it can start have suitable restrictions. Check other
+permissions of the read-only agent too.
+
+These four settings do not cover the tools of MCP servers. OpenCode runs
+those without asking, in every Chord permission mode, unless one of its
+permission rules says otherwise. To be asked, add a rule for each server
+to the same agent: the server's name followed by `_*`. Use `_` for each
+character of the name that is not a letter, a digit, `_` or `-`. For a
+server named `github`:
+
+```json
+{ "permission": { "github_*": "ask" } }
+```
+
+Where several rules match a tool, OpenCode follows the last one. The
+read-only agent needs a rule too, `"ask"` or `"deny"`.
+
+Deny delegation through `task` unless the agents it can start have
+suitable restrictions. Check other
 tools, plugins, remembered grants and project overrides. Chord can only
 answer requests the agent sends. Use filesystem and network restrictions
 where the agent must stay within a boundary.
