@@ -139,10 +139,24 @@ export type PolicyRule = "read" | "write" | "delete" | "move" | "execute" | "pub
   | "push" | "tests" | "invalid" | "nativeMode" | "tooLong" | "queueFull";
 export interface PermissionDecision {
   mode: Policy;
-  outcome: "allowed" | "refused";
+  /** `asked`: a reviewer left it to the user. */
+  outcome: "allowed" | "refused" | "asked";
   rule: PolicyRule;
   targets: string[];
   elapsedMs: number;
+  /** The review it rests on, absent where the rules decided. */
+  review?: CommandReview;
+}
+/** Who reviewed a command in Auto, and what came of it. */
+export interface CommandReview {
+  route: HarnessId;
+  account: string | null;
+  model: string;
+  reason: string;
+  /** The verdict was one the turn had already, which took no model. */
+  cached: boolean;
+  /** The tokens it took, each absent where the harness did not say. */
+  usage?: { input?: number; output?: number; total?: number };
 }
 export interface PolicyState {
   selected: Policy;
@@ -1010,6 +1024,9 @@ export type MessageSender =
     requests carry `parent`: the tool call that started the subagent they
     belong to, or null in the main conversation. */
 export type IntegratedEventBody =
+  /** A reviewer is asked about the call's command and has not answered at
+      once. The call's decision or its card ends it. */
+  | { type: "permissionChecking"; call: string }
   | { type: "permissionDecision"; call: string; modeLabel: string; decision: PermissionDecision }
   | { type: "conversationPolicy"; policy: PolicyState }
   /** Sent once, before anything else. `sessionId` is the agent's id for
@@ -1182,7 +1199,7 @@ export type IntegratedEventBody =
   /** Answered with `integratedAnswer` and one of `choices`. */
   | {
       type: "permissionAsked";
-      review?: { mode: Policy; modeLabel: string; rule: PolicyRule; project: string; branch: string | null; harness: string; reason: string };
+      review?: { mode: Policy; modeLabel: string; rule: PolicyRule; project: string; branch: string | null; harness: string; reason: string; reviewed?: CommandReview };
       request: string;
       call: string | null;
       parent: string | null;

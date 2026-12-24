@@ -1,4 +1,6 @@
-import type { PermissionDecision, PolicyRule } from "./coreTypes";
+import { accountLabel } from "./accounts.svelte";
+import type { CommandReview, PermissionDecision, PolicyRule } from "./coreTypes";
+import { harnessLabel } from "./harness.svelte";
 
 export const effect: Record<PolicyRule, string> = {
   read: "reads inside the project",
@@ -21,7 +23,36 @@ export const effect: Record<PolicyRule, string> = {
   readOnly: "read-only mode",
 };
 
-export function explanation({ rule, targets }: PermissionDecision) {
+/** A reviewer's model without the provider its id leads with. */
+export function reviewerModel({ model }: CommandReview) {
+  return model.slice(model.lastIndexOf("/") + 1) || model;
+}
+
+/** What was decided about a call, and by which rule or reviewer. */
+export function decided({ outcome, rule, review }: PermissionDecision) {
+  return `${outcome === "asked" ? "asked you" : outcome} · ${review ? reviewerModel(review) : effect[rule]}`;
+}
+
+/** What the decision rested on and what it took. */
+export function provenance({ review, elapsedMs }: PermissionDecision) {
+  if (!review) return `Rule · ${elapsedMs} ms · No model call`;
+  const by = [harnessLabel(review.route), accountLabel(review.account), review.model];
+  if (review.cached) return [...by, "Verdict from earlier this turn", "No model call"].join(" · ");
+  return [...by, `${elapsedMs} ms`, tokens(review.usage)].join(" · ");
+}
+
+function tokens(usage: CommandReview["usage"]) {
+  const { input, output, total } = usage ?? {};
+  const said = [
+    ...(input === undefined ? [] : [`${input} in`]),
+    ...(output === undefined ? [] : [`${output} out`]),
+  ];
+  if (said.length > 0) return `${said.join(", ")} tokens`;
+  return total === undefined ? "Usage not reported" : `${total} tokens`;
+}
+
+export function explanation({ rule, targets, review }: PermissionDecision) {
+  if (review) return review.reason;
   if (rule === "gate") return "A team gate blocks publishing until it passes or is waived";
   if (rule === "readOnly") return "Plan blocks changes and commands that cannot be verified as read-only";
   if (rule === "invalid") return "Chord could not verify the input or the offered choices";

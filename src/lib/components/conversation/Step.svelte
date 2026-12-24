@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { effect, explanation } from "$lib/permissionRules";
+  import { decided, explanation, provenance } from "$lib/permissionRules";
   import type { TextPart, ToolCall } from "$lib/conversation.svelte";
   import { openFolds, toggle } from "$lib/folds";
   import {
@@ -126,6 +126,7 @@
         ...(place === null ? {} : { place }),
       };
     if (part.withdrawn && part.answer === null) return { text: "permission withdrawn", tone: "quiet" };
+    if (part.checking && !part.done) return { text: "Checking command…", tone: "run" };
     // A subagent that runs on after the call that started it returned
     // says how it stands, not how the call did.
     if (!part.done || run?.status === "running") return { text: "running", tone: "run" };
@@ -183,7 +184,7 @@
       {#if part.kind === "tool" && part.decisions?.length}
         <span class="permissions">
           {#each part.decisions as decision, index (index)}
-            <span class:refused={decision.outcome === "refused"} data-testid="tool-permission-line">{decision.modeLabel} {decision.outcome} · {effect[decision.rule]}</span>
+            <span class:refused={decision.outcome === "refused"} data-testid="tool-permission-line">{decision.modeLabel} <Plain text={decided(decision)} /></span>
           {/each}
         </span>
       {/if}
@@ -216,7 +217,7 @@
   {#if open}
     {#if part.kind === "tool"}
       {#each part.decisions ?? [] as decision, index (index)}
-        <div class="permission-detail" data-testid="tool-permission-detail">{explanation(decision)} · Rule · {decision.elapsedMs} ms · No model call</div>
+        <div class="permission-detail" data-testid="tool-permission-detail"><Plain text={explanation(decision)} />{#if decision.review}<br />{:else}{" · "}{/if}<Plain text={provenance(decision)} /></div>
       {/each}
     {/if}
     <div class="detail" data-testid="step-detail" data-find={part.kind === "tool" ? `${part.call}:shows` : part.block}>

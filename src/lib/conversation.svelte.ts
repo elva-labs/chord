@@ -228,6 +228,8 @@ export class AppView {
 type Decision = PermissionDecision & { modeLabel: string };
 export interface ToolCall extends Timed {
   decisions?: Decision[];
+  /** A reviewer is asked whether the call may run. */
+  checking?: boolean;
   kind: "tool";
   call: string;
   parent: string | null;
@@ -1333,8 +1335,14 @@ export class Conversation {
       case "thinking":
         this.#streamed(event.type, event.block, event.parent, event.text, event.done, now);
         break;
+      case "permissionChecking": {
+        const call = this.#calls.get(event.call);
+        if (call !== undefined && !call.done) call.checking = true;
+        break;
+      }
       case "permissionDecision": {
         const call = this.#calls.get(event.call);
+        if (call !== undefined) call.checking = false;
         const decision = { ...event.decision, modeLabel: event.modeLabel };
         if (call) call.decisions = [...(call.decisions ?? []), decision];
         else this.#earlyDecisions.set(event.call, [...(this.#earlyDecisions.get(event.call) ?? []), decision]);
@@ -1421,6 +1429,7 @@ export class Conversation {
           break;
         }
         call.done = true;
+        call.checking = false;
         call.error = event.error;
         call.result = event.output;
         call.truncated = event.truncated;
@@ -1475,9 +1484,12 @@ export class Conversation {
         break;
       }
       case "permissionAsked":
-      case "questionAsked":
+      case "questionAsked": {
+        const call = event.call === null ? undefined : this.#calls.get(event.call);
+        if (call !== undefined) call.checking = false;
         this.#asked(event, now);
         break;
+      }
       case "answered": {
         const request = this.requests.find((known) => known.request === event.request);
         if (request === undefined || request.state !== "open") break;
@@ -2111,7 +2123,7 @@ export class Conversation {
       if ((part.kind === "text" || part.kind === "thinking") && !part.done) {
         part.done = true;
         part.until = now;
-      }
+      } else if (part.kind === "tool") part.checking = false;
     }
   }
 
