@@ -262,20 +262,86 @@ fn secret_text(text: &str) -> bool {
     SECRETS.is_match(text) || RUNS.find_iter(text).any(|run| generated(run.as_str()))
 }
 
-/// Whether anything in `value` looks like a secret, or is one the agent's
-/// environment holds.
+/// Something named as a secret and what follows it, in a command or in plain
+/// words. The first group is what joins the two, the second the value.
+static NAMED: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"(?i)(?:token|secret|passw(?:or)?d|passphrase|passcode|pwd|api[\s_-]?key|access[\s_-]?key",
+        r"|private[\s_-]?key|credential|authorization)s?",
+        r"(\s*[=:]\s*|\s+(?:is|are|was)\b[\s:=]*|[,(]?\s[\s\-–—>(]*)(\S+)",
+    ))
+    .expect("named pattern")
+});
+
+/// A variable where a value would be, which tells nothing.
+static VARIABLE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"^\$\{?[A-Z_][A-Z0-9_]*\}?[;,)]*$").expect("variable pattern")
+});
+
+/// Whether `text` may give the value of something it names as a secret. It
+/// is where the two are joined by a sign, a verb or a quote, and else where
+/// the next word has a digit, as few words do. In doubt it is.
+fn tells_secret(text: &str) -> bool {
+    static QUOTED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)(?:token|secret|passw(?:or)?d|passphrase|passcode|pwd|key|credential)s?\s+["'`]\S"#,
+        )
+        .expect("quoted pattern")
+    });
+    let bare: String = text.chars().filter(|c| !is_quoting(*c)).collect();
+    let mut from = 0;
+    // One value can be the name of the next, so each is looked at from its
+    // own start on.
+    while let Some(found) = NAMED.captures_at(&bare, from) {
+        let (by, value) = (&found[1], &found[2]);
+        let word = by.trim_matches(|c: char| c.is_whitespace() || "-–—>(,".contains(c));
+        let doubtful = if word.is_empty() {
+            value.chars().count() >= 4 && value.chars().any(|c| c.is_ascii_digit())
+        } else {
+            !VARIABLE.is_match(value)
+        };
+        if doubtful {
+            return true;
+        }
+        from = found.get(2).expect("the value").start();
+    }
+    QUOTED.is_match(text) || secret_text(&bare)
+}
+
+fn is_quoting(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`' | '\\')
+}
+
+/// `text` as a shell may put it together again: without its blanks, quotes
+/// and backslashes.
+fn squeezed(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && !is_quoting(*c))
+        .collect()
+}
+
+/// Whether `text` may hold a secret, by its looks, by what it says of it or
+/// since the agent's environment holds it.
+fn may_leak(text: &str, environment: &BTreeMap<String, String>) -> bool {
+    if secret_text(text) || tells_secret(text) {
+        return true;
+    }
+    let text = squeezed(text);
+    environment.iter().any(|(name, held)| {
+        let held = squeezed(held);
+        held.len() >= 6 && names_secret(name) && text.contains(&held)
+    })
+}
+
+/// Whether anything in `value` may hold a secret.
 fn secret_in(value: &Value, environment: &BTreeMap<String, String>) -> bool {
     match value {
-        Value::String(text) => {
-            secret_text(text)
-                || environment.iter().any(|(name, held)| {
-                    held.len() >= 6 && names_secret(name) && text.contains(held.as_str())
-                })
-        }
+        Value::String(text) => may_leak(text, environment),
         // Arguments are read together too, since a flag can name the next.
         Value::Array(list) => {
             let line: Vec<_> = list.iter().filter_map(Value::as_str).collect();
-            secret_text(&line.join(" ")) || list.iter().any(|item| secret_in(item, environment))
+            may_leak(&line.join(" "), environment)
+                || list.iter().any(|item| secret_in(item, environment))
         }
         Value::Object(fields) => fields.values().any(|item| secret_in(item, environment)),
         _ => false,
@@ -509,6 +575,20 @@ mod tests {
             "tool -H 'Authorization: Bearer abcdefgh1234'".into(),
             "tool postgres://user:pass@host/db".into(),
             "tool '-----BEGIN RSA PRIVATE KEY-----'".into(),
+            "the password is hunter22".into(),
+            "my password's hunter22".into(),
+            "password: abc".into(),
+            "use token \"a b c\"".into(),
+            "the passphrase is correct horse battery".into(),
+            "passcode 4711".into(),
+            "api key = x1".into(),
+            "API key abc123def".into(),
+            "tool PASS\"WORD\"=hunter".into(),
+            "tool pass\\word=hunter".into(),
+            "tool --password 'hunt'er22".into(),
+            "password=$ecret1".into(),
+            "password -> hunter22".into(),
+            "tokens secret is x".into(),
         ] {
             assert!(ask(&command, Some("go")).is_err(), "{command}");
             assert!(ask("tool", Some(&command)).is_err(), "{command}");
@@ -518,6 +598,9 @@ mod tests {
             "tool TOKEN=$TOKEN",
             "tool a_very_long_name_of_a_test_with_words_and_no_key_in_it",
             "tool --passes 3 https://example.test/a",
+            "tool TOKEN=${TOKEN} src/token/list.rs",
+            "fix the token parser and its password field",
+            "run the tests of secrets.rs",
         ] {
             assert!(ask(command, Some("go")).is_ok(), "{command}");
         }
@@ -528,7 +611,18 @@ mod tests {
         let held = BTreeMap::from([
             ("SERVICE_TOKEN".into(), "plainword".into()),
             ("PWD".into(), "harmless".into()),
+            ("DB_PASSWORD".into(), "two plain words".into()),
         ]);
+        for spelled in [
+            "tool plain\"word\"",
+            "tool 'plain'word",
+            "tool plain\\word",
+            "tool plain word",
+            "tool two\\ plain\\ words",
+            "tool 'two  plain' words",
+        ] {
+            assert!(ask_in(spelled, Some("go"), &held).is_err(), "{spelled}");
+        }
         assert!(ask_in("tool plainword", Some("go"), &held).is_err());
         assert!(ask_in("tool harmless", Some("go"), &held).is_ok());
     }
