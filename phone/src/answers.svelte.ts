@@ -280,6 +280,7 @@ export class Answers {
           return;
         }
         if (state !== "offline" && state !== "busy") return this.#stood(answer, state);
+        mail.asked = true;
         const left = since + OFFLINE_AFTER - Date.now();
         if (state === "busy") {
           mail.offline = false;
@@ -309,7 +310,7 @@ export class Answers {
       case "unfit":
         answer.only = true;
         this.#post.forget(answer.id);
-        if (!mail.direct) this.#reopen(answer, { away: true });
+        if (!mail.direct) this.#notTaken(answer);
         return;
       case "offline": case "busy":
         return;
@@ -397,6 +398,7 @@ export class Answers {
         } else {
           // One the account lost is left there once more.
           answer.mail.reached = "phone";
+          answer.mail.asked = true;
           void this.#leave(answer);
         }
       }
@@ -444,7 +446,7 @@ export class Answers {
       const why = words(error);
       if (outOfReach(error)) {
         if (first) this.#never(answer);
-        if (answer.only && first) this.#reopen(answer, { away: true });
+        if (answer.only && first) this.#notTaken(answer);
       } else if (unsure(error) || why === BEING_GIVEN) this.#checkSoon();
       else if (why.includes(CANT_TELL)) this.#over(answer, "unknown");
       else if (why.includes(TOO_OLD) && ranOut(answer)) this.#over(answer, "expired");
@@ -549,6 +551,13 @@ export class Answers {
     if (answer.mail.back) return;
     answer.why = why;
     this.#back(answer);
+  }
+
+  /** The account does not take the answer, and it did not go straight. Where
+      the account may have it from before, the computer is asked first. */
+  #notTaken(answer: SentAnswer) {
+    if (answer.mail.asked) this.#giveUp(answer, { why: "Answer again." });
+    else this.#reopen(answer, { away: true });
   }
 
   /** The request takes an answer again. No one uses this one any more. */
@@ -659,7 +668,7 @@ export class Answers {
     this.unused = [...unused.filter(({ id }) => !known(this.unused, id)), ...this.unused];
     // It may have been sealed as the app closed, and left there since. It
     // went straight too, unless the disk says that it did not.
-    const back = answers.filter(({ id }) => !known(this.list, id)).map((answer) => ({ ...answer, mail: { ...answer.mail, slow: false, tried: true, direct: answer.mail.direct !== false } }));
+    const back = answers.filter(({ id }) => !known(this.list, id)).map((answer) => ({ ...answer, mail: { ...answer.mail, slow: false, tried: true, asked: true, direct: answer.mail.direct !== false } }));
     if (back.length === 0) return;
     this.list = [...back, ...this.list];
     const restored = this.list.slice(0, back.length);

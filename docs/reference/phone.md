@@ -586,7 +586,10 @@ computer is back.
 
 **Change** takes the answer back, in the account and, where it may have gone
 there, at the computer. The request opens with what was picked and written
-once neither will use the answer.
+once neither will use the answer. The same holds where the account does not
+take an answer that it may have from an earlier try: the line says “Not known
+if it was stopped”, and the request opens again once the computer has said
+that it will not use the answer.
 
 | Line | What it means |
 | --- | --- |

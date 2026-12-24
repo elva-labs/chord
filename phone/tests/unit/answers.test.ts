@@ -853,3 +853,75 @@ test("an answer that never left the phone can be changed at once", async () => {
   await settle();
   expect(box().answers.list).toEqual([]);
 });
+
+test("a request opens again only once the computer says so where the account refuses an answer it may have", async () => {
+  for (const tried of ["unanswered", "by an app that ended", "lost by the account"] as const) for (const state of [undefined, "given"] as const) {
+    const of = `${tried}, ${state}`;
+    const it = await world();
+    let talk = await it.open();
+    await it.away();
+    if (tried !== "lost by the account") it.fails = "offline";
+    void talk.answer("r1", "deny", "Not yet");
+    await settle(1000);
+    const [{ id }] = box().answers.list;
+    it.fails = "unfit";
+    if (tried === "by an app that ended") {
+      await it.reopen();
+      talk = await it.open();
+    } else if (tried === "lost by the account") delete it.held[id];
+    await settle(60_000);
+    expect(box().answers.list.map((each) => [each.id, box().answers.standing(each).at]), of).toEqual([[id, "unsure"]]);
+    const asked: unknown[] = [];
+    if (state) it.states[id] = state;
+    it.fake.answerCall("integrated_withdraw", (params) => {
+      asked.push(params);
+      if (state) throw { message: "that answer was used already", refused: true };
+      return null;
+    });
+    await it.back();
+    await talk.retry();
+    await settle(60_000);
+    expect(asked, of).toEqual([{ message: id, signed: { from: "phone", written: 7 } }]);
+    expect(box().answers.list, of).toEqual([]);
+    expect(it.straight(), of).toEqual([]);
+    expect(talk.conversation.open[0], of).toMatchObject(state ? { answering: true } : { answering: false, error: "Not sent. Answer again." });
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("a request opens again at once where the account refuses an answer it was never asked to take before", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  it.fails = "unfit";
+  void talk.answer("r1", "allow");
+  await settle();
+  expect(box().answers.list).toEqual([]);
+  expect(talk.reconnectingRequest).not.toBeNull();
+});
+
+test("an answer that did not go straight after all is asked of the computer where the account may have it", async () => {
+  const it = await world();
+  const talk = await it.open();
+  let lose = () => {};
+  it.direct = () => new Promise((_, no) => { lose = () => no({ message: AWAY }); });
+  it.fails = "offline";
+  void talk.answer("r1", "allow");
+  await settle(1000);
+  it.fails = "unfit";
+  await settle(5000);
+  const withdrawn = () => it.fake.calls.filter(({ method }) => method === "integrated_withdraw");
+  expect(withdrawn()).toEqual([]);
+  await it.away();
+  lose();
+  await settle(5000);
+  expect(box().answers.list.map((each) => box().answers.standing(each).at)).toEqual(["unsure"]);
+  it.fake.answerCall("integrated_withdraw", () => null);
+  await it.back();
+  await talk.retry();
+  await settle(60_000);
+  expect(withdrawn()).toHaveLength(1);
+  expect(box().answers.list).toEqual([]);
+  expect(talk.conversation.open[0].answering).toBe(false);
+});
