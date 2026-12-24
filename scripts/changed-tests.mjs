@@ -27,8 +27,9 @@ import { execFileSync } from "node:child_process";
 const base = process.argv[2] ?? "HEAD^1";
 const head = process.argv[3] ?? "HEAD";
 
-/** The crates CI tests, by where their sources live. The account contract
-    is a workspace of its own and CI does not test it. */
+/** The crates whose changed tests CI runs under load, by where their sources
+    live. The account contract is a workspace of its own, which CI tests once
+    in its own job. */
 const CRATES = [
   ["src-tauri/crates/core/", "chord-core"],
   ["src-tauri/crates/link/", "chord-link"],
