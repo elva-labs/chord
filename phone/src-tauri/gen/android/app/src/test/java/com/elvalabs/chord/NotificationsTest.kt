@@ -1,6 +1,7 @@
 package com.elvalabs.chord
 
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -60,6 +61,19 @@ class NotificationsTest {
         assertEquals(0L, again.initialDelay)
         assertEquals(NetworkType.CONNECTED, again.constraints.requiredNetworkType)
         assertNull(wakeId(mapOf("id" to "messages")))
+    }
+
+    // A look that ran while they were off has used up the time it was planned at.
+    @Test fun messagesAreLookedAtOnceNoticesAreAllowedAgain() {
+        fun asked(allowed: Boolean) = mutableMapOf<String, OneTimeWorkRequest>().also { registers(allowed, 30_000, it::put) }
+        assertEquals(setOf("push-now"), asked(false).keys)
+        val asked = asked(true)
+        assertEquals(setOf("push-now", "messages"), asked.keys)
+        val look = asked.getValue("messages").workSpec
+        assertEquals(0L, look.initialDelay)
+        assertEquals(NetworkType.NOT_REQUIRED, look.constraints.requiredNetworkType)
+        assertEquals("messages", look.input.getString("id"))
+        assertEquals("registration", asked.getValue("push-now").workSpec.input.getString("id"))
     }
 
     @Test fun aNoticePostedAnewKeepsTheTimeItGoes() {

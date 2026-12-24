@@ -67,6 +67,23 @@ internal fun messagesRequest(at: Long, now: Long, network: Boolean): OneTimeWork
     return work.build()
 }
 
+private fun registrationRequest(seconds: Long?): OneTimeWorkRequest {
+    val work = OneTimeWorkRequestBuilder<NotificationWorker>()
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .setInputData(Data.Builder().putString("id", "registration").build())
+    if (seconds != null) work.setInitialDelay(refreshDelay(seconds), TimeUnit.SECONDS)
+    return work.build()
+}
+
+/** What is asked for as the app starts and as its permission may have
+    changed. A look at messages does nothing while notices are not allowed
+    and plans no other, so where they are one runs now. It plans the next. */
+internal fun registers(allowed: Boolean, now: Long, enqueue: (String, OneTimeWorkRequest) -> Unit) {
+    enqueue("push-now", registrationRequest(null))
+    if (allowed) enqueue(MESSAGES, messagesRequest(now, now, false))
+}
+
 private const val NOTICE = 312
 private const val MESSAGES = "messages"
 /** The look at those for which the account was not reached. */
@@ -114,17 +131,14 @@ internal object Notifications {
     }
 
     @JvmStatic fun register(context: Context) {
-        schedule(context, null)
+        val app = context.applicationContext
+        registers(Notices(app).eligible(), System.currentTimeMillis()) { name, work -> replace(app, name, work) }
     }
 
-    fun schedule(context: Context, seconds: Long?) {
-        val work = OneTimeWorkRequestBuilder<NotificationWorker>()
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setInputData(Data.Builder().putString("id", "registration").build())
-        if (seconds != null) work.setInitialDelay(refreshDelay(seconds), TimeUnit.SECONDS)
-        val name = if (seconds == null) "push-now" else "push-refresh"
-        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, work.build())
+    fun schedule(context: Context, seconds: Long) = replace(context, "push-refresh", registrationRequest(seconds))
+
+    private fun replace(context: Context, name: String, work: OneTimeWorkRequest) {
+        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, work)
     }
 
     /** Takes away the notices of `withdraw`, and where `times` says so has
@@ -257,9 +271,10 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
     }
 
     /** Shows a notice of a message. Answers whether that is done, which it
-        also is where the user blocks it. */
+        also is where the user blocks its channel. With all notices off it is
+        shown once they are allowed. */
     fun tell(actions: String): Boolean = try {
-        !isStopped && run { notices.deliver(actions); true }
+        !isStopped && notices.eligible() && run { notices.deliver(actions); true }
     } catch (failure: Exception) {
         Log.w("chord-phone", "Android did not take a notice: ${failure.javaClass.name}")
         false
