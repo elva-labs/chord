@@ -1039,7 +1039,8 @@ once why it failed. Automatic can choose another available reviewer
 for the next command. It never moves to another subscription to get
 past a quota. When Automatic loses its last reviewer, Chord says so
 once for the affected account across sessions on that machine. The notice
-can appear again after recovery.
+can appear again after recovery. Review settings opens Harnesses on that
+machine. Dismissing the notice leaves Rules only beside Auto.
 
 Chord leaves the failed reviewer alone in every session for 30 seconds at first
 and twice as long after each further failure, up to 10 minutes. One that is

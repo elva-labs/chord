@@ -78,7 +78,7 @@ An account chooses a login for each harness. Work and Personal can use separate 
 
 ## Permission reviewers
 
-A permission reviewer can be a model on an Ollama or OpenAI-compatible server, or a program of your own, besides a signed-in harness. They are set up for each machine in `settings.json`, with an endpoint's key in the system keychain, and have no tab yet. See [permission reviewers](reference/settings.md#permission-reviewers).
+In Settings, open Harnesses and choose the machine that runs the session. Auto reviewer starts on Rules only. Choose a model to review unfamiliar commands, or choose Automatic. Chord is still evaluating models, so Automatic uses rules alone. The same page lists hosted accounts, endpoints and bridges. See [permission reviewers](reference/settings.md#permission-reviewers).
 
 ## Plugins
 

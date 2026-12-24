@@ -1082,7 +1082,11 @@ Harness-account directory choices sync as one approval-gated change. The receivi
 
 ## Permission reviewers
 
-A permission reviewer is a model that is asked whether an action an agent wants to take may go ahead. Besides the models of a signed-in harness, it can be a model behind an HTTP endpoint, on this machine or elsewhere, or a program of your own, called a bridge. Settings has no tab for these yet: they are entries of `reviewerServices` in `settings.json`, by an id of letters, digits and hyphens, and Chord's core has commands that list, add, change and remove them. The table holds 32 at most.
+A permission reviewer is a model that is asked whether an action an agent wants to take may go ahead. Besides the models of a signed-in harness, it can be a model behind an HTTP endpoint, on this machine or elsewhere, or a program of your own, called a bridge. Open Harnesses in Settings and select this machine or the machine of an open remote project. The list comes from that machine. Refresh reads it again after you sign in or reconnect.
+
+Under Endpoints and bridges, choose Add and enter a name and kind. Give an endpoint its address and optional key, or a bridge its program, arguments and optional model argument. Enter one argument or model id per line. Edit lets you replace a saved key or remove it. The key never appears again.
+
+The endpoints and bridges are entries of `reviewerServices` in `settings.json`, by an id of letters, digits and hyphens. The table holds 32 at most.
 
 ```json
 {
@@ -1114,6 +1118,11 @@ They belong to the machine and do not sync through the Chord account. A session 
 
 ### Choosing a reviewer
 
+Auto reviewer lists models by route and account. Choose Enter a route and model
+to use an exact id missing from a list. For a hosted model, check the account
+and choose Use this model. The status below the picker shows who reviews
+commands now, including why a reviewer is unavailable or paused.
+
 Rules only is the default. Chord asks you about commands the rules cannot
 settle. Automatic (`reviewerAutomatic` set to true) chooses among exact
 models recommended on their particular routes. The recommendation expires
@@ -1129,7 +1138,8 @@ the turn while settings, logins and availability stay the same.
 A reviewer waiting after a failure is unavailable. Reaching a hosted
 quota stops the search for a hosted reviewer.
 
-Hosted accounts start disabled. Enabling one lets it receive the
+Hosted accounts start disabled. Open Hosted accounts for Automatic to enable
+each login and use the arrows to change their order. Enabling one lets it receive the
 [review request](../integrated.md#the-reviewer-in-auto), including the
 command, paths and your latest request. The ordered list `reviewerHosted`
 binds each permission to the route, account and a digest identifying the
