@@ -55,6 +55,8 @@ pub struct Request<'a> {
     pub input: &'a Value,
     pub schema: &'a Value,
     pub deadline: Instant,
+    /// Set once nobody waits for the answer: the reviewer is then ended.
+    pub(crate) cancel: Option<crate::short_lived::Cancel>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -368,6 +370,7 @@ impl Transport for Harnesses<'_> {
             deadline: request.deadline,
             models: &[Cow::Owned(pin.model.clone())],
             exact: true,
+            cancel: request.cancel.clone(),
         };
         if Instant::now() >= ctx.deadline {
             return Err("review timed out".into());
@@ -526,6 +529,7 @@ mod tests {
             input: &json!({}),
             schema: &json!(true),
             deadline: Instant::now() + std::time::Duration::from_secs(60),
+            cancel: None,
         };
         let first = review(&transport, &pin, &request).unwrap();
         assert!(!Path::new(first.answer.as_str().unwrap()).exists());
@@ -572,6 +576,7 @@ mod tests {
             input: &Value::Null,
             schema: &schema,
             deadline: Instant::now() + std::time::Duration::from_secs(60),
+            cancel: None,
         };
         let good = r#"{"choice":"yes"}"#;
         assert_eq!(

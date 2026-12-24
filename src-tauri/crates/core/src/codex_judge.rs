@@ -624,6 +624,7 @@ impl Runner for CodexJudge {
         // Exec echoes the prompt and diagnostics in addition to the answer.
         let run = if ctx.exact {
             ShortLived::review(command, ctx.deadline, true, 64 * 1024)?
+                .cancelled_by(ctx.cancel.clone())
         } else {
             ShortLived::start_with_errors(command, ctx.deadline)?
         };
@@ -761,6 +762,7 @@ printf '%s' "$NOTICE" >&2
             judge.answer(
                 &RunCtx {
                     exact: true,
+                    cancel: None,
                     vars: &vars,
                     home: dir.path(),
                     config_dir: Some(&account),
@@ -983,6 +985,7 @@ printf '%s' "$NOTICE" >&2
             .answer(
                 &RunCtx {
                     exact: false,
+                    cancel: None,
                     vars: &vars,
                     home: dir.path(),
                     config_dir: Some(&account),
@@ -1292,6 +1295,7 @@ read -r line || echo '{"renewed":true}' > auth.json"#,
         ]);
         let ctx = RunCtx {
             exact: false,
+            cancel: None,
             vars: &vars,
             home: &home,
             config_dir: Some(&account),

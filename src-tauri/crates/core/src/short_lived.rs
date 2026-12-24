@@ -13,7 +13,9 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::integrated::kill_tree;
@@ -46,12 +48,20 @@ pub(crate) enum Gone {
     Ended,
 }
 
+/// Set once nobody waits for a read any longer. Every wait of the read then
+/// ends as if its deadline had passed, and its process is killed at once.
+pub(crate) type Cancel = Arc<AtomicBool>;
+
+/// How soon a wait notices that it was cancelled.
+const CANCEL_LOOK: Duration = Duration::from_millis(20);
+
 /// A process started for one read, ended when it is dropped.
 pub(crate) struct ShortLived {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     lines: Receiver<Line>,
     deadline: Instant,
+    cancel: Option<Cancel>,
 }
 
 impl ShortLived {
@@ -130,7 +140,45 @@ impl ShortLived {
             stdin: Some(stdin),
             lines,
             deadline,
+            cancel: None,
         })
+    }
+
+    /// Ends every wait from here on once `cancel` is set.
+    pub(crate) fn cancelled_by(mut self, cancel: Option<Cancel>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// Lets a process kept between reads be waited on for the next one.
+    pub(crate) fn wait_until(&mut self, deadline: Instant, cancel: Option<Cancel>) {
+        self.deadline = deadline;
+        self.cancel = cancel;
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::SeqCst))
+    }
+
+    /// Waits on `from` until `deadline`, or until the read is cancelled.
+    fn hear<T>(&self, from: &Receiver<T>, deadline: Instant) -> Result<T, RecvTimeoutError> {
+        loop {
+            if self.cancelled() {
+                return Err(RecvTimeoutError::Timeout);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let look = if self.cancel.is_some() {
+                left.min(CANCEL_LOOK)
+            } else {
+                left
+            };
+            match from.recv_timeout(look) {
+                Err(RecvTimeoutError::Timeout) if look < left => {}
+                heard => return heard,
+            }
+        }
     }
 
     /// Keeps the pipe open for the next RPC without letting a stalled
@@ -143,13 +191,10 @@ impl ShortLived {
                 let _ = tx.send(stdin);
             }
         });
-        self.stdin = Some(
-            rx.recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
-                .map_err(|error| match error {
-                    RecvTimeoutError::Timeout => Gone::Late,
-                    RecvTimeoutError::Disconnected => Gone::Ended,
-                })?,
-        );
+        self.stdin = Some(self.hear(&rx, self.deadline).map_err(|error| match error {
+            RecvTimeoutError::Timeout => Gone::Late,
+            RecvTimeoutError::Disconnected => Gone::Ended,
+        })?);
         Ok(())
     }
 
@@ -235,8 +280,7 @@ impl ShortLived {
             drop(stdin);
             let _ = wrote.send(done.is_ok());
         });
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        match written.recv_timeout(left) {
+        match self.hear(&written, self.deadline) {
             Ok(true) => Ok(()),
             Ok(false) | Err(RecvTimeoutError::Disconnected) => Err(Gone::Ended),
             Err(RecvTimeoutError::Timeout) => Err(Gone::Late),
@@ -256,10 +300,7 @@ impl ShortLived {
     }
 
     pub(crate) fn next_until(&mut self, deadline: Instant) -> Result<Line, Gone> {
-        let left = deadline
-            .min(self.deadline)
-            .saturating_duration_since(Instant::now());
-        match self.lines.recv_timeout(left) {
+        match self.hear(&self.lines, deadline.min(self.deadline)) {
             Ok(line) => Ok(line),
             Err(RecvTimeoutError::Timeout) => Err(Gone::Late),
             Err(RecvTimeoutError::Disconnected) => Err(Gone::Ended),
@@ -274,6 +315,10 @@ impl Drop for ShortLived {
     /// is reaped, so that its id is still the process's own when it is
     /// signalled.
     fn drop(&mut self) {
+        if self.cancelled() {
+            self.abort();
+            return;
+        }
         self.stdin.take();
         let Some(child) = self.child.take() else {
             return;

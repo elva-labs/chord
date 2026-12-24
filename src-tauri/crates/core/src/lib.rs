@@ -152,6 +152,7 @@ pub mod project;
 pub mod protocol;
 pub mod pty;
 pub mod records;
+pub(crate) mod review_worker;
 pub mod reviewer;
 mod trust;
 pub use chord_link::relay;
@@ -231,5 +232,6 @@ mod history_paging_tests;
 mod history_read_cache;
 
 pub mod command_effects;
+pub(crate) mod command_review;
 #[cfg(test)]
 mod history_subagent_paging_tests;

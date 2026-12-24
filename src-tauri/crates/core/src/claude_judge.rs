@@ -203,6 +203,7 @@ impl Runner for ClaudeCodeJudge {
         }
         let mut run = if ctx.exact {
             ShortLived::review(command, ctx.deadline, false, crate::reviewer::REPLY_BYTES)?
+                .cancelled_by(ctx.cancel.clone())
         } else {
             ShortLived::start(command, ctx.deadline, |_| None)?
         };
@@ -335,6 +336,7 @@ mod tests {
     ) -> RunCtx<'a> {
         RunCtx {
             exact: false,
+            cancel: None,
             vars,
             home: folder,
             config_dir: None,

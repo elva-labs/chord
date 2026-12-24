@@ -63,6 +63,7 @@ reply {"jsonrpc":"2.0","id":@ID@,"result":{"stopReason":"end_turn","usage":{"tot
                 input: &json!({"command":"evidence"}),
                 schema: &json!({}),
                 deadline: deadline(),
+                cancel: None,
             },
         );
         (result, fs::read_to_string(dir.join("stdin")).unwrap())
@@ -233,6 +234,7 @@ esac
                 input: &json!({"command":"evidence"}),
                 schema: &json!({"type":"object"}),
                 deadline: deadline(),
+                cancel: None,
             },
         )
         .unwrap();
@@ -270,6 +272,7 @@ esac
                     input: &json!({"command":"evidence"}),
                     schema: &json!({}),
                     deadline: deadline(),
+                    cancel: None,
                 },
             );
             if policy == "policy words" {
