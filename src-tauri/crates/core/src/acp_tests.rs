@@ -3043,6 +3043,34 @@ mod overlap_tests {
     }
 
     #[test]
+    fn a_subagent_s_input_past_the_bounds_cannot_be_approved() {
+        let root = crate::scratch::Scratch::new("child-bounds");
+        for (calls, length) in [(5000, 1), (20, 1 << 20)] {
+            let mut d = permission_driver(&root, Some(AskFirst));
+            let text = "x".repeat(length);
+            for id in 0..calls {
+                child_update(
+                    &mut d,
+                    "child",
+                    json!({"sessionUpdate":"tool_call","toolCallId":id.to_string(),"kind":"other","rawInput":{"text":text}}),
+                );
+            }
+            for (id, kept) in [(0, true), (calls - 1, false)] {
+                let out = child_ask(
+                    &mut d,
+                    "child",
+                    json!({"toolCallId":id.to_string(),"kind":"other"}),
+                );
+                assert_eq!(shown(&out).get("text").is_some(), kept, "{id}");
+                let key = card(&d);
+                let said = d.answer(&key, Choice::Allow, None);
+                assert_eq!(said.is_ok(), kept, "{id} {said:?}");
+                d.asked.clear();
+            }
+        }
+    }
+
+    #[test]
     fn a_subagent_s_added_details_replace_its_card() {
         let root = crate::scratch::Scratch::new("child-details");
         for mode in [AskFirst, Auto, AllowInProject] {
