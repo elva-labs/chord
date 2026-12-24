@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import { core, type ReviewerChoice, type ReviewerPin, type ReviewerRoute } from "$lib/core";
-  import { Reviewers, accountChange, accountReason, current, enabled, loginName, modelPin, sameLogin } from "$lib/reviewers.svelte";
+  import { core, type ReviewerChoice, type ReviewerPin } from "$lib/core";
+  import { Reviewers, accountChange, current, hostedAccounts, type HostedAccount, loginName, modelPin, sameLogin } from "$lib/reviewers.svelte";
   import Switch from "./Switch.svelte";
   import ReviewerServices from "./ReviewerServices.svelte";
 
@@ -10,13 +10,17 @@
   onMount(() => { void page.refresh(); });
 
   let picker = $state<HTMLSelectElement>();
-  let status = $derived(page.status);
+  let status = $derived(page.status?.pending ? null : page.status);
+  $effect(() => {
+    if (!page.status?.pending || page.busy || page.readError) return;
+    const retry = setTimeout(() => void page.refresh(), 1000);
+    return () => clearTimeout(retry);
+  });
   let routes = $derived(status?.routes ?? []);
   let now = $derived(status && current(status));
   let choice = $derived(status?.choice);
-  let hosted = $derived([...enabled(routes), ...routes.filter(r => r.order === null && !r.local)]);
-  // Never send a partial list when a host cannot return a saved grant.
-  let accountsBlocked = $derived(page.busy || !!page.readError || hosted.some(r => r.order !== null && !r.grant));
+  let hosted = $derived(status && !page.unsupported ? hostedAccounts(status) : []);
+  let accountsBlocked = $derived(page.busy || !!page.readError);
   let manual = $state(false);
   let routeId = $state("");
   let model = $state("");
@@ -62,8 +66,9 @@
     }
   }
 
-  async function account(route: ReviewerRoute, move: "toggle" | number, button?: HTMLButtonElement) {
-    const change = accountChange(routes, route, move);
+  async function account(route: HostedAccount, move: "toggle" | number, button?: HTMLButtonElement) {
+    if (!status || accountsBlocked) return;
+    const change = accountChange(status.hosted, route, move);
     const focused = button ?? document.activeElement;
     const toggle = focused?.closest(".account")?.querySelector<HTMLButtonElement>('[role="switch"]');
     await page.refresh(() => core().reviewerConfigure(project, change));
@@ -129,7 +134,7 @@
     <div class="state" role="status" data-testid="reviewer-state">
       <div class="line">
         <strong><i class:active={now?.active}></i>{now ? now.active ? now.name : "Rules only" : "Checking reviewers…"}</strong>
-        <span>{now?.active ? now.local ? "Local · No account usage" : "Uses quota" : "No model calls"}</span>
+        {#if now}<span>{now.active ? now.local ? "Local · No account usage" : "Uses quota" : "No model calls"}</span>{/if}
       </div>
       <p>{now?.detail ?? ""}</p>
     </div>
@@ -146,20 +151,20 @@
         <summary>Hosted accounts for Automatic</summary>
         <p id="hosted-info">Enabled accounts can receive commands, paths and your latest request when no recommended local model is available.</p>
         {#each hosted as route, index (id(route))}
-          {@const why = accountReason(route)}
+          {@const why = route.reason}
           {@const description = "reviewer-reason-" + index}
           <div class="line account">
-            <span class="s-name">{loginName(route)}
+            <span class="s-name">{route.label}
               {#if why}<small id={description}>{why}</small>{/if}
             </span>
             {#if route.order !== null}
               {#each [-1, 1] as step}
-                <button class="s-btn" aria-label="Move {loginName(route)} {step < 0 ? 'up' : 'down'}"
+                <button class="s-btn" aria-label="Move {route.label} {step < 0 ? 'up' : 'down'}"
                   disabled={accountsBlocked || hosted[index + step]?.order == null}
                   onclick={e => account(route, step, e.currentTarget)}>{step < 0 ? "↑" : "↓"}</button>
               {/each}
             {/if}
-            <Switch label={loginName(route)} describedby={why ? description + " hosted-info" : "hosted-info"} on={route.order !== null}
+            <Switch label={route.label} describedby={why ? description + " hosted-info" : "hosted-info"} on={route.order !== null}
               disabled={!route.grant || accountsBlocked} onchange={() => account(route, "toggle")} />
           </div>
         {:else}<p>No hosted accounts found.</p>{/each}

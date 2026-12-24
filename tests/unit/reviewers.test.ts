@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { Core, ReviewerRoute, ReviewerStatus } from "$lib/core";
-import { accountChange, accountReason, checkOutage, current, modelPin, reviewerOutages, Reviewers } from "$lib/reviewers.svelte";
+import { accountChange, hostedAccounts, checkOutage, current, modelPin, reviewerOutages, Reviewers } from "$lib/reviewers.svelte";
 
 const route: ReviewerRoute = {
   route: "service:lab", name: "Lab", account: null, models: ["small"], binding: "version",
@@ -8,7 +8,7 @@ const route: ReviewerRoute = {
   grant: { route: "service:lab", account: null, identity: "login" }, order: 0, limited: [],
 };
 const status: ReviewerStatus = {
-  supported: true, routes: [route], choice: { kind: "pinned", pin: modelPin(route, "manual") },
+  supported: true, pending: false, hosted: [], inactive: [], routes: [route], choice: { kind: "pinned", pin: modelPin(route, "manual") },
   automatic: { pin: null, reason: "No model is recommended yet." }, outage: null,
 };
 
@@ -29,19 +29,21 @@ it.each([["signedOut", "enter its key"], ["limited", "limit"], ["offline", "Reco
 );
 
 it("orders the exact enabled login identities and leaves other accounts off", () => {
-  const other = { ...route, order: 1, grant: { ...route.grant!, identity: "other" } };
-  const routes = [other, { ...route, order: null }, route];
-  const hosted_before = [route.grant, other.grant];
-  expect(accountChange(routes, other, -1)).toEqual({ hosted_before, hosted: [other.grant, route.grant] });
-  expect(accountChange(routes, route, "toggle")).toEqual({ hosted_before, hosted: [other.grant] });
+  const other = { route: "build", account: "Work", identity: "other" };
+  const hosted = [other, route.grant!];
+  const rows = hostedAccounts({ ...status, hosted, inactive: [other] });
+  expect(rows[0]).toMatchObject({ label: "build · Work", order: 0 });
+  expect(rows[0].reason).toContain("On, but not in use.");
+  expect(accountChange(hosted, rows[1], -1)).toEqual({ hosted_before: hosted, hosted: [route.grant, other] });
+  expect(accountChange(hosted, rows[1], "toggle")).toEqual({ hosted_before: hosted, hosted: [other] });
 });
 
 it("keeps an inactive login in both lists when another is enabled", () => {
-  const saved = { ...route, inactive: "Cannot check this login." };
-  const off = { ...route, order: null, grant: { ...route.grant!, identity: "other" } };
-  expect(accountReason(saved)).toContain("On, but not in use. Cannot check this login.");
-  expect(accountChange([off, saved], off, "toggle")).toEqual({
-    hosted_before: [saved.grant], hosted: [saved.grant, off.grant],
+  const saved = { route: "missing", account: null, identity: "previous" };
+  const hosted = [saved];
+  const rows = hostedAccounts({ ...status, hosted, inactive: hosted, routes: [{ ...route, order: null }] });
+  expect(accountChange(hosted, rows[1], "toggle")).toEqual({
+    hosted_before: [saved], hosted: [saved, route.grant],
   });
 });
 

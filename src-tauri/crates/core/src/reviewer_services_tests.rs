@@ -1185,6 +1185,9 @@ fn automatic_consent_is_for_one_machine_and_one_version_of_the_endpoint() {
     .contains("again"));
     call(&here, "reviewer_configure", enable.clone()).unwrap();
     assert_eq!(enabled["routes"][0]["order"], 0);
+    assert_eq!(enabled["hosted"], json!([grant]));
+    assert_eq!(enabled["inactive"], json!([]));
+    assert_eq!(enabled["pending"], false);
     assert!(enabled["automatic"]["pin"].is_null());
     assert!(!enabled.to_string().contains(KEY));
     call(

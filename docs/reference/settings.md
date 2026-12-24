@@ -1150,7 +1150,10 @@ command, paths and your latest request. The ordered list `reviewerHosted`
 binds each permission to the route, account and a digest identifying the
 login. Removing an account or changing the login removes its permission.
 When Chord cannot check who is signed in, the switch stays on and the
-account shows why it is not in use. Refresh checks the login again.
+account shows why it is not in use. You can still move it or turn it off
+even when its route is missing. Refresh checks the login again.
+While Chord checks the list of reviewers, Settings shows “Checking reviewers…”
+and waits for the list before offering a choice.
 When the permissions have changed elsewhere, Chord shows the current list
 and waits for you to choose again.
 The choice and permissions stay on the machine that runs the session.

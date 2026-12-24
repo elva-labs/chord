@@ -3534,7 +3534,7 @@ describe("a session read again when its machine is back", () => {
     const seam = window.__CHORD_CORE__!;
     let recovered = false;
     const read = vi.fn(async () => ({
-      supported: true as const, routes: [], choice: { kind: "automatic" as const },
+      supported: true as const, routes: [], pending: false, hosted: [], inactive: [], choice: { kind: "automatic" as const },
       automatic: { pin: recovered ? pin : null, reason: "Unavailable" }, outage: recovered ? null : pin,
     }));
     seam.reviewerStatus = read;

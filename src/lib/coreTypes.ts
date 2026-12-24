@@ -4504,8 +4504,6 @@ export interface ReviewerRoute extends ReviewerContext {
   failure: string | null;
   recommended: string[];
   grant: ReviewerGrant | null;
-  /** A saved login Chord cannot currently verify. */
-  inactive?: string | null;
   order: number | null;
   limited: string[];
 }
@@ -4515,6 +4513,9 @@ export interface ReviewerStatus {
   supported: true;
   choice: ReviewerChoice;
   routes: ReviewerRoute[];
+  hosted: ReviewerGrant[];
+  inactive: ReviewerGrant[];
+  pending: boolean;
   automatic: { pin: ReviewerPin | null; reason: string };
   outage: ReviewerPin | null;
   pause?: { failure: string; reason: string } | null;

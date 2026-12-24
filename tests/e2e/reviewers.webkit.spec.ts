@@ -33,7 +33,7 @@ async function open(page: Page, appearance = "light", look = "modern", projects 
           local: false, models: service?.models ?? ["small"], localModels: [], grant, recommended: [],
           order: position < 0 ? null : position, limited: [], failure: null, unavailable: null };
       };
-      return { supported: true, choice: choices.get(project) ?? { kind: "automatic" },
+      return { supported: true, hosted: grants.get(project) ?? [], inactive: [], pending: false, pause: null, choice: choices.get(project) ?? { kind: "automatic" },
         routes: project.startsWith("chord://") ? [route("Build", "Remote")] :
           [route("OpenCode", "Work"), route("OpenCode", "Personal"), ...services.map(s => route(s.name, null, s))],
         automatic: { pin: null, reason: "No model is recommended yet." },
@@ -47,7 +47,7 @@ async function open(page: Page, appearance = "light", look = "modern", projects 
       }
       else {
         if (JSON.stringify(change.hosted_before) !== JSON.stringify(grants.get(project) ?? []))
-          throw "Reviewer accounts changed. Choose again.";
+          throw "The hosted accounts changed. Look again before saving.";
         grants.set(project, change.hosted);
       }
     };
@@ -226,14 +226,20 @@ test("a stale grant change reloads once and keeps an inactive login on until the
     await core.reviewerConfigure("", { hosted_before: [], hosted: [status.routes[0].grant!] });
     core.reviewerStatus = async project => {
       const current = await read(project);
-      if (current.supported) current.routes[0].inactive = "The keychain is locked.";
+      if (current.supported) {
+        const work = current.routes[0];
+        work.grant = null;
+        work.order = null;
+        work.unavailable = "The keychain is locked.";
+        current.inactive = current.hosted.filter(g => g.account === "Work");
+      }
       return current;
     };
   });
 
   await personal.click();
   const alert = page.getByTestId("reviewer").getByRole("alert");
-  await expect(alert).toHaveText("Reviewer accounts changed. Choose again.");
+  await expect(alert).toHaveText("The hosted accounts changed. Look again before saving.");
   await expect(work).toBeChecked();
   await expect.poll(() => work.evaluate(button => {
     const track = button.getBoundingClientRect();
@@ -326,3 +332,66 @@ for (const appearance of ["light", "dark"]) {
     await picture("older-remote");
   });
 }
+
+test("keeps a missing route on and ordered when changing another account", async ({ page, browserName }) => {
+  await open(page, "dark");
+  await page.evaluate(async () => {
+    const core = window.__CHORD_CORE__!;
+    const read = core.reviewerStatus;
+    const initial = await read("");
+    if (!initial.supported) throw new Error("Missing reviewer fixture");
+    await core.reviewerConfigure("", { hosted_before: [], hosted: [initial.routes[0].grant!] });
+    core.reviewerStatus = async project => {
+      const current = await read(project);
+      if (current.supported) {
+        current.routes = current.routes.filter(r => r.account !== "Work");
+        current.inactive = current.hosted.filter(g => g.account === "Work");
+      }
+      return current;
+    };
+  });
+  await settings(page);
+  const accounts = page.getByTestId("reviewer-accounts");
+  await accounts.locator("summary").click();
+  const work = accounts.getByRole("switch", { name: "opencode · Work" });
+  const personal = accounts.getByRole("switch", { name: "OpenCode · Personal" });
+  await expect(work).toBeChecked();
+  await expect(work).toHaveAccessibleDescription(/On, but not in use.*check who is signed in/);
+  await personal.click();
+  await expect(personal).toBeChecked();
+  await expect(work).toBeChecked();
+  await accounts.getByRole("button", { name: "Move opencode · Work down" }).click();
+  await expect(accounts.getByRole("switch").last()).toHaveAccessibleName("opencode · Work");
+  if (process.env.CHORD_SHOTS) await page.getByTestId("settings").screenshot({
+    animations: "disabled", scale: "css", path: `${process.env.CHORD_SHOTS}/${browserName}-missing.png`,
+  });
+  await work.click();
+  await expect(work).toHaveCount(0);
+  await expect(personal).toBeChecked();
+});
+
+test("a pending catalogue shows checking until the saved reviewer is found", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const core = window.__CHORD_CORE__!;
+    const read = core.reviewerStatus;
+    let pending = true;
+    Object.assign(window, { finishCatalogue: () => { pending = false; } });
+    core.reviewerStatus = async project => {
+      const status = await read(project);
+      if (status.supported) {
+        status.choice = { kind: "pinned", pin: { route: "opencode", account: "Work", model: "small" } };
+        status.pending = pending;
+        if (pending) status.routes = [];
+      }
+      return status;
+    };
+  });
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.getByTestId("settings-tab-harnesses").click();
+  const state = page.getByTestId("reviewer-state");
+  await expect(page.getByTestId("reviewer")).toHaveAttribute("aria-busy", "false");
+  await expect(state).toHaveText("Checking reviewers…");
+  await page.evaluate("window.finishCatalogue()");
+  await expect(state).toContainText("OpenCode · Work · small");
+});

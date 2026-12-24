@@ -15,7 +15,7 @@ async function readStatus(project: string) {
   reads.set(host, ticket);
   try {
     const status = await core().reviewerStatus(project);
-    if (reads.get(host) === ticket) {
+    if (reads.get(host) === ticket && !(status.supported && status.pending)) {
       if (status.supported && status.choice.kind === "automatic" && status.outage)
         reviewerOutages.set(host, status.outage);
       else reviewerOutages.delete(host);
@@ -38,7 +38,7 @@ export function sameLogin(a: ReviewerContext, b: ReviewerContext) {
   return a.route === b.route && a.account === b.account;
 }
 
-export function loginName(r: ReviewerRoute) {
+export function loginName(r: ReviewerContext & { name: string }) {
   return r.name + (r.account ? " · " + r.account : r.route.startsWith("service:") ? "" : " · Default");
 }
 
@@ -46,26 +46,41 @@ export function modelPin(r: ReviewerRoute, model: string): ReviewerPin {
   return { route: r.route, account: r.account, binding: r.binding, model };
 }
 
-export function enabled(routes: ReviewerRoute[]) {
-  return routes.filter(r => r.order !== null).sort((a, b) => a.order! - b.order!);
+export interface HostedAccount extends ReviewerContext {
+  label: string;
+  grant: ReviewerGrant | null;
+  order: number | null;
+  reason: string;
 }
 
-export function accountReason(route: ReviewerRoute) {
-  if (route.order !== null && (route.inactive || !route.grant || route.unavailable)) {
-    const why = route.inactive || route.unavailable || "Chord can’t check who is signed in. Refresh to check again.";
-    return "On, but not in use. " + why;
-  }
-  return !route.grant ? route.unavailable ?? "Sign in and refresh." : "";
+// A saved grant can outlive the route listing. Discovery supplies names,
+// never the list to replace when the user changes a permission.
+export function hostedAccounts({ hosted, inactive, routes }: ReviewerStatus): HostedAccount[] {
+  const saved = hosted.map((grant, order) => {
+    const route = routes.find(r => sameLogin(r, grant));
+    const unconfirmed = inactive.some(g => sameLogin(g, grant) && g.identity === grant.identity);
+    const why = route?.unavailable || (unconfirmed || !route
+      ? "Chord can’t check who is signed in. Refresh to check again." : "");
+    return {
+      route: grant.route, account: grant.account, grant, order,
+      label: loginName(route ?? { ...grant, name: grant.route }),
+      reason: why ? "On, but not in use. " + why : "",
+    };
+  });
+  const off = routes.filter(r => !r.local && !hosted.some(g => sameLogin(g, r))).map(r => ({
+    route: r.route, account: r.account, label: loginName(r), grant: r.grant, order: null,
+    reason: r.grant ? "" : r.unavailable ?? "Sign in and refresh.",
+  }));
+  return [...saved, ...off];
 }
 
-export function accountChange(routes: ReviewerRoute[], route: ReviewerRoute, move: "toggle" | number) {
-  const list = enabled(routes);
-  const hosted_before: ReviewerGrant[] = list.map(r => r.grant!);
-  const index = list.indexOf(route);
-  if (index >= 0) list.splice(index, 1);
-  if (move !== "toggle") list.splice(index + move, 0, route);
-  else if (index < 0) list.push(route);
-  return { hosted_before, hosted: list.map(r => r.grant!) };
+export function accountChange(before: ReviewerGrant[], row: HostedAccount, move: "toggle" | number) {
+  const hosted = before.slice();
+  if (row.order !== null) {
+    const [grant] = hosted.splice(row.order, 1);
+    if (move !== "toggle") hosted.splice(row.order + move, 0, grant);
+  } else if (row.grant) hosted.push(row.grant);
+  return { hosted_before: before, hosted };
 }
 
 export function current(status: ReviewerStatus) {
@@ -118,7 +133,7 @@ export class Reviewers {
     }
     try {
       const status = await readStatus(this.project);
-      this.unsupported = !status.supported;
+      this.unsupported = !status.supported || !status.hosted || !status.inactive;
       if (status.supported) {
         this.status = status;
         this.services = await core().reviewerServices(this.project);
