@@ -509,6 +509,27 @@ fn a_message_taken_back_while_its_text_is_read_is_not_told() {
 }
 
 #[test]
+fn what_the_page_saved_counts_also_where_it_could_not_be_noted() {
+    let phone = Phone::with("not-sent-unnoted", &[message(M1, json!({}))]);
+    let takes_back = |phone: &Phone| {
+        phone.words.replace(words(&[back(M1)]));
+    };
+    phone.in_says.replace(Some(Box::new(takes_back)));
+    assert!(phone.look(OUT).is_empty());
+    assert_eq!(phone.withdrawn(), [id(M1)]);
+}
+
+#[test]
+fn what_its_computer_says_while_the_account_is_asked_is_told() {
+    let phone = Phone::with("not-sent-heard-asked", &[message(M1, json!({}))]);
+    phone.stand(M1, MessageState::Taken, None);
+    let hears = |phone: &Phone| assert!(phone.hear(M1, Why::Refused));
+    phone.in_stands.replace(Some(Box::new(hears)));
+    phone.look(OUT);
+    assert_eq!(phone.look(OUT + 1), [REFUSED]);
+}
+
+#[test]
 fn a_message_sent_while_a_look_is_under_way_is_looked_at_in_its_time() {
     let phone = Phone::with("not-sent-newer", &[message(M1, json!({}))]);
     let sends = |phone: &Phone| {
@@ -648,11 +669,14 @@ fn nothing_is_told_once_the_phone_leaves_the_account_during_a_look() {
 }
 
 #[test]
-fn the_next_account_has_the_system_asked_anew() {
+fn the_next_account_has_the_system_asked_anew_and_the_last_reads_none_of_it() {
     let mut phone = Phone::with("not-sent-next", &[message(M1, json!({}))]);
     let planned = phone.plans.borrow().len();
     phone.folder.clear().unwrap();
-    phone.told = Told::of(Arc::clone(&phone.folder), phone.folder.life());
-    phone.save(&[message(M2, json!({}))]);
+    let next = Told::of(Arc::clone(&phone.folder), phone.folder.life());
+    let left = std::mem::replace(&mut phone.told, next);
+    phone.save(&[message(M1, json!({}))]);
     assert_eq!(phone.plans.borrow().len(), planned + 1);
+    assert_eq!(phone.look(OUT), [WAITED]);
+    assert!(phone.told.told(&id(M1)) && !left.told(&id(M1)));
 }

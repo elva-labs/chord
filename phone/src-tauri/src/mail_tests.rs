@@ -711,6 +711,5 @@ fn a_message_goes_on_only_so_often_and_with_all_its_images() {
     };
     assert_eq!(onward(json!({ "hops": 4 })), json!("collects"));
     assert_eq!(onward(json!({ "hops": 5 })), json!("collects-none"));
-    let missing = json!({ "images": true, "missing": true });
-    assert_eq!(onward(missing), json!("collects-none"));
+    assert_eq!(onward(json!({ "missing": true })), json!("collects-none"));
 }
