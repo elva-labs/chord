@@ -1,15 +1,20 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, expect, test, vi } from "vitest";
 import { dropsAt, forgotten, ranOut, runsOut } from "../../src/waits";
+
+/** A zone whose clocks change, set before the code under test makes its
+    formatter of times, which keeps the zone it began with. */
+const zone = vi.hoisted(() => {
+  const before = process.env.TZ;
+  process.env.TZ = "Europe/Stockholm";
+  return before;
+});
+afterAll(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
 
 const HOUR = 60 * 60_000;
 const DAY = 24 * HOUR;
 /** A Wednesday, by the clock where the phone is. */
 const WROTE = new Date(2026, 11, 23, 14, 20).getTime();
 const time = (at: number) => new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" }).format(at);
-
-let zone: string | undefined;
-beforeEach(() => { zone = process.env.TZ; });
-afterEach(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; vi.unstubAllGlobals(); });
 
 test("what waits says nothing for a day, then when it is dropped, until three days after it was written", () => {
   const waiting = { at: WROTE };
@@ -47,11 +52,10 @@ test("the account may have forgotten one only a month after it was written", () 
 });
 
 test.each([
-  // Clocks go forward in the night to Sunday 29 March, and back on 25 October.
+  // Clocks go forward in the night to Sunday 28 March, and back on 25 October.
   ["2027-03-27T00:30:00+01:00", "2027-03-30T01:30:00+02:00", "2027-03-29T00:10:00+02:00"],
   ["2026-10-24T00:30:00+02:00", "2026-10-26T23:30:00+01:00", "2026-10-25T23:50:00+01:00"],
 ])("three days across a change of the clocks are 72 hours, and tomorrow is by the calendar: %s", (wrote, drops, dayBefore) => {
-  process.env.TZ = "Europe/Stockholm";
   const waiting = { at: Date.parse(wrote) };
   expect(runsOut(waiting)).toBe(Date.parse(drops));
   expect(dropsAt(waiting, Date.parse(dayBefore))).toBe(`tomorrow at ${time(Date.parse(drops))}`);
