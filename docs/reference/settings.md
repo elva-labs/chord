@@ -1112,7 +1112,7 @@ A permission reviewer is a model that is asked whether an action an agent wants 
 
 They belong to the machine and do not sync through the Chord account. A session on another machine is reviewed by that machine's own reviewers, and the same commands change them there.
 
-The reviewer in use is `reviewer`, with a `route`, an `account` and a `model`. The route is `service:` and the entry's id, such as `service:ollama`, and the account is null for all of these. Chord never takes another model, reviewer or account in place of the one chosen. One that names an entry that was removed stays, and reviews nothing.
+The reviewer in use is `reviewer`, with a `route`, an `account`, a `model` and a `binding`. The route is `service:` and the entry's id, such as `service:ollama`, and the account is null for all of these. The binding is a digest of what was chosen: the kind and address of an endpoint and which key it has, or a bridge's program, `args` and `modelArg`. It comes with the route when Chord lists the reviewers, so a reviewer is chosen through the commands rather than by hand. Once any of that changes, a new key included, the choice stays but reviews nothing until you choose again. A new name or other `models` change nothing. Chord never takes another model, reviewer or account in place of the one chosen. One that names an entry that was removed stays, and reviews nothing.
 
 ### Endpoints
 
@@ -1120,13 +1120,15 @@ The reviewer in use is `reviewer`, with a `route`, an `account` and a `model`. T
 
 Chord asks the server for its models. A server that lists none, or not all, has them named in `models`; a model that is in neither list can still be chosen. Choose the id the server answers with. Some servers take a short name and answer with a dated one, and that is refused as another model.
 
-Plain http is for this machine only, by `localhost` or a loopback address. `"plainHttp": true` in an entry lets it go to another host, where anyone on the way can read the review and the key. Redirects are not followed.
+Plain http is for this machine only, by `localhost` or a loopback address. `"plainHttp": true` in an entry lets it go to another host, where anyone on the way can read the review and the key, and can change the verdict. Redirects are not followed.
 
-A key is given through the commands and is kept in the system keychain, with the scheme, host and port it was given for. The settings hold only the name of the keychain item, in `key`. The key is sent to that address and no other: once `url` names another, the endpoint counts as signed out until the key is given again. A key written into the settings is not used, and the entry says so. The app and a daemon or `chord-remote` on the same machine keep their keys apart, so an endpoint used by both has its key given in each. Where the keychain cannot be used, as in a remote login with no desktop, `chord-remote` keeps the key in a file under `~/.chord` that only you can read.
+A key is given through the commands and is kept in the system keychain, with the scheme, host and port it was given for. The settings hold only the name of the keychain item, in `key` for the app's and `remoteKey` for that of a daemon or `chord-remote`. A new key is a new item, and the old one is deleted once the settings are saved. If the keychain does not delete it, the change stands and the error names the item that is left, for you to delete by hand. The key is sent to that address and no other: once `url` names another, the endpoint counts as signed out until the key is given again. A key written into the settings by hand is not used: the entry is refused, and stays in the file as written, but what it holds is not shown or sent to a window or another machine. The app and a daemon or `chord-remote` on the same machine keep their keys apart, so an endpoint used by both has its key given in each, and counts as signed out where it was not. Each also deletes only its own: removing the key or the endpoint in one leaves the other's key in the keychain, so remove the key in both before removing the endpoint. Where the keychain cannot be used, as in a remote login with no desktop, `chord-remote` keeps the key in a file under `~/.chord` that only you can read.
+
+An answer counts only when it is whole: status 200 with a JSON body that holds no `error`, one message from the assistant, and `stop` as the reason it ended. The body of an `openai` endpoint also says `chat.completion` as its `object`, and that of an `ollama` one that it is `done`. Where any of this is missing, the answer is `malformed`.
 
 ### What counts as local
 
-A model counts as local only where Chord has established that it runs on this machine: the endpoint is an `ollama` one on a loopback address, nothing but Ollama itself listens on that port, and Ollama does not say that it hands the model on to a server elsewhere. A proxy on a loopback address is not enough. Every `openai` endpoint and every bridge counts as hosted, also where it is on this machine, since nothing tells where its models run.
+A model counts as local only where Chord has established that it runs on this machine: the endpoint is an `ollama` one on a loopback address, nothing but Ollama itself listens on that port, and Ollama does not say, in any entry it lists for the model, that it hands it on to a server elsewhere. A proxy on a loopback address is not enough. Every `openai` endpoint and every bridge counts as hosted, also where it is on this machine, since nothing tells where its models run.
 
 ### A bridge
 
@@ -1153,22 +1155,23 @@ It writes one JSON object of 8,192 bytes at most on its standard output, and not
 
 What it writes on its standard error is dropped. At the deadline, and when it ends, everything it started is ended with it. On macOS and Linux a process that starts a session of its own, clears its environment and outlives the process that started it can be missed.
 
-A bridge is not started from the folder of a project Chord knows, nor when an argument is the path of a file in one, and on Windows not through a batch file.
+A bridge is not started from the folder of a project Chord knows, nor when an argument, `modelArg` or the model is the path of a file in one, and on Windows not through a batch file.
 
 ### When a reviewer does not answer
 
 A review without an answer says which of these it was, and you are asked instead:
 
-| Failure        | What happened                                                     |
-| -------------- | ----------------------------------------------------------------- |
-| `offline`      | Nothing answers at the address, or the server is not serving      |
-| `signedOut`    | The key is missing, was refused, or was given for another address |
-| `unknownModel` | The reviewer does not have the model                              |
-| `anotherModel` | Another model than the chosen one answered                        |
-| `timedOut`     | There was no answer in time                                       |
-| `malformed`    | The answer is not in the shape asked for, or is too long          |
-| `limited`      | A rate or a quota is used up                                      |
-| `unavailable`  | Anything else, which the reason tells                             |
+| Failure        | What happened                                                              |
+| -------------- | -------------------------------------------------------------------------- |
+| `offline`      | Nothing answers at the address, or the server is not serving               |
+| `signedOut`    | The key is missing, was refused, or was given for another address          |
+| `unknownModel` | The reviewer does not have the model                                       |
+| `anotherModel` | Another model than the chosen one answered                                 |
+| `changed`      | The endpoint or bridge is not what it was when it was chosen; choose again |
+| `timedOut`     | There was no answer in time                                                |
+| `malformed`    | The answer is not in the shape asked for, or is too long                   |
+| `limited`      | A rate or a quota is used up                                               |
+| `unavailable`  | Anything else, which the reason tells                                      |
 
 The reason is in Chord's words. It never quotes what a server or a bridge wrote, nor a key.
 
