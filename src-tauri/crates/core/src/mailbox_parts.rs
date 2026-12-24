@@ -69,7 +69,6 @@ impl Mailbox {
                 Read::Not(why) => return Ok(why),
             }
         }
-        lock(&self.lost).remove(&row.message);
         kept_images(taken, opened, &row.message, (id, from), content)
     }
 
@@ -89,6 +88,7 @@ impl Mailbox {
         };
         Read::Not(match fetched {
             Ok(Some(Fetched::Part(sealed))) => {
+                lock(&self.lost).remove(&(message.to_string(), kept.number));
                 match taken.keep_part(message, kept.number, &sealed) {
                     Ok(()) => return Read::Here,
                     Err(error) => {
@@ -100,7 +100,7 @@ impl Mailbox {
             Ok(Some(Fetched::Altered)) => Images::Unreadable,
             Ok(Some(Fetched::Missing)) => {
                 let since = *lock(&self.lost)
-                    .entry(message.into())
+                    .entry((message.into(), kept.number))
                     .or_insert_with(Instant::now);
                 match MISSING.checked_sub(since.elapsed()) {
                     Some(left) if !left.is_zero() => Images::Wait(left),

@@ -378,7 +378,7 @@ impl Opened for Open {
         if held.letter.written != written {
             return Ok(Claimed::Ended);
         }
-        if held.stands == Stands::Waiting {
+        if matches!(held.stands, Stands::Waiting | Stands::Arriving) {
             held.stands = Stands::Taken;
         }
         let claimed = if held.stands == Stands::Taken {
@@ -2739,17 +2739,115 @@ fn a_message_with_images_leaves_with_its_session_only_where_it_is_this_machines(
     assert_eq!(hidden.stands, Stands::Waiting);
 }
 
+/// The images of a message that comes directly.
+fn pictures() -> Vec<Image> {
+    let image = |data: &str| Image {
+        media_type: "image/png".into(),
+        data: data.into(),
+        at: None,
+        picture: None,
+    };
+    vec![image("b25lIGltYWdl"), image("YW5vdGhlcg==")]
+}
+
+/// Sends `message` directly with [`pictures`].
+fn direct_images(core: &Core, id: &str, message: &str, signed: &Signed) -> Result<(), String> {
+    let written = Some(signed.written * 1_000);
+    crate::caller::from_device(Some(PHONE.to_string()), || {
+        acting(phone(), || {
+            core.integrated_take_in(
+                id,
+                message,
+                "Look at this",
+                &pictures(),
+                &[],
+                None,
+                written,
+                Some(signed),
+                None,
+            )
+        })
+    })
+}
+
 #[test]
 fn a_message_with_images_that_came_directly_too_is_claimed_without_reading_them() {
-    let place = Place::new("mail-images-both");
+    for stands in [Stands::Waiting, Stands::Arriving] {
+        let place = Place::new(&format!("mail-images-both-{stands:?}"));
+        let account = Account::new();
+        let core = collecting(&place, &account);
+        let run = start(&core);
+        let signed = account.deposit_images(M1, None, TWO);
+        account.now().held[0].stands = stands;
+        direct_images(&core, &run, M1, &signed).unwrap();
+        assert_eq!(account.stands(M1), Some(Stands::Taken), "{stands:?}");
+        visit(&core);
+        assert!(account.now().read.is_empty());
+        assert_eq!(place.given(1).len(), 1);
+        end(core);
+    }
+}
+
+#[test]
+fn a_message_with_images_that_came_to_its_end_in_the_account_goes_to_no_agent_directly() {
+    let place = Place::new("mail-images-direct-ended");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let run = start(&core);
+    let back = account.deposit_images(M1, None, TWO);
+    account.take_back(M1);
+    let expired = account.deposit_images(M2, None, TWO);
+    account.now().held[1].stands = Stands::Expired;
+    for (message, signed) in [(M1, &back), (M2, &expired)] {
+        assert_eq!(
+            direct_images(&core, &run, message, signed),
+            Err(LET_GO.into())
+        );
+        assert_eq!(state(&core, message), Some(State::Passed));
+    }
+    assert!(place.given(0).is_empty());
+    end(core);
+}
+
+#[test]
+fn images_that_came_directly_are_kept_whole_before_the_account_deletes_its_own() {
+    let place = Place::new("mail-images-direct-crash");
     let account = Account::new();
     let core = collecting(&place, &account);
     let run = start(&core);
     let signed = account.deposit_images(M1, None, TWO);
-    direct(&core, &run, M1, &signed).unwrap();
-    visit(&core);
+    taken(&core).dies_at(Point::AfterClaim);
+    let _ = direct_images(&core, &run, M1, &signed);
     assert_eq!(account.stands(M1), Some(Stands::Taken));
-    assert!(account.now().read.is_empty());
+    end(core);
+    account.clear();
+    place.history(&[]);
+    let core = collecting(&place, &account);
+    assert_eq!(kept_images(&core, M1), [&b"one image"[..], b"another"]);
+    visit(&core);
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn each_part_of_an_image_has_its_own_time_to_be_found() {
+    let place = Place::new("mail-images-each-lost");
+    let account = Account::new();
+    account.deposit_images(M1, None, TWO);
+    let first = account.now().parts.remove(&(id(M1), 1)).unwrap();
+    let core = collecting(&place, &account);
+    visit(&core);
+    let mailbox = core.mailbox.get().unwrap();
+    mailbox.missing_for(M1, Duration::from_secs(599));
+    account.now().parts.insert((id(M1), 1), first);
+    let second = account.now().parts.remove(&(id(M1), 2)).unwrap();
+    visit(&core);
+    std::thread::sleep(Duration::from_millis(1100));
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    account.now().parts.insert((id(M1), 2), second);
+    visit(&core);
     assert_eq!(place.given(1).len(), 1);
     end(core);
 }

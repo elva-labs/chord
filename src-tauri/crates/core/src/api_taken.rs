@@ -230,9 +230,8 @@ impl Core {
             return Err(NOT_ITS_OWN.into());
         }
         let token = crate::integrated::token(&self.integrated, id);
-        let signed = signed.filter(|signed| {
-            written.is_some() && images.is_empty() && crate::mailbox::names(message, signed)
-        });
+        let signed =
+            signed.filter(|signed| written.is_some() && crate::mailbox::names(message, signed));
         if signed.is_some_and(|signed| crate::mailbox::too_far_ahead(signed.written)) {
             return Err(TOO_FAR_AHEAD.into());
         }

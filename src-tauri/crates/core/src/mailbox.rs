@@ -267,9 +267,9 @@ pub struct Mailbox {
     not_started: Mutex<HashMap<String, Instant>>,
     /// The messages whose session is not here, and since when.
     missing: Mutex<HashMap<String, Instant>>,
-    /// The messages with an image that the account does not have, and since
-    /// when.
-    lost: Mutex<HashMap<String, Instant>>,
+    /// The parts of images that the account does not have, each by its
+    /// message and number, and since when.
+    lost: Mutex<HashMap<(String, u32), Instant>>,
     /// The messages the account last listed as not claimed.
     listed: Mutex<HashSet<String>>,
     /// The last visit left a message for its session.
@@ -366,13 +366,17 @@ impl Mailbox {
         std::mem::take(&mut *lock(&self.told))
     }
 
-    /// Has the session of `message` and its images have been missing for
-    /// `by`.
+    /// Has the session of `message`, and those of its parts found missing,
+    /// have been missing for `by`.
     #[cfg(test)]
     pub(crate) fn missing_for(&self, message: &str, by: Duration) {
         let since = Instant::now().checked_sub(by).expect("a clock past that");
         lock(&self.missing).insert(message.into(), since);
-        lock(&self.lost).insert(message.into(), since);
+        for ((of, _), at) in lock(&self.lost).iter_mut() {
+            if of == message {
+                *at = since;
+            }
+        }
     }
 
     /// Waits for a hint, at most `most`.
@@ -580,9 +584,9 @@ impl Mailbox {
     ) -> Result<Option<Duration>, String> {
         loop {
             let rows = taken.in_the_mail()?;
-            for since in [&self.missing, &self.lost] {
-                lock(since).retain(|id, _| rows.iter().any(|row| row.message == *id));
-            }
+            let still = |id: &String| rows.iter().any(|row| row.message == *id);
+            lock(&self.missing).retain(|id, _| still(id));
+            lock(&self.lost).retain(|(id, _), _| still(id));
             let (mut went, mut soon) = (false, None::<Duration>);
             for row in rows.into_iter().filter(&which) {
                 // A row before it may have changed this one's.
