@@ -706,8 +706,12 @@ impl Core {
                 account
             });
         let mut integrated = crate::integrated::Sessions::default();
+        let taken = Arc::new(crate::taken::Taken::new(home.clone()));
+        if let Some(notifications) = &notifications {
+            notifications.tells_of(&taken);
+        }
         integrated.notifications = notifications;
-        integrated.taken = Some(Arc::new(crate::taken::Taken::new(home.clone())));
+        integrated.taken = Some(taken);
         let reviewer_keys = crate::reviewer::services::Keys::new(home.clone());
         let limits = Arc::new(crate::limits::Limits::new(home.as_deref()));
         let reviews = home.clone().zip(settings.clone()).map(|(home, settings)| {

@@ -44,8 +44,9 @@ var read: [String] = []
 var drawn: String?
 while Date() < min(deadline, changed.addingTimeInterval(wait)) {
     let capture = Process()
-    capture.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-    capture.arguments = ["simctl", "io", CommandLine.arguments[1], "screenshot", image.path]
+    capture.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+    capture.arguments = ["-e", "alarm 60; exec @ARGV", "xcrun", "simctl", "io",
+                         CommandLine.arguments[1], "screenshot", image.path]
     try capture.run()
     capture.waitUntilExit()
     guard capture.terminationStatus == 0 else { exit(1) }

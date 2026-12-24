@@ -1,8 +1,10 @@
 //! Messages left in the account's mailbox, taken by a core whose account
 //! is one in memory.
 
+use std::sync::mpsc;
+
 use super::*;
-use crate::mailbox::{Mailbox, Opened, Post};
+use crate::mailbox::{message_id, Mailbox, Opened, Post, STAYED};
 use crate::taken::{Signed, Waits};
 use chord_link::account_crypto::message::digest;
 use chord_link::account_crypto::wire::{
@@ -11,6 +13,7 @@ use chord_link::account_crypto::wire::{
     MESSAGE_IMAGES_VERSION,
 };
 use chord_link::account_devices::Collects;
+use chord_link::account_inbox::Why;
 use chord_link::account_mail::{self, Claimed, Fetched, Letter, Mail, Part, Phone, Reply};
 
 const PHONE: Id = chord_link::account_crypto::wire::Fixed([7; 16]);
@@ -42,6 +45,8 @@ struct State_ {
     read: Vec<(Id, u32)>,
     /// No read of a part is answered.
     loses_parts: bool,
+    /// The next read of a part says so, and goes on once it hears back.
+    stops_at_part: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     /// The next claim gets there and its answer is lost.
     loses_claim: bool,
     claims: usize,
@@ -103,6 +108,7 @@ impl Account {
             parts: Default::default(),
             read: vec![],
             loses_parts: false,
+            stops_at_part: None,
             loses_claim: false,
             claims: 0,
             asked: 0,
@@ -263,6 +269,11 @@ impl Opened for Open {
     }
 
     fn part(&self, message: &Id, number: u32, part: &Part) -> Result<Option<Fetched>, String> {
+        let stops = self.now().stops_at_part.take();
+        if let Some((says, goes_on)) = stops {
+            says.send(()).unwrap();
+            goes_on.recv().unwrap();
+        }
         self.clear();
         let mut state = self.now();
         if state.loses_parts {
@@ -436,7 +447,21 @@ fn collecting_telling(
         Box::new(move || !of.now().closed),
     );
     core.has_mailbox(&Arc::new(mailbox));
+    if let Some(host) = &core.integrated.notifications {
+        host.keeps_not_sent();
+    }
     core
+}
+
+/// The messages the core told their phone of as not sent.
+fn told_not_sent(core: &Core) -> Vec<(String, Why)> {
+    let host = core.integrated.notifications.as_ref().unwrap();
+    let told = host.told_not_sent().into_iter();
+    told.map(|(from, message, _, why)| {
+        assert_eq!(from, PHONE);
+        (message_id(&message), why)
+    })
+    .collect()
 }
 
 fn visit(core: &Core) -> Duration {
@@ -874,6 +899,7 @@ fn a_message_to_a_session_no_longer_here_is_refused_only_after_a_while() {
         [(id(M1), RefusalReason::SessionGone, None)]
     );
     assert_eq!(row(&core, M1).state, State::Refused);
+    assert_eq!(told_not_sent(&core), [(M1.into(), Why::SessionGone)]);
 }
 
 #[test]
@@ -1710,6 +1736,9 @@ fn a_message_claimed_before_a_crash_is_not_given_once_it_is_three_days_old() {
         visit(&core);
         assert!(place.given(0).is_empty());
         assert_eq!(state(&core, M1), Some(State::Passed));
+        // The phone knows itself when the account lets one go.
+        let told = claimed.then(|| (M1.to_string(), Why::Waited));
+        assert_eq!(told_not_sent(&core), Vec::from_iter(told));
         end(core);
     }
 }
@@ -1725,6 +1754,7 @@ fn a_message_that_waited_here_for_three_days_is_dropped_and_starts_nothing() {
         let id = runs.then(|| start(&core));
         visit(&core);
         assert_eq!(state(&core, M1), Some(State::Passed));
+        assert_eq!(told_not_sent(&core), [(M1.into(), Why::Waited)]);
         if let Some(id) = id {
             let told = seen(&core, &id, M1).unwrap();
             assert_eq!(told["state"], "dropped");
@@ -1953,10 +1983,12 @@ fn a_message_claimed_as_chord_ended_is_refused_once_its_session_is_gone() {
     let mailbox = core.mailbox.get().unwrap();
     let known = (&id(M1), &PHONE, signed.written);
     mailbox
-        .refuse_left(taken(&core), &*opened, &row, known)
+        .refuse_left((&core, taken(&core)), &*opened, &row, known, STAYED)
         .unwrap();
     assert_eq!(state(&core, M1), Some(State::Refused));
     assert!(!taken(&core).row(M1).unwrap().unwrap().claim.unwrap().owed);
+    // The account calls it taken, so its phone sends the words nowhere.
+    assert_eq!(told_not_sent(&core), [(M1.into(), STAYED)]);
 }
 
 /// The entry a move brings of the message `message` of the phone `from`,
@@ -2320,6 +2352,9 @@ fn a_message_in_the_account_is_refused_with_the_machine_its_session_went_to() {
     assert!(!taken(&core).is_open(M1));
     visit(&core);
     assert_eq!(account.now().refused.len(), 2);
+    let why = Why::Moved { to: Some(THERE) };
+    let told = [(M1.into(), why), (M2.into(), why)];
+    assert_eq!(told_not_sent(&core), told);
     assert_eq!(core.live_run("t-1"), None);
     assert!(place.given(0).is_empty());
 }
@@ -2496,6 +2531,107 @@ fn a_message_that_comes_directly_as_it_is_refused_is_left_to_that() {
     assert_eq!(account.now().refused.len(), 1);
 }
 
+/// A core that starts after another ended here, whose phones are told what
+/// that did not get to tell.
+fn started_again(place: &Place, account: &Account) -> Core {
+    let core = collecting(place, account);
+    core.integrated
+        .notifications
+        .as_ref()
+        .unwrap()
+        .tell_untold();
+    core
+}
+
+#[test]
+fn what_a_process_settled_and_did_not_tell_is_told_by_the_next_one() {
+    // Claimed and too old, refused in the account, and left behind.
+    for (at, why) in [
+        ("old", Why::Waited),
+        ("gone", Why::SessionGone),
+        ("stayed", STAYED),
+    ] {
+        let place = Place::new(&format!("mail-untold-{at}"));
+        let account = Account::new();
+        let core = collecting(&place, &account);
+        if at == "gone" {
+            account.deposit_at(M1, "Open a PR", None, now() / 1_000, "t-9");
+            visit(&core);
+            let mailbox = core.mailbox.get().unwrap();
+            mailbox.missing_for(M1, Duration::from_secs(601));
+        } else {
+            claimed(&core, M1, PHONE);
+        }
+        taken(&core).dies_at(Point::AfterLetGo);
+        match at {
+            "old" => {
+                taken(&core).signed_at(M1, three_days_ago());
+                visit(&core);
+            }
+            "gone" => drop(visit(&core)),
+            _ => drop(taken(&core).stays_behind("t-1")),
+        }
+        assert!(taken(&core).dead(), "{at}");
+        end(core);
+
+        let core = started_again(&place, &account);
+        assert_eq!(told_not_sent(&core), [(M1.into(), why)], "{at}");
+        visit(&core);
+        assert_eq!(told_not_sent(&core).len(), 1, "{at}");
+        end(core);
+    }
+}
+
+#[test]
+fn what_is_still_to_be_told_is_kept_for_an_hour_until_its_phone_is_told() {
+    let place = Place::new("mail-untold-until");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    claimed(&core, M1, PHONE);
+    let row = row(&core, M1);
+    core.let_go(taken(&core), &row, State::Refused, Why::Refused);
+    let kept = taken(&core).untold().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].1.why, Why::Refused);
+    let left = kept[0].1.until - now();
+    assert!(left <= 3_600_000 && left > 3_500_000, "{left}");
+    let host = core.integrated.notifications.as_ref().unwrap();
+    host.finds_its_account();
+    assert!(taken(&core).untold().unwrap().is_empty());
+    assert!(told_not_sent(&core).is_empty());
+    // An agent has it after all.
+    claimed(&core, M2, PHONE);
+    taken(&core).settle_untold(M2, State::Refused, Why::Refused);
+    taken(&core).settle(M2, State::Given);
+    assert!(taken(&core).untold().unwrap().is_empty());
+    end(core);
+}
+
+#[test]
+fn a_message_that_comes_directly_as_it_runs_out_is_left_to_that() {
+    let place = Place::new("mail-old-direct");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let old = three_days_ago();
+    account.deposit_at(M1, "Open a PR", None, old + 600, "t-1");
+    let opened = Post::open(&account).unwrap();
+    let mailbox = core.mailbox.get().unwrap();
+    mailbox.write_down(&core, taken(&core), &*opened).unwrap();
+    taken(&core).signed_at(M1, old);
+    account.now().held[0].letter.written = old;
+    // The direct way has it in hand.
+    assert!(taken(&core).claim(M1));
+    visit(&core);
+    assert_eq!(account.now().claims, 0);
+    assert_eq!(state(&core, M1), Some(State::Held));
+    assert!(told_not_sent(&core).is_empty());
+    // It did not go that way after all.
+    taken(&core).leave(M1);
+    visit(&core);
+    assert_eq!(told_not_sent(&core), [(M1.into(), Why::Waited)]);
+    end(core);
+}
+
 #[path = "answers_tests.rs"]
 mod answers;
 
@@ -2638,6 +2774,8 @@ fn a_message_whose_image_is_another_or_never_comes_is_refused() {
     mailbox.missing_for(M2, Duration::from_secs(601));
     visit(&core);
     assert_eq!(account.now().refused, [refused(M1), refused(M2)]);
+    let told = [M1, M2].map(|message| (message.to_string(), Why::Unreadable));
+    assert_eq!(told_not_sent(&core), told);
     // What was written after it goes on.
     let given = place.given(1);
     assert_eq!(given.len(), 1);
@@ -2674,6 +2812,7 @@ fn a_message_taken_back_as_its_images_are_read_goes_to_no_agent() {
     account.take_back(M1);
     visit(&core);
     assert_eq!(state(&core, M1), Some(State::Passed));
+    assert!(told_not_sent(&core).is_empty());
     assert_eq!(account.stands(M1), Some(Stands::TakenBack));
     assert!(account.now().refused.is_empty());
     assert!(taken(&core).parts(M1).unwrap().is_empty());
@@ -2790,6 +2929,68 @@ fn a_message_with_images_that_came_directly_too_is_claimed_without_reading_them(
         assert_eq!(place.given(1).len(), 1);
         end(core);
     }
+}
+
+#[test]
+fn a_message_that_came_directly_as_its_images_are_read_is_not_called_unsent() {
+    let place = Place::new("mail-images-meanwhile");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let run = start(&core);
+    let signed = account.deposit_images(M1, None, TWO);
+    let (says, stopped) = mpsc::channel();
+    let (go, goes_on) = mpsc::channel();
+    account.now().stops_at_part = Some((says, goes_on));
+    std::thread::scope(|scope| {
+        let visits = scope.spawn(|| visit(&core));
+        stopped.recv().unwrap();
+        direct_images(&core, &run, M1, &signed).unwrap();
+        go.send(()).unwrap();
+        visits.join().unwrap();
+    });
+    assert!(told_not_sent(&core).is_empty());
+    assert!(account.now().refused.is_empty());
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_claimed_before_and_asked_back_since_is_not_called_unsent() {
+    let place = Place::new("mail-gone-asked-back");
+    let account = Account::new();
+    account.deposit_at(M1, "Open a PR", None, now() / 1_000, "t-9");
+    let core = collecting(&place, &account);
+    visit(&core);
+    account.now().held[0].stands = Stands::Taken;
+    account.now().held[0].asked_back = true;
+    account.now().held[0].told_back = true;
+    let mailbox = core.mailbox.get().unwrap();
+    mailbox.missing_for(M1, Duration::from_secs(601));
+    visit(&core);
+    assert_eq!(row(&core, M1).state, State::Passed);
+    assert!(told_not_sent(&core).is_empty());
+}
+
+#[test]
+fn a_message_an_agent_refuses_as_it_comes_directly_is_told_as_unsent() {
+    let place = Place::new("mail-direct-refused");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let run = start(&core);
+    let signed = account.deposit(M1, "bad", None);
+    let written = signed.written * 1_000;
+    let sent = crate::caller::from_device(Some(PHONE.to_string()), || {
+        acting(phone(), || {
+            let signed = Some(&signed);
+            core.integrated_take_in(&run, M1, "bad", &[], &[], None, Some(written), signed, None)
+        })
+    });
+    assert!(sent.unwrap_err().contains("not a message"));
+    assert_eq!(state(&core, M1), Some(State::Refused));
+    assert_eq!(told_not_sent(&core), [(M1.into(), Why::Refused)]);
+    end(core);
 }
 
 #[test]

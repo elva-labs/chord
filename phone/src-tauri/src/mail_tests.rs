@@ -573,3 +573,143 @@ fn an_answer_whose_request_was_over_says_so() {
         json!({ M1: { "state": "refused", "sessionGone": false, "requestOver": true } })
     );
 }
+
+type Plans = std::sync::Arc<std::sync::Mutex<Vec<crate::not_sent::Plan>>>;
+
+impl Writer {
+    /// Has the system note what it is asked.
+    fn plans(&self) -> Plans {
+        let plans = Plans::default();
+        let to = plans.clone();
+        (self.mail).tell_by(Box::new(move |plan| {
+            to.lock().unwrap().push(plan.clone());
+            true
+        }));
+        plans
+    }
+
+    /// The page saves these words.
+    fn saves(&self, unsent: &Value) {
+        let of = json!({ "machine": id(2).to_string(), "token": "t-1", "unsent": unsent });
+        let words = json!({ "version": 1, "boxes": [of] });
+        let saved = self
+            .mail
+            .saves(|| Ok::<_, ()>(words), |words| Some(words.clone()));
+        saved.unwrap();
+    }
+
+    /// The messages shown by a look at `now` with no network.
+    fn looks_away(&self, unsent: &Value, now: u64) -> Vec<Id> {
+        let folder = crate::mail::folder(self.phone.home.path());
+        let of = json!({ "machine": id(2).to_string(), "token": "t-1", "unsent": unsent });
+        let away = Away {
+            now,
+            words: json!({ "version": 1, "boxes": [of] }),
+            shown: Default::default(),
+        };
+        let life = folder.life();
+        crate::not_sent::Told::of(folder, life).look(&away);
+        away.shown.into_inner()
+    }
+}
+
+/// A phone without a network, whose user is elsewhere.
+struct Away {
+    now: u64,
+    words: Value,
+    shown: std::cell::RefCell<Vec<Id>>,
+}
+
+impl crate::not_sent::World for Away {
+    fn now(&self) -> u64 {
+        self.now
+    }
+
+    fn words(&self) -> Result<Option<Value>, crate::not_sent::Unread> {
+        Ok(Some(self.words.clone()))
+    }
+
+    fn stands(
+        &self,
+        _: &[Id],
+    ) -> Result<Vec<chord_link::account_mail::Stand>, chord_link::account_api::Error> {
+        let cause = chord_link::account_signin::http::Cause::not_connected("away");
+        Err(chord_link::account_api::Error::Unreachable(cause))
+    }
+
+    fn onward(&self, _: &crate::mail::Further) -> crate::mail::Onward {
+        crate::mail::Onward::Later
+    }
+
+    fn in_front(&self, _: &str, _: &str) -> bool {
+        false
+    }
+
+    fn says(&self, tells: &[crate::not_sent::Tell]) -> Vec<crate::not_sent::Says> {
+        let says = |_: &_| crate::not_sent::Says::This(json!({}));
+        tells.iter().map(says).collect()
+    }
+
+    fn show(&self, id: &Id, _: &Value, _: u64, _: bool) -> bool {
+        self.shown.borrow_mut().push(*id);
+        true
+    }
+
+    fn asks(&self, _: &crate::not_sent::Plan) -> bool {
+        true
+    }
+}
+
+#[test]
+fn the_system_is_asked_to_look_only_as_the_time_changes_or_a_notice_is_to_go() {
+    let writer = Writer::new();
+    let plans = writer.plans();
+    let waits = json!([{ "id": M1, "state": "waiting", "at": NOW, "doubtful": false }]);
+    writer.saves(&waits);
+    writer.saves(&waits);
+    assert_eq!(plans.lock().unwrap().len(), 1);
+    let next = plans.lock().unwrap()[0].times.unwrap().next.unwrap();
+    assert_eq!(writer.looks_away(&waits, next).len(), 1);
+    writer.ask(json!({ "ask": "seen", "messages": [M1] }));
+    let last = plans.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last.times.unwrap(), Default::default());
+    assert_eq!(last.withdraw.len(), 1);
+    writer.saves(&waits);
+    assert_eq!(plans.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_message_that_never_left_the_phone_is_told_without_a_network() {
+    let writer = Writer::new();
+    writer.plans();
+    writer.seals(M1, "words");
+    // The page writes down that it is tried before the request is made.
+    let mail = json!({ "reached": "phone", "tried": true });
+    let waits = json!([{ "id": M1, "state": "waiting", "at": NOW, "mail": mail }]);
+    writer.saves(&waits);
+    let later = NOW + 80 * 60 * 60 * 1000;
+    assert_eq!(writer.looks_away(&waits, later).len(), 1);
+
+    let writer = Writer::new();
+    writer.plans();
+    writer.seals(M1, "words");
+    writer.sends("deposit", M1);
+    writer.saves(&waits);
+    assert!(writer.looks_away(&waits, later).is_empty());
+}
+
+#[test]
+fn a_message_goes_on_only_so_often_and_with_all_its_images() {
+    let writer = Writer::new();
+    lists(&writer, 5, true);
+    let onward = |more: Value| {
+        let mut ask = json!({ "ask": "onward", "machine": id(5).to_string() });
+        for (key, value) in more.as_object().unwrap() {
+            ask[key] = value.clone();
+        }
+        writer.ask(ask)
+    };
+    assert_eq!(onward(json!({ "hops": 4 })), json!("collects"));
+    assert_eq!(onward(json!({ "hops": 5 })), json!("collects-none"));
+    assert_eq!(onward(json!({ "missing": true })), json!("collects-none"));
+}

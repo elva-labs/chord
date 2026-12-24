@@ -53,6 +53,8 @@ use serde::{Deserialize, Serialize};
 /// What the phone last heard of the account's mailbox. Without it, the
 /// mailbox is off until the account is asked again.
 pub const KNOWN: &str = "known";
+/// What the user was told of messages that were not sent.
+const TOLD: &str = "told";
 const PARTIAL: &str = "partial";
 /// What the name of a message's mark ends in.
 const MARK: &str = ".mark";
@@ -129,6 +131,11 @@ impl Stood {
                 | Stood::ComputerGoneUnsure
                 | Stood::Unreadable
         )
+    }
+
+    /// Whether that is for a reason only this phone knows.
+    pub fn ended_here(self) -> bool {
+        matches!(self, Stood::ComputerGone | Stood::Unreadable)
     }
 
     /// The same of a message the account may have had before it was asked.
@@ -366,6 +373,8 @@ pub struct Folder {
     /// The numbers of the parts the account lacks of each message that is
     /// being left there.
     missing: Mutex<BTreeMap<Id, BTreeSet<u32>>>,
+    /// Held while what the user was told is read and changed.
+    telling: Mutex<crate::not_sent::Asked>,
     /// Puts the parts to their addresses, where the system does that.
     system: OnceLock<Arc<dyn System>>,
 }
@@ -385,6 +394,7 @@ impl Folder {
             life: Mutex::new(Life::new()),
             leaving: Mutex::default(),
             missing: Mutex::default(),
+            telling: Mutex::default(),
             system: OnceLock::new(),
         });
         folders.insert(path.to_path_buf(), Arc::downgrade(&folder));
@@ -430,7 +440,8 @@ impl Folder {
     }
 
     /// The hold on the files while `life` lasts, or nothing once it is over.
-    fn within(&self, life: Life) -> Option<MutexGuard<'_, ()>> {
+    /// It lasts for as long as the hold does.
+    pub fn within(&self, life: Life) -> Option<MutexGuard<'_, ()>> {
         let files = self.files.lock();
         (self.life() == life).then_some(files)
     }
@@ -446,6 +457,35 @@ impl Folder {
         };
         fs::create_dir_all(&self.path)?;
         self.put(KNOWN, known)
+    }
+
+    pub fn told(&self) -> Option<Vec<u8>> {
+        fs::read(self.path.join(TOLD)).ok()
+    }
+
+    /// Keeps what was told in `life`. The caller holds [`Folder::telling`].
+    pub fn keep_told(&self, told: &[u8], life: Life) -> io::Result<()> {
+        let Some(_files) = self.within(life) else {
+            return Err(io::Error::other("the phone left the account"));
+        };
+        fs::create_dir_all(&self.path)?;
+        self.put(TOLD, told)
+    }
+
+    pub fn telling(&self) -> parking_lot::MutexGuard<'_, crate::not_sent::Asked> {
+        self.telling.lock()
+    }
+
+    /// Whether a message ended for a reason that only this phone knows.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn ended_here(&self) -> bool {
+        let ended = |id: &Id| self.stood(id).is_some_and(Stood::ended_here);
+        self.sealed().iter().any(ended)
+    }
+
+    /// Whether the account may have the message, where it is sealed here.
+    pub fn may_have_left(&self, id: &Id) -> Option<bool> {
+        self.has(id).then(|| self.mark(id).tried)
     }
 
     /// Whole or not at all, whenever the process ends. The caller holds

@@ -162,21 +162,48 @@ fn publish(
     Err(Error::Invalid("concurrent notification edits"))
 }
 
-fn registration() -> PushRegistration {
-    PushRegistration {
-        provider: PushProvider::Fcm,
-        environment: if cfg!(debug_assertions) {
-            PushEnvironment::Dev
-        } else {
-            PushEnvironment::Production
-        },
-        address_version: FCM_REGISTRATION_TOKEN,
-        address: String::new(),
-    }
+#[derive(Clone, Copy)]
+pub enum PushTarget {
+    Firebase,
+    AppleSandbox,
+    AppleProduction,
 }
 
-pub(super) fn supported(cap: &NotificationsCapability) -> bool {
-    cap.takes(&registration())
+impl PushTarget {
+    fn registration(self, address: String) -> PushRegistration {
+        let (provider, environment, address_version) = match self {
+            Self::Firebase => (
+                PushProvider::Fcm,
+                if cfg!(debug_assertions) {
+                    PushEnvironment::Dev
+                } else {
+                    PushEnvironment::Production
+                },
+                FCM_REGISTRATION_TOKEN,
+            ),
+            Self::AppleSandbox => (
+                PushProvider::Apns,
+                PushEnvironment::Sandbox,
+                APNS_DEVICE_TOKEN,
+            ),
+            Self::AppleProduction => (
+                PushProvider::Apns,
+                PushEnvironment::Production,
+                APNS_DEVICE_TOKEN,
+            ),
+        };
+        PushRegistration {
+            provider,
+            environment,
+            address_version,
+            address,
+        }
+    }
+
+    pub(super) fn supported(self, cap: &NotificationsCapability) -> bool {
+        // The capability checks the token format even before the phone asks for one.
+        cap.takes(&self.registration("00".into()))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -201,6 +228,16 @@ pub fn maintain(
 /// of push registration, which may need to wait for the provider.
 pub fn maintain_with_publish(
     client: &Client,
+    allowed: bool,
+    token: impl FnOnce() -> Option<String>,
+    published: impl FnOnce(),
+) -> Result<Registration, Error> {
+    maintain_for(client, PushTarget::Firebase, allowed, token, published)
+}
+
+pub fn maintain_for(
+    client: &Client,
+    target: PushTarget,
     allowed: bool,
     token: impl FnOnce() -> Option<String>,
     published: impl FnOnce(),
@@ -252,7 +289,7 @@ pub fn maintain_with_publish(
     let Some(cap) = account.notifications.filter(|c| c.is_available()) else {
         return Ok(Registration::OlderService);
     };
-    if !supported(&cap) {
+    if !target.supported(&cap) {
         return Ok(Registration::Unsupported);
     }
     let Some(address) = token() else {
@@ -273,10 +310,11 @@ pub fn maintain_with_publish(
     if address.is_empty() || address.len() > PUSH_ADDRESS_BYTES {
         return Err(Error::Invalid("push address"));
     }
-    match api.register_push(&PushRegistration {
-        address,
-        ..registration()
-    }) {
+    let registration = target.registration(address);
+    if !cap.takes(&registration) {
+        return Err(Error::Invalid("push address"));
+    }
+    match api.register_push(&registration) {
         Ok(answer) => Ok(Registration::RefreshIn(
             answer.refresh_by.saturating_sub(client.phone_now()),
         )),

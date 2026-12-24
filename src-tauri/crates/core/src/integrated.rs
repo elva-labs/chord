@@ -4282,7 +4282,12 @@ impl Live {
                 }
                 Err(error) => {
                     if let Some(taken) = &machine.taken {
-                        taken.settle(&held.message, State::Refused);
+                        let why = chord_link::account_inbox::Why::Refused;
+                        taken.settle_untold(&held.message, State::Refused, why);
+                        let row = taken.row(&held.message).ok().flatten();
+                        if let (Some(host), Some(row)) = (&self.outbox.notifications, row) {
+                            host.row_not_sent(&row, why);
+                        }
                     }
                     machine.tracker.observe(
                         Event::message(&held.message, MessageState::Dropped, Some(error)),

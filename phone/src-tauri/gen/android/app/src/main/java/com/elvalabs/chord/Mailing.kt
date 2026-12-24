@@ -38,7 +38,7 @@ internal fun stored(log: (String) -> Unit, wait: Long = STORE_SECONDS, enqueue: 
     true
 } catch (failure: Exception) {
     val why = (failure as? ExecutionException)?.cause ?: failure
-    log("Android did not store the work for sealed messages: ${why.javaClass.name}")
+    log("Android did not store the work for messages: ${why.javaClass.name}")
     false
 }
 

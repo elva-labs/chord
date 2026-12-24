@@ -77,6 +77,24 @@ impl Words {
         self.read_current()
     }
 
+    /// The words for work beside the app, where there are any. A file that
+    /// is not to be opened with the key is left where it is, for the app to
+    /// set aside. An error is one of reading, which may work later.
+    #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
+    pub fn peek(&self) -> Result<Option<serde_json::Value>, String> {
+        let Some(key) = self.key(false)? else {
+            return Ok(None);
+        };
+        let bytes = match fs::read(self.folder.join(FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            bytes => bytes.map_err(|e| e.to_string())?,
+        };
+        let opened = open_record(&key, &self.place(), &bytes).map(Zeroizing::new);
+        Ok(opened
+            .ok()
+            .and_then(|opened| metadata(std::str::from_utf8(&opened).ok()?)))
+    }
+
     fn read_current(&self) -> Result<Option<String>, String> {
         let Some(key) = self.key(false)? else {
             return Ok(None);
@@ -320,6 +338,23 @@ mod tests {
         assert_eq!(store(&home, &chain, 1).read().unwrap(), Some(kept));
         clear(&chain, home.path()).unwrap();
         assert_eq!(words.read().unwrap(), None);
+    }
+
+    #[test]
+    fn a_peek_tells_words_that_are_not_there_from_words_not_read_now() {
+        let home = Scratch::new("outgoing-peek");
+        let chain = MemoryKeychain::default();
+        let words = store(&home, &chain, 1);
+        assert_eq!(words.peek(), Ok(None));
+        words.write(EMPTY).unwrap();
+        assert!(words.peek().unwrap().unwrap()["boxes"].is_array());
+        // Another account's does not open, and stays where it is.
+        assert_eq!(store(&home, &chain, 2).peek(), Ok(None));
+        assert!(home.path().join(FILE).exists());
+        fs::remove_file(home.path().join(FILE)).unwrap();
+        assert_eq!(words.peek(), Ok(None));
+        fs::create_dir(home.path().join(FILE)).unwrap();
+        assert!(words.peek().is_err());
     }
 
     #[test]

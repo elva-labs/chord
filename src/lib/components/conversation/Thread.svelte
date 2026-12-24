@@ -1858,6 +1858,7 @@
     class:waiting={!said.placed}
     class:dropped={!failure && (said.state === "dropped" || said.state === "failed")}
     data-testid="user-message"
+    data-message={said.id}
     data-state={said.state}
     data-from={from?.workbench ? "workbench" : from?.plugin ? "plugin" : from?.id}
     data-copy-host="message"

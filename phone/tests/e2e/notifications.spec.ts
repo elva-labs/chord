@@ -329,3 +329,48 @@ for (const hide of [false, true])
     await expect(page.getByTestId("conversation")).toHaveCount(0);
     await expect.poll(last).toEqual({ open: false });
   });
+
+test("a channel for messages not sent that Android blocks is named, without a switch of its own", async ({ page }) => {
+  await settings(page, true, { system: { ...system, blocked: ["message"] } });
+  await expect(page.getByTestId("notification-blocked")).toContainText("Messages not sent are off");
+  await page.getByText("Open system settings").click();
+  await expect(page.locator("body")).toHaveAttribute("data-channel", "message");
+  await expect(page.getByRole("switch", { name: "Messages not sent" })).toHaveCount(0);
+});
+
+for (const away of [false, true])
+  test(`a notice of a message not sent opens its conversation at it${away ? ", also while the computer is away" : ""}`, async ({ page }) => {
+    const ids = Array.from({ length: 8 }, (_, at) => `${at + 1}`.repeat(8) + "-1111-4111-8111-111111111111");
+    const unsent = ids.map((id, at) => ({
+      id, at: Date.now() - 73 * 3_600_000, text: `Message ${at + 1}\n\nwith a second line\n\nand a third`, images: [],
+      state: "dropped", error: "it waited for the computer for 3 days", alike: 0, doubtful: false, asked: false,
+    }));
+    const sessions = mockupList();
+    if (away) {
+      Object.assign(sessions.machines[0], { follows: "synced", state: "asleep" });
+      for (const row of sessions.sessions) if (row.machine === STUDIO) row.held = false;
+    }
+    await installFakePhone(page, {
+      sessions,
+      mail: "waiting",
+      tapped: Buffer.from(ids[1].replaceAll("-", ""), "hex").toString("base64url"),
+      outgoing: JSON.stringify({ version: 1, boxes: [{ machine: STUDIO, token: "relay", text: "", images: [], missingImages: false, doubts: [], unsent }] }),
+      conversations: { relay: { snapshot: relaySnapshot(false), history: relayHistory() } },
+    });
+    await page.goto("/");
+    const message = page.locator(`[data-message="${ids[1]}"]`);
+    await expect(message).toBeInViewport({ ratio: 1 });
+    await expect(page.locator(`[data-message="${ids[7]}"]`)).not.toBeInViewport();
+    await expect(message).toContainText("Not sent. It waited 3 days for studio.");
+    const seen = async () => (await heard(page)).mail.flatMap((ask) => ask.ask === "seen" ? ask.messages : []);
+    await expect.poll(seen).toEqual(ids);
+    const shown = async () => (await heard(page)).calls.filter((call) => call.method === "conversation_shown").at(-1)?.params;
+    if (away) await expect.poll(shown).toEqual({ open: false, front: true });
+    const folder = process.env.CHORD_PHONE_SHOTS;
+    if (folder) for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.screenshot({ scale: "css", path: `${folder}/not-sent-${away ? "away" : "here"}-${colorScheme}.png` });
+    }
+    await page.getByTestId("back").click();
+    await expect(page.getByTestId("conversation")).toHaveCount(0);
+  });

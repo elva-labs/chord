@@ -164,9 +164,9 @@ describe("notification reports", () => {
       sessions: [session("one", "First", { held: false })],
     };
     flushSync();
-    expect(shown().at(-1)?.params).toEqual({ open: false });
+    expect(shown().at(-1)?.params).toEqual({ open: false, front: true });
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(shown().at(-1)?.params).toEqual({ open: false });
+    expect(shown().at(-1)?.params).toEqual({ open: false, front: true });
   });
 
   test("a child permission stays off the starter page and its report", async () => {

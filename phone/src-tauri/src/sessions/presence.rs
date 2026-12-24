@@ -66,6 +66,8 @@ struct State {
     unlocked: bool,
     background: bool,
     view: Option<View>,
+    /// The session on screen, also while its machine is away.
+    front: Option<(String, String)>,
     opened: Option<Open>,
     client: Option<Arc<Client>>,
     available: Option<(Instant, bool)>,
@@ -87,10 +89,18 @@ impl Presence {
             s.client = None;
             s.available = None;
             s.view = None;
+            s.front = None;
         });
     }
 
+    /// Whether the user looks at the session.
     #[cfg(any(test, target_os = "android"))]
+    pub fn in_front(&self, device: &str, token: &str) -> bool {
+        let state = self.0.lock().unwrap();
+        (state.front.as_ref()).is_some_and(|(of, front)| of == device && front == token)
+    }
+
+    #[cfg(any(test, target_os = "android", target_os = "ios"))]
     pub fn visible(&self, device: &str, token: &str, alert: &Alert) -> bool {
         self.0.lock().unwrap().view.as_ref().is_some_and(|v| {
             v.matches(device, token) && v.alert.as_ref() == Some(alert) && v.open.live()
@@ -110,6 +120,10 @@ impl Presence {
             if s.view.as_ref().is_some_and(|v| v.matches(device, token)) {
                 s.view = None;
             }
+            let left = |(of, front): &(String, String)| of == device && front == token;
+            if s.front.as_ref().is_some_and(left) {
+                s.front = None;
+            }
         });
     }
 
@@ -120,14 +134,20 @@ impl Presence {
         machine: Option<Arc<Machine>>,
         params: &Value,
     ) {
-        if params["open"] != true || params["active"] != true {
+        let open = params["open"] == true && params["active"] == true;
+        if !open && params["front"] != true {
             return self.leave(device, token);
         }
-        let Some(machine) = machine else {
-            return self.leave(device, token);
-        };
-        let Some(opening) = machine.notification_opening(token) else {
-            return self.leave(device, token);
+        let front = Some((device.to_string(), token.to_string()));
+        let live = (machine.filter(|_| open))
+            .and_then(|machine| Some((machine.notification_opening(token)?, machine)));
+        let Some((opening, machine)) = live else {
+            return self.change(|s| {
+                if s.view.as_ref().is_some_and(|v| v.matches(device, token)) {
+                    s.view = None;
+                }
+                s.front = front;
+            });
         };
         let alert = match (params["finished"].as_bool(), &params["request"]) {
             (Some(true), Value::Null) => Some(Alert::Finished),
@@ -135,6 +155,7 @@ impl Presence {
             _ => None,
         };
         self.change(|s| {
+            s.front = front;
             s.view = Some(View {
                 device: device.into(),
                 open: Open {
@@ -154,6 +175,7 @@ impl Presence {
         update(&mut state);
         if state.background || !state.unlocked {
             state.view = None;
+            state.front = None;
         }
         state.revision += 1;
         if state.busy || (state.opened.is_none() && state.view.is_none()) {
@@ -351,6 +373,14 @@ mod tests {
         show(Some(machine.clone()), true, true);
         show(None, true, true);
         assert!(!p.visible("m", "t", &Alert::Finished));
+        // The user looks at the session also while its machine is away.
+        assert!(p.in_front("m", "t") && !p.in_front("m", "u"));
+        let looks = json!({ "open": false, "front": true });
+        p.show("m", "t", Some(machine.clone()), &looks);
+        assert!(p.in_front("m", "t") && !p.visible("m", "t", &Alert::Finished));
+        p.foreground(false);
+        assert!(!p.in_front("m", "t"));
+        p.foreground(true);
         show(Some(machine.clone()), true, true);
         machine.close();
         assert!(!p.visible("m", "t", &Alert::Finished));

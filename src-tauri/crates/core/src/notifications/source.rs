@@ -39,6 +39,13 @@ impl Run {
 }
 
 impl Host {
+    /// The folder of the project the session `token` runs in here.
+    pub(super) fn project_of(&self, token: &str) -> Option<String> {
+        let runs = self.runs.lock().unwrap();
+        let run = runs.values().find(|run| run.session.token == token);
+        run.map(|run| run.session.project.clone())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         &self,

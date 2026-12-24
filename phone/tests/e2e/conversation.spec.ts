@@ -175,7 +175,8 @@ test("a machine that is away says the conversation opens when it is back", async
   await expect(page.getByTestId("conversation-reading")).toHaveText("Opens when studio is back.");
   await expect(page.getByTestId("composer-field")).toBeVisible();
   expect((await heard(page)).followed).toBeNull();
-  expect((await heard(page)).calls).toEqual([]);
+  // Only the app itself hears that the conversation is in front. The machine is asked nothing.
+  expect((await heard(page)).calls.filter(({ params }) => params.front !== true)).toEqual([]);
   await shoot(page, "conversation-away-light");
 
   await setSessions(page, list());

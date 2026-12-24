@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
-import { notificationStore, toggle, outdated } from "../../src/notifications.svelte";
+import { followNotices, messageOf, notificationStore, toggle, outdated } from "../../src/notifications.svelte";
+import { clearOutboxes, outboxOf } from "../../src/outbox.svelte";
+import { current, resetRoute } from "../../src/route.svelte";
 import { fakePhone } from "./fakePhone";
 import { machine } from "../lists";
 
@@ -35,4 +37,32 @@ it("shows a mute before the local save returns", async () => {
   expect(store.state.data?.choices.permission).toBe(false);
   finish(data);
   await vi.waitFor(() => expect(store.state.busy).toBe(false));
+});
+
+it("reads the message a notice is of from its id", () => {
+  expect(messageOf("EREREREREREREREREREREQ")).toBe("11111111-1111-1111-1111-111111111111");
+  expect(messageOf("-_-_-_-_-_-_-_-_-_-_-w")).toBe("fbffbffb-ffbf-fbff-bffb-ffbffbffbffb");
+  expect(messageOf("opaque")).toBeNull();
+});
+
+it.each([true, false])("opens a tapped notice at its message, or asks what it is of: %s", async (here) => {
+  const { phone } = fakePhone();
+  const asked = vi.fn(async () => "expired" as const);
+  phone.destination = asked;
+  const consumed = vi.fn();
+  window.ChordSystem = { pendingNotice: () => "EREREREREREREREREREREQ", consumedNotice: consumed } as unknown as typeof window.ChordSystem;
+  const id = "11111111-1111-1111-1111-111111111111";
+  if (here) void outboxOf("desk", "t").send(phone, id, "Open a PR", [], 0);
+  const stop = followNotices(phone);
+  try {
+    await vi.waitFor(() => expect(consumed).toHaveBeenCalledOnce());
+    if (here) await vi.waitFor(() => expect(current()).toEqual({ screen: "session", machine: "desk", token: "t", unsent: id }));
+    else expect(current()).toEqual({ screen: "sessions" });
+    expect(asked).toHaveBeenCalledTimes(here ? 0 : 1);
+  } finally {
+    stop();
+    clearOutboxes();
+    resetRoute();
+    delete window.ChordSystem;
+  }
 });

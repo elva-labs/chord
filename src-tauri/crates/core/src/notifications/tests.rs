@@ -2,6 +2,7 @@ use super::outbox::{Answer, Operation, Sender};
 use super::*;
 use crate::integrated::{Event, Question};
 use crate::scratch::Scratch;
+use chord_link::account_inbox::Why;
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -848,4 +849,83 @@ fn first_inventory_resolves_orphans_before_delivery_and_reclaims_absent_turns() 
     host.reconcile(&[]).unwrap();
     host.annotate(std::slice::from_mut(&mut row)).unwrap();
     assert_eq!(row.event_turn, None);
+}
+
+const PHONE: [u8; 16] = [7; 16];
+
+fn phones(host: &Host, phones: serde_json::Value) {
+    let mut phones: Vec<Choices> = serde_json::from_value(phones).unwrap();
+    phones[0].phone = Some(Id::from(PHONE));
+    let mut account = host.account.lock().unwrap();
+    Arc::get_mut(account.as_mut().unwrap()).unwrap().phones = phones;
+}
+
+fn unsent(host: &Host, message: u8) {
+    let message = Id::from([message; 16]);
+    host.not_sent(&Id::from(PHONE), &message, "token", Why::SessionGone);
+}
+
+#[test]
+fn a_message_not_sent_is_told_by_its_id_and_nothing_of_the_session() {
+    let (_home, host, _) = setup();
+    phones(&host, json!([{"on":true}]));
+    unsent(&host, 9);
+    let sent = Mutex::new(None);
+    drain(&host, |op| {
+        *sent.lock().unwrap() = Some(create(op));
+        Answer::Ok
+    });
+    let body = open(&host, &sent.into_inner().unwrap().unwrap());
+    let read = chord_link::account_inbox::NotSent::read(&body).unwrap();
+    assert_eq!(read.message, Id::from([9; 16]));
+    assert_eq!(
+        (read.session.as_str(), read.why),
+        ("token", Why::SessionGone)
+    );
+    assert_eq!((body.project.as_str(), body.title.as_str()), ("", ""));
+    // It is no wait, so the session's end takes nothing back.
+    host.resolve("token", None).unwrap();
+    drain(&host, |_| panic!("nothing more is said of it"));
+}
+
+#[test]
+fn a_message_not_sent_follows_the_choices_of_the_phone_that_sent_it() {
+    let (_home, host, _) = setup();
+    let machine = Id::from([2; 16]).to_string();
+    host.start("run", "token", "/project", None, None, None, false);
+    for (choices, told) in [
+        // Another phone's choices say nothing of it.
+        (json!([{"on":false},{"on":true}]), 0),
+        (json!([{"on":true,"machines":[machine]}]), 0),
+        (
+            json!([{"on":true,"projects":{(machine.clone()):["alias"]}}]),
+            0,
+        ),
+        (
+            json!([{"on":true,"projects":{(machine.clone()):["other"]}}]),
+            1,
+        ),
+        (json!([{"on":true,"question":false}]), 2),
+    ] {
+        phones(&host, choices);
+        unsent(&host, 9);
+        assert_eq!(count(&host), told);
+    }
+}
+
+#[test]
+fn a_message_not_sent_is_told_also_while_the_user_is_at_the_machine() {
+    let (_home, host, clock) = setup();
+    phones(&host, json!([{"on":true}]));
+    host.quiet.lock().unwrap().idle = Some(Arc::new(|| 0));
+    unsent(&host, 8);
+    assert_eq!(count(&host), 1);
+    // One the account was not there for in time is let go.
+    let account = host.account.lock().unwrap().take();
+    host.quiet.lock().unwrap().discovering = true;
+    unsent(&host, 10);
+    clock.fetch_add(3_600_000, Ordering::SeqCst);
+    *host.account.lock().unwrap() = account;
+    host.flush().unwrap();
+    assert_eq!(count(&host), 1);
 }

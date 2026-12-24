@@ -273,10 +273,6 @@ const LOOK_EVERY = 20_000;
     takes in what came along just after the session. */
 const COMES_ALONG = 10 * 60_000;
 
-/** How often words are sent on by themselves, so that computers that each
-    name the other do not pass them round for ever. */
-const MOST_HOPS = 5;
-
 const online = () => typeof navigator === "undefined" || navigator.onLine !== false;
 
 /** When a message was written, as the time of day there, in RFC 3339. */
@@ -995,8 +991,8 @@ export class Outbox {
           behind.waited += Math.min(Date.now() - since, TRIES[1]);
           continue;
         }
-        const may = (message.hops ?? 0) >= MOST_HOPS || message.missingImages ? "collects-none"
-          : await onceOpen(() => phone.mail!({ ask: "onward", machine: onward.to, images: pictured(message) })).catch(() => "later") as MailOnward;
+        const asks = { ask: "onward", machine: onward.to, images: pictured(message), missing: message.missingImages === true, hops: message.hops ?? 0 } as const;
+        const may = await onceOpen(() => phone.mail!(asks)).catch(() => "later") as MailOnward;
         if (this.#cleared) return;
         // It was taken back or removed meanwhile.
         if (!this.#unsent.includes(message) || message.onward !== onward) continue;
@@ -2693,6 +2689,16 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
     if (timer !== null) clearTimeout(timer);
     if (checkpoint !== null) clearTimeout(checkpoint);
   };
+}
+
+/** The message with this id, or whose words were in it before they went on
+    to another computer, and the session it is written to. */
+export function writtenTo(id: string): { machine: string; token: string; id: string } | null {
+  for (const { machine, token, unsent } of boxes.values()) {
+    const message = unsent.find((message) => message.id === id || message.was === id);
+    if (message) return { machine, token, id: message.id };
+  }
+  return null;
 }
 
 /** Sessions whose words still need the person, even when absent from the list. */

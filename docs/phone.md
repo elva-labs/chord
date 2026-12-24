@@ -58,7 +58,7 @@ When the account service offers notifications, open Settings › This phone
 › Notifications to choose which sessions can reach this phone. A request
 alert opens the session that asked, even inside a closed fold. The
 [phone notification settings](reference/phone.md#phone-notifications)
-cover Android permissions, delivery and privacy.
+cover permissions, delivery and privacy on Android and iPhone.
 
 [Host notifications](reference/phone.md#host-notifications) explains
 which waits the machine records and what it shares with the account.

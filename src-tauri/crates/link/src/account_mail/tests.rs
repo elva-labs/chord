@@ -267,7 +267,11 @@ fn a_message_this_computer_cannot_read_is_told_so_it_can_refuse_it() {
     let signed = ready.deposit.signing_bytes(&hash.into());
     ready.deposit.signature = held.device_keys().unwrap().sign(&signed);
     api.deposit_message(&ready.deposit).unwrap();
-    assert_eq!(read(&bench), [Mail::Unreadable { id: id(21) }]);
+    let unreadable = Mail::Unreadable {
+        id: id(21),
+        from: bench.device,
+    };
+    assert_eq!(read(&bench), [unreadable]);
     let letters = Letters::open(&bench.desk.world.client).unwrap();
     assert_eq!(
         letters.refuse(&id(21), RefusalReason::Unreadable, None),
