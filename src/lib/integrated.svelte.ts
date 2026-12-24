@@ -69,7 +69,7 @@ import { goesAsCommand, readsAsCommand } from "$lib/slash";
 import { aroundSnapshot, seqOf } from "$lib/snapshotPlace";
 import { offeredModel, thoughtAnswers, waitLine } from "$lib/thread";
 import { heardLimits } from "$lib/limits.svelte";
-import { outageMessage, rulesOnly } from "./reviewers.svelte";
+import { checkOutage, reviewerOutages } from "./reviewers.svelte";
 import { hostOf, pathOn } from "$lib/remote.svelte";
 import { theOtherOn } from "$lib/computers.svelte";
 import {
@@ -798,10 +798,9 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "ended") compactedAtFigure.delete(key);
   const session = byKey(key);
   if (session === null) return;
-  if (body.type === "notice" && body.level === "warning" && body.message === outageMessage)
-    rulesOnly.set(hostOf(session.project), true);
+  if (body.type === "notice" && body.reviewerOutage) void checkOutage(session.project);
   if (body.type === "permissionDecision" && body.decision.review)
-    rulesOnly.set(hostOf(session.project), false);
+    void checkOutage(session.project, body.decision.review);
   // A run seen below its figure compacts at it again once it is back.
   if (body.type === "context" && body.used !== null && body.used < (goesOnAt(session) ?? 0))
     compactedAtFigure.delete(key);
@@ -2325,6 +2324,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       heardRanWith(hostOf(session.project), link.ranWith);
       session.status = "running";
+      if (reviewerOutages.has(hostOf(session.project))) void checkOutage(session.project);
       for (const body of before) deliver(key, link, body);
       const was = link.conversation.state;
       link.conversation.restore(snapshot, marked ? [] : heard.slice(unbrokenFrom));

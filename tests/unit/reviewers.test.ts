@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { Core, ReviewerRoute, ReviewerStatus } from "$lib/core";
-import { accountChange, accountReason, current, modelPin, Reviewers } from "$lib/reviewers.svelte";
+import { accountChange, accountReason, checkOutage, current, modelPin, reviewerOutages, Reviewers } from "$lib/reviewers.svelte";
 
 const route: ReviewerRoute = {
   route: "service:lab", name: "Lab", account: null, models: ["small"], binding: "version",
@@ -45,7 +45,7 @@ it("keeps an inactive login in both lists when another is enabled", () => {
   });
 });
 
-afterEach(() => { delete window.__CHORD_CORE__; });
+afterEach(() => { reviewerOutages.clear(); delete window.__CHORD_CORE__; });
 
 it("reads the remote again even when key cleanup fails after a write", async () => {
   const remote = "chord://build-box/";
@@ -57,4 +57,25 @@ it("reads the remote again even when key cleanup fails after a write", async () 
   expect(page.serviceError).toBe("Delete the item by hand.");
   expect(reviewerServices).toHaveBeenCalledWith(remote);
   expect(reviewerStatus).toHaveBeenCalledWith(remote);
+});
+
+it("a late outage read cannot relabel a machine after choosing Rules only", async () => {
+  let answer!: (result: ReviewerStatus) => void;
+  const previous = new Promise<ReviewerStatus>(resolve => answer = resolve);
+  const reviewerStatus = vi.fn().mockReturnValueOnce(previous).mockResolvedValue({ ...status, choice: { kind: "rules" } });
+  window.__CHORD_CORE__ = { reviewerStatus, reviewerServices: async () => [] } as unknown as Core;
+  const old = checkOutage("/project");
+  const page = new Reviewers("");
+  await page.refresh();
+  answer({ ...status, choice: { kind: "automatic" }, outage: modelPin(route, "small") });
+  await old;
+  expect(reviewerOutages.has(null)).toBe(false);
+});
+
+it("Automatic without recommendations has one explanation and no outage label", async () => {
+  const automatic = { ...status, choice: { kind: "automatic" as const } };
+  window.__CHORD_CORE__ = { reviewerStatus: async () => automatic, reviewerServices: async () => [] } as unknown as Core;
+  await new Reviewers("").refresh();
+  expect(current(automatic).detail).toBe("Chord asks about unresolved commands.");
+  expect(reviewerOutages.has(null)).toBe(false);
 });

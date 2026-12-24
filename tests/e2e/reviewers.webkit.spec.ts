@@ -20,6 +20,8 @@ async function open(page: Page, appearance = "light", look = "modern", projects 
     const choices = new Map<string, ReviewerChoice>();
     const grants = new Map<string, ReviewerGrant[]>();
     let services: ListedReviewer[] = [];
+    let outage = false;
+    Object.assign(window, { setOutage: (active: boolean) => { outage = active; } });
     let version = 0;
     core.reviewerStatus = async project => {
       if (project.startsWith("chord://older/")) return { supported: false };
@@ -32,12 +34,17 @@ async function open(page: Page, appearance = "light", look = "modern", projects 
           order: position < 0 ? null : position, limited: [], failure: null, unavailable: null };
       };
       return { supported: true, choice: choices.get(project) ?? { kind: "automatic" },
-        routes: project ? [route("Build", "Remote")] :
+        routes: project.startsWith("chord://") ? [route("Build", "Remote")] :
           [route("OpenCode", "Work"), route("OpenCode", "Personal"), ...services.map(s => route(s.name, null, s))],
-        automatic: { pin: null, reason: "No model is recommended yet." }, outage: null };
+        automatic: { pin: null, reason: "No model is recommended yet." },
+        outage: outage && project.startsWith("chord://")
+          ? { route: "opencode", account: "Remote", model: "small" } : null };
     };
     core.reviewerConfigure = async (project, change) => {
-      if ("choice" in change) choices.set(project, change.choice);
+      if ("choice" in change) {
+        choices.set(project, change.choice);
+        if (project.startsWith("chord://")) outage = false;
+      }
       else {
         if (JSON.stringify(change.hosted_before) !== JSON.stringify(grants.get(project) ?? []))
           throw "Reviewer accounts changed. Choose again.";
@@ -83,7 +90,8 @@ for (const appearance of ["light", "dark"]) for (const look of ["modern", "termi
     await page.getByTestId("mode-chip").click();
     await page.getByTestId("mode-option").last().click();
     await expect(page.getByTestId("mode-chip")).toHaveText("Auto");
-    await page.evaluate('window.__integrated.notice("int-1","Auto is using rules only. No reviewer is available on this machine. Chord will ask about unfamiliar commands.","warning")');
+    await page.evaluate(`window.setOutage(true);
+      window.__integrated.emit("int-1",{type:"notice",level:"warning",message:"Review unavailable.",reviewerOutage:"first"})`);
     const notice = page.getByTestId("reviewer-notice");
     await expect(notice).toBeInViewport({ ratio: 1 });
     await expect(page.getByTestId("mode-chip")).toContainText("Rules only");
@@ -98,6 +106,7 @@ for (const appearance of ["light", "dark"]) for (const look of ["modern", "termi
     const card = page.getByTestId("reviewer");
     await expect(card).toContainText("hasn’t finished evaluating");
     await expect(card).not.toContainText("Recommended");
+    await expect(card.getByTestId("reviewer-state").locator("p")).toHaveText("Chord asks about unresolved commands.");
     const summary = page.getByTestId("reviewer-accounts").locator("summary");
     await summary.focus();
     await page.keyboard.press("Enter");
@@ -246,3 +255,74 @@ test("a stale grant change reloads once and keeps an inactive login on until the
   await expect(work).not.toBeChecked();
   await expect(personal).toBeChecked();
 });
+
+test("only current outages affect Auto and a dismissed id stays hidden on replay", async ({ page }) => {
+  await open(page, "light", "modern", [remote]);
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  const chip = page.getByTestId("mode-chip");
+  await chip.click();
+  await page.getByTestId("mode-option").last().click();
+  const notice = page.getByTestId("reviewer-notice");
+  const marker = 'window.__integrated.emit("int-1",{type:"notice",level:"warning",message:"Review unavailable.",reviewerOutage:"one"})';
+  await page.evaluate('window.__integrated.notice("int-1","Auto is using rules only. No reviewer is available on this machine. Chord will ask about unfamiliar commands.","warning")');
+  await expect(page.getByTestId("note").filter({ hasText: "No reviewer is available" })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await settings(page);
+  await page.getByTestId("reviewer-machine").selectOption("chord://build-box");
+  await expect(page.getByTestId("reviewer-choice")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(chip).toHaveText("Auto");
+  await page.evaluate("window.setOutage(true);" + marker);
+  await expect(chip).toContainText("Rules only");
+  await page.getByTestId("review-settings").click();
+  await page.getByTestId("reviewer-choice").selectOption("rules");
+  await expect(page.getByTestId("reviewer-accounts")).toHaveCount(0);
+  await page.getByTestId("settings-close").click();
+  await expect(chip).toHaveText("Auto");
+  await page.getByTestId("review-dismiss").click();
+  await page.evaluate(marker);
+  await page.evaluate('window.__integrated.notice("int-1","Transcript complete.")');
+  await expect(page.getByText("Transcript complete.")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await expect(chip).toHaveText("Auto");
+  await page.evaluate(marker.replace('"one"', '"two"'));
+  await expect(notice).toHaveCount(1);
+});
+
+for (const appearance of ["light", "dark"]) {
+  test(`reviewer details in ${appearance}`, async ({ page, browserName }) => {
+    await open(page, appearance, "modern", [PROJECT, "chord://older/home/project"]);
+    const dialog = page.getByTestId("settings");
+    const picture = async (name: string) => {
+      if (process.env.CHORD_SHOTS) await dialog.screenshot({
+        animations: "disabled", scale: "css",
+        path: `${process.env.CHORD_SHOTS}/${browserName}-${appearance}-${name}.png`,
+      });
+    };
+    await settings(page);
+    await page.getByTestId("reviewer-choice").selectOption({ label: "OpenCode · small" });
+    await expect(page.getByTestId("reviewer-confirm")).toBeInViewport({ ratio: 1 });
+    await picture("hosted-choice");
+    await page.getByTestId("reviewer-confirm").click();
+    await expect(page.getByTestId("reviewer-state")).toContainText("Work · small");
+    await picture("hosted-pin");
+    await page.getByTestId("service-add").click();
+    await page.getByTestId("service-name").fill("Lab");
+    await page.getByTestId("service-kind").selectOption("openai");
+    await page.getByTestId("service-address").fill("https://lab.example.com/v1");
+    await page.getByTestId("service-key").fill("fixture");
+    await page.getByLabel("Models", { exact: true }).fill("small\nlarge");
+    await page.getByTestId("service-save").click();
+    await page.getByTestId("service-edit").click();
+    await expect(page.getByTestId("service-key")).toHaveValue("");
+    await page.getByTestId("service-save").scrollIntoViewIfNeeded();
+    await expect(page.getByTestId("service-form")).toBeInViewport({ ratio: 1 });
+    await picture("endpoint-edit");
+    await page.getByTestId("service-form").getByRole("button", { name: "Cancel" }).click();
+    await page.getByTestId("reviewer-machine").selectOption("chord://older");
+    await expect(page.getByTestId("settings-harnesses")).toContainText("Update Chord");
+    await expect(page.getByTestId("service-row")).toHaveCount(0);
+    await picture("older-remote");
+  });
+}

@@ -1040,7 +1040,10 @@ for the next command. It never moves to another subscription to get
 past a quota. When Automatic loses its last reviewer, Chord says so
 once for the affected account across sessions on that machine. The notice
 can appear again after recovery. Review settings opens Harnesses on that
-machine. Dismissing the notice leaves Rules only beside Auto.
+machine. Rules only appears beside Auto while the machine reports an
+outage. Choosing Rules only or waiting for the first recommended model
+does not show this label. A dismissed notice stays hidden in the window
+when the conversation is read again.
 
 Chord leaves the failed reviewer alone in every session for 30 seconds at first
 and twice as long after each further failure, up to 10 minutes. One that is
@@ -1546,7 +1549,9 @@ events, counted from 1:
   before the turn's end, and for no turn that ended any other way.
 - **notice**: something the harness says that is neither an error nor part
   of a turn, such as that it fell back to another model, as information or
-  as a warning. Claude Code ends some notices with a pointer to a key of
+  as a warning. An outage of Automatic carries a unique `reviewerOutage`
+  id. The window uses it to offer Review settings and remember dismissal.
+  Claude Code ends some notices with a pointer to a key of
   its terminal, such as "· ctrl+o for history", which the window does not
   have, and Chord drops it; it leaves what a hook wrote as written. When
   the main agent's Stop hook keeps it from stopping or fails, the notice

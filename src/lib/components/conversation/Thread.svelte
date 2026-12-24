@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { outageMessage } from "$lib/reviewers.svelte";
+  import { dismissedOutages } from "$lib/reviewers.svelte";
   import { hostOf, machineName } from "$lib/remote.svelte";
   import { openReviewer } from "$lib/settings.svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
@@ -1615,15 +1615,16 @@
           {@render commandEntry(command)}
         {/if}
       {:else if entry.kind === "note" && entry.key !== endedWith}
-        {#if reviewerProject !== undefined && entry.tone === "warning" && entry.text === outageMessage}
+        {#if reviewerProject !== undefined && entry.reviewerOutage}
           {@const host = hostOf(reviewerProject)}
-          {#if !entry.dismissed}
+          {@const outage = entry.reviewerOutage}
+          {#if !dismissedOutages.has(outage)}
             <div class="fallback" data-testid="reviewer-notice" data-find={entry.key}>
               <span role="status"><strong>Auto is using rules only</strong><br />
                 No reviewer is available on {host ? machineName(host) : "this machine"}. Chord will ask about unfamiliar commands.</span>
               <button class="link" data-thread-item onclick={() => openReviewer(reviewerProject!)}
                 data-testid="review-settings">Review settings</button>
-              <button class="act" data-thread-item aria-label="Dismiss notice" onclick={() => entry.dismissed = true}
+              <button class="act" data-thread-item aria-label="Dismiss notice" onclick={() => dismissedOutages.add(outage)}
                 data-testid="review-dismiss">×</button>
             </div>
           {/if}

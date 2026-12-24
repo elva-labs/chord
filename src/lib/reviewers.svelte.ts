@@ -1,9 +1,38 @@
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { core, type ListedReviewer, type ReviewerContext, type ReviewerGrant, type ReviewerPin,
   type ReviewerRoute, type ReviewerStatus } from "./core";
 import { hostOf } from "./remotePath";
 
-export const outageMessage = "Auto is using rules only. No reviewer is available on this machine. Chord will ask about unfamiliar commands.";
+// Dismissal belongs to the window, even when a new thread is laid from history.
+export const dismissedOutages = new SvelteSet<string>();
+export const reviewerOutages = new SvelteMap<string | null, ReviewerPin>();
+const reads = new Map<string | null, symbol>();
+
+// A slow read started before a choice changed cannot restore an old label.
+async function readStatus(project: string) {
+  const host = hostOf(project);
+  const ticket = Symbol();
+  reads.set(host, ticket);
+  try {
+    const status = await core().reviewerStatus(project);
+    if (reads.get(host) === ticket) {
+      if (status.supported && status.choice.kind === "automatic" && status.outage)
+        reviewerOutages.set(host, status.outage);
+      else reviewerOutages.delete(host);
+    }
+    return status;
+  } finally {
+    if (reads.get(host) === ticket) reads.delete(host);
+  }
+}
+
+/** A notice can be replayed and a review can come from a different login.
+    Only the machine can say whether the outage still holds. */
+export function checkOutage(project: string, review?: ReviewerContext) {
+  const outage = reviewerOutages.get(hostOf(project));
+  if (review && (!outage || !sameLogin(outage, review))) return;
+  return readStatus(project).catch(() => undefined);
+}
 
 export function sameLogin(a: ReviewerContext, b: ReviewerContext) {
   return a.route === b.route && a.account === b.account;
@@ -57,7 +86,7 @@ export function current(status: ReviewerStatus) {
   const active = !!pin && !reason && !failure && (!auto || !!automatic.pin);
   const local = !!pin && !!route?.localModels.includes(pin.model);
   const detail = [
-    auto ? automatic.reason : "",
+    auto && automatic.reason !== "No model is recommended yet." ? automatic.reason : "",
     !active && name ? name + "." : "",
     reason, advice,
     active ? local ? "Only this local model reviews unresolved commands." : "This account receives commands, paths and your latest request." :
@@ -88,12 +117,11 @@ export class Reviewers {
       this[service ? "serviceError" : "error"] = e instanceof Error ? e.message : String(e);
     }
     try {
-      const status = await core().reviewerStatus(this.project);
+      const status = await readStatus(this.project);
       this.unsupported = !status.supported;
       if (status.supported) {
         this.status = status;
         this.services = await core().reviewerServices(this.project);
-        rulesOnly.set(hostOf(this.project), !current(status).active);
       }
     } catch (e) {
       this.readError = e instanceof Error ? e.message : String(e);
@@ -103,5 +131,3 @@ export class Reviewers {
     return !this.serviceError && !this.error && !this.readError && !this.unsupported;
   }
 }
-
-export const rulesOnly = new SvelteMap<string | null, boolean>();

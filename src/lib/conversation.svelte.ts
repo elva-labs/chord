@@ -366,7 +366,7 @@ export type Entry =
       /** The note tells where signing in again to an MCP server stands,
           and changes with it. */
       signIn?: SignIn;
-      dismissed?: boolean;
+      reviewerOutage?: string;
     }
   | {
       kind: "compaction";
@@ -1635,6 +1635,7 @@ export class Conversation {
           kind: "note",
           key: "",
           tone: event.level === "warning" ? "warning" : "info",
+          reviewerOutage: event.reviewerOutage,
           text: event.message,
           at: now,
         });

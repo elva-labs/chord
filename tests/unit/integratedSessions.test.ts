@@ -1,3 +1,4 @@
+import { dismissedOutages, reviewerOutages } from "$lib/reviewers.svelte";
 import { pluginMark } from "$lib/pluginStarts.svelte";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { Conversation, type Part } from "$lib/conversation.svelte";
@@ -3526,6 +3527,44 @@ describe("a session the core still runs after a reload", () => {
 });
 
 describe("a session read again when its machine is back", () => {
+  it("checks a replayed outage against the host and ignores a review on another login", async () => {
+    const { key, handle } = await started({ prompt: "Count the files" });
+    const pin = { route: "opencode", account: "Work", model: "small" };
+    const notice = { type: "notice", level: "warning", message: "Unavailable", reviewerOutage: "first" } as const;
+    const seam = window.__CHORD_CORE__!;
+    let recovered = false;
+    const read = vi.fn(async () => ({
+      supported: true as const, routes: [], choice: { kind: "automatic" as const },
+      automatic: { pin: recovered ? pin : null, reason: "Unavailable" }, outage: recovered ? null : pin,
+    }));
+    seam.reviewerStatus = read;
+    onTestFinished(() => {
+      reviewerOutages.clear();
+      dismissedOutages.clear();
+    });
+
+    fake.emit(handle, notice);
+    await vi.waitFor(() => expect(reviewerOutages.get(null)).toEqual(pin));
+    fake.emit(handle, { type: "permissionDecision", call: "other", modeLabel: "Auto", decision: {
+      mode: "auto", outcome: "allowed", rule: "execute", targets: [], elapsedMs: 1,
+      review: { ...pin, account: "Personal", cached: false, reason: "Allowed" },
+    } });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(reviewerOutages.get(null)).toEqual(pin);
+
+    dismissedOutages.add(notice.reviewerOutage);
+    recovered = true;
+    seam.integratedHistory = async () => ({ items: [{ at: 1, event: notice }], cut: false });
+    expect(await readAgain(key, handle, null)).toBe("up");
+    await vi.waitFor(() => expect(reviewerOutages.has(null)).toBe(false));
+    const replay = conversationOf(key).entries.find(entry => entry.kind === "note");
+    expect(replay?.reviewerOutage).toBe(notice.reviewerOutage);
+    expect(dismissedOutages.has(replay!.reviewerOutage!)).toBe(true);
+    const restarted = new Conversation();
+    restarted.lay({ items: [{ at: 1, event: notice }], cut: false }, null);
+    expect(reviewerOutages.has(null)).toBe(false);
+  });
+
   it("keeps its handle and its thread when the read does not reach the machine, and reads again next time", async () => {
     const { key, handle } = await started({ prompt: "Count the files" });
     const thread = conversationOf(key);

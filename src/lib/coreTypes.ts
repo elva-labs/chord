@@ -1364,7 +1364,7 @@ export type IntegratedEventBody =
   | { type: "limitReached"; reviewTakeover?: boolean; window: IntegratedLimitWindow["kind"] | null; resetsAt: number | null }
   /** Something the agent says that is neither an error nor part of a
       turn. */
-  | { type: "notice"; level: "info" | "warning"; message: string }
+  | { type: "notice"; level: "info" | "warning"; message: string; reviewerOutage?: string }
   /** Where signing in again to an MCP server the agent uses stands:
       `needed` until the user signs in with `integratedSignIn`, then
       `signingIn` while the page is out in the browser, and `done` or
