@@ -100,10 +100,10 @@ impl Choices {
             && self.projects.values().all(Vec::is_empty)
             && ![self.question, self.permission, self.finished].contains(&Some(false))
     }
-    /// Whether the phone wants to hear that a message for the session of
-    /// `event` was not sent. There is no switch of its own for these.
-    fn takes_not_sent(&self, own: Option<&Project>, event: &NotSent) -> bool {
-        let host = event.host.to_string();
+    /// Whether the phone wants to hear that a message for a session of
+    /// `host`, in the project `own`, was not sent. There is no switch of its own for these.
+    fn takes_not_sent(&self, own: Option<&Project>, host: &Id) -> bool {
+        let host = host.to_string();
         let off = self.projects.get(&host);
         self.on
             && !self.machines.contains(&host)
@@ -362,7 +362,7 @@ impl Cache {
                     .flat_map(|records| &records.sessions)
                     .find(|s| s.token == not_sent.session)
                     .and_then(|s| projects.iter().find(|p| p.id == s.project));
-                if choices.takes_not_sent(own, &not_sent) {
+                if choices.takes_not_sent(own, &host) {
                     out.not_sent.push(not_sent);
                 }
                 continue;
@@ -565,6 +565,33 @@ pub(crate) fn enabled(client: &Client) -> bool {
         .filter(|cache| cache.available)
         .and_then(|cache| cache.choices(&record))
         .is_some_and(|c| c.on)
+}
+
+/// What the notice of a message to the session `token` of `host` may say
+/// besides why it was not sent, or `None` where the phone's choices want no
+/// notice of it. It asks the account only for the machine's name, and goes
+/// without where that does not answer.
+pub fn session_of(client: &Client, host: &Id, token: &str) -> Option<serde_json::Value> {
+    let held = current(client).ok()?;
+    let path = client.store().folder().join(FILE);
+    let cache = Cache::load(&path, *held.id(), *held.device()?).ok()?;
+    let choices = cache.choices(&held).filter(|_| cache.available)?;
+    let records = Reader::new(client.clone()).read().unwrap_or_default();
+    let session = records.sessions.iter().find(|s| s.token == token);
+    let project = session.and_then(|s| records.projects.iter().find(|p| p.id == s.project));
+    if !choices.takes_not_sent(project, host) {
+        return None;
+    }
+    let name = || {
+        let (_, api, _) = client.account_snapshot().ok()?;
+        let devices = api.asking_once().devices().ok()?;
+        let device = devices.devices.iter().find(|d| d.id == *host)?;
+        open_label(held.epoch_keys()?, held.id(), host, device.label.as_slice()).ok()
+    };
+    Some(serde_json::json!({
+        "title": session.map(|s| &s.title), "harness": session.and_then(|s| s.harness.as_ref()),
+        "name": name(), "project": project.map(|p| &p.name)
+    }))
 }
 
 /// Run under the phone's account operation lock through application of the

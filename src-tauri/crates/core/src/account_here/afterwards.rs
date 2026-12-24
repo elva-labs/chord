@@ -530,8 +530,9 @@ impl Inner {
                 if marks.iter().any(|mark| mark.token == one.token) {
                     continue;
                 }
-                if let Err(error) = taken.stays_behind(&one.token) {
-                    eprintln!("chord: {error}");
+                match taken.stays_behind(&one.token) {
+                    Ok(behind) => self.stayed_behind(behind, None),
+                    Err(error) => eprintln!("chord: {error}"),
                 }
             }
         }

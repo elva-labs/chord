@@ -85,7 +85,11 @@ fn preferences(
                 .filter(|(_, entry)| !entry.value.is_null())
                 .map(|(key, entry)| (key, entry.value))
                 .collect();
-            serde_json::from_value(serde_json::Value::Object(fields)).ok()
+            let choices = serde_json::from_value(serde_json::Value::Object(fields)).ok()?;
+            Some(Choices {
+                phone: record.id.parse().ok(),
+                ..choices
+            })
         })
         .collect()
 }
@@ -128,6 +132,7 @@ impl Host {
             quiet.discovering = next.account.is_some();
             if state.revision != 0 || next.account.is_none() {
                 quiet.pending.clear();
+                quiet.not_sent.clear();
             }
             if state.account.is_some() || next.account.is_none() {
                 let _ = self.transaction(|tx| tx.execute("DELETE FROM outbox", []));
@@ -471,6 +476,7 @@ impl Host {
         let mut quiet = self.quiet.lock().unwrap();
         quiet.discovering = false;
         quiet.pending.clear();
+        quiet.not_sent.clear();
         *self.account.lock().unwrap() = None;
     }
 
@@ -490,6 +496,7 @@ impl Host {
                 let close = quiet.open_until(&p.wait);
                 Duration::from_millis(p.due.min(close).saturating_sub(now))
             })
+            .chain(quiet.not_sent.iter().map(|m| m.left(now)))
             .min()
     }
 

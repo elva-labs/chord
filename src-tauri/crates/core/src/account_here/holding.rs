@@ -491,6 +491,18 @@ impl Inner {
         Ok(queue)
     }
 
+    /// Tells the phones whose messages did not go along with their session,
+    /// to the machine `to` where that is known.
+    pub(super) fn stayed_behind(&self, rows: Vec<crate::taken::Row>, to: Option<&str>) {
+        let host = self.notifications.get().and_then(std::sync::Weak::upgrade);
+        let to = to.and_then(|to| to.parse().ok());
+        for row in &rows {
+            if let Some(host) = &host {
+                host.row_not_sent(row, chord_link::account_inbox::Why::Moved { to });
+            }
+        }
+    }
+
     /// Settles the queue of a held session, and the messages of other
     /// devices in it. They are written down as gone first: until the queue
     /// is settled too, the mark has both done again.
@@ -560,7 +572,7 @@ impl Inner {
                 // users are told that nothing tells.
                 if let Some(taken) = self.taken.get() {
                     taken.lost(&mark.token, &mark.queue);
-                    taken.stays_behind(&mark.token)?;
+                    self.stayed_behind(taken.stays_behind(&mark.token)?, Some(&to.to_string()));
                 }
                 held_moves::settle_queue(&self.home, mark, true)?;
                 let asks = crate::kept_asks::path(&self.home);
@@ -580,7 +592,7 @@ impl Inner {
                 let to = to.to_string();
                 self.settle_queue(mark, carried()?.then_some(&to))?;
                 if let Some(taken) = self.taken.get() {
-                    taken.stays_behind(&mark.token)?;
+                    self.stayed_behind(taken.stays_behind(&mark.token)?, Some(&to.to_string()));
                 }
                 let left = Mark {
                     left: Some(to),

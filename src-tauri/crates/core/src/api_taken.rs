@@ -6,6 +6,8 @@ use std::sync::Weak;
 use std::time::Duration;
 
 use super::*;
+use chord_link::account_inbox::Why;
+
 use crate::caller::By;
 use crate::held_moves::Mark;
 use crate::integrated::{Event, Image, MessageSender};
@@ -518,6 +520,7 @@ impl Core {
     /// The same for one the caller claimed here.
     fn passed_old(&self, taken: &Taken, row: &Row) {
         taken.settle(&row.message, State::Passed);
+        self.row_not_sent(row, Why::Waited);
         if let Some(id) = self.live_run(&row.session) {
             self.tell_left(&id, row, WAITED);
         }
@@ -876,6 +879,7 @@ impl Core {
             }
             if !self.waits_on(taken, id, &row.message, &error) {
                 taken.settle(&row.message, State::Refused);
+                self.row_not_sent(row, Why::Refused);
                 self.tell_left(id, row, &error);
             }
         }

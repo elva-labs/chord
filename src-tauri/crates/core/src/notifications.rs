@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod delivery;
+mod not_sent;
 mod outbox;
 mod source;
 #[cfg(test)]
@@ -17,6 +18,9 @@ mod tests;
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Choices {
+    /// The phone whose choices these are.
+    #[serde(skip)]
+    phone: Option<Id>,
     on: bool,
     question: Option<bool>,
     permission: Option<bool>,
@@ -101,6 +105,7 @@ struct Quiet {
     idle: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
     open: HashMap<(String, String), u64>,
     pending: Vec<Pending>,
+    not_sent: Vec<not_sent::Unsent>,
 }
 impl Quiet {
     /// A request can appear in the session itself and in its starter's dock.
@@ -301,13 +306,25 @@ impl Host {
         }
         content.created = now / 1000;
         content.expires = content.created + NOTIFICATION_SECONDS;
+        self.enqueue(tx, account, id, &content, now)
+    }
+
+    /// Seals the event `id` under the newest key and queues it.
+    fn enqueue(
+        &self,
+        tx: &Transaction,
+        account: &Account,
+        id: Id,
+        content: &NotificationContent,
+        now: u64,
+    ) -> Result<()> {
         let held = self.held.lock().unwrap();
         let keys = match held.as_ref() {
             Some((id, Some(keys))) if *id == account.account => keys,
             None => &account.keys,
             _ => return Err(rusqlite::Error::InvalidQuery),
         };
-        let sealed = seal_notification(keys, &account.account, &id, &content)
+        let sealed = seal_notification(keys, &account.account, &id, content)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         outbox::enqueue(
             tx,
@@ -340,7 +357,7 @@ impl Host {
     fn flush(&self) -> Result<()> {
         let read = {
             let q = self.quiet.lock().unwrap();
-            if q.pending.iter().any(|p| p.check_input) {
+            if q.pending.iter().any(|p| p.check_input) || q.not_sent.iter().any(|m| m.check_input) {
                 q.idle.clone()
             } else {
                 None
@@ -375,7 +392,7 @@ impl Host {
             self.write(|tx| self.create(tx, &account, &pending.wait, pending.turn, now))?;
             quiet.pending.swap_remove(index);
         }
-        Ok(())
+        self.flush_not_sent(&mut quiet, activity, now)
     }
 
     fn end(tx: &Transaction, token: &str, request: Option<&str>) -> Result<()> {

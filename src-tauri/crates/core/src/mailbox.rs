@@ -25,6 +25,7 @@ use chord_link::account_crypto::wire::{
     MESSAGE_SECONDS,
 };
 use chord_link::account_devices::Collects;
+use chord_link::account_inbox::Why;
 use chord_link::account_mail::{self, Claimed, Fetched, Letters, Mail, Part, Phone};
 use chord_link::account_signin::Client;
 
@@ -527,8 +528,10 @@ impl Mailbox {
                 Mail::Letter(_) => {}
                 // It went to its request above, and is no agent's to read.
                 Mail::Reply(_) => {}
-                Mail::Unreadable { id } => {
-                    opened.refuse(&id, RefusalReason::Unreadable, None)?;
+                Mail::Unreadable { id, from } => {
+                    if opened.refuse(&id, RefusalReason::Unreadable, None)? {
+                        core.not_sent(&from, &id, "", Why::Unreadable);
+                    }
                 }
                 Mail::AskedBack { id, from, written } => {
                     if core.leaves_with(taken, &message_id(&id)) {
@@ -821,6 +824,10 @@ impl Mailbox {
         // heard. The account says whether it was refused before.
         if !timely(claim.signed.written) {
             let claimed = ask()?;
+            // One the account ended itself is told by its phone.
+            if !stops(claimed) {
+                core.row_not_sent(row, Why::Waited);
+            }
             return over(&row.message, ended(row, claimed));
         }
         match core.went_on(&row.session) {
@@ -830,10 +837,16 @@ impl Mailbox {
             WentOn::To(to) => {
                 let known = (&id, &from, claim.signed.written);
                 let listed = lock(&self.listed).contains(&row.message);
-                if !listed && !taken.lacks_parts(&row.message)? {
-                    return self.refuse_left(taken, opened, row, known);
+                let step = if !listed && !taken.lacks_parts(&row.message)? {
+                    self.refuse_left(taken, opened, row, known)
+                } else {
+                    self.refuse_moved(taken, opened, row, known, to)
+                }?;
+                let left = taken.row(&row.message)?;
+                if left.is_some_and(|left| left.state == State::Refused) {
+                    core.row_not_sent(row, Why::Moved { to });
                 }
-                return self.refuse_moved(taken, opened, row, known, to);
+                return Ok(step);
             }
         }
         if let Some(wait) = self.behind(core, taken, row)? {
@@ -848,9 +861,8 @@ impl Mailbox {
                 return Ok(Step::Waits(left));
             }
             opened.refuse(&id, RefusalReason::SessionGone, None)?;
-            taken.settle(&row.message, State::Refused);
-            taken.claimed(&row.message, "", None)?;
-            return Ok(Step::Went);
+            core.row_not_sent(row, Why::SessionGone);
+            return over(&row.message, State::Refused);
         }
         lock(&self.missing).remove(&row.message);
         if !content.images.is_empty() && self.cannot_start(core, &row.session) {
@@ -862,6 +874,7 @@ impl Mailbox {
             Images::Wait(wait) => return Ok(Step::Waits(wait)),
             Images::Unreadable => {
                 unreadable()?;
+                core.row_not_sent(row, Why::Unreadable);
                 return over(&row.message, State::Refused);
             }
             Images::Ended => {
@@ -870,6 +883,9 @@ impl Mailbox {
                     true => ended(row, Claimed::Ended),
                     false => State::Refused,
                 };
+                if state == State::Refused {
+                    core.row_not_sent(row, Why::Unreadable);
+                }
                 return over(&row.message, state);
             }
         };
@@ -1115,7 +1131,33 @@ fn work(core: &Weak<Core>, mailbox: &Mailbox) {
     }
 }
 
+impl Row {
+    /// The phone of the account that sent it and the id it gave it, where
+    /// it came from one.
+    pub(crate) fn by_phone(&self) -> Option<(Id, Id)> {
+        let claimed = || from(&self.claim.as_ref()?.signed);
+        let from = match &self.sender {
+            Sender::Device(phone) => phone.parse().ok(),
+            _ => claimed(),
+        };
+        Some((from?, mail_id(&self.message)?))
+    }
+}
+
 impl Core {
+    /// Tells the phone `from` that its message goes to no agent.
+    fn not_sent(&self, from: &Id, message: &Id, session: &str, why: Why) {
+        if let Some(host) = &self.integrated.notifications {
+            host.not_sent(from, message, session, why);
+        }
+    }
+
+    pub(crate) fn row_not_sent(&self, row: &Row, why: Why) {
+        if let Some(host) = &self.integrated.notifications {
+            host.row_not_sent(row, why);
+        }
+    }
+
     /// Collects the messages phones leave for this machine in the account
     /// `client` is signed in to, while `open` says other devices may open
     /// this machine. Answers what is to be told when something may wait.

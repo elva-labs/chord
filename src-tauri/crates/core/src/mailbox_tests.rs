@@ -2,7 +2,7 @@
 //! is one in memory.
 
 use super::*;
-use crate::mailbox::{Mailbox, Opened, Post};
+use crate::mailbox::{message_id, Mailbox, Opened, Post};
 use crate::taken::{Signed, Waits};
 use chord_link::account_crypto::message::digest;
 use chord_link::account_crypto::wire::{
@@ -11,6 +11,7 @@ use chord_link::account_crypto::wire::{
     MESSAGE_IMAGES_VERSION,
 };
 use chord_link::account_devices::Collects;
+use chord_link::account_inbox::Why;
 use chord_link::account_mail::{self, Claimed, Fetched, Letter, Mail, Part, Phone, Reply};
 
 const PHONE: Id = chord_link::account_crypto::wire::Fixed([7; 16]);
@@ -436,7 +437,21 @@ fn collecting_telling(
         Box::new(move || !of.now().closed),
     );
     core.has_mailbox(&Arc::new(mailbox));
+    if let Some(host) = &core.integrated.notifications {
+        host.keeps_not_sent();
+    }
     core
+}
+
+/// The messages the core told their phone of as not sent.
+fn told_not_sent(core: &Core) -> Vec<(String, Why)> {
+    let host = core.integrated.notifications.as_ref().unwrap();
+    let told = host.told_not_sent().into_iter();
+    told.map(|(from, message, _, why)| {
+        assert_eq!(from, PHONE);
+        (message_id(&message), why)
+    })
+    .collect()
 }
 
 fn visit(core: &Core) -> Duration {
@@ -873,6 +888,7 @@ fn a_message_to_a_session_no_longer_here_is_refused_only_after_a_while() {
         [(id(M1), RefusalReason::SessionGone, None)]
     );
     assert_eq!(row(&core, M1).state, State::Refused);
+    assert_eq!(told_not_sent(&core), [(M1.into(), Why::SessionGone)]);
 }
 
 #[test]
@@ -1708,6 +1724,9 @@ fn a_message_claimed_before_a_crash_is_not_given_once_it_is_three_days_old() {
         visit(&core);
         assert!(place.given(0).is_empty());
         assert_eq!(state(&core, M1), Some(State::Passed));
+        // The phone knows itself when the account lets one go.
+        let told = claimed.then(|| (M1.to_string(), Why::Waited));
+        assert_eq!(told_not_sent(&core), Vec::from_iter(told));
         end(core);
     }
 }
@@ -1723,6 +1742,7 @@ fn a_message_that_waited_here_for_three_days_is_dropped_and_starts_nothing() {
         let id = runs.then(|| start(&core));
         visit(&core);
         assert_eq!(state(&core, M1), Some(State::Passed));
+        assert_eq!(told_not_sent(&core), [(M1.into(), Why::Waited)]);
         if let Some(id) = id {
             let told = seen(&core, &id, M1).unwrap();
             assert_eq!(told["state"], "dropped");
@@ -2317,6 +2337,9 @@ fn a_message_in_the_account_is_refused_with_the_machine_its_session_went_to() {
     assert!(!taken(&core).is_open(M1));
     visit(&core);
     assert_eq!(account.now().refused.len(), 2);
+    let why = Why::Moved { to: Some(THERE) };
+    let told = [(M1.into(), why), (M2.into(), why)];
+    assert_eq!(told_not_sent(&core), told);
     assert_eq!(core.live_run("t-1"), None);
     assert!(place.given(0).is_empty());
 }
@@ -2635,6 +2658,8 @@ fn a_message_whose_image_is_another_or_never_comes_is_refused() {
     mailbox.missing_for(M2, Duration::from_secs(601));
     visit(&core);
     assert_eq!(account.now().refused, [refused(M1), refused(M2)]);
+    let told = [M1, M2].map(|message| (message.to_string(), Why::Unreadable));
+    assert_eq!(told_not_sent(&core), told);
     // What was written after it goes on.
     let given = place.given(1);
     assert_eq!(given.len(), 1);
@@ -2671,6 +2696,7 @@ fn a_message_taken_back_as_its_images_are_read_goes_to_no_agent() {
     account.take_back(M1);
     visit(&core);
     assert_eq!(state(&core, M1), Some(State::Passed));
+    assert!(told_not_sent(&core).is_empty());
     assert_eq!(account.stands(M1), Some(Stands::TakenBack));
     assert!(account.now().refused.is_empty());
     assert!(taken(&core).parts(M1).unwrap().is_empty());

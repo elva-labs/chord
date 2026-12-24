@@ -253,13 +253,16 @@ impl Taken {
 
     /// The session goes on on another machine. What still waits for it here
     /// did not go along and is given to no agent, which its sender is told.
-    pub(crate) fn stays_behind(&self, session: &str) -> Result<(), String> {
+    /// Answers what that is.
+    pub(crate) fn stays_behind(&self, session: &str) -> Result<Vec<Row>, String> {
+        let mut behind = vec![];
         for row in self.left(session)? {
             if row.state == State::Held && self.claim(&row.message) {
                 self.settle(&row.message, State::Refused);
+                behind.push(row);
             }
         }
-        Ok(())
+        Ok(behind)
     }
 
     /// Writes down the message of `entry`, which came along with the
