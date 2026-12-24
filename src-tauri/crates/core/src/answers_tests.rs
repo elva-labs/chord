@@ -607,3 +607,42 @@ fn an_answer_on_its_way_as_it_is_taken_back_is_told_as_used_where_it_was() {
     assert_eq!(said(&asking.core, M1), Some(State::Given));
     asking.end();
 }
+
+#[test]
+fn a_method_that_names_another_mark_answers_nothing_of_an_open_request() {
+    let place = Place::new("answer-method");
+    let account = Account::new();
+    let asking = asking_with(&place, &account, "asks p1\nquestion q1\n");
+    assert!(until(|| asking.open().len() == 2));
+    let call = |method: &str, request: &str, mark: &str, given: (&str, serde_json::Value)| {
+        let mut params = serde_json::json!({ "id": asking.run, "request": request, "mark": mark });
+        params[given.0] = given.1;
+        crate::protocol::dispatch(&asking.core, method, params, |_| {
+            unreachable!("an answer has no output")
+        })
+    };
+    let methods = [
+        ("integrated_answer", "p1", ("choice", "allow".into())),
+        (
+            "integrated_reply",
+            "q1",
+            ("answers", serde_json::Value::Null),
+        ),
+    ];
+    for (method, request, given) in &methods {
+        // Also the mark of the other request that is open.
+        let other = if *request == "p1" { "q1" } else { "p1" };
+        for mark in ["m", &asking.mark(other)] {
+            let why = call(method, request, mark, given.clone());
+            assert_eq!(why.unwrap_err(), OVER, "{method}");
+        }
+    }
+    assert_eq!(asking.open().len(), 2);
+    assert_eq!(used(&place, 0), Vec::<String>::new());
+    for (method, request, given) in methods {
+        call(method, request, &asking.mark(request), given).unwrap();
+    }
+    assert_eq!(used(&place, 2).len(), 2);
+    assert_eq!(asking.open(), []);
+    asking.end();
+}

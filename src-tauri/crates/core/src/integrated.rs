@@ -3192,7 +3192,6 @@ fn settled_together(event: &Event, events: &[Event]) -> bool {
     }
 }
 
-/// The request a permission request or a question goes by.
 /// Gives a request the mark of this one time it is put to the user. An
 /// answer that names a mark is used only while the request with it is open:
 /// ids are used again after a restart, marks never.
@@ -3202,6 +3201,7 @@ fn stamp(asked: &mut Event) {
     }
 }
 
+/// The request a permission request or a question goes by.
 fn asked_by(event: &Event) -> Option<&str> {
     match event {
         Event::PermissionAsked { request, .. } | Event::QuestionAsked { request, .. } => {
