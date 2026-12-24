@@ -60,13 +60,13 @@ const STANDS: u64 = 7 * 24 * 60 * 60;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "kebab-case")]
 enum Is {
-    /// It runs out, and is looked at then.
+    /// It runs out, and is looked at then, or at once where it ended before.
     Waits { until: u64 },
     /// It ran out, and how it ended was not to be learned yet. `online` is
     /// that the account was not reached for it.
     Again { until: u64, online: bool },
-    /// Its computer said why it goes to no agent, and whether its words go
-    /// on to another is to be found out.
+    /// Its computer said why it goes to no agent. Whether its words go on to
+    /// another is to be found out, or the page is to send them on until then.
     Said { why: Why, until: u64, online: bool },
     /// The user is to be told, from then on. `said` is that its computer
     /// said why.
@@ -155,8 +155,8 @@ enum Found {
     Ends(Option<Why>),
     /// Not to be told now, `true` where the account was not reached.
     Again(bool),
-    /// Its words go on, unless it runs out before.
-    GoesOn,
+    /// Its session moved and its words go on, unless it runs out before.
+    GoesOn(Why),
 }
 
 /// A message as the page keeps it.
@@ -210,9 +210,18 @@ impl One<'_> {
     fn runs_out(&self) -> Option<u64> {
         let waits = matches!(self.state(), "waiting" | "sending") && !self.taken_back();
         let known = waits && (self.onward() || !self.may_be_there());
+        self.lasts().filter(|_| known)
+    }
+
+    /// The same whoever may have it.
+    fn lasts(&self) -> Option<u64> {
         let written = || Some(self.message["at"].as_u64()? + WAITS);
-        let at = self.mail()["expires"].as_u64().or_else(written);
-        Some(at.filter(|_| known)? + AFTER)
+        Some(self.mail()["expires"].as_u64().or_else(written)? + AFTER)
+    }
+
+    /// Whether it ended for a reason that this phone alone knows.
+    fn ended_here(&self, folder: &Folder) -> bool {
+        !self.onward() && folder.stood(&self.id).is_some_and(Stood::ended_here)
     }
 
     /// What decides whether its words go on by themselves to the computer
@@ -325,6 +334,8 @@ impl Held<'_> {
             {
                 before
             }
+            // Due until a look has settled it.
+            _ if out.is_some() && one.ended_here(self.folder) => Some(Is::Waits { until: 0 }),
             Some(Is::Again { .. }) if out.is_some() => before,
             // One the page has ended since. Those that ended before they
             // were known here are old news.
@@ -628,7 +639,8 @@ impl Told {
                 ended(one, stand, now)
             });
             let ended = match ended {
-                Ok(Some(why)) => Found::Ends(why),
+                Ok(Some(Some(why))) => goes(one, why, now, world),
+                Ok(Some(None)) => Found::Ends(None),
                 Ok(None) => Found::Again(false),
                 Err(_) => Found::Again(true),
             };
@@ -730,16 +742,17 @@ impl Told {
     }
 }
 
-/// Whether the words of a message its computer refused for `why` go on.
+/// Whether the words of a message its computer refused for `why` go on. The
+/// page sends them on also where the message may have come directly.
 fn goes(one: &One, why: Why, now: u64, world: &dyn World) -> Found {
     let Why::Moved { to: Some(to) } = why else {
         return Found::Ends(Some(why));
     };
-    if one.runs_out().is_none_or(|out| out <= now) {
+    if one.lasts().is_none_or(|out| out <= now) {
         return Found::Ends(Some(why));
     }
     match world.onward(&one.further(to)) {
-        Onward::Collects => Found::GoesOn,
+        Onward::Collects => Found::GoesOn(why),
         Onward::CollectsNone | Onward::Gone => Found::Ends(Some(why)),
         Onward::Later => Found::Again(true),
     }
@@ -758,7 +771,11 @@ fn settled(one: &One, is: Is, found: &Found, now: u64) -> Option<Is> {
             said: of_computer.is_some(),
             from: now,
         },
-        Found::GoesOn => return one.runs_out().map(|until| Is::Waits { until }),
+        Found::GoesOn(why) => Is::Said {
+            why,
+            until: one.lasts()?,
+            online: false,
+        },
         Found::Again(online) => {
             // Not at once: an account that fails can be reached.
             let until = now + if online { MINUTE } else { AGAIN };
@@ -792,9 +809,10 @@ fn ended(one: &One, stand: Option<&Stand>, now: u64) -> Option<Option<Why>> {
         return Some(waited);
     };
     match stand.state {
-        MessageState::Waiting | MessageState::Unknown => None,
+        // The phone's clock may be ahead of the account's, which ends it.
+        MessageState::Waiting | MessageState::Arriving | MessageState::Unknown => None,
         MessageState::Taken | MessageState::TakenBack => Some(None),
-        MessageState::Expired | MessageState::Arriving => Some(waited),
+        MessageState::Expired => Some(waited),
         MessageState::Refused => {
             let why = stand
                 .reason

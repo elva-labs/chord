@@ -433,6 +433,64 @@ fn a_moved_message_is_told_where_it_goes_no_further() {
 }
 
 #[test]
+fn a_moved_message_goes_on_also_where_the_phone_gave_it_directly_too() {
+    let moved = Why::Moved {
+        to: Some(elsewhere()),
+    };
+    for more in [
+        json!({ "mail": { "reached": "account", "direct": true } }),
+        json!({ "doubtful": true }),
+        json!({ "state": "held" }),
+        json!({ "mail": { "reached": "computer" }, "state": "held" }),
+    ] {
+        let unsure = message(M1, more.clone());
+        let phone = Phone::with("not-sent-moved-direct", std::slice::from_ref(&unsure));
+        phone.onward.set(Onward::Collects);
+        assert!(phone.refused(M1, moved).is_empty(), "{more}");
+        // It is told where the page never got to send it on.
+        phone.save(&[unsure]);
+        assert_eq!(phone.times(), times(Some(OUT), None), "{more}");
+        assert_eq!(phone.look(OUT), [MOVED], "{more}");
+    }
+    // The page sends it on, and says itself how that ends.
+    let phone = Phone::with("not-sent-moved-onward", &[message(M1, json!({}))]);
+    phone.onward.set(Onward::Collects);
+    assert!(phone.refused(M1, moved).is_empty());
+    let onward = json!({ "onward": { "to": "x", "id": M2 }, "doubtful": false });
+    phone.save(&[message(M1, onward)]);
+    assert_eq!(phone.look(OUT), [WAITED]);
+}
+
+#[test]
+fn a_move_the_account_tells_of_is_decided_as_one_its_computer_tells_of() {
+    let phone = Phone::with("not-sent-moved-account", &[message(M1, json!({}))]);
+    phone.onward.set(Onward::Collects);
+    phone.offline.set(true);
+    phone.look(OUT);
+    // The account named a later time meanwhile.
+    let mail = json!({ "reached": "account", "tried": true, "expires": OUT + HOUR });
+    phone.save(&[message(M1, json!({ "mail": mail }))]);
+    phone.offline.set(false);
+    let moved = refusal(RefusalReason::SessionMoved, Some(elsewhere()));
+    phone.stand(M1, MessageState::Refused, Some(moved));
+    assert!(phone.look(OUT + MINUTE).is_empty());
+    let until = OUT + HOUR + AFTER;
+    assert_eq!(phone.times(), times(Some(until), None));
+    assert_eq!(phone.look(until), [MOVED]);
+}
+
+#[test]
+fn one_whose_images_still_arrive_is_told_only_once_the_account_ended_it() {
+    let phone = Phone::with("not-sent-arriving", &[message(M1, json!({}))]);
+    phone.stand(M1, MessageState::Arriving, None);
+    assert!(phone.look(OUT).is_empty());
+    assert_eq!(phone.times(), times(Some(OUT + AGAIN), None));
+    phone.stands.borrow_mut().clear();
+    phone.stand(M1, MessageState::Expired, None);
+    assert_eq!(phone.look(OUT + AGAIN), [WAITED]);
+}
+
+#[test]
 fn whether_a_moved_message_goes_on_is_asked_again_where_that_is_unsure() {
     let moved = Why::Moved {
         to: Some(elsewhere()),
@@ -634,6 +692,35 @@ fn a_notice_is_not_said_anew_once_its_message_was_taken_back() {
     phone.told.again(&id(M1), &phone);
     assert_eq!(phone.shown.borrow().len(), 1);
     assert_eq!(phone.withdrawn(), [id(M1)]);
+}
+
+/// Has the folder hold the message as one the account answered `state` of.
+fn stood(phone: &Phone, message: &str, state: &str) {
+    let mail = phone._home.path().join("mail");
+    let mark = json!({ "tried": true, "back": false, "told_back": false, "state": state });
+    let sealed = name(&id(message));
+    std::fs::write(mail.join(format!("{sealed}.mark")), mark.to_string()).unwrap();
+    std::fs::write(mail.join(sealed), "sealed").unwrap();
+}
+
+#[test]
+fn a_look_that_is_due_stays_so_until_it_ran_whatever_the_page_saves() {
+    let later = message(M2, json!({ "at": AT + HOUR }));
+    let both = [message(M1, json!({})), later];
+    for next_process in [false, true] {
+        let mut phone = Phone::with("not-sent-due", &both);
+        stood(&phone, M1, "computer-gone");
+        phone.told.look_at(AT, &|plan| phone.asks(plan));
+        if next_process {
+            phone.told = Told::of(Arc::clone(&phone.folder), phone.folder.life());
+        }
+        phone.save(&both);
+        assert!(phone.times().next.is_some_and(|next| next <= AT));
+        assert_eq!(phone.look(AT), [because(Why::ComputerGone)]);
+        assert_eq!(phone.times().next, Some(OUT + HOUR));
+        phone.save(&both);
+        assert_eq!(phone.times().next, Some(OUT + HOUR));
+    }
 }
 
 #[test]

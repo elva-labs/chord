@@ -133,6 +133,11 @@ impl Stood {
         )
     }
 
+    /// Whether that is for a reason only this phone knows.
+    pub fn ended_here(self) -> bool {
+        matches!(self, Stood::ComputerGone | Stood::Unreadable)
+    }
+
     /// The same of a message the account may have had before it was asked.
     fn had_before(self) -> Stood {
         match self {
@@ -474,12 +479,7 @@ impl Folder {
     /// Whether a message ended for a reason that only this phone knows.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn ended_here(&self) -> bool {
-        let ended = |id: &Id| {
-            matches!(
-                self.stood(id),
-                Some(Stood::ComputerGone | Stood::Unreadable)
-            )
-        };
+        let ended = |id: &Id| self.stood(id).is_some_and(Stood::ended_here);
         self.sealed().iter().any(ended)
     }
 
