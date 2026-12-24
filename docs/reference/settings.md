@@ -1202,7 +1202,7 @@ A key is given through the commands and is kept in the system keychain, with the
 
 An answer counts only when it is whole: status 200 with a JSON body that holds no `error`, one message from the assistant, and `stop` as the reason it ended. The body of an `openai` endpoint also says `chat.completion` as its `object`, and that of an `ollama` one that it is `done`. Where any of this is missing, the answer is `malformed`.
 
-Chord asks the server to stop the model after 1,024 tokens, which holds a verdict and its reason. A model that writes its thinking first can spend them before it answers, and that is `malformed` too.
+Chord asks Ollama to turn off thinking for reviews so the model has time to answer. Chord reads only the answer and ignores any separate thinking. The output limit is 1,024 tokens. A model that spends them before finishing its answer gives a `malformed` reply.
 
 An answer to a part of the question could allow what the model never saw, so a question that does not fit must be refused, not cut. Chord asks Ollama for a context of 8,192 tokens, which holds the longest question and its answer, and tells it to refuse one that does not fit. Ollama does so from version 0.12.6 on; an earlier one may cut it, so use a model with a context of at least 8,192 tokens there. An `openai` endpoint has no such setting: the server itself has to refuse a prompt longer than its context, and be started with room for 8,192 tokens. Do not use one that cuts or shifts the prompt. Where the server says how many tokens it read, and they are fewer than the question can have or leave no room in Ollama's context, the answer is `malformed`.
 

@@ -297,13 +297,14 @@ fn ollama_reviews_and_only_its_own_models_here_are_local() {
             json!({"models":[{"name":"m-1","digest":"a".repeat(64)},{"name":"big","remote_host":"https://ollama.com"},
                 {"name":"other:cloud"}]})
         } else {
-            json!({"model":"m-1","message":{"role":"assistant","content":YES},"done":true,"done_reason":"stop",
+            json!({"model":"m-1","message":{"role":"assistant","thinking":"private","content":YES},"done":true,"done_reason":"stop",
                 "prompt_eval_count":120,"eval_count":2})
         };
         (200, body.to_string())
     });
     let mut machine = Machine::new(ollama(&url));
     let response = machine.review().unwrap();
+    assert_eq!(response.answer, json!({"choice":"yes"}));
     assert_eq!(
         response.usage,
         Some(json!({"input_tokens":120,"output_tokens":2}))
@@ -314,6 +315,7 @@ fn ollama_reviews_and_only_its_own_models_here_are_local() {
     // It is to fail rather than judge a part of what it is sent.
     let body: Value = serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body["options"]["num_ctx"], 8192);
+    assert_eq!(body["think"], false);
     assert_eq!(body["truncate"], false);
 
     // What listens there is not Ollama, so it may hand requests on.

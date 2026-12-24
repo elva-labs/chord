@@ -200,6 +200,9 @@ impl Api<'_> {
         let path = if self.ollama {
             body["options"] =
                 json!({"temperature": 0, "num_predict": OUTPUT_TOKENS, "num_ctx": CONTEXT});
+
+            // Reasoning can use the entire review deadline before the verdict.
+            body["think"] = json!(false);
             // A question that does not fit is refused, not cut.
             body["truncate"] = json!(false);
             body["shift"] = json!(false);
