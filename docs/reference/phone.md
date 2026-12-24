@@ -198,9 +198,15 @@ deleted in the same way. The service sees the same of it, not what was
 answered or to which request. A computer that refuses one since its request
 was over says so to the service. A secret answer is never left there.
 
-The service deletes the sealed message and the parts of its images when the computer collects it or the
-phone takes it back, and 3 days after it was written at most. It keeps the
-rest for 30 days after the message ended, so that a phone that was off can
+Once the computer collects a message or the phone takes it back, and 3 days
+after it was written at most, the service gives it to no computer any more and
+deletes the sealed message. The sealed parts of its images are deleted from the
+storage a little later, by work that runs every minute. A part that was still
+being uploaded as the message ended may arrive after that, so the parts are
+deleted once more 76 minutes after the phone was last given an address to
+upload one to. A computer that asked for a part just before the message ended
+can still read the sealed part for up to 2 minutes, but gives the message to no
+agent. The service keeps the rest for 30 days after the message ended, so that a phone that was off can
 still learn how it ended. Which phone wrote to which computer is therefore
 known there for up to 33 days.
 
@@ -603,6 +609,7 @@ that it will not use the answer.
 | --- | --- |
 | Your answer, Allow once, came too late and was not used. | The request was answered elsewhere, or the agent went on. |
 | Your answer, Allow once, was not used. | The line goes on with why: it waited 3 days for the computer, the computer was removed from the account, or the session was deleted or moved. |
+| studio was removed from your account. Chord can't tell whether your answer, Allow once, was used. | The account or the computer may have had the answer before the computer was removed. |
 | studio can't tell whether your answer, Allow once, was used. | Chord on the computer stopped while it gave the answer to the agent, or the answer is so old that nothing knows any more. |
 | Your answer, Allow once, had already been used. | It was taken back too late. |
 
@@ -858,8 +865,11 @@ it was removed, and can no longer be asked.
 An image could not be read where its sealed copy on the phone is damaged or
 gone, or where the computer found it altered, missing or of a type no agent
 takes. The phone says so of its own copy only once the account has answered
-that the message is taken back. The images come back into the composer with the
-words, as they were attached.
+that the message is taken back. **Put back in the composer** brings back the
+words and the images the phone still has. Where the phone lost its own copy of a
+message and an image does not read in the sealed one, only the words come back.
+The composer then says that the image is not on the phone, and sends the words
+once the image was picked again or left out.
 
 A message that ends on the phone, by **Remove** or because the computer
 refused it, is taken back in the account too, so it does not arrive later.
