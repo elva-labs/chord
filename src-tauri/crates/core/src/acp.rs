@@ -2267,9 +2267,9 @@ impl AcpDriver {
     fn updated(&mut self, params: &Value, out: &mut Reading) {
         // Until the agent answers the opening, the conversation is the one
         // asked for, where one is.
+        self.check_child_cards(params, out);
         let ours = self.session.as_deref().or(self.resume.as_deref());
         if ours.is_some() && params["sessionId"].as_str() != ours {
-            self.check_child_cards(params, out);
             return;
         }
         let update = &params["update"];
@@ -2459,7 +2459,9 @@ impl AcpDriver {
     }
 
     // Child calls have no local transcript entry. Only the matching session's
-    // pending request can vouch for the input on its card.
+    // pending request can vouch for the input on its card. Where the update or
+    // the request names no session, the update may concern any card of its call,
+    // and one it adds to or contradicts is withdrawn.
     fn check_child_cards(&mut self, params: &Value, out: &mut Reading) {
         let update = &params["update"];
         if !matches!(
@@ -2468,22 +2470,23 @@ impl AcpDriver {
         ) {
             return;
         }
-        let Some(key) = child_key(&params["sessionId"], &update["toolCallId"])
-            .filter(|_| self.policy.is_some() && self.turn.is_some())
-        else {
-            return;
-        };
+        let session = text(&params["sessionId"]);
+        let foreign = self.foreign(params);
         let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
-        let call = self
-            .child_calls
-            .entry(key.clone())
-            .or_insert_with(|| Some(Default::default()));
-        if ended {
-            *call = None;
-        } else if let Some(evidence) = call {
-            evidence.observe(update);
+        let key = child_key(&params["sessionId"], &update["toolCallId"])
+            .filter(|_| foreign && self.policy.is_some() && self.turn.is_some());
+        if let Some(key) = &key {
+            let call = self
+                .child_calls
+                .entry(key.clone())
+                .or_insert_with(|| Some(Default::default()));
+            if ended {
+                *call = None;
+            } else if let Some(evidence) = call {
+                evidence.observe(update);
+            }
         }
-        let known = self.child_calls.get(&key).and_then(Option::as_ref);
+        let known = key.and_then(|key| self.child_calls.get(&key)?.as_ref());
         let changed: Vec<_> = self
             .asked
             .iter()
@@ -2494,12 +2497,14 @@ impl AcpDriver {
                 else {
                     return None;
                 };
-                if p.params["sessionId"] != params["sessionId"]
-                    || p.params["toolCall"]["toolCallId"] != update["toolCallId"]
+                let of = text(&p.params["sessionId"]);
+                let unverified = session.is_none() || of.is_none();
+                if p.params["toolCall"]["toolCallId"] != update["toolCallId"]
+                    || !unverified && (!foreign || of != session)
                 {
                     return None;
                 }
-                let Some(known) = known else {
+                let Some(known) = known.filter(|_| !unverified) else {
                     let mut evidence = p.evidence.clone();
                     evidence.observe(update);
                     return (ended
@@ -2703,13 +2708,13 @@ impl AcpDriver {
         format!("acp-ask-{}-{}", self.mark, self.asks)
     }
 
-    /// Whether a request is of a conversation other than this one's: a
-    /// subagent's, which the agent forwards.
+    /// Whether a request is not shown to be of this conversation: a
+    /// subagent's, which the agent forwards, or one that names no session.
     fn foreign(&self, params: &Value) -> bool {
         let ours = self.session.as_deref().or(self.resume.as_deref());
         params["sessionId"]
             .as_str()
-            .is_some_and(|of| Some(of) != ours)
+            .is_none_or(|of| Some(of) != ours)
     }
 
     /// Answers a request without asking, and says why: once a turn, since
@@ -3132,7 +3137,7 @@ impl AcpDriver {
                 refused: Default::default(),
                 evidence,
                 call: call_id.clone().filter(|_| !foreign),
-                foreign: foreign || call_id.is_none() || params["sessionId"].as_str().is_none(),
+                foreign: foreign || call_id.is_none(),
                 command,
                 limited_search: false,
                 fingerprints: Vec::new(),
@@ -3319,7 +3324,8 @@ impl AcpDriver {
             Some((_, shown)) => shown,
             None => input,
         };
-        let mut description = match (foreign, title) {
+        let subagent = foreign && text(&params["sessionId"]).is_some();
+        let mut description = match (subagent, title) {
             (true, title) => Some(format!(
                 "Asked by one of {label}'s subagents: {}",
                 title.as_deref().unwrap_or(&tool)

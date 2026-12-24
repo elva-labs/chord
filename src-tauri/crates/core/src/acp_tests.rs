@@ -2950,6 +2950,70 @@ mod overlap_tests {
         assert_eq!(shown(&out), &json!({}));
     }
 
+    fn update_from(d: &mut AcpDriver, session: &Value, raw: Value) -> Reading {
+        let mut params = json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"x","status":"in_progress","rawInput":raw}});
+        if !session.is_null() {
+            params["sessionId"] = session.clone();
+        }
+        d.read(&json!({"jsonrpc":"2.0","method":"session/update","params":params}).to_string())
+    }
+    fn ask_from(d: &mut AcpDriver, session: &Value, call: Value) -> Reading {
+        let mut params = permission_request(call);
+        params["sessionId"] = session.clone();
+        if session.is_null() {
+            params.as_object_mut().unwrap().remove("sessionId");
+        }
+        decide_request(d, &params)
+    }
+
+    #[test]
+    fn an_update_that_names_no_session_withdraws_the_cards_it_may_concern() {
+        let root = crate::scratch::Scratch::new("no-session");
+        let (a, b) = (json!({"command":"sudo ls"}), json!({"command":"sudo id"}));
+        let call = json!({"toolCallId":"x","kind":"other","rawInput":a});
+        for none in [json!(null), json!(7), json!(" ")] {
+            for (asks, updates) in [
+                (&none, &none),
+                (&none, &json!("s")),
+                (&none, &json!("child")),
+                (&json!("s"), &none),
+                (&json!("child"), &none),
+            ] {
+                let mut d = permission_driver(&root, Some(AskFirst));
+                ask_from(&mut d, asks, call.clone());
+                let key = card(&d);
+                update_from(&mut d, updates, a.clone());
+                assert_eq!(card(&d), key, "{asks} {updates}");
+                let out = update_from(&mut d, updates, b.clone());
+                assert!(d.asked.is_empty(), "{asks} {updates}");
+                assert!(out.writes[0].contains("cancelled"));
+                assert!(d.answer(&key, Choice::Allow, None).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_request_that_names_no_session_borrows_no_input() {
+        let root = crate::scratch::Scratch::new("no-session-input");
+        for none in [json!(null), json!(7), json!("")] {
+            for from in [json!("s"), json!("child"), none.clone()] {
+                let mut d = permission_driver(&root, Some(AskFirst));
+                update_from(&mut d, &from, json!({"command":"sudo ls"}));
+                let out = ask_from(&mut d, &none, json!({"toolCallId":"x"}));
+                assert_eq!(shown(&out), &json!({}), "{from}");
+                assert!(!d.requested.contains("x"));
+                assert!(matches!(
+                    &out.events[..],
+                    [Event::PermissionAsked {
+                        call: None,
+                        description: None,
+                        ..
+                    }]
+                ));
+            }
+        }
+    }
+
     #[test]
     fn a_subagent_s_added_details_replace_its_card() {
         let root = crate::scratch::Scratch::new("child-details");
