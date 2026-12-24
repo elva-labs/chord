@@ -296,6 +296,40 @@ fn a_reviewer_that_became_another_meanwhile_gives_no_verdict() {
 }
 
 #[test]
+fn a_verdict_is_too_late_once_acting_on_it_took_the_rest_of_the_time() {
+    let mut late = 0;
+    for turn in 1.. {
+        let mut bench = bench(&format!("review-late-{turn}"), Policy::Auto);
+        silent(&bench.ask(1, "a", "sample-tool check"));
+        bench.fake.asked(0);
+        let deadline = bench.driver.waiting[0].deadline;
+        bench.fake.answer(0, "allow", "Fine.");
+        // The time is up as the clock is read for the `turn`th time.
+        let reads = Arc::new(Mutex::new((0, deadline)));
+        let (seen, start) = (reads.clone(), *bench.now.lock().unwrap());
+        bench.driver.now = Box::new(move || {
+            let mut seen = seen.lock().unwrap();
+            seen.0 += 1;
+            seen.1 = if seen.0 >= turn { deadline } else { start };
+            seen.1
+        });
+        let out = bench.settled();
+        let (count, last) = *reads.lock().unwrap();
+        if out.writes.is_empty() {
+            card(&out);
+            late += 1;
+        } else {
+            allowed(&out, 1);
+            assert!(last < deadline, "allowed late, at look {count}");
+        }
+        if count < turn {
+            break;
+        }
+    }
+    assert!(late >= 3, "{late}");
+}
+
+#[test]
 fn the_time_a_review_has_runs_from_the_request() {
     let mut bench = bench("review-began", Policy::Auto);
     // A clock that moves as it is read stands for slow work on the way.

@@ -132,7 +132,7 @@ impl Session {
     }
 
     fn call(&mut self, method: &str, params: Value, model: Option<&str>) -> Result<Value, String> {
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= self.deadline || self.process.cancelled() {
             return Err(gone(Gone::Late));
         }
         let (line, _) = self.rpc.request(method, params, ());

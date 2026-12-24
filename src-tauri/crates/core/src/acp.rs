@@ -3318,22 +3318,26 @@ impl AcpDriver {
                             });
                             return;
                         }
-                        review::Review::Allow(by, took) => {
+                        review::Review::Allow(by, running) => {
                             // Dependencies are read once more, as for the rules' own yes.
                             let (still, now) = self.assess(&p);
-                            if still == Decision::Review && now.fingerprints() == p.fingerprints {
+                            let same =
+                                still == Decision::Review && now.fingerprints() == p.fingerprints;
+                            let took = (self.now)().saturating_duration_since(running.since);
+                            let lapsed = if same {
+                                self.lapsed(&running)
+                            } else {
+                                Some(review::CHANGED)
+                            };
+                            let Some(why) = lapsed else {
                                 record(out, Outcome::Allowed, rule, paths);
                                 review::attribute(out, by, took);
                                 self.desk.get_mut().changed();
                                 self.writers.insert(p.call.clone(), None);
                                 out.writes.push(acp_rpc::answer(&id, allow));
                                 return;
-                            }
-                            reviewed = review::Review::Ask(
-                                "What this command depends on changed while it was being checked."
-                                    .into(),
-                                None,
-                            );
+                            };
+                            reviewed = review::Review::Ask(why.into(), None);
                         }
                         _ => {}
                     }

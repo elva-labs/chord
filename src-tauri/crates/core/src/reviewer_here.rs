@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard, Weak,
     },
     time::{Duration, Instant},
@@ -164,6 +164,9 @@ pub(crate) struct Here {
     pool: Arc<Pool<Kept>>,
     tidying: Arc<AtomicBool>,
     chosen: Mutex<Chosen>,
+    /// How often `chosen` became another. The settings count what they
+    /// announce themselves; a file changed under them is seen here.
+    changes: AtomicU64,
     /// Held while the settings are read into `chosen`, so that what is read
     /// last is what is kept.
     reading: Mutex<()>,
@@ -179,6 +182,7 @@ impl Here {
         let starting = Arc::clone(&machine);
         Arc::new(Self {
             chosen: Mutex::new(Chosen::of(machine.settings())),
+            changes: AtomicU64::new(0),
             reading: Mutex::default(),
             machine,
             pool: Arc::new(Pool::new(
@@ -195,6 +199,9 @@ impl Here {
         let now = Chosen::of(self.machine.settings());
         let mut chosen = open(&self.chosen);
         let changed = *chosen != now;
+        if changed {
+            self.changes.fetch_add(1, Ordering::SeqCst);
+        }
         *chosen = now;
         changed
     }
@@ -246,6 +253,10 @@ impl Reviewers for Here {
         open(&self.chosen).pin.clone()
     }
 
+    fn choice(&self) -> u64 {
+        self.changes.load(Ordering::SeqCst) + self.machine.settings.reviewer_choices()
+    }
+
     fn refresh(&self) -> bool {
         let changed = self.read();
         // An agent no longer pinned, or pinned under another login, goes.
@@ -280,6 +291,10 @@ impl Reviewers for Here {
 
     fn review(&self, pin: &Pin, request: &Request) -> Result<Response, AskUser> {
         let settings = self.machine.settings();
+        if settings.reviewer.as_ref() != Some(pin) {
+            self.read();
+            return Err("another reviewer was chosen".into());
+        }
         self.machine.reviewers(&settings, |machine| {
             if self.machine.keeps(pin) && request.policy == POLICY {
                 let warm = Warm {
@@ -296,6 +311,10 @@ impl Reviewers for Here {
 
     fn end_all(&self) {
         self.pool.end_all();
+    }
+
+    fn open(&self) {
+        self.pool.open();
     }
 }
 
