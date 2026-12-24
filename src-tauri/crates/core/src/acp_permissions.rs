@@ -1424,3 +1424,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../auto-eval/mod.rs"]
+mod auto_eval;
