@@ -104,6 +104,7 @@ fn card(out: &Reading) -> (String, String) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn a_valid_allow_answers_once_and_says_who_gave_it() {
     let mut bench = bench("review-allow", Policy::Auto);
     silent(&bench.ask(1, "a", "sample-tool check"));
@@ -136,6 +137,16 @@ fn a_valid_allow_answers_once_and_says_who_gave_it() {
     // Nothing answers it a second time.
     bench.pass(LIMIT);
     silent(&bench.driver.later());
+}
+
+/// The agent does not say which shell reads its command, and on Windows
+/// that changes what the command does.
+#[cfg(windows)]
+#[test]
+fn a_command_for_an_unknown_windows_shell_is_the_users() {
+    let mut bench = bench("review-windows", Policy::Auto);
+    card(&bench.ask(1, "a", "sample-tool check"));
+    assert_eq!(bench.fake.count(), 0);
 }
 
 #[test]
@@ -182,6 +193,7 @@ fn only_auto_with_a_reviewer_asks_one_and_never_about_a_known_risk() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn an_ask_becomes_a_card_and_is_used_again_with_a_card_each_time() {
     let mut bench = bench("review-ask", Policy::Auto);
     silent(&bench.ask(1, "a", "sample-tool check"));
@@ -216,6 +228,7 @@ fn an_ask_becomes_a_card_and_is_used_again_with_a_card_each_time() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn the_row_says_it_is_checked_and_three_seconds_end_the_wait() {
     let mut bench = bench("review-slow", Policy::Auto);
     silent(&bench.ask(1, "a", "sample-tool check"));
@@ -256,6 +269,7 @@ fn the_row_says_it_is_checked_and_three_seconds_end_the_wait() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn a_failed_reviewer_is_kept_and_no_other_is_tried() {
     let mut bench = bench("review-failed", Policy::Auto);
     silent(&bench.ask(1, "a", "sample-tool check"));
@@ -280,6 +294,7 @@ fn a_failed_reviewer_is_kept_and_no_other_is_tried() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn a_reviewer_that_became_another_meanwhile_gives_no_verdict() {
     let mut bench = bench("review-moved", Policy::Auto);
     for n in 0..2 {
@@ -296,6 +311,7 @@ fn a_reviewer_that_became_another_meanwhile_gives_no_verdict() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn a_verdict_is_too_late_once_acting_on_it_took_the_rest_of_the_time() {
     let mut late = 0;
     for turn in 1.. {
@@ -330,6 +346,7 @@ fn a_verdict_is_too_late_once_acting_on_it_took_the_rest_of_the_time() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn the_time_a_review_has_runs_from_the_request() {
     let mut bench = bench("review-began", Policy::Auto);
     // A clock that moves as it is read stands for slow work on the way.
@@ -355,6 +372,7 @@ fn the_time_a_review_has_runs_from_the_request() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn stopping_or_withdrawing_cancels_the_review_and_the_request() {
     for how in ["stop", "withdraw", "end", "reject", "close"] {
         let mut bench = bench("review-stop", Policy::Auto);
@@ -398,6 +416,7 @@ fn stopping_or_withdrawing_cancels_the_review_and_the_request() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn a_mode_change_judges_the_request_by_the_new_mode() {
     for (policy, option) in [(Policy::Plan, Some("no")), (Policy::AskFirst, None)] {
         let mut bench = bench("review-mode", Policy::Auto);
@@ -421,6 +440,7 @@ fn a_mode_change_judges_the_request_by_the_new_mode() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn steering_asks_again_with_the_new_words() {
     let mut bench = bench("review-steer", Policy::Auto);
     silent(&bench.ask(1, "a", "sample-tool check"));
@@ -441,6 +461,7 @@ fn steering_asks_again_with_the_new_words() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn a_second_request_is_the_users_while_one_is_reviewed() {
     let mut bench = bench("review-two", Policy::Auto);
     silent(&bench.ask(1, "a", "sample-tool check"));
@@ -456,6 +477,7 @@ fn a_second_request_is_the_users_while_one_is_reviewed() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn a_changed_file_input_or_pin_voids_an_allow() {
     for change in ["file", "input", "pin", "finished"] {
         let mut bench = bench("review-drift", Policy::Auto);
@@ -498,6 +520,7 @@ fn a_changed_file_input_or_pin_voids_an_allow() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn a_hold_that_came_meanwhile_refuses_a_reviewed_command() {
     let mut bench = bench("review-hold", Policy::Auto);
     silent(&bench.ask(1, "a", "sample-tool check"));
@@ -513,6 +536,7 @@ fn a_hold_that_came_meanwhile_refuses_a_reviewed_command() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn a_command_without_the_users_words_is_not_sent() {
     let root = Scratch::new("review-words");
     let mut driver = permission_driver(&root, Some(Policy::Auto));
@@ -530,6 +554,7 @@ fn a_command_without_the_users_words_is_not_sent() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn nothing_the_rules_expanded_leaves_the_machine() {
     let mut bench = bench("review-sentinel", Policy::Auto);
     let root = bench.root.path().to_path_buf();
@@ -573,6 +598,7 @@ fn nothing_the_rules_expanded_leaves_the_machine() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn a_review_ends_with_a_turn_that_never_began_and_never_reaches_the_next() {
     let mut bench = bench("review-rejected", Policy::Auto);
     silent(&bench.ask(1, "a", "sample-tool check"));
@@ -597,6 +623,7 @@ fn unnamed(bench: &mut Bench, update: Value) -> Reading {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn an_update_without_a_session_withdraws_what_it_casts_doubt_on() {
     let cancelled = acp_rpc::answer(&json!(1), asks::cancelled());
     for (update, withdrawn) in [
@@ -639,6 +666,7 @@ fn an_update_without_a_session_withdraws_what_it_casts_doubt_on() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows shell unknown, the user is asked")]
 fn the_row_stops_saying_it_is_checked_however_the_review_ends() {
     for how in ["stop", "withdraw", "unnamed", "end", "reject"] {
         let mut bench = bench("review-row", Policy::Auto);

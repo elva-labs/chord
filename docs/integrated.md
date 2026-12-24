@@ -995,6 +995,9 @@ known risk and something they could not verify. Publishing, network access,
 secrets, paths outside the project and other known risks always come to
 you, and a team gate still refuses what it holds.
 
+On Windows, a command line comes to you, not to the reviewer. The agent does
+not say which shell reads it, and that can change what it does.
+
 The reviewer is sent the command, its shell and folder, what the rules know
 and do not know about it, and the words you wrote in the latest message
 handed to the agent. Chord keeps those words separate from quoted lines,
