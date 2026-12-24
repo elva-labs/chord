@@ -54,3 +54,19 @@ it("renews immediately when native resume follows page visibility", async () => 
   await Promise.resolve();
   expect(remove).toHaveBeenCalledOnce();
 });
+
+it("says that the user looks at a conversation whose computer is away, until they leave it", () => {
+  const { phone } = fakePhone();
+  const prior = lock.state;
+  lock.state = "open";
+  const call = vi.spyOn(phone, "conversationCall");
+  const stop = followPresence(phone, "desk", "t", () => "front");
+  try {
+    flushSync();
+    expect(call.mock.lastCall).toEqual(["desk", "t", "conversation_shown", { open: false, front: true }]);
+  } finally {
+    stop();
+    lock.state = prior;
+  }
+  expect(call.mock.lastCall).toEqual(["desk", "t", "conversation_shown", { open: false }]);
+});

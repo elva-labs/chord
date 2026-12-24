@@ -2685,6 +2685,16 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
   };
 }
 
+/** The message with this id, or whose words were in it before they went on
+    to another computer, and the session it is written to. */
+export function writtenTo(id: string): { machine: string; token: string; id: string } | null {
+  for (const { machine, token, unsent } of boxes.values()) {
+    const message = unsent.find((message) => message.id === id || message.was === id);
+    if (message) return { machine, token, id: message.id };
+  }
+  return null;
+}
+
 /** Sessions whose words still need the person, even when absent from the list. */
 export function pendingOutboxes() {
   void revision;

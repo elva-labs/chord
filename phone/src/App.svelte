@@ -142,7 +142,7 @@
   <Settings />
 {:else if open && top.screen === "session"}
   {#key JSON.stringify([top.machine, top.token])}
-    <Conversation notice={top.notice} machine={top.machine} token={top.token} />
+    <Conversation notice={top.notice} machine={top.machine} token={top.token} unsent={top.unsent} />
   {/key}
 {:else if open}
   <Sessions />

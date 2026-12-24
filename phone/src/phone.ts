@@ -328,13 +328,14 @@ export type MailAnswer = { request: string; run: string; instance: string; asked
     answers how many images of a message the account has while it is being
     left there, as `{ sent, of }`, and else null. `sealed`
     answers which of the messages the phone's disk has any trace of, or null
-    where it can't be read. */
+    where it can't be read. `seen` says that the user reads in its
+    conversation that a message was not sent. */
 export type MailAsk =
   | { ask: "leaves"; machine: string; images?: boolean }
   | { ask: "seal"; machine: string; token: string; message: string; text: string; written: number; at: string; after: string | null; was?: string; answer?: MailAnswer; images?: readonly import("./core").IntegratedImage[] }
   | { ask: "onward"; machine: string; images?: boolean }
   | { ask: "deposit" | "takeBack" | "sent"; message: string }
-  | { ask: "stands" | "said" | "sealed" | "forget"; messages: string[] }
+  | { ask: "stands" | "said" | "sealed" | "forget" | "seen"; messages: string[] }
   | { ask: "orphans"; messages: string[]; gone: string[] };
 
 /** A message sealed on this phone that the saved words do not hold. */

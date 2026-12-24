@@ -59,6 +59,8 @@ export interface FakePhone {
   outgoing?: string;
   system?:import("../../src/notifications.svelte").System;
   resolutions?:import("../../src/notifications.svelte").Resolution[];
+  /** The id of the notice that was tapped. */
+  tapped?: string;
   oldService?:boolean;
   accountSettings?: AccountSettings;
   /** What the phone kept of Settings from an earlier run. */
@@ -336,7 +338,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         return phone.conversationCall(of.project, of.session, "history_images", { refs });
       },
     };
-    let pending=options.resolutions ? "opaque" : null;
+    let pending=options.tapped ?? (options.resolutions ? "opaque" : null);
     if(options.system || pending)window.ChordSystem={
       insets:()=>"{}",bars:()=>{},
       noticeState:()=>JSON.stringify(options.system ?? { services: true, enabled: true, blocked: [] }),

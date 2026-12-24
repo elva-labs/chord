@@ -454,7 +454,10 @@ async fn conversation_call(
         return guarded(&phone, "conversation_call", || {
             app.state::<Pairing>().in_account(account, || {
                 let sessions = app.state::<sessions::Sessions>();
-                if sessions.watch().following(&machine, &token).is_none() {
+                // The user may look at a conversation that nothing follows,
+                // as while its computer is away.
+                let front = params["front"] == true;
+                if !front && sessions.watch().following(&machine, &token).is_none() {
                     return Err(Failure::new(conversation::NOT_OPEN));
                 }
                 sessions

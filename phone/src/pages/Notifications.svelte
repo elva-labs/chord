@@ -7,7 +7,7 @@
   import {back} from "../route.svelte";
   import {following,machineName} from "../sessions.svelte";
   import {noteNotifications} from "../settings.svelte";
-  import {notificationStore, kinds, outdated, toggle, type Kind} from "../notifications.svelte";
+  import {notificationStore, channels, kinds, outdated, toggle, type Kind} from "../notifications.svelte";
 
   const says=platformWords();
   const store=notificationStore(phone());
@@ -87,8 +87,8 @@
       {:else}
         {#each state.system.blocked as kind}
           <section class="warning" data-testid="notification-blocked">
-            <b>{kinds[kind]} are off in {says.noticesIn}</b>
-            <small>Turn on {kinds[kind]} in {says.noticesIn} to hear about {kind==="permission"?"permission requests":kinds[kind].toLowerCase()}.</small>
+            <b>{channels[kind]} are off in {says.noticesIn}</b>
+            <small>Turn on {channels[kind]} in {says.noticesIn} to hear about {kind==="permission"?"permission requests":channels[kind].toLowerCase()}.</small>
             <button class="primary" onclick={()=>window.ChordSystem?.noticeSettings?.(kind)}>{says.openNoticeSettings}</button>
           </section>
         {/each}

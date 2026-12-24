@@ -1,14 +1,18 @@
 import { accountPhone, type Phone, type FollowedMachine } from "./phone";
+import { writtenTo } from "./outbox.svelte";
 import { current, home, push } from "./route.svelte";
 
 export const kinds = { question: "Questions", permission: "Permissions", finished: "Finished turns" };
 export type Kind = keyof typeof kinds;
+/** What Android can turn off by itself. Messages not sent have no switch here. */
+export const channels = { ...kinds, message: "Messages not sent" };
+export type Channel = keyof typeof channels;
 export type Choices = { on: boolean; machines: string[]; projects: Record<string, string[]> } & Partial<
   Record<Kind, boolean | null>
 >;
 export type Project = { host: string; name: string; ids: string[] };
 export type Preferences = { unsupported?: boolean; choices: Choices; projects: Project[] };
-export type System = { problem?: "" | "older" | "unsupported" | "noFcm"; services: boolean; enabled: boolean; blocked: Kind[] };
+export type System = { problem?: "" | "older" | "unsupported" | "noFcm"; services: boolean; enabled: boolean; blocked: Channel[] };
 export type Destination = {
   machine: string;
   token: string;
@@ -75,6 +79,15 @@ export function message(text = "", retry?: () => void) {
   notice.retry = retry;
 }
 
+/** The page's id of the message whose notice has the id `id`, which writes
+    the same 16 bytes in base64url. */
+export function messageOf(id: string): string | null {
+  if (!/^[\w-]{22}$/.test(id)) return null;
+  const bytes = atob(id.replaceAll("-", "+").replaceAll("_", "/"));
+  const hex = Array.from(bytes, (byte) => byte.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+}
+
 export function followNotices(source: Phone) {
   const api = accountPhone(source);
   let stopped = false;
@@ -83,7 +96,9 @@ export function followNotices(source: Phone) {
     if (stopped || active === id) return;
     active = id;
     message();
-    const result = await api.destination!(id).catch(() => "unavailable" as const);
+    const uuid = messageOf(id);
+    const written = uuid === null ? null : writtenTo(uuid);
+    const result = written ?? await api.destination!(id).catch(() => "unavailable" as const);
     if (stopped || active !== id) return;
     window.ChordSystem?.consumedNotice?.(id);
     const show = () => {
@@ -95,6 +110,7 @@ export function followNotices(source: Phone) {
           "Notification details unavailable. Check your connection and try again.",
           () => void open(id),
         );
+      else if ("id" in result) push({ screen: "session", machine: result.machine, token: result.token, unsent: result.id });
       else push({ screen: "session", machine: result.machine, token: result.token, notice: result });
     };
     if (current().screen === "sessions") show();

@@ -134,12 +134,13 @@ impl Presence {
         machine: Option<Arc<Machine>>,
         params: &Value,
     ) {
-        if params["open"] != true || params["active"] != true {
+        let open = params["open"] == true && params["active"] == true;
+        if !open && params["front"] != true {
             return self.leave(device, token);
         }
         let front = Some((device.to_string(), token.to_string()));
-        let live =
-            machine.and_then(|machine| Some((machine.notification_opening(token)?, machine)));
+        let live = (machine.filter(|_| open))
+            .and_then(|machine| Some((machine.notification_opening(token)?, machine)));
         let Some((opening, machine)) = live else {
             return self.change(|s| {
                 if s.view.as_ref().is_some_and(|v| v.matches(device, token)) {
@@ -374,6 +375,9 @@ mod tests {
         assert!(!p.visible("m", "t", &Alert::Finished));
         // The user looks at the session also while its machine is away.
         assert!(p.in_front("m", "t") && !p.in_front("m", "u"));
+        let looks = json!({ "open": false, "front": true });
+        p.show("m", "t", Some(machine.clone()), &looks);
+        assert!(p.in_front("m", "t") && !p.visible("m", "t", &Alert::Finished));
         p.foreground(false);
         assert!(!p.in_front("m", "t"));
         p.foreground(true);
