@@ -1624,7 +1624,10 @@
                 No reviewer is available on {host ? machineName(host) : "this machine"}. Chord will ask about unfamiliar commands.</span>
               <button class="link" data-thread-item onclick={() => openReviewer(reviewerProject!)}
                 data-testid="review-settings">Review settings</button>
-              <button class="act" data-thread-item aria-label="Dismiss notice" onclick={() => dismissedOutages.add(outage)}
+              <button class="act" data-thread-item aria-label="Dismiss notice" onclick={() => {
+                dismissedOutages.add(outage);
+                scroller?.closest("[data-session]")?.querySelector<HTMLElement>("[data-testid='composer-input']")?.focus();
+              }}
                 data-testid="review-dismiss">×</button>
             </div>
           {/if}

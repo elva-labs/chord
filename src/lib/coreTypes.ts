@@ -4528,7 +4528,7 @@ export type ReviewerService = { name: string; models?: string[] } & (
 export type ListedReviewer = ReviewerService & { id: string; route: string; keyed: boolean };
 
 export interface Core {
-  reviewerStatus(project: string, context?: ReviewerContext): Promise<ReviewerStatus | { supported: false }>;
+  reviewerStatus(project: string, context?: ReviewerContext | { cached: true }): Promise<ReviewerStatus | { supported: false }>;
   reviewerConfigure(project: string, change: { choice: ReviewerChoice } | {
     hosted: ReviewerGrant[];
     hosted_before: ReviewerGrant[];

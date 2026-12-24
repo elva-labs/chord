@@ -16,16 +16,38 @@
   let models = $state("");
   let removeKey = $state(false);
   let plainHttp = $state(false);
+  let typingAddress = $state(false);
+  let submitting = $state(false);
   let field = $state<HTMLInputElement>();
   let secret = $state<HTMLInputElement>();
   let add: HTMLButtonElement;
   let back: HTMLElement;
   let choice = $derived(page.status?.choice);
   let pinned = $derived(choice?.kind === "pinned" && choice.pin.route === editing?.route);
-  let blocked = $derived(page.busy || !!page.readError);
+  let blocked = $derived(page.busy || !!page.readError || !!page.status?.pending);
+
+  function needsConsent(value: string) {
+    const raw = value.trim().toLowerCase();
+    if (typingAddress && ["http://localhost", "http://127.", "http://[::1]"].some(prefix => prefix.startsWith(raw))) return false;
+    try {
+      const { protocol, hostname } = new URL(raw);
+      return protocol === "http:" && hostname !== "localhost" && hostname !== "[::1]" &&
+        !/^127[.]\d+[.]\d+[.]\d+$/.test(hostname);
+    } catch {
+      return false;
+    }
+  }
+
+  $effect(() => {
+    if (!editing || submitting || blocked || page.services.some(s => s.id === editing?.id)) return;
+    page.serviceError = editing.name + " was removed on this machine.";
+    void close();
+  });
 
   async function begin(button: HTMLElement, entry: ListedReviewer | null, remove = false) {
     back = button;
+    typingAddress = false;
+    page.serviceError = "";
     editing = entry;
     name = entry?.name ?? "";
     kind = entry?.kind ?? "ollama";
@@ -66,9 +88,11 @@
   async function save(e: SubmitEvent) {
     e.preventDefault();
     if (blocked) return;
-    if (await page.refresh(write, true) || page.readError ||
-        (editing && !page.services.some(s => s.id === editing!.id))) await close();
+    submitting = true;
+    await page.refresh(write, true);
+    if (!page.serviceError || (!page.readError && editing && !page.services.some(s => s.id === editing!.id))) await close();
     else field?.focus();
+    submitting = false;
   }
 </script>
 
@@ -95,7 +119,7 @@
       {#if action && !editing}{@render editor()}{/if}
     </div>
   {/if}
-  {#if page.serviceError}<p class="s-after" role="alert">{page.serviceError}</p>{/if}
+  {#if page.serviceError && !page.readError}<p class="s-after" role="alert">{page.serviceError}</p>{/if}
 </div>
 
 {#snippet editor()}
@@ -119,9 +143,9 @@
         <p>Chord runs this program with the model ID last. Use a program you trust.</p>
         {#if editing?.keyed}<p>Saving a bridge removes the endpoint’s key.</p>{/if}
       {:else}
-        <label>Address <input class="s-field" required bind:value={address} data-testid="service-address"
+        <label>Address <input class="s-field" required bind:value={address} onfocus={() => typingAddress = true} onblur={() => typingAddress = false} data-testid="service-address"
           placeholder={kind === "ollama" ? "http://localhost:11434" : "https://example.com/v1"} /></label>
-        {#if plainHttp || /^http:\/\/(?!localhost[:/]|127\.|\[::1\])/.test(address)}
+        {#if plainHttp || needsConsent(address)}
           <div>Allow unencrypted HTTP beyond this machine
             <Switch label="Allow unencrypted HTTP" on={plainHttp} onchange={v => plainHttp = v} />
           </div>

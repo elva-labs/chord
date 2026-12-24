@@ -81,3 +81,20 @@ it("Automatic without recommendations has one explanation and no outage label", 
   expect(current(automatic).detail).toBe("Chord asks about unresolved commands.");
   expect(reviewerOutages.has(null)).toBe(false);
 });
+
+it("keeps an unknown result unknown until a retry has actually read the settings", async () => {
+  let resume!: () => void;
+  const wait = new Promise<void>(resolve => resume = resolve);
+  const reviewerStatus = vi.fn().mockResolvedValueOnce(status).mockRejectedValueOnce("connection lost")
+    .mockImplementationOnce(async () => { await wait; return status; });
+  window.__CHORD_CORE__ = { reviewerStatus, reviewerServices: async () => [] } as unknown as Core;
+  const page = new Reviewers("chord://build-box/");
+  await page.refresh();
+  await page.refresh(async () => {});
+  expect(page.readError).toContain("Can't reach");
+  const retry = page.refresh();
+  expect(page.readError).toBeTruthy();
+  resume();
+  await retry;
+  expect(page.readError).toBe("");
+});

@@ -1119,9 +1119,11 @@ They belong to the machine and do not sync through the Chord account. A session 
 ### Choosing a reviewer
 
 Auto reviewer lists models by route and account. Choose Enter a route and model
-to use an exact id missing from a list. For a hosted model, check the account
-and choose Use this model. The status below the picker shows who reviews
-commands now, including why a reviewer is unavailable or paused.
+to use an exact id missing from a list. Browsing the list leaves the saved
+choice alone. Confirm with Use rules only, Use Automatic or Use this model.
+For a model, check the account, address or program before confirming.
+The status below the picker shows who reviews commands now, including why
+a reviewer is unavailable or paused.
 
 Rules only is the default. Chord asks you about commands the rules cannot
 settle. Automatic chooses among exact models recommended on their particular
@@ -1144,7 +1146,8 @@ cannot list any models. An unexplained hosted failure also stops the
 search.
 
 Hosted accounts start disabled. Open Hosted accounts for Automatic to enable
-each login and use the arrows to change their order. Enabling one lets it receive the
+each login. Switching an account on or off leaves its row in place.
+Use the arrows to change the order. Enabling one lets it receive the
 [review request](../integrated.md#the-reviewer-in-auto), including the
 command, paths and your latest request. The ordered list `reviewerHosted`
 binds each permission to the route, account and a digest identifying the
@@ -1156,6 +1159,8 @@ While Chord checks the list of reviewers, Settings shows â€œChecking reviewersâ€
 and waits for the list before offering a choice.
 When the permissions have changed elsewhere, Chord shows the current list
 and waits for you to choose again.
+When Chord cannot confirm a change, the switches say Unknown until a
+refresh succeeds.
 The choice and permissions stay on the machine that runs the session.
 
 A pin works even without a recommendation. It authorizes only the chosen

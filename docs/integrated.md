@@ -1058,7 +1058,11 @@ can appear again after recovery. Review settings opens Harnesses on that
 machine. Rules only appears beside Auto while the machine reports an
 outage. Choosing Rules only or waiting for the first recommended model
 does not show this label. A dismissed notice stays hidden in the window
-when the conversation is read again.
+when the conversation is read again. Dismissing it returns focus to the
+composer. When the window restores Auto sessions, it checks the outage
+once per machine without asking endpoints for their models. While the
+label is visible, a fresh review prompts another check, even when a
+different reviewer answered.
 
 Chord leaves the failed reviewer alone in every session for 30 seconds at first
 and twice as long after each further failure, up to 10 minutes. One that is

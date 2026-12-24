@@ -3527,7 +3527,29 @@ describe("a session the core still runs after a reload", () => {
 });
 
 describe("a session read again when its machine is back", () => {
-  it("checks a replayed outage against the host and ignores a review on another login", async () => {
+  it("restores Auto outages once per machine without scanning on each attach", async () => {
+    const seam = window.__CHORD_CORE__!;
+    const first = await started();
+    const second = await started();
+    const snapshot = seam.integratedSnapshot;
+    seam.integratedSnapshot = async handle => {
+      const row = await snapshot(handle);
+      if (row) row.settings.policy = { selected: "auto", effective: "auto", readsOnly: false, parentStanding: null };
+      return row;
+    };
+    const pin = { route: "opencode", account: "Work", model: "small" };
+    const read = vi.fn(async () => ({
+      supported: true as const, routes: [], pending: false, hosted: [], inactive: [], choice: { kind: "automatic" as const },
+      automatic: { pin: null, reason: "Unavailable" }, outage: pin,
+    }));
+    seam.reviewerStatus = read;
+    onTestFinished(() => reviewerOutages.clear());
+    for (const { key, handle } of [first, second]) expect(await readAgain(key, handle, null)).toBe("up");
+    expect(read).toHaveBeenCalledExactlyOnceWith(PROJECT, { cached: true });
+    expect(reviewerOutages.get(null)).toEqual(pin);
+  });
+
+  it("checks a review on another login before clearing a replayed outage", async () => {
     const { key, handle } = await started({ prompt: "Count the files" });
     const pin = { route: "opencode", account: "Work", model: "small" };
     const notice = { type: "notice", level: "warning", message: "Unavailable", reviewerOutage: "first" } as const;
@@ -3549,7 +3571,8 @@ describe("a session read again when its machine is back", () => {
       mode: "auto", outcome: "allowed", rule: "execute", targets: [], elapsedMs: 1,
       review: { ...pin, account: "Personal", cached: false, reason: "Allowed" },
     } });
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(PROJECT, { cached: true });
     expect(reviewerOutages.get(null)).toEqual(pin);
 
     dismissedOutages.add(notice.reviewerOutage);

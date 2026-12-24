@@ -9,12 +9,12 @@ export const reviewerOutages = new SvelteMap<string | null, ReviewerPin>();
 const reads = new Map<string | null, symbol>();
 
 // A slow read started before a choice changed cannot restore an old label.
-async function readStatus(project: string) {
+async function readStatus(project: string, cached = false) {
   const host = hostOf(project);
   const ticket = Symbol();
   reads.set(host, ticket);
   try {
-    const status = await core().reviewerStatus(project);
+    const status = await (cached ? core().reviewerStatus(project, { cached: true }) : core().reviewerStatus(project));
     if (reads.get(host) === ticket && !(status.supported && status.pending)) {
       if (status.supported && status.choice.kind === "automatic" && status.outage)
         reviewerOutages.set(host, status.outage);
@@ -28,10 +28,21 @@ async function readStatus(project: string) {
 
 /** A notice can be replayed and a review can come from a different login.
     Only the machine can say whether the outage still holds. */
-export function checkOutage(project: string, review?: ReviewerContext) {
-  const outage = reviewerOutages.get(hostOf(project));
-  if (review && (!outage || !sameLogin(outage, review))) return;
-  return readStatus(project).catch(() => undefined);
+export function checkOutage(project: string) {
+  return readStatus(project, true).catch(() => undefined);
+}
+
+const attachedByCore = new WeakMap<ReturnType<typeof core>, Set<string | null>>();
+
+export function restoreOutage(project: string) {
+  const host = hostOf(project);
+  const attached = attachedByCore.get(core()) ?? new Set<string | null>();
+  attachedByCore.set(core(), attached);
+  if (attached.has(host)) return;
+  attached.add(host);
+  void checkOutage(project).then(status => {
+    if (!status) attached.delete(host);
+  });
 }
 
 export function sameLogin(a: ReviewerContext, b: ReviewerContext) {
@@ -53,13 +64,19 @@ export interface HostedAccount extends ReviewerContext {
   reason: string;
 }
 
+export function routeReason(r: ReviewerRoute) {
+  return r.unavailable || (r.failure === "signedOut" ? "Sign in and refresh." :
+    r.failure === "offline" ? "Offline. Reconnect and refresh." :
+    r.failure === "limited" || r.limited.length ? "Usage limit reached. Wait for it to reset." : "");
+}
+
 // A saved grant can outlive the route listing. Discovery supplies names,
 // never the list to replace when the user changes a permission.
 export function hostedAccounts({ hosted, inactive, routes }: ReviewerStatus): HostedAccount[] {
   const saved = hosted.map((grant, order) => {
     const route = routes.find(r => sameLogin(r, grant));
     const unconfirmed = inactive.some(g => sameLogin(g, grant) && g.identity === grant.identity);
-    const why = route?.unavailable || (unconfirmed || !route
+    const why = (route && routeReason(route)) || (unconfirmed || !route
       ? "Chord can’t check who is signed in. Refresh to check again." : "");
     return {
       route: grant.route, account: grant.account, grant, order,
@@ -69,21 +86,27 @@ export function hostedAccounts({ hosted, inactive, routes }: ReviewerStatus): Ho
   });
   const off = routes.filter(r => !r.local && !hosted.some(g => sameLogin(g, r))).map(r => ({
     route: r.route, account: r.account, label: loginName(r), grant: r.grant, order: null,
-    reason: r.grant ? "" : r.unavailable ?? "Sign in and refresh.",
+    reason: routeReason(r) || (r.grant ? "" : "Sign in and refresh."),
   }));
   return [...saved, ...off];
 }
 
-export function accountChange(before: ReviewerGrant[], row: HostedAccount, move: "toggle" | number) {
+export function accountChange(before: ReviewerGrant[], row: HostedAccount, move: "toggle" | number, insert = before.length) {
   const hosted = before.slice();
   if (row.order !== null) {
     const [grant] = hosted.splice(row.order, 1);
     if (move !== "toggle") hosted.splice(row.order + move, 0, grant);
-  } else if (row.grant) hosted.push(row.grant);
+  } else if (row.grant) hosted.splice(insert, 0, row.grant);
   return { hosted_before: before, hosted };
 }
 
-export function current(status: ReviewerStatus) {
+export function destination(route: ReviewerContext, services: ListedReviewer[]) {
+  const entry = services.find(s => s.route === route.route);
+  return entry ? entry.kind === "bridge" ? entry.program : entry.url :
+    route.route.startsWith("service:") ? route.route : "This account";
+}
+
+export function current(status: ReviewerStatus, services: ListedReviewer[] = []) {
   const { choice, automatic, pause } = status;
   const auto = choice.kind === "automatic";
   const pin = choice.kind === "pinned" ? choice.pin : auto ? automatic.pin ?? status.outage : null;
@@ -104,7 +127,8 @@ export function current(status: ReviewerStatus) {
     auto && automatic.reason !== "No model is recommended yet." ? automatic.reason : "",
     !active && name ? name + "." : "",
     reason, advice,
-    active ? local ? "Only this local model reviews unresolved commands." : "This account receives commands, paths and your latest request." :
+    active && route ? local ? (route.route.startsWith("service:") ? destination(route, services) : "Only this local model") + " reviews unresolved commands." :
+      destination(route, services) + " receives commands, paths and your latest request." :
       "Chord asks about unresolved commands.",
   ].filter(Boolean).join(" ");
   return { name, active, local, detail, pin, route, changed };
@@ -114,7 +138,9 @@ export function current(status: ReviewerStatus) {
 export class Reviewers {
   status = $state.raw<ReviewerStatus | null>(null);
   services = $state.raw<ListedReviewer[]>([]);
+  rows = $state.raw<HostedAccount[]>([]);
   busy = $state(false);
+  saving = $state(false);
   unsupported = $state(false);
   error = $state("");
   serviceError = $state("");
@@ -125,7 +151,8 @@ export class Reviewers {
   async refresh(write?: () => Promise<unknown>, service = false) {
     if (this.busy) return false;
     this.busy = true;
-    this.error = this.serviceError = this.readError = "";
+    this.saving = !!write;
+    this.error = this.serviceError = "";
     try {
       if (write) await write();
     } catch (e) {
@@ -134,14 +161,25 @@ export class Reviewers {
     try {
       const status = await readStatus(this.project);
       this.unsupported = !status.supported || !status.hosted || !status.inactive;
-      if (status.supported) {
+      if (status.supported && !this.unsupported) {
         this.status = status;
-        this.services = await core().reviewerServices(this.project);
+        if (!status.pending) {
+          const rows = hostedAccounts(status);
+          const position = (r: HostedAccount) => {
+            const index = this.rows.findIndex(old => sameLogin(old, r));
+            return index < 0 ? this.rows.length : index;
+          };
+          this.rows = rows.sort((a, b) => position(a) - position(b));
+          this.services = await core().reviewerServices(this.project);
+        }
       }
-    } catch (e) {
-      this.readError = e instanceof Error ? e.message : String(e);
+      this.readError = "";
+    } catch {
+      this.readError = hostOf(this.project)
+        ? "Can't reach this machine. Check the connection and click Refresh."
+        : "Couldn't check reviewers. Click Refresh to try again.";
     } finally {
-      this.busy = false;
+      this.busy = this.saving = false;
     }
     return !this.serviceError && !this.error && !this.readError && !this.unsupported;
   }

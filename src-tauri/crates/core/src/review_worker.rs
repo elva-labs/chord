@@ -348,6 +348,10 @@ impl Host {
         });
     }
 
+    pub(crate) fn cached_catalogue(&self) -> Arc<Catalogue> {
+        self.reviewers.automatic().unwrap_or_default()
+    }
+
     pub(crate) fn discover(&self) -> Result<Arc<Catalogue>, String> {
         let cancel = open(&self.discovery).clone();
         self.scan(false, &cancel)

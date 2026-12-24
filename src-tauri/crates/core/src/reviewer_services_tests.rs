@@ -1155,6 +1155,9 @@ fn automatic_consent_is_for_one_machine_and_one_version_of_the_endpoint() {
     )
     .unwrap();
     let page = || call(&here, "reviewer_status", json!({})).unwrap();
+    let cached = call(&here, "reviewer_status", json!({"context":{"cached":true}})).unwrap();
+    assert!(cached["outage"].is_null());
+    assert!(held(&seen).is_empty());
     let group = page()["routes"][0].clone();
     assert_eq!(group["models"], json!(["tiny"]));
     assert_eq!(group["recommended"], json!([]));

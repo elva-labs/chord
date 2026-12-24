@@ -39,10 +39,28 @@ fn grants(settings: &Settings) -> Vec<Grant> {
         .collect()
 }
 
+/// Conversation updates read the worker's catalogue without starting discovery.
+/// Keeping this flag inside the context makes older hosts refuse a cached read.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatusRequest {
+    route: String,
+    account: Option<String>,
+    cached: bool,
+}
+
 impl Core {
-    pub fn reviewer_status(&self, context: Context) -> Result<Value, String> {
+    pub fn reviewer_status(&self, request: StatusRequest) -> Result<Value, String> {
         let host = self.reviews.as_ref().ok_or("no reviewer host")?;
-        let catalogue = host.discover()?;
+        let context = Context {
+            route: request.route,
+            account: request.account,
+        };
+        let catalogue = if request.cached {
+            host.cached_catalogue()
+        } else {
+            host.discover()?
+        };
         let settings = self.settings()?.load().settings;
         let choice = Choice::of(&settings);
         let hosted = grants(&settings);
