@@ -632,6 +632,10 @@ impl Scan<'_> {
                 "publish" | "add" => {}
                 "yank" | "owner" => self.effect(Publish),
                 "fetch" | "install" | "login" => self.effect(Network),
+                "search" | "info" => {
+                    self.effect(Network);
+                    self.unknown("registry query options");
+                }
                 "test" | "build" | "check" | "clippy" | "fmt" | "bench" | "run" => {}
                 _ => self.unknown("cargo subcommand"),
             }

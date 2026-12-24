@@ -4522,3 +4522,14 @@ fn find_negation_is_an_expression_even_when_the_filename_exists() {
         );
     }
 }
+
+#[test]
+fn cargo_registry_queries_bypass_review() {
+    let (_dir, h) = fixture();
+    for line in ["cargo search time", "cargo +stable --quiet info sample"] {
+        let report = check(&h, Posix, line, Ask);
+        assert!(report.effects.iter().any(|e| e.kind == Network));
+    }
+    let report = check(&h, Posix, "cargo test search", Allow);
+    assert!(!report.effects.iter().any(|e| e.kind == Network));
+}
