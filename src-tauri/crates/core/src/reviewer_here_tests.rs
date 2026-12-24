@@ -48,7 +48,7 @@ acp) echo $$ >> "$FAKE_ACP_SCENARIO.starts" ;;
 *) exit 2 ;;
 esac
 "#;
-    crate::executable::write(&dir.join("opencode"), format!("{debug}{STAND_IN}")).unwrap();
+    crate::executable::write(dir.join("opencode"), format!("{debug}{STAND_IN}")).unwrap();
     let path = dir.join("scenario");
     fs::write(&path, format!("{OPEN}{scenario}drain\n")).unwrap();
     fs::write(dir.join("scenario.policy"), json!(POLICY).to_string()).unwrap();
