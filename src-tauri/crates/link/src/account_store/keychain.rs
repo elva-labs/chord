@@ -39,6 +39,7 @@ pub fn remote_service_name() -> String {
 
 /// Names the keys of the permission reviewers the user configured, apart
 /// from the account's items, which come and go with the account.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 const REVIEWER_SERVICE: &str = "com.elva-labs.chord.reviewers";
 
 /// The keychain the permission reviewers' keys are kept in. The app, `app`,
@@ -78,13 +79,13 @@ pub fn for_reviewers(
 /// Items kept in a system keychain where it takes a write, and in files
 /// where it does not, as a locked one or a machine without one. Files that
 /// hold an item are where it is read.
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 struct SystemOrFiles<S> {
     system: Option<S>,
     files: FileKeychain,
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl<S: Keychain> Keychain for SystemOrFiles<S> {
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
         match (self.files.get(name)?, &self.system) {
@@ -653,7 +654,7 @@ mod system {
 #[cfg(any(test, feature = "test-support"))]
 pub use memory::MemoryKeychain;
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod system_or_files_tests {
     use super::*;
 
