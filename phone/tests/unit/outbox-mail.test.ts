@@ -15,6 +15,10 @@ const stops: (() => void)[] = [];
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); clearOutboxes(); });
 afterEach(() => { for (const stop of stops.splice(0)) stop(); clearOutboxes(); lock.state = "starting"; vi.useRealTimers(); });
 
+/** What the phone keeps beside a sealed file: whether a request with it
+    left, whether it was asked back, and what the account last said. */
+interface Mark { tried?: boolean; back?: boolean; said?: MailState }
+
 /** What is left of everything where the app ends: the page's words on the
     disk, the sealed files, what the account holds, and what each computer
     was sent directly. */
@@ -22,6 +26,7 @@ interface World {
   words: string | null;
   files: string[];
   sealed: [string, MailOrphan][];
+  marks: Record<string, Mark>;
   held: Record<string, MailState>;
   direct: { machine: string; id: string; text: string }[];
 }
@@ -44,10 +49,11 @@ async function account(list = GONE, from?: World, starts: (it: Around) => void =
   const files = new Set<string>(from?.files);
   /** What was sealed, by id. */
   const sealed = new Map<string, MailOrphan>(from?.sealed);
+  const marks: Record<string, Mark> = { ...from?.marks };
   const direct = [...from?.direct ?? []];
   const asks: MailAsk[] = [];
   const it = {
-    fake, held, files, asks, direct,
+    fake, held, files, marks, asks, direct,
     on: true,
     /** The answer to every deposit and take-back while set. */
     fails: null as MailState | null,
@@ -65,25 +71,39 @@ async function account(list = GONE, from?: World, starts: (it: Around) => void =
     of: (kind: MailAsk["ask"]) => asks.filter((ask) => ask.ask === kind),
     deposits: () => asks.flatMap((ask) => ask.ask === "deposit" ? [ask.message] : []),
   };
+  const deposit = (id: string): MailState => {
+    if (!files.has(id)) return "unfit";
+    const mark = marks[id] ??= {};
+    if (mark.back) return mark.said ?? "taken-back";
+    mark.tried = true;
+    if (it.fails) return it.fails;
+    held[id] ??= "waiting";
+    return it.lost ? "offline" : mark.said = held[id];
+  };
+  /** What the phone's system does by itself with the app closed. */
+  const system = () => { for (const id of sealed.keys()) if (files.has(id) && !marks[id]?.back && !marks[id]?.said) deposit(id); };
   fake.phone.mail = async (ask) => {
     asks.push(ask);
     switch (ask.ask) {
       case "leaves": return it.on;
       case "seal":
         if (!it.on) return null;
+        if (!files.has(ask.message)) delete marks[ask.message];
         files.add(ask.message);
         sealed.set(ask.message, { machine: ask.machine, token: ask.token, message: ask.message, text: ask.text, from: "phone", written: Math.floor(ask.written / 1000), was: ask.was ?? null });
         if (ask.was) files.delete(ask.was);
         return { from: "phone", written: Math.floor(ask.written / 1000) };
-      case "deposit":
-        if (it.fails) return it.fails;
+      case "deposit": return deposit(ask.message);
+      case "said": return Object.fromEntries(ask.messages.flatMap((id) => files.has(id) && marks[id]?.said ? [[id, marks[id].said]] : []));
+      case "takeBack": {
         if (!files.has(ask.message)) return "unfit";
-        held[ask.message] ??= "waiting";
-        return it.lost ? "offline" : held[ask.message];
-      case "takeBack":
+        const mark = marks[ask.message] ??= {};
+        mark.back = true;
+        if (!mark.tried && held[ask.message] === undefined) return mark.said = "taken-back";
         if (it.fails) return it.fails;
         if (held[ask.message] === undefined || held[ask.message] === "waiting") held[ask.message] = "taken-back";
-        return held[ask.message];
+        return mark.said = held[ask.message];
+      }
       case "onward": return it.onward[ask.machine] ?? "gone";
       case "stands":
         if (it.silent) return null;
@@ -106,11 +126,11 @@ async function account(list = GONE, from?: World, starts: (it: Around) => void =
     await vi.advanceTimersByTimeAsync(0);
   };
   /** All of it as it is now, which nothing later changes. */
-  const world = (): World => structuredClone({ words, files: [...files], sealed: [...sealed], held: { ...held }, direct });
+  const world = (): World => structuredClone({ words, files: [...files], sealed: [...sealed], marks: structuredClone(marks), held: { ...held }, direct });
   starts(it);
   await follow();
   return Object.assign(it, {
-    world,
+    world, system,
     /** The app is closed and opened again. */
     async reopen() {
       await vi.advanceTimersByTimeAsync(400);
@@ -437,7 +457,7 @@ test("a take-back while a deposit is under way ends it in the account whichever 
   const mail = it.fake.phone.mail!;
   let go = () => {};
   it.fake.phone.mail = async (ask) => {
-    if (ask.ask === "deposit") await new Promise<void>((resolve) => { go = resolve; });
+    if (ask.ask === "deposit") { it.marks[ask.message] = { tried: true }; await new Promise<void>((resolve) => { go = resolve; }); }
     return mail(ask);
   };
   send(it, A);
@@ -493,7 +513,7 @@ test("a message taken back before it went anywhere is only the phone's", async (
   await settle(1000);
   expect(outboxOf("m", "s").text).toBe("Message 1");
   expect(it.of("deposit")).toEqual([]);
-  expect(it.of("takeBack")).toEqual([]);
+  expect(it.held).toEqual({});
   expect(it.files.size).toBe(0);
 });
 
@@ -1347,4 +1367,339 @@ test("messages sent on together wait ten minutes in all for a computer that does
   expect(there().unsent.map(({ state }) => state)).toEqual(["waiting", "waiting"]);
   await settle(2 * 60_000);
   expect(there().unsent.map(({ state }) => state)).toEqual(["failed", "failed"]);
+});
+
+test("all that is written without internet is sealed at once, and the phone leaves it in the account with the app closed", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A); send(it, B); send(it, C);
+  await settle(10);
+  expect(it.of("seal").map((ask) => ask.ask === "seal" && [ask.message, ask.after])).toEqual([[A, null], [B, A], [C, B]]);
+  expect(it.held).toEqual({});
+  it.fails = null;
+  it.system();
+  expect(it.held).toEqual({ [A]: "waiting", [B]: "waiting", [C]: "waiting" });
+});
+
+/** The app is closed, `meanwhile` happens, and it is opened again. Answers
+    every line the message A had from then on. */
+async function closed(it: Awaited<ReturnType<typeof account>>, meanwhile: () => void) {
+  const lines: (string | undefined)[] = [];
+  const { restore } = Outbox.prototype;
+  const restored = vi.spyOn(Outbox.prototype, "restore").mockImplementation(function (this: Outbox, ...given) {
+    restore.apply(this, given);
+    lines.push(this.standing(A)?.at);
+  });
+  await settle(400);
+  const kept = it.words();
+  meanwhile();
+  await it.crash(kept);
+  restored.mockRestore();
+  lines.push(at(A));
+  return lines;
+}
+
+test("what the phone left in the account with the app closed reads as sent from the first moment", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A); send(it, B);
+  await settle(6000);
+  expect(at(A)).toBe("offline");
+  expect(await closed(it, () => { it.fails = null; it.system(); it.fails = "offline"; })).toEqual(["account", "account"]);
+  expect(at(B)).toBe("account");
+  expect(it.deposits()).toEqual([]);
+  expect(it.held).toEqual({ [A]: "waiting", [B]: "waiting" });
+  await settle(120_000);
+  expect(at(A)).toBe("account");
+});
+
+test("a message the computer had by the time the phone asked is at the computer", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  expect(await closed(it, () => { it.fails = null; it.held[A] = "taken"; it.system(); })).toEqual(["computer", "computer"]);
+  expect(it.sent).toEqual([]);
+});
+
+test.each([["expired", EXPIRED], ["computer-gone", COMPUTER_GONE], ["refused", NOT_ACCEPTED]] as const)(
+  "a message that ended as %s with the app closed says so once it is opened", async (state, error) => {
+    const it = await account();
+    it.fails = "offline";
+    send(it, A);
+    await closed(it, () => { it.fails = null; it.held[A] = state; it.system(); });
+    await settle();
+    expect(outboxOf("m", "s").unsent).toMatchObject([{ id: A, state: "dropped", error }]);
+  });
+
+test("a message left there while the app was asleep reads as sent once it is shown, without asking the account", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  await settle(6000);
+  it.fails = null;
+  it.system();
+  it.fails = "offline";
+  const before = it.deposits().length;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await settle();
+  expect(at(A)).toBe("account");
+  expect(it.deposits()).toHaveLength(before);
+});
+
+test("a page that is left has the phone look at what still waits, without asking the account", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  await settle();
+  it.asks.length = 0;
+  Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+  try {
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(it.asks).toEqual([{ ask: "said", messages: [A] }]);
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+});
+
+test("a message taken back before anything left the phone is the user's at once, also without internet", async () => {
+  const it = await account();
+  const mail = it.fake.phone.mail!;
+  // It is sealed, and no request with it has left.
+  it.fake.phone.mail = async (ask) => ask.ask === "deposit" ? (it.asks.push(ask), "offline") : mail(ask);
+  it.fails = "offline";
+  send(it, A);
+  await settle(100);
+  outboxOf("m", "s").takeBackMailed(it.fake.phone, A);
+  await settle();
+  expect(outboxOf("m", "s").text).toBe("Message 1");
+  it.fails = null;
+  it.system();
+  expect(it.held).toEqual({});
+});
+
+test("a message the phone left there without the page knowing is taken back in the account", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  await settle(100);
+  it.fails = null;
+  it.system();
+  outboxOf("m", "s").takeBackMailed(it.fake.phone, A);
+  await settle();
+  expect(it.held).toEqual({ [A]: "taken-back" });
+  expect(outboxOf("m", "s").text).toBe("Message 1");
+});
+
+test("a removed message is asked back at once, and put back it goes as another one", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A); send(it, B);
+  await settle(100);
+  const box = outboxOf("m", "s");
+  await box.requestRemoval(it.fake.phone, B);
+  await settle();
+  expect(it.marks[B].back).toBe(true);
+  it.fails = null;
+  it.system();
+  expect(it.held).toEqual({ [A]: "waiting" });
+  box.undoRemoval(it.fake.phone);
+  await settle(60_000);
+  const again = box.unsent[1];
+  expect(again).toMatchObject({ text: "Message 2", mail: { reached: "account" } });
+  expect(again.id).not.toBe(B);
+  expect(it.held).toEqual({ [A]: "waiting", [again.id]: "waiting" });
+});
+
+/** The words of every message that some agent gets: collected from the
+    account, or sent directly. */
+const got = (it: { held: Record<string, MailState>; sent: Record<string, unknown>[] }) => [...new Set([...Object.keys(it.held).filter((id) => it.held[id] === "taken" || it.held[id] === "waiting"), ...it.sent.map(({ message }) => message as string)])];
+
+/** Removes `A` and undoes that at once. */
+async function undone(it: Awaited<ReturnType<typeof account>>) {
+  const box = outboxOf("m", "s");
+  await box.requestRemoval(it.fake.phone, A);
+  box.undoRemoval(it.fake.phone);
+  return box;
+}
+
+test("a removed message the computer collected first comes back as the one it has", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.held[A] = "taken";
+  const box = await undone(it);
+  await settle(60_000);
+  expect(box.unsent).toMatchObject([{ id: A, state: "held", text: "Message 1" }]);
+  expect(at(A)).toBe("computer");
+  expect(got(it)).toEqual([A]);
+  // It is the agent's like any other once the history has it.
+  box.reconcile([A], { taken: { [A]: "given" }, history: null, waiting: [] });
+  expect(box.unsent).toEqual([]);
+});
+
+test("a removed message found collected before Undo comes back as the one the computer has", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.held[A] = "taken";
+  const box = outboxOf("m", "s");
+  await box.requestRemoval(it.fake.phone, A);
+  await settle(100);
+  expect(it.files.has(A)).toBe(false);
+  box.undoRemoval(it.fake.phone);
+  await settle(60_000);
+  expect(box.unsent).toMatchObject([{ id: A, state: "held" }]);
+  expect(got(it)).toEqual([A]);
+});
+
+for (const [claimed, end] of [[true, "the computer collected it"], [false, "it was taken back"]] as const) {
+  for (const closed of [false, true]) test(`with the account out of reach a message whose removal is undone waits, and ${end}${closed ? ", with the app closed in between" : ""}`, async () => {
+    const it = await account();
+    send(it, A);
+    await settle();
+    it.fails = "offline";
+    const box = await undone(it);
+    await settle(20_000);
+    expect(box.unsent).toMatchObject([{ id: A, state: "waiting", text: "Message 1" }]);
+    expect(box.standing(A)).toEqual({ at: "offline", take: true });
+    // Not even straight to its computer, which is back.
+    it.fake.setSessions(HERE);
+    await settle(20_000);
+    expect(it.sent).toEqual([]);
+    expect(it.of("seal")).toHaveLength(1);
+    if (closed) await it.reopen();
+    await settle(5000);
+    expect(it.sent).toEqual([]);
+    expect(outboxOf("m", "s").unsent).toMatchObject([{ id: A, state: "waiting", text: "Message 1" }]);
+    if (claimed) it.held[A] = "taken";
+    it.fails = null;
+    await settle(120_000);
+    const [now, ...more] = outboxOf("m", "s").unsent;
+    expect(more).toEqual([]);
+    expect(now).toMatchObject({ state: "held", text: "Message 1" });
+    expect(now.id === A).toBe(claimed);
+    expect(it.held[A]).toBe(claimed ? "taken" : "taken-back");
+    expect(got(it)).toEqual([now.id]);
+  });
+}
+
+test("a computer that is still collecting a removed message is waited for", async () => {
+  const it = await account();
+  const mail = it.fake.phone.mail!;
+  let collecting = true;
+  it.fake.phone.mail = async (ask) => ask.ask === "takeBack" && collecting ? "waiting" : mail(ask);
+  send(it, A);
+  await settle();
+  const box = await undone(it);
+  await settle(10_000);
+  expect(box.unsent).toMatchObject([{ id: A, state: "waiting" }]);
+  it.held[A] = "taken";
+  collecting = false;
+  await settle(60_000);
+  expect(box.unsent).toMatchObject([{ id: A, state: "held" }]);
+});
+
+test("an app that ends as a removal is undone sends the words once", async () => {
+  const it = await account();
+  const outgoing = it.fake.phone.outgoing!;
+  const worlds: World[] = [];
+  const mail = it.fake.phone.mail!;
+  it.fake.phone.outgoing = async (next) => { const answer = await outgoing(next); if (next !== undefined) worlds.push(it.world()); return answer; };
+  it.fake.phone.mail = async (ask) => { worlds.push(it.world()); const answer = await mail(ask); worlds.push(it.world()); return answer; };
+  send(it, A);
+  await settle();
+  const box = await undone(it);
+  worlds.length = 0;
+  await settle(60_000);
+  expect(box.unsent).toMatchObject([{ text: "Message 1", mail: { reached: "account" } }]);
+  // Until the undo is on the disk, the message is still removed there.
+  const kept = worlds.filter(({ words }) => JSON.parse(words!).boxes[0].unsent.length > 0);
+  expect(kept.length).toBeGreaterThan(4);
+  for (const world of [...worlds]) {
+    const texts = kept.includes(world) ? ["Message 1"] : [];
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    await settle();
+    const again = await account(GONE, world);
+    await settle(120_000);
+    expect(outboxOf("m", "s").unsent.map(({ text }) => text)).toEqual(texts);
+    expect(again.texts()).toEqual(texts.map((text) => ["m", text]));
+  }
+});
+
+test("a message whose removal is undone while it is sealed keeps its sealed file until the account answers", async () => {
+  const it = await account();
+  const mail = it.fake.phone.mail!;
+  let sealed = () => {};
+  const holds = new Promise<void>((resolve) => { sealed = resolve; });
+  it.fake.phone.mail = async (ask) => { const answer = await mail(ask); if (ask.ask === "seal" && ask.message === B) { await holds; it.system(); } return answer; };
+  send(it, A); send(it, B);
+  await settle();
+  const box = outboxOf("m", "s");
+  await box.requestRemoval(it.fake.phone, B);
+  expect(box.unsent).toHaveLength(1);
+  box.undoRemoval(it.fake.phone);
+  sealed();
+  await settle(60_000);
+  expect(it.held[B]).toBe("taken-back");
+  expect(it.texts()).toEqual([["m", "Message 1"], ["m", "Message 2"]]);
+  expect(box.unsent).toHaveLength(2);
+});
+
+test("one the computer lets go of since it was asked back keeps its words", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.held[A] = "taken";
+  const box = await undone(it);
+  await settle(100);
+  const withdrawn = { type: "message", message: A, state: "withdrawn", error: null, text: null, images: [] } as never;
+  box.heard(withdrawn);
+  box.heard(withdrawn);
+  expect(box.unsent).toMatchObject([{ id: A, state: "dropped", text: "Message 1", spent: true }]);
+});
+
+test("a message whose removal is undone can be taken back or removed again before the account answers", async () => {
+  for (const how of ["back", "remove"] as const) {
+    const it = await account();
+    send(it, A);
+    await settle();
+    it.fails = "offline";
+    const box = await undone(it);
+    await settle(100);
+    if (how === "back") box.takeBackMailed(it.fake.phone, A);
+    else await box.requestRemoval(it.fake.phone, A);
+    it.fails = null;
+    await settle(60_000);
+    expect(box.unsent).toEqual([]);
+    expect(box.text).toBe(how === "back" ? "Message 1" : "");
+    expect(it.held).toEqual({ [A]: "taken-back" });
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    await settle();
+  }
+});
+
+test("all that ended here is asked back at once, though the account does not answer", async () => {
+  const it = await account(HERE);
+  it.fails = "offline";
+  it.fake.answerCall("integrated_send", () => { throw { message: "it is too large" }; });
+  send(it, A); send(it, B);
+  await settle(100);
+  expect(outboxOf("m", "s").unsent.map(({ state }) => state)).toEqual(["failed", "failed"]);
+  expect([it.marks[A].back, it.marks[B].back]).toEqual([true, true]);
+  it.fails = null;
+  it.system();
+  expect(Object.values(it.held)).not.toContain("waiting");
+});
+
+test("nothing written behind an image is sealed until the image went", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  void outboxOf("m", "s").send(it.fake.phone, B, "Look", [{ mediaType: "image/png", data: "aa" }], 0);
+  send(it, C);
+  await settle(100);
+  expect(it.of("seal").map((ask) => ask.ask === "seal" && ask.message)).toEqual([A]);
 });

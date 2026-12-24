@@ -265,6 +265,20 @@ test("a message reads the same when the app is opened again", async ({ page, con
   await expect(line(later)).toHaveText(/^\s*Sent, waits for studio\s*Take back\s*$/);
 });
 
+test("a message that left with the app closed reads as sent when it is opened", async ({ page, context }) => {
+  await open(page, idle(), { mail: "offline" });
+  await setSessions(page, list(AWAY));
+  await send(page);
+  await page.clock.fastForward(6000);
+  await expect(line(page)).toContainText("Waits for internet");
+  await expect.poll(async () => (await heard(page)).outgoing ?? "").toContain('"offline":true');
+  const outgoing = (await heard(page)).outgoing!;
+  const later = await context.newPage();
+  await open(later, idle(), { outgoing, mail: "held", said: "waiting", sessions: list(AWAY) });
+  await expect(line(later)).toHaveText(/^\s*Sent, waits for studio\s*Take back\s*$/);
+  expect((await heard(later)).mail.filter((ask) => ask.ask === "deposit")).toEqual([]);
+});
+
 for (const width of [360, 412]) {
   test(`a long name of a computer keeps the line in one row at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });

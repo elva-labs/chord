@@ -4944,7 +4944,15 @@ fn messages_of(home: &Path) -> Arc<Taken> {
     Arc::new(Taken::new(Some(home.to_path_buf())))
 }
 
-/// Keeps `message` of a phone, `ago` milliseconds old, for the next run.
+/// The time messages are written relative to, one for the whole test, so
+/// that their order does not hang on how long each takes to be kept.
+fn start() -> u64 {
+    static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *START.get_or_init(crate::integrated::now_millis)
+}
+
+/// Keeps `message` of a phone, written `ago` milliseconds before the
+/// start, for the next run.
 fn waits_in(taken: &Taken, message: &str, ago: u64) {
     taken.take(&incoming(message, ago)).unwrap();
     taken.leave(message);
@@ -4955,7 +4963,7 @@ fn incoming(message: &str, ago: u64) -> Incoming<'_> {
         message,
         session: TOKEN,
         harness: HARNESS,
-        written: Some(crate::integrated::now_millis() - ago),
+        written: Some(start() - ago),
         again: false,
         signed: None,
         device: Some(PHONE),
@@ -5001,7 +5009,7 @@ fn messages_no_agent_has_go_along_in_the_order_written() {
     waits_in(&taken, TWO, 1_000);
     waits_in(&taken, ONE, 3_000);
     let mut typed = message("typed");
-    typed["written"] = json!(crate::integrated::now_millis() - 2_000);
+    typed["written"] = json!(start() - 2_000);
     two.moves(&source, vec![typed]);
     let here = two._home._home.path();
     assert_eq!(queued_in(here), [ONE, "typed", TWO]);

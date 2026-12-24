@@ -1224,7 +1224,7 @@ fn signing_out(folder: &Path) -> bool {
 }
 
 /// Whether an app that ended left a removal unfinished.
-fn leaving(folder: &Path) -> bool {
+pub(crate) fn leaving(folder: &Path) -> bool {
     folder.join(LEAVING).exists()
 }
 

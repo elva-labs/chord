@@ -43,6 +43,8 @@ export interface FakePhone {
   /** The account takes messages. What it answers a deposit with is `mail`
       until the spec sets another with `setMail`; `held` answers nothing. */
   mail?: MailState | "held";
+  /** What the account said of the saved messages with the app closed. */
+  said?: MailState;
   /** Where the session of a refused message went, and whether messages may
       be sent on there. */
   moved?: { to: string | null; may: MailOnward };
@@ -351,6 +353,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         switch (ask.ask) {
           case "leaves": return true;
           case "seal": requireOpen(); return { from: "phone", written: Math.floor(ask.written / 1000) };
+          case "said": return options.said ? Object.fromEntries(ask.messages.map((id) => [id, mailed[id] ??= options.said!])) : {};
           case "deposit": {
             const now = await answer();
             return now === "waiting" ? (mailed[ask.message] ??= "waiting") : now;

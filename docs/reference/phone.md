@@ -144,8 +144,10 @@ it goes on under the same id. A file that can't be read then stays for the
 next start. The file is deleted once the message has
 ended, or once the message is 35 days old and no computer takes it any more,
 and with everything else on sign-out, device removal or removal of the
-screen lock. Beside it the phone keeps the ids of the computers that
-collect messages.
+screen lock. A small file beside it says whether a request with the message
+has left the phone, whether the message was taken back and what the account
+last said of it. The phone also keeps the ids of the computers that collect
+messages. None of these files holds a word of a message.
 
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
@@ -165,6 +167,14 @@ service sees:
   length of the words;
 - how many messages the account has waiting, and how many it left in the
   latest minute and that day.
+
+On Android a message can be sent
+[with the app closed](#with-the-app-closed-on-android). The service sees the
+same of it then, and the phone's network address, as with any request. That
+request carries no sign-in, only the signature the message was sealed with.
+Android itself runs the work, and its request for that names neither the
+message nor the computer. Nothing of the message goes through Google's
+services.
 
 The service does not see the words, the session, the project or why a
 computer refused the message. It can often tell which session a message was
@@ -700,9 +710,11 @@ restarted. The words themselves are kept with the
 [drafts and untaken messages](#privacy). The phone also keeps with them that
 a message goes straight to the computer, before it does. Where that can't be
 saved, the message goes only by way of the account, and the phone tries
-again to save it every two seconds while the computer is connected. A lock right after Send does not
-stop a message that is already sealed, for as long as the system lets the
-app run. One not sealed yet is sealed after the next unlock.
+again to save it every two seconds while the computer is connected. Messages
+written one after another are each sealed at once, also without internet. One
+written behind a message with images is sealed once that message has gone. A
+lock right after Send does not stop a message that is already sealed. One not
+sealed yet is sealed after the next unlock.
 
 One line under the message says how far it has come:
 
@@ -730,8 +742,10 @@ where the computer no longer lets other devices open it, and “waits for
 your answer” while a request is open. The last message in line offers
 **Send now** while a turn runs and no request is open.
 
-Until the line says Sent, the message is only on the phone. If the system
-stops the app before that, the message goes when Chord is next opened.
+Until the line says Sent, the message may be only on the phone. On Android a
+sealed one still goes [with the app closed](#with-the-app-closed-on-android). On an
+iPhone, a message the system stopped the app before sending goes when Chord
+is next opened.
 
 Messages are left in the account in the order written, and each names the
 one before it, so the agent gets them in that order. The phone tries until
@@ -741,7 +755,8 @@ the page is shown it asks every 20 seconds how the messages in the account
 stand. A message the computer has written down but not yet collected still
 counts as in the account, which may yet say that the computer refused it.
 
-**Take back** asks the account first. If the computer has not collected the
+**Take back** ends a message that never left the phone at once, also without
+internet. For any other it asks the account first. If the computer has not collected the
 message, the account ends it. The words return to the composer at once if
 the message never went to the computer directly. Otherwise the phone asks
 the computer too, and the words return once the computer has said that no
@@ -759,8 +774,57 @@ A message the account or the computer ends is marked in red:
 
 A message that ends on the phone, by **Remove** or because the computer
 refused it, is taken back in the account too, so it does not arrive later.
-Signing out or removing the phone ends every message of its that no computer
-has taken: the account gives them to no one.
+After **Undo**, a message that may be in the account waits until the account
+has answered that. If it ended the message, the words go out as a new
+message. If the computer had already collected it, it is on the computer
+like any other. Should the computer let go of it all the same, because it was
+asked back, the words stay on the phone, marked as not taken.
+Once the service knows that the phone signed out or was removed, every
+message of the phone's that no computer has taken has ended: the account
+gives them to no one. Where the phone signs out without reaching the
+service, a computer can still collect those in the account, and one whose
+request was already under way on Android, until they run out of time or the
+phone is [removed from a desktop](#signing-out-on-the-phone).
+
+### With the app closed on Android
+
+Once a message is sealed, Chord asks Android to send it as soon as there is a
+network. From the moment Android has stored that request, it does so with
+the app open, closed or stopped by the system, and after the phone restarts,
+once it has been unlocked for the first time. Where Android could not store
+the request, Chord asks again when it next tries to send the message, looks
+at how messages stand, or goes into the background. Where the account can't
+be reached or takes no more for now, Android tries again after 30 seconds
+and then with growing pauses, up to five hours. Until then nothing written
+later to the same computer goes ahead of the message. Opening Chord tries at
+once.
+
+This work sends the sealed file as it is. It opens no message, asks for no
+unlock and uses no key or sign-in. It shows no notification. It stops for a
+message the account has, one that was taken back, one no computer takes any
+more, and when the phone leaves the account. A request already under way when
+the phone signs out is not called back. A message taken back without
+internet is taken back in the account the same way. Where the account takes
+no messages, no such work is asked for.
+
+Chord reads what the work was told when it opens, so the line under the
+message says Sent from the start. The app and the work may both send a
+message. The account keeps it once, since both send the same bytes under the
+same id. A message taken back while it is being sent is either ended by the
+account or already collected by the computer, never both.
+
+What waits for Chord to be opened:
+
+- a message not sealed yet, as behind one with images or after a lock;
+- a message whose app was stopped in the instant between sealing it and
+  Android having stored the request, unless a later request sends it too;
+- every message after **Force stop** in Android's settings, which stops all
+  of an app's work until the app is opened;
+- why the computer refused a message, and that a message in the account ran
+  out of time, since the work can't ask how a message in the account stands.
+
+Android may also hold the work back while the battery saver is on or for an
+app that is rarely used.
 
 ### When the session moved
 

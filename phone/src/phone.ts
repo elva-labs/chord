@@ -308,13 +308,15 @@ export type MailOnward = "collects" | "collects-none" | "gone" | "later";
 /** What the page asks of the mailbox. Sealing answers what the computer
     knows the message by, or null where it cannot be left; `was` is the
     refused message the words were in before. A deposit and a take-back
-    answer a state, also while the app is locked. */
+    answer a state, also while the app is locked. `said` answers the state
+    the account last gave of each message as it was left there or taken back,
+    also while the app was closed, and asks the account nothing. */
 export type MailAsk =
   | { ask: "leaves"; machine: string }
   | { ask: "seal"; machine: string; token: string; message: string; text: string; written: number; at: string; after: string | null; was?: string }
   | { ask: "onward"; machine: string }
   | { ask: "deposit" | "takeBack"; message: string }
-  | { ask: "stands" | "forget"; messages: string[] }
+  | { ask: "stands" | "said" | "forget"; messages: string[] }
   | { ask: "orphans"; messages: string[]; gone: string[] };
 
 /** A message sealed on this phone that the saved words do not hold. */

@@ -474,7 +474,7 @@ impl Sessions {
     /// platform's private no-backup folder.
     pub fn record_in(&self, folder: &Path) {
         *self.journal.lock().unwrap_or_else(PoisonError::into_inner) = Some(Journal::new(folder));
-        self.mail.open(folder);
+        self.mail.open(folder, crate::mail::now_millis());
     }
 
     fn record(&self, event: Recorded) {

@@ -21,8 +21,10 @@ scroll up. The phone keeps read text and recently viewed pictures sealed
 and available offline. Tap a thumbnail to open an image and pinch to zoom.
 Drafts and waiting messages keep their attachments across restarts.
 Where the account service offers it, words you send are also left sealed in
-your account, so a computer that is asleep gets them when it is back. A line
-under the message says
+your account, so a computer that is asleep gets them when it is back. On
+Android they get there
+[also with the app closed](reference/phone.md#with-the-app-closed-on-android).
+A line under the message says
 [how far it has come](reference/phone.md#messages-left-in-the-account),
 and you can take it back until the agent has read it. The service can't read
 the words, but it
