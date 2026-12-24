@@ -37,6 +37,85 @@ pub fn remote_service_name() -> String {
     format!("{REMOTE_SERVICE}{build}")
 }
 
+/// Names the keys of the permission reviewers the user configured, apart
+/// from the account's items, which come and go with the account.
+const REVIEWER_SERVICE: &str = "com.elva-labs.chord.reviewers";
+
+/// The keychain the permission reviewers' keys are kept in. The app, `app`,
+/// uses the system's. `chord-remote` uses the system's too where it takes a
+/// write, under a service of its own, and otherwise files of the user's own
+/// in `remote/reviewers` in `folder`, the app's folder.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub fn for_reviewers(
+    folder: &std::path::Path,
+    app: bool,
+) -> Result<Arc<dyn Keychain>, KeychainError> {
+    let build = if cfg!(debug_assertions) { ".dev" } else { "" };
+    if app {
+        let system = SystemKeychain::for_service(format!("{REVIEWER_SERVICE}{build}"))?;
+        return Ok(Arc::new(system));
+    }
+    let service = format!("{REVIEWER_SERVICE}.remote{build}");
+    #[cfg(unix)]
+    {
+        let system = if files_only() {
+            None
+        } else {
+            SystemKeychain::for_service(service).ok()
+        };
+        Ok(Arc::new(SystemOrFiles {
+            system,
+            files: FileKeychain::new(&folder.join("remote").join("reviewers"))?,
+        }))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
+        Ok(Arc::new(SystemKeychain::for_service(service)?))
+    }
+}
+
+/// Items kept in a system keychain where it takes a write, and in files
+/// where it does not, as a locked one or a machine without one. Files that
+/// hold an item are where it is read.
+#[cfg(unix)]
+struct SystemOrFiles<S> {
+    system: Option<S>,
+    files: FileKeychain,
+}
+
+#[cfg(unix)]
+impl<S: Keychain> Keychain for SystemOrFiles<S> {
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
+        match (self.files.get(name)?, &self.system) {
+            (None, Some(system)) => system.get(name),
+            (found, _) => Ok(found),
+        }
+    }
+
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), KeychainError> {
+        match &self.system {
+            Some(system) if system.set(name, value).is_ok() => self.files.delete(name),
+            _ => self.files.set(name, value),
+        }
+    }
+
+    fn delete(&self, name: &str) -> Result<(), KeychainError> {
+        let in_files = self.files.get(name)?.is_some();
+        // A locked system keychain does not keep the files' item in place.
+        if let Some(Err(error)) = self.system.as_ref().map(|system| system.delete(name)) {
+            if !in_files {
+                return Err(error);
+            }
+        }
+        self.files.delete(name)
+    }
+
+    fn item_limit(&self) -> usize {
+        self.files.item_limit()
+    }
+}
+
 /// Set in a debug build's environment, `chord-remote` keeps its items in
 /// files and never asks the system keychain, which is not in the home a
 /// test gives it.
@@ -573,6 +652,38 @@ mod system {
 
 #[cfg(any(test, feature = "test-support"))]
 pub use memory::MemoryKeychain;
+
+#[cfg(all(test, unix))]
+mod system_or_files_tests {
+    use super::*;
+
+    #[test]
+    fn an_item_goes_to_files_only_while_the_system_refuses_it() {
+        let home = crate::scratch::Scratch::new("reviewer-keys");
+        let system = MemoryKeychain::default();
+        let both = SystemOrFiles {
+            system: Some(system.clone()),
+            files: FileKeychain::new(home.path()).unwrap(),
+        };
+        let read = |name: &str| both.get(name).unwrap().map(|item| item.to_vec());
+        both.set("a", b"one").unwrap();
+        assert_eq!(system.items()["a"], b"one");
+        assert!(both.files.get("a").unwrap().is_none());
+
+        system.refuse(Some(KeychainError::Locked("locked".into())));
+        assert!(both.get("a").is_err());
+        assert!(both.delete("a").is_err());
+        both.set("a", b"two").unwrap();
+        assert_eq!(read("a").unwrap(), b"two");
+
+        system.refuse(None);
+        assert_eq!(read("a").unwrap(), b"two");
+        both.set("a", b"three").unwrap();
+        assert!(both.files.get("a").unwrap().is_none());
+        both.delete("a").unwrap();
+        assert_eq!(read("a"), None);
+    }
+}
 
 #[cfg(any(test, feature = "test-support"))]
 mod memory {
