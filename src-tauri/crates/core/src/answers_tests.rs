@@ -469,3 +469,141 @@ fn a_process_that_ends_at_any_step_uses_an_answer_once_at_most() {
         next.end();
     }
 }
+
+#[test]
+fn an_answer_signed_at_another_time_is_not_used_over_the_connection_either() {
+    let place = Place::new("answer-time");
+    let account = Account::new();
+    let asking = asking(&place, &account);
+    let mark = asking.mark("p1");
+    let (at, day) = (now() / 1_000, 24 * 60 * 60);
+    for (answer, written) in [(M1, at - 36 * day), (M2, at + 2 * day)] {
+        let why = asking.direct(PHONE, &mark, answer, &signed(written));
+        assert!(why.unwrap_err().contains("clock"));
+        assert_eq!(said(&asking.core, answer), None);
+    }
+    assert_eq!(asking.open().len(), 1);
+    asking.direct(PHONE, &mark, M3, &signed(at)).unwrap();
+    assert_eq!(used(&place, 1).len(), 1);
+    asking.end();
+}
+
+#[test]
+fn an_answer_waits_where_the_machine_is_closed_as_it_is_claimed() {
+    let place = Place::new("answer-closing");
+    let account = Account::new();
+    let asking = asking(&place, &account);
+    leave(&account, M1, asking.allows());
+    account.now().closes_at_claim = true;
+    visit(&asking.core);
+    assert_eq!(account.stands(M1), Some(Stands::Taken));
+    assert_eq!(said(&asking.core, M1), Some(State::Held));
+    assert_eq!(asking.open().len(), 1);
+    account.now().closes_at_claim = false;
+    account.now().closed = false;
+    visit(&asking.core);
+    assert_eq!(used(&place, 1), ["answer p1 Allow"]);
+    assert_eq!(said(&asking.core, M1), Some(State::Given));
+    asking.end();
+}
+
+#[test]
+fn an_answer_has_its_session_go_on_here_and_waits_while_that_is_on_its_way_back() {
+    let place = Place::new("answer-going-back");
+    let account = Account::new();
+    let asking = asking(&place, &account);
+    let file = crate::home::dir(&place.home).join("moved-here.json");
+    std::fs::write(&file, r#"{"t-1":{"goingBack":true}}"#).unwrap();
+    leave(&account, M1, asking.allows());
+    visit(&asking.core);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    assert_eq!(asking.open().len(), 1);
+
+    std::fs::write(&file, r#"{"t-1":{"goingBack":false}}"#).unwrap();
+    visit(&asking.core);
+    assert_eq!(used(&place, 1).len(), 1);
+    assert!(!file.exists(), "it can't be moved back any more");
+    asking.end();
+}
+
+#[test]
+fn an_answer_to_a_session_that_went_on_elsewhere_is_over() {
+    let place = Place::new("answer-moved-on");
+    let account = Account::new();
+    let asking = asking(&place, &account);
+    is_elsewhere(&place);
+    (asking.core.account.as_ref().unwrap()).reads_moves_again();
+    leave(&account, M1, asking.allows());
+    visit(&asking.core);
+    assert_eq!(refused(&account, M1), Some(RefusalReason::RequestOver));
+    assert_eq!(asking.open().len(), 1);
+    asking.end();
+}
+
+#[test]
+fn an_answer_that_fails_holds_up_no_other_and_no_message() {
+    let place = Place::new("answer-fails");
+    let account = Account::new();
+    let asking = asking_with(&place, &account, "asks p1\nasks p2\n");
+    assert!(until(|| asking.open().len() == 2));
+    let second = asking.answer("p2", picks(PermissionChoice::Allow));
+    leave(&account, M1, asking.allows());
+    leave(&account, M2, second);
+    account.deposit(M3, "Open a PR", None);
+    account.now().fails = Some(id(M1));
+    visit(&asking.core);
+    assert_eq!(said(&asking.core, M1), Some(State::Held));
+    assert_eq!(said(&asking.core, M2), Some(State::Given));
+    assert!(taken(&asking.core).row(M3).unwrap().is_some());
+    assert_eq!(asking.open()[0].0, "p1");
+    account.now().fails = None;
+    visit(&asking.core);
+    assert_eq!(said(&asking.core, M1), Some(State::Given));
+    assert_eq!(used(&place, 2).len(), 2);
+    asking.end();
+}
+
+#[test]
+fn an_answer_whose_end_cannot_be_written_down_is_told_as_it_went_and_not_used_again() {
+    let place = Place::new("answer-unwritten");
+    let account = Account::new();
+    std::fs::write(place.project.join("next"), "asks p1\n").unwrap();
+    let asking = asking(&place, &account);
+    let mark = asking.mark("p1");
+    let left = leave(&account, M1, asking.allows());
+    taken(&asking.core).loses_end();
+    visit(&asking.core);
+    assert_eq!(used(&place, 1).len(), 1);
+    assert_eq!(said(&asking.core, M1), Some(State::Given));
+    // The phone is told so, and the next request takes nothing of it.
+    asking.direct(PHONE, &mark, M1, &left).unwrap();
+    visit(&asking.core);
+    assert_eq!(used(&place, 1).len(), 1);
+    assert!(until(|| asking.open().len() == 1));
+    asking.end();
+}
+
+#[test]
+fn an_answer_on_its_way_as_it_is_taken_back_is_told_as_used_where_it_was() {
+    let place = Place::new("answer-back-late");
+    let account = Account::new();
+    let asking = asking(&place, &account);
+    let mark = asking.mark("p1");
+    let left = leave(&account, M1, asking.allows());
+    // The account took it back, and can't be asked as the answer comes.
+    account.take_back(M1);
+    account.now().down = true;
+    asking.direct(PHONE, &mark, M1, &left).unwrap();
+    assert_eq!(used(&place, 1), ["answer p1 Allow"]);
+    let back = || {
+        crate::caller::from_device(Some(PHONE.to_string()), || {
+            (asking.core).integrated_take_back(&asking.run, "t-1", M1, &left)
+        })
+    };
+    assert!(back().unwrap_err().contains("used already"));
+    account.now().down = false;
+    visit(&asking.core);
+    assert!(back().unwrap_err().contains("used already"));
+    assert_eq!(said(&asking.core, M1), Some(State::Given));
+    asking.end();
+}

@@ -421,7 +421,7 @@ impl Mailbox {
         let mut mail = vec![];
         opened.read(&mut |one| mail.push(one))?;
         *lock(&self.listed) = letters(&mail);
-        self.answers(core, taken, opened, &mail)?;
+        self.answers(core, taken, opened, &mail);
         for one in mail {
             match one {
                 Mail::Letter(letter) if timely(letter.written) => {
@@ -464,14 +464,9 @@ impl Mailbox {
 
     /// Has the answers phones left used, each by the request it is for, and
     /// those an earlier visit could not settle. An agent that waits for one
-    /// goes on before it is given more to read.
-    fn answers(
-        &self,
-        core: &Core,
-        taken: &Taken,
-        opened: &dyn Opened,
-        mail: &[Mail],
-    ) -> Result<(), String> {
+    /// goes on before it is given more to read. One that fails is left for the
+    /// next visit, and holds up neither the others nor the messages.
+    fn answers(&self, core: &Core, taken: &Taken, opened: &dyn Opened, mail: &[Mail]) {
         let mut replies = taken.answers_waiting();
         let mut listed = HashSet::new();
         for one in mail {
@@ -489,11 +484,11 @@ impl Mailbox {
         }
         for (id, reply) in &replies {
             let listed = listed.contains(id);
-            if core.answer_mailed(self, taken, opened, reply, listed)? == Stands::Waits {
-                self.waits.store(true, Ordering::SeqCst);
+            match core.answer_mailed(self, taken, opened, reply, listed) {
+                Ok(Stands::Settled) => {}
+                Ok(Stands::Waits) | Err(_) => self.waits.store(true, Ordering::SeqCst),
             }
         }
-        Ok(())
     }
 
     /// Goes through the messages of `which` that have not come to their end,

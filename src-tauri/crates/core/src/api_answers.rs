@@ -16,6 +16,8 @@ const NOT_ITS_OWN: &str = "the answer was signed by another device than the one 
 
 const NOT_TOLD: &str = "Chord can't tell whether that answer was used";
 
+const ANOTHER_TIME: &str = "that answer is too old, or the phone's clock is wrong";
+
 const TAKEN_BACK: &str = "that answer was taken back";
 
 /// An answer as a phone sends it over its own connection.
@@ -99,6 +101,9 @@ impl Core {
             None if taken.row(answer)?.is_some() => return Err(TAKEN_BACK.into()),
             None => {}
         }
+        if !timely(signed.written) {
+            return Err(ANOTHER_TIME.into());
+        }
         let session = crate::integrated::token(&self.integrated, id).ok_or(OVER)?;
         still_put(&self.integrated, id, sent.request, &sent.given, &put)?;
         taken.answer_came(answer, &session, sent.request, signed)?;
@@ -118,7 +123,8 @@ impl Core {
     }
 
     /// Gives the request a held answer. One that can't be used now is held
-    /// again.
+    /// again. Once it was handed to the request it never is again, also
+    /// where what came of it could not be written down.
     fn use_answer(
         &self,
         taken: &Taken,
@@ -128,7 +134,9 @@ impl Core {
         given: Given,
         put: &Put,
     ) -> Result<(), Unused> {
-        taken.answer_goes(answer, State::Held, State::Handing)?;
+        taken
+            .answer_goes(answer, State::Held, State::Handing)
+            .map_err(Unused::Busy)?;
         #[cfg(test)]
         if taken.dead() {
             return Err(Unused::Refused("the process ended".into()));
@@ -140,10 +148,9 @@ impl Core {
             Err(Unused::Busy(_)) => State::Held,
             Err(Unused::Refused(_)) => State::Refused,
         };
-        // The request itself lets nothing in twice, so that this could not
-        // be written down changes nothing for it.
         if let Err(error) = taken.answer_goes(answer, State::Handing, state) {
             eprintln!("chord: {error}");
+            taken.answer_ended_unwritten(answer, state);
         }
         used
     }
@@ -240,10 +247,17 @@ impl Core {
         }
         // A move under way may be undone, and its request then is open.
         let session = reply.session.trim();
-        if self.held_for_move(session).is_some()
-            || matches!(self.went_on(session), WentOn::Unsettled)
-        {
+        if self.held_for_move(session).is_some() {
             return Ok(Stands::Waits);
+        }
+        match self.went_on(session) {
+            WentOn::Here => {}
+            WentOn::Unsettled => return Ok(Stands::Waits),
+            WentOn::To(_) => {
+                let done = refuse(RefusalReason::RequestOver)?;
+                over(State::Passed)?;
+                return Ok(done);
+            }
         }
         match self.answers_open(reply) {
             Ok(()) => {}
@@ -258,6 +272,10 @@ impl Core {
                 over(State::Refused)?;
                 return Ok(done);
             }
+        }
+        // One on its way back to the machine it came from may stay after all.
+        if self.goes_on_here(&reply.answer.run).is_err() {
+            return Ok(Stands::Waits);
         }
         let signed = Signed {
             from: reply.from.to_string(),
@@ -280,7 +298,7 @@ impl Core {
     }
 
     /// Uses an answer that is this machine's, where its phone is one of the
-    /// account's as it goes.
+    /// account's and other devices may open this machine as it goes.
     fn answer_at_last(
         &self,
         mailbox: &Mailbox,
@@ -296,6 +314,9 @@ impl Core {
             }
             Phone::Withheld => return Ok(Stands::Waits),
         };
+        if !mailbox.is_open() {
+            return Ok(Stands::Waits);
+        }
         let by = By {
             client: String::new(),
             label,

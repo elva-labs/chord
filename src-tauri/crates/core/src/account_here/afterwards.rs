@@ -206,6 +206,12 @@ impl super::AccountHere {
         self.inner.take_newer_work(token)
     }
 
+    /// Has the moves read from the state folder again.
+    #[cfg(test)]
+    pub(crate) fn reads_moves_again(&self) {
+        self.inner.slot().moves.read = false;
+    }
+
     /// This machine's session `token` as it went on on another machine,
     /// if it has.
     pub fn moved_away(&self, token: &str) -> Option<MovedAwayView> {

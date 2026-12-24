@@ -56,6 +56,12 @@ struct State_ {
     opens: bool,
     /// They are under a key this machine has not taken up yet.
     keys_behind: bool,
+    /// Other devices may not open this machine.
+    closed: bool,
+    /// That is so from the next claim on.
+    closes_at_claim: bool,
+    /// The message whose claims are not answered.
+    fails: Option<Id>,
 }
 
 #[derive(Clone)]
@@ -96,6 +102,9 @@ impl Account {
             asking: 0,
             opens: true,
             keys_behind: false,
+            closed: false,
+            closes_at_claim: false,
+            fails: None,
         })))
     }
 
@@ -255,6 +264,10 @@ impl Opened for Open {
         std::thread::sleep(slow);
         let mut state = self.now();
         state.claims += 1;
+        state.closed |= state.closes_at_claim;
+        if state.fails == Some(*message) {
+            return Err("the account answered with an error".into());
+        }
         if state.removed.contains(from) {
             return Ok(Claimed::Ended);
         }
@@ -319,7 +332,11 @@ fn collecting_telling(
     sink: Arc<crate::events::testing::Recorder>,
 ) -> Core {
     let core = place.core_telling(sink, "c-1");
-    let mailbox = Mailbox::new(Arc::new(account.clone()), Box::new(|| true));
+    let of = account.clone();
+    let mailbox = Mailbox::new(
+        Arc::new(account.clone()),
+        Box::new(move || !of.now().closed),
+    );
     core.has_mailbox(&Arc::new(mailbox));
     core
 }

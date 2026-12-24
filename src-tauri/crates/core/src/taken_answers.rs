@@ -38,6 +38,12 @@ pub(super) struct Answers {
     /// The answers from the mailbox that are this machine's or may be by
     /// now, which the mailbox then lists no more.
     waiting: Mutex<HashMap<String, Reply>>,
+    /// How the answers ended whose row could not say so and still has them
+    /// as `handing`.
+    unwritten: Mutex<HashMap<String, State>>,
+    /// The next answer that ends cannot be written down.
+    #[cfg(test)]
+    loses_end: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Answers {
@@ -47,6 +53,9 @@ impl Default for Answers {
             busy: Mutex::default(),
             freed: Condvar::new(),
             waiting: Mutex::default(),
+            unwritten: Mutex::default(),
+            #[cfg(test)]
+            loses_end: Default::default(),
         }
     }
 }
@@ -100,6 +109,16 @@ impl Taken {
 
     /// The row of an answer.
     pub(crate) fn answer(&self, answer: &str) -> Result<Option<Answer>, String> {
+        let mut known = self.answer_row(answer)?;
+        if let Some(known) = known.as_mut().filter(|row| row.state == State::Handing) {
+            if let Some(state) = lock(&self.answers.unwritten).get(answer) {
+                known.state = *state;
+            }
+        }
+        Ok(known)
+    }
+
+    fn answer_row(&self, answer: &str) -> Result<Option<Answer>, String> {
         self.with(None, false, |conn| {
             conn.query_row(
                 "SELECT session, phone, signed, state, claimed, process = ?2
@@ -190,6 +209,12 @@ impl Taken {
             State::Handing => super::Point::BeforeHanding,
             _ => super::Point::BeforeGiven,
         });
+        #[cfg(test)]
+        if was == State::Handing
+            && (self.answers.loses_end).swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("the disk is full".into());
+        }
         let went = self.with(1, false, |conn| {
             conn.execute(
                 "UPDATE taken_answers SET state = ?3
@@ -209,6 +234,24 @@ impl Taken {
         } else {
             Err("that answer was settled already".into())
         }
+    }
+
+    /// Keeps in mind that an answer handed to its request came to `state`,
+    /// where its row could not be written. It is never handed over again, so
+    /// one the request had no use for yet is refused.
+    pub(crate) fn answer_ended_unwritten(&self, answer: &str, state: State) {
+        let state = match state {
+            State::Held => State::Refused,
+            state => state,
+        };
+        lock(&self.answers.unwritten).insert(answer.into(), state);
+        self.answer_waits_no_more(answer);
+    }
+
+    /// Has the next answer that ends not written down.
+    #[cfg(test)]
+    pub(crate) fn loses_end(&self) {
+        (self.answers.loses_end).store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Keeps an answer from the mailbox until it is settled, as the mailbox
