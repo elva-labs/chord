@@ -56,6 +56,7 @@ async function world(requests: unknown[] = [ASK]) {
         if (!held[ask.message] || held[ask.message].state === "waiting") held[ask.message] = { state: "taken-back", sessionGone: false };
         return held[ask.message].state;
       case "stands": return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id) => [id, held[id]]));
+      case "sealed": return ask.messages.filter((id) => files.has(id));
       case "forget": for (const id of ask.messages) files.delete(id); return null;
       case "orphans": return [...files.values()].filter(({ message }) => !ask.messages.includes(message));
       default: return {};
@@ -810,4 +811,45 @@ test("an answer at a computer that let go of what it knew of it is not checked f
   expect(box().answers.list).toEqual([]);
   expect(box().answers.unused).toMatchObject([{ why: "unknown" }]);
   expect(box().text).toBe("Not yet");
+});
+
+test("an answer the account does not confirm it took back is asked of the computer before the request opens", async () => {
+  for (const state of [undefined, "given"] as const) {
+    const it = await world();
+    const talk = await it.open();
+    await it.away();
+    it.fails = "offline";
+    void talk.answer("r1", "deny", "Not yet");
+    await settle(6000);
+    it.fails = "unfit";
+    const [{ id }] = box().answers.list;
+    box().answers.change(id);
+    await settle(5000);
+    expect(box().answers.list.map((each) => box().answers.standing(each).at), state).toEqual(["unsure"]);
+    if (state) {
+      it.states[id] = state;
+      it.fake.answerCall("integrated_withdraw", () => { throw { message: "that answer was used already", refused: true }; });
+    } else it.fake.answerCall("integrated_withdraw", () => null);
+    await it.back();
+    await talk.retry();
+    await settle(60_000);
+    expect(box().answers.list, state).toEqual([]);
+    expect(box().answers.unused.map((each) => each.why), state).toEqual(state ? ["used"] : []);
+    expect(it.straight(), state).toEqual([]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("an answer that never left the phone can be changed at once", async () => {
+  const it = await world();
+  const talk = await it.open();
+  await it.away();
+  it.fails = "offline";
+  void talk.answer("r1", "allow");
+  await settle(6000);
+  it.fails = "taken-back";
+  box().answers.change(box().answers.list[0].id);
+  await settle();
+  expect(box().answers.list).toEqual([]);
 });

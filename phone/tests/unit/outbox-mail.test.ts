@@ -2079,3 +2079,63 @@ test("one the app closed on before it was sealed is not sent only where the phon
     vi.setSystemTime(NOW);
   }
 });
+
+test("one the account does not confirm it took back is asked of the computer, and only then the user's", async () => {
+  for (const comes of ["sealed", "in the account", "file gone", "deposit refused later"] as const) {
+    const it = await account();
+    let reached = false;
+    const asked: unknown[] = [];
+    it.fake.answerCall("integrated_withdraw", (params) => { if (!reached) throw { message: AWAY }; asked.push(params); });
+    if (comes !== "in the account") it.fails = "offline";
+    send(it, A);
+    await settle(6000);
+    if (comes === "file gone") it.files.delete(A);
+    it.fails = "unfit";
+    if (comes === "deposit refused later") {
+      await settle(60_000);
+      expect(box().unsent[0].mail, comes).toBeUndefined();
+    }
+    expect(box().takeBackMailed(it.fake.phone, A), comes).toBe(true);
+    await settle(5000);
+    expect(box().standing(A), comes).toEqual({ at: "unsure", take: false });
+    expect(box().text, comes).toBe("");
+    await it.reopen();
+    await settle(5000);
+    expect(box().standing(A), comes).toEqual({ at: "unsure", take: false });
+    expect(box().text, comes).toBe("");
+    reached = true;
+    await settle(60_000);
+    expect(asked, comes).toEqual([{ message: A, signed: { from: "phone", written: NOW / 1000 } }]);
+    expect(box().text, comes).toBe("Message 1");
+    expect(box().unsent, comes).toEqual([]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    vi.setSystemTime(NOW);
+  }
+});
+
+test("one the page never kept as sealed comes back at once only where the phone has no trace of it", async () => {
+  const unsealed = JSON.stringify({ version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: A, text: "Message 1", images: [], state: "waiting", error: null, alike: 0, doubtful: false, asked: false, at: NOW, mail: { reached: "phone", back: true } }] }] });
+  for (const trace of [false, true]) {
+    const it = await account();
+    it.fails = "unfit";
+    if (trace) { it.files.add(A); it.marks[A] = { tried: true }; }
+    it.fake.answerCall("integrated_withdraw", () => { throw { message: "no such message", refused: true }; });
+    await it.crash(unsealed);
+    await settle(1000);
+    expect(box().text, `${trace}`).toBe(trace ? "" : "Message 1");
+    if (trace) {
+      expect(at(A)).toBe("unsure");
+      // The computer does not know it, and it may come there yet.
+      it.fake.setSessions(HERE);
+      await settle(120_000);
+      expect([at(A), box().text]).toEqual(["unsure", ""]);
+      await wakes(3 * DAY);
+      await settle(60_000);
+      expect(box().text).toBe("Message 1");
+    }
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+    vi.setSystemTime(NOW);
+  }
+});

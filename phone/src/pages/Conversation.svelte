@@ -262,7 +262,7 @@
       ? () => talk?.removeMessage(id) : null,
     // One the agent took already stays in the thread.
     takeBack: (message: Message) => {
-      if (outbox.unsent.some((unsent) => unsent.id === message.id && !unsent.mail && unsent.state === "waiting" && !unsent.doubtful && !unsent.heldBefore)) talk?.putBack(message);
+      if (outbox.unsent.some((unsent) => unsent.id === message.id && !unsent.mail && unsent.state === "waiting" && !unsent.doubtful && !unsent.unsaid && !unsent.heldBefore)) talk?.putBack(message);
       else void talk?.takeBack(message).catch(() => {});
     },
     lineFor: (id: string) => outbox.unsent.some((message) => message.id === id && message.state === "waiting" && !message.heldBefore)

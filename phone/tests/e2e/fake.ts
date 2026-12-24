@@ -261,6 +261,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "integrated_taken":
           return { states: Object.fromEntries((params.messages as string[]).filter((id) => used.has(id)).map((id) => [id, "given"])) };
         case "integrated_withdraw":
+          if (sessions.machines.some((row) => row.device === device && row.state === "asleep")) throw { message: "The machine is not reachable." };
           if (used.has(params.message as string)) throw { message: "that answer was used already", refused: true };
           if (followed.withdrawError !== undefined) throw { message: followed.withdrawError, refused: true };
           tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });

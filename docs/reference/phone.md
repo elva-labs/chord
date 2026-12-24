@@ -777,7 +777,7 @@ One line under the message says how far it has come:
 | Goes on to juniper | Its session moved to the computer named, and the message is on its way there. |
 | No line | The agent has read it. |
 | Taking back | The account or the computer has not yet answered whether it could be taken back. |
-| Not known if it was stopped | The account gives it to no computer any more, but it was also sent to the computer directly, and the computer has not said whether its agent gets it. |
+| Not known if it was stopped | It is being taken back, and the computer may have it: it was also sent there directly, or the account did not confirm that it ended. The computer has not said whether its agent gets it. |
 | Not known if studio got it | It waited for 3 days. The computer may have it, sent there directly or through the account, and has not said so. |
 | Claude had already read it | It was taken back too late and stays in the conversation. |
 
@@ -810,7 +810,10 @@ internet. For any other it asks the account first. If the computer has not colle
 message, the account ends it. The words return to the composer at once if
 the message never went to the computer directly. Otherwise the phone asks
 the computer too, and the words return once the computer has said that no
-agent gets the message, however it comes. The message stays until then,
+agent gets the message, however it comes. The same holds where the account
+does not confirm that the message ended, as where it asks for a newer Chord:
+the line says “Not known if it was stopped” until the computer has answered.
+The message stays until then,
 also when the app is closed in between.
 
 A message the account or the computer ends is marked in red:

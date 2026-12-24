@@ -96,6 +96,14 @@ export interface Post {
   draft(text: string): void;
 }
 
+/** Whether what is kept as `id` was ever sealed, as far as the page and the
+    phone's disk can tell; null where the phone did not say. */
+export async function wasSealed(mail: (ask: MailAsk) => Promise<unknown>, id: string, { from, reached }: Mail): Promise<boolean | null> {
+  if (from !== undefined || reached !== "phone") return true;
+  const sealed = await mail({ ask: "sealed", messages: [id] }).catch(() => null) as string[] | null | undefined;
+  return sealed ? sealed.includes(id) : null;
+}
+
 const OFFLINE_AFTER = 5000;
 const TRIES = [2000, 60_000] as const;
 
@@ -575,6 +583,8 @@ export class Answers {
         wait = Math.min(wait * 2, TRIES[1]);
       }
       wait = TRIES[0];
+      // The account takes no more word of it.
+      if (answer.only && mail.tried) mail.gone = true;
       let atComputer = mail.reached === "computer" || mail.gone === true || answer.only === true;
       if (this.#kept(answer) && !mail.tried && !mail.direct) return this.#reopen(answer, answer.why ?? null);
       while (this.#kept(answer)) {
@@ -584,10 +594,14 @@ export class Answers {
           if (state === "taken") atComputer = true;
           else if (state !== "offline" && state !== "busy" && state !== "waiting") {
             // What the computer refused it uses no more, however it came.
-            const known = state !== "expired" || !forgotten(answer);
-            if ((known && !mail.direct) || state === "refused") return this.#reopen(answer, answer.why ?? null);
-            atComputer = mail.gone = true;
-            void this.#post.save();
+            const sealed = state !== "unfit" || await wasSealed((ask) => this.#post.mail(ask), id, mail);
+            if (!this.#kept(answer)) return;
+            const ended = state === "unfit" ? !sealed : state !== "expired" || !forgotten(answer);
+            if (sealed !== null) {
+              if ((ended && !mail.direct) || state === "refused") return this.#reopen(answer, answer.why ?? null);
+              atComputer = mail.gone = true;
+              void this.#post.save();
+            }
           }
         }
         if (atComputer && this.#live() && await this.#withdrawn(answer)) return;
@@ -609,11 +623,15 @@ export class Answers {
       if (!this.#kept(answer)) return true;
       if (!completed(error)) {
         if (outOfReach(error) || unsure(error)) return false;
-        const state = (await this.#states([id]))?.[id];
+        const states = await this.#states([id]);
+        const state = states?.[id];
         if (!this.#kept(answer)) return true;
+        // One it does not know may still come, until it is too old to be used.
+        const over = states !== null && state === undefined && ranOut(answer);
+        if (over && forgotten(answer)) { this.#over(answer, "unknown"); return true; }
         if (state === "given") { this.done(answer); return true; }
         if (state === "unknown") { this.#over(answer, "unknown"); return true; }
-        if (state !== "passed" && state !== "refused") return false;
+        if (state !== "passed" && state !== "refused" && !over) return false;
       }
     }
     if (this.#kept(answer)) this.#reopen(answer, answer.why ?? null);

@@ -85,7 +85,7 @@
  */
 
 import { untrack } from "svelte";
-import { Answers, type SentAnswer } from "./answers.svelte";
+import { Answers, wasSealed, type SentAnswer } from "./answers.svelte";
 import { Attachments, MADE_ROOM } from "./attachments.svelte";
 import { outOfReach, unsure, refused, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
@@ -129,8 +129,8 @@ export interface Mail {
   direct?: boolean;
   /** The user takes it back. */
   back?: boolean;
-  /** The account gives it to no one any more, and the computer, which may
-      have it directly, has not said that it does not either. */
+  /** The account gives it to no one any more or does not say so, and the
+      computer, which may have it, has not said that no agent gets it. */
   gone?: boolean;
   /** When the account drops it, in milliseconds by the phone's clock. */
   expires?: number;
@@ -152,8 +152,8 @@ export interface Unsent {
       it back. It goes nowhere until the account answered that. */
   undone?: boolean;
   /** The account may have it and takes no more word of it, so it goes only
-      directly. */
-  unsaid?: boolean;
+      directly. What the computer knows it by is kept, to ask for it back. */
+  unsaid?: Pick<Mail, "from" | "written">;
   /** Its id is used up: sent again, it goes under another. */
   spent?: boolean;
   /** When the words were written, in milliseconds. Older copies may omit it. */
@@ -471,8 +471,8 @@ export class Outbox {
     if (at >= 0 && this.#unseen(this.#unsent[at], now)) return { at: "unseen", take: true };
     if (mail === undefined) return null;
     if (was !== undefined && mail.reached === "phone" && !mail.offline && !mail.back) return { at: "onward", machine: this.machine, take: true };
-    if ((mail.from === undefined && !this.leaves)) return null;
     if (mail.back) return { at: mail.gone ? "unsure" : "back", take: false };
+    if ((mail.from === undefined && !this.leaves)) return null;
     if (asksBack(this.#unsent[at])) return { at: mail.offline ? "offline" : "sending", take: true };
     if (mail.reached !== "phone") return { at: mail.reached, take: true };
     // It goes once those before it went, which only the computer takes.
@@ -483,7 +483,7 @@ export class Outbox {
   /** Whether the message waited too long to be sent, and only the computer
       knows whether it has it. */
   #unseen(message: Unsent, now: number) {
-    return goes(message) && message.mail?.reached !== "computer" && ranOut(message, now) && (mightHave(message) || message.unsaid === true);
+    return goes(message) && message.mail?.reached !== "computer" && ranOut(message, now) && (mightHave(message) || message.unsaid !== undefined);
   }
 
   /** When the message `id`, which waited for a day, is dropped. Null for one
@@ -732,7 +732,7 @@ export class Outbox {
         return;
       case "unfit":
         // Only the direct way goes on.
-        if (mail.asked || mail.reached !== "phone") message.unsaid = true;
+        if (mail.asked || mail.reached !== "phone") message.unsaid = { from: mail.from, written: mail.written };
         message.mail = undefined;
         this.#forget(message.id);
         void this.#leave();
@@ -814,12 +814,8 @@ export class Outbox {
     }
   }
 
-  /** Whether the message was ever sealed, as far as the page and the phone's
-      disk can tell; null where the phone did not say. */
-  async #wasSealed({ id, mail }: Unsent): Promise<boolean | null> {
-    if (mail?.from !== undefined || mail?.reached !== "phone") return true;
-    const sealed = await this.#phone!.mail!({ ask: "sealed", messages: [id] }).catch(() => null) as string[] | null;
-    return sealed && sealed.includes(id);
+  #wasSealed({ id, mail }: Unsent): Promise<boolean | null> {
+    return wasSealed((ask) => this.#phone!.mail!(ask), id, mail!);
   }
 
   /** The message waited too long, and no agent gets it. */
@@ -1097,6 +1093,11 @@ export class Outbox {
       whether it is one. */
   takeBackMailed(phone: Phone, id: string): boolean {
     const message = this.#unsent.find((item) => item.id === id);
+    // The account may have this one, though it takes no more word of it.
+    if (message?.unsaid && !message.onward) {
+      message.mail ??= { ...message.unsaid, reached: "account", tried: true, direct: mightHave(message) };
+      message.unsaid = undefined;
+    }
     if (message?.mail === undefined) return false;
     if (message.mail.back) return true;
     this.#phone = accountPhone(phone);
@@ -1122,7 +1123,8 @@ export class Outbox {
   }
 
   /** Takes the message back in the account, and where the computer has it or
-      may have it directly also there. The words are the user's again only
+      may have it also there, as where the account does not say that it ended.
+      The words are the user's again only
       once no agent can be given them. */
   async #bringBack(message: Unsent) {
     const { id } = message;
@@ -1132,15 +1134,25 @@ export class Outbox {
     await this.#sealing.get(id);
     if (!going()) return;
     let atComputer = !inAccount(message);
+    /** It may get to the computer yet, which does not know it by then. */
+    let mayCome = message.mail?.from !== undefined;
     if (atComputer && !mightHave(message)) return this.#cameBack(message);
     while (going()) {
       if (!atComputer) {
         const state = await this.#asked({ ask: "takeBack", message: id });
         if (!going()) return;
-        // It was never sealed, or the account has no mailbox.
-        if (state === "unfit" && message.mail?.reached === "phone" && !mightHave(message)) return this.#cameBack(message);
-        if (state === "taken" || state === "unfit") atComputer = true;
-        else if (state !== "offline" && state !== "busy" && state !== "waiting") {
+        if (state === "taken") atComputer = true;
+        else if (state === "unfit") {
+          const sealed = await this.#wasSealed(message);
+          if (!going()) return;
+          if (sealed === false && !mightHave(message)) return this.#cameBack(message);
+          if (sealed !== null) {
+            atComputer = true;
+            mayCome ||= sealed;
+            message.mail!.gone = true;
+            void this.#save();
+          }
+        } else if (state !== "offline" && state !== "busy" && state !== "waiting") {
           const known = state !== "expired" || !forgotten(message);
           if (state === "refused" || (known && !mightHave(message))) return this.#cameBack(message);
           if (state === "computer-gone") return this.#uncertain(message);
@@ -1165,9 +1177,11 @@ export class Outbox {
               this.shown?.readAgain();
               return;
             }
-            // One it does not know may still be on its way there.
-            if (fate === "dropped" || (fate === "absent" && message.mail?.from === undefined)) return this.#cameBack(message);
-            if (fate === "unknown") return this.#uncertain(message);
+            // One it does not know may still be on its way there, until it is
+            // too old to be taken. After long it may have forgotten it.
+            const lost = fate === "absent" && mayCome && forgotten(message);
+            if (fate === "unknown" || lost) return this.#uncertain(message);
+            if (fate === "dropped" || (fate === "absent" && (!mayCome || ranOut(message)))) return this.#cameBack(message);
           }
         }
       }
@@ -1361,7 +1375,7 @@ export class Outbox {
       // The account did not say that it ended, so it keeps its id, which
       // the computer takes once, and goes only directly.
       const mail = message.mail!;
-      if (mail.from !== undefined || mail.asked || mail.reached !== "phone") message.unsaid = true;
+      if (mail.from !== undefined || mail.asked || mail.reached !== "phone") message.unsaid = { from: mail.from, written: mail.written };
       message.mail = undefined;
       this.#goesOn(message);
       void this.#leave();

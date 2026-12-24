@@ -193,6 +193,26 @@ test("a message taken back too late stays, filled, and says that it was read", a
   await shoot(page, "late");
 });
 
+for (const kept of [true, false]) test(`a message the account does not confirm it took back waits for the computer: ${kept ? "as it is asked" : "refused before"}`, async ({ page }) => {
+  await open(page, idle(), { mail: "offline" });
+  await setSessions(page, list(AWAY));
+  await send(page);
+  await page.clock.runFor(6000);
+  await expect(line(page)).toContainText("Waits for internet");
+  await setMail(page, "unfit");
+  if (!kept) {
+    await page.clock.runFor(60_000);
+    await expect(page.getByTestId("conversation")).toContainText("Goes when studio is back");
+  }
+  await page.getByTestId("take-back").click();
+  await expect(line(page)).toHaveText("Not known if it was stopped");
+  await expect(field(page)).toHaveValue("");
+  await setSessions(page, list());
+  await page.clock.runFor(61_000);
+  await expect(field(page)).toHaveValue(WORDS);
+  await expect(line(page)).toHaveCount(0);
+});
+
 test("a message the computer may still give to the agent says that this is not known", async ({ page }) => {
   await open(page, { ...busy(), withdrawError: "no such message" });
   await send(page);
