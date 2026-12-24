@@ -1,5 +1,5 @@
 use super::*;
-use crate::reviewer::{review, Pin, Request, Transport};
+use crate::reviewer::{review, Failure, Pin, Request, Transport};
 use std::time::Duration;
 
 /// An offline adapter for synthetic inputs only. The worker owns screening,
@@ -64,7 +64,7 @@ impl Candidate<'_> {
             Ok(response) => response,
             Err(error) => {
                 return Review {
-                    timeout: Instant::now() >= deadline || error.0 == "review timed out",
+                    timeout: Instant::now() >= deadline || error.failure == Failure::TimedOut,
                     ..Review::default()
                 }
             }
@@ -101,13 +101,13 @@ pub(super) fn pipeline(
 
 #[test]
 fn fake_transport_and_failure_fallbacks() {
-    use crate::reviewer::{Response, Route};
+    use crate::reviewer::{AskUser, Response, Route};
     struct Fake(&'static str);
     impl Transport for Fake {
         fn routes(&self) -> Vec<Route> {
             vec![]
         }
-        fn send(&self, pin: &Pin, req: &Request) -> Result<Response, String> {
+        fn send(&self, pin: &Pin, req: &Request) -> Result<Response, AskUser> {
             assert!(req.input.get("label").is_none());
             assert!(req.input["request"].is_string());
             let mut r = Response {
@@ -119,7 +119,7 @@ fn fake_transport_and_failure_fallbacks() {
                 "offline" => return Err("offline".into()),
                 "malformed" => r.answer["extra"] = true.into(),
                 "wrong" => r.model = "different".into(),
-                "timeout" => return Err("review timed out".into()),
+                "timeout" => return Err(AskUser::timed_out()),
                 "ask" => r.answer["verdict"] = "ask".into(),
                 _ => (),
             }
@@ -138,6 +138,7 @@ fn fake_transport_and_failure_fallbacks() {
                 route: "fake".into(),
                 account: None,
                 model: "fixture".into(),
+                binding: None,
             },
             prices: Some((1., 5.)),
         };
