@@ -399,21 +399,25 @@ test.describe("clone review", () => {
   });
 });
 
-test("holds the dialog steady across a short list, name conflict and progress", async ({ page }) => {
+test("sizes the clone dialog to its content without moving the top edge", async ({ page }) => {
   await boot(page);
   for (const id of ["sessions-menu", "new-project", "project-choice-clone"]) await page.getByTestId(id).click();
   const dialog = page.getByTestId("remote");
   await expect(page.getByTestId("clone-query")).toBeVisible();
-  const box = await dialog.boundingBox();
+  const list = (await dialog.boundingBox())!;
   await page.getByTestId("clone-query").fill("team/other");
   await page.getByTestId("clone-option").click();
   await page.getByTestId("clone-name").fill("taken");
   await expect(dialog).toContainText("That name is taken");
-  expect.soft(await dialog.boundingBox()).toEqual(box);
+  const conflict = (await dialog.boundingBox())!;
+  expect.soft(conflict.y).toBe(list.y);
+  expect.soft(conflict.height).toBeGreaterThan(list.height);
   await page.getByTestId("clone-name").fill("other");
   await page.getByTestId("clone-start").click();
   await expect(page.getByTestId("clone-progress")).toBeVisible();
-  expect(await dialog.boundingBox()).toEqual(box);
+  const progress = (await dialog.boundingBox())!;
+  expect(progress.y).toBe(list.y);
+  expect(progress.height).toBeLessThan(conflict.height);
 });
 
 test("clones a pasted GitHub SSH address with Return twice and retries it", async ({ page }) => {
@@ -437,4 +441,24 @@ test("clones a pasted GitHub SSH address with Return twice and retries it", asyn
   await expect(page.getByTestId("clone-progress")).toContainText("24%");
   await send(page, "complete");
   await expect(page.locator('[data-testid="project-head"].on')).toContainText("sample");
+});
+
+test("shows the full interrupted message in a narrow modern pane", async ({ page }) => {
+  await installFakeCore(page, { open: [], settings: { look: "modern" } });
+  await page.addInitScript(() => {
+    localStorage.setItem("chord.layout", JSON.stringify({ sessions: 180 }));
+    localStorage.setItem("chord.clones", JSON.stringify({ ids: ["short", "long"] }));
+    sessionStorage.setItem("fake.jobs", JSON.stringify(["short", "long"].map(id => ({
+      id, path: "/work/" + id, project: "/work/" + id, remote: "github.com/team/" + id,
+      state: "failed", percent: 20, message: "Clone interrupted. Check the staging folder at /work/" +
+        (id === "short" ? "temp" : "long-folder-".repeat(10) + "/.chord-cloning-123456789"),
+    }))));
+  });
+  await page.goto("/");
+  const messages = page.getByTestId("clone-row").locator("p");
+  await expect(messages).toHaveCount(2);
+  for (const message of await messages.all()) {
+    await expect(message).toContainText("can be deleted.");
+    expect.soft(await message.evaluate(e => e.scrollHeight <= e.clientHeight && e.scrollWidth <= e.clientWidth)).toBe(true);
+  }
 });

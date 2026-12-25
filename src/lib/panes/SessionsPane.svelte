@@ -4491,7 +4491,7 @@
   }
   .clone-title strong { color: var(--ink); font-size: 13px; }
   .clone-title span { flex-shrink: 0; max-width: 46%; }
-  .cloning p { margin: 0; overflow-wrap: anywhere; max-height: 7em; overflow-y: auto; }
+  .cloning p { margin: 0; overflow-wrap: anywhere; }
   .reason { color: var(--del); white-space: pre-wrap; user-select: text; }
   .meter progress { flex: 1; min-width: 0; height: 4px; accent-color: var(--accent); }
   .clone-actions { flex-wrap: wrap; padding-top: 3px; }
