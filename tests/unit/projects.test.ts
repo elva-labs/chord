@@ -19,6 +19,9 @@ vi.mock("$lib/core", () => ({
 import {
   adoptInactiveAfter,
   file,
+  foldProjects,
+  forgetProject,
+  projectFolded,
   holdings,
   holdsActive,
   holdsFiled,
@@ -38,6 +41,7 @@ import {
   steady,
   touch,
 } from "$lib/projects.svelte";
+import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import "$lib/orchestrator.svelte";
 import {
@@ -75,6 +79,21 @@ beforeEach(() => {
   resetWorkspace();
   resetProjects();
   resetConductor();
+});
+
+it("remembers folds by full path independently of use and forgets closed projects", () => {
+  const remote = "chord://host/a";
+  foldProjects(["/a", remote], true);
+  expect(projects.used).toEqual({});
+  resetProjects();
+  loadUsed();
+  expect(projectFolded("/a")).toBe(true);
+  forgetProject("/a");
+  loadUsed();
+  expect(projectFolded("/a")).toBe(false);
+  expect(projectFolded(remote)).toBe(true);
+  touch(remote);
+  expect(projectFolded(remote)).toBe(false);
 });
 
 describe("last used", () => {
@@ -576,8 +595,13 @@ describe("a session hanging under its starter", () => {
       { path: "/there", name: "there", repository: "/there", isGit: true },
     );
     touch("/there", NOW - 60 * DAY);
-    const { kid } = hang("/there");
+    const { starter, kid } = hang("/there");
+    foldProjects(["/here", "/there"], true);
+    setStartedFolded(starter, true);
     goTo(kid.key);
+    expect(isStartedFolded(starter)).toBe(false);
+    expect(projectFolded("/here")).toBe(false);
+    expect(projectFolded("/there")).toBe(true);
     expect(workspace.active).toBe("/there");
     expect(sessions.active).toBe(kid.key);
     expect(Date.now() - projects.used["/here"]).toBeLessThan(1000);

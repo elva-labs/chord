@@ -451,3 +451,16 @@ test("one deadline includes discovery and opening, with no flash on a quick pick
   await expect(page.getByTestId("away-view")).toBeVisible();
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
 });
+
+test("a hosted session opens the project and the other machines group where its card stands", async ({ page }) => {
+  const card = await setup(page, studio("online", true));
+  await card.click();
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+  await page.getByTestId("elsewhere-fold").click();
+  await page.getByTestId("project-fold").click();
+  await expect(card).toHaveCount(0);
+  await page.getByTestId("go-to").click();
+  await page.keyboard.type("Relay frame queue limits");
+  await page.locator('[data-testid="palette-row"][data-kind="session"]').filter({ hasText: "Relay frame queue limits" }).click();
+  await expect(card).toBeVisible();
+});

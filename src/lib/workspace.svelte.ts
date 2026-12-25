@@ -1,4 +1,5 @@
-import { closeElsewhere, isHosted, unhost } from "$lib/elsewhere.svelte";
+import { closeElsewhere, elsewhereFor, isHosted, projectShowing, unhost } from "$lib/elsewhere.svelte";
+import { setElsewhereFold } from "$lib/elsewhereFolds.svelte";
 import { quickChats } from "$lib/quickChats.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { untrack } from "svelte";
@@ -25,7 +26,7 @@ import {
   type Session,
 } from "$lib/sessions.svelte";
 import { closeProject as closeShells } from "$lib/terminals.svelte";
-import { drawnIn, file, forgetProject, isActive, sortProjects, touch } from "$lib/projects.svelte";
+import { drawnIn, file, forgetProject, isActive, revealSession, sortProjects, touch } from "$lib/projects.svelte";
 import {
   closeFolder,
   folderShown,
@@ -400,7 +401,12 @@ export function goTo(key: string): boolean {
   if (session.project !== workspace.active) activate(session.project);
   select(key);
   if (isChatsFolder(session.project)) quickChats.key = key;
-  touch(drawnIn(session));
+  const host = isHosted(session.project) ? projectShowing(session.token) : null;
+  if (host === null) revealSession(session);
+  else {
+    touch(host);
+    if (elsewhereFor(host).some(one => one.token === session.token)) setElsewhereFold(host, true);
+  }
   return true;
 }
 

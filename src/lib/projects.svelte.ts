@@ -1,6 +1,7 @@
 import type { InactiveAfter, Settings } from "$lib/core";
 import type { ProjectSort } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
+import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
 import { persist } from "$lib/persist";
 import { isLive, knownActive, sessions, transcriptAt, turnAt, type Session } from "$lib/sessions.svelte";
 import { isChatsFolder } from "$lib/chats.svelte";
@@ -22,9 +23,12 @@ import { isChatsFolder } from "$lib/chats.svelte";
  */
 
 const USED_KEY = "chord.used";
+const FOLDS_KEY = "chord.foldedProjects";
 const FILED_KEY = "chord.filed";
 
 export const projects = $state({
+  /** Paths of folded headers, independent of the Inactive list. */
+  folded: [] as string[],
   /** When each project was last brought forward, in milliseconds, by
       path. Kept between runs. */
   used: {} as Record<string, number>,
@@ -70,6 +74,34 @@ export function setInactiveAfter(value: InactiveAfter) {
   persist({ inactiveAfter: value });
 }
 
+export function projectFolded(path: string): boolean {
+  return projects.folded.includes(path);
+}
+
+export function foldProjects(paths: string[], folded: boolean) {
+  const next = new Set(projects.folded);
+  for (const path of paths) {
+    if (folded) next.add(path);
+    else next.delete(path);
+  }
+  if (next.size === projects.folded.length) return;
+  projects.folded = [...next];
+  try {
+    localStorage.setItem(FOLDS_KEY, JSON.stringify(projects.folded));
+  } catch {
+    // The folds still hold for this run.
+  }
+}
+
+/** Reveal the row where it hangs, including a starter in another project. */
+export function revealSession(session: Session, markUsed = true) {
+  const parent = drawing.parentOf(session);
+  if (parent && isStartedFolded(parent)) setStartedFolded(parent, false);
+  const path = parent?.project ?? session.project;
+  if (markUsed) touch(path);
+  else foldProjects([path], false);
+}
+
 /** The user brought the project forward, or started or picked a session
     in it: it counts as used now. Nothing else stamps it: neither the window
     putting a project in front as it opens, nor an agent asking to show
@@ -77,6 +109,7 @@ export function setInactiveAfter(value: InactiveAfter) {
 export function touch(path: string, now = Date.now()) {
   // The chats folder is never a project, so it is never used as one.
   if (isChatsFolder(path)) return;
+  foldProjects([path], false);
   projects.used[path] = now;
   save(USED_KEY, projects.used);
 }
@@ -92,6 +125,7 @@ export function file(path: string, now = Date.now()) {
 /** Drops a closed project from the records, so they hold no more than the
     projects the user keeps open. */
 export function forgetProject(path: string) {
+  foldProjects([path], false);
   if (path in projects.used) {
     delete projects.used[path];
     save(USED_KEY, projects.used);
@@ -113,6 +147,13 @@ function save(key: string, times: Record<string, number>) {
 /** What is remembered between runs. A corrupt entry reads as nothing
     remembered. */
 export function loadUsed() {
+  projects.folded = [];
+  try {
+    const paths: unknown = JSON.parse(localStorage.getItem(FOLDS_KEY) ?? "[]");
+    if (Array.isArray(paths)) projects.folded = [...new Set(paths.filter(path => typeof path === "string"))];
+  } catch {
+    // An unreadable list leaves the projects open.
+  }
   projects.used = load(USED_KEY) ?? projects.used;
   projects.filed = load(FILED_KEY) ?? projects.filed;
 }
@@ -410,6 +451,7 @@ export function steady(shown: string[], next: string[]): string[] {
 
 /** Test seam. */
 export function resetProjects() {
+  projects.folded = [];
   projects.used = {};
   projects.filed = {};
   projects.inactiveAfter = "week";

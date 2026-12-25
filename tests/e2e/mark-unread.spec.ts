@@ -230,3 +230,27 @@ test("leaves an unread session unread when its project is clicked", async ({ pag
   await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(1);
   await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(1);
 });
+
+test("news updates a collapsed project and a notification click opens it", async ({ page }) => {
+  await two(page, [PROJECT, OTHER]);
+  await page.locator(`[data-row="project:${OTHER}"]`).click();
+  const project = page.locator(`[data-row="project:${PROJECT}"]`);
+  await project.getByTestId("project-fold").click();
+  await focus(page, false);
+  await hook(page, "session-1", "permission");
+  await hook(page, "session-2", "stop", "Second done.");
+  const mark = project.getByTestId("project-summary");
+  await expect(mark).toHaveAttribute("title", "1 asks, 1 done");
+  await expect(mark).toHaveText("2");
+  await expect(mark.locator(".dot")).toHaveClass(/permission/);
+  const notice = () => page.evaluate(() =>
+    (window as unknown as { __notified?: { body: string; id: string }[] })
+      .__notified?.find(one => one.body === "Second done.")?.id,
+  );
+  await expect.poll(notice).toBeTruthy();
+  const id = (await notice())!;
+  await focus(page, true);
+  await page.evaluate(id => (window as unknown as { __noticeClicked: (id: string) => void }).__noticeClicked(id), id);
+  await expect(row(page, "session 2")).toBeVisible();
+  await expect(row(page, "session 2").locator("..")).toHaveClass(/\bon\b/);
+});

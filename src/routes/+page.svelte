@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { historyDue, readQuietNext } from "$lib/projects.svelte";
+  import { historyDue, readQuietNext, revealSession } from "$lib/projects.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { cubicOut } from "svelte/easing";
   import type { Tween } from "svelte/motion";
@@ -1169,7 +1169,11 @@
         // and the keyboard lands in what was switched to.
         if (workspace.active === null) break;
         if (layout.focus === "terminal") cycleShell(action.direction);
-        else if (cycleSession(workspace.active, action.direction)) focusPane("agent");
+        else if (cycleSession(workspace.active, action.direction)) {
+          const picked = activeSession();
+          if (picked) revealSession(picked, false);
+          focusPane("agent");
+        }
         break;
       case "exitReview":
         closeViewer();
