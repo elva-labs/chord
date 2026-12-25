@@ -1,7 +1,7 @@
 use super::Machine;
 use crate::{
     env, git,
-    process_tree::{self, Tree},
+    process_tree::{self, Stopped, Tree},
 };
 use std::{
     io::{ErrorKind, Read},
@@ -114,11 +114,10 @@ impl Machine {
     pub fn ssh_command(&self, dir: &std::path::Path) -> Result<SshLine, Failure> {
         let mut config = self.base_git(dir)?;
         config.args(["config", "--get", "core.sshCommand"]);
-        let command = self
-            .vars
-            .get("GIT_SSH_COMMAND")
-            .cloned()
-            .or_else(|| output(config));
+        let command = match self.vars.get("GIT_SSH_COMMAND") {
+            Some(command) => Some(command.clone()),
+            None => answer(config)?,
+        };
         let line = command.unwrap_or_else(|| {
             self.vars
                 .get("GIT_SSH")
@@ -217,23 +216,35 @@ impl Machine {
         cmd.args(["ls-remote", "--get-url", "--", url]);
         let refused =
             || Failure::Refused("Git configuration gives an unsupported repository address".into());
-        let raw = output(cmd).ok_or_else(refused)?;
+        let raw = answer(cmd)?.ok_or_else(refused)?;
         Endpoint::parse(raw.trim_end_matches(['\r', '\n'])).ok_or_else(refused)
     }
 }
 
+/// How long a program that only reads or writes on this machine may take. The
+/// first start of Git on a busy Mac can take more than 5 seconds.
+const LOCAL: Duration = Duration::from_secs(30);
+
 pub fn output(cmd: Command) -> Option<String> {
-    let ran = process_tree::run(
-        cmd,
-        vec![],
-        Instant::now() + Duration::from_secs(5),
-        65536,
-        None,
-    )
-    .ok()?;
-    ran.success
+    answer(cmd).ok().flatten()
+}
+
+/// What a local program wrote, or none when it ended with a failure, which is
+/// how Git says that a setting is not set. One that gave no answer is an error.
+fn answer(cmd: Command) -> Result<Option<String>, Failure> {
+    let ran = process_tree::run(cmd, vec![], Instant::now() + LOCAL, 65536, None).map_err(|e| {
+        Failure::Refused(
+            match e {
+                Stopped::Late => "Git took too long to answer on this machine",
+                _ => "Git gave no answer on this machine",
+            }
+            .into(),
+        )
+    })?;
+    Ok(ran
+        .success
         .then(|| String::from_utf8(ran.output).ok())
-        .flatten()
+        .flatten())
 }
 
 /// Drain carriage-return progress as it arrives, keeping bounded diagnostics.
