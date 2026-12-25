@@ -105,6 +105,10 @@ pub struct HeldRow {
     /// window knows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub earlier: bool,
+    /// Whether the project it is drawn under stands under Inactive. Only a
+    /// window knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive: Option<bool>,
     /// It runs in a terminal, not integrated.
     #[serde(default)]
     pub terminal: bool,
@@ -233,6 +237,7 @@ pub fn headless(
                 mode: run.mode,
                 unread: false,
                 earlier: false,
+                inactive: None,
                 terminal: run.terminal,
                 waits: run.waits,
                 waits_for: run.waits_for,
@@ -279,6 +284,7 @@ pub fn headless(
                 mode: None,
                 unread: false,
                 earlier: false,
+                inactive: None,
                 terminal: false,
                 waits: None,
                 waits_for: None,
@@ -646,6 +652,7 @@ mod tests {
             mode: None,
             unread: false,
             earlier: false,
+            inactive: None,
             terminal: false,
             waits: None,
             waits_for: None,

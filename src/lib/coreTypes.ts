@@ -3870,6 +3870,9 @@ export interface SessionHereRow extends SessionSyncRow {
   unread: boolean;
   /** The user moved it into Earlier, and it was not active since. */
   earlier?: boolean;
+  /** Whether the project it is drawn under stands under Inactive; absent
+      while the window does not know. */
+  inactive?: boolean;
   /** It runs in a terminal, not integrated. */
   terminal: boolean;
   /** What it waits on from the user. */

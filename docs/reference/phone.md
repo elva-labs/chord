@@ -541,6 +541,11 @@ starts. It keeps up to 512 folds on this phone and forgets the folds of
 computers removed from the account. The demo keeps them only until you leave.
 New activity updates the heading and leaves the project folded.
 
+A project stands under Inactive where its computer has it, by
+[the desktop's rule](sessions.md#active-and-inactive) and its settings,
+unless a session in it needs you. For an older computer, or one with no
+window, that is a week without activity.
+
 A folded project shows one dot after the computer name. A ring means a
 session is asking. Otherwise the dot shows the first state that applies,
 unread, working (pulsing), recently active (green) or older (yellow).

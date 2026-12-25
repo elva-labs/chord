@@ -67,6 +67,10 @@ pub struct HeldRow {
     /// Moved into Earlier there. An older machine does not say.
     #[serde(default)]
     pub earlier: bool,
+    /// Whether its project stands under Inactive there. An older machine
+    /// does not say.
+    #[serde(default)]
+    pub inactive: Option<bool>,
     #[serde(default)]
     pub terminal: bool,
     #[serde(default)]
@@ -168,6 +172,7 @@ mod tests {
                 run: Some("r-1".into()),
                 unread: true,
                 earlier: false,
+                inactive: None,
                 terminal: false,
                 waits: Some(Waits::Permission),
                 waits_for: WaitLine::of("Wants to run cargo test"),

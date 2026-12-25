@@ -2,7 +2,7 @@
  * What the window tells its core of each session it holds for another
  * device of the account that follows it, such as a phone: the account's
  * sync row, with the session's run, model, mode, whether it is unread, moved
- * into Earlier, a terminal, what it waits on and for, and the effort, Codex profile and reading
+ * into Earlier, under an inactive project, a terminal, what it waits on and for, and the effort, Codex profile and reading
  * only another device starts it again on.
  *
  * Read marks are shared. A session another device read is marked read
@@ -14,10 +14,12 @@
 
 import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { inEarlier } from "$lib/earlier.svelte";
+import { drawnIn, isActive } from "$lib/projects.svelte";
+import { onScreen } from "$lib/workspace.svelte";
 import { changedWait } from "$lib/presence.svelte";
 import { sharedStarter } from "$lib/senders.svelte";
 import { hostOf } from "$lib/remotePath";
-import { rowOf } from "$lib/elsewhere.svelte";
+import { elsewhere, rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, followHeldRun, linkOf, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
 import { checkRestoredWaiting, knownActive, lastActive, markRead, markUnread, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
 
@@ -34,6 +36,19 @@ function theirKey(host: string, token: string): string {
   return `${host} ${token}`;
 }
 
+/** Whether each project with a session drawn under it stands under
+    Inactive. One not in use whose history is unread is left out, as the
+    pane leaves it out. */
+const inactive = $derived.by(() => {
+  const current = onScreen();
+  const found = new Map<string, boolean>();
+  for (const path of new Set(sessions.all.map(drawnIn))) {
+    const active = isActive(path, current, elsewhere.now);
+    if (active || sessions.history[path] !== undefined) found.set(path, !active);
+  }
+  return found;
+});
+
 /** What the core is told of a session this window holds. */
 export function heldRowOf(session: Session): SessionHereRow {
   const row = rowOf(session);
@@ -48,6 +63,7 @@ export function heldRowOf(session: Session): SessionHereRow {
     unread: session.unread,
     ...(session.unread ? {} : { seenTurn: session.seenTurn }),
     ...(inEarlier(session, knownActive(session) ?? 0) ? { earlier: true } : {}),
+    inactive: inactive.get(drawnIn(session)),
     terminal: session.kind !== "integrated",
     waits: waitsOn(session),
     waitsFor: waitsFor(session),
