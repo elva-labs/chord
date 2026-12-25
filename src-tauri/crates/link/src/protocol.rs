@@ -140,6 +140,7 @@ pub fn unknown_method(error: &str) -> bool {
 /// change of permission mode and a compaction from a phone.
 pub const PHONE_COMPOSER: &str = "phoneComposer";
 
+pub const CREATE_PROJECT: &str = "createProject";
 pub const FRAME_REPAIR: &str = "frameRepair";
 pub const NOTIFICATIONS: &str = "notifications";
 pub const NOTIFICATION_REFRESH: &str = "notificationRefresh";

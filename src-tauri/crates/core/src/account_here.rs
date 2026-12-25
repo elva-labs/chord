@@ -1059,6 +1059,26 @@ impl AccountHere {
         self.inner.sign_out()
     }
 
+    /// A relay caller is known by its authenticated device. Refresh the
+    /// listing when the device joined since this machine last read it.
+    pub(crate) fn require_computer(&self, device: &str) -> Result<(), String> {
+        let id: Id = device.parse().map_err(|_| "Unknown device.")?;
+        let computer = || {
+            let slot = self.inner.slot();
+            slot.machines
+                .seen
+                .contains_key(&id)
+                .then(|| !slot.phones.contains(&id))
+        };
+        if computer().is_none() {
+            self.machines()?;
+        }
+        match computer() {
+            Some(true) => Ok(()),
+            _ => Err("Only a computer of your account can create a project.".into()),
+        }
+    }
+
     /// The account's machines.
     pub fn machines(&self) -> Result<Vec<MachineView>, String> {
         self.inner.machines()

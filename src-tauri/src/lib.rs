@@ -5324,7 +5324,7 @@ async fn relay_update(
 }
 
 /// Opens one of the account's machines through the relay, by its device
-/// id: `{ host, version }`, the host it is reached as, `chord://<machine
+/// id: `{ host, version, canCreateProject }`, the host it is reached as, `chord://<machine
 /// id>`.
 #[tauri::command]
 async fn relay_open(
@@ -5519,6 +5519,26 @@ async fn remote_stop_sessions(
 ) -> Result<(), String> {
     let remotes = Arc::clone(&remotes);
     blocking(move || remotes.stop_sessions(&host)).await
+}
+
+#[tauri::command]
+async fn create_project(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    path: String,
+    name: String,
+) -> Result<Value, String> {
+    let local_name = name.clone();
+    routed_homeward(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&path),
+        "create_project",
+        move |path| json!({ "path": path, "name": name }),
+        remote::project_homeward,
+        move |core, path| core.create_project(path, &local_name),
+    )
+    .await
 }
 
 /// The directories under a path on a host, or under its home for an empty
@@ -6077,6 +6097,7 @@ pub fn run() {
             pty_reattach,
             pty_detach,
             remote_stop_sessions,
+            create_project,
             remote_dirs,
             relay_machines,
             relay_look,

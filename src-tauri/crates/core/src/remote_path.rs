@@ -39,7 +39,15 @@ pub fn route(value: &str) -> Route {
     let (host, tail) = value.split_at(end);
     Route::Remote {
         host: host.to_string(),
-        rest: tail.strip_prefix('#').unwrap_or(tail).to_string(),
+        // A Windows path needs a slash between the host and the drive
+        // or UNC prefix. That slash belongs to the address alone.
+        rest: match tail.as_bytes() {
+            [b'/', b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..] | [b'/', b'\\', b'\\', ..] => {
+                &tail[1..]
+            }
+            _ => tail.strip_prefix('#').unwrap_or(tail),
+        }
+        .to_string(),
     }
 }
 
@@ -119,6 +127,16 @@ mod tests {
             format!("chord://{machine}#pty-3")
         );
         assert_eq!(machine_of("chord://"), None);
+    }
+
+    #[test]
+    fn windows_paths_round_trip_through_a_machine_address() {
+        for path in [r"C:\Users\user\work", r"\\server\share\work"] {
+            let Route::Remote { rest, .. } = route(&with_host("chord://box", path)) else {
+                panic!("expected a remote path");
+            };
+            assert_eq!(rest, path);
+        }
     }
 
     #[test]

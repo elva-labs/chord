@@ -959,7 +959,9 @@ impl Remotes {
             Some(peer) => Value::from(peer.version),
             None => connection.call_within("ping", Value::Null, HELLO)?["version"].take(),
         };
-        Ok(json!({ "host": host, "version": version }))
+        Ok(
+            json!({ "host": host, "version": version, "canCreateProject": connection.can_create_project() }),
+        )
     }
 
     /// Keeps what an opening heard of a host's daemon, and whether it asked
@@ -1533,7 +1535,7 @@ fn tell(app: &AppHandle, host: &str, mut state: Value) {
 }
 
 /// What is said of a host Chord reached over ssh.
-const NO_SSH: &str = "Chord no longer uses ssh. Run chord-remote sign-in on that machine, then open the project again from Open a project on another machine";
+const NO_SSH: &str = "Chord no longer uses ssh. Run chord-remote sign-in on that machine, then open the project again from Project on another machine";
 
 /// Checks a host: `chord://` and a machine id.
 fn check_host(host: &str) -> Result<(), String> {
@@ -1631,7 +1633,7 @@ fn open_relay(
         } else {
             connection.close();
             Err(format!(
-                "{name}: the device that was this machine is another machine now; open it again from Open a project on another machine"
+                "{name}: the device that was this machine is another machine now; open it again from Project on another machine"
             ))
         }
     });

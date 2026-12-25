@@ -92,6 +92,7 @@ struct Place {
     notifications: bool,
     notification_refresh: bool,
     session_hold: bool,
+    create_project: bool,
     session_take_in: bool,
     instance: Option<String>,
     seq: u64,
@@ -311,6 +312,7 @@ impl Connection {
                 place.notifications = false;
                 place.notification_refresh = false;
                 place.session_hold = false;
+                place.create_project = false;
                 place.session_take_in = false;
             }
             *self.about.lock().expect("about lock") = None;
@@ -601,6 +603,10 @@ impl Connection {
         self.place.lock().expect("place lock").session_hold
     }
 
+    pub fn can_create_project(&self) -> bool {
+        self.place.lock().expect("place lock").create_project
+    }
+
     /// Whether a session can be sent to the far end.
     pub fn session_take_in(&self) -> bool {
         self.place.lock().expect("place lock").session_take_in
@@ -762,6 +768,7 @@ impl Place {
     /// events after it follow on from.
     fn settle(&mut self, answer: &Value) {
         self.session_hold = crate::protocol::can(answer, "sessionHold");
+        self.create_project = crate::protocol::can(answer, crate::protocol::CREATE_PROJECT);
         self.session_take_in = crate::protocol::can(answer, "sessionTakeIn");
         self.notifications = crate::protocol::can(answer, crate::protocol::NOTIFICATIONS);
         self.notification_refresh =
