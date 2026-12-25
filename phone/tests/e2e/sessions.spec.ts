@@ -569,3 +569,89 @@ test("an online computer with two projects gets one quiet retry line after grace
   await setSessions(page, list);
   await expect(line).toHaveCount(0);
 });
+
+test("project folds survive news, search and restart and keep the away card reachable", async ({ page }) => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "synced" })];
+  list.sessions = ["recipes", "website"].map(name => session(name, name + " work", {
+    project: "/" + name, projectName: name, held: false, live: false,
+  }));
+  await open(page, list);
+  const first = project(page, "recipes");
+  const second = project(page, "website");
+  const button = first.getByTestId("project-fold");
+  await expect(first.getByTestId("away-card")).toBeVisible();
+  expect((await box(button)).height).toBeGreaterThanOrEqual(48);
+  await button.click({ position: { x: 4, y: 22 } });
+  await expect(second.getByTestId("away-card")).toBeVisible();
+  await expect(button).toHaveAccessibleName(/At rest, recently active/);
+  await setSessions(page, { ...list, sessions: list.sessions.map(s => ({ ...s, running: true })) });
+  await expect(button).toHaveAccessibleName(/1 working/);
+  await expect(first.getByTestId("session-row")).toHaveCount(0);
+  const search = page.getByTestId("sessions-search");
+  await search.fill("recipes work");
+  await expect(first.getByTestId("session-row")).toBeVisible();
+  await search.clear();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await page.reload();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await shoot(page, "projects-restored");
+  await page.getByTestId("view-button").click();
+  await page.getByTestId("collapse-all").click();
+  await expect(page.getByTestId("session-row")).toHaveCount(0);
+  await expect(page.getByTestId("away-card")).toHaveCount(0);
+  await expect(page.getByTestId("machine-chip")).toHaveAccessibleName(/Studio, away/);
+  await shoot(page, "projects-away");
+  await page.getByTestId("view-button").click();
+  await page.getByTestId("open-all").click();
+  await expect(page.getByTestId("session-row")).toHaveCount(2);
+  await expect(first.getByTestId("away-card")).toBeVisible();
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  for (const look of ["modern", "terminal"]) {
+    test(`folded summaries and nested rails with long names, ${look} ${scheme}`, async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 800 });
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.clock.install({ time: NOW });
+      const list = mockupList();
+      list.machines = [machine(STUDIO, "Studio workstation for the release team")];
+      const website = { project: "/website", projectName: "Website redesign and accessibility review" };
+      list.sessions = [
+        session("main", "Main build", { projectName: "Recipes" }),
+        session("review", "Review the new dialog", { projectName: "Recipes", starter: "main", running: true }),
+        session("check", "Check keyboard navigation", { projectName: "Recipes", starter: "review", running: true }),
+        session("web", "Change the landing page", website),
+        session("asking", "Ask about layout", { ...website, starter: "web", waits: "permission", unread: true }),
+        session("done", "Audit results", { ...website, starter: "asking", unread: true }),
+      ];
+      await installFakePhone(page, { sessions: list, appearance: { look: { look }, themes: [] } });
+      await page.goto("/");
+      await page.getByTestId("view-button").click();
+      await page.getByTestId("view-group-project").click();
+      const head = project(page, "Website").getByTestId("project-fold");
+      await head.getByTestId("project-machine").click();
+      await expect(head).toHaveAccessibleName(/2 sessions need you, 1 asking, 1 unread/);
+      await expect(head.getByTestId("project-summary")).toHaveText("2");
+      await expect(head.getByTestId("project-dot")).toHaveAttribute("data-dot", "permission");
+      const recipes = project(page, "Recipes");
+      const fold = recipes.getByTestId("project-fold");
+      const arrow = await box(fold.locator(".chevron"));
+      const dot = await box(recipes.getByTestId("session-dot").first());
+      expect(Math.abs(arrow.x + arrow.width / 2 - dot.x - dot.width / 2)).toBeLessThan(1);
+      expect((await box(fold.locator("b"))).x).toBe((await box(recipes.locator(".name").first())).x);
+      await recipes.getByTestId("sub-sessions-fold").first().click();
+      await recipes.getByTestId("sub-sessions-fold").nth(1).click();
+      await fold.click();
+      await expect(fold).toHaveAccessibleName(/2 working/);
+      await shoot(page, `projects-${look}-${scheme}-folded`);
+      await fold.click();
+      await expect(rowNamed(page, "Check keyboard")).toBeVisible();
+      await shoot(page, `projects-${look}-${scheme}-nested`);
+      await page.addStyleTag({ content: "html { font-size: 200%; } body, .grp, .name, .machine-tag { font-size: 26px !important; }" });
+      await expect(head.getByTestId("project-summary")).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+      await shoot(page, `projects-${look}-${scheme}-large`);
+    });
+  }
+}

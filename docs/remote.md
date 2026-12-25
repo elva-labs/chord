@@ -255,7 +255,10 @@ connection and is in no record the account's service keeps. A terminal's row
 has no such line.
 
 A phone asks for `phoneList` in its greeting and list request. The greeting
-can omit the separate inventory of runs and terminals. The list includes
+can omit the separate inventory of runs and terminals. The computer leaves
+chats out of the phone's list, updates and replay. A change to chats alone
+gives the phone an empty update with the same sequence number. Other
+computers receive the full update. The list includes
 the fields for display, grouping and actions. For rows with `historyByToken`,
 the computer looks up the current conversation, folder and harness account
 when the phone reads history or images by `heldToken`. Older computers send

@@ -3244,7 +3244,9 @@ makes the first time a chat needs it. The folder is never a project: it is
 not listed among the projects in the sessions pane or the palette, never
 folds under Inactive, takes no place in the projects' order, has no project
 menu, cannot be closed as a project and is not offered on the welcome. A
-chat never moves into a project.
+chat never moves into a project. The chats folder supplies no synced project
+records. See [Folding projects](phone.md#folding-projects) for what a
+phone sees.
 
 ### The chat bubble
 

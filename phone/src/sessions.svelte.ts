@@ -13,7 +13,7 @@ import { demo } from "./demo/demo.svelte";
  * nothing live or asking and nothing for a week folds under Inactive, as
  * the desktop's default.
  *
- * A machine that is away says so under each of its projects, as the
+ * A machine that is away says so under its first open project, as the
  * desktop does for a remote one: asleep or offline with when it was last
  * seen and Try now, closed to other machines with how to open it, too old
  * with what to update. Its rows come from sync and its last read, drawn dimmed. The
@@ -24,6 +24,7 @@ import { demo } from "./demo/demo.svelte";
  * Outside the demo the page stores the view and the cards put away.
  */
 
+import { projectSummary, type ProjectActivity } from "$lib/projectSummary";
 import { splitEarlier } from "$lib/sessionFold";
 import { Display } from "./recovery.svelte";
 import type { FollowedMachine, ListedSession, Phone, SessionsList } from "./phone";
@@ -46,9 +47,12 @@ export const view = $state<{
   inactiveOpen: boolean;
   /** The cards put away, by device, with when the machine was last seen
       as it went. */
+  folded: Record<string, boolean>;
+  searchFolds: Record<string, boolean>;
   putAway: Record<string, number>;
-}>({ group: "needs", order: "used", machine: null, query: "", inactiveOpen: false, putAway: {} });
+}>({ group: "needs", order: "used", machine: null, query: "", inactiveOpen: false, folded: {}, searchFolds: {}, putAway: {} });
 
+const FOLDS_KEY = "chord-phone-project-folds";
 const VIEW_KEY = "chord-phone-sessions-view";
 const PUT_AWAY_KEY = "chord-phone-put-away";
 
@@ -61,6 +65,9 @@ export const INACTIVE_AFTER = 7 * 86_400_000;
     value of a shape this version does not know is passed over. */
 export function loadView() {
   if (demo()) return;
+  const folds: Record<string, boolean> = {};
+  for (const [key, folded] of Object.entries(read(FOLDS_KEY))) if (folded === true) folds[key] = true;
+  view.folded = folds;
   const kept = read(VIEW_KEY);
   if (kept.group === "needs" || kept.group === "project") view.group = kept.group;
   if (kept.order === "used" || kept.order === "name") view.order = kept.order;
@@ -85,6 +92,26 @@ function keep(key: string, value: unknown) {
   } catch {
     // Kept for this run only.
   }
+}
+
+// Keep folder paths out of webview storage. The id covers the machine too.
+function foldId(key: string) {
+  let hash = 14695981039346656037n;
+  for (let i = 0; i < key.length; i++)
+    hash = BigInt.asUintN(64, (hash ^ BigInt(key.charCodeAt(i))) * 1099511628211n);
+  return hash.toString(36);
+}
+
+export function foldProjects(groups: ProjectGroup[], folded: boolean) {
+  const searching = view.query.trim() !== "";
+  const folds = searching ? view.searchFolds : view.folded;
+  for (const group of groups) {
+    if (!group.trees.length && !group.earlier.length) continue;
+    const id = foldId(group.key);
+    if (folded) folds[id] = true;
+    else delete folds[id];
+  }
+  if (!searching) keep(FOLDS_KEY, folds);
 }
 
 export function setGroup(group: Grouping) {
@@ -200,7 +227,7 @@ export function needsWords(session: ListedSession): string | null {
   return null;
 }
 
-/** What a machine away says under each of its projects. */
+/** What a machine away says under its first open project. */
 export interface Away {
   device: string;
   text: string;
@@ -289,6 +316,7 @@ export interface ProjectGroup {
   sessions: ListedSession[];
   trees: SessionTree[];
   earlier: SessionTree[];
+  folded: boolean;
   away: Away | null;
   /** Its machine is away: its rows are drawn dimmed. */
   dim: boolean;
@@ -310,7 +338,7 @@ const byActivity = (now: number) => (a: ListedSession, b: ListedSession) =>
     view. */
 export function drawn(
   list: SessionsList,
-  shown: Pick<typeof view, "group" | "order" | "machine" | "query" | "putAway">,
+  shown: Pick<typeof view, "group" | "order" | "machine" | "query" | "putAway"> & Partial<Pick<typeof view, "folded" | "searchFolds">>,
   now: number,
   recovery?: Display,
 ): Drawn {
@@ -358,6 +386,7 @@ export function drawn(
         sessions: [],
         trees: [],
         earlier: [],
+        folded: (query ? shown.searchFolds : shown.folded)?.[foldId(key)] === true,
         away: away(machine),
         dim: machine !== undefined && machine.follows !== "held" && !recovery?.pending(machine.device),
         activeAt: 0,
@@ -382,6 +411,7 @@ export function drawn(
         sessions: [],
         trees: [],
         earlier: [],
+        folded: false,
         away: card,
         dim: true,
         activeAt: 0,
@@ -423,11 +453,14 @@ export function drawn(
         ? a.name.localeCompare(b.name) || machineName(a.machine).localeCompare(machineName(b.machine))
         : b.activeAt - a.activeAt || a.key.localeCompare(b.key),
     );
-  // Keep the notice beside the first visible project of each computer.
+  // Prefer a project with rows over one left empty by pinning.
+  const populated = new Set(ordered.filter(g => g.trees.length || g.earlier.length).map(g => g.machine?.device));
   const reported = new Set<string>();
   for (const group of ordered) {
-    if (!group.away?.quiet) continue;
-    if (reported.has(group.away.device)) group.away = null;
+    if (!group.away) continue;
+    const empty = !group.trees.length && !group.earlier.length;
+    if (empty) group.folded = false;
+    if (group.folded || reported.has(group.away.device) || (empty && populated.has(group.away.device))) group.away = null;
     else reported.add(group.away.device);
   }
   const filled = ordered.filter((group) => group.trees.length > 0 || group.earlier.length > 0 || group.away !== null);
@@ -475,6 +508,8 @@ export function resetSessions() {
   view.query = "";
   view.inactiveOpen = false;
   view.putAway = {};
+  view.folded = {};
+  view.searchFolds = {};
   for (const key of Object.keys(expanded)) delete expanded[key];
 }
 
@@ -489,6 +524,23 @@ function live(session: ListedSession): boolean {
 
 export function liveTree(node: SessionTree): boolean {
   return needsYou(node.session) || live(node.session) || node.children.some(liveTree);
+}
+
+/** Follow the displayed tree after pinning, including folded starters.
+    Finished children belong to Done, even when it is open. */
+export function summaryOf(group: ProjectGroup, now: number) {
+  function* activities(nodes: SessionTree[]): Generator<ProjectActivity> {
+    for (const { session, children } of nodes) {
+      yield {
+        asking: session.waits !== null,
+        unread: session.unread,
+        working: session.running === true,
+        recent: now - activeAt(session, now) <= GREEN_FOR,
+      };
+      yield* activities(children.filter(liveTree));
+    }
+  }
+  return projectSummary(activities([...group.trees, ...group.earlier]));
 }
 
 export interface SessionTree {

@@ -11,9 +11,13 @@ the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
 how Android and iPhone keep keys on the device. [Building](building.md#the-phone-app)
 covers running the app from source.
 
+Tap a project to fold it. Its dot shows the most urgent activity and the
+number tells how many sessions need you. The phone remembers these folds.
+Chats stay on the computer.
+
 Older main sessions fold into **Earlier** under each project. Open a
 starter's count to see current children, then **Done** for finished
-ones. Search finds sessions inside both folds. The
+ones. Search finds sessions inside every fold. The
 [sessions list reference](reference/phone.md#sessions-started-by-sessions)
 explains attention requests, filters and nested folds.
 

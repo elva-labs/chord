@@ -398,10 +398,16 @@ The phone keeps the last rows listed by each connected computer, including
 sessions in projects that do not sync. Computer labels are kept too, so
 those computers and rows remain available after an offline restart.
 
+When an older computer includes a chat, the phone keeps only its token
+in the sealed list to recognise it in synced records. Older phones ignore
+the separate set of tokens and read the other rows as usual.
+
 Synced projects supply their own session rows. Session identity establishes
 which full folder belongs to a synced record; display names do not. That
 relationship remains known when the last synced session is deleted, but is
-removed when the project stops syncing. Saved rows supplement only
+removed when the project stops syncing. When a record belongs to just one
+known folder, its offline rows share that folder's project fold.
+Saved rows supplement only
 projects without synced rows, while a computer is offline, asleep, being
 looked for or connecting. Refusing computers and computers requiring an
 update show only synced rows. Closing access discards saved private rows. Restored rows are dimmed, with no unread
@@ -526,19 +532,44 @@ preserve message ids. A waiting message from the user or a
 plugin offers Take back. A plugin's words are removed without being put in
 the composer. Another session's and Chord's messages cannot be taken back.
 
+## Folding projects
+
+Tap anywhere on a project heading to fold or open it. **Collapse all**
+and **Open all** in View apply to the projects in the current list,
+including those under Inactive. The phone remembers the folds across
+starts. They stay on this phone. The demo keeps them only until you leave.
+New activity updates the heading and leaves the project folded.
+
+A folded project shows one dot after the computer name. A ring means a
+session is asking. Otherwise the dot shows the first state that applies,
+unread, working (pulsing), recently active (green) or older (yellow).
+The number beside it counts sessions asking or unread, each once.
+Children count where they appear, even under a folded starter. **Done**
+and sessions already pinned under **Needs you** are left out.
+
+An away computer's notice appears under its first open project. When all
+are folded, the computer's chip still shows that it is away. Search looks
+inside folded projects. Clearing the search restores the previous folds.
+
+[Chats](sessions.md#chats) stay on the computer. They have no phone rows
+or alerts. A session a chat starts in a project belongs to that project.
+With older computers the phone can recognise a chat by its folder, or
+match a synced session to a saved row by its token. A project name alone
+cannot identify a chat.
+
 ## Sessions started by sessions
 
 A project's main sessions follow the [desktop's Earlier rule](sessions.md#what-a-row-says).
 Tap **Earlier · 8** to show the eight older rows below the line.
 Search includes folded rows. Clearing it restores the folds as you left
-them. The phone keeps each project's and each starter's folds for the
-life of the app.
+them. The phone keeps Earlier, Done and starter folds for the life of the app.
 
 Sessions started by another session fold beneath it. The starter's row
 counts running sessions, sessions that need you and done sessions.
 Opening the count shows current children first. **Done** opens the
 finished children below them. Children can have folds of their own.
-A rounded rail joins the starter's dot to each child.
+A rounded line joins the starter's dot to its count and continues to the
+children when the count is open.
 
 With Needs you first, a child that needs attention appears once at the top,
 with its starter's name when known. Its starter's count still includes it.

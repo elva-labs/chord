@@ -41,19 +41,20 @@
   }
 
   .away.closable {
-    padding-right: 34px;
+    padding-right: 48px;
   }
 
   p {
+    overflow-wrap: anywhere;
     margin: 0;
   }
 
   .x {
     position: absolute;
-    top: 4px;
-    right: 6px;
-    width: 28px;
-    height: 28px;
+    top: 0;
+    right: 0;
+    width: 48px;
+    height: 48px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -77,7 +78,7 @@
   }
 
   .btn {
-    height: 30px;
+    min-height: 48px;
     padding: 0 14px;
     border: 0;
     border-radius: var(--radius);
@@ -99,8 +100,21 @@
     color: var(--ground-quiet);
   }
 
-  .quiet.closable { padding-right: 34px; }
+  .quiet.closable { padding-right: 48px; }
   .quiet .foot { margin: 0; flex-shrink: 0; }
-  .quiet .btn { padding: 0 6px; box-shadow: none; font-size: 13px; }
+  .quiet .btn {
+    position: relative;
+    min-height: 30px;
+    padding: 0 6px;
+    box-shadow: none;
+    font-size: 13px;
+  }
+  .quiet { margin-block: 9px; }
+  .quiet .btn::after {
+    content: "";
+    position: absolute;
+    inset: -9px 0;
+  }
+  .quiet .x { top: -9px; }
   .quiet p { overflow-wrap: anywhere; }
 </style>
