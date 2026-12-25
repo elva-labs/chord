@@ -78,7 +78,8 @@
   }
 
   .btn {
-    min-height: 48px;
+    position: relative;
+    min-height: 30px;
     padding: 0 14px;
     border: 0;
     border-radius: var(--radius);
@@ -103,14 +104,12 @@
   .quiet.closable { padding-right: 48px; }
   .quiet .foot { margin: 0; flex-shrink: 0; }
   .quiet .btn {
-    position: relative;
-    min-height: 30px;
     padding: 0 6px;
     box-shadow: none;
     font-size: 13px;
   }
   .quiet { margin-block: 9px; }
-  .quiet .btn::after {
+  .btn::after {
     content: "";
     position: absolute;
     inset: -9px 0;

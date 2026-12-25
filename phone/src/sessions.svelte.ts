@@ -45,13 +45,15 @@ export const view = $state<{
   machine: string | null;
   query: string;
   inactiveOpen: boolean;
-  /** The cards put away, by device, with when the machine was last seen
-      as it went. */
+  /** Folded projects on this phone, keyed by machine and folder. */
   folded: Record<string, boolean>;
+  /** Temporary folds for the current search only. */
   searchFolds: Record<string, boolean>;
+  /** The cards put away, by device and last seen time. */
   putAway: Record<string, number>;
 }>({ group: "needs", order: "used", machine: null, query: "", inactiveOpen: false, folded: {}, searchFolds: {}, putAway: {} });
 
+const MAX_FOLDS = 512;
 const FOLDS_KEY = "chord-phone-project-folds";
 const VIEW_KEY = "chord-phone-sessions-view";
 const PUT_AWAY_KEY = "chord-phone-put-away";
@@ -67,6 +69,7 @@ export function loadView() {
   if (demo()) return;
   const folds: Record<string, boolean> = {};
   for (const [key, folded] of Object.entries(read(FOLDS_KEY))) if (folded === true) folds[key] = true;
+  pruneFolds(folds);
   view.folded = folds;
   const kept = read(VIEW_KEY);
   if (kept.group === "needs" || kept.group === "project") view.group = kept.group;
@@ -102,16 +105,36 @@ function foldId(key: string) {
   return hash.toString(36);
 }
 
+function projectId(key: string) {
+  return foldId(key.split("\n", 1)[0]) + "." + foldId(key);
+}
+
+function pruneFolds(folds: Record<string, boolean>, list?: SessionsList) {
+  const devices = list?.inAccount ? new Set(list.machines.map(m => foldId(m.device))) : null;
+  let kept = 0;
+  let changed = false;
+  for (const id of Object.keys(folds).reverse()) {
+    if ((devices && !devices.has(id.split(".")[0])) || ++kept > MAX_FOLDS) {
+      delete folds[id];
+      changed = true;
+    }
+  }
+  if (changed && list) keep(FOLDS_KEY, folds);
+}
+
 export function foldProjects(groups: ProjectGroup[], folded: boolean) {
   const searching = view.query.trim() !== "";
   const folds = searching ? view.searchFolds : view.folded;
   for (const group of groups) {
     if (!group.trees.length && !group.earlier.length) continue;
-    const id = foldId(group.key);
+    const id = projectId(group.key);
     if (folded) folds[id] = true;
     else delete folds[id];
   }
-  if (!searching) keep(FOLDS_KEY, folds);
+  if (!searching) {
+    pruneFolds(folds);
+    keep(FOLDS_KEY, folds);
+  }
 }
 
 export function setGroup(group: Grouping) {
@@ -132,6 +155,7 @@ export function showMachine(device: string | null) {
 /** Takes in a new list: a machine seen online has its card shown again the
     next time it is away. */
 export function take(list: SessionsList) {
+  pruneFolds(view.folded, list);
   display.update(list, following.list);
   following.list = list;
   let forgot = false;
@@ -386,7 +410,7 @@ export function drawn(
         sessions: [],
         trees: [],
         earlier: [],
-        folded: (query ? shown.searchFolds : shown.folded)?.[foldId(key)] === true,
+        folded: (query ? shown.searchFolds : shown.folded)?.[projectId(key)] === true,
         away: away(machine),
         dim: machine !== undefined && machine.follows !== "held" && !recovery?.pending(machine.device),
         activeAt: 0,
@@ -455,25 +479,36 @@ export function drawn(
     );
   // Prefer a project with rows over one left empty by pinning.
   const populated = new Set(ordered.filter(g => g.trees.length || g.earlier.length).map(g => g.machine?.device));
+  const inUse = (group: ProjectGroup) =>
+    query !== "" || busy.has(group.key) || now - group.activeAt <= INACTIVE_AFTER;
+  const active = new Set(ordered.filter(inUse).map(g => g.machine?.device));
+  const activeFirst = new Set<ProjectGroup>();
   const reported = new Set<string>();
   for (const group of ordered) {
     if (!group.away) continue;
+    const device = group.away.device;
     const empty = !group.trees.length && !group.earlier.length;
     if (empty) group.folded = false;
-    if (group.folded || reported.has(group.away.device) || (empty && populated.has(group.away.device))) group.away = null;
-    else reported.add(group.away.device);
+    if (reported.has(device) || (empty && populated.has(device))) {
+      group.away = null;
+    } else if (!active.has(device)) {
+      // Only inactive projects. Reserve the first slot even when folded.
+      reported.add(device);
+      activeFirst.add(group);
+      if (group.folded) group.away = null;
+    } else if (group.folded || !inUse(group)) {
+      group.away = null;
+    } else {
+      reported.add(device);
+    }
   }
-  const filled = ordered.filter((group) => group.trees.length > 0 || group.earlier.length > 0 || group.away !== null);
-  const inUse = (group: ProjectGroup) =>
-    query !== "" ||
-    busy.has(group.key) ||
-    group.away !== null ||
-    now - group.activeAt <= INACTIVE_AFTER;
+  const filled = ordered.filter(group => group.trees.length || group.earlier.length || group.away);
+  const aboveInactive = (group: ProjectGroup) => activeFirst.has(group) || inUse(group);
   return {
     needs,
     needsTrees,
-    projects: filled.filter(inUse),
-    inactive: filled.filter((group) => !inUse(group)),
+    projects: filled.filter(aboveInactive),
+    inactive: filled.filter((group) => !aboveInactive(group)),
     relay,
   };
 }
@@ -540,7 +575,10 @@ export function summaryOf(group: ProjectGroup, now: number) {
       yield* activities(children.filter(liveTree));
     }
   }
-  return projectSummary(activities([...group.trees, ...group.earlier]));
+  const roots = [...group.trees, ...group.earlier];
+  const summary = projectSummary(activities(roots));
+  if (!group.dim && roots.some(node => node.session.held)) return summary;
+  return { ...summary, dot: "away" as const, lastActive: summary.working > 0, working: 0 };
 }
 
 export interface SessionTree {

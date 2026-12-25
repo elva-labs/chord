@@ -584,9 +584,11 @@ test("project folds survive news, search and restart and keep the away card reac
   expect((await box(button)).height).toBeGreaterThanOrEqual(48);
   await button.click({ position: { x: 4, y: 22 } });
   await expect(second.getByTestId("away-card")).toBeVisible();
-  await expect(button).toHaveAccessibleName(/At rest, recently active/);
+  await expect(button).toHaveAccessibleName(/Away, last known at rest/);
   await setSessions(page, { ...list, sessions: list.sessions.map(s => ({ ...s, running: true })) });
-  await expect(button).toHaveAccessibleName(/1 working/);
+  await expect(button).toHaveAccessibleName(/Away, last known active/);
+  await expect(first.getByTestId("project-dot")).toHaveAttribute("data-dot", "away");
+  await expect(first.getByTestId("project-dot")).toHaveCSS("animation-name", "none");
   await expect(first.getByTestId("session-row")).toHaveCount(0);
   const search = page.getByTestId("sessions-search");
   await search.fill("recipes work");
@@ -654,4 +656,30 @@ for (const scheme of ["light", "dark"] as const) {
       await shoot(page, `projects-${look}-${scheme}-large`);
     });
   }
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test("sleeping card has a small visible retry and a full target " + scheme, async ({page}) => {
+    const list = mockupList();
+    list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "synced" })];
+    list.sessions = ["recent", "older", "oldest"].map((name, i) => session(name, name, {
+      project: "/" + name, projectName: name, held: false, live: false,
+      lastTurn: NOW - i * 10 * 86400000, started: NOW - i * 10 * 86400000,
+    }));
+    await open(page, list, scheme);
+    const retry = page.getByTestId("away-try");
+    expect((await box(retry)).height).toBe(30);
+    expect(await retry.evaluate(el => getComputedStyle(el, "::after").height)).toBe("48px");
+    await shoot(page, "retry-" + scheme);
+    await project(page, "recent").getByTestId("project-fold").click();
+    await expect(page.getByTestId("inactive-fold")).toHaveText(/Inactive\s*2/);
+    await expect(retry).toHaveCount(0);
+    await shoot(page, "inactive-" + scheme);
+    await setSessions(page, {...list, sessions:list.sessions.slice(1)});
+    await expect(retry).toBeVisible();
+    await project(page, "older").getByTestId("project-fold").click();
+    await expect(project(page, "older")).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await shoot(page, "only-old-" + scheme);
+  });
 }

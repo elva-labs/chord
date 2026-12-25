@@ -39,14 +39,17 @@
     type ProjectGroup,
   } from "../sessions.svelte";
 
-  const dots = { asking: "permission", unread: "unread", working: "live working", recent: "live", stale: "stale" };
+  const dots = { away: "away", asking: "permission", unread: "unread", working: "live working", recent: "live", stale: "stale" };
 
   function status(summary: ReturnType<typeof summaryOf>) {
+    const away = summary.dot === "away";
     if (summary.waiting) return [
+      away && "Away, last known",
       summary.waiting === 1 ? "1 session needs you" : `${summary.waiting} sessions need you`,
       summary.asking && `${summary.asking} asking`,
       summary.unread && `${summary.unread} unread`,
     ].filter(Boolean).join(", ");
+    if (summary.dot === "away") return summary.lastActive ? "Away, last known active" : "Away, last known at rest";
     if (summary.working) return `${summary.working} working`;
     return summary.dot === "recent" ? "At rest, recently active" : "At rest, older activity";
   }
