@@ -274,7 +274,9 @@ keeps every row where it stands when open: each project's name, cut at the
 column's edge and without the part of the path that tells two projects of
 one name apart, and under it the dots of its sessions, each in its own row,
 on macOS with the start of the session's name beside its dot, fading out
-at the column's edge. A session's subagents are not rows there but a small
+at the column's edge. A [collapsed project](sessions.md#collapsing-a-project)
+shows its dot in place of its arrow, without the number. An open project
+keeps its downward arrow. A session's subagents are not rows there but a small
 dot each, packed beside its rail where their rows stand, the first always
 clear of the fading edge, and told apart by shape as well as colour; see
 [subagents on the rail](sessions.md#subagents-on-the-rail). The rest of
