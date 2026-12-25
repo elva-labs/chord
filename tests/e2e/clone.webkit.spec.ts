@@ -7,13 +7,12 @@ const project = "/work/tools";
 const machine = { device: "d-lab", machine: "lab", name: "lab", platform: "linux", state: "online", choosable: true, chordVersion: "1.0" };
 const key = { state: "unknownKey", host: "github.com", port: 22, fingerprint: "SHA256:ExampleOnly", url: "git@github.com:team/sample", published: true };
 
-async function boot(page: Page, compact = false) {
-  await installFakeCore(page, { open: [project], settings: { compact },
+async function boot(page: Page, remoteProject = false) {
+  await installFakeCore(page, { open: remoteProject ? [project, host + "/work/other"] : [project],
     projectIdentities: { [project]: { identity: { remote: "github.com/team/sample", subpath: "tools" } } } });
   await page.addInitScript(machine => localStorage.setItem("fake.relay", JSON.stringify({ relay: { state: "connected" }, machines: [machine] })), machine);
   await page.goto("/");
-  if (compact) await page.keyboard.press("ControlOrMeta+1");
-  await expect(page.getByTestId("project-head")).toBeVisible();
+  await expect(page.getByTestId("project-head")).toHaveCount(remoteProject ? 2 : 1);
 }
 
 async function local(page: Page, text = "team/sample") {
@@ -51,8 +50,8 @@ test("walks to a known project, changes place and trusts there by keyboard", asy
   await press("Enter");
   await expect(page.getByTestId("remote-path")).toHaveText(/\/dev$/);
   await press("Tab", "Tab", "Enter");
-  await expect(page.getByTestId("clone-change")).toBeFocused();
-  await press("Tab", "Tab", "Enter");
+  await expect(page.getByTestId("clone-decline")).toBeFocused();
+  await press("Tab", "Enter");
   await expect(page.getByTestId("clone-start")).toBeEnabled();
   const calls = (await remoteCalls(page)).filter(call => /^(check|trust) /.test(call));
   expect(calls.map(call => call.split(" ")[0])).toEqual(["check", "check", "trust", "check"]);
@@ -91,7 +90,7 @@ test("offers existing and second copies, then retry, cancellation and dismissal"
   await local(page, "team/existing");
   await expect(page.getByTestId("clone-open")).toBeVisible();
   await page.getByTestId("clone-second").click();
-  await expect(page.getByTestId("clone-start")).toBeDisabled();
+  await expect(page.getByTestId("clone-start")).toBeEnabled();
   await page.getByTestId("clone-name").fill("second");
   await page.getByTestId("clone-start").click();
   await page.keyboard.press("Escape");
@@ -160,7 +159,7 @@ test("blocks unsafe keys and protects pasted credentials and Git output", async 
 });
 
 test("uses a terminal on the selected machine when Git is missing", async ({ page }) => {
-  await boot(page);
+  await boot(page, true);
   await page.evaluate(() => localStorage.setItem("fake.check", JSON.stringify({ state: "noGit" })));
   await page.getByTestId("sessions-menu").click();
   await page.getByTestId("open-remote").click();
@@ -173,6 +172,7 @@ test("uses a terminal on the selected machine when Git is missing", async ({ pag
 });
 
 test("can cancel with the sessions cursor in compact mode", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("chord.clones", JSON.stringify({ ids: ["sample"] })));
   await page.addInitScript(() => localStorage.setItem("chord.layout", JSON.stringify({ sessions: 180 })));
   await installFakeCore(page, { open: [], settings: { compact: true } });
   await page.addInitScript(() => sessionStorage.setItem("fake.jobs", JSON.stringify([{
@@ -211,8 +211,8 @@ test("sets up access and retries a failed copy without leaving the keyboard", as
   await expect(page.getByTestId("clone-query")).toBeFocused();
   await page.keyboard.type("team/sample");
   await press("Enter");
-  await expect(page.getByTestId("clone-change")).toBeFocused();
-  await press("Tab", "Enter");
+  await expect(page.getByTestId("clone-setup")).toBeFocused();
+  await press("Shift+Tab", "Shift+Tab", "Enter");
   await expect(page.getByTestId("clone-diagnostics")).toHaveText("Denied");
   await press("Tab", "Tab", "Enter");
   await expect(page.getByTestId("clone-back")).toBeFocused();
@@ -227,7 +227,8 @@ test("sets up access and retries a failed copy without leaving the keyboard", as
   await expect(page.getByTestId("clone-progress")).toBeVisible();
   await send(page, "failed");
   await expect(page.getByTestId("clone-error")).toHaveText("Disk full");
-  await press("Tab", "Tab", "Enter");
+  await expect(page.getByTestId("clone-retry")).toBeFocused();
+  await press("Enter");
   await expect(page.getByTestId("clone-start")).toBeEnabled();
   await press("Enter");
   await expect(page.getByTestId("clone-progress")).toBeVisible();
@@ -261,4 +262,156 @@ test("keeps a remote subfolder on retry and allows a second background job", asy
   await expect(page.locator('[data-testid="project-head"][data-row$="/sample/tools"]')).toContainText("lab");
   await expect(page.getByTestId("clone-progress")).toContainText("another");
   await expect(page.getByTestId("clone-row")).toHaveCount(1);
+});
+
+test.describe("clone review", () => {
+  async function there(page: Page) {
+    for (const id of ["sessions-menu", "open-remote", "relay-machine", "project-choice-clone"]) await page.getByTestId(id).click();
+  }
+
+  test("marks Return and puts a typed address ahead of partial matches", async ({ page }) => {
+    await boot(page);
+    await there(page);
+    const first = page.getByTestId("clone-option").first();
+    await expect.soft(first).toHaveClass(/lit/);
+    const input = page.getByTestId("clone-query");
+    await input.fill("team/sam");
+    await expect.soft(first).toContainText("Clone this one");
+    await input.press("Enter");
+    await expect(page.getByTestId("clone-name")).toHaveValue("sam");
+  });
+
+  test("keeps the name editable across an existing copy", async ({ page }) => {
+    await boot(page);
+    await local(page);
+    const name = page.getByTestId("clone-name");
+    await name.fill("existing");
+    await expect(page.getByTestId("clone-open")).toBeVisible();
+    await expect(name).toBeFocused();
+    await page.keyboard.type("2");
+    await expect(name).toHaveValue("existing2");
+  });
+
+  test("suggests and selects a free second name", async ({ page }) => {
+    await boot(page);
+    await local(page, "team/existing");
+    await expect.soft(page.getByTestId("clone-open")).toBeFocused();
+    await page.getByTestId("clone-second").click();
+    await expect(page.getByTestId("clone-start")).toBeEnabled();
+    expect(await page.getByTestId("clone-name").evaluate((e: HTMLInputElement) => e.value.slice(e.selectionStart!, e.selectionEnd!))).toBe("existing-2");
+  });
+
+  for (const [state, id] of [["refused", "clone-setup"], ["unreachable", "clone-retry"], ["unknownKey", "clone-decline"]]) {
+    test("safe Return on " + state, async ({ page }) => {
+      await boot(page);
+      await page.evaluate(answer => localStorage.setItem("fake.check", JSON.stringify(answer)), { ...key, state });
+      await local(page);
+      await expect(page.getByTestId(id)).toBeFocused();
+    });
+  }
+
+  test("keeps the dialog without a project on the machine", async ({ page }) => {
+    await boot(page);
+    await page.evaluate(() => localStorage.setItem("fake.check", JSON.stringify({ state: "refused" })));
+    await there(page);
+    await page.getByTestId("clone-option").click();
+    await page.getByTestId("clone-setup").click();
+    await expect(page.getByTestId("remote")).toContainText("terminal on lab, then try again");
+    await expect(page.getByTestId("clone-terminal")).toHaveCount(0);
+  });
+
+  test("returns from a shell to the saved pick and place", async ({ page }) => {
+    await boot(page);
+    await local(page);
+    await page.getByTestId("clone-name").fill("custom");
+    await page.evaluate(() => {
+      localStorage.setItem("fake.pickedFolder", "/other");
+      localStorage.setItem("fake.check", JSON.stringify({ state: "refused" }));
+    });
+    await page.getByTestId("clone-where").click();
+    await expect.soft(page.getByTestId("clone-status")).toContainText(/This (Mac|PC|computer)/);
+    await page.getByTestId("clone-setup").click();
+    await expect.soft(page.getByTestId("clone-key")).toContainText("stays here");
+    await page.getByTestId("clone-terminal").click();
+    await expect(page.locator('[data-testid="terminal-slot"].on')).toBeVisible();
+    await page.evaluate(() => localStorage.removeItem("fake.check"));
+    await page.getByTestId("sessions-menu").click();
+    await page.getByTestId("new-project").click();
+    await expect(page.getByTestId("clone-name")).toHaveValue("custom");
+    await expect(page.getByTestId("clone-place")).toHaveText("/other");
+  });
+
+  test("shows a disconnected clone in both places", async ({ page }) => {
+    await boot(page);
+    await there(page);
+    await page.getByTestId("clone-option").click();
+    await page.getByTestId("clone-start").click();
+    await expect(page.getByTestId("clone-progress")).toContainText("24%");
+    await expect.soft(page.getByTestId("remote")).toBeFocused();
+    await tellRemote(page, dropped(host, { tries: 1, trying: false, nextIn: 20_000 }));
+    await expect.soft(page.getByTestId("clone-row")).toContainText("clone keeps running");
+    await expect.soft(page.getByTestId("remote")).toContainText("Can't reach lab");
+    await expect(page.getByTestId("clone-cancel")).toBeDisabled();
+  });
+
+  test("shows a running copy again and names it at quit", async ({ page }) => {
+    await boot(page);
+    await local(page);
+    await page.getByTestId("clone-start").click();
+    await expect(page.getByTestId("clone-progress")).toContainText("24%");
+    await page.keyboard.press("Escape");
+    await local(page);
+    await expect.soft(page.getByTestId("clone-progress")).toContainText("24%");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => (window as unknown as { __quit(): void }).__quit());
+    await expect(page.getByTestId("leave-ask")).toContainText("sample");
+  });
+
+  test("aligns the clone name and explains an interrupted job", async ({ page }) => {
+    await boot(page);
+    await local(page);
+    await page.getByTestId("clone-start").click();
+    await page.keyboard.press("Escape");
+    const row = page.getByTestId("clone-row");
+    await expect(row).toBeVisible();
+    const x = (await row.locator("strong").boundingBox())!.x;
+    expect.soft(x).toBeCloseTo((await page.getByTestId("project-head").locator(".name").boundingBox())!.x, 0);
+    await page.evaluate(() => {
+      const job = JSON.parse(sessionStorage.getItem("fake.jobs")!)[0];
+      (window as unknown as { __clone(job: CloneJob): void }).__clone({ ...job, state: "failed", message: "Clone interrupted. Check the staging folder at /work/temp" });
+    });
+    await expect(row).toContainText("in /work/temp and can be deleted");
+  });
+
+  test("distinguishes a failed open from a failed clone", async ({ page }) => {
+    await boot(page);
+    await local(page);
+    await page.getByTestId("clone-start").click();
+    await expect(page.getByTestId("clone-progress")).toContainText("24%");
+    await page.evaluate(() => Object.assign(window, { __projectInfoFails: { "/work/sample": "Missing" } }) && true);
+    await send(page, "complete");
+    await expect(page.getByTestId("remote")).toContainText("Cloned, but");
+    await expect(page.getByTestId("remote")).not.toContainText("Could not clone");
+    await page.evaluate(() => { Object.assign(window, { __projectInfoFails: {} }); });
+    await page.getByTestId("remote").getByRole("button", { name: "Open it" }).click();
+    await expect(page.getByTestId("clone-row")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("chord.clones")!).ids)).toEqual([]);
+  });
+});
+
+test("holds the dialog steady across a short list, name conflict and progress", async ({ page }) => {
+  await boot(page);
+  for (const id of ["sessions-menu", "new-project", "project-choice-clone"]) await page.getByTestId(id).click();
+  const dialog = page.getByTestId("remote");
+  await expect(page.getByTestId("clone-query")).toBeVisible();
+  const box = await dialog.boundingBox();
+  await page.getByTestId("clone-query").fill("team/other");
+  await page.getByTestId("clone-option").click();
+  await page.getByTestId("clone-name").fill("taken");
+  await expect(dialog).toContainText("That name is taken");
+  expect.soft(await dialog.boundingBox()).toEqual(box);
+  await page.getByTestId("clone-name").fill("other");
+  await page.getByTestId("clone-start").click();
+  await expect(page.getByTestId("clone-progress")).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual(box);
 });

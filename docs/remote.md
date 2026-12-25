@@ -505,7 +505,10 @@ has no record of a copy there. It does not search the disk.
   including the final result. `jobs` gives running and recent jobs in
   this run of the core. Closing a window or losing the connection
   leaves the work running while the core lives. `cancel` names a job
-  by id.
+  by id. The window remembers which jobs it started and their machines.
+  When a start reply is lost, the window looks for a new job at the
+  chosen destination with the same normalized remote. A clone started
+  elsewhere does not open a project here.
 
 Git checks out into a private staging folder beside the destination.
 It skips submodules and runs no checkout hooks. Git uses the user’s
