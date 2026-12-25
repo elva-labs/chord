@@ -166,8 +166,10 @@ it("review retries a userless SSH alias on its original port", async () => {
   start.mockResolvedValue(job);
   await pickClone();
   await submitClone();
+  parse.mockResolvedValueOnce({ ...address, ssh, remote });
   await retryClone(job);
   dismissClone(job.id);
+  expect(parse).toHaveBeenLastCalledWith("", ssh);
   expect(check).toHaveBeenLastCalledWith("", ssh, "/home/user");
 });
 
@@ -191,4 +193,45 @@ it("review rejects embedded credentials before parsing and strips GitHub page su
     await queryClone("git clone " + url + suffix);
     expect.soft(clone.query).toBe(url);
   }
+});
+
+it.each([
+  "git@github.com:team/sample.git", "git@host:team/repo", "build-bot@host:team/repo.git",
+  "ssh://git@host:2222/team/repo", "ssh://build.bot@host/team/repo",
+])("accepts SSH user names in %s with or without a clone command", async text => {
+  for (const prefix of ["", "git clone "]) {
+    parse.mockClear();
+    await queryClone(prefix + text);
+    expect(clone.query).toBe(text);
+    expect(parse).toHaveBeenCalledWith("", text);
+  }
+});
+
+it.each([
+  "x:y@host:team/repo", "ssh://x:y@host:2222/team/repo", "ftp://x:y@host/team/repo",
+  "http://x@host/team/repo", "https://x@host:443/team/repo", "https://x:y@host/team/repo",
+  "ssh://x%3Ay@host/team/repo", "git@host:team/repo x:y@host", "git@host:team/repo#x:y@host",
+])("blocks credentials anywhere before parsing %s", async text => {
+  for (const prefix of ["", "git clone ", "some text "]) {
+    parse.mockClear();
+    await queryClone(prefix + text);
+    expect(clone.query).toBe("");
+    expect(parse).not.toHaveBeenCalled();
+  }
+});
+
+it.each([
+  ["git@github.com:team/sample.git", "github.com/team/sample", "git@github.com:team/sample"],
+  ["ssh://bot@work:2222/team/sample", "bot@work:2222/team/sample", "ssh://bot@work:2222/team/sample"],
+  ["bot@work:team/sample", "bot@work/~/team/sample", "ssh://bot@work/~/team/sample"],
+])("retries %s over SSH from the normalized remote", async (ssh, remote, retry) => {
+  const job: CloneJob = { id: "ssh", path: "/home/user/sample", project: "/home/user/sample", remote, state: "failed", percent: 0, message: "Failed" };
+  jobs.mockResolvedValue([]);
+  start.mockResolvedValueOnce(job);
+  await startClone("/home/user", "sample", ssh, job.path, remote);
+  parse.mockResolvedValueOnce({ ...address, remote, ssh: retry });
+  await retryClone(job);
+  dismissClone(job.id);
+  expect(parse).toHaveBeenLastCalledWith("", retry.startsWith("ssh://") ? retry : "https://" + remote);
+  expect(check).toHaveBeenLastCalledWith("", retry, "/home/user");
 });

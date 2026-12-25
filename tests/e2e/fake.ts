@@ -502,10 +502,11 @@ export async function installFakeCore(
       };
       (window as unknown as { __clone: typeof sendClone }).__clone = sendClone;
       const addressOf = (text: string) => {
-        const path = text.replace(/^https:\/\/github.com\//, "").replace(/\.git$/, "");
+        const ssh = text.startsWith("git@github.com:");
+        const path = text.replace(/^(?:https:\/\/github\.com\/|git@github\.com:)/, "").replace(/\.git$/, "");
         if (!/^[\w.-]+\/[\w.-]+$/.test(path)) throw new Error("Invalid address");
         return { host: "github.com", path, remote: "github.com/" + path,
-          ssh: "git@github.com:" + path, https: "https://github.com/" + path, first: null };
+          ssh: ssh ? text : "git@github.com:" + path, https: "https://github.com/" + path, first: ssh ? "ssh" : null };
       };
       const relayOfOpen = () => {
         const ids = [...new Set(open.flatMap((path) => hostFromProject(path)?.slice("chord://".length) ?? []))];
@@ -3362,7 +3363,9 @@ export async function installFakeCore(
           await (window as unknown as { __checkHold?: Promise<void> }).__checkHold;
           const answer = localStorage.getItem("fake.check");
           if (answer) return JSON.parse(answer);
-          return { state: "readable", url: typeof source === "string" ? addressOf(source).https : "https://" + source.remote };
+          if (typeof source !== "string") return { state: "readable", url: "https://" + source.remote };
+          const address = addressOf(source);
+          return { state: "readable", url: address.first === "ssh" ? address.ssh : address.https };
         },
         cloneTrust: async (_: string, _key: unknown, parent: string) => {
           remoteCalls().push("trust " + parent);

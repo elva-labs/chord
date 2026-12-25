@@ -184,7 +184,10 @@ keyboard back to Chord.
 Choose New project for this computer or pick another machine. Choose
 Clone a repository. Type to filter the projects Chord knows about that
 have no recorded copy there. You can also give an SSH or HTTPS address,
-or `owner/repo` for GitHub. Leave out user names, passwords and tokens.
+or `owner/repo` for GitHub. SSH addresses can include a user name, as in
+`git@github.com:team/sample.git` or `ssh://git@host:2222/team/sample`.
+Leave user names out of HTTP and HTTPS addresses. Never include a
+password or token.
 Chord removes a leading `git clone`, page fragments and GitHub tab links.
 Return picks the highlighted row. A complete address comes first,
 using the known project when its repository matches exactly.

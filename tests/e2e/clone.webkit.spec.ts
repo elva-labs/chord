@@ -415,3 +415,26 @@ test("holds the dialog steady across a short list, name conflict and progress", 
   await expect(page.getByTestId("clone-progress")).toBeVisible();
   expect(await dialog.boundingBox()).toEqual(box);
 });
+
+test("clones a pasted GitHub SSH address with Return twice and retries it", async ({ page }) => {
+  await boot(page);
+  for (const id of ["sessions-menu", "new-project", "project-choice-clone"]) await page.getByTestId(id).click();
+  const input = page.getByTestId("clone-query");
+  const ssh = "git@github.com:team/sample.git";
+  await expect(input).toBeFocused();
+  await page.keyboard.insertText(ssh);
+  await expect(input).toHaveValue(ssh);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("clone-name")).toBeFocused();
+  await expect(page.getByTestId("clone-start")).toBeEnabled();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("clone-progress")).toContainText("sample");
+  await page.keyboard.press("Escape");
+  await send(page, "failed");
+  await page.getByTestId("clone-action").click();
+  await expect(page.getByTestId("clone-name")).toHaveValue("sample");
+  await page.getByTestId("clone-start").click();
+  await expect(page.getByTestId("clone-progress")).toContainText("24%");
+  await send(page, "complete");
+  await expect(page.locator('[data-testid="project-head"].on')).toContainText("sample");
+});

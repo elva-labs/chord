@@ -12,21 +12,22 @@ export interface CloneRow {
   error?: string;
 }
 export const clones = $state({ rows: [] as CloneRow[] });
+type Transport = "auto" | "ssh" | "forge";
 interface Claim {
   path: string;
   remote: string;
   previous: string[];
-  ssh: boolean;
+  transport: Transport;
 }
 
 // Only the reply identifies our job. A lost reply can be recovered by
 // destination and remote, excluding jobs already there before dispatch.
-const owned = new Map<string, boolean>();
+const owned = new Map<string, Transport>();
 const claims = new Set<Claim>();
 const starting = new Map<Claim, Map<string, CloneJob>>();
 
-export function usedSsh(id: string) {
-  return owned.get(id) === true;
+export function retryTransport(id: string) {
+  return owned.get(id) ?? "auto";
 }
 
 function matches(claim: Claim, job: CloneJob) {
@@ -51,7 +52,9 @@ function save() {
     for (const { job } of clones.rows) hosts.add(hostOf(job.path) ?? "");
     for (const claim of claims) hosts.add(hostOf(claim.path) ?? "");
     localStorage.setItem(KEY, JSON.stringify({
-      hosts: [...hosts], ids: [...owned.keys()], ssh: [...owned.keys()].filter(usedSsh), claims: [...claims],
+      hosts: [...hosts], ids: [...owned.keys()], claims: [...claims],
+      ssh: [...owned.keys()].filter(id => retryTransport(id) === "ssh"),
+      forge: [...owned.keys()].filter(id => retryTransport(id) === "forge"),
     }));
   } catch {
     // Following the jobs in this window still works.
@@ -84,7 +87,7 @@ export async function receiveClone(job: CloneJob) {
       return;
     }
     claims.delete(claim);
-    owned.set(job.id, claim.ssh);
+    owned.set(job.id, claim.transport);
   }
   const row = cloneRow(job.id);
   if (row) {
@@ -167,8 +170,13 @@ export async function followClones(done: typeof finished) {
   finished = done;
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    for (const id of saved.ids ?? []) owned.set(id, saved.ssh?.includes(id) ?? false);
-    for (const claim of saved.claims ?? []) claims.add(claim);
+    for (const id of saved.ids ?? []) {
+      owned.set(id, saved.ssh?.includes(id) ? "ssh" : saved.forge?.includes(id) ? "forge" : "auto");
+    }
+    for (const claim of saved.claims ?? []) {
+      claim.transport ??= claim.ssh ? "ssh" : "auto";
+      claims.add(claim);
+    }
     for (const host of saved.hosts ?? []) if (host.startsWith("chord://")) pending.add(host);
   } catch {
     // A broken record cannot prevent recovery on this computer.
@@ -186,7 +194,11 @@ export async function startClone(parent: string, name: string, url: string, path
   await listen();
   const host = hostOf(parent) ?? "";
   const previous = (await core().cloneJobs(host)).filter(job => job.path === path).map(job => job.id);
-  const claim = { path, remote, previous, ssh: url.startsWith("ssh://") && !url.includes("@") };
+  // Forge identities omit the SSH login. Ask the core for the forge's
+  // SSH spelling on retry rather than treating the host as a local alias.
+  const forge = /^(?:ssh:\/\/)?[\w.-]+@/.test(url) && !remote.split("/")[0].includes("@");
+  const transport = url.startsWith("https://") ? "auto" : forge ? "forge" : "ssh";
+  const claim: Claim = { path, remote, previous, transport };
   const early = new Map<string, CloneJob>();
   claims.add(claim);
   starting.set(claim, early);
@@ -207,7 +219,7 @@ export async function startClone(parent: string, name: string, url: string, path
   }
   starting.delete(claim);
   claims.delete(claim);
-  owned.set(job.id, claim.ssh);
+  owned.set(job.id, claim.transport);
   void receiveClone(early.get(job.id) ?? job);
   return job;
 }

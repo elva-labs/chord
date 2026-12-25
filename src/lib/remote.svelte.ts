@@ -16,7 +16,7 @@ import {
 import { lookAgain, readRelay, relayMachine, relayName } from "$lib/relay.svelte";
 import { ensureSessionStore } from "$lib/sessionStore";
 import { CHORD, SSH, folderAbove, hostOf, isFromSsh, pathOn } from "$lib/remotePath";
-import { clones, diagnostic, dismissClone, refreshClones, startClone, usedSsh } from "$lib/cloneJobs.svelte";
+import { clones, diagnostic, dismissClone, refreshClones, startClone, retryTransport } from "$lib/cloneJobs.svelte";
 import { lastSegment } from "$lib/paths";
 import { lastUsed, sortProjects } from "$lib/projects.svelte";
 import { activate, openPath, workspace } from "$lib/workspace.svelte";
@@ -321,7 +321,10 @@ async function parseQuery(value: string) {
   clone.invalid = false;
   const raw = value.replace(/^\s*git\s+clone\s+/i, "");
   const clean = raw.replace(/#.*$/, "").replace(/\?tab=[a-z0-9_-]+$/i, "");
-  if (raw.includes("@") || clean.includes("?") || /(?:gh[pousr]_|github_pat_|glpat-)[a-z0-9_-]{8,}/i.test(raw)) {
+  // Only a leading SSH login may contain @. A colon before it can
+  // separate a password, while one after it belongs to the host or path.
+  const rest = raw.trimStart().replace(/^(?:ssh:\/\/)?[\w.-]+@/, "");
+  if (rest.includes("@") || clean.includes("?") || /(?:gh[pousr]_|github_pat_|glpat-)[a-z0-9_-]{8,}/i.test(raw)) {
     clone.query = "";
     clone.invalid = true;
     clone.error = "Give the address without a token or password.";
@@ -563,13 +566,15 @@ export async function retryClone(job: CloneJob) {
   await loading;
   if (attempt !== turn || !clone.supported || clone.error) return;
   try {
-    const ssh = usedSsh(job.id) || job.remote.split("/")[0].includes("@") || job.remote.includes("/~");
+    const transport = retryTransport(job.id);
+    const ssh = transport === "ssh" || job.remote.split("/")[0].includes("@") || job.remote.includes("/~");
     const address = await core().cloneParse(host ?? "", (ssh ? "ssh://" : "https://") + job.remote);
     if (attempt !== turn) return;
     const subpath = job.project.slice(job.path.length + 1).replaceAll("\\", "/") || null;
     clone.name = lastSegment(job.path);
     clone.edited = clone.name !== lastSegment(address.path).replace(/\.git$/, "");
-    clone.pick = { name: clone.name, address, source: usedSsh(job.id) && !subpath ? "ssh://" + job.remote : { remote: job.remote, subpath } };
+    const source = transport !== "auto" && !subpath ? address.ssh : { remote: job.remote, subpath };
+    clone.pick = { name: clone.name, address, source };
     clone.retry = job.id;
     await checkClone();
   } catch (error) {
