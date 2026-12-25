@@ -85,6 +85,7 @@ mod unix {
             ),
         ]);
         Machine {
+            parent: None,
             home: home.into(),
             vars,
         }
@@ -216,10 +217,25 @@ case "$*" in *"config --get"*) exit 1;; *--get-url*) for last do :; done; echo "
         program(&templates.join("hooks"), "post-checkout", "exit 1");
         fs::write(
             root.join("config"),
-            format!("[init]\n templateDir = {}\n", templates.display()),
+            format!(
+                "[init]\n templateDir = {}\n[includeIf \"gitdir:~/work/\"]\n path = ~/included\n",
+                templates.display()
+            ),
         )
         .unwrap();
-        program(root, "ssh", r#"exec git upload-pack "$HOME/source""#);
+        let parent = root.join("work");
+        fs::create_dir(&parent).unwrap();
+        let machine = machine.under(parent.clone()).unwrap();
+        fs::write(
+            root.join("included"),
+            "[core]\n sshCommand = ssh -i $HOME/selected\n",
+        )
+        .unwrap();
+        program(
+            root,
+            "ssh",
+            r#"case "$*" in *"ControlMaster=no"*"-i $HOME/selected"*) exec git upload-pack "$HOME/source";; *) exit 1;; esac"#,
+        );
         let url = "git@forge.test:team/demo";
         assert!(matches!(machine.probe(url), check::Check::Readable { .. }));
         let jobs = Jobs::default();
@@ -228,7 +244,7 @@ case "$*" in *"config --get"*) exit 1;; *--get-url*) for last do :; done; echo "
             machine,
             Arc::new(Events(send)),
             jobs::Plan {
-                path: root.into(),
+                path: parent.clone(),
                 name: "demo".into(),
                 url: url.into(),
                 remote: "git@forge.test/~/team/demo".into(),
@@ -243,12 +259,93 @@ case "$*" in *"config --get"*) exit 1;; *--get-url*) for last do :; done; echo "
                 break;
             }
         }
-        assert!(root.join("demo/.git/config").is_file());
-        assert!(root.join("demo/.git/hooks/post-checkout").is_file());
+        assert!(parent.join("demo/.git/config").is_file());
+        assert!(parent.join("demo/.git/hooks/post-checkout").is_file());
     }
 
     #[test]
-    fn locked_key_and_linked_known_hosts_use_the_configured_ssh() {
+    fn second_round_control_master() {
+        let t = tempfile::tempdir().unwrap();
+        let m = machine(t.path());
+        let git = m
+            .git(
+                t.path(),
+                &m.resolved(t.path(), "git@forge.test:x").ok().unwrap(),
+            )
+            .ok()
+            .unwrap();
+        assert!(git.get_envs().any(|(k, v)| k == "GIT_SSH_COMMAND"
+            && v.unwrap().to_string_lossy().contains("ControlMaster=no")));
+    }
+
+    #[test]
+    fn second_round_shell_expands_options_and_command() {
+        let t = tempfile::tempdir().unwrap();
+        let mut m = machine(t.path());
+        program(
+            t.path(),
+            "wrap",
+            r#"case "$*" in *"-F $HOME/config"*) echo hostname forge.test;; *) exit 1;; esac"#,
+        );
+        m.vars.insert(
+            "GIT_SSH_COMMAND".into(),
+            "~/wrap -F \"$HOME/config\"".into(),
+        );
+        let words = m.ssh_command(t.path()).ok().unwrap();
+        assert!(m.settings(&words, &["forge.test".into()]).is_ok());
+    }
+
+    #[test]
+    fn second_round_folder_settings() {
+        let t = tempfile::tempdir().unwrap();
+        let m = machine(t.path());
+        let parent = t.path().join("work");
+        fs::create_dir(&parent).unwrap();
+        fs::write(
+            t.path().join("config"),
+            "[includeIf \"gitdir:~/work/\"]\n path = ~/included\n",
+        )
+        .unwrap();
+        fs::write(t.path().join("included"),"[core]\n sshCommand = ssh -i selected\n[url \"git@forge.test:\"]\n insteadOf = https://forge.test/\n").unwrap();
+        let m = m.under(parent).unwrap();
+        let stage = m.scratch().unwrap();
+        let endpoint = m
+            .resolved(stage.path(), "https://forge.test/team/demo")
+            .ok()
+            .unwrap();
+        assert!(endpoint.ssh.is_some());
+        assert!(m
+            .git(stage.path(), &endpoint)
+            .ok()
+            .unwrap()
+            .get_envs()
+            .any(|(k, v)| k == "GIT_SSH_COMMAND"
+                && v.unwrap().to_string_lossy().contains("selected")));
+    }
+
+    #[test]
+    fn second_round_linked_private_key() {
+        let t = tempfile::tempdir().unwrap();
+        let m = machine(t.path());
+        let key = m.make_key().unwrap();
+        let path = t.path().join(".ssh/id_ed25519");
+        fs::rename(&path, t.path().join("private")).unwrap();
+        symlink(t.path().join("private"), &path).unwrap();
+        assert_eq!(m.key(), Some(ssh::Key::Ready(key)));
+    }
+
+    #[test]
+    fn second_round_permissions_name_the_file() {
+        let t = tempfile::tempdir().unwrap();
+        let m = machine(t.path());
+        m.make_key().unwrap();
+        let path = t.path().join(".ssh/id_ed25519");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let answer = json!(m.key());
+        assert_eq!(answer["path"], json!(path));
+    }
+    #[test]
+    fn second_round_known_hosts_with_spaces() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let m = machine(root);
@@ -271,13 +368,13 @@ case "$*" in *"config --get"*) exit 1;; *--get-url*) for last do :; done; echo "
         assert!(m.make_key().is_err());
         let stored = root.join("store");
         fs::write(&stored, "previous\n").unwrap();
-        symlink(&stored, dir.join("custom")).unwrap();
+        symlink(&stored, dir.join("my keys")).unwrap();
         program(
             root,
             "ssh",
             r#"
 case "$*" in
-*-G*) echo 'hostname internal';echo "userknownhostsfile $HOME/.ssh/custom";echo 'hostkeyalias alias';exit 0;;
+*-G*) echo 'hostname internal';echo "userknownhostsfile $HOME/.ssh/my keys";echo 'hostkeyalias alias';exit 0;;
 esac
 for arg do
 case "$arg" in
@@ -392,6 +489,7 @@ esac"#,
             if action == "stop" {
                 assert!(!jobs.retire());
                 jobs.stop();
+                jobs.wait();
                 assert!(!jobs.active());
             }
             if action == "cancel" {
@@ -428,4 +526,18 @@ fn review_protects_the_parent() {
     for name in [".git", ".GiT", "git~1", "GIT~1"] {
         assert!(folder_name(name).is_err());
     }
+}
+
+#[test]
+fn second_round_invisible_names() {
+    for name in [".g\u{200c}it", "a\u{feff}b", "a\u{200b}"] {
+        assert!(folder_name(name).is_err());
+    }
+}
+#[test]
+fn second_round_failure_omits_staging_name() {
+    assert_eq!(
+        check::diagnostic("Cloning into 'checkout'...\nfatal: failed"),
+        "fatal: failed"
+    );
 }

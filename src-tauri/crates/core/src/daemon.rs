@@ -828,6 +828,7 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
 
     let why = served.wait_quit();
     served.core.stop_clones();
+    served.core.wait_clones();
     eprintln!("ending: {why:?}");
     served.stop_hosting();
     // The socket goes first, so that a front from now on starts the next
@@ -885,6 +886,7 @@ fn close_relay_sessions_on_signal(served: &Arc<Served>) {
             let (closed, done) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 served.stop_hosting();
+                served.stop_all();
                 let _ = closed.send(());
             });
             if done.recv_timeout(SIGNAL_PATIENCE).is_err() {

@@ -643,6 +643,7 @@ impl Served {
         self.core.sign_in_cancel_all();
         self.core.integrated_stop_all();
         self.core.pty_end_all(crate::daemon::HANGUP_GRACE);
+        self.core.wait_clones();
     }
 
     pub(crate) fn end(&self, why: Quit) {

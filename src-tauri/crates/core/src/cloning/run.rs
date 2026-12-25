@@ -60,6 +60,43 @@ pub enum Failure {
     Refused(String),
 }
 
+// Only the executable boundary matters. Git's shell expands the user's
+// command, including quoted paths, variables and tildes.
+pub struct SshLine(String);
+
+impl SshLine {
+    fn program(&self) -> &str {
+        let mut quote = None;
+        let mut escaped = false;
+        for (i, c) in self.0.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' && quote != Some('\'') {
+                escaped = true;
+            } else if quote == Some(c) {
+                quote = None;
+            } else if quote.is_none() {
+                if c.is_ascii_whitespace() {
+                    return &self.0[..i];
+                }
+                if matches!(c, '\'' | '"') {
+                    quote = Some(c);
+                }
+            }
+        }
+        &self.0
+    }
+
+    pub fn with_options(&self, options: &[&str]) -> String {
+        let program = self.program();
+        format!(
+            "{program} -o ControlMaster=no {}{}",
+            shell_words::join(options.iter().copied()),
+            &self.0[program.len()..]
+        )
+    }
+}
+
 impl Machine {
     pub fn command(&self, program: &str) -> Option<Command> {
         let mut cmd = Command::new(env::find_on_path(&self.vars, program)?);
@@ -74,7 +111,7 @@ impl Machine {
         Some(cmd)
     }
 
-    pub fn ssh_command(&self, dir: &std::path::Path) -> Result<Vec<String>, Failure> {
+    pub fn ssh_command(&self, dir: &std::path::Path) -> Result<SshLine, Failure> {
         let mut config = self.base_git(dir)?;
         config.args(["config", "--get", "core.sshCommand"]);
         let command = self
@@ -82,15 +119,14 @@ impl Machine {
             .get("GIT_SSH_COMMAND")
             .cloned()
             .or_else(|| output(config));
-        let words = match command {
-            Some(line) => shell_words::split(line.trim()).unwrap_or_default(),
-            None => vec![self
-                .vars
+        let line = command.unwrap_or_else(|| {
+            self.vars
                 .get("GIT_SSH")
-                .cloned()
-                .unwrap_or_else(|| "ssh".into())],
-        };
-        if words.is_empty()
+                .map(|path| shell_words::quote(path).into_owned())
+                .unwrap_or_else(|| "ssh".into())
+        });
+        let line = line.trim_start().trim_end_matches(['\r', '\n']);
+        if line.is_empty()
             || self
                 .vars
                 .get("GIT_SSH_VARIANT")
@@ -98,18 +134,18 @@ impl Machine {
         {
             return Err(Failure::Refused("Cloning requires OpenSSH".into()));
         }
-        Ok(words)
+        Ok(SshLine(line.into()))
     }
 
     pub fn git(&self, dir: &std::path::Path, endpoint: &Endpoint) -> Result<Command, Failure> {
         let mut cmd = self.base_git(dir)?;
-        let mut words = match self.ssh_command(dir) {
+        let words = match self.ssh_command(dir) {
             Ok(words) => words,
-            Err(_) if endpoint.ssh.is_none() => vec!["ssh".into()],
+            Err(_) if endpoint.ssh.is_none() => SshLine("ssh".into()),
             Err(e) => return Err(e),
         };
         if let Some(target) = &endpoint.ssh {
-            let program = std::path::Path::new(&words[0])
+            let program = std::path::Path::new(words.program())
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or_default();
@@ -117,10 +153,9 @@ impl Machine {
                 self.settings(&words, target).map_err(Failure::Refused)?;
             }
         }
-        let program = words.remove(0);
-        let mut ssh = vec![program];
-        ssh.extend(
-            [
+        cmd.env(
+            "GIT_SSH_COMMAND",
+            words.with_options(&[
                 "-v",
                 "-o",
                 "BatchMode=yes",
@@ -134,11 +169,8 @@ impl Machine {
                 "ConnectTimeout=8",
                 "-o",
                 "FingerprintHash=sha256",
-            ]
-            .map(String::from),
+            ]),
         );
-        ssh.extend(words);
-        cmd.env("GIT_SSH_COMMAND", shell_words::join(ssh));
         Ok(cmd)
     }
 
@@ -236,17 +268,16 @@ pub fn run(
     let mut done = None;
     let mut eof = false;
     loop {
-        if started.elapsed() >= limit || !progress(None) {
-            if done.is_none() {
-                tree.finish();
-            }
+        if done.is_none() && (started.elapsed() >= limit || !progress(None)) {
+            tree.finish();
             return Err(Failure::Timeout);
         }
         if done.is_none() && tree.ended() {
-            done = Some(tree.finish())
+            done = Some((tree.finish(), Instant::now()))
         }
-        if eof {
-            if let Some(ok) = done {
+        // A descendant can inherit the pipe after Git has returned.
+        if let Some((ok, ended)) = done {
+            if eof || ended.elapsed() >= Duration::from_millis(200) {
                 errors.push_str(&String::from_utf8_lossy(&line));
                 return if ok {
                     Ok(())
@@ -254,6 +285,8 @@ pub fn run(
                     Err(Failure::Refused(errors))
                 };
             }
+        }
+        if eof {
             std::thread::sleep(Duration::from_millis(25));
             continue;
         }

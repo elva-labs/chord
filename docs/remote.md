@@ -464,7 +464,8 @@ A desktop looks for `cloneRepository` in the greeting's `can`. Without it
 the machine can still open folders. The desktop uses `clone_repository`
 here and over the relay, with an `op` that names the work. Over the relay,
 both project creation and cloning require a computer in the host's
-verified device list. Both reject `.git` and `git~1` in any letter case.
+verified device list. Both reject invisible formatting characters in folder
+names and reserve `.git` and `git~1` in any letter case.
 Git and SSH run on the machine that will hold the
 checkout, with its login environment and SSH agent.
 
@@ -488,9 +489,13 @@ has no record of a copy there. It does not search the disk.
   forge's fingerprints. Even a match needs approval. `trust` checks again
   and adds only the matching key to the user's known hosts. A changed
   key stops the check.
+- `check` and `trust` take an optional parent folder in `path`. Pass the
+  same parent to both so Git applies the folder's SSH command and URL
+  rewrites as it does for the clone. SSH can reuse a shared connection.
 - `publicKey` gives a public key from the agent or a usable default
   identity, including its comment. A locked identity gives a `locked`
-  answer with the public key when available. With no identity, `makeKey`
+  answer with the public key when available. On Unix, `permissions` gives
+  the path of a private key that other users can access. With no identity, `makeKey`
   creates an Ed25519 pair without a passphrase. The private key stays on that machine.
 - `target` checks the named folder under the chosen parent. It can be
   absent, the same repository or something else. `start` takes the

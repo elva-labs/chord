@@ -48,6 +48,7 @@ pub fn diagnostic(stderr: &str) -> String {
         .lines()
         .filter(|s| {
             ![
+                "Cloning into 'checkout'...",
                 "debug1:",
                 "debug2:",
                 "debug3:",
@@ -113,7 +114,9 @@ fn classify(host: &str, url: &str, raw: &str, ssh: bool) -> Check {
 impl Machine {
     pub fn probe(&self, url: &str) -> Check {
         let result = (|| {
-            let tmp = tempfile::tempdir().map_err(|e| Failure::Refused(e.to_string()))?;
+            let tmp = self
+                .scratch()
+                .map_err(|e| Failure::Refused(e.to_string()))?;
             let effective = self.resolved(tmp.path(), url)?;
             let mut cmd = self.git(tmp.path(), &effective)?;
             cmd.args(["ls-remote", "--", url]);

@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 pub struct Plan {
@@ -52,6 +52,7 @@ impl Job {
 
 type Shared = Arc<Mutex<Job>>;
 pub(crate) struct Jobs {
+    deadline: Arc<OnceLock<Instant>>,
     entries: Mutex<Vec<Shared>>,
     workers: Mutex<Option<Vec<std::thread::JoinHandle<()>>>>,
 }
@@ -59,6 +60,9 @@ pub(crate) struct Jobs {
 impl crate::Core {
     pub fn cloning(&self) -> bool {
         self.clones.active()
+    }
+    pub fn wait_clones(&self) {
+        self.clones.wait()
     }
     pub fn stop_clones(&self) {
         self.clones.stop()
@@ -68,6 +72,7 @@ impl crate::Core {
 impl Default for Jobs {
     fn default() -> Self {
         Self {
+            deadline: Arc::default(),
             entries: Mutex::default(),
             workers: Mutex::new(Some(Vec::new())),
         }
@@ -103,6 +108,7 @@ impl Jobs {
                 continue;
             }
             let Ok((mut job, stage)) = serde_json::from_reader::<_, (Job, PathBuf)>(&file) else {
+                let _ = std::fs::remove_file(entry.path());
                 continue;
             };
             job.state = State::Failed;
@@ -118,7 +124,7 @@ impl Jobs {
 
     pub fn retire(&self) -> bool {
         let mut workers = self.workers.lock().unwrap();
-        if self.active() {
+        if workers.iter().flatten().any(|w| !w.is_finished()) {
             return false;
         }
         *workers = None;
@@ -126,24 +132,28 @@ impl Jobs {
     }
 
     pub(super) fn stop(&self) {
-        let mut workers = self.workers.lock().unwrap();
-        for entry in self.entries.lock().unwrap().iter() {
-            let mut j = entry.lock().unwrap();
-            if j.active() {
-                j.state = State::Cancelling;
+        self.deadline
+            .get_or_init(|| Instant::now() + Duration::from_secs(15));
+    }
+
+    pub(super) fn wait(&self) {
+        let Some(deadline) = self.deadline.get() else {
+            return;
+        };
+        while self.active() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
             }
-        }
-        for thread in workers.take().unwrap_or_default() {
-            let _ = thread.join();
+            std::thread::sleep(left.min(Duration::from_millis(20)));
         }
     }
 
     pub fn active(&self) -> bool {
-        self.entries
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|j| j.lock().unwrap().active())
+        !self
+            .workers
+            .try_lock()
+            .is_ok_and(|workers| workers.iter().flatten().all(|w| w.is_finished()))
     }
     pub fn list(&self) -> Value {
         Value::Array(
@@ -174,6 +184,10 @@ impl Jobs {
         plan: Plan,
     ) -> Result<Value, String> {
         let mut guard = self.workers.lock().unwrap();
+        let deadline = self.deadline.clone();
+        if deadline.get().is_some() {
+            return Err("Core is exiting".into());
+        }
         let workers = guard.as_mut().ok_or("Core is exiting")?;
         workers.retain(|w| !w.is_finished());
         let path = plan.path.join(&plan.name);
@@ -206,10 +220,10 @@ impl Jobs {
         let worker = job.clone();
         let thread = std::thread::Builder::new()
             .spawn(move || {
-                let result = plan.execute(machine, &worker, &sink);
+                let result = plan.execute(machine, &worker, &sink, &deadline);
                 let final_job = {
                     let mut j = worker.lock().unwrap();
-                    if j.state == State::Cancelling {
+                    if j.state == State::Cancelling || (j.active() && deadline.get().is_some()) {
                         j.state = State::Cancelled
                     } else if let Err(e) = result {
                         j.message = Some(e);
@@ -239,7 +253,13 @@ fn failure(e: Failure) -> String {
 }
 
 impl Plan {
-    fn execute(self, machine: Machine, job: &Shared, sink: &Arc<dyn Sink>) -> Result<(), String> {
+    fn execute(
+        self,
+        machine: Machine,
+        job: &Shared,
+        sink: &Arc<dyn Sink>,
+        deadline: &OnceLock<Instant>,
+    ) -> Result<(), String> {
         let parent = Directory::root(&self.path).map_err(message)?;
         let stage = tempfile::Builder::new()
             .prefix(".chord-cloning-")
@@ -261,6 +281,7 @@ impl Plan {
         // The parent and staging directories stay open through the exclusive
         // rename. Cleanup checks the staging identity even after a failure.
         let result = (|| {
+            super::repository_context(&path).map_err(message)?;
             let endpoint = machine.resolved(&path, &self.url).map_err(failure)?;
             let mut cmd = machine.git(&path, &endpoint).map_err(failure)?;
             cmd.args([
@@ -273,7 +294,7 @@ impl Plan {
             ]);
             run::run(cmd, Duration::from_secs(86400), |percent| {
                 let mut j = job.lock().unwrap();
-                if j.state != State::Running {
+                if j.state != State::Running || deadline.get().is_some() {
                     return false;
                 }
                 if let Some(p) = percent.filter(|p| *p > j.percent) {
@@ -295,7 +316,7 @@ impl Plan {
                 drop(checkout)
             }
             let mut j = job.lock().unwrap();
-            if j.state == State::Running {
+            if j.state == State::Running && deadline.get().is_none() {
                 parent
                     .install_project(&source, &self.name)
                     .map_err(message)?;
@@ -348,4 +369,50 @@ fn recovery_skips_locked_records_and_reports_interrupted_work() {
         .as_str()
         .unwrap()
         .contains("scratch-stage"));
+}
+
+#[test]
+fn second_round_bad_record() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = records(t.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("running-malformed");
+    std::fs::write(&path, "{").unwrap();
+    Jobs::recover(Some(t.path()));
+    assert!(!path.exists());
+}
+
+#[test]
+fn second_round_exit_signals_before_waiting() {
+    let jobs = Arc::new(Jobs::default());
+    let (release, hold) = std::sync::mpsc::channel();
+    jobs.workers
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .push(std::thread::spawn(move || {
+            let _ = hold.recv();
+        }));
+    let other = jobs.clone();
+    let (done, receive) = std::sync::mpsc::channel();
+    let caller = std::thread::spawn(move || {
+        other.stop();
+        let _ = done.send(());
+    });
+    let result = receive.recv_timeout(Duration::from_secs(5));
+    release.send(()).unwrap();
+    caller.join().unwrap();
+    assert!(result.is_ok());
+}
+
+#[test]
+fn exit_does_not_restart_the_deadline_or_block_on_workers() {
+    let jobs = Jobs::default();
+    let expired = Instant::now();
+    jobs.deadline.set(expired).unwrap();
+    let _held = jobs.workers.lock().unwrap();
+    jobs.stop();
+    jobs.wait();
+    assert_eq!(jobs.deadline.get(), Some(&expired));
 }

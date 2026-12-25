@@ -5706,13 +5706,13 @@ export interface Core {
   cloneAvailable(machine: string): Promise<{ supported: boolean; version: string | null }>;
   cloneKnown(machine: string, open: CloneSource[]): Promise<CloneCandidate[]>;
   cloneParse(machine: string, address: string): Promise<CloneAddress>;
-  cloneCheck(machine: string, address: string | ProjectIdentity): Promise<CloneCheck>;
-  cloneTrust(machine: string, key: CloneServerKey): Promise<void>;
+  cloneCheck(machine: string, address: string | ProjectIdentity, parent?: string): Promise<CloneCheck>;
+  cloneTrust(machine: string, key: CloneServerKey, parent?: string): Promise<void>;
   cloneTarget(parent: string, name: string, url: string): Promise<CloneTarget>;
   cloneStart(parent: string, name: string, url: string, subpath?: string | null): Promise<CloneJob>;
   cloneJobs(machine: string): Promise<CloneJob[]>;
   cloneCancel(machine: string, id: string): Promise<CloneJob>;
-  clonePublicKey(machine: string): Promise<string | null | { state: "locked"; publicKey: string | null }>;
+  clonePublicKey(machine: string): Promise<string | null | { state: "locked"; publicKey: string | null } | { state: "permissions"; path: string }>;
   cloneMakeKey(machine: string): Promise<string>;
   onCloneProgress(handler: (job: CloneJob) => void): Promise<() => void>;
 

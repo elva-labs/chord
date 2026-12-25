@@ -98,6 +98,7 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
                 stopping.stop_clones();
                 stopping.sign_in_cancel_all();
                 stopping.integrated_stop_all();
+                stopping.wait_clones();
             },
             {
                 let app = app.clone();

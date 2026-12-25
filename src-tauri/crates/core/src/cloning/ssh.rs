@@ -1,4 +1,7 @@
-use super::{run::output, Machine};
+use super::{
+    run::{output, SshLine},
+    Machine,
+};
 use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
     Engine,
@@ -175,6 +178,17 @@ fn setting<'a>(config: &'a str, key: &str) -> Option<&'a str> {
         .find(|(k, _)| *k == key)
         .map(|(_, v)| v.trim())
 }
+// OpenSSH prints a space-separated list without quoting paths.
+fn first_host_file(list: &str) -> &str {
+    for (i, _) in list.match_indices(' ') {
+        let next = &list[i + 1..];
+        if next.starts_with("~/") || std::path::Path::new(next).is_absolute() {
+            return &list[..i];
+        }
+    }
+    list
+}
+
 fn jump_target(config: &str) -> Option<Vec<String>> {
     let jump = setting(config, "proxyjump")?.split(',').next()?;
     if jump == "none" || jump.starts_with('-') {
@@ -187,6 +201,11 @@ fn jump_target(config: &str) -> Option<Vec<String>> {
 #[serde(untagged)]
 pub enum Key {
     Ready(String),
+    #[cfg(unix)]
+    Permissions {
+        state: &'static str,
+        path: PathBuf,
+    },
     Locked {
         state: &'static str,
         #[serde(rename = "publicKey")]
@@ -218,16 +237,34 @@ impl Machine {
 
     fn ssh_run(
         &self,
-        words: &[String],
+        words: &SshLine,
         opts: &[&str],
         target: &[String],
     ) -> Result<std::process::Command, String> {
-        let mut cmd = self.command(&words[0]).ok_or("Cloning requires OpenSSH")?;
-        cmd.args(opts).args(&words[1..]).args(target);
+        #[cfg(not(windows))]
+        let shell = "/bin/sh";
+        #[cfg(windows)]
+        let shell_path = {
+            let mut git = self.command("git").ok_or("Git is unavailable")?;
+            git.arg("--exec-path");
+            let path = output(git).ok_or("Git installation is unavailable")?;
+            std::path::Path::new(path.trim())
+                .ancestors()
+                .map(|base| base.join("usr/bin/sh.exe"))
+                .find(|path| path.is_file())
+                .ok_or("Git shell is unavailable")?
+        };
+        #[cfg(windows)]
+        let shell = shell_path.to_str().ok_or("Invalid Git shell path")?;
+        let mut cmd = self.command(shell).ok_or("Git shell is unavailable")?;
+        cmd.arg("-c")
+            .arg(format!(r#"{} "$@""#, words.with_options(opts)))
+            .arg("ssh")
+            .args(target);
         Ok(cmd)
     }
 
-    pub fn settings(&self, words: &[String], target: &[String]) -> Result<String, String> {
+    pub fn settings(&self, words: &SshLine, target: &[String]) -> Result<String, String> {
         output(self.ssh_run(words, &["-G"], target)?)
             .filter(|s| setting(s, "hostname").is_some())
             .ok_or_else(|| "Cloning requires an OpenSSH-compatible command".into())
@@ -235,7 +272,7 @@ impl Machine {
 
     // ProxyJump starts another SSH client. Ask that client for a strict
     // diagnostic when the outer one only reports a verification failure.
-    pub fn jump_key(&self, words: &[String], target: &[String]) -> Option<Unknown> {
+    pub fn jump_key(&self, words: &SshLine, target: &[String]) -> Option<Unknown> {
         let config = self.settings(words, target).ok()?;
         let jump = jump_target(&config)?;
         let cmd = self
@@ -267,7 +304,7 @@ impl Machine {
     }
 
     pub fn trust(&self, url: &str, key: Unknown) -> Result<(), String> {
-        let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let tmp = self.scratch().map_err(|e| e.to_string())?;
         let dir = tmp.path();
         let mut target = self
             .resolved(dir, url)
@@ -286,10 +323,13 @@ impl Machine {
             }
         }
         let name = setting(&config, "userknownhostsfile")
-            .and_then(|s| s.split_whitespace().next())
+            .map(first_host_file)
             .filter(|s| *s != "none")
             .ok_or("No SSH known hosts file configured")?;
-        let path = if let Some(rest) = name.strip_prefix("~/") {
+        let default = self.home.join(".ssh").join("known_hosts");
+        let path = if name == "~/.ssh/known_hosts" || std::path::Path::new(name) == default {
+            default
+        } else if let Some(rest) = name.strip_prefix("~/") {
             self.home.join(rest)
         } else {
             PathBuf::from(name)
@@ -354,9 +394,25 @@ impl Machine {
         if path.metadata().is_ok_and(|m| !m.is_file()) {
             return Err("Expected a regular known hosts file".into());
         }
-        opts.open(path)
+        opts.open(&path)
             .and_then(|mut f| f.write_all(format!("\n{line}\n").as_bytes()))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        let lookup = if key.port == 22 {
+            key.host
+        } else {
+            format!("[{}]:{}", key.host, key.port)
+        };
+        let mut verify = self
+            .command("ssh-keygen")
+            .ok_or("ssh-keygen is unavailable")?;
+        verify.arg("-F").arg(lookup).arg("-f").arg(&path);
+        if !output(verify).is_some_and(|s| s.lines().any(|entry| entry == line)) {
+            return Err(format!(
+                "Could not verify the server key in {}",
+                path.display()
+            ));
+        }
+        Ok(())
     }
 
     pub fn key(&self) -> Option<Key> {
@@ -379,8 +435,22 @@ impl Machine {
             "id_ecdsa_sk",
         ] {
             let path = self.home.join(".ssh").join(name);
-            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            let Ok(metadata) = path.metadata() else {
                 continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o077 != 0 {
+                    locked.get_or_insert(Key::Permissions {
+                        state: "permissions",
+                        path,
+                    });
+                    continue;
+                }
             }
             let public_key = fs::read_to_string(path.with_extension("pub"))
                 .ok()
@@ -405,6 +475,10 @@ impl Machine {
     pub fn make_key(&self) -> Result<String, String> {
         match self.key() {
             Some(Key::Ready(key)) => return Ok(key),
+            #[cfg(unix)]
+            Some(Key::Permissions { path, .. }) => {
+                return Err(format!("Permissions are too open on {}", path.display()))
+            }
             Some(Key::Locked { .. }) => {
                 return Err("Unlock the existing SSH key in the agent".into())
             }

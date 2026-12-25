@@ -101,6 +101,11 @@ pub(crate) fn folder_name(name: &str) -> Result<(), String> {
     if matches!(name, "." | "..") || name.contains(['/', '\\']) {
         return Err("A folder name can't contain / or \\, or be . or ..".into());
     }
+    use icu_properties::{props::DefaultIgnorableCodePoint, CodePointSetData};
+    let ignored = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    if name.chars().any(|c| ignored.contains(c)) {
+        return Err("A folder name can't contain invisible characters.".into());
+    }
     if name.chars().any(char::is_control) {
         return Err("A folder name can't contain control characters.".into());
     }

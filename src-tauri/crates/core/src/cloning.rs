@@ -17,8 +17,40 @@ use std::{
 };
 
 struct Machine {
+    parent: Option<PathBuf>,
     home: PathBuf,
     vars: HashMap<String, String>,
+}
+
+impl Machine {
+    fn under(mut self, parent: PathBuf) -> Result<Self, String> {
+        if !parent.as_os_str().is_empty() {
+            if !parent.is_absolute() {
+                return Err("Expected an absolute parent folder".into());
+            }
+            self.parent = Some(parent);
+        }
+        Ok(self)
+    }
+
+    fn scratch(&self) -> std::io::Result<tempfile::TempDir> {
+        let dir = match &self.parent {
+            Some(parent) => tempfile::tempdir_in(parent)?,
+            None => tempfile::tempdir()?,
+        };
+        repository_context(dir.path())?;
+        Ok(dir)
+    }
+}
+
+// Git discovers conditional gitdir includes only in a repository.
+// These markers live in private scratch space outside the checkout.
+fn repository_context(dir: &Path) -> std::io::Result<()> {
+    let git = dir.join(".git");
+    std::fs::create_dir(&git)?;
+    std::fs::create_dir(git.join("objects"))?;
+    std::fs::create_dir(git.join("refs"))?;
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n")
 }
 
 use crate::project::folder_name;
@@ -31,9 +63,13 @@ enum Request {
         address: String,
     },
     Check {
+        #[serde(default)]
+        path: PathBuf,
         address: Input,
     },
     Trust {
+        #[serde(default)]
+        path: PathBuf,
         url: String,
         host: String,
         port: u16,
@@ -101,17 +137,21 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
     let machine = || {
         let home = core.home().ok_or("No home directory")?.to_owned();
         let vars = env::environment().vars.clone();
-        Ok::<_, String>(Machine { home, vars })
+        Ok::<_, String>(Machine {
+            home,
+            vars,
+            parent: None,
+        })
     };
     Ok(match op {
         Request::Inventory => json!(projects::inventory(core)),
         Request::Parse { address } => json!(address::parse(&address)?),
-        Request::Check { address } => {
+        Request::Check { address, path } => {
             let address = match address {
                 Input::Address(raw) => address::parse(&raw)?,
                 Input::Known(id) => address::known(id.remote())?,
             };
-            let answer = machine()?.check(address);
+            let answer = machine()?.under(path)?.check(address);
             if let check::Check::UnknownKey {
                 url,
                 host,
@@ -125,6 +165,7 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
             json!(answer)
         }
         Request::Trust {
+            path,
             url,
             host,
             port,
@@ -134,7 +175,7 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
             if !core.clone_keys.take(&url, &host, port, &fingerprint) {
                 return Err("Check this server key again before trusting it".into());
             }
-            let machine = machine()?;
+            let machine = machine()?.under(path)?;
             match machine.probe(&url) {
                 check::Check::UnknownKey {
                     host: h,

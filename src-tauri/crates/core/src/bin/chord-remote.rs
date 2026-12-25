@@ -176,6 +176,7 @@ fn stop_all(core: &Core) {
         core.stop_clones();
         core.sign_in_cancel_all();
         core.integrated_stop_all();
+        core.wait_clones();
     });
 }
 
