@@ -16,10 +16,17 @@ export const screen = $state<{ insets: Insets; dark: boolean }>({ insets: NO_INS
 
 const SIDES = ["top", "right", "bottom", "left"] as const;
 
+let strip = 0;
+
+export function showStrip(shown: boolean) {
+  strip = shown ? 40 : 0;
+  document.documentElement.style.setProperty("--inset-top", (screen.insets.top + strip) + "px");
+}
+
 function stamp(insets: Insets) {
   screen.insets = insets;
   const style = document.documentElement.style;
-  for (const side of SIDES) style.setProperty(`--inset-${side}`, `${insets[side]}px`);
+  for (const side of SIDES) style.setProperty(`--inset-${side}`, `${insets[side] + (side === "top" ? strip : 0)}px`);
   style.setProperty("--inset-keyboard", `${insets.keyboard ?? 0}px`);
 }
 

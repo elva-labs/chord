@@ -4,13 +4,34 @@
 
 The Android app is a preview, distributed as an APK on each
 [beta release](https://github.com/elva-labs/chord/releases). It needs an
-arm64 phone running Android 11 or later and a screen lock using a PIN,
-password or pattern. There is no Play Store or iOS download.
+arm64 phone running Android 11 or later. Pairing needs a screen lock
+using a PIN, password or pattern. There is no Play Store or iOS download.
 
 Pair the phone from the desktop's Add a phone code, using the camera or
 by typing the code. It lists and follows sessions on connected machines
 and sends messages and images, answers questions and permissions, and
 stops a turn. Agents run on those machines.
+
+## Try the demo
+
+Before pairing, choose **Try the demo, no computer needed** on the first
+screen. The same button appears when Chord asks for a screen lock or
+passcode. Without one, Chord cannot check pairing and only the demo
+opens. Setting a lock ends that visit. After unlocking, a paired phone
+shows its own sessions and an unpaired phone shows the pairing screen.
+
+The demo runs offline on Android and iPhone. **Sample computer** has five
+sessions across two projects. Answer the question in **Add a dark theme**,
+allow or refuse the request in **Update the packages**, or stop the work
+in **Make the start page faster**. Replies are prepared. No agent reads
+the messages. Words and attached images stay on the phone. The demo
+opens no links and asks for no permissions. Copy uses the phone’s clipboard.
+
+The strip above each screen says **Demo**. Choose **Leave**, go back
+from the sessions list or choose **Pair your computer** in Settings to
+return to the first screen. Leaving discards the sample conversations,
+drafts, images and list choices. Each visit starts with the same sample.
+A visit started with a screen lock continues after locking and unlocking.
 
 ## Install
 

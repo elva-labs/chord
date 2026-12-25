@@ -1,3 +1,4 @@
+import { demo } from "./demo/demo.svelte";
 /**
  * The phone's sessions list: the list the app's Rust makes, and how the
  * screen draws it.
@@ -20,7 +21,7 @@
  * starts too, until the machine is seen online again. While the relay is
  * not connected one line at the top says so in place of every machine's.
  *
- * The view and the cards put away are kept in the page's storage.
+ * Outside the demo the page stores the view and the cards put away.
  */
 
 import { splitEarlier } from "$lib/sessionFold";
@@ -59,6 +60,7 @@ export const INACTIVE_AFTER = 7 * 86_400_000;
 /** Reads the view and the cards put away as the last run left them. A
     value of a shape this version does not know is passed over. */
 export function loadView() {
+  if (demo()) return;
   const kept = read(VIEW_KEY);
   if (kept.group === "needs" || kept.group === "project") view.group = kept.group;
   if (kept.order === "used" || kept.order === "name") view.order = kept.order;
@@ -77,6 +79,7 @@ function read(key: string): Record<string, unknown> {
 }
 
 function keep(key: string, value: unknown) {
+  if (demo()) return;
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
@@ -451,7 +454,17 @@ export function putAway(away: Away) {
   keep(PUT_AWAY_KEY, view.putAway);
 }
 
-/** Test seam. */
+let savedView: typeof view | undefined;
+
+export function switchList(sample: boolean) {
+  if (sample) savedView = $state.snapshot(view);
+  resetSessions();
+  if (!sample && savedView) {
+    Object.assign(view, savedView);
+    savedView = undefined;
+  }
+}
+
 export function resetSessions() {
   display.clear();
   following.list = null;

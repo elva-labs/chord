@@ -1,18 +1,17 @@
 <script lang="ts">
   /**
    * The first screen of a phone in no account: the mark, what the app is
-   * for, the three steps of adding the phone from a desktop, and the two
-   * ways in at the foot, scanning the desktop's code or typing the short
-   * code under it. Why the last pairing ended, or why the phone left its
-   * account, is said above them. A build that does not talk to the
-   * production account service says so at the foot; one that talks to
-   * none cannot pair.
+   * for, the three steps of adding the phone from a desktop, and buttons
+   * to scan, type the pairing code or try the demo. The reason a pairing
+   * ended or the phone left its account appears above the buttons.
+   * Development builds say so at the foot. A build without
+   * an account service cannot pair.
    */
   import BladeMark from "$lib/components/BladeMark.svelte";
   import Page from "./Page.svelte";
   import "../pairing/pairing.css";
   import { phone } from "../phone";
-  import { endedWords, pairing, scanCode, typeCode } from "../pairing.svelte";
+  import { endedWords, pairing, scanCode, startDemo, typeCode } from "../pairing.svelte";
   import { account, stageWords } from "../stage.svelte";
 
   const stage = $derived(stageWords(account.stage));
@@ -47,7 +46,8 @@
       </svg>
       Scan the code
     </button>
-    <button class="pair-btn" data-testid="type-code" disabled={closed} onclick={typeCode}>Type the pairing code</button>
+    <button class="pair-btn" data-testid="type-code" disabled={closed || pairing.entering} onclick={typeCode}>Type the pairing code</button>
+    <button class="pair-btn quiet" data-testid="try-demo" disabled={pairing.entering || pairing.scanning} onclick={startDemo}>Try the demo, no computer needed</button>
   </div>
   {#if stage}
     <p class="stage" data-testid="welcome-stage">{stage}</p>

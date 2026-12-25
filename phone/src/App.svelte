@@ -11,6 +11,11 @@
   import "$lib/styles/looks.css";
   import "$lib/styles/background.css";
   import "./app.css";
+  import { demo, strip, visit } from "./demo/demo.svelte";
+  import DemoSettings from "./demo/DemoSettings.svelte";
+  import Strip from "./demo/Strip.svelte";
+  import PushedBar from "./pairing/PushedBar.svelte";
+  import { offers } from "./platform";
   import { followAppearance } from "./appearance.svelte";
 
   import { onMount, untrack } from "svelte";
@@ -30,11 +35,11 @@
   import Unavailable from "./pages/Unavailable.svelte";
   import Welcome from "./pages/Welcome.svelte";
   import { followGate, lock } from "./gate.svelte";
-  import { followPairing, pairing } from "./pairing.svelte";
+  import { endDemo, followPairing, pairing } from "./pairing.svelte";
   import { phone } from "./phone";
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
-  import { current, followHistory } from "./route.svelte";
-  import { followScreen } from "./screen.svelte";
+  import { current, followHistory, route } from "./route.svelte";
+  import { followScreen, showStrip } from "./screen.svelte";
   import { accountCopy, followSettings, forgetSettings } from "./settings.svelte";
   import { display, followSessions, following } from "./sessions.svelte";
   import { loadStage } from "./stage.svelte";
@@ -45,7 +50,16 @@
     return () => stops.forEach((stop) => stop());
   });
 
-  const open = $derived(lock.state === "open");
+  const sample = $derived(demo() !== null);
+  const open = $derived(lock.state === "open" || (sample && lock.state === "no-screen-lock"));
+
+  $effect(() => {
+    showStrip(sample);
+  });
+
+  $effect(() => {
+    if (sample && (route.stack.length === 1 || (visit.withoutLock && lock.state !== "no-screen-lock"))) untrack(endDemo);
+  });
 
   // What the app says is asked for only once it is open; until then Rust
   // refuses it, and tells no sessions list or pairing. Each time it opens
@@ -60,7 +74,7 @@
     };
     resume();
     document.addEventListener("visibilitychange", resume);
-    void loadStage(phone());
+    if (!sample) void loadStage(phone());
     const unfollowPairing = followPairing(phone());
     const controller = new AbortController();
     let stop = () => {};
@@ -100,7 +114,7 @@
     }
   });
   $effect(()=>{
-    if(open && paired.state==="paired" && follows && !asking)return untrack(()=>followNotices(phone()));
+    if(!sample && open && paired.state==="paired" && follows && !asking)return untrack(()=>followNotices(phone()));
   });
   const top = $derived(current());
 
@@ -113,12 +127,17 @@
   // Nothing of a conversation, nor what was written to one, is kept once
   // the phone has no screen lock or follows no account.
   $effect(() => {
+    if (sample) return;
     if (lock.state !== "no-screen-lock" && (following.list === null || follows)) return;
     closeTalk();
     clearOutboxes();
     forgetSettings();
   });
 </script>
+
+{#if sample && !strip.inDialog}
+  <Strip leave={endDemo} />
+{/if}
 
 {#if open && asking}
   <Page testid="starting">{outgoing.error ?? ""}</Page>
@@ -139,7 +158,13 @@
 {:else if open && top.screen === "notifications"}
   <Notifications />
 {:else if open && top.screen === "settings"}
-  <Settings />
+  {#if sample}
+    <DemoSettings notifications={offers().notifications} leave={endDemo}>
+      {#snippet bar()}<PushedBar title="Settings" />{/snippet}
+    </DemoSettings>
+  {:else}
+    <Settings />
+  {/if}
 {:else if open && top.screen === "session"}
   {#key JSON.stringify([top.machine, top.token])}
     <Conversation notice={top.notice} machine={top.machine} token={top.token} unsent={top.unsent} />

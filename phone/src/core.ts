@@ -1,3 +1,4 @@
+import { demo } from "./demo/demo.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import type { Core as DesktopCore } from "$lib/coreTypes";
 import { accountPhone, phone } from "./phone";
@@ -54,7 +55,6 @@ declare global {
 
 export function core(): Core {
   if (typeof window === "undefined") return detachedCore;
-  if (window.__CHORD_PHONE_CORE__) return window.__CHORD_PHONE_CORE__;
-  if (window.__TAURI_INTERNALS__) return tauriCore;
-  return detachedCore;
+  const device = window.__CHORD_PHONE_CORE__ ?? (window.__TAURI_INTERNALS__ ? tauriCore : detachedCore);
+  return demo() ? { ...detachedCore, copyText: text => device.copyText(text) } : device;
 }

@@ -1,6 +1,6 @@
 /**
- * The phone's back stack: the sessions list at its root, or Welcome while
- * the phone is in no account, and what is pushed over it. Each push is an entry of the page's history, so the
+ * The root shows the account's sessions or Welcome. The demo pushes its
+ * own list above the root. Each push is an entry of the page's history, so the
  * system's back gesture, which goes back in the WebView's history, pops
  * it, as the arrow in a pushed screen's top bar does. What covers a
  * screen for a while, as a sheet does, is an entry too, which goes back to
@@ -43,7 +43,22 @@ export function home() {
   const steps = 1 - route.stack.length - covers.filter((cover) => cover.pushed).length;
   covers = [];
   route.stack.length = 1;
+  returning = true;
   history.go(steps);
+}
+
+/** A cover can still be going back when the lock screen replaces its page.
+    Finish that traversal before going home, then push only at the root. */
+let returning = false;
+let atRoot: (() => void) | null = null;
+
+export function whenHome(open: () => void) {
+  if (leaving || route.stack.length > 1 || returning) {
+    atRoot = open;
+    if (!leaving) home();
+    return;
+  }
+  open();
 }
 
 /** Goes back one screen, as the system's back does. */
@@ -89,6 +104,13 @@ export function covered(close: () => void): () => void {
   };
 }
 
+function finishHome() {
+  returning = false;
+  const open = atRoot;
+  atRoot = null;
+  open?.();
+}
+
 /** Follows the history's back and forward until the returned function is
     called. */
 export function followHistory(): () => void {
@@ -101,7 +123,9 @@ export function followHistory(): () => void {
       }
       leaving = false;
       if (afterCover) { afterCover = false; back(); return; }
-      pushCovers();
+      if (atRoot && route.stack.length > 1) home();
+      else if (!atRoot) pushCovers();
+      if (atRoot && !event.state?.depth) finishHome();
       return;
     }
     const depth: number = event.state?.depth ?? 0;
@@ -112,6 +136,7 @@ export function followHistory(): () => void {
     const over = depth + 1 - route.stack.length;
     if (over > 0) history.go(-over);
     else route.stack.length = depth + 1;
+    if (depth === 0) finishHome();
   };
   window.addEventListener("popstate", popped);
   return () => window.removeEventListener("popstate", popped);
@@ -119,6 +144,8 @@ export function followHistory(): () => void {
 
 /** Test seam. */
 export function resetRoute() {
+  returning = false;
+  atRoot = null;
   covers = [];
   leaving = false;
   owed = 0;
