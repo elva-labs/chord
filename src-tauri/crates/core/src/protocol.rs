@@ -1769,6 +1769,8 @@ fn run(
         "sessions_held" => {
             let rows = core.sessions_held();
             let rows = if params["phoneList"] == true {
+                let chats = core.home().map(crate::chats::path);
+                let rows = crate::sessions_held::for_phone(&rows, chats.as_deref());
                 json!(rows.iter().map(phone_row).collect::<Vec<_>>())
             } else {
                 json!(rows)

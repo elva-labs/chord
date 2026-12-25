@@ -72,6 +72,9 @@ impl Host {
                 .map(|r| r.session.token.clone())
                 .unwrap_or_else(|| parent.to_string())
         });
+        if Path::new(project) == self.chats {
+            self.chat_tokens.lock().unwrap().insert(token.into());
+        }
         let session = Session {
             token: token.into(),
             project: project.into(),
@@ -267,6 +270,31 @@ impl Host {
 
     fn prune(&self, rows: &[HeldRow]) -> Result<()> {
         let runs = self.runs.lock().unwrap();
+        let chats: std::collections::HashSet<_> = rows
+            .iter()
+            .filter(|row| Path::new(&row.project) == self.chats)
+            .map(|row| row.token.clone())
+            .chain(
+                runs.values()
+                    .filter(|r| Path::new(&r.session.project) == self.chats)
+                    .map(|r| r.session.token.clone()),
+            )
+            .collect();
+        // An older host may have queued a create. Retire that event before
+        // delivery starts, without changing the desktop's outstanding wait.
+        if self.inventory.get().is_none() && !chats.is_empty() {
+            self.write(|tx| {
+                let mut query =
+                    tx.prepare("SELECT event FROM waits WHERE session=? AND event IS NOT NULL")?;
+                for token in &chats {
+                    for id in query.query_map([token], |row| row.get::<_, String>(0))? {
+                        outbox::advance(tx, &id?, true)?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        *self.chat_tokens.lock().unwrap() = chats;
         let held: std::collections::HashSet<_> = rows
             .iter()
             .map(|r| r.token.as_str())

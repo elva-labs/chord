@@ -2,6 +2,13 @@
 //! The phone keeps its display independently of the link used for calls.
 use super::List;
 
+/// Older computers give full paths in their held rows, on either OS.
+/// A synced project id alone cannot establish that it is the chat folder.
+pub(super) fn chat_folder(path: &str) -> bool {
+    let mut parts = path.rsplit(['/', '\\']).filter(|part| !part.is_empty());
+    parts.next() == Some("chats") && matches!(parts.next(), Some(".chord" | ".agent-workbench"))
+}
+
 #[derive(Default)]
 pub struct Recovery {
     last_read: Option<super::last_read::LastRead>,
@@ -29,8 +36,23 @@ impl Recovery {
     }
 
     pub fn apply(&mut self, mut list: List) -> List {
+        let mut chats: std::collections::HashSet<_> = list
+            .sessions
+            .iter()
+            .filter(|row| chat_folder(&row.project))
+            .map(|row| row.token.clone())
+            .collect();
         if let Some(remembered) = &mut self.last_read {
+            chats.extend(remembered.chat_tokens().cloned());
             remembered.apply(&mut list);
+        }
+        if !chats.is_empty() {
+            list.sessions.retain(|row| !chats.contains(&row.token));
+            for row in &mut list.sessions {
+                if row.starter.as_ref().is_some_and(|s| chats.contains(s)) {
+                    row.starter = None;
+                }
+            }
         }
         list
     }
@@ -76,6 +98,50 @@ mod saved_tests {
     use crate::history_cache::tests::{cache, flush};
     use crate::sessions::Follows;
     use chord_link::scratch::Scratch;
+
+    #[test]
+    fn chat_paths_are_hidden_live_and_after_recovery_but_project_children_stay() {
+        let folder = Scratch::new("phone-chat");
+        let mut recovery = Recovery::default();
+        let first = cache(&folder, 1);
+        recovery.remember_in(first.clone());
+        let mut list = super::tests::live();
+        let row = &mut list.sessions[0];
+        row.project = "/work/chats".into();
+        row.project_name = "chats".into();
+        row.starter = Some("private".into());
+        let mut chat = row.clone();
+        chat.token = "private".into();
+        chat.title = Some("Private title".into());
+        chat.project = r"C:\home\.chord\chats".into();
+        list.sessions.push(chat);
+        let live = recovery.apply(list.clone());
+        assert_eq!(live.sessions.len(), 1);
+        assert!(live.sessions[0].starter.is_none());
+        let kept = first.read(String::new(), String::new()).unwrap();
+        assert!(!kept.to_string().contains("Private title"));
+        flush(&first);
+        let reopened = cache(&folder, 1);
+        recovery.remember_in(reopened.clone());
+        list.machines[0].state = "offline";
+        list.machines[0].follows = Follows::Synced;
+        list.sessions.clear();
+        let restored = recovery.apply(list.clone());
+        assert_eq!(restored.sessions.len(), 1);
+        assert_eq!(restored.sessions[0].project, "/work/chats");
+        let mut synced = restored.sessions[0].clone();
+        synced.project = "#id".into();
+        synced.token = "private".into();
+        list.sessions.push(synced);
+        assert!(recovery
+            .apply(list)
+            .sessions
+            .iter()
+            .all(|row| row.token != "private"));
+        flush(&reopened);
+        assert!(chat_folder("/home/.agent-workbench/chats/"));
+        assert!(!chat_folder("/home/.chord/chats/project"));
+    }
 
     #[test]
     fn offline_restart_restores_last_listed_rows_and_titles_without_live_claims() {

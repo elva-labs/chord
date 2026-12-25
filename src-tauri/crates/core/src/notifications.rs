@@ -121,6 +121,8 @@ impl Quiet {
 }
 
 pub(crate) struct Host {
+    chats: std::path::PathBuf,
+    chat_tokens: Mutex<std::collections::HashSet<String>>,
     pub(crate) daemon: bool,
     inventory: std::sync::OnceLock<()>,
     held: Mutex<Option<(Id, Option<EpochKeys>)>>,
@@ -161,6 +163,8 @@ impl Host {
             }))
             .ok()?;
         Some(Arc::new(Self {
+            chats: crate::chats::path(home),
+            chat_tokens: Mutex::default(),
             daemon,
             inventory: Default::default(),
             held: Default::default(),
@@ -275,6 +279,9 @@ impl Host {
         turn: Option<i64>,
         now: u64,
     ) -> Result<()> {
+        if Path::new(&wait.session.project) == self.chats {
+            return Ok(());
+        }
         let Some((project, text)) = account.wants(&wait.session.project, wait.kind) else {
             return Ok(());
         };
@@ -286,7 +293,9 @@ impl Host {
             host: account.host,
             project,
             session: token.clone(),
-            conversation: (conversation != token).then(|| conversation.to_owned()),
+            conversation: (conversation != token
+                && !self.chat_tokens.lock().unwrap().contains(conversation))
+            .then(|| conversation.to_owned()),
             turn: turn.map(|t| t as u64),
             request: turn.is_none().then(|| wait.request.clone()),
             title: clean(&wait.session.title, NOTIFICATION_TITLE_BYTES),

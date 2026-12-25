@@ -427,6 +427,7 @@ impl Served {
                 protocol,
                 who,
                 conducts: params.conducts,
+                phone_list,
             },
             |joined| {
                 let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });

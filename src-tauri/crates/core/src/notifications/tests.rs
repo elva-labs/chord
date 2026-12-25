@@ -90,6 +90,47 @@ fn open(host: &Host, event: &CreateNotification) -> NotificationContent {
 }
 
 #[test]
+fn even_a_shared_chat_folder_sends_no_phone_events() {
+    let (home, host, _) = setup();
+    let mut account = host.account.lock().unwrap();
+    Arc::get_mut(account.as_mut().unwrap()).unwrap().projects =
+        Box::new(|_| Some(vec!["shared".into()]));
+    drop(account);
+    let path = crate::chats::path(&home);
+    for mut wait in [ask("one"), finished()] {
+        wait.session.project = path.to_string_lossy().into_owned();
+        host.wait(wait).unwrap();
+    }
+    assert_eq!(count(&host), 0);
+    host.start(
+        "agent",
+        "chat",
+        path.to_str().unwrap(),
+        None,
+        None,
+        None,
+        false,
+    );
+    phones(&host, json!([{"on":true}]));
+    host.not_sent(
+        &Id::from(PHONE),
+        &Id::from([4; 16]),
+        "chat",
+        Why::SessionGone,
+    );
+    assert_eq!(count(&host), 0);
+    let mut child = ask("project");
+    child.session.starter = Some("chat".into());
+    host.wait(child).unwrap();
+    assert_eq!(count(&host), 1);
+    drain(&host, |op| {
+        let body = open(&host, &create(op));
+        assert_eq!(body.conversation, None);
+        Answer::Ok
+    });
+}
+
+#[test]
 fn restart_retries_identical_bytes_and_seen_overtakes_an_uncertain_create() {
     let (home, host, clock) = setup();
     host.wait(ask("one")).unwrap();
@@ -824,6 +865,25 @@ fn disconnected_daemon_reconciles_only_when_a_phone_is_enabled() {
     set(false);
     served.check_sessions_held(&mut clients, &mut alone);
     assert_eq!(alone, Recheck::default());
+}
+
+#[test]
+fn first_inventory_cancels_a_chat_alert_queued_before_restart() {
+    let (home, host, clock) = setup();
+    host.wait(ask("one")).unwrap();
+    assert_eq!(count(&host), 1);
+    drop(host);
+    let host = configured(home.path(), &clock);
+    let row = serde_json::from_value(json!({
+        "token":"token","project":crate::chats::path(&home),"harness":"test","run":"id"
+    }))
+    .unwrap();
+    host.reconcile(&[row]).unwrap();
+    assert_eq!(count(&host), 0);
+    assert_eq!(
+        host.unseen("token").unwrap()["requests"],
+        json!([["token", "one"]])
+    );
 }
 
 #[test]
