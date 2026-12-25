@@ -279,6 +279,24 @@ case "$*" in *"config --get"*) exit 1;; *--get-url*) for last do :; done; echo "
     }
 
     #[test]
+    fn an_ssh_setting_git_gives_no_answer_for_is_not_taken_as_unset() {
+        let t = tempfile::tempdir().unwrap();
+        let m = machine(t.path());
+        program(t.path(), "git", "exit 1");
+        assert!(m.ssh_command(t.path()).is_ok());
+        // More than is read of an answer ends the program without one.
+        program(t.path(), "git", "exec head -c 100000 /dev/zero");
+        assert!(matches!(
+            m.ssh_command(t.path()),
+            Err(run::Failure::Refused(said)) if said == "Git gave no answer on this machine"
+        ));
+        assert!(matches!(
+            m.resolved(t.path(), "git@forge.test:x"),
+            Err(run::Failure::Refused(said)) if said == "Git gave no answer on this machine"
+        ));
+    }
+
+    #[test]
     fn second_round_shell_expands_options_and_command() {
         let t = tempfile::tempdir().unwrap();
         let mut m = machine(t.path());
