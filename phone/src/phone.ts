@@ -100,6 +100,9 @@ export interface ListedSession {
   unread: boolean;
   /** The user moved it into Earlier on its machine. */
   earlier?: boolean;
+  /** Whether its project stands under Inactive on its machine; null or
+      absent where that does not say. */
+  inactive?: boolean | null;
   terminal: boolean;
   waits: Waits | null;
   /** What it waits for, in one line; null where its machine does not say. */

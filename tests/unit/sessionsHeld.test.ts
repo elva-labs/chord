@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushSync } from "svelte";
 import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
-import { loadWaiting, byKey, create, lastActive, reset as resetSessions, started, type Session } from "$lib/sessions.svelte";
+import { loadWaiting, byKey, create, lastActive, reset as resetSessions, sessions, started, type Session } from "$lib/sessions.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
 import { moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
+import { file, resetProjects } from "$lib/projects.svelte";
 import { keepRun } from "$lib/sessionModels";
 import type { RemoteState, SessionHereRow, SessionsHeldChanges } from "$lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
@@ -39,6 +40,7 @@ beforeEach(async () => {
   resetWorkspace();
   resetHarnesses();
   resetEarlier();
+  resetProjects();
   localStorage.clear();
   applyDetect(
     { id: "claude-code", path: "/usr/local/bin/claude", caps: { resumable: true, titles: true, acp: false, integrated: true }, fromLoginShell: true },
@@ -126,6 +128,21 @@ describe("what the window tells its core of a session it holds", () => {
     expect(heldRowOf(session).earlier).toBe(true);
     takeFromEarlier(session);
     expect(heldRowOf(session)).not.toHaveProperty("earlier");
+  });
+
+  it("says whether its project stands under Inactive once the window knows", () => {
+    const session = terminal();
+    workspace.active = null;
+    sessions.active = null;
+    sessions.history[A] = [];
+    expect(heldRowOf(session).inactive).toBe(false);
+    file(A, Date.now() + 1000);
+    expect(heldRowOf(session).inactive).toBe(true);
+    delete sessions.history[A];
+    expect(heldRowOf(session).inactive).toBeUndefined();
+    sessions.history[A] = [];
+    session.unread = true;
+    expect(heldRowOf(session).inactive).toBe(false);
   });
 
   it("says the effort, profile and reading only another device starts it again on", () => {

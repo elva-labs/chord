@@ -454,10 +454,18 @@ export function drawn(
     });
   }
   const busy = new Set<string>();
+  const wanting = new Set<string>();
+  // What its machine says of a project. That one is active holds only
+  // while the machine is heard, as time alone ends it.
+  const inactiveThere = new Map<string, boolean>();
   for (const root of sessionForest(sessions, list.sessions)) {
     const group = groups.get(sessionKeyOfProject(root.session))!;
     group.trees.push(root);
     if (liveTree(root)) busy.add(group.key);
+    if (needsTree(root)) wanting.add(group.key);
+    const { inactive, held } = root.session;
+    if (inactive === true || (inactive === false && held))
+      inactiveThere.set(group.key, inactive && inactiveThere.get(group.key) !== false);
   }
   for (const group of groups.values()) {
     const rows = group.trees;
@@ -480,8 +488,12 @@ export function drawn(
     );
   // Prefer a project with rows over one left empty by pinning.
   const populated = new Set(ordered.filter(g => g.trees.length || g.earlier.length).map(g => g.machine?.device));
-  const inUse = (group: ProjectGroup) =>
-    query !== "" || busy.has(group.key) || now - group.activeAt <= INACTIVE_AFTER;
+  const inUse = (group: ProjectGroup) => {
+    if (query !== "" || wanting.has(group.key)) return true;
+    const inactive = inactiveThere.get(group.key);
+    if (inactive !== undefined) return !inactive;
+    return busy.has(group.key) || now - group.activeAt <= INACTIVE_AFTER;
+  };
   const active = new Set(ordered.filter(inUse).map(g => g.machine?.device));
   const activeFirst = new Set<ProjectGroup>();
   const reported = new Set<string>();
@@ -556,6 +568,10 @@ const sessionKeyOfProject = (session: ListedSession) => session.machine + "\n" +
 
 function live(session: ListedSession): boolean {
   return session.live || session.running === true;
+}
+
+function needsTree(node: SessionTree): boolean {
+  return needsYou(node.session) || node.children.some(needsTree);
 }
 
 export function liveTree(node: SessionTree): boolean {

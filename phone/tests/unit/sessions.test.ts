@@ -499,3 +499,27 @@ it("puts what its computer moved into Earlier there, live or not, unless it or o
   const [found] = drawn(list, shown({ group: "project", query: "moved" }), NOW).projects;
   expect(roots(found.trees)).toEqual(["moved"]);
 });
+
+it("puts a project under Inactive where its computer has it, and by its own rule where that does not say", () => {
+  const at = (name: string, over: Parameters<typeof session>[2]) =>
+    session(name, name, { project: `/work/${name}`, projectName: name, ...over });
+  const old = { live: false, lastTurn: NOW - 30 * DAY };
+  const list: SessionsList = {
+    ...mockupList(),
+    machines: [machine(STUDIO, "studio")],
+    sessions: [
+      at("filed", { inactive: true }),
+      at("filed-asks", { inactive: true, waits: "question" }),
+      at("never", { ...old, inactive: false }),
+      at("silent-old", old),
+      at("silent-new", {}),
+      at("last-heard-active", { ...old, inactive: false, held: false }),
+      at("last-heard-filed", { live: false, inactive: true, held: false }),
+    ],
+  };
+  const names = (groups: { name: string }[]) => groups.map((group) => group.name).sort();
+  const split = drawn(list, shown({ group: "project" }), NOW);
+  expect(names(split.projects)).toEqual(["filed-asks", "never", "silent-new"]);
+  expect(names(split.inactive)).toEqual(["filed", "last-heard-active", "last-heard-filed", "silent-old"]);
+  expect(drawn(list, shown({ group: "project", query: "filed" }), NOW).inactive).toEqual([]);
+});
