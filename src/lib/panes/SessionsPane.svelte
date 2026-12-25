@@ -3551,14 +3551,12 @@
   {#if folded}
     <button
       class="unfold"
-      class:waiting={!drawnFolded}
       onpointerdown={(e) => e.preventDefault()}
       onclick={unfold}
       disabled={!unfoldable}
       aria-label="Show sessions"
       title="Show sessions ({describe(chordFor('toggle.sessions'))})"
-      data-testid="unfold-sessions"><span class="unfold-mark" aria-hidden="true">›</span></button
-    >
+      data-testid="unfold-sessions"></button>
   {/if}
 
   {#if editor.closing !== null || reopenQuestion !== null}
@@ -3627,6 +3625,25 @@
         title="Dismiss"
         data-testid="project-error-dismiss">×</button
       >
+    </div>
+  {/if}
+
+  <!-- What shows of the field in the folded column opens go to, as the
+       field does. The column stays the one stop for Tab, and the keyboard
+       stays with its pane until go to takes it. -->
+  {#if folded}
+    <div class="find">
+      <button
+        tabindex="-1"
+        onpointerdown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onclick={openGoTo}
+        aria-label="Go to a session or project"
+        title="Go to a session or project ({describe(chordFor('goto'))})"
+        data-testid="folded-go-to"
+      ></button>
     </div>
   {/if}
 
@@ -3797,8 +3814,8 @@
 </Pane>
 
 <style>
-  /* The button the folded pane is, laid over it so a click anywhere opens
-     it, with its mark where the way in stands when the pane is open. */
+  /* The button the folded pane is, laid over it so a click anywhere but
+     on the go to field opens it. */
   :global([data-pane="sessions"] > .body) {
     position: relative;
   }
@@ -3817,31 +3834,35 @@
     cursor: default;
   }
 
-  .unfold-mark {
+  /* Over the start of the go to field, wherever the strips above the list
+     put it: the list under it is inert. */
+  .find {
+    position: relative;
+    z-index: 4;
+    height: 0;
+    flex: none;
+  }
+
+  .find button {
     position: absolute;
-    top: 8px;
-    left: 0;
-    width: var(--folded);
-    height: 26px;
-    display: grid;
-    place-items: center;
-    font-family: var(--chrome);
-    font-size: 15px;
-    color: var(--ink-3);
+    top: 10px;
+    left: 10px;
+    width: calc(var(--folded) - 10px);
+    height: 30px;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
   }
 
-  .unfold:hover:not(:disabled) .unfold-mark {
-    color: var(--accent);
-  }
-
-  .unfold:disabled .unfold-mark,
-  .unfold.waiting .unfold-mark {
-    visibility: hidden;
+  .find:hover + .nav .go {
+    color: var(--ink-2);
   }
 
   /* Folded, every row keeps its place and its height and shows only what
      says whose sessions these are: a project's name, cut at the column's
-     edge, and the dots of the sessions under it. Nothing moves when the pane
+     edge, and the dots of the sessions under it. The go to field above
+     them is cut the same way. Nothing moves when the pane
      opens again. */
   .nav.folded {
     mask-image: linear-gradient(to right, #000 calc(var(--folded) - 9px), transparent calc(var(--folded) - 2px));
@@ -3864,7 +3885,6 @@
     display: none;
   }
 
-  .nav.folded .head,
   .nav.folded .label,
   .nav.folded .when,
   .nav.folded .secrets,

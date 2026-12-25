@@ -169,6 +169,25 @@ test.describe("the sessions pane's motion", () => {
     await expect(page.getByTestId("status-bar")).toHaveAttribute("data-focus", "sessions");
   });
 
+  test("shows the start of the go to field folded, which opens go to and leaves the pane folded", async ({ page }) => {
+    const field = page.getByTestId("go-to");
+    const open = (await field.boundingBox())!;
+    await page.keyboard.press("ControlOrMeta+b");
+    await expect.poll(() => page.locator(SLOT).boundingBox().then((b) => b!.width)).toBeLessThan(FOLDED + 10);
+    await expect(field).toBeVisible();
+    const cut = (await field.boundingBox())!;
+    expect([cut.x, cut.y, cut.height]).toEqual([open.x, open.y, open.height]);
+
+    // Over the field's magnifier, whatever lies on top of it there.
+    const before = await page.getByTestId("status-bar").getAttribute("data-focus");
+    await page.mouse.click(cut.x + 16, cut.y + cut.height / 2);
+    await expect(page.getByTestId("palette")).toBeVisible();
+    await expect(page.getByTestId("unfold-sessions")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("palette")).toHaveCount(0);
+    await expect(page.getByTestId("status-bar")).toHaveAttribute("data-focus", before!);
+  });
+
   test("opens when the pane is focused by key", async ({ page }) => {
     await page.keyboard.press("ControlOrMeta+b");
     await expect(page.getByTestId("unfold-sessions")).toBeVisible();
@@ -220,7 +239,7 @@ test.describe("the sessions pane peeked over the agent", () => {
   test("peeks when its column is clicked, and the viewer stays", async ({ page }) => {
     const viewer = (await page.locator(CHANGES).boundingBox())!;
     const agent = (await page.locator(AGENT).boundingBox())!;
-    await page.getByTestId("unfold-sessions").click({ position: { x: 20, y: 20 } });
+    await page.getByTestId("unfold-sessions").click({ position: { x: 20, y: 200 } });
     await expect(page.getByTestId("unfold-sessions")).toHaveCount(0);
     await expect.poll(() => width(page, SESSIONS)).toBeGreaterThan(150);
     await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "reviewing");
