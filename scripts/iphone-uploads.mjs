@@ -159,7 +159,15 @@ async function check() {
     }
     if (headers.authorization || headers.cookie) throw new Error(`${url} came with a credential`);
   }
-  if (by("iOS", "PUT").length + by("the app", "PUT").length !== 1) throw new Error("The part was put more than once");
+  // The app and iOS may both put the part: each holds the request, and the
+  // same bytes at the same address leave one part.
+  for (const { url, body } of asked.filter((one) => one.method === "PUT")) {
+    if (url !== `/parts/${message.id}/1`) throw new Error(`A part was put at another address: ${url}`);
+    if (!body.equals(part)) throw new Error("Other bytes were put than the part that was sealed");
+  }
+  for (const who of ["iOS", "the app"]) {
+    if (by(who, "PUT").length > 1) throw new Error(`The part was put more than once by ${who}`);
+  }
 }
 
 await new Promise((done) => server.listen(PORT, "127.0.0.1", done));
