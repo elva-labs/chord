@@ -23,13 +23,17 @@ for (const scheme of ["light", "dark"] as const) {
     expect(markBox.y).toBeLessThan(viewport.height / 8);
     expect((await box(title)).y).toBeGreaterThan(markBox.y + markBox.height);
 
-    // The two ways in span the page at its foot, the scan over the typed
+    // The ways in span the page at its foot, the scan over the typed
     // code, where a thumb reaches them.
     const scanBox = await box(scan);
     const typedBox = await box(typed);
     expect(scanBox.width).toBeCloseTo(viewport.width - 48, 0);
     expect(typedBox.y).toBeGreaterThan(scanBox.y + scanBox.height);
-    expect(typedBox.y + typedBox.height).toBeCloseTo(viewport.height - 24, 0);
+    const demo = await box(page.getByTestId("try-demo"));
+    expect(demo.y).toBeGreaterThan(typedBox.y + typedBox.height);
+    const height = await page.getByTestId("welcome").evaluate(el => el.getBoundingClientRect().height);
+    expect(demo.y + demo.height).toBeCloseTo(height - 24, 0);
+    await page.getByTestId("try-demo").click({ trial: true });
     await expect(page.getByText(/account key/)).toHaveCount(0);
 
     // The page's ground is the desktop's for the scheme, and the bars are
@@ -84,6 +88,8 @@ test("a development build says so at the foot of Welcome", async ({ page }) => {
   await page.goto("/");
   const stage = page.getByTestId("welcome-stage");
   await expect(stage).toHaveText("Development build");
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(stage).toBeInViewport({ ratio: 1 });
   const viewport = page.viewportSize()!;
   const stageBox = await box(stage);
   expect(stageBox.y + stageBox.height).toBeLessThanOrEqual(viewport.height - 24 + 0.5);

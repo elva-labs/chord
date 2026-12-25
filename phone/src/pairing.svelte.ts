@@ -1,3 +1,5 @@
+import { demo, enter, leave } from "./demo/demo.svelte";
+import { switchList } from "./sessions.svelte";
 import { clearAppearance } from "./appearance.svelte";
 import { closeTalk } from "./talk.svelte";
 import { clearOutboxes } from "./outbox.svelte";
@@ -55,6 +57,23 @@ function told(view: PairingView) {
   const moved = view.state !== pairing.view.state;
   pairing.view = view;
   if (moved && rootStates.has(view.state)) home();
+}
+
+export function startDemo() {
+  if (demo() || pairing.scanning || pairing.entering) return;
+  enter();
+  switchList(true);
+  told({ state: "starting" });
+  told({ state: "paired", login: null });
+  push({ screen: "sessions" });
+}
+
+export function endDemo() {
+  if (!demo()) return;
+  home();
+  told({ state: "starting" });
+  switchList(false);
+  leave();
 }
 
 /** Follows the pairing until the returned function is called. */

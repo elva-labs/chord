@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
+  import { demo, strip } from "../demo/demo.svelte";
+  import Strip from "../demo/Strip.svelte";
+  import { endDemo } from "../pairing.svelte";
   import { covered } from "../route.svelte";
 
   let { src, status, close }: { src: string; status: string | null; close: () => void } = $props();
@@ -14,7 +17,12 @@
   onMount(() => {
     const uncover = covered(close);
     dialog.showModal();
-    return () => { dialog.close(); uncover(); };
+    strip.inDialog = demo() !== null;
+    return () => {
+      strip.inDialog = false;
+      dialog.close();
+      uncover();
+    };
   });
 
   function down(event: PointerEvent) {
@@ -57,6 +65,7 @@
   onpointerdown={down} onpointermove={move} onlostpointercapture={(event) => pointers.delete(event.pointerId)}>
   <img bind:this={picture} {src} alt="Full size attachment" draggable="false" style:transform={`translate(${x}px, ${y}px) scale(${scale})`} />
   <button aria-label="Close image" onclick={close} data-testid="close-image"><Icon name="x" size={22} /></button>
+  {#if demo()}<Strip leave={endDemo} />{/if}
   {#if status}<p role="status">{status}</p>{/if}
 </dialog>
 

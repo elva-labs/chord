@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { startDemo } from "../pairing.svelte";
   /**
    * The first screen of a phone in no account: the mark, what the app is
    * for, the three steps of adding the phone from a desktop, and the two
@@ -48,6 +49,7 @@
       Scan the code
     </button>
     <button class="pair-btn" data-testid="type-code" disabled={closed} onclick={typeCode}>Type the pairing code</button>
+    <button class="pair-btn quiet" data-testid="try-demo" onclick={startDemo}>Try the demo, no computer needed</button>
   </div>
   {#if stage}
     <p class="stage" data-testid="welcome-stage">{stage}</p>

@@ -1,3 +1,4 @@
+import { demo } from "./demo/demo.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { IntegratedEventBody, RelayMachine, RelayStanding } from "./core";
@@ -624,6 +625,11 @@ declare global {
 }
 
 export function phone(): Phone {
+  return demo() ?? devicePhone();
+}
+
+/** The lock and the system bars belong to the device even during a demo. */
+export function devicePhone(): Phone {
   if (typeof window === "undefined") return detachedPhone;
   const fake = window.__CHORD_PHONE__;
   if (fake) return "insets" in fake ? (fake as Phone) : Object.assign(fake, bridgeScreen);

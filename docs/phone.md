@@ -3,7 +3,8 @@
 Chord's Android preview is available with the desktop's beta releases. It
 needs Android 11 or later on an arm64 phone. Pair it with a desktop by
 scanning its code or typing it, then list and follow sessions, send
-messages and answer what an agent asks.
+messages and answer what an agent asks. Before pairing, [try the demo](reference/phone.md#try-the-demo)
+to explore five sample sessions offline.
 
 [The phone reference](reference/phone.md) covers installation, updates and
 the preview's capabilities. [Privacy](reference/phone.md#privacy) explains

@@ -7,7 +7,7 @@
    */
   import Closed from "./Closed.svelte";
   import { lock, unlock, unlockWords } from "../gate.svelte";
-  import { phone } from "../phone";
+  import { devicePhone } from "../phone";
   import { platformWords } from "../platform";
 
   const said = $derived(unlockWords(lock.said));
@@ -23,7 +23,7 @@
     {#if said}
       <p class="said" role="alert" data-testid="locked-said">{said}</p>
     {/if}
-    <button class="btn" onclick={() => void unlock(phone())} disabled={lock.unlocking} data-testid="unlock"
+    <button class="btn" onclick={() => void unlock(devicePhone())} disabled={lock.unlocking} data-testid="unlock"
       >Unlock</button
     >
   {/snippet}
