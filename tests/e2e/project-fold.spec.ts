@@ -127,3 +127,75 @@ test("the header clicked from the agent owns the cursor and Inactive shares its 
   await page.keyboard.press("ArrowLeft");
   await expect(inactive).toHaveClass(/cursor/);
 });
+
+test("a recent past session stays green when its project leaves the screen", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT, LONG],
+    transcripts: [{ id: "recent", title: "Recent work", modified: Math.floor(Date.now() / 1000), size: 100 }],
+  });
+  await page.addInitScript(path => localStorage.setItem("chord.mine", JSON.stringify({ [path]: ["recent"] })), PROJECT);
+  await page.goto("/");
+  await expect(page.getByTestId("past-session")).toBeVisible();
+  await page.locator(`[data-row="project:${PROJECT}"]`).getByTestId("project-fold").click();
+  const dot = page.getByTestId("project-summary").locator(".dot");
+  await expect(dot).toHaveClass(/recent/);
+  await head(page).locator(".name").click();
+  await expect(head(page)).toHaveClass(/\bon\b/);
+  await expect(dot).toHaveClass(/recent/);
+});
+
+test("an empty project has a quiet dot", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT] });
+  await page.goto("/");
+  await page.getByTestId("project-fold").click();
+  const mark = page.getByTestId("project-summary");
+  await expect(mark).toHaveAttribute("title", "No sessions");
+  await expect(mark.locator(".dot")).not.toHaveClass(/stale|recent|live|permission|unread|working/);
+});
+
+test("the project menu tooltip follows the fold", async ({ page }) => {
+  await open(page);
+  const more = head(page).getByTestId("project-more");
+  await expect(more).toHaveAttribute("title", /collapse, collapse all others/i);
+  await head(page).getByTestId("project-fold").click();
+  await expect(more).toHaveAttribute("title", /expand, collapse all others/i);
+});
+
+test("the terminal arrow has a full target without shifting the name", async ({ page }) => {
+  await open(page, "terminal");
+  const fold = head(page).getByTestId("project-fold");
+  const box = (await fold.boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(18);
+  expect((await head(page).locator(".name").boundingBox())!.x - box.x).toBe(12);
+  await fold.click({ position: { x: 16, y: 10 } });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+});
+
+for (const look of ["modern", "terminal"]) {
+  test(`project tags fit beside short names in ${look}`, async ({ page }) => {
+    const accounts = {
+      list: { "Client work": { directories: { "claude-code": "~/.claude-work" } } },
+      everywhere: "Client work", overrides: {},
+    };
+    await installFakeCore(page, { open: [PROJECT, LONG], settings: { look, accounts } });
+    await page.goto("/");
+    const tag = page.locator(`[data-row="project:${PROJECT}"]`).getByTestId("project-account");
+    await expect(tag).toBeVisible();
+    for (const closed of [false, true]) {
+      if (closed) await head(page).getByTestId("project-fold").click({ modifiers: ["Alt"] });
+      expect(await tag.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      expect(await head(page).getByTestId("project-account").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      expect((await head(page).locator(".name").boundingBox())!.width).toBeGreaterThan(24);
+    }
+  });
+}
+
+test("the machine tag fits its open and collapsed project", async ({ page }) => {
+  await installFakeCore(page, { open: ["chord://build-node/work/shop"], settings: { look: "terminal" } });
+  await page.goto("/");
+  const tag = page.getByTestId("project-host");
+  await expect(tag).toHaveText("build-node");
+  expect(await tag.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.getByTestId("project-fold").click();
+  expect(await tag.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});

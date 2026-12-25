@@ -57,6 +57,8 @@
     midTurn,
     reopenOtherWay,
     historyFor,
+    everyPast,
+    pastStarter,
     rowStarter,
     historyLabel,
     hasName,
@@ -694,7 +696,14 @@
 
   /** What the project's menu holds, as the ⋯ names it. */
   function moreTitle(path: string): string {
-    const words = [startsIn(path) ? "new session" : null, canFile(path) ? "make inactive" : null, "close"];
+    const words = [
+      startsIn(path) ? "new session" : null,
+      ...(split.active.some(project => project.path === path)
+        ? [projectFolded(path) ? "expand" : "collapse", "collapse all others"]
+        : []),
+      canFile(path) ? "make inactive" : null,
+      "close",
+    ];
     const said = words.filter((word) => word !== null).join(", ");
     return said.charAt(0).toUpperCase() + said.slice(1);
   }
@@ -1317,26 +1326,33 @@
         recent: recency(lastThere(one) ?? 0, now) === "recent",
       });
     }
-    const { entries, tail } = bodies.get(path) ?? NO_BODY;
-    for (const entry of [...entries, ...tail]) {
-      if (entry.kind === "past") {
-        activity.push({ asking: false, unread: false, working: false, recent: recency(entry.at, now) === "recent" });
-        continue;
-      }
-      const went = wentThere(entry.session);
+    for (const session of ownFor(path)) {
+      const went = wentThere(session);
       if (went) addAway(went);
-      else add(entry.session);
-      for (const child of childrenOf(entry.session)) add(child);
+      else add(session);
+      for (const child of childrenOf(session)) add(child);
+    }
+    // Past rows are only drawn in front. Their age matters everywhere,
+    // including older transcripts outside Earlier, but never Done.
+    let latest: number | null = null;
+    for (const entry of everyPast(path)) {
+      if (pastStarter(path, entry.id) === null) latest = Math.max(latest ?? 0, turnAt(entry));
+    }
+    if (latest !== null) {
+      activity.push({ asking: false, unread: false, working: false, recent: recency(latest, now) === "recent" });
     }
     for (const one of elsewhereFor(path)) addAway(one);
     const summary = projectSummary(activity);
     const { asking, unread, working } = summary;
-    const title = [
+    const state = activity.length === 0 ? "No sessions" : [
       asking && (asking === 1 ? "1 asks" : `${asking} ask`),
       unread && `${unread} done`,
       working && `${working} working`,
     ].filter(Boolean).join(", ") || "At rest";
-    return { ...summary, title };
+    const host = hostOf(path);
+    const offline = host !== null && offFor(path) !== null;
+    const title = offline ? `Can't reach ${machineName(host)}, ${state} when last seen` : state;
+    return { ...summary, dot: activity.length ? summary.dot : null, title, offline };
   }
 
   /** What stands under each project drawn, worked out once per change for
@@ -3262,36 +3278,38 @@
       title={project.path}
     >
       <span class="name">{@render projectName(project.path)}</span>
-      {#if projectSynced(project.path)}
-        <svg
-          class="synced-mark"
-          width="11"
-          height="11"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          aria-label="Syncs to your other machines"
-          data-testid="project-synced"
-          ><path d="M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11" /><path
-            d="M3.4 2.6v2.6H6M12.6 13.4v-2.6H10"
-          /></svg
-        >
-      {/if}
-      {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account" title={accountHarnesses().map(agent => `${harnessLabel(agent)}: ${loginLabel({project:project.path, agent, account:accountOf(project.path)})} login`).join("; ")}
-          >{accountOf(project.path)}</span
-        >{/if}
-      {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{machineName(hostOf(project.path)!)}</span>{/if}
-      {#if !project.isGit}<span class="flag" title="Not a git repository">no git</span>{/if}
-      {#if summary}
-        <span class="project-summary" title={summary.title} aria-label={summary.title} data-testid="project-summary">
-          <span class="dot" class:live={summary.dot === "working"} class:working={summary.dot === "working"}
-            class:permission={summary.dot === "asking"} class:unread={summary.dot === "unread"}
-            class:recent={summary.dot === "recent"} class:stale={summary.dot === "stale"}></span>
-          {#if summary.waiting}<span>{summary.waiting}</span>{/if}
-        </span>
-      {/if}
+      <span class="project-marks">
+        {#if projectSynced(project.path)}
+          <svg
+            class="synced-mark"
+            width="11"
+            height="11"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            aria-label="Syncs to your other machines"
+            data-testid="project-synced"
+            ><path d="M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11" /><path
+              d="M3.4 2.6v2.6H6M12.6 13.4v-2.6H10"
+            /></svg
+          >
+        {/if}
+        {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account" title={accountHarnesses().map(agent => `${harnessLabel(agent)}: ${loginLabel({project:project.path, agent, account:accountOf(project.path)})} login`).join("; ")}
+            >{accountOf(project.path)}</span
+          >{/if}
+        {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{machineName(hostOf(project.path)!)}</span>{/if}
+        {#if !project.isGit}<span class="flag" title="Not a git repository">no git</span>{/if}
+        {#if summary}
+          <span class="project-summary" title={summary.title} aria-label={summary.title} data-testid="project-summary">
+            <span class="dot" class:live={summary.dot === "working"} class:working={!summary.offline && summary.dot === "working"} class:offline={summary.offline}
+              class:permission={summary.dot === "asking"} class:unread={summary.dot === "unread"}
+              class:recent={summary.dot === "recent"} class:stale={summary.dot === "stale"}></span>
+            {#if summary.waiting}<span>{summary.waiting}</span>{/if}
+          </span>
+        {/if}
+      </span>
     </button>
     {@render moreButton(project.path)}
     {#if startsIn(project.path)}
@@ -4416,12 +4434,16 @@
   .project-fold {
     flex: none;
     align-self: stretch;
-    width: calc(var(--row-inset) + var(--row-pad-x));
+    /* Keep the glyph and name on their columns even in the 12px gutter. */
+    --extra: max(0px, 18px - var(--row-inset) - var(--row-pad-x));
+    position: relative;
+    width: calc(var(--row-inset) + var(--row-pad-x) + var(--extra));
     margin-left: calc(-1 * var(--row-inset));
+    margin-right: calc(-1 * var(--extra));
     display: grid;
     place-content: center;
     border: 0;
-    padding: 0;
+    padding: 0 var(--extra) 0 0;
     background: none;
     color: var(--ink-3);
     cursor: pointer;
@@ -4435,11 +4457,25 @@
     padding-left: 0;
   }
 
-  /* A long project name yields to short tags. Each tag leaves room for
-     the name and the folded project's count. */
-  .project-row .host,
-  .project-row .tag.account {
-    max-width: min(10ch, 28%);
+  /* The name yields first. Once only its first few characters fit,
+     the tags share the remaining space with the summary. */
+  .project-marks {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    flex: none;
+    max-width: calc(100% - 3ch - 7px);
+  }
+
+  .project-marks:empty {
+    display: none;
+  }
+
+  .project-marks .host,
+  .project-marks .tag.account {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: none;
   }
 
   .project-row .flag {
@@ -4656,6 +4692,7 @@
   }
 
   /* A row of a machine out of reach. */
+  .project-summary .dot.offline,
   .session.off > .row {
     opacity: 0.5;
   }

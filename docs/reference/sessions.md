@@ -133,7 +133,13 @@ the name or its dot brings the project forward and opens it.
 A collapsed project has one dot after its name and tags. An asking
 session gives it a ring. Otherwise an unread answer gives it the accent,
 then work in progress makes it breathe green. At rest it is green for
-recent activity and yellow otherwise. The number beside it counts sessions
+activity in the past four days and yellow for older work. The colour
+includes past sessions even when another project is in front. A project
+with no sessions has a quiet grey dot and the tooltip says No sessions.
+While a machine is out of reach, the dot dims and stops breathing. Its
+tooltip names the machine and gives the last known state.
+
+The number beside the dot counts sessions
 that ask or have an unread answer, once each. Hover over the dot for
 the counts in words. Sessions under Earlier count, as do sessions under
 their starter, even when they run in another project. Finished sessions
@@ -143,7 +149,9 @@ Chord remembers collapsed projects across restarts. Collapsing a project
 leaves the folds inside it alone. New activity updates the dot without
 opening the project. Going to a session from a notification, go to or
 <kbd>Cmd</kbd><kbd>.</kbd> opens the project and the session that started
-it where needed. [Inactive](#active-and-inactive) follows its own rules.
+it where needed. Forking opens the project containing the fork. Switching
+to a session hosted on another machine reveals the project and the group
+where its card stands. [Inactive](#active-and-inactive) follows its own rules.
 
 ## Opening and creating projects
 

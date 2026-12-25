@@ -413,3 +413,20 @@ test.describe("new projects", () => {
     await expect(page.getByTestId("project-host")).toHaveText("lab");
   });
 });
+
+test("an unreachable folded project shows its last known work without breathing", async ({ page }) => {
+  await installFakeCore(page, { open: ["chord://lab/work/demo"] });
+  await page.goto("/");
+  await page.getByTestId("new-session").click();
+  await startNew(page);
+  await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
+  await page.evaluate(() => (window as unknown as { __sessionEvent: (e: unknown) => void })
+    .__sessionEvent({ sessionId: "session-1", kind: "prompt" }));
+  await page.getByTestId("project-fold").click();
+  const mark = page.getByTestId("project-summary");
+  await expect(mark).toHaveAttribute("title", "1 working");
+  await tellRemote(page, dropped("chord://lab"));
+  await expect(mark).toHaveAttribute("title", "Can't reach lab, 1 working when last seen");
+  await expect(mark.locator(".dot")).toHaveCSS("animation-name", "none");
+  await expect(mark.locator(".dot")).toHaveCSS("opacity", "0.5");
+});

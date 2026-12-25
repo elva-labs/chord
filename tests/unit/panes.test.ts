@@ -890,7 +890,7 @@ describe("SessionsPane", () => {
     render(SessionsPane);
     const head = document.querySelector<HTMLElement>('[data-row="project:/other"]')!;
     const more = within(head).getByTestId("project-more");
-    expect(more).toHaveAttribute("title", "New session, make inactive, close");
+    expect(more).toHaveAttribute("title", "New session, collapse, collapse all others, make inactive, close");
     await fireEvent.click(more);
     const item = within(head).getByTestId("project-menu-inactive");
     const items = () => within(head).getAllByRole("menuitem").map((one) => one.querySelector("span")!.textContent!.trim());
@@ -907,7 +907,7 @@ describe("SessionsPane", () => {
     await fireEvent.keyDown(pane, { key: "Enter" });
     expect(workspace.open).toHaveLength(2);
     expect(projects.filed).toEqual({});
-    expect(more).toHaveAttribute("title", "New session, make inactive, close");
+    expect(more).toHaveAttribute("title", "New session, collapse, collapse all others, make inactive, close");
     expect(within(head).getByTestId("project-menu-inactive-detail")).toHaveTextContent("A session is working");
   });
 
