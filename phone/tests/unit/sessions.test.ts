@@ -4,6 +4,9 @@ import {
   drawn,
   followSessions,
   following,
+  foldProjects,
+  summaryOf,
+  switchList,
   GREEN_FOR,
   lastSeenLine,
   loadView,
@@ -377,4 +380,101 @@ it("hides finished outside starts but keeps an unread one and an unknown main se
   ];
   const group = drawn(list, shown({ group: "project" }), NOW).projects[0];
   expect(group.trees.map(node => node.session.token).sort()).toEqual(["main", "unread"]);
+});
+
+it("summarises children where drawn, skipping pinned rows and Done", () => {
+  const list = mockupList();
+  list.sessions = [
+    session("starter", "Plan", { lastTurn: NOW - 5 * DAY }),
+    session("done", "Read", { starter: "starter", live: false }),
+    session("child", "Build", { starter: "starter", project: "/other", running: true }),
+    session("ask", "Confirm", { starter: "child", waits: "permission", unread: true }),
+    session("new", "Review", { starter: "child", unread: true }),
+  ];
+  const summary = () => summaryOf(drawn(list, view, NOW).projects[0], NOW);
+  expect(summary()).toMatchObject({ dot: "working", waiting: 0 });
+  setGroup("project");
+  expect(summary()).toMatchObject({ dot: "asking", waiting: 2, asking: 1, unread: 1 });
+  list.sessions.splice(2);
+  expect(summary()).toMatchObject({ dot: "stale", waiting: 0 });
+});
+
+it("remembers folds by computer and project and isolates the demo and search", async () => {
+  const { enter, leave } = await import("../../src/demo/demo.svelte");
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "Studio"), machine(LAB, "Lab")];
+  list.sessions = [session("a", "One"), session("b", "Two", { machine: LAB })];
+  const projects = () => drawn(list, view, NOW).projects;
+  const folds = () => projects().map(g => g.folded);
+  foldProjects([projects()[0]], true);
+  resetSessions();
+  loadView();
+  expect(folds()).toEqual([true, false]);
+  view.query = "chord";
+  expect(folds()).toEqual([false, false]);
+  foldProjects(projects(), true);
+  view.query = "";
+  expect(folds()).toEqual([true, false]);
+  enter(false);
+  try {
+    switchList(true);
+    expect(folds()).toEqual([false, false]);
+    foldProjects(projects(), true);
+  } finally {
+    leave();
+    switchList(false);
+  }
+  loadView();
+  expect(folds()).toEqual([true, false]);
+  expect(localStorage.getItem("chord-phone-project-folds")).not.toContain(list.sessions[0].project);
+});
+
+it("keeps the away card with the first open project", () => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "synced" })];
+  list.sessions = [session("a", "One"), session("b", "Two", { project: "/b" })];
+  const projects = () => drawn(list, view, NOW).projects;
+  const cards = () => projects().map(g => Boolean(g.away));
+  expect(cards()).toEqual([true, false]);
+  foldProjects([projects()[0]], true);
+  expect(cards()).toEqual([false, true]);
+  foldProjects(projects(), true);
+  expect(cards()).toEqual([false, false]);
+});
+
+it("keeps inactive projects in place as the away card moves", () => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "synced" })];
+  list.sessions = [1, 10, 20].map(age => session(String(age), "Row", {
+    project: "/" + age, held: false, live: false, lastTurn: NOW - age * DAY, started: NOW - age * DAY,
+  }));
+  const shown = () => drawn(list, view, NOW);
+  foldProjects(shown().projects, true);
+  expect(shown().inactive).toHaveLength(2);
+  expect(shown().projects[0].away).toBeNull();
+  list.sessions.shift();
+  const first = shown().projects[0];
+  expect(first.away).toBeTruthy();
+  foldProjects([first], true);
+  expect(shown().projects.map(g => g.key)).toEqual([first.key]);
+  expect(shown().inactive).toHaveLength(1);
+});
+
+it("bounds stored folds and forgets only departed computers", () => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "Studio", { state: "asleep" })];
+  list.sessions = Array.from({length: 520}, (_, i) => session(String(i), "Row", { project: "/" + i }));
+  foldProjects(drawn(list, view, NOW).projects, true);
+  take(list);
+  expect(Object.keys(view.folded)).toHaveLength(512);
+  take({...list, machines: [], sessions: []});
+  loadView();
+  expect(view.folded).toEqual({});
+});
+
+it("reports an away project without live activity", () => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "Studio", { state: "offline", follows: "synced" })];
+  list.sessions = [session("one", "Build", { held: false, running: true })];
+  expect(summaryOf(drawn(list, view, NOW).projects[0], NOW)).toMatchObject({dot:"away", working:0});
 });

@@ -115,7 +115,9 @@ impl Host {
             return Ok(());
         };
         while let Some(one) = quiet.not_sent.first() {
-            if account.wants_not_sent(one) {
+            if !self.chat_tokens.lock().unwrap().contains(&one.session)
+                && account.wants_not_sent(one)
+            {
                 let not_sent = NotSent {
                     message: one.message,
                     host: account.host,

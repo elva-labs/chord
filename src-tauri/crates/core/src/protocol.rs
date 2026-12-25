@@ -1773,7 +1773,10 @@ fn run(
         "sessions_held" => {
             let rows = core.sessions_held();
             let rows = if params["phoneList"] == true {
+                let rows = core.phone_rows(&rows);
                 json!(rows.iter().map(phone_row).collect::<Vec<_>>())
+            } else if crate::caller::phone() {
+                json!(core.phone_rows(&rows))
             } else {
                 json!(rows)
             };

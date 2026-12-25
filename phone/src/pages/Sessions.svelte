@@ -16,6 +16,7 @@
   import Chevron from "$lib/components/Chevron.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import AwayCard from "../components/AwayCard.svelte";
+  import SessionDot from "../components/SessionDot.svelte";
   import SessionFold from "../components/SessionFold.svelte";
   import ProfilePicture from "../components/ProfilePicture.svelte";
   import { accountCopy, profilePicture } from "../settings.svelte";
@@ -29,12 +30,29 @@
     drawn,
     expanded,
     following,
+    foldProjects,
+    summaryOf,
     machineName,
     putAway,
     showMachine,
     view,
     type ProjectGroup,
   } from "../sessions.svelte";
+
+  const dots = { away: "away", asking: "permission", unread: "unread", working: "live working", recent: "live", stale: "stale" };
+
+  function status(summary: ReturnType<typeof summaryOf>) {
+    const away = summary.dot === "away";
+    if (summary.waiting) return [
+      away && "Away, last known",
+      summary.waiting === 1 ? "1 session needs you" : `${summary.waiting} sessions need you`,
+      summary.asking && `${summary.asking} asking`,
+      summary.unread && `${summary.unread} unread`,
+    ].filter(Boolean).join(", ");
+    if (summary.dot === "away") return summary.lastActive ? "Away, last known active" : "Away, last known at rest";
+    if (summary.working) return `${summary.working} working`;
+    return summary.dot === "recent" ? "At rest, recently active" : "At rest, older activity";
+  }
 
   let now = $state(Date.now());
   let menuOpen = $state(false);
@@ -83,7 +101,7 @@
     >
   </header>
   {#if menuOpen}
-    <ViewMenu onClose={() => (menuOpen = false)} />
+    <ViewMenu projects={shown ? [...shown.projects, ...shown.inactive] : []} onClose={() => (menuOpen = false)} />
   {/if}
 
   <div class="list">
@@ -100,6 +118,7 @@
         autocomplete="off"
         {...searchTyping()}
         data-testid="sessions-search"
+        oninput={() => (view.searchFolds = {})}
         bind:value={view.query}
       />
     </label>
@@ -115,6 +134,7 @@
             class:on={view.machine === machine.device}
             aria-pressed={view.machine === machine.device}
             data-testid="machine-chip"
+            aria-label={display.unknown(machine.device) ? machineName(machine) : `${machineName(machine)}, ${chipDot(machine.state) === "on" ? "online" : "away"}`}
             data-state={display.unknown(machine.device) ? undefined : machine.state}
             onclick={() => showMachine(view.machine === machine.device ? null : machine.device)}
             >{#if !display.unknown(machine.device)}<i class="cdot {chipDot(machine.state)}"></i>{/if}{machineName(machine)}</button
@@ -152,22 +172,39 @@
 
       {#snippet project(group: ProjectGroup)}
         <section class="project" data-testid="project" data-key={group.key}>
-          <h2 class="grp">
-            <b>{group.name}</b>{#if group.machine}<MachineTag name={machineName(group.machine)} testid="project-machine" />{/if}
-          </h2>
-          {#if group.away !== null}
-            {@const away = group.away}
-            <AwayCard {away} onTry={tryNow} onClose={() => putAway(away)} />
+          {#if group.trees.length || group.earlier.length}
+            <h2 class="project-name">
+              <button class="grp" data-testid="project-fold" aria-expanded={!group.folded}
+                onclick={() => foldProjects([group], !group.folded)}>
+                <Chevron open={!group.folded} size={14} />
+                <b>{group.name}</b>{#if group.machine}<MachineTag name={machineName(group.machine)} testid="project-machine" />{/if}
+                {#if group.folded}
+                  {@const summary = summaryOf(group, now)}
+                  <span class="sum" role="img" aria-label={status(summary)} data-testid="project-summary">
+                    <SessionDot dot={dots[summary.dot]} testid="project-dot" />
+                    {#if summary.waiting}{summary.waiting}{/if}
+                  </span>
+                {/if}
+              </button>
+            </h2>
+          {:else}
+            <h2 class="grp"><b>{group.name}</b></h2>
           {/if}
-          {#each group.trees as node (`${node.session.machine}\n${node.session.token}`)}
-            <SessionBranch {node} {now} dim={group.dim} onOpen={open} />
-          {/each}
-          {#if group.earlier.length}
-            <SessionFold id={group.key} count={group.earlier.length} />
-            {#if expanded["earlier:" + group.key]}
-              {#each group.earlier as node (node.session.token)}
-                <SessionBranch {node} {now} dim={group.dim} onOpen={open} />
-              {/each}
+          {#if !group.folded}
+            {#if group.away !== null}
+              {@const away = group.away}
+              <AwayCard {away} onTry={tryNow} onClose={() => putAway(away)} />
+            {/if}
+            {#each group.trees as node (`${node.session.machine}\n${node.session.token}`)}
+              <SessionBranch {node} {now} dim={group.dim} onOpen={open} />
+            {/each}
+            {#if group.earlier.length}
+              <SessionFold id={group.key} count={group.earlier.length} />
+              {#if expanded["earlier:" + group.key]}
+                {#each group.earlier as node (node.session.token)}
+                  <SessionBranch {node} {now} dim={group.dim} onOpen={open} />
+                {/each}
+              {/if}
             {/if}
           {/if}
         </section>
@@ -262,14 +299,14 @@
     color: var(--ink);
   }
 
-  /* On an iPhone each takes presses over 48 pixels down, however small it is
+  /* Each takes presses over 48 pixels down, however small it is
      drawn, and what stands around it leaves that room, so no press meant for
      one lands on the next. */
-  :global(:root[data-platform="iphone"]) :is(.ib, .chip, .btn) {
+  :is(.ib, .chip, .btn) {
     position: relative;
   }
 
-  :global(:root[data-platform="iphone"]) :is(.ib, .chip, .x, .btn)::after {
+  :is(.ib, .chip, .x, .btn)::after {
     content: "";
     position: absolute;
     top: 50%;
@@ -280,7 +317,7 @@
   }
 
   /* The banner's corner, whose 48 pixels lie inside the banner. */
-  :global(:root[data-platform="iphone"]) .x::after {
+  .x::after {
     top: -4px;
     left: auto;
     right: -6px;
@@ -288,12 +325,7 @@
     translate: none;
   }
 
-  :global(:root[data-platform="iphone"]) .banner {
-    min-height: 48px;
-    padding-right: 52px;
-  }
-
-  :global(:root[data-platform="iphone"]) .waiting {
+  .waiting {
     margin-block: 9px;
   }
 
@@ -332,18 +364,14 @@
   .chips {
     display: flex;
     gap: 6px;
-    margin: 0 4px 6px;
     overflow-x: auto;
     scrollbar-width: none;
-  }
-
-  /* The row clips what reaches past it, so it is as tall as its presses. */
-  :global(:root[data-platform="iphone"]) .chips {
+    /* The row clips what reaches past it, so it is as tall as its presses. */
     margin: -9px 4px -3px;
     padding: 9px 0;
   }
 
-  :global(:root[data-platform="iphone"]) .chips + .viewlabel {
+  .chips + .viewlabel {
     margin-top: 4px;
   }
 
@@ -396,11 +424,42 @@
     font-weight: 600;
   }
 
+  .project-name { margin: 0; }
+
+  button.grp {
+    width: 100%;
+    min-height: 48px;
+    padding: 6px 10px 0 7px;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 15px;
+    text-align: left;
+  }
+  button.grp:active { background: var(--surface-2); }
+  button.grp :global(.chevron) { margin-right: 1px; color: var(--ink-2); }
+  .sum {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding-left: 4px;
+    font-size: 12.5px;
+    font-weight: 400;
+  }
+  .grp b, .grp :global(.machine-tag) {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .grp b {
     font-weight: 600;
   }
 
   .grp :global(.machine-tag) {
+    max-width: 40%;
     padding: 0 6px;
     font-size: 11.5px;
     font-weight: 400;
@@ -422,9 +481,10 @@
   .fold {
     display: flex;
     align-items: center;
-    gap: 8px;
     width: 100%;
-    padding: 12px 10px;
+    min-height: 48px;
+    gap: 9px;
+    padding: 0 7px;
     border: 0;
     background: none;
     color: var(--ink-2);
@@ -448,7 +508,14 @@
     font-size: 13.5px;
   }
 
-  .banner { position: relative; padding-right: 34px; }
+  /* Room for the corner's 48 pixels, so its presses and the button's stay
+     apart. */
+  .banner {
+    position: relative;
+    min-height: 48px;
+    padding-right: 52px;
+  }
+
   .x {
     position: absolute;
     top: 4px;

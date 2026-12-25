@@ -387,7 +387,11 @@ impl Drop for Writing {
 impl super::AccountHere {
     /// Takes every session the window holds. They are written when due;
     /// see the module's documentation.
-    pub fn sessions_here(&self, rows: Vec<SessionRow>) -> Result<(), String> {
+    pub fn sessions_here(&self, mut rows: Vec<SessionRow>) -> Result<(), String> {
+        // The account mirror is shared by computers and phones. Only
+        // project sessions can enter it, even with a git worktree above home.
+        let chats = crate::chats::path(&self.inner.home);
+        rows.retain(|row| Path::new(&row.project) != chats);
         let now = self.inner.time.now();
         let changed = {
             let mut slot = self.inner.slot();
@@ -736,7 +740,11 @@ pub(super) fn gather(
     let store = Notes::existing(home).ok().flatten();
     let mut sessions = Vec::new();
     let mut notes = Vec::new();
+    let chats = crate::chats::path(home);
     for row in rows {
+        if Path::new(&row.project) == chats {
+            continue;
+        }
         let project_id = projects
             .entry(row.project.clone())
             .or_insert_with(|| {
