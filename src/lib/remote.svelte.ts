@@ -219,8 +219,9 @@ export function createProject() {
 }
 
 export async function choose(path: string) {
+  const completed = clone.openFailed === path && clone.jobId;
   closeRemote();
-  await openPath(path);
+  if (await openPath(path) && completed) dismissClone(completed);
 }
 
 export function resetRemote() {
@@ -238,7 +239,7 @@ function initialClone() {
     name: "", checking: false, answer: null as CloneCheck | null,
     target: null as CloneTarget | null, edited: false, why: false,
     setup: false, key: undefined as PublicKey | undefined, waiting: false,
-    error: "", targetError: "", destination: "", jobId: "", retry: "",
+    error: "", targetError: "", destination: "", openFailed: "", jobId: "", retry: "",
   };
 }
 export const clone = $state(initialClone());
@@ -364,6 +365,12 @@ export async function pickClone(row?: CloneCandidate) {
   const name = lastSegment(address.path).replace(/\.git$/, "");
   clone.pick = { address, name: row?.name ?? name, source: row?.identity ?? clone.query.trim() };
   clone.name = name;
+  const running = clones.rows.find(({ job }) => hostOf(job.path) === remote.target
+    && job.remote === address.remote && (job.state === "running" || job.state === "cancelling"));
+  if (running) {
+    remote.place = folderAbove(running.job.path) ?? remote.place;
+    clone.name = lastSegment(running.job.path);
+  }
   return checkClone();
 }
 
@@ -421,7 +428,7 @@ export async function secondCopy() {
   }
   clone.waiting = true;
   try {
-    for (let n = 2; turn === targetRequest; n++) {
+    for (let n = 2; turn === targetRequest && n <= 100; n++) {
       const name = base + "-" + n;
       const target = await core().cloneTarget(remote.place, name, answer.url);
       if (turn !== targetRequest) return;
@@ -432,6 +439,7 @@ export async function secondCopy() {
         return;
       }
     }
+    if (turn === targetRequest) clone.edited = true;
   } catch (error) {
     if (turn === targetRequest) clone.error = diagnostic(error);
   } finally {
@@ -513,9 +521,14 @@ export async function submitClone() {
   }
 }
 
-export function cloneFinished(job: CloneJob) {
+export function cloneFinished(job: CloneJob, openError?: string) {
   if (!remote.open || (clone.jobId ? clone.jobId !== job.id : clone.destination !== job.path)) return;
-  if (job.state === "complete") {
+  if (openError) {
+    attempt++;
+    clone.jobId = job.id;
+    clone.openFailed = job.project;
+    clone.error = openError;
+  } else if (job.state === "complete") {
     closeRemote();
     activate(job.project);
   } else if (job.state === "failed") {

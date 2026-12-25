@@ -35,10 +35,11 @@ function matches(claim: Claim, job: CloneJob) {
 const pending = new Set<string>();
 const snapshots = new Map<string, number>();
 let listening: Promise<() => void> | undefined;
-let finished: (job: CloneJob) => void = () => {};
+let finished: (job: CloneJob, openError?: string) => void = () => {};
 
 export function diagnostic(error: unknown) {
   return String(error).replace(/^Error: /, "")
+    .replace(/^Clone interrupted\. Check the staging folder at (.+)$/, "Chord stopped before the clone was done. What was fetched is in $1 and can be deleted.")
     .replace(/(https?:\/\/|ssh:\/\/)[^\s/]*@/gi, "$1")
     .replace(/(?:gh[pousr]_|github_pat_|glpat-)[a-z0-9_-]{8,}/gi, "[redacted]")
     .replace(/([?&][^=\s]+)=\S+/g, "$1=[redacted]");
@@ -112,7 +113,7 @@ async function openCompleted(job: CloneJob) {
   if (!current) return;
   if (!path) {
     current.error = "Cloned, but the project could not open.";
-    finished({ ...job, state: "failed", message: current.error });
+    finished(job, current.error);
     return;
   }
   if (!already) touch(path, current.at);
@@ -166,7 +167,8 @@ export async function followClones(done: typeof finished) {
   finished = done;
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    for (const id of saved.retired ?? []) owned.delete(id);
+    for (const id of saved.ids ?? []) owned.set(id, saved.ssh?.includes(id) ?? false);
+    for (const claim of saved.claims ?? []) claims.add(claim);
     for (const host of saved.hosts ?? []) if (host.startsWith("chord://")) pending.add(host);
   } catch {
     // A broken record cannot prevent recovery on this computer.

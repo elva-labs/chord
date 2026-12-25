@@ -282,6 +282,14 @@ export interface Reach {
   closable: boolean;
 }
 
+export function cloneConnection(path: string): string | null {
+  if (!offFor(path)) return null;
+  const reach = reachOf(path);
+  if (!reach) return "Reconnecting to the machine running this clone.";
+  return reach.text.replace("Its sessions keep running there.", "The clone keeps running there.")
+    .replace("Its sessions wait there and come back when it wakes.", "The clone waits until it wakes.");
+}
+
 export function reachOf(path: string): Reach | null {
   const host = hostOf(path);
   if (host === null) return null;

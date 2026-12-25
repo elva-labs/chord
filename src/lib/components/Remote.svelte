@@ -208,6 +208,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     class="dialog s-dialog s-sheet"
+    class:cloning={remote.choice === "clone" && remote.step === "browse" && clone.supported && !clone.setup}
     data-card
     role="dialog"
     aria-modal="true"
@@ -408,6 +409,11 @@
   .dialog {
     width: min(520px, calc(100vw - 48px));
   }
+
+  .cloning { min-height: min(404px, 76vh); }
+  .cloning .s-sheet-body { flex: 1; }
+  .cloning :global(.s-sheet-foot) { margin-top: auto; }
+  .cloning :global(form) { flex: 1 0 auto; }
 
   .s-sheet-title { overflow-wrap: anywhere; }
 

@@ -129,6 +129,7 @@
   import { apart, relay } from "$lib/relay.svelte";
   import {
     actOnReach,
+    cloneConnection,
     askStopSessions,
     awayNote,
     closeReach,
@@ -1444,7 +1445,7 @@
         if (await openPath(job.project)) dismissClone(job.id);
       } };
     }
-    if (job.state === "running") return { label: "Cancel", run: () => void cancelClone(job) };
+    if (job.state === "running" && !offFor(job.path)) return { label: "Cancel", run: () => void cancelClone(job) };
     return null;
   }
 
@@ -3836,13 +3837,13 @@
           {@const job = clone.job}
           {@const host = hostOf(job.path)}
           {@const action = cloneAction(clone)}
-          {@const reach = reachOf(job.path)}
+          {@const connection = cloneConnection(job.path)}
           <section class="proj cloning" data-testid="clone-row">
             <div class="clone-title">
               <strong title={pathOn(job.project)}>{lastSegment(job.project)}</strong>
               <span>{host ? machineName(host) : `this ${thisKind()}`}</span>
             </div>
-            {#if reach}<p>{reach.text}</p>{/if}
+            {#if connection}<p>{connection}</p>{/if}
             {#if job.state === "failed" || clone.error}
               <p class="reason">{clone.error ?? diagnostic(job.message || "Could not clone this repository.")}</p>
             {:else}
@@ -4473,7 +4474,7 @@
   }
 
   .cloning {
-    padding: 0 max(var(--row-inset), 14px);
+    padding: 0 max(var(--row-inset), 14px) 0 calc(var(--row-inset) + var(--row-pad-x));
     font-size: var(--meta-size);
     color: var(--ink-2);
   }

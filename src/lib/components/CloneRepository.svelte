@@ -4,6 +4,7 @@
   import { clones, cancelClone, diagnostic } from "$lib/cloneJobs.svelte";
   import { thisKind } from "$lib/hosting.svelte";
   import { focusPane, terminalVisible, toggleTerminal } from "$lib/layout.svelte";
+  import { cloneConnection } from "$lib/reconnect.svelte";
   import { shorten } from "$lib/paths";
   import {
     clone, remote, machineName, changePlace, pathOn, queryClone, matches, pickClone, pickFirst,
@@ -28,6 +29,7 @@
   const running = $derived(clones.rows.find(row => clone.jobId ? row.job.id === clone.jobId
     : row.job.path === clone.destination && row.job.state !== "failed"));
   const job = $derived(running?.job);
+  const connection = $derived(cloneConnection(clone.destination));
   let field = $state<HTMLInputElement>();
   let back = $state<HTMLButtonElement>();
   let primary = $state<HTMLButtonElement>();
@@ -164,12 +166,12 @@
         <button class="s-quiet" onclick={changeRepository} data-testid="clone-change">Change</button>
       {/if}
     </div>
-    {#if clone.destination}
+    {#if clone.destination && !clone.openFailed}
       <div bind:this={progress} class="progress" data-testid="clone-progress">
         <div><span>Cloning into {shorten(pathOn(clone.destination))}</span><span>{job?.percent ?? 0}%</span></div>
         <progress value={job?.percent ?? 0} max="100" aria-label="Cloning"></progress>
       </div>
-    {:else}
+    {:else if !clone.openFailed}
       <div class="line" role="status" data-testid="clone-status">
         {#if clone.checking}
           <span class="spin"></span>Checking that {machine} can read it
@@ -206,10 +208,15 @@
       </div>
     {/if}
   </div>
-  {#if clone.destination}
+  {#if clone.openFailed}
+    <div class="s-sheet-foot">
+      <button class="s-btn pri" bind:this={primary} onclick={() => choose(clone.openFailed)}>Open it</button>
+    </div>
+  {:else if clone.destination}
+    {#if connection}<p class="s-say">{connection}</p>{/if}
     {#if running?.error}<p class="error">{running.error}</p>{/if}
     <div class="s-sheet-foot">
-      <button class="s-btn ground" disabled={!job || job.state !== "running"} onclick={() => job && cancelClone(job)} data-testid="clone-cancel">
+      <button class="s-btn ground" disabled={!!connection || !job || job.state !== "running"} onclick={() => job && cancelClone(job)} data-testid="clone-cancel">
         {job?.state === "cancelling" ? "Cancelling…" : "Cancel"}
       </button>
     </div>
