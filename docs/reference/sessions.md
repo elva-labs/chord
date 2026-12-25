@@ -46,9 +46,9 @@ agent pane also offers Open project.
 Each project starts with a header: its name, the account it runs under as a
 tag when that is not the harnesses' own, and a button that starts a session in
 it. Beside that button, while the pointer is on the header, a ⋯ opens the
-project's own menu, New session and, set apart below a separator and in the
-colour of a removal, Close project; a right click on the header opens it
-too. Closing a project stops its local sessions and the remote sessions
+project's own menu. A right click on the header opens it too. Close
+project stands apart below a separator in the colour of a removal.
+Closing a project stops its local sessions and the remote sessions
 this window started. The header stays in
 view while the project's rows scroll under it, until the next project's
 pushes it out, and the list's scroll bar is drawn over the headers as it is
@@ -112,14 +112,46 @@ alike. The project it runs in stays where it was in the list, and the
 changes pane, the terminal and the window's title still follow it, since
 that is the repository the session works in.
 
-Bringing a project forward, by a click on its header, a pick in go to or
+Bringing a project forward, by a click on its name, a pick in go to or
 opening it, opens no session: the agent pane says no session is open in it,
 over New session, and nothing is marked read. The pane lists the project's
-sessions to pick one from. A click on its header leaves the keyboard in the
+sessions to pick one from. A click on its name leaves the keyboard in the
 pane with the cursor on that header, so Down walks to a row and Enter opens
 it. The one exception is a session already on screen and drawn under the
 project, which stays on screen. A project closed while it is in front leaves
 the next one in front the same way.
+
+## Collapsing a project
+
+The arrow before a project's name points down when open and right when
+collapsed. Click it to hide or show everything under the header. The
+session on screen stays there and nothing stops. Hold Option or Alt while
+clicking the arrow to do the same for all projects above Inactive. The
+header menu offers Collapse or Expand and Collapse all others. Clicking
+the name or its dot brings the project forward and opens it.
+
+A collapsed project has one dot after its name and tags. An asking
+session gives it a ring. Otherwise an unread answer gives it the accent,
+then work in progress makes it breathe green. At rest it is green for
+activity in the past four days and yellow for older work. The colour
+includes past sessions even when another project is in front. A project
+with no sessions has a quiet grey dot and the tooltip says No sessions.
+While a machine is out of reach, the dot dims and stops breathing. Its
+tooltip names the machine and gives the last known state.
+
+The number beside the dot counts sessions
+that ask or have an unread answer, once each. Hover over the dot for
+the counts in words. Sessions under Earlier count, as do sessions under
+their starter, even when they run in another project. Finished sessions
+under Done do not count.
+
+Chord remembers collapsed projects across restarts. Collapsing a project
+leaves the folds inside it alone. New activity updates the dot without
+opening the project. Going to a session from a notification, go to or
+<kbd>Cmd</kbd><kbd>.</kbd> opens the project and the session that started
+it where needed. Forking opens the project containing the fork. Switching
+to a session hosted on another machine reveals the project and the group
+where its card stands. [Inactive](#active-and-inactive) follows its own rules.
 
 ## Opening and creating projects
 
@@ -244,8 +276,8 @@ They are taken in order: those asking for a permission first, and within
 each kind the one that has waited longest first. The shortcut goes to the one
 after the session on screen, or to the first when the session on screen is
 not among them, and round to the first again after the last. A project
-with a session waiting is active by then, so the shortcut never has to look
-under the fold. When no other session needs you, the status bar says so.
+with a session waiting is active by then, even when collapsed. When no
+other session needs you, the status bar says so.
 While a dialog or an agent's question over the window is up, the shortcut
 does nothing.
 

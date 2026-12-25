@@ -89,7 +89,7 @@ import {
   watchRoot,
   workspace,
 } from "$lib/workspace.svelte";
-import { liveUnder, touch } from "$lib/projects.svelte";
+import { liveUnder, revealSession } from "$lib/projects.svelte";
 import { treeMadeFor } from "$lib/conductor.svelte";
 import { startsIn } from "$lib/orchestratorFolder.svelte";
 import { unfoldSessions } from "$lib/viewers.svelte";
@@ -617,8 +617,8 @@ function pastItems(query: string, now: number): PaletteItem[] {
     still its own. A past chat resumes in the chats folder. */
 export function resumePast(path: string, transcript: HistoryEntry): Session | null {
   if (isChatsFolder(path)) return resumeChat(transcript);
-  touch(path);
   const session = openPast(path, transcript);
+  revealSession(session);
   session.madeTree = treeMadeFor(transcript.id, transcript.cwd ?? null);
   return session;
 }

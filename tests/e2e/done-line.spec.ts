@@ -286,3 +286,28 @@ for (const scheme of ["light", "dark"] as const) {
     });
   });
 }
+
+test("a project keeps Earlier and Done open and the arrows walk their levels", async ({ page }) => {
+  await seed(page, { [LEAD]: ["Finished check"] }, ["First", "Second", "Third", "Fourth"]);
+  await lead(page);
+  const done = page.getByTestId("finished-fold");
+  const earlier = page.getByTestId("earlier-fold");
+  await done.click();
+  await earlier.click();
+  const fold = page.getByTestId("project-fold");
+  await fold.click();
+  await expect(page.getByTestId("project-summary")).toHaveText("");
+  await expect(done).toHaveCount(0);
+  await expect(earlier).toHaveCount(0);
+  await page.keyboard.press("ArrowRight");
+  await expect(done).toHaveAttribute("aria-expanded", "true");
+  await expect(earlier).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(done).toHaveClass(/cursor/);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("finished-session")).toHaveClass(/cursor/);
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await expect(done).toHaveAttribute("aria-expanded", "false");
+});
