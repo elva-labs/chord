@@ -64,6 +64,9 @@ pub struct HeldRow {
     pub run: Option<String>,
     #[serde(default)]
     pub unread: bool,
+    /// Moved into Earlier there. An older machine does not say.
+    #[serde(default)]
+    pub earlier: bool,
     #[serde(default)]
     pub terminal: bool,
     #[serde(default)]
@@ -164,6 +167,7 @@ mod tests {
                 running: Some(true),
                 run: Some("r-1".into()),
                 unread: true,
+                earlier: false,
                 terminal: false,
                 waits: Some(Waits::Permission),
                 waits_for: WaitLine::of("Wants to run cargo test"),
@@ -184,7 +188,9 @@ mod tests {
     fn a_row_from_an_older_build_reads_with_what_it_has() {
         let rows = answered(&json!({ "rows": [{ "token": "t", "project": "/p" }] }));
         assert_eq!(rows[0].running, None);
-        assert!(!rows[0].unread && !rows[0].terminal && rows[0].waits.is_none());
+        assert!(
+            !rows[0].unread && !rows[0].earlier && !rows[0].terminal && rows[0].waits.is_none()
+        );
         assert!(rows[0].waits_for.is_none());
     }
 

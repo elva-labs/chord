@@ -101,6 +101,10 @@ pub struct HeldRow {
     pub mode: Option<String>,
     #[serde(default)]
     pub unread: bool,
+    /// The user moved it into Earlier, and it was not active since. Only a
+    /// window knows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub earlier: bool,
     /// It runs in a terminal, not integrated.
     #[serde(default)]
     pub terminal: bool,
@@ -228,6 +232,7 @@ pub fn headless(
                 model: run.model,
                 mode: run.mode,
                 unread: false,
+                earlier: false,
                 terminal: run.terminal,
                 waits: run.waits,
                 waits_for: run.waits_for,
@@ -273,6 +278,7 @@ pub fn headless(
                 model: None,
                 mode: None,
                 unread: false,
+                earlier: false,
                 terminal: false,
                 waits: None,
                 waits_for: None,
@@ -639,6 +645,7 @@ mod tests {
             model: None,
             mode: None,
             unread: false,
+            earlier: false,
             terminal: false,
             waits: None,
             waits_for: None,

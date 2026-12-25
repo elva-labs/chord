@@ -3868,6 +3868,8 @@ export interface SessionHereRow extends SessionSyncRow {
   /** The permission mode it runs in, where it is known. */
   mode?: string | null;
   unread: boolean;
+  /** The user moved it into Earlier, and it was not active since. */
+  earlier?: boolean;
   /** It runs in a terminal, not integrated. */
   terminal: boolean;
   /** What it waits on from the user. */

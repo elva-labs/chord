@@ -1172,6 +1172,7 @@ fn phone_row(row: &crate::sessions_held::HeldRow) -> Value {
         "run": row.run,
         "terminal": row.terminal,
         "unread": row.unread,
+        "earlier": row.earlier.then_some(true),
         "waits": row.waits,
         "waitsFor": row.waits_for,
         "historyByToken": row.conversation.is_some()
@@ -4771,6 +4772,10 @@ mod tests {
         let phone = &summary["rows"][0];
         assert_eq!(phone["historyByToken"], true);
         assert_eq!(phone["waits"], "question");
+        assert!(phone.get("earlier").is_none());
+        let mut moved = row("t-1", "/work/chord");
+        moved.earlier = true;
+        assert_eq!(phone_row(&moved)["earlier"], true);
         assert!(phone.get("conversation").is_none() && phone.get("model").is_none());
         let history = history_params(
             &core,

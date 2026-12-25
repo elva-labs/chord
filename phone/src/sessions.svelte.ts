@@ -465,6 +465,7 @@ export function drawn(
       at: activeAt(node.session, now),
       live: live(node.session),
       keep: query !== "" || liveTree(node),
+      moved: query === "" && node.session.earlier === true && !needsYou(node.session) && !node.children.some(liveTree),
     }));
     group.trees = detachPinned(entries);
     group.earlier = tail;

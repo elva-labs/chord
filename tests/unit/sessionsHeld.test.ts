@@ -5,6 +5,7 @@ import { loadWaiting, byKey, create, lastActive, reset as resetSessions, started
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
+import { moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
 import { keepRun } from "$lib/sessionModels";
 import type { RemoteState, SessionHereRow, SessionsHeldChanges } from "$lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
@@ -37,6 +38,7 @@ beforeEach(async () => {
   resetIntegrated();
   resetWorkspace();
   resetHarnesses();
+  resetEarlier();
   localStorage.clear();
   applyDetect(
     { id: "claude-code", path: "/usr/local/bin/claude", caps: { resumable: true, titles: true, acp: false, integrated: true }, fromLoginShell: true },
@@ -110,6 +112,20 @@ describe("what the window tells its core of a session it holds", () => {
     });
     flushSync();
     expect(heldRowOf(session)).toMatchObject({ waits: "question", waitsFor: "Go on?" });
+  });
+
+  it("says that the user moved it into Earlier until it is active again or opened", () => {
+    const session = terminal();
+    expect(heldRowOf(session)).not.toHaveProperty("earlier");
+    const at = lastActive(session) + 1000;
+    moveToEarlier(session, at);
+    expect(heldRowOf(session).earlier).toBe(true);
+    session.activeAt = at + 1;
+    expect(heldRowOf(session)).not.toHaveProperty("earlier");
+    moveToEarlier(session, at + 2);
+    expect(heldRowOf(session).earlier).toBe(true);
+    takeFromEarlier(session);
+    expect(heldRowOf(session)).not.toHaveProperty("earlier");
   });
 
   it("says the effort, profile and reading only another device starts it again on", () => {

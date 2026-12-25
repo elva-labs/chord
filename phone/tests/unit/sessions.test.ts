@@ -478,3 +478,24 @@ it("reports an away project without live activity", () => {
   list.sessions = [session("one", "Build", { held: false, running: true })];
   expect(summaryOf(drawn(list, view, NOW).projects[0], NOW)).toMatchObject({dot:"away", working:0});
 });
+
+it("puts what its computer moved into Earlier there, live or not, unless it or one it started needs you", () => {
+  const list: SessionsList = {
+    ...mockupList(),
+    machines: [machine(STUDIO, "studio")],
+    sessions: [
+      session("kept", "Kept"),
+      session("moved", "Moved", { earlier: true }),
+      session("ended", "Ended", { earlier: true, live: false }),
+      session("asks", "Asks", { earlier: true, waits: "question" }),
+      session("starter", "Starter", { earlier: true, live: false }),
+      session("child", "Child", { starter: "starter" }),
+    ],
+  };
+  const roots = (rows: { session: { token: string } }[]) => rows.map((row) => row.session.token).sort();
+  const [group] = drawn(list, shown({ group: "project" }), NOW).projects;
+  expect(roots(group.trees)).toEqual(["asks", "kept", "starter"]);
+  expect(roots(group.earlier)).toEqual(["ended", "moved"]);
+  const [found] = drawn(list, shown({ group: "project", query: "moved" }), NOW).projects;
+  expect(roots(found.trees)).toEqual(["moved"]);
+});

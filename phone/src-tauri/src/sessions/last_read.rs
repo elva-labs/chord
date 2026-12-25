@@ -246,9 +246,21 @@ impl LastRead {
                     .filter(|row| row.starter.is_none())
                     .map(|row| &row.token)
                     .collect();
+                // Nor does the record say what was moved into Earlier. A turn
+                // since then took the session out again.
+                let earlier: HashMap<_, _> = rows
+                    .iter()
+                    .filter(|row| row.earlier)
+                    .map(|row| (&row.token, row.last_turn))
+                    .collect();
                 for row in &mut list.sessions {
-                    if row.machine == machine.device && roots.contains(&row.token) {
-                        row.starter = None;
+                    if row.machine == machine.device {
+                        if roots.contains(&row.token) {
+                            row.starter = None;
+                        }
+                        row.earlier |= earlier
+                            .get(&row.token)
+                            .is_some_and(|turn| row.last_turn <= *turn);
                     }
                 }
                 let synced: Vec<_> = list
@@ -418,6 +430,28 @@ mod tests {
         assert_eq!(list.sessions.len(), 1);
         assert_eq!(list.sessions[0].project, held.project);
         assert!(list.sessions[0].starter.is_none());
+        flush(&cache);
+    }
+
+    #[test]
+    fn a_synced_row_stays_in_earlier_offline_until_a_later_turn() {
+        let folder = Scratch::new("synced-earlier");
+        let cache = cache(&folder, 1);
+        let mut saved = LastRead::new(cache.clone());
+        let mut list = live();
+        list.sessions[0].earlier = true;
+        list.sessions[0].last_turn = Some(5);
+        saved.apply_at(&mut list, 1000);
+        list.machines[0].state = "offline";
+        list.machines[0].follows = Follows::Synced;
+        list.sessions[0].project = "#record".into();
+        list.sessions[0].held = false;
+        for (turn, earlier) in [(5, true), (6, false)] {
+            list.sessions[0].earlier = false;
+            list.sessions[0].last_turn = Some(turn);
+            saved.apply_at(&mut list, 1001);
+            assert_eq!(list.sessions[0].earlier, earlier);
+        }
         flush(&cache);
     }
 

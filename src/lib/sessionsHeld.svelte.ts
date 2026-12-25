@@ -1,8 +1,8 @@
 /**
  * What the window tells its core of each session it holds for another
  * device of the account that follows it, such as a phone: the account's
- * sync row, with the session's run, model, mode, whether it is unread, a
- * terminal, what it waits on and for, and the effort, Codex profile and reading
+ * sync row, with the session's run, model, mode, whether it is unread, moved
+ * into Earlier, a terminal, what it waits on and for, and the effort, Codex profile and reading
  * only another device starts it again on.
  *
  * Read marks are shared. A session another device read is marked read
@@ -13,12 +13,13 @@
  */
 
 import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
+import { inEarlier } from "$lib/earlier.svelte";
 import { changedWait } from "$lib/presence.svelte";
 import { sharedStarter } from "$lib/senders.svelte";
 import { hostOf } from "$lib/remotePath";
 import { rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, followHeldRun, linkOf, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
-import { checkRestoredWaiting, lastActive, markRead, markUnread, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
+import { checkRestoredWaiting, knownActive, lastActive, markRead, markUnread, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
     because their machine said so, which are not sent back to it. */
@@ -46,6 +47,7 @@ export function heldRowOf(session: Session): SessionHereRow {
     mode: modeNow(session),
     unread: session.unread,
     ...(session.unread ? {} : { seenTurn: session.seenTurn }),
+    ...(inEarlier(session, knownActive(session) ?? 0) ? { earlier: true } : {}),
     terminal: session.kind !== "integrated",
     waits: waitsOn(session),
     waitsFor: waitsFor(session),
