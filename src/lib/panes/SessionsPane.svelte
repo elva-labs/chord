@@ -119,7 +119,7 @@
     type Woken,
   } from "$lib/conductor.svelte";
   import { isInstalled } from "$lib/hook.svelte";
-  import { hostOf, openRemote, pathOn } from "$lib/remote.svelte";
+  import { hostOf, openNewProject, openRemote, pathOn } from "$lib/remote.svelte";
   import { apart, relay } from "$lib/relay.svelte";
   import {
     actOnReach,
@@ -441,15 +441,17 @@
 
   let menuItems = $derived<MenuItem[]>([
     { id: "open-project", label: "Open project…", disabled: workspace.opening, run: () => void pick() },
+    { id: "new-project", label: "New project…", disabled: workspace.opening, run: openNewProject },
     {
       id: "open-remote",
-      label: "Open a project on another machine…",
+      label: "Project on another machine…",
       title: "A project on one of your account's machines",
       disabled: workspace.opening,
       run: openRemote,
     },
     {
       id: "menu-settings",
+      apart: true,
       label: "Settings…",
       chord: describe(chordFor("settings")),
       disabled: false,
@@ -3274,8 +3276,7 @@
     </div>
     <div class="reach" class:cursor={current === `leftover:${path}`} data-row="leftover:{path}">
       <p class="reach-text">
-        Chord no longer uses ssh. Run <code>chord-remote sign-in</code> on {name}, then open the project again with Open a
-        project on another machine.
+        Chord no longer uses ssh. Run <code>chord-remote sign-in</code> on {name}, then open the project again with Project on another machine.
       </p>
       <div class="reach-foot">
         <button
@@ -3510,7 +3511,7 @@
       aria-haspopup="menu"
       aria-expanded={menuOpen}
       aria-label="More"
-      title="Open a project, or the settings"
+      title="Open or create a project, or open settings"
       data-row="menu"
       data-testid="sessions-menu"
       ><svg class="glyph" viewBox="0 0 16 16" aria-hidden="true"
@@ -3527,6 +3528,7 @@
         data-testid="sessions-menu-items"
       >
         {#each menuItems as item, index (item.id)}
+          {#if item.apart}<div class="separator" role="separator"></div>{/if}
           <button
             role="menuitem"
             tabindex="-1"
@@ -4116,6 +4118,29 @@
     height: 1px;
     margin: 4px 0;
     background: var(--rule);
+  }
+
+  .more-menu {
+    width: min(270px, calc(100vw - 16px));
+    padding: 5px;
+    border: 0;
+    border-radius: 9px;
+    box-shadow: 0 0 0 1px var(--rule), 0 14px 34px -14px rgb(0 0 0 / 0.4);
+  }
+
+  .more-menu > button {
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    font: 12.5px var(--chrome);
+    color: var(--ink);
+  }
+
+  .more-menu > button.at:not(:disabled) {
+    background: var(--accent-soft);
+  }
+
+  .more-menu .separator {
+    margin: 5px;
   }
 
   .menu > button.destructive,

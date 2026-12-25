@@ -77,6 +77,8 @@ test.describe("a remote project", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("sessions-menu-items")).toBeVisible();
     await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("new-project")).toHaveClass(/at/);
+    await page.keyboard.press("ArrowDown");
     await expect(page.getByTestId("open-remote")).toHaveClass(/at/);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("sessions-menu-items")).toHaveCount(0);
@@ -224,5 +226,144 @@ test.describe("when each project was last used", () => {
     }, B);
     await expect(page.locator(`[data-row="project:${B}"]`)).toHaveClass(/on/);
     await expect(heads(page)).toHaveText(["alpha", "remote", "beta"]);
+  });
+});
+
+test.describe("new projects", () => {
+  test("starts beside the latest local project and creates in the picked folder on Return", async ({ page }) => {
+    await installFakeCore(page, { open: ["/work/api"] });
+    await page.goto("/");
+    await expect(page.getByTestId("project-head")).toContainText("api");
+    await page.evaluate(() => localStorage.setItem("fake.pickedFolder", "/other"));
+    await page.getByTestId("sessions-menu").click();
+    await page.getByTestId("new-project").click();
+    await expect(page.getByTestId("remote").locator("h2")).toHaveText(/On this (Mac|PC|computer)/);
+    await expect(page.getByTestId("project-choices")).toHaveCount(0);
+    const field = page.getByTestId("project-name");
+    await expect(field).toBeFocused();
+    await expect(page.getByTestId("project-create")).toBeDisabled();
+    await expect(page.getByTestId("project-place")).toHaveText("/work");
+    await field.fill("web");
+    await page.getByTestId("project-change").click();
+    await expect(page.getByTestId("project-place")).toHaveText("/other");
+    await expect(field).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("remote")).toHaveCount(0);
+    await expect(page.getByTestId("project-head").filter({ hasText: "web" })).toBeVisible();
+    expect(await remoteCalls(page)).toContain("create /other/web");
+  });
+
+  test("opens from Commands and hands the keyboard back on Escape", async ({ page }) => {
+    await installFakeCore(page, { open: [] });
+    await page.goto("/");
+    await expect(page.getByTestId("empty-open")).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+1");
+    await page.keyboard.press("ControlOrMeta+Shift+P");
+    await page.getByTestId("palette-field").fill("new project");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("project-name")).toBeFocused();
+    await expect(page.getByTestId("project-place")).toHaveText("~");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("remote")).toHaveCount(0);
+    await expect(page.getByTestId("sessions-nav")).toBeFocused();
+  });
+
+  test("walks the remote folders with the keyboard, goes back and uses one", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("relay-machine").click();
+    const first = page.getByTestId("remote-dir").first();
+    await expect(first).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.getByTestId("project-choice-open")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Enter");
+    const field = page.getByTestId("project-name");
+    await expect(field).toBeFocused();
+    await field.fill("shop-api");
+    await page.getByTestId("project-change").click();
+    await expect(first).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("remote-dir").last()).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("remote-path")).toHaveText(/\/notes$/);
+    await page.getByTestId("project-back").click();
+    await expect(page.getByTestId("project-place")).toHaveText("~");
+    await page.getByTestId("project-change").click();
+    await expect(first).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("remote-path")).toHaveText(/\/dev$/);
+    await page.getByTestId("remote-open").click();
+    await expect(field).toBeFocused();
+    await expect(page.getByTestId("project-place")).toHaveText("~/dev");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("project-host")).toHaveText("lab");
+    await expect(page.getByTestId("project-head")).toContainText("shop-api");
+    expect(await remoteCalls(page)).toContain("create chord://m-lab/home/ada/dev/shop-api");
+  });
+
+  test("offers to open a taken folder below the form", async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => localStorage.setItem("fake.taken", "chord://m-lab/home/ada/dev"));
+    await page.getByTestId("relay-machine").click();
+    await page.getByTestId("project-choice-new").click();
+    await page.getByTestId("project-name").fill("dev");
+    await page.getByTestId("project-create").click();
+    const error = page.getByTestId("project-taken");
+    await expect(error).toHaveText("There is already a folder called dev there.");
+    await expect(page.getByTestId("project-create")).toBeDisabled();
+    const existing = page.getByTestId("project-open-existing");
+    expect((await error.boundingBox())!.y).toBeGreaterThan((await page.getByTestId("project-place").boundingBox())!.y);
+    expect((await existing.boundingBox())!.x).toBeLessThan((await page.getByTestId("project-create").boundingBox())!.x);
+    await existing.click();
+    await expect(page.getByTestId("project-head")).toContainText("dev");
+  });
+
+  test("keeps a failed creation editable without offering to open a file", async ({ page }) => {
+    await installFakeCore(page, { open: [] });
+    await page.goto("/");
+    await page.evaluate(() => localStorage.setItem("fake.createError", "The name notes is already taken."));
+    await page.getByTestId("sessions-menu").click();
+    await page.getByTestId("new-project").click();
+    const name = page.getByTestId("project-name");
+    await name.fill("notes");
+    await name.press("Enter");
+    await expect(page.getByTestId("remote-error")).toHaveText("The name notes is already taken.");
+    await expect(page.getByTestId("project-open-existing")).toHaveCount(0);
+    await expect(name).toBeFocused();
+    await name.fill("notes-app");
+    await expect(page.getByTestId("remote-error")).toHaveCount(0);
+  });
+
+  test("shows the update failure and lets a desktop explain how to update it", async ({ page }) => {
+    await open(page);
+    await page.evaluate((lab) => {
+      localStorage.setItem("fake.relay", JSON.stringify(lab));
+      localStorage.setItem("fake.relayUpdate", JSON.stringify({ "d-lab": { error: "No answer." } }));
+    }, { ...LAB, machines: [{ ...LAB.machines[0], canCreateProject: false }] });
+    await page.getByTestId("relay-machine").click();
+    await page.getByTestId("project-choice-new").click();
+    const update = page.getByTestId("project-update-there");
+    await update.click();
+    await expect(page.getByTestId("remote-error")).toHaveText("No answer.");
+    await page.evaluate(() => localStorage.setItem("fake.relayUpdate", JSON.stringify({ "d-lab": { desktop: true } })));
+    await update.click();
+    await expect(page.getByTestId("project-update")).toContainText("Update Chord on lab");
+    await expect(page.getByTestId("remote-error")).toHaveCount(0);
+    await expect(update).toHaveCount(0);
+  });
+
+  test("a machine without creation still opens folders", async ({ page }) => {
+    await open(page);
+    await page.evaluate((lab) => localStorage.setItem("fake.relay", JSON.stringify(lab)), {
+      ...LAB, machines: [{ ...LAB.machines[0], canCreateProject: false }],
+    });
+    await page.getByTestId("relay-machine").click();
+    await page.getByTestId("project-choice-new").click();
+    await expect(page.getByTestId("project-update")).toContainText("lab has Chord 1.0.0");
+    await expect(page.getByTestId("project-update-there")).toBeVisible();
+    await expect(page.getByTestId("project-create")).toHaveCount(0);
+    await page.getByTestId("project-choice-open").click();
+    await page.getByTestId("remote-open").click();
+    await expect(page.getByTestId("project-host")).toHaveText("lab");
   });
 });

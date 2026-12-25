@@ -602,14 +602,15 @@ describe("commands", () => {
   it("is the jump first, then the commands without a chord, then the actions", () => {
     const items = commandItems("");
     expect(items[0]).toMatchObject({ kind: "attention", label: ATTENTION_LABEL });
-    expect(items.slice(1, 6).map((item) => item.label)).toEqual([
+    expect(items.slice(1, 7).map((item) => item.label)).toEqual([
       "New session",
       "Open project",
-      "Open a project on another machine",
+      "New project",
+      "Project on another machine",
       "Check setup",
       "Show welcome",
     ]);
-    expect(items.slice(6).every((item) => item.kind === "action")).toBe(true);
+    expect(items.slice(7).every((item) => item.kind === "action")).toBe(true);
   });
 
   it("collapses every folder of the tree, open of itself or by hand, while a project's files are listed", () => {
@@ -664,7 +665,7 @@ describe("commands", () => {
       "Zoom the terminal out",
       "Reset the terminal's zoom",
     ]);
-    expect(commandItems("another machine").map((item) => item.label)).toEqual(["Open a project on another machine"]);
+    expect(commandItems("another machine").map((item) => item.label)).toEqual(["Project on another machine"]);
   });
 
   it("shows each action's chord", () => {

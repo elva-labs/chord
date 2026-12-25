@@ -504,6 +504,7 @@ export async function installFakeCore(
             platform: "linux",
             state: "online",
             choosable: true,
+            canCreateProject: true,
             chordVersion: "1.0.0",
             lastSeen: Math.floor(Date.now() / 1000),
           })),
@@ -1734,7 +1735,18 @@ export async function installFakeCore(
           // The run before this one that ended in order, as a test says.
           updateRun: localStorage.getItem("fake.updateRun"),
         }),
-        pickProject: async () => null,
+        pickProject: async () => localStorage.getItem("fake.pickedFolder"),
+        createProject: async (place: string, name: string) => {
+          const path = (place || "/home/user").replace(/\/$/, "") + "/" + name;
+          remoteCalls().push(`create ${path}`);
+          const error = localStorage.getItem("fake.createError");
+          if (error !== null) throw new Error(error);
+          if (open.includes(path) || path in projectIdentities || path === localStorage.getItem("fake.taken")) {
+            return { path, taken: true };
+          }
+          projectIdentities[path] = { isGit: false, identity: null, identityWhy: "noRemote" };
+          return { path, taken: false };
+        },
         // What the file picker hands back: what a test put in `__picked`,
         // once, or nothing, as when the user cancels.
         pickFiles: async () => {
@@ -3263,7 +3275,7 @@ export async function installFakeCore(
             heard?.({ host, waiting: null, installed: null, running: null, refused: "daemon", at: Date.now(), ...old });
             throw new Error(`${host}: the daemon speaks protocol 1, this app 2 to 3`);
           }
-          return { host, version: machine.chordVersion };
+          return { host, version: machine.chordVersion, canCreateProject: machine.canCreateProject ?? true };
         },
         // A machine asked to update answers as `fake.relayUpdate` says, by
         // device: `{ updated }`, `{ current }`, `{ desktop: true }` or

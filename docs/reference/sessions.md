@@ -33,15 +33,15 @@ each time the window comes back into view, so a session run in it from a
 terminal wakes it; it is read again as it leaves Inactive.
 
 The pane's title row carries two small buttons at its end: the order the
-projects are listed in, and a menu with Open project, Open a project on
-another machine, for a folder there, and Settings; see [remote](../remote.md).
-Under it sits a
-field, `Go to a session or project` with the shortcut of go to (in the
+projects are listed in, and a menu with Open project, New project,
+Project on another machine and Settings. The [project commands](#opening-and-creating-projects)
+are also in the command palette.
+Under it sits a field, `Go to a session or project` with the shortcut of go to (in the
 terminal look the words take the shortcut's room), which opens
 [go to](../focus-model.md#the-palettes), and beside it a button in the accent
 that opens the palette's New session, which asks for the project first when
-more than one is open. With no project open, the pane lists nothing: the
-agent pane's Open project is the one way in.
+more than one is open. With no project open, the list is empty and the
+agent pane also offers Open project.
 
 Each project starts with a header: its name, the account it runs under as a
 tag when that is not the harnesses' own, and a button that starts a session in
@@ -120,6 +120,29 @@ pane with the cursor on that header, so Down walks to a row and Enter opens
 it. The one exception is a session already on screen and drawn under the
 project, which stays on screen. A project closed while it is in front leaves
 the next one in front the same way.
+
+## Opening and creating projects
+
+Open project shows the system's folder picker. New project opens a dialog
+for this computer with the keyboard in Name. In shows the parent folder of
+the open project last used on this computer, or the home folder when there
+is none. Change… opens the system's folder picker there.
+
+Project on another machine lists the [machines in the account](../remote.md#opening-a-project-there).
+Pick one, then choose Open a folder or New project. Open a folder starts
+at that machine's home. The arrows move between folders and Return goes
+into one. Open this folder opens the folder shown above the list.
+
+New project uses the same form and the projects and home of that machine.
+Change… opens its folder list at the place shown in the form. Use this folder
+sets the place and returns to Name. Back keeps the place as it was.
+
+Press Return in Name or choose Create and open to make one empty folder
+and open it as a project. Chord starts no Git repository. The name must
+be a single folder name allowed on that machine. A folder already there
+is left alone. Open it opens that folder instead. A file or link with the
+same name needs a different name. Escape closes the dialog and gives the
+keyboard back to the workbench.
 
 ## Active and inactive
 

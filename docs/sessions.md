@@ -1,6 +1,6 @@
 # Sessions
 
-A session is one agent at work in one project. Open a folder as a project and start a session in it, or resume one the agent had there before. Several projects and sessions run at once, and switching between them stops nothing. Everything below is described in full in the [sessions reference](reference/sessions.md).
+A session is one agent at work in one project. From the sessions menu, [open a folder or make a new project](reference/sessions.md#opening-and-creating-projects) on this computer or another machine in your account. Start a session in it or resume one the agent had there before. Several projects and sessions run at once, and switching between them stops nothing. Everything below is described in full in the [sessions reference](reference/sessions.md).
 
 ## Starting and closing
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asSeenFrom, besideProject, hostOf, isFromSsh, isRemote, parentOf, pathOn } from "$lib/remotePath";
+import { asSeenFrom, besideProject, folderAbove, hostOf, isFromSsh, isRemote, parentOf, pathOn } from "$lib/remotePath";
 
 describe("where a path points", () => {
   it("reads a plain path as one here", () => {
@@ -7,6 +7,15 @@ describe("where a path points", () => {
     expect(hostOf("/home/ada/dev")).toBeNull();
     expect(pathOn("/home/ada/dev")).toBe("/home/ada/dev");
     expect(parentOf("/home/ada/dev")).toBeNull();
+  });
+
+  it("keeps drive roots and network shares on their machine", () => {
+    expect(folderAbove("/work")).toBe("/");
+    expect(folderAbove("D:\\work")).toBe("D:\\");
+    expect(folderAbove("D:\\")).toBeNull();
+    expect(parentOf("chord://lab/D:\\work")).toBe("chord://lab/D:\\");
+    expect(pathOn("chord://lab/D:\\work")).toBe("D:\\work");
+    expect(parentOf("chord://lab/\\\\server\\share")).toBeNull();
   });
 
   it("reads a relay path's host as the whole chord://<machine id>", () => {

@@ -1981,13 +1981,14 @@ test.describe("the palettes", () => {
     test("list the commands without a chord and the actions with theirs, and no sessions", async ({ page }) => {
       await page.keyboard.press(COMMANDS);
       const all = await names(page);
-      expect(all.slice(0, 6)).toEqual([
+      expect(all.slice(0, 7)).toEqual([
         "Next session that needs you",
         "New session",
         "New session in one",
         "Collapse all folders",
         "Open project",
-        "Open a project on another machine",
+        "New project",
+        "Project on another machine",
       ]);
       expect(all).toContain("Open settings");
       expect(all).toContain("Go to a session or project");
@@ -2060,7 +2061,7 @@ test.describe("the palettes", () => {
       await expect.poll(() => writtenTo(page, "pty-2")).toBe("k");
     });
 
-    test("open project reaches the folder picker, and open a project on another machine the remote list", async ({ page }) => {
+    test("open project reaches the folder picker, and Project on another machine the remote list", async ({ page }) => {
       await page.keyboard.press(COMMANDS);
       await page.keyboard.type("another machine");
       await page.keyboard.press("Enter");

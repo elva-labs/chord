@@ -35,6 +35,7 @@ export function pathOn(path: string): string {
   const host = hostOf(path);
   if (host === null) return path;
   const rest = path.slice(host.length);
+  if (/^\/(?:[A-Za-z]:\\|\\\\)/.test(rest)) return rest.slice(1);
   return rest.startsWith("/") ? rest : "/";
 }
 
@@ -56,10 +57,18 @@ export function asSeenFrom(from: string, path: string): string {
 
 /** One directory up, staying on the machine; null at its root. */
 export function parentOf(path: string): string | null {
-  const host = hostOf(path);
-  if (host === null) return null;
-  const on = pathOn(path).replace(/\/+$/, "");
-  if (on === "") return null;
-  const cut = on.lastIndexOf("/");
-  return `${host}${cut <= 0 ? "/" : on.slice(0, cut)}`;
+  return isRemote(path) ? folderAbove(path) : null;
+}
+
+/** One level up on either computer, keeping the separator on a drive root. */
+export function folderAbove(path: string): string | null {
+  const host = hostOf(path) ?? "";
+  const native = path.slice(host.length);
+  const windows = /^\/?[A-Za-z]:[\\/]/.test(native) || /^\/?\\\\/.test(native);
+  const on = native.replace(windows ? /[\\/]+$/ : /\/+$/, "");
+  if (/^\/?\\\\[^\\]+\\[^\\]+$/.test(on)) return null;
+  const cut = Math.max(on.lastIndexOf("/"), windows ? on.lastIndexOf("\\") : -1);
+  if (cut < 0 || /^\/?[A-Za-z]:$/.test(on)) return null;
+  const parent = on.slice(0, cut);
+  return host + (parent === "" || /^\/?[A-Za-z]:$/.test(parent) ? on.slice(0, cut + 1) : parent);
 }

@@ -31,7 +31,7 @@
    * each with Disconnect.
    */
   import { onMount, tick, untrack } from "svelte";
-  import { core, type RelayMachine } from "$lib/core";
+  import { type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
   import { chordAccount, loadMachines, openSetUp, seenWords, thisMachineName } from "$lib/chordAccount.svelte";
   import {
@@ -45,8 +45,8 @@
     resetRename,
     startRename,
   } from "$lib/machineRename.svelte";
-  import { isDesktop, learnDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
-  import { askRestart, blockedOn, machineName, reconnect, tryNow, updatingThere, whatRuns } from "$lib/reconnect.svelte";
+  import { isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
+  import { askRestart, blockedOn, machineName, reconnect, tryNow, updateMachine, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf, openRemote } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
   import { isVersion, olderThan } from "$lib/version";
@@ -273,14 +273,9 @@
     updatingOn = device;
     delete updateSaid[device];
     const machine = relay.machines.find((one) => one.device === device)?.machine ?? null;
-    const updated = machine === null ? null : updatingThere(`${CHORD}${machine}`);
     try {
-      const said = await core().relayUpdate(device);
-      if (said.desktop === true) {
-        learnDesktop(device, true);
-        return;
-      }
-      if (said.updated !== undefined) updated?.(said.updated);
+      const said = await updateMachine(device, machine === null ? null : `${CHORD}${machine}`);
+      if (said.desktop === true) return;
       updateSaid[device] =
         said.updated !== undefined
           ? { text: `Updated to Chord ${said.updated}. ${name} restarts on it and is listed again once it is back.`, bad: false }
@@ -645,7 +640,7 @@
         </div>
       {/each}
       <button class="s-row s-add" onclick={addMachine} data-testid="machine-add">
-        <span class="s-name"><span class="s-plus"><Icon name="plus" size={12} /></span>Open a project on another machine…</span>
+        <span class="s-name"><span class="s-plus"><Icon name="plus" size={12} /></span>Project on another machine…</span>
       </button>
     </div>
   </div>

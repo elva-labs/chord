@@ -4593,7 +4593,10 @@ export interface Core {
   /** The app's version, the system and the processor, for About. */
   aboutInfo(): Promise<AboutInfo>;
   /** Opens the native folder picker. Null when the user cancels. */
-  pickProject(): Promise<string | null>;
+  pickProject(place?: string): Promise<string | null>;
+  /** An empty place means home. An existing directory answers with its
+      path and taken so the user can choose whether to open it. */
+  createProject(path: string, name: string): Promise<{ path: string; taken: boolean }>;
   /** Opens the native picker for files of any kind, several at once.
       Empty when the user cancels. */
   pickFiles(): Promise<string[]>;
@@ -5659,7 +5662,7 @@ export interface Core {
   relayLook(): Promise<void>;
   /** Opens one of the account's machines by its device id: `host` is the
       `chord://<machine>` it is reached as. */
-  relayOpen(device: string): Promise<{ host: string; version: string }>;
+  relayOpen(device: string): Promise<{ host: string; version: string; canCreateProject: boolean }>;
   /** Asks one of the account's machines, by its device id, to update its
       chord-remote to the latest of its channel and start it, which stops
       what runs there: `updated` is the version put there, `current` the
