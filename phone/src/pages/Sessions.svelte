@@ -325,11 +325,6 @@
     translate: none;
   }
 
-  .banner {
-    min-height: 48px;
-    padding-right: 52px;
-  }
-
   .waiting {
     margin-block: 9px;
   }
@@ -513,7 +508,14 @@
     font-size: 13.5px;
   }
 
-  .banner { position: relative; padding-right: 34px; }
+  /* Room for the corner's 48 pixels, so its presses and the button's stay
+     apart. */
+  .banner {
+    position: relative;
+    min-height: 48px;
+    padding-right: 52px;
+  }
+
   .x {
     position: absolute;
     top: 4px;
