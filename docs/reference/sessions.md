@@ -3274,7 +3274,7 @@ front, with no session opened, or none when no project is
 
 A chat is a session like any other in everything else: it is marked
 unread, working and waiting like a row in a project, counts toward the
-sessions waiting for you, sends the same notifications, can be renamed,
+sessions waiting for you, sends desktop notifications, can be renamed,
 stopped and closed, keeps [notes](#notes), and is named in the question
 asked before closing or quitting while it runs. A chat in front at quit
 comes back in front, and open chats come back as rows to resume, as

@@ -537,7 +537,8 @@ the composer. Another session's and Chord's messages cannot be taken back.
 Tap anywhere on a project heading to fold or open it. **Collapse all**
 and **Open all** in View apply to the projects in the current list,
 including those under Inactive. The phone remembers the folds across
-starts. They stay on this phone. The demo keeps them only until you leave.
+starts. It keeps up to 512 folds on this phone and forgets the folds of
+computers removed from the account. The demo keeps them only until you leave.
 New activity updates the heading and leaves the project folded.
 
 A folded project shows one dot after the computer name. A ring means a
@@ -547,14 +548,21 @@ The number beside it counts sessions asking or unread, each once.
 Children count where they appear, even under a folded starter. **Done**
 and sessions already pinned under **Needs you** are left out.
 
-An away computer's notice appears under its first open project. When all
-are folded, the computer's chip still shows that it is away. Search looks
+An away computer's folded projects show a hollow dot. The screen reader
+reports the last known activity. The notice goes under the first open
+project above Inactive. Moving the notice leaves Inactive unchanged.
+When every project is inactive, the first stays above Inactive. Folding
+it hides the notice. The computer's chip still shows that it is away. Search looks
 inside folded projects. Clearing the search restores the previous folds.
 
 [Chats](sessions.md#chats) stay on the computer. They have no phone rows
-or alerts. A session a chat starts in a project belongs to that project.
+or alerts. The computer recognises older phone apps by the verified
+platform on the relay. Messages already queued to a chat remain under
+**Waiting messages**. A session a chat starts in a project stays in that
+project after the chat closes.
 With older computers the phone can recognise a chat by its folder, or
-match a synced session to a saved row by its token. A project name alone
+match a synced session to a saved row by its token. Known chat tokens
+survive an update to the computer. A project name alone
 cannot identify a chat.
 
 ## Sessions started by sessions
