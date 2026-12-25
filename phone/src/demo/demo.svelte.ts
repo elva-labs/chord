@@ -6,8 +6,11 @@ export function demo() {
   return current;
 }
 
-export function enter() {
-  current ??= demoPhone();
+export const visit = $state({ withoutLock: false });
+
+export function enter(withoutLock: boolean) {
+  visit.withoutLock = withoutLock;
+  current = demoPhone();
 }
 
 export function leave() {

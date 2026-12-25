@@ -54,8 +54,7 @@ declare global {
 }
 
 export function core(): Core {
-  if (demo() || typeof window === "undefined") return detachedCore;
-  if (window.__CHORD_PHONE_CORE__) return window.__CHORD_PHONE_CORE__;
-  if (window.__TAURI_INTERNALS__) return tauriCore;
-  return detachedCore;
+  if (typeof window === "undefined") return detachedCore;
+  const device = window.__CHORD_PHONE_CORE__ ?? (window.__TAURI_INTERNALS__ ? tauriCore : detachedCore);
+  return demo() ? { ...detachedCore, copyText: text => device.copyText(text) } : device;
 }

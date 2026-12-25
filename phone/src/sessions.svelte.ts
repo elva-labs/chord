@@ -21,7 +21,7 @@ import { demo } from "./demo/demo.svelte";
  * starts too, until the machine is seen online again. While the relay is
  * not connected one line at the top says so in place of every machine's.
  *
- * The view and the cards put away are kept in the page's storage.
+ * Outside the demo the page stores the view and the cards put away.
  */
 
 import { splitEarlier } from "$lib/sessionFold";

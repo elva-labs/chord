@@ -31,8 +31,10 @@ for (const scheme of ["light", "dark"] as const) {
     expect(typedBox.y).toBeGreaterThan(scanBox.y + scanBox.height);
     const demo = await box(page.getByTestId("try-demo"));
     expect(demo.y).toBeGreaterThan(typedBox.y + typedBox.height);
-    const height = await page.getByTestId("welcome").evaluate(el => el.getBoundingClientRect().height);
-    expect(demo.y + demo.height).toBeCloseTo(height - 24, 0);
+    await expect(scan).toBeInViewport({ ratio: 1 });
+    await expect(typed).toBeInViewport({ ratio: 1 });
+    if (viewport.height >= 740) expect(demo.y + demo.height).toBeCloseTo(viewport.height - 24, 0);
+    else expect(demo.y + demo.height).toBeLessThanOrEqual(viewport.height + 24);
     await page.getByTestId("try-demo").click({ trial: true });
     await expect(page.getByText(/account key/)).toHaveCount(0);
 

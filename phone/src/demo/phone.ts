@@ -10,7 +10,7 @@ export function demoPhone(): Phone & { dispose(): void } {
   const sessions = sample();
   const lists = new Set<(list: SessionsList) => void>();
   const listeners = new Set<(item: ConversationItem) => void>();
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; deliver: () => void }>();
   const sent = new Set<string>();
   let followed: string | null = null;
   let items: ConversationItem[] = [];
@@ -43,18 +43,25 @@ export function demoPhone(): Phone & { dispose(): void } {
       lists.forEach(hear => hear(list()));
     }
     function stop(interrupted: boolean) {
-      clearTimeout(timers.get(token));
-      timers.delete(token);
+      clearTimeout(pending.get(token)?.timer);
+      pending.delete(token);
+      finishCall();
       emit(end(interrupted));
       update(false);
     }
-    function reply(words: string, delay: number, steps: Event[] = []) {
+    function finishCall() {
+      if (!session?.openCall) return;
+      emit(finish(session.openCall));
+      session.openCall = null;
+    }
+    function reply(words: string, delay: number) {
       update(true);
-      timers.set(token, setTimeout(() => {
-        steps.forEach(emit);
+      const deliver = () => {
+        finishCall();
         emit(text("reply-" + history.items.length, words));
         stop(false);
-      }, delay));
+      };
+      pending.set(token, { timer: setTimeout(deliver, delay), deliver });
     }
     switch (method) {
       case "integrated_snapshot":
@@ -76,14 +83,15 @@ export function demoPhone(): Phone & { dispose(): void } {
         row.waits = row.waitsFor = null;
         emit({ type: "answered", request: ask.request, choice, answers, message: typeof params.message === "string" ? params.message : null });
         if (token === "theme") tool("theme", "theme.css", true).forEach(emit);
-        reply(outcome(token, choice, answers?.[0]?.[0]), choice === "deny" ? 500 : 1400,
-          token === "packages" ? [finish("tests")] : []);
+        reply(outcome(token, choice, answers?.[0]?.[0]), choice === "deny" ? 500 : 1400);
         return null;
       }
       case "integrated_send": {
         const message = String(params.message);
         if (sent.has(message)) return null;
-        if (snapshot.turn) stop(false);
+        const waiting = pending.get(token);
+        if (waiting) waiting.deliver();
+        else if (snapshot.turn) stop(false);
         emit({ type: "message", message, state: "sent", text: String(params.text), images: (params.images ?? []) as IntegratedImage[], error: null });
         emit({ type: "turnStarted", messages: [message] });
         reply(sent.size ? nextReply : firstReply, 1200);
@@ -116,7 +124,8 @@ export function demoPhone(): Phone & { dispose(): void } {
   return {
     dispose() {
       closed = true;
-      timers.forEach(timer => clearTimeout(timer));
+      pending.forEach(({ timer }) => clearTimeout(timer));
+      pending.clear();
       listeners.clear();
       lists.clear();
     },

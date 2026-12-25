@@ -1,11 +1,13 @@
+import { resetRoute } from "../../src/route.svelte";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ts from "typescript";
 import type { IntegratedHistory, IntegratedSnapshot } from "../../src/core";
 import { demoPhone } from "../../src/demo/phone";
 import { firstReply, nextReply } from "../../src/demo/sample";
-import { enter, leave } from "../../src/demo/demo.svelte";
-import { following, putAway, setGroup, setOrder, switchList, view } from "../../src/sessions.svelte";
+import { startDemo, endDemo, followPairing, pairing, cancelPairing } from "../../src/pairing.svelte";
+import { fakePhone } from "./fakePhone";
+import { following, putAway, setGroup, setOrder, view } from "../../src/sessions.svelte";
 
 it("the demo imports only types and its own modules", () => {
   const root = resolve(import.meta.dirname, "../../src/demo");
@@ -76,12 +78,18 @@ describe("a sample computer", () => {
   });
 });
 
+beforeEach(() => {
+  resetRoute();
+  history.replaceState({ depth: 0 }, "");
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+});
+afterEach(() => { vi.restoreAllMocks(); });
+
 it("keeps the sample list out of storage and restores the real view", async () => {
   const write = vi.spyOn(Storage.prototype, "setItem");
   view.order = "name";
   view.query = "other";
-  enter();
-  switchList(true);
+  startDemo();
   try {
     expect(view.order).toBe("used");
     following.list = await demoPhone().sessions();
@@ -91,8 +99,7 @@ it("keeps the sample list out of storage and restores the real view", async () =
     expect(view.putAway.sample).toBeDefined();
     expect(write).not.toHaveBeenCalled();
   } finally {
-    switchList(false);
-    leave();
+    endDemo();
     write.mockRestore();
   }
   expect(view).toMatchObject({ order: "name", query: "other", group: "needs", putAway: {} });
@@ -112,5 +119,65 @@ it("a skipped question stays skipped when the conversation opens again", async (
     expect(history.items.at(-2)?.event).toMatchObject({ type: "text", text: expect.stringContaining("I went with warm grey") });
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it("a late pairing answer from the device cannot replace the sample", async () => {
+  const device = fakePhone();
+  const stop = followPairing(device.phone);
+  try {
+    startDemo();
+    device.setPairing({ state: "unpaired", ended: null });
+    expect(pairing.view.state).toBe("paired");
+  } finally {
+    stop();
+    endDemo();
+  }
+});
+
+describe("finishing sample work", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  for (const action of ["integrated_interrupt", "integrated_send"] as const) {
+    it(`${action} closes the build before the turn ends`, async () => {
+      const phone = demoPhone();
+      await phone.conversationCall("sample", "start", action, { message: "next", text: "Thanks" });
+      const { items } = await phone.conversationCall<IntegratedHistory>("sample", "start", "integrated_history");
+      const at = items.findIndex(item => item.event.type === "turnEnded");
+      expect(items[at - 1].event).toMatchObject({ type: "toolFinished", call: "build" });
+      phone.dispose();
+    });
+  }
+
+  for (const token of ["packages", "theme"]) {
+    it(`delivers the complete ${token} outcome before a quick message`, async () => {
+      const phone = demoPhone();
+      const permission = token === "packages";
+      await phone.conversationCall("sample", token, permission ? "integrated_answer" : "integrated_reply",
+        { request: token, choice: "allow", answers: permission ? null : [["Black"]] });
+      await phone.conversationCall("sample", token, "integrated_send", { message: "next", text: "Thanks" });
+      vi.runAllTimers();
+      const { items } = await phone.conversationCall<IntegratedHistory>("sample", token, "integrated_history");
+      const events = items.map(item => item.event);
+      const at = events.findIndex(e => e.type === "message" && e.message === "next");
+      expect(events[at - 1].type).toBe("turnEnded");
+      expect(events[at - 2]).toMatchObject({ type: "text", text: expect.stringContaining(permission ? "All 42 tests pass" : "Black it is") });
+      if (permission) expect(events[at - 3]).toMatchObject({ type: "toolFinished", call: "tests" });
+      expect(events.at(-2)).toMatchObject({ type: "text", text: firstReply });
+    });
+  }
+});
+
+it("a late pairing failure stays out of the demo and the next Welcome", async () => {
+  const { phone } = fakePhone();
+  phone.pairCancel = async () => { throw new Error("Old failure"); };
+  const cancelling = cancelPairing(phone);
+  startDemo();
+  try {
+    await cancelling;
+    expect(pairing.said).toBeNull();
+  } finally {
+    endDemo();
   }
 });

@@ -1,4 +1,5 @@
 import { demo, enter, leave } from "./demo/demo.svelte";
+import { lock } from "./gate.svelte";
 import { switchList } from "./sessions.svelte";
 import { clearAppearance } from "./appearance.svelte";
 import { closeTalk } from "./talk.svelte";
@@ -7,7 +8,7 @@ import { forgetSettings } from "./settings.svelte";
 import { completed, setAccountGeneration } from "./phone";
 import type { PairingEnded, PairingTrouble, PairingView, Phone, ScanEnd } from "./phone";
 import { platformWords } from "./platform";
-import { current, home, push, replace, back } from "./route.svelte";
+import { current, home, push, replace, back, whenHome } from "./route.svelte";
 
 /**
  * Pairing the phone with a desktop, as the page shows it. The app's Rust
@@ -44,7 +45,11 @@ function words(error: unknown, otherwise: string): string {
     as the pairing moves into one. */
 const rootStates: ReadonlySet<PairingView["state"]> = new Set(["joined", "finishing", "paired"]);
 
-function told(view: PairingView) {
+// Every switch invalidates outstanding device and sample pairing answers.
+let generation = 0;
+
+function told(view: PairingView, source: number) {
+  if (source !== generation) return;
   const held = pairing.view.number;
   if (view.number !== undefined && held !== undefined && view.number < held) return;
   if (pairing.view.state === "paired" && (view.state !== "paired" || view.account !== pairing.view.account)) {
@@ -61,37 +66,46 @@ function told(view: PairingView) {
 
 export function startDemo() {
   if (demo() || pairing.scanning || pairing.entering) return;
-  enter();
-  switchList(true);
-  told({ state: "starting" });
-  told({ state: "paired", login: null });
-  push({ screen: "sessions" });
+  const state = lock.state;
+  whenHome(() => {
+    if (demo() || lock.state !== state) return;
+    generation++;
+    enter(state === "no-screen-lock");
+    switchList(true);
+    told({ state: "starting" }, generation);
+    told({ state: "paired", login: null }, generation);
+    window.scrollTo(0, 0);
+    push({ screen: "sessions" });
+  });
 }
 
 export function endDemo() {
   if (!demo()) return;
+  generation++;
   home();
-  told({ state: "starting" });
+  window.scrollTo(0, 0);
+  told({ state: "starting" }, generation);
   switchList(false);
   leave();
 }
 
 /** Follows the pairing until the returned function is called. */
 export function followPairing(phone: Phone): () => void {
+  const source = generation;
   let stopped = false;
   let heard = false;
   let stop = () => {};
   void (async () => {
     const unlisten = await phone.onPairing((view) => {
       heard = true;
-      if (!stopped) told(view);
+      if (!stopped) told(view, source);
     });
     if (stopped) return unlisten();
     stop = unlisten;
     try {
       const view = await phone.pairing();
       // A change heard meanwhile is newer.
-      if (!stopped && !heard) told(view);
+      if (!stopped && !heard) told(view, source);
     } catch {
       // Refused while the app locked; it is asked again when it opens.
     }
@@ -176,10 +190,11 @@ export async function resetPhone(phone: Phone): Promise<void> {
   if (pairing.busy) return;
   pairing.busy = true;
   pairing.said = null;
+  const source = generation;
   try {
-    told(await phone.pairReset());
+    told(await phone.pairReset(), source);
   } catch (error) {
-    if (!completed(error)) pairing.said = words(error, "That did not work. Try again.");
+    if (source === generation && !completed(error)) pairing.said = words(error, "That did not work. Try again.");
   } finally {
     pairing.busy = false;
   }
@@ -190,10 +205,11 @@ export async function retryPairing(phone: Phone): Promise<void> {
   if (pairing.busy) return;
   pairing.busy = true;
   pairing.said = null;
+  const source = generation;
   try {
-    told(await phone.pairRetry());
+    told(await phone.pairRetry(), source);
   } catch (error) {
-    if (!completed(error)) pairing.said = words(error, "That did not work. Try again.");
+    if (source === generation && !completed(error)) pairing.said = words(error, "That did not work. Try again.");
   } finally {
     pairing.busy = false;
   }
@@ -229,18 +245,20 @@ export async function scanCode(phone: Phone): Promise<void> {
   pairing.why = null;
   pairing.scanning = true;
   push({ screen: "scan" });
+  const source = generation;
   let end: ScanEnd;
   try {
     end = await phone.pairScan();
   } catch (error) {
-    if (!completed(error)) pairing.said = words(error, "The code did not go through. Try again.");
+    if (source === generation && !completed(error)) pairing.said = words(error, "The code did not go through. Try again.");
     end = { ended: "cancelled" };
   } finally {
     pairing.scanning = false;
   }
+  if (source !== generation) return;
   const scanning = current().screen === "scan";
   if (end.ended === "joined") {
-    told(end.view);
+    told(end.view, source);
     return;
   }
   const why = whyTyped(end.ended);
@@ -265,10 +283,11 @@ export async function enterCode(phone: Phone, code: string): Promise<void> {
   if (pairing.entering) return;
   pairing.entering = true;
   pairing.said = null;
+  const source = generation;
   try {
-    told(await phone.pairCode(code));
+    told(await phone.pairCode(code), source);
   } catch (error) {
-    if (!completed(error)) pairing.said = words(error, "The code did not go through. Try again.");
+    if (source === generation && !completed(error)) pairing.said = words(error, "The code did not go through. Try again.");
   } finally {
     pairing.entering = false;
   }
@@ -277,10 +296,11 @@ export async function enterCode(phone: Phone, code: string): Promise<void> {
 /** Ends the pairing under way. A cancel is final: an answer the desktop
     sent meanwhile is undone. */
 export async function cancelPairing(phone: Phone): Promise<void> {
+  const source = generation;
   try {
-    told(await phone.pairCancel());
+    told(await phone.pairCancel(), source);
   } catch (error) {
-    if (!completed(error)) pairing.said = words(error, "The cancellation could not be saved. Try again.");
+    if (source === generation && !completed(error)) pairing.said = words(error, "The cancellation could not be saved. Try again.");
   }
 }
 

@@ -11,7 +11,7 @@
   import "$lib/styles/looks.css";
   import "$lib/styles/background.css";
   import "./app.css";
-  import { demo, strip } from "./demo/demo.svelte";
+  import { demo, strip, visit } from "./demo/demo.svelte";
   import DemoSettings from "./demo/DemoSettings.svelte";
   import Strip from "./demo/Strip.svelte";
   import PushedBar from "./pairing/PushedBar.svelte";
@@ -58,7 +58,7 @@
   });
 
   $effect(() => {
-    if (sample && route.stack.length === 1) untrack(endDemo);
+    if (sample && (route.stack.length === 1 || (visit.withoutLock && lock.state !== "no-screen-lock"))) untrack(endDemo);
   });
 
   // What the app says is asked for only once it is open; until then Rust

@@ -1,3 +1,4 @@
+import { mockupList } from "../lists";
 import { expect, test, type Page } from "@playwright/test";
 import { heard, installFakePhone, moveInsets, tellGate } from "./fake";
 
@@ -261,4 +262,95 @@ test("an attachment and a link stay on the phone and Leave works in the image vi
   await expect(page.getByText(/Two links were broken/)).toBeVisible();
   await expect(page.getByTestId("sent-image")).toHaveCount(0);
   await expect(page.getByTestId("composer-field")).toHaveValue("");
+});
+
+test("short screen starts the list and Welcome at the top", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await installFakePhone(page, { insets: { ...insets, top: 24 } });
+  await page.goto("/");
+  const id = (name: string) => page.getByTestId(name);
+  await expect(id("try-demo")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(id("scan")).toBeInViewport({ ratio: 1 });
+  await expect(id("type-code")).toBeInViewport({ ratio: 1 });
+  const bottom = async () => {
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  };
+  await bottom();
+  await id("try-demo").click();
+  await expect(id("session-row")).toHaveCount(5);
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+  for (const name of ["settings-button", "view-button"]) {
+    expect((await id(name).boundingBox())!.y).toBeGreaterThanOrEqual(64);
+  }
+  await id("settings-button").click();
+  await expect(id("pair-own")).toBeVisible();
+  await bottom();
+  await id("leave-demo").click();
+  await expect(id("welcome")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+});
+
+test("one tap after losing the lock over a session menu opens the sample", async ({ page }) => {
+  await installFakePhone(page, { sessions: mockupList() });
+  await page.goto("/");
+  await row(page, "relay").click();
+  await page.getByTestId("top-menu").click();
+  await expect(page.getByTestId("session-menu")).toBeVisible();
+  await tellGate(page, { state: "no-screen-lock", ask: false });
+  await page.getByTestId("try-demo").click();
+  await expect(row(page, "theme")).toBeVisible();
+  await row(page, "theme").click();
+  await expect(page.getByTestId("question-dock")).toBeVisible();
+  await tellGate(page, { state: "locked", ask: true });
+  await expect(row(page, "relay")).toBeVisible();
+  await expect(page.getByTestId("demo-strip")).toHaveCount(0);
+});
+
+test("setting a lock ends an unpaired phone's lockless demo", async ({ page }) => {
+  await installFakePhone(page, { gate: "no-screen-lock" });
+  await page.goto("/");
+  await page.getByTestId("try-demo").click();
+  await expect(row(page, "theme")).toBeVisible();
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("welcome")).toBeVisible();
+});
+
+test("copy uses the device and a pending notification stays untouched", async ({ page }) => {
+  await installFakePhone(page, { tapped: "pending" });
+  await page.goto("/");
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  const copied = await page.evaluateHandle(() => {
+    const texts: string[] = [];
+    window.__CHORD_PHONE_CORE__!.copyText = async text => { texts.push(text); };
+    return texts;
+  });
+  const calls = await record(page);
+  await page.getByTestId("try-demo").click();
+  await row(page, "links").click();
+  await expect(page.getByText(/Two links were broken/)).toBeVisible();
+  expect(await calls.jsonValue()).toEqual([]);
+  await page.getByTestId("copy-reply").click();
+  expect(await copied.jsonValue()).toEqual([expect.stringContaining("Two links were broken")]);
+  expect(await calls.jsonValue()).toEqual(["copyText"]);
+});
+
+test("typed lookup disables the demo until the answer arrives", async ({ page }) => {
+  await installFakePhone(page);
+  await page.goto("/");
+  await page.getByTestId("type-code").click();
+  const finish = await page.evaluateHandle(() => {
+    let finish!: () => void;
+    window.__CHORD_PHONE__!.pairCode = () => new Promise((_, reject) => {
+      finish = () => reject(new Error("Expired"));
+    });
+    return () => finish();
+  });
+  await page.getByTestId("code-field").fill("HX4F9KQ2");
+  await page.getByTestId("continue").click();
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("try-demo")).toBeDisabled();
+  await finish.evaluate(done => done());
+  await expect(page.getByTestId("try-demo")).toBeEnabled();
 });

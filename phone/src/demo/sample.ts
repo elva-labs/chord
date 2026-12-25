@@ -79,7 +79,8 @@ function session(token: string, title: string, minutes: number, prompt: string, 
       commands: [{ name: "review", description: "Review changes", skill: false, builtin: true, hint: null, source: null }],
     },
   };
-  return { row, history, snapshot };
+  const openCall = token === "start" ? "build" : ask?.call ?? null;
+  return { row, history, snapshot, openCall };
 }
 
 export function sample() {

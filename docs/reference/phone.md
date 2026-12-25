@@ -16,21 +16,22 @@ stops a turn. Agents run on those machines.
 
 Before pairing, choose **Try the demo, no computer needed** on the first
 screen. The same button appears when Chord asks for a screen lock or
-passcode. Only the demo opens without one. A paired phone goes straight
-to its own sessions after unlocking.
+passcode. Without one, Chord cannot check pairing and only the demo
+opens. Setting a lock ends that visit. After unlocking, a paired phone
+shows its own sessions and an unpaired phone shows the pairing screen.
 
 The demo runs offline on Android and iPhone. **Sample computer** has five
 sessions across two projects. Answer the question in **Add a dark theme**,
 allow or refuse the request in **Update the packages**, or stop the work
 in **Make the start page faster**. Replies are prepared. No agent reads
 the messages. Words and attached images stay on the phone. The demo
-opens no links and asks for no permissions.
+opens no links and asks for no permissions. Copy uses the phone’s clipboard.
 
 The strip above each screen says **Demo**. Choose **Leave**, go back
 from the sessions list or choose **Pair your computer** in Settings to
 return to the first screen. Leaving discards the sample conversations,
 drafts, images and list choices. Each visit starts with the same sample.
-Locking and unlocking the app continues the current visit.
+A visit started with a screen lock continues after locking and unlocking.
 
 ## Install
 
