@@ -2,6 +2,8 @@
 
 A session is one agent at work in one project. From the sessions menu, [open a folder or make a new project](reference/sessions.md#opening-and-creating-projects) on this computer or another machine in your account. Start a session in it or resume one the agent had there before. Several projects and sessions run at once, and switching between them stops nothing. Everything below is described in full in the [sessions reference](reference/sessions.md).
 
+Click the arrow before a project to [collapse it](reference/sessions.md#collapsing-a-project) without leaving the session on screen. Its dot shows the most urgent activity and the number beside it counts sessions waiting for you. Click the name to open the project.
+
 ## Starting and closing
 
 - Every new session starts in the command palette, <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd>. A project's New session and the + open it there with the project chosen. One line says what the session starts on, such as `Claude Code · Work`, and <kbd>Enter</kbd> starts it. Change picks another harness, account or, while agents and teams are off, workflow, and for Codex a [profile](reference/sessions.md#codex-profiles) where the account has any. With agents on, a session in Chord starts as the agent last picked in the project, and As picks another agent or a team for it to lead.

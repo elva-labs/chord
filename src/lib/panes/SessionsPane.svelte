@@ -57,12 +57,15 @@
     midTurn,
     reopenOtherWay,
     historyFor,
+    everyPast,
+    pastStarter,
     rowStarter,
     historyLabel,
     hasName,
     rowName,
     isLive,
     dotAge,
+    recency,
     markRead,
     markUnread,
     shownName,
@@ -101,7 +104,7 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
@@ -158,7 +161,8 @@
     type PaneId,
     type ProjectSort,
   } from "$lib/layout.svelte";
-  import { holdings, lastUsed, splitProjects, steady } from "$lib/projects.svelte";
+  import { projectSummary, type ProjectActivity } from "$lib/projectSummary";
+  import { foldProjects, projectFolded, holdings, lastUsed, splitProjects, steady } from "$lib/projects.svelte";
   import { unfoldSessions, viewerSettled } from "$lib/viewers.svelte";
   import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
   import { keptElsewhereFold, setElsewhereFold } from "$lib/elsewhereFolds.svelte";
@@ -568,6 +572,22 @@
       ...(searchOnly
         ? [{ id: "project-menu-past", label: "Search past sessions…", disabled: false, run: () => openResume(path) }]
         : []),
+      ...(split.active.some(project => project.path === path)
+        ? [
+            {
+              id: "project-menu-fold",
+              label: projectFolded(path) ? "Expand" : "Collapse",
+              disabled: false,
+              run: () => foldProjects([path], !projectFolded(path)),
+            },
+            {
+              id: "project-menu-fold-others",
+              label: "Collapse all others",
+              disabled: !split.active.some(project => project.path !== path && !projectFolded(project.path)),
+              run: () => foldProjects(split.active.map(project => project.path).filter(other => other !== path), true),
+            },
+          ]
+        : []),
       ...(fileable
         ? [
             {
@@ -676,7 +696,14 @@
 
   /** What the project's menu holds, as the ⋯ names it. */
   function moreTitle(path: string): string {
-    const words = [startsIn(path) ? "new session" : null, canFile(path) ? "make inactive" : null, "close"];
+    const words = [
+      startsIn(path) ? "new session" : null,
+      ...(split.active.some(project => project.path === path)
+        ? [projectFolded(path) ? "expand" : "collapse", "collapse all others"]
+        : []),
+      canFile(path) ? "make inactive" : null,
+      "close",
+    ];
     const said = words.filter((word) => word !== null).join(", ");
     return said.charAt(0).toUpperCase() + said.slice(1);
   }
@@ -1277,6 +1304,57 @@
   let shownBodies = new Map<string, Body>();
   let shownEntries = new Map<string, Entry>();
 
+  /** Count each row once. A starter's breathing dot can reflect its
+      children's work, so only its own turn contributes here. */
+  function summaryOf(path: string) {
+    const activity: ProjectActivity[] = [];
+    function add(session: Session) {
+      activity.push({
+        asking: isAsking(session) || asksForTrust(session.token) || waitsOn(session) !== null,
+        unread: session.unread,
+        working: session.working,
+        recent: recency(activeShown(session, now), now) === "recent",
+      });
+    }
+    function addAway(one: ElsewhereSession) {
+      const live = liveOf(one.token);
+      if (live) return add(live);
+      activity.push({
+        asking: continuing.waiting.some(run => run.token === one.token),
+        unread: false,
+        working: one.turn === "running",
+        recent: recency(lastThere(one) ?? 0, now) === "recent",
+      });
+    }
+    for (const session of ownFor(path)) {
+      const went = wentThere(session);
+      if (went) addAway(went);
+      else add(session);
+      for (const child of childrenOf(session)) add(child);
+    }
+    // Past rows are only drawn in front. Their age matters everywhere,
+    // including older transcripts outside Earlier, but never Done.
+    let latest: number | null = null;
+    for (const entry of everyPast(path)) {
+      if (pastStarter(path, entry.id) === null) latest = Math.max(latest ?? 0, turnAt(entry));
+    }
+    if (latest !== null) {
+      activity.push({ asking: false, unread: false, working: false, recent: recency(latest, now) === "recent" });
+    }
+    for (const one of elsewhereFor(path)) addAway(one);
+    const summary = projectSummary(activity);
+    const { asking, unread, working } = summary;
+    const state = activity.length === 0 ? "No sessions" : [
+      asking && (asking === 1 ? "1 asks" : `${asking} ask`),
+      unread && `${unread} done`,
+      working && `${working} working`,
+    ].filter(Boolean).join(", ") || "At rest";
+    const host = hostOf(path);
+    const offline = host !== null && offFor(path) !== null;
+    const title = offline ? `Can't reach ${machineName(host)}, ${state} when last seen` : state;
+    return { ...summary, dot: activity.length ? summary.dot : null, title, offline };
+  }
+
   /** What stands under each project drawn, worked out once per change for
       the keyboard's rows and the template alike. A project whose rows have
       not changed keeps the very rows it was drawn with, so a change in one
@@ -1334,6 +1412,9 @@
     id: string;
     run: () => void;
     moveHere?: () => void;
+    parent?: string;
+    expanded?: boolean;
+    toggle?: () => void;
   }
 
   /** Every row but the subagents', in the order the pane shows them. */
@@ -1346,28 +1427,31 @@
     ];
     for (const project of split.active) {
       const path = project.path;
-      out.push({ id: `project:${path}`, run: () => pickProject(path) });
+      const id = `project:${path}`;
+      const expanded = !projectFolded(path);
+      out.push({ id, run: () => pickProject(path), expanded, toggle: () => foldProjects([path], expanded) });
+      if (!expanded) continue;
       // The quiet line of a machine out of reach is a stop of its own, so
       // Try now and Connect are in the keyboard's reach.
       const reach = reachOf(path);
-      if (reach !== null) out.push({ id: `reach:${path}`, run: () => actOnReach(reach) });
+      if (reach !== null) out.push({ id: `reach:${path}`, parent: id, run: () => actOnReach(reach) });
       out.push(...body(path));
     }
     for (const path of workspace.leftover) out.push({ id: `leftover:${path}`, run: () => removeLeftover(path) });
     if (split.inactive.length > 0) {
-      out.push({ id: "inactive", run: () => toggle("inactive") });
+      out.push({ id: "inactive", expanded: !!opened.inactive, run: () => toggle("inactive") });
       if (opened.inactive) {
         for (const project of idle) {
           const path = project.path;
-          out.push({ id: `idle:${path}`, run: () => void wake(path) });
+          out.push({ id: `idle:${path}`, parent: "inactive", run: () => void wake(path) });
         }
-        if (idle.length < split.inactive.length) out.push({ id: "idle-more", run: () => toggle("idle-more") });
+        if (idle.length < split.inactive.length) out.push({ id: "idle-more", parent: "inactive", run: () => toggle("idle-more") });
       }
     }
     if (alone.length > 0) {
-      out.push({ id: "waits", run: () => (opened.waits = !waitsOpen) });
+      out.push({ id: "waits", expanded: waitsOpen, run: () => (opened.waits = !waitsOpen) });
       if (waitsOpen)
-        for (const one of alone) out.push({ id: `away:${one.session.token}`, run: () => pickAway(null, one.session) });
+        for (const one of alone) out.push({ id: `away:${one.session.token}`, parent: "waits", run: () => pickAway(null, one.session) });
     }
     return out;
   });
@@ -1397,7 +1481,7 @@
       out.push(row);
       if (!row.id.startsWith("session:")) continue;
       const key = row.id.slice("session:".length);
-      for (const one of subGroups.get(key) ?? []) out.push({ id: subId(key, one.call), run: () => openSubagent(key, one) });
+      for (const one of subGroups.get(key) ?? []) out.push({ id: subId(key, one.call), parent: row.id, run: () => openSubagent(key, one) });
     }
     return out;
   });
@@ -1574,41 +1658,45 @@
   function body(path: string): Row[] {
     const out: Row[] = [];
     const { entries, tail } = bodies.get(path) ?? NO_BODY;
-    const walkEntry = (entry: Entry) => {
+    const project = `project:${path}`;
+    const walkEntry = (entry: Entry, parent: string) => {
       if (entry.kind === "past") {
-        out.push({ id: entry.id, run: () => resume(path, entry.transcript) });
+        out.push({ id: entry.id, parent, run: () => resume(path, entry.transcript) });
       } else {
         const session = entry.session;
-        out.push({ id: entry.id, run: () => choose(session.key) });
-        if (!isCollapsed(session)) for (const kid of childrenOf(session)) {
-          out.push({ id: `session:${kid.key}`, run: () => choose(kid.key) });
+        const kids = childrenOf(session);
+        const expanded = kids.length ? !isCollapsed(session) : undefined;
+        out.push({ id: entry.id, parent, run: () => choose(session.key), expanded, toggle: () => toggleKids(session) });
+        if (expanded) for (const kid of kids) {
+          out.push({ id: `session:${kid.key}`, parent: entry.id, run: () => choose(kid.key) });
         }
       }
       const done = finishedUnder(entry);
       if (!done.length) return;
       const fold = `done:${entry.id}`;
-      out.push({ id: fold, run: () => toggle(fold) });
+      out.push({ id: fold, parent: entry.id, expanded: !!opened[fold], run: () => toggle(fold) });
       if (opened[fold]) for (const child of done) {
-        out.push({ id: `${fold}:${child.id}`, run: () => openFinished(child) });
+        out.push({ id: `${fold}:${child.id}`, parent: fold, run: () => openFinished(child) });
       }
     };
-    entries.forEach(walkEntry);
+    for (const entry of entries) walkEntry(entry, project);
     const more = `more:${path}`;
     const outside = screenProject === path ? outsideFor(path).length : 0;
     if (tail.length > 0) {
-      out.push({ id: more, run: () => toggle(more) });
+      out.push({ id: more, parent: project, expanded: !!opened[more], run: () => toggle(more) });
       if (opened[more]) {
-        tail.forEach(walkEntry);
-        if (outside > 0) out.push({ id: `earlier:${path}`, run: () => openResume(path) });
+        for (const entry of tail) walkEntry(entry, more);
+        if (outside > 0) out.push({ id: `earlier:${path}`, parent: more, run: () => openResume(path) });
       }
-    } else if (outside > 0) out.push({ id: more, run: () => openResume(path) });
+    } else if (outside > 0) out.push({ id: more, parent: project, run: () => openResume(path) });
     const there = elsewhereFor(path);
     if (there.length > 0) {
       const fold = `elsewhere:${path}`;
-      out.push({ id: fold, run: () => toggleElsewhere(path, there) });
+      out.push({ id: fold, parent: project, expanded: elsewhereOpen(path, there), run: () => toggleElsewhere(path, there) });
       if (elsewhereOpen(path, there))
         for (const one of there) out.push({
           id: `away:${one.token}`,
+          parent: fold,
           run: () => pickAway(path, one),
           moveHere: moving(one.token) || !canMoveHere(one) ? undefined : () => moveAway(path, one),
         });
@@ -1802,8 +1890,10 @@
     const owner = document.activeElement;
     const header = nav.closest("section")?.querySelector(":scope > header");
     if (owner instanceof HTMLElement && owner.tabIndex >= 0 && header?.contains(owner)) return;
-    if (arrived) cursor = null;
-    if (arrived && !pressing) keyed = true;
+    if (arrived && !pressing) {
+      cursor = null;
+      keyed = true;
+    }
     nav.focus();
   });
 
@@ -1935,7 +2025,7 @@
         break;
       case "ArrowLeft":
       case "ArrowRight":
-        if (!onRail(e.key === "ArrowLeft")) return;
+        if (projectMenu || sessionMenu || menuOpen || sortOpen || !walkLevel(at, e.key === "ArrowLeft")) return;
         break;
       case "Tab":
         // The keyboard leaving the pane takes an open menu with it. A peeked
@@ -1973,27 +2063,18 @@
     e.preventDefault();
   }
 
-  /** Left and Right on a session that started others fold its started
-      sessions into dots and let them out again; Left on one of those, or
-      on a subagent's row, climbs to the session it hangs under. False
-      when the row under the cursor is none of these. */
-  function onRail(left: boolean): boolean {
-    const owner = current === null ? null : subOwner(current);
-    if (owner !== null) {
-      if (!left) return false;
-      cursor = `session:${owner}`;
+  /** Fold before climbing, open before descending. Only a group whose
+      click selects something needs a separate toggle. */
+  function walkLevel(at: number, left: boolean): boolean {
+    const row = rows[at];
+    if (!row) return false;
+    if (row.expanded === left) {
+      (row.toggle ?? row.run)();
       return true;
     }
-    const session = current?.startsWith("session:") ? byKey(current.slice("session:".length)) : null;
-    if (session === null) return false;
-    const parent = parentOf(session);
-    if (parent !== null) {
-      if (!left) return false;
-      cursor = `session:${parent.key}`;
-      return true;
-    }
-    if (childrenOf(session).length === 0) return false;
-    setStartedFolded(session, left);
+    const next = left ? rows.findIndex(other => other.id === row.parent) : at + 1;
+    if (next < 0 || (!left && rows[next]?.parent !== row.id)) return false;
+    moveTo(next);
     return true;
   }
 
@@ -3168,6 +3249,8 @@
      menu, which is where closing it is. It stays in view while its rows
      scroll under it. -->
 {#snippet projectRow(project: { path: string; isGit: boolean })}
+  {@const closed = projectFolded(project.path)}
+  {@const summary = closed ? summaryOf(project.path) : null}
   <div
     class="project"
     class:on={screenProject === project.path}
@@ -3176,6 +3259,18 @@
     data-testid="project-head"
   >
     <button
+      class="project-fold"
+      tabindex="-1"
+      aria-expanded={!closed}
+      aria-label="{closed ? 'Expand' : 'Collapse'} {projectLabel(project.path)}"
+      title={closed ? "Expand" : "Collapse"}
+      onclick={(event) => foldProjects(event.altKey ? split.active.map(item => item.path) : [project.path], !closed)}
+      oncontextmenu={(event) => openProjectMenu(project.path, event)}
+      data-testid="project-fold"
+    >
+      {@render chevron(!closed)}
+    </button>
+    <button
       class="row project-row"
       tabindex="-1"
       onclick={() => pickProject(project.path)}
@@ -3183,28 +3278,38 @@
       title={project.path}
     >
       <span class="name">{@render projectName(project.path)}</span>
-      {#if projectSynced(project.path)}
-        <svg
-          class="synced-mark"
-          width="11"
-          height="11"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          aria-label="Syncs to your other machines"
-          data-testid="project-synced"
-          ><path d="M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11" /><path
-            d="M3.4 2.6v2.6H6M12.6 13.4v-2.6H10"
-          /></svg
-        >
-      {/if}
-      {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account" title={accountHarnesses().map(agent => `${harnessLabel(agent)}: ${loginLabel({project:project.path, agent, account:accountOf(project.path)})} login`).join("; ")}
-          >{accountOf(project.path)}</span
-        >{/if}
-      {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{machineName(hostOf(project.path)!)}</span>{/if}
-      {#if !project.isGit}<span class="flag" title="Not a git repository">no git</span>{/if}
+      <span class="project-marks">
+        {#if projectSynced(project.path)}
+          <svg
+            class="synced-mark"
+            width="11"
+            height="11"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            aria-label="Syncs to your other machines"
+            data-testid="project-synced"
+            ><path d="M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11" /><path
+              d="M3.4 2.6v2.6H6M12.6 13.4v-2.6H10"
+            /></svg
+          >
+        {/if}
+        {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account" title={accountHarnesses().map(agent => `${harnessLabel(agent)}: ${loginLabel({project:project.path, agent, account:accountOf(project.path)})} login`).join("; ")}
+            >{accountOf(project.path)}</span
+          >{/if}
+        {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{machineName(hostOf(project.path)!)}</span>{/if}
+        {#if !project.isGit}<span class="flag" title="Not a git repository">no git</span>{/if}
+        {#if summary}
+          <span class="project-summary" title={summary.title} aria-label={summary.title} data-testid="project-summary">
+            <span class="dot" class:live={summary.dot === "working"} class:working={!summary.offline && summary.dot === "working"} class:offline={summary.offline}
+              class:permission={summary.dot === "asking"} class:unread={summary.dot === "unread"}
+              class:recent={summary.dot === "recent"} class:stale={summary.dot === "stale"}></span>
+            {#if summary.waiting}<span>{summary.waiting}</span>{/if}
+          </span>
+        {/if}
+      </span>
     </button>
     {@render moreButton(project.path)}
     {#if startsIn(project.path)}
@@ -3551,14 +3656,12 @@
   {#if folded}
     <button
       class="unfold"
-      class:waiting={!drawnFolded}
       onpointerdown={(e) => e.preventDefault()}
       onclick={unfold}
       disabled={!unfoldable}
       aria-label="Show sessions"
       title="Show sessions ({describe(chordFor('toggle.sessions'))})"
-      data-testid="unfold-sessions"><span class="unfold-mark" aria-hidden="true">›</span></button
-    >
+      data-testid="unfold-sessions"></button>
   {/if}
 
   {#if editor.closing !== null || reopenQuestion !== null}
@@ -3630,6 +3733,25 @@
     </div>
   {/if}
 
+  <!-- What shows of the field in the folded column opens go to, as the
+       field does. The column stays the one stop for Tab, and the keyboard
+       stays with its pane until go to takes it. -->
+  {#if folded}
+    <div class="find">
+      <button
+        tabindex="-1"
+        onpointerdown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onclick={openGoTo}
+        aria-label="Go to a session or project"
+        title="Go to a session or project ({describe(chordFor('goto'))})"
+        data-testid="folded-go-to"
+      ></button>
+    </div>
+  {/if}
+
   <!-- One tab stop with a cursor inside, the tree's pattern. The rows stay
        buttons for the mouse; the keyboard goes through here. -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -3674,8 +3796,10 @@
       {#each split.active as project (project.path)}
         <section class="proj" data-testid="project-section">
           {@render projectRow(project)}
-          {@render reachLine(project.path)}
-          {@render projectBody(project.path)}
+          {#if !projectFolded(project.path)}
+            {@render reachLine(project.path)}
+            {@render projectBody(project.path)}
+          {/if}
         </section>
       {/each}
 
@@ -3797,8 +3921,8 @@
 </Pane>
 
 <style>
-  /* The button the folded pane is, laid over it so a click anywhere opens
-     it, with its mark where the way in stands when the pane is open. */
+  /* The button the folded pane is, laid over it so a click anywhere but
+     on the go to field opens it. */
   :global([data-pane="sessions"] > .body) {
     position: relative;
   }
@@ -3817,31 +3941,35 @@
     cursor: default;
   }
 
-  .unfold-mark {
+  /* Over the start of the go to field, wherever the strips above the list
+     put it: the list under it is inert. */
+  .find {
+    position: relative;
+    z-index: 4;
+    height: 0;
+    flex: none;
+  }
+
+  .find button {
     position: absolute;
-    top: 8px;
-    left: 0;
-    width: var(--folded);
-    height: 26px;
-    display: grid;
-    place-items: center;
-    font-family: var(--chrome);
-    font-size: 15px;
-    color: var(--ink-3);
+    top: 10px;
+    left: 10px;
+    width: calc(var(--folded) - 10px);
+    height: 30px;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
   }
 
-  .unfold:hover:not(:disabled) .unfold-mark {
-    color: var(--accent);
-  }
-
-  .unfold:disabled .unfold-mark,
-  .unfold.waiting .unfold-mark {
-    visibility: hidden;
+  .find:hover + .nav .go {
+    color: var(--ink-2);
   }
 
   /* Folded, every row keeps its place and its height and shows only what
      says whose sessions these are: a project's name, cut at the column's
-     edge, and the dots of the sessions under it. Nothing moves when the pane
+     edge, and the dots of the sessions under it. The go to field above
+     them is cut the same way. Nothing moves when the pane
      opens again. */
   .nav.folded {
     mask-image: linear-gradient(to right, #000 calc(var(--folded) - 9px), transparent calc(var(--folded) - 2px));
@@ -3864,7 +3992,6 @@
     display: none;
   }
 
-  .nav.folded .head,
   .nav.folded .label,
   .nav.folded .when,
   .nav.folded .secrets,
@@ -4304,6 +4431,88 @@
     background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
   }
 
+  .project-fold {
+    flex: none;
+    align-self: stretch;
+    /* Keep the glyph and name on their columns even in the 12px gutter. */
+    --extra: max(0px, 18px - var(--row-inset) - var(--row-pad-x));
+    position: relative;
+    width: calc(var(--row-inset) + var(--row-pad-x) + var(--extra));
+    margin-left: calc(-1 * var(--row-inset));
+    margin-right: calc(-1 * var(--extra));
+    display: grid;
+    place-content: center;
+    border: 0;
+    padding: 0 var(--extra) 0 0;
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .project:hover .project-fold {
+    color: var(--ink);
+  }
+
+  .project-fold + .project-row {
+    padding-left: 0;
+  }
+
+  /* The name yields first. Once only its first few characters fit,
+     the tags share the remaining space with the summary. */
+  .project-marks {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    flex: none;
+    max-width: calc(100% - 3ch - 7px);
+  }
+
+  .project-marks:empty {
+    display: none;
+  }
+
+  .project-marks .host,
+  .project-marks .tag.account {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .project-row .flag {
+    white-space: nowrap;
+  }
+
+  .project-summary {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 6px;
+    min-width: calc(var(--dot) + 6px + 2ch);
+    margin-left: 2px;
+    font-size: var(--fold-size);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+
+  .nav.folded .project-fold[aria-expanded="false"] .chev {
+    visibility: hidden;
+  }
+
+  .nav.folded .project-summary {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    margin: 0;
+    min-width: 0;
+    width: calc(var(--row-inset) + var(--row-pad-x));
+    justify-content: center;
+  }
+
+  .nav.folded .project-summary > :not(.dot) {
+    display: none;
+  }
+
   .project-row {
     padding-top: calc(var(--row-pad-y) + 2px);
     gap: 7px;
@@ -4449,6 +4658,13 @@
     position: relative;
   }
 
+  .nav:focus-within .project.cursor::before,
+  .nav:focus-within .inactive-head.cursor::before {
+    left: 0;
+    width: 2px;
+    pointer-events: none;
+  }
+
   .nav:focus-within .cursor::before {
     content: "";
     position: absolute;
@@ -4476,6 +4692,7 @@
   }
 
   /* A row of a machine out of reach. */
+  .project-summary .dot.offline,
   .session.off > .row {
     opacity: 0.5;
   }
@@ -5583,13 +5800,19 @@
     border-top: 1px solid var(--head-rule);
   }
 
+  .inactive-head .chev {
+    position: absolute;
+    left: calc((var(--row-inset) + var(--row-pad-x) - 14px) / 2);
+    color: var(--ink-3);
+  }
+
   .inactive-head {
+    position: relative;
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 6px;
-    width: calc(100% - 2 * var(--row-inset));
-    margin: 0 var(--row-inset);
-    padding: var(--row-pad-y) var(--row-pad-x);
+    width: 100%;
+    padding: var(--row-pad-y) calc(var(--row-inset) + var(--row-pad-x));
     border: 0;
     border-radius: var(--radius);
     background: none;

@@ -620,6 +620,13 @@ left alone: only its own × or its starter's board stops it. The menu key, or <k
 opens the menu of the session under the cursor, as a right click on its row
 does.
 
+In the sessions pane, <kbd>←</kbd> folds an open group or moves up to
+its parent. <kbd>→</kbd> opens a folded group or moves to its first row.
+For example, from a session another session started, the first Left goes
+to the starter, the next folds its sessions, and another goes to the project.
+On a [project](reference/sessions.md#collapsing-a-project), Enter picks
+the name. The arrows leave the session on screen alone.
+
 Confirming a session moves the keyboard into the agent, so
 <kbd>Cmd</kbd><kbd>1</kbd>, <kbd>↓</kbd>, <kbd>Enter</kbd>, type is the whole
 flow. The tree opens the file in the viewer and keeps the keyboard, because

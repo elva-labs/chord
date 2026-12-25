@@ -194,6 +194,40 @@ test.describe("the orchestrator", () => {
     await expect.poll(at).toBe(own_row);
   });
 
+  test("walks both folds and reveals a child where it hangs when picked from go to", async ({ page }) => {
+    await orchestrate(page);
+    const head = row(page, LEAD);
+    const fold = head.getByTestId("project-fold");
+    const kids = page.getByTestId("collapse-started");
+    await head.locator(".project-row").click();
+    const right = () => page.keyboard.press("ArrowRight");
+    const left = () => page.keyboard.press("ArrowLeft");
+    await right();
+    await right();
+    await expect(page.locator(".session.kid")).toHaveClass(/cursor/);
+    await left();
+    await left();
+    await expect(kids).toHaveAttribute("aria-expanded", "false");
+    await left();
+    await left();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await right();
+    await expect(kids).toHaveAttribute("aria-expanded", "false");
+    await fold.click({ modifiers: ["Alt"] });
+    await page.evaluate(() => {
+      (window as unknown as { __sessionEvent: (event: unknown) => void })
+        .__sessionEvent({ sessionId: "session-3", kind: "permission" });
+    });
+    await expect(head.getByTestId("project-summary")).toHaveAttribute("title", "1 asks");
+    await expect(row(page, PROJECT).getByTestId("project-summary")).toHaveText("");
+    await page.getByTestId("go-to").click();
+    await page.keyboard.type("Bump the client");
+    await expect(page.getByTestId("palette-row").filter({ hasText: "Bump the client" })).toHaveCount(1);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("started-session")).toBeVisible();
+    await expect(row(page, PROJECT).getByTestId("project-fold")).toHaveAttribute("aria-expanded", "false");
+  });
+
   test("keeps a folded orchestrator folded after a reload", async ({ page }) => {
     await orchestrate(page);
     await expect(page.getByTestId("started-session")).toHaveCount(1);
@@ -631,12 +665,12 @@ test.describe("the orchestrator folder", () => {
     await expect(page.locator(AGENT)).toBeVisible();
 
     // A project like the ones opened, by the folder's name, with no + and
-    // a menu that only closes it.
+    // a menu for folding and closing it.
     await expect(folder(page)).toBeVisible();
     await expect(folder(page).locator(".project-row")).toHaveText("orchestrator");
     await expect(folder(page).getByTestId("project-new-session")).toHaveCount(0);
     await folder(page).locator(".project-row").click({ button: "right" });
-    await expect(page.getByTestId("project-menu").getByRole("menuitem")).toHaveText(["Close project"]);
+    await expect(page.getByTestId("project-menu").getByRole("menuitem")).toHaveText(["Collapse", "Collapse all others", "Close project"]);
     await page.keyboard.press("Escape");
 
     // On screen with no session: nothing to start, in the pane or the

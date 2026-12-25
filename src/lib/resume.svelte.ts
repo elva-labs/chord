@@ -12,7 +12,7 @@ import { treeMadeFor } from "$lib/conductor.svelte";
 import type { HarnessId } from "$lib/core";
 import { focusPane } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
-import { touch } from "$lib/projects.svelte";
+import { revealSession } from "$lib/projects.svelte";
 import {
   openPast,
   historyLabel,
@@ -86,13 +86,13 @@ export function startedBy(entry: HistoryEntry): string | null {
 /** Starts the session as a live one and closes. */
 export function pickResume(entry: HistoryEntry) {
   if (resume.project === null) return;
-  touch(resume.project);
   const held = forProject(resume.project).find(row => row.id === entry.id);
+  const session = held ?? openPast(resume.project, entry);
   if (held) select(held.key);
   else {
-    const session = openPast(resume.project, entry);
     session.madeTree = treeMadeFor(entry.id, entry.cwd ?? null);
   }
+  revealSession(session);
   closeResume();
   focusPane("agent");
 }

@@ -729,3 +729,19 @@ test.describe("a quick move to the edge", () => {
     await slidIn(page);
   });
 });
+
+test("an arrow click keeps the keyboard on that project while another session stays on screen", async ({ page }) => {
+  await start(page, NO_WORKFLOW, [PROJECT, OTHER]);
+  await startSession(page, true);
+  await page.keyboard.press(PRESS_BOUND);
+  await slidIn(page);
+  const other = page.locator('[data-testid="project-head"]:not(.on)');
+  const fold = other.getByTestId("project-fold");
+  await fold.click();
+  await expect(other).toHaveClass(/cursor/);
+  await expect(other.getByTestId("project-summary")).toBeVisible();
+  await expect(page.locator(".session.on")).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".session.on")).toBeVisible();
+});

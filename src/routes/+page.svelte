@@ -183,7 +183,7 @@
     ownerOnScreen as shellOwner,
     terminals,
   } from "$lib/terminals.svelte";
-  import { chatClosed, goTo, hookedProjects, settleFolder, workspace } from "$lib/workspace.svelte";
+  import { chatClosed, goTo, hookedProjects, revealPickedSession, settleFolder, workspace } from "$lib/workspace.svelte";
   import {
     CONTROLS_INSET,
     DEFAULT,
@@ -1169,7 +1169,11 @@
         // and the keyboard lands in what was switched to.
         if (workspace.active === null) break;
         if (layout.focus === "terminal") cycleShell(action.direction);
-        else if (cycleSession(workspace.active, action.direction)) focusPane("agent");
+        else if (cycleSession(workspace.active, action.direction)) {
+          const picked = activeSession();
+          if (picked) revealPickedSession(picked, false);
+          focusPane("agent");
+        }
         break;
       case "exitReview":
         closeViewer();
