@@ -4,7 +4,7 @@ import { withLoginCore } from "../fakeLogins";
 import { cancelClone, clones, diagnostic, dismissClone, receiveClone, refreshClones, startClone } from "$lib/cloneJobs.svelte";
 import {
   checkClone, clone, cloneFinished, closeRemote, inspectTarget, loadClone, openNewProject,
-  pickClone, queryClone, retryClone, submitClone, remote, setupClone, usePlace,
+  pickClone, pickFirst, queryClone, retryClone, submitClone, remote, setupClone, usePlace,
 } from "$lib/remote.svelte";
 import { reset, workspace } from "$lib/workspace.svelte";
 
@@ -122,7 +122,7 @@ it("waits for the parse already in flight and ignores a pick after closing", asy
   let answer!: (result: typeof address) => void;
   parse.mockClear().mockReturnValueOnce(new Promise(resolve => answer = resolve));
   const typing = queryClone("team/sample");
-  const picking = pickClone();
+  const picking = pickFirst();
   closeRemote();
   answer(address);
   await Promise.all([typing, picking]);
@@ -179,4 +179,16 @@ it("recovers a lost reply only for a new job at the requested destination and re
   await startClone("/", "sample", url, local.path, local.remote);
   expect(clones.rows.map(row => row.job.id)).toEqual(["local"]);
   dismissClone(local.id);
+});
+it("review rejects embedded credentials before parsing and strips GitHub page suffixes", async () => {
+  for (const text of ["git clone https://user:example@forge.test/a/b", "ftp://user:example@host/x", "text https://token@host/x"]) {
+    parse.mockClear();
+    await queryClone(text);
+    expect.soft(parse).not.toHaveBeenCalled();
+    expect.soft(clone.query).toBe("");
+  }
+  for (const suffix of ["#readme", "?tab=readme-ov-file"]) {
+    await queryClone("git clone " + url + suffix);
+    expect.soft(clone.query).toBe(url);
+  }
 });

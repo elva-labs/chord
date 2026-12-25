@@ -6,7 +6,7 @@
   import { focusPane, terminalVisible, toggleTerminal } from "$lib/layout.svelte";
   import { shorten } from "$lib/paths";
   import {
-    clone, remote, machineName, changePlace, pathOn, queryClone, matches, pickClone,
+    clone, remote, machineName, changePlace, pathOn, queryClone, matches, pickClone, pickFirst,
     changeRepository, inspectTarget, submitClone, checkClone, existingClone, choose,
     setupClone, setupBack, closeRemote, loadClone, hostOf,
   } from "$lib/remote.svelte";
@@ -77,33 +77,35 @@
     onkeydown={e => {
       if (e.key === "Enter" && !e.isComposing) {
         e.preventDefault();
-        void pickClone(rows.find(row => row.address));
+        void pickFirst();
       }
       if (e.key === "ArrowDown") document.querySelector<HTMLElement>('[data-testid="clone-option"]:enabled')?.focus();
     }} data-testid="clone-query" />
-  {#if rows.length}
-    <div class="choices">
-      <p class="sub">Your projects that are not on {machine}</p>
-      <div class="s-card s-opts" role="listbox" aria-label="Repositories">
-        {#each rows as row}
-          <!-- svelte-ignore a11y_role_has_required_aria_props -->
-          <button class="s-opt" role="option" disabled={!row.address} onclick={() => pickClone(row)} data-testid="clone-option">
-            <span class="s-opt-name">{row.name}<span class="s-opt-sub">{row.address ? diagnostic(row.address.remote) : "Give the repository address"}</span></span>
-            {#if row.machine !== null}<span class="s-opt-aside">On {location(row.machine)}</span>{/if}
-          </button>
-        {/each}
-      </div>
-    </div>
-  {:else if clone.parsed}
+  {@const custom = clone.parsed && rows[0]?.identity.remote !== clone.parsed.remote}
+  {#if clone.parsed && custom}
     <div class="s-card s-opts">
       <button class="s-opt lit" onclick={() => pickClone()} data-testid="clone-option">
         <span class="s-opt-name">{clone.parsed.path.split("/").pop()?.replace(/\.git$/, "")}<span class="s-opt-sub">{diagnostic(clone.parsed.remote)}</span></span>
         <span class="s-opt-aside">Clone this one</span>
       </button>
     </div>
-  {:else if !clone.error && !clone.parsing}
+  {/if}
+  {#if rows.length}
+    <div class="choices">
+      <p class="sub">Your projects that are not on {machine}</p>
+      <div class="s-card s-opts" role="listbox" aria-label="Repositories">
+        {#each rows as row}
+          <!-- svelte-ignore a11y_role_has_required_aria_props -->
+          <button class="s-opt" class:lit={!custom && row === rows.find(r => r.address)} role="option" disabled={!row.address} onclick={() => pickClone(row)} data-testid="clone-option">
+            <span class="s-opt-name">{row.name}<span class="s-opt-sub">{row.address ? diagnostic(row.address.remote) : "Give the repository address"}</span></span>
+            {#if row.machine !== null}<span class="s-opt-aside">On {location(row.machine)}</span>{/if}
+          </button>
+        {/each}
+      </div>
+    </div>
+  {:else if !custom && !clone.error && !clone.parsing}
     <p class="s-say quiet">None of your projects has that name. Give its address, or owner/repo for one on GitHub.</p>
-  {:else if clone.error}
+  {:else if clone.error && !clone.invalid}
     <div class="s-sheet-foot"><button class="s-btn" onclick={() => { clone.query = ""; void loadClone(); }}>Try again</button></div>
   {/if}
 {:else if clone.setup}

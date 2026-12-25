@@ -231,7 +231,7 @@ type PublicKey = Awaited<ReturnType<Core["clonePublicKey"]>>;
 
 function initialClone() {
   return {
-    loading: true, supported: true, query: "", known: [] as CloneCandidate[],
+    loading: true, invalid: false, supported: true, query: "", known: [] as CloneCandidate[],
     parsed: null as CloneAddress | null, parsing: false, pick: null as Picked | null,
     name: "", checking: false, answer: null as CloneCheck | null,
     target: null as CloneTarget | null, second: false, why: false,
@@ -281,7 +281,9 @@ export async function loadClone() {
 
 export function matches() {
   const q = clone.query.trim().toLowerCase();
-  return clone.known.filter(row => (row.name + " " + row.identity.remote).toLowerCase().includes(q));
+  const exact = clone.known.find(row => row.address && row.identity.remote === clone.parsed?.remote);
+  const hits = clone.known.filter(row => (row.name + " " + row.identity.remote).toLowerCase().includes(q));
+  return exact ? [exact, ...hits.filter(row => row !== exact)] : hits;
 }
 
 /** Reject credentials before the field paints or an address crosses the relay. */
@@ -295,15 +297,18 @@ async function parseQuery(value: string) {
   clone.parsed = null;
   clone.parsing = false;
   clone.error = "";
-  const q = value.trim();
-  const credentials = /^https?:\/\/[^/]*@|^(?:ssh:\/\/)?[^/]*:[^/]*@|[?#]/i;
-  if (credentials.test(q) || /(?:gh[pousr]_|github_pat_|glpat-)[a-z0-9_-]{8,}/i.test(q)) {
+  clone.invalid = false;
+  const raw = value.replace(/^\s*git\s+clone\s+/i, "");
+  const clean = raw.replace(/#.*$/, "").replace(/\?tab=[a-z0-9_-]+$/i, "");
+  if (raw.includes("@") || clean.includes("?") || /(?:gh[pousr]_|github_pat_|glpat-)[a-z0-9_-]{8,}/i.test(raw)) {
     clone.query = "";
+    clone.invalid = true;
     clone.error = "Give the address without a token or password.";
     return;
   }
-  clone.query = value;
-  if (!q || matches().length) return;
+  clone.query = clean;
+  const q = clean.trim();
+  if (!q || !/[/:]/.test(q)) return;
   clone.parsing = true;
   try {
     const address = await core().cloneParse(remote.target ?? "", q);
@@ -323,12 +328,17 @@ export function changeRepository() {
   return queryClone(query);
 }
 
-export async function pickClone(row?: CloneCandidate) {
-  if (!row && clone.parsing) {
+export async function pickFirst() {
+  if (clone.parsing) {
     const turn = attempt;
     await parsing;
     if (turn !== attempt) return;
   }
+  const first = matches().find(row => row.address);
+  return pickClone(clone.parsed && first?.identity.remote !== clone.parsed.remote ? undefined : first);
+}
+
+export async function pickClone(row?: CloneCandidate) {
   const address = row ? row.address : clone.parsed;
   if (!address) return;
   const name = lastSegment(address.path).replace(/\.git$/, "");
