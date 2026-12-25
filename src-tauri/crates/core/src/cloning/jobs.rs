@@ -122,6 +122,9 @@ impl Jobs {
         jobs
     }
 
+    /// Ends the workers where none is busy; whether it did. Only the Unix
+    /// daemon retires.
+    #[cfg(unix)]
     pub fn retire(&self) -> bool {
         let mut workers = self.workers.lock().unwrap();
         if workers.iter().flatten().any(|w| !w.is_finished()) {
