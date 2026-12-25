@@ -97,3 +97,20 @@ it("keeps the sample list out of storage and restores the real view", async () =
   }
   expect(view).toMatchObject({ order: "name", query: "other", group: "needs", putAway: {} });
 });
+
+it("a skipped question stays skipped when the conversation opens again", async () => {
+  vi.useFakeTimers();
+  try {
+    const phone = demoPhone();
+    await phone.conversationCall("sample", "theme", "integrated_reply", { request: "theme", answers: null });
+    vi.runAllTimers();
+    await phone.conversationFollow("sample", "theme");
+    const history = await phone.conversationCall<IntegratedHistory>("sample", "theme", "integrated_history");
+    expect(history.items.map(item => item.event)).toContainEqual({
+      type: "answered", request: "theme", answers: null, choice: "deny", message: null,
+    });
+    expect(history.items.at(-2)?.event).toMatchObject({ type: "text", text: expect.stringContaining("I went with warm grey") });
+  } finally {
+    vi.useRealTimers();
+  }
+});

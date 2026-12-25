@@ -39,10 +39,10 @@ export function tool(call: string, value: string, edit = false, running = false)
 
 type Request = IntegratedSnapshot["requests"][number];
 
-function session(token: string, title: string, minutes: number, prompt: string, age: number, steps: Event[], ask?: Request) {
+function session(token: string, title: string, minutes: number, prompt: string, ageMinutes: number, steps: Event[], ask?: Request) {
   const now = Date.now();
   const project = token === "links" ? "website" : "recipes";
-  const started = now - age * 60_000;
+  const started = now - ageMinutes * 60_000;
   const row: ListedSession = {
     token, machine, title, project, projectName: project, harness: "claude-code", started,
     lastTurn: now - minutes * 60_000, running: token === "start", live: true, held: true,
@@ -56,10 +56,12 @@ function session(token: string, title: string, minutes: number, prompt: string, 
     ...steps, { type: "context", used: 42000, size: 200000 },
     ...ask ? [ask] : row.running ? [] : [end()],
   ];
+  // The About page edit takes half a minute between tool start and finish.
+  const elapsed = (index: number) => index * 6000 + (token === "links" && index >= 4 ? 18000 : 0);
   const history: IntegratedHistory = {
     cut: false,
     items: events.map((event, i) => ({
-      event, at: started + i * 6000, model: "opus",
+      event, at: started + elapsed(i), model: "opus",
     })),
   };
   const efforts = ["low", "medium", "high"];
@@ -108,7 +110,7 @@ export function sample() {
         { choice: "deny", remembers: null, message: true },
       ],
     }),
-    session("start", "Make the start page faster", 1, "The start page feels slow. Find out why and fix it.", 1, [
+    session("start", "Make the start page faster", 1, "The start page feels slow. Find out why and fix it.", 1.4, [
       text("pictures", "Most of the time goes to the pictures. They load at full size, so I'm making smaller copies."),
       ...tool("images", "pictures.ts", true), ...tool("build", "npm run build", false, true),
     ]),
@@ -118,7 +120,7 @@ export function sample() {
       text("result", "Search now finds recipes by ingredient:\n\n- `tomato` finds 12 recipes\n- `tomato basil` finds the 4 that use both\n\nThe tests pass."),
     ]),
     session("links", "Fix the broken links", 1500, "Find the broken links on the site and fix them.", 1500, [
-      ...tool("links", "about.html", true), { type: "context", used: 42000, size: 200000 }, text("about", "Two links were broken, both on the About page. They work again."),
+      ...tool("links", "about.html", true), text("about", "Two links were broken, both on the About page. They work again."),
     ]),
   ];
 }
