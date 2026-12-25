@@ -8,38 +8,48 @@
   import {
     clone, remote, machineName, changePlace, pathOn, queryClone, matches, pickClone, pickFirst,
     changeRepository, inspectTarget, submitClone, checkClone, existingClone, choose,
-    setupClone, setupBack, closeRemote, loadClone, hostOf,
+    setupClone, setupBack, suspendClone, secondCopy, loadClone, hostOf,
   } from "$lib/remote.svelte";
   import { create, ownerOnScreen } from "$lib/terminals.svelte";
-  import { openPath, workspace } from "$lib/workspace.svelte";
+  import { activate, workspace } from "$lib/workspace.svelte";
   import CopyButton from "./CopyButton.svelte";
 
   function location(host: string) {
     return host ? machineName(host) : `this ${thisKind()}`;
   }
   const machine = $derived(location(remote.target ?? ""));
+  const subject = $derived(remote.target ? machine : "This " + thisKind());
+  const here = $derived(remote.target ? "there" : "here");
+  const project = $derived(workspace.open.find(p => hostOf(p.path) === remote.target));
   const answer = $derived(clone.answer);
   const picked = $derived(clone.pick);
   const rows = $derived(matches());
-  const same = $derived(clone.target === "same" && !clone.second);
+  const same = $derived(clone.target === "same" && !clone.edited);
   const running = $derived(clones.rows.find(row => clone.jobId ? row.job.id === clone.jobId
     : row.job.path === clone.destination && row.job.state !== "failed"));
   const job = $derived(running?.job);
   let field = $state<HTMLInputElement>();
   let back = $state<HTMLButtonElement>();
-  let change = $state<HTMLButtonElement>();
+  let primary = $state<HTMLButtonElement>();
+  let progress = $state<HTMLDivElement>();
 
   $effect(() => {
-    (field ?? back ?? change)?.focus();
+    if (progress) progress.closest<HTMLElement>('[role="dialog"]')?.focus();
+    else (clone.setup ? back : field ?? primary ?? back)?.focus();
   });
 
+  async function suggest() {
+    await secondCopy();
+    await tick();
+    field?.select();
+  }
+
   async function terminal() {
-    const path = workspace.open.find(p => hostOf(p.path) === remote.target)?.path ?? remote.place;
+    if (!project) return;
     const target = remote.target;
-    closeRemote();
-    if (hostOf(workspace.active ?? "") !== target || !ownerOnScreen()) {
-      if (!await openPath(path)) return;
-    }
+    const path = project.path;
+    suspendClone();
+    if (hostOf(workspace.active ?? "") !== target || !ownerOnScreen()) activate(path);
     await tick();
     const owner = ownerOnScreen();
     if (!owner || hostOf(owner.project) !== target) return;
@@ -63,10 +73,10 @@
 </script>
 
 {#snippet retry()}
-  <button class="s-btn pri" onclick={() => checkClone()} data-testid="clone-retry">Try again</button>
+  <button class="s-btn pri" bind:this={primary} onclick={() => checkClone()} data-testid="clone-retry">Try again</button>
 {/snippet}
 {#snippet shell()}
-  <button class="s-btn ground" onclick={terminal} data-testid="clone-terminal">Open a terminal {remote.target ? "there" : "here"}</button>
+  {#if project}<button class="s-btn ground" onclick={terminal} data-testid="clone-terminal">Open a terminal {here}</button>{/if}
 {/snippet}
 
 {#if clone.loading}
@@ -109,14 +119,14 @@
     <div class="s-sheet-foot"><button class="s-btn" onclick={() => { clone.query = ""; void loadClone(); }}>Try again</button></div>
   {/if}
 {:else if clone.setup}
-  <p class="s-say">To clone <b>{picked.name}</b>, {machine} needs its own way in to {picked.address.host}. Agents there use the same one to pull and push.</p>
+  <p class="s-say">To clone <b>{picked.name}</b>, {machine} needs its own way in to {picked.address.host}. Agents {here} use the same one to pull and push.</p>
   <div class="s-card">
     <div class="way" data-testid="clone-key">
       <b>With an SSH key</b>
       {#if clone.waiting}
         <p>Checking the key…</p>
       {:else if clone.key === null}
-        <p>{machine} has no key yet. Chord can make one without a passphrase. Its private half stays there.</p>
+        <p>{subject} has no key yet. Chord can make one without a passphrase. Its private half stays {here}.</p>
         <button class="s-btn" onclick={() => setupClone(true)} data-testid="clone-make">Make a key</button>
       {:else if typeof clone.key === "string"}
         <p>Add this public key to your account on {picked.address.host}.</p>
@@ -133,14 +143,14 @@
         <button class="s-btn" onclick={() => setupClone()} data-testid="clone-check-key">Check again</button>
       {/if}
     </div>
-    <div class="way"><b>Another way</b><p>Sign in as you usually do, in a terminal on {machine}.</p>{@render shell()}</div>
+    <div class="way"><b>Another way</b><p>Sign in in a terminal on {machine}, then try again.</p>{@render shell()}</div>
   </div>
   <div class="s-sheet-foot">
     <button class="s-btn ground left" bind:this={back} onclick={setupBack} data-testid="clone-back">Back</button>
     {@render retry()}
   </div>
 {:else if answer?.state === "noGit" && !same}
-  <p class="s-say">Git is not installed on {machine}, and cloning needs it.</p>
+  <p class="s-say">Git is not installed on {machine}, and cloning needs it. Install Git, then try again.</p>
   <div class="s-sheet-foot">
     <button class="s-quiet left" bind:this={back} onclick={changeRepository}>Back</button>
     {@render shell()}{@render retry()}
@@ -151,11 +161,11 @@
     <div class="picked">
       <span class="s-opt-name">{picked.name}<span class="s-opt-sub">{diagnostic(picked.address.remote)}</span></span>
       {#if !clone.destination && !blocked}
-        <button class="s-quiet" bind:this={change} onclick={changeRepository} data-testid="clone-change">Change</button>
+        <button class="s-quiet" onclick={changeRepository} data-testid="clone-change">Change</button>
       {/if}
     </div>
     {#if clone.destination}
-      <div class="progress" data-testid="clone-progress">
+      <div bind:this={progress} class="progress" data-testid="clone-progress">
         <div><span>Cloning into {shorten(pathOn(clone.destination))}</span><span>{job?.percent ?? 0}%</span></div>
         <progress value={job?.percent ?? 0} max="100" aria-label="Cloning"></progress>
       </div>
@@ -172,15 +182,15 @@
             {#if same}
               <b>It is already on {machine}</b>, in {shorten(pathOn(existingClone()))}.
             {:else if ok}
-              {machine} can read it
+              {subject} can read it
             {:else if answer?.state === "refused"}
-              <b>{machine} can't read it.</b> It may lack access, or the address may be wrong.
+              <b>{subject} can't read it.</b> It may lack access, or the address may be wrong.
             {:else if answer?.state === "unreachable"}
-              <b>{machine} got no answer from {picked.address.host}.</b> The server or the network may be down.
+              <b>{subject} got no answer from {picked.address.host}.</b> The server or the network may be down.
             {:else if answer?.state === "changedKey"}
               <b>The SSH key for {answer.host} has changed.</b> Check the entry in known_hosts by hand on {machine}.
             {:else if answer?.state === "unknownKey"}
-              <b>{machine} has never connected to {answer.host}{answer.port !== 22 ? `:${answer.port}` : ""} over SSH.</b>
+              <b>{subject} has never connected to {answer.host}{answer.port !== 22 ? `:${answer.port}` : ""} over SSH.</b>
               {#if answer.published === false}
                 The key does not match the one {answer.host} publishes. Someone may be in between.
               {:else if answer.published}
@@ -209,20 +219,20 @@
   {:else if answer?.state === "unknownKey"}
     <div class="key">{answer.fingerprint}</div>
     <div class="s-sheet-foot">
-      <button class="s-btn ground" onclick={changeRepository}>Cancel</button>
+      <button class="s-btn ground" bind:this={primary} onclick={changeRepository} data-testid="clone-decline">Cancel</button>
       <button class="s-btn pri" onclick={() => checkClone(true)} data-testid="clone-trust">Trust and go on</button>
     </div>
   {:else if same}
     <div class="s-sheet-foot">
-      <button class="s-btn ground" onclick={() => clone.second = true} data-testid="clone-second">Clone a second copy…</button>
-      <button class="s-btn pri" onclick={() => choose(existingClone())} data-testid="clone-open">Open it</button>
+      <button class="s-btn ground" disabled={clone.waiting} onclick={suggest} data-testid="clone-second">Clone a second copy…</button>
+      <button class="s-btn pri" bind:this={primary} onclick={() => choose(existingClone())} data-testid="clone-open">Open it</button>
     </div>
   {:else if answer?.state === "refused"}
     {#if clone.why}<pre data-testid="clone-diagnostics">{diagnostic(answer.message)}</pre>{/if}
     <div class="s-sheet-foot">
       <button class="s-quiet left" onclick={() => clone.why = !clone.why} data-testid="clone-why">{clone.why ? "Hide what Git said" : "What Git said"}</button>
       <button class="s-btn ground" onclick={() => checkClone()} data-testid="clone-retry">Try again</button>
-      <button class="s-btn pri" onclick={() => setupClone()} data-testid="clone-setup">Set up access…</button>
+      <button class="s-btn pri" bind:this={primary} onclick={() => setupClone()} data-testid="clone-setup">Set up access…</button>
     </div>
   {:else if clone.checking || answer?.state === "readable"}
     <form onsubmit={e => { e.preventDefault(); void submitClone(); }}>
@@ -237,13 +247,18 @@
         <label class="s-row">
           <span class="s-name">Folder name</span>
           <span class="s-ctl">
-            <input class="s-field" bind:this={field} value={clone.name} oninput={e => inspectTarget(e.currentTarget.value)}
+            <input class="s-field" bind:this={field} value={clone.name} oninput={e => { clone.edited = true; void inspectTarget(e.currentTarget.value); }}
               autocomplete="off" spellcheck="false" data-testid="clone-name" />
           </span>
         </label>
       </div>
       {#if clone.targetError || clone.target === "other" || clone.target === "same"}
-        <p class="error">{clone.targetError || "That name is taken. Choose another name or place."}</p>
+        <div class="taken">
+          <p class="error">{clone.targetError || "That name is taken. Choose another name or place."}</p>
+          {#if clone.target === "same"}
+            <button type="button" class="s-btn ground" onclick={() => choose(existingClone())} data-testid="clone-open">Open it</button>
+          {/if}
+        </div>
       {/if}
       <div class="s-sheet-foot">
         <button class="s-btn pri" disabled={remote.busy || clone.target !== "absent"} data-testid="clone-start">Clone and open</button>
@@ -286,6 +301,7 @@
   pre { max-height: 28vh; overflow-y: auto; flex: none; }
   .key { display: flex; align-items: flex-start; width: 100%; }
   .key :global(.copy) { margin-left: auto; }
+  .taken { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .left { margin-right: auto; }
   .s-sheet-foot { flex-wrap: wrap; align-items: center; }
   .error { margin: 0; font-size: 12.5px; color: var(--del); }

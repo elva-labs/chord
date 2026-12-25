@@ -16,7 +16,7 @@ import {
 import { lookAgain, readRelay, relayMachine, relayName } from "$lib/relay.svelte";
 import { ensureSessionStore } from "$lib/sessionStore";
 import { CHORD, SSH, folderAbove, hostOf, isFromSsh, pathOn } from "$lib/remotePath";
-import { diagnostic, dismissClone, refreshClones, startClone, usedSsh } from "$lib/cloneJobs.svelte";
+import { clones, diagnostic, dismissClone, refreshClones, startClone, usedSsh } from "$lib/cloneJobs.svelte";
 import { lastSegment } from "$lib/paths";
 import { lastUsed, sortProjects } from "$lib/projects.svelte";
 import { activate, openPath, workspace } from "$lib/workspace.svelte";
@@ -97,6 +97,7 @@ export function openNewProject() {
   remote.canCreate = true;
   remote.place = startingPlace(null, "");
   remote.open = true;
+  resumeClone();
 }
 
 async function request<T>(work: () => Promise<T>, accept: (result: T) => void | Promise<void>) {
@@ -137,6 +138,7 @@ export function openMachine(device: string) {
     remote.listing = listing;
     remote.place = startingPlace(opened.host, listing.path);
     remote.step = "browse";
+    resumeClone();
   });
 }
 
@@ -234,7 +236,7 @@ function initialClone() {
     loading: true, invalid: false, supported: true, query: "", known: [] as CloneCandidate[],
     parsed: null as CloneAddress | null, parsing: false, pick: null as Picked | null,
     name: "", checking: false, answer: null as CloneCheck | null,
-    target: null as CloneTarget | null, second: false, why: false,
+    target: null as CloneTarget | null, edited: false, why: false,
     setup: false, key: undefined as PublicKey | undefined, waiting: false,
     error: "", targetError: "", destination: "", jobId: "", retry: "",
   };
@@ -248,6 +250,24 @@ function resetClone() {
   attempt++;
   targetRequest++;
   Object.assign(clone, initialClone());
+}
+
+const suspended = new Map<string, { place: string; form: ReturnType<typeof initialClone> }>();
+
+export function suspendClone() {
+  suspended.set(remote.target ?? "", { place: remote.place, form: $state.snapshot(clone) });
+  closeRemote();
+}
+
+function resumeClone() {
+  const host = remote.target ?? "";
+  const saved = suspended.get(host);
+  if (!saved) return;
+  suspended.delete(host);
+  remote.choice = "clone";
+  remote.place = saved.place;
+  Object.assign(clone, saved.form);
+  void checkClone();
 }
 
 export async function loadClone() {
@@ -350,6 +370,13 @@ export async function pickClone(row?: CloneCandidate) {
 export async function checkClone(trust = false) {
   const pick = clone.pick;
   if (!pick) return;
+  const running = clones.rows.find(({ job }) => job.path === joinFolder(remote.place, clone.name.trim())
+    && job.remote === pick.address.remote && (job.state === "running" || job.state === "cancelling"));
+  if (running) {
+    clone.destination = running.job.path;
+    clone.jobId = running.job.id;
+    return;
+  }
   if (trust && (clone.answer?.state !== "unknownKey" || clone.answer.published === false)) return;
   const turn = ++attempt;
   targetRequest++;
@@ -357,7 +384,7 @@ export async function checkClone(trust = false) {
   const parent = remote.place;
   const key = clone.answer;
   Object.assign(clone, { checking: true, answer: null, target: null, setup: false, why: false,
-    waiting: false, error: "", targetError: "", second: false });
+    waiting: false, error: "", targetError: "" });
   try {
     if (trust && key?.state === "unknownKey") {
       await core().cloneTrust(host, key, parent);
@@ -381,6 +408,34 @@ export async function checkClone(trust = false) {
     if (turn === attempt) clone.error = diagnostic(error);
   } finally {
     if (turn === attempt) clone.checking = false;
+  }
+}
+
+export async function secondCopy() {
+  const base = clone.name.trim();
+  const turn = ++targetRequest;
+  const answer = clone.answer;
+  if (answer?.state !== "readable") {
+    clone.target = null;
+    return;
+  }
+  clone.waiting = true;
+  try {
+    for (let n = 2; turn === targetRequest; n++) {
+      const name = base + "-" + n;
+      const target = await core().cloneTarget(remote.place, name, answer.url);
+      if (turn !== targetRequest) return;
+      if (target === "absent") {
+        clone.name = name;
+        clone.edited = true;
+        clone.target = target;
+        return;
+      }
+    }
+  } catch (error) {
+    if (turn === targetRequest) clone.error = diagnostic(error);
+  } finally {
+    if (turn === targetRequest) clone.waiting = false;
   }
 }
 
@@ -479,6 +534,7 @@ export async function retryClone(job: CloneJob) {
   const parent = folderAbove(job.path);
   if (!parent) return;
   const host = hostOf(parent);
+  suspended.delete(host ?? "");
   if (host) {
     const machine = relayMachine(host.slice(CHORD.length));
     openRemote();
@@ -499,6 +555,7 @@ export async function retryClone(job: CloneJob) {
     if (attempt !== turn) return;
     const subpath = job.project.slice(job.path.length + 1).replaceAll("\\", "/") || null;
     clone.name = lastSegment(job.path);
+    clone.edited = clone.name !== lastSegment(address.path).replace(/\.git$/, "");
     clone.pick = { name: clone.name, address, source: usedSsh(job.id) && !subpath ? "ssh://" + job.remote : { remote: job.remote, subpath } };
     clone.retry = job.id;
     await checkClone();
