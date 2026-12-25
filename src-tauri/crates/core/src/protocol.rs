@@ -2053,13 +2053,7 @@ fn run(
             Ok(Value::Null)
         }
         "create_project" => {
-            #[cfg(all(
-                any(target_os = "macos", target_os = "windows", target_os = "linux"),
-                not(target_env = "musl")
-            ))]
-            if let Some(device) = crate::caller::device() {
-                core.account()?.require_computer(&device)?;
-            }
+            crate::caller::computer_only(method)?;
             let p: CreateProjectParams = parse(params)?;
             value(core.create_project(&p.path, &p.name)?)
         }

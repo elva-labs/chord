@@ -291,7 +291,7 @@ impl Served {
         reader: impl BufRead,
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
-        device: Option<String>,
+        device: Option<crate::caller::RelayDevice>,
     ) -> Option<ClientId> {
         let mut requests = reader.lines().map_while(Result::ok).filter_map(|line| {
             if line.trim().is_empty() {
@@ -333,11 +333,11 @@ impl Served {
             }
         } else {
             let (client, _) = self.hub.connect(writer, closer, self.fresh_start());
-            self.run(client, &device, first);
+            self.run(client, device, first);
             client
         };
         for request in requests {
-            self.run(client, &device, request);
+            self.run(client, device, request);
         }
         Some(client)
     }
@@ -473,8 +473,13 @@ impl Served {
 
     /// Runs one request of a client's on a thread of its own, so a slow
     /// `git status` never holds up a keystroke bound for a pty.
-    fn run(self: &Arc<Self>, client: ClientId, device: &Option<String>, request: Request) {
-        let (served, device) = (Arc::clone(self), device.clone());
+    fn run(
+        self: &Arc<Self>,
+        client: ClientId,
+        device: Option<crate::caller::RelayDevice>,
+        request: Request,
+    ) {
+        let served = Arc::clone(self);
         std::thread::spawn(move || {
             #[cfg(unix)]
             if served.daemon && crate::daemon::own_request(&request.method) {

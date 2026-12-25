@@ -16,6 +16,13 @@ use chord_link::account_devices::Collects;
 use chord_link::account_inbox::Why;
 use chord_link::account_mail::{self, Claimed, Fetched, Letter, Mail, Part, Phone, Reply};
 
+fn phone_device(id: Id) -> crate::caller::RelayDevice {
+    crate::caller::RelayDevice {
+        id,
+        platform: Some(crate::account_crypto::wire::Platform::Ios),
+    }
+}
+
 const PHONE: Id = chord_link::account_crypto::wire::Fixed([7; 16]);
 const OTHER: Id = chord_link::account_crypto::wire::Fixed([8; 16]);
 
@@ -521,7 +528,7 @@ fn over_written(
     signed: Option<&Signed>,
     after: Option<&str>,
 ) -> Result<(), String> {
-    crate::caller::from_device(device.map(|device| device.to_string()), || {
+    crate::caller::from_device(device.map(phone_device), || {
         acting(phone(), || {
             core.integrated_take_in(
                 id,
@@ -653,7 +660,7 @@ fn a_direct_message_goes_once_the_one_before_it_is_taken_back() {
     direct_after(&core, &id, M2, &second, M1).unwrap();
     assert!(matches!(visit(&core), wait if wait <= Duration::from_secs(120)));
     assert!(place.given(0).is_empty());
-    crate::caller::from_device(Some(PHONE.to_string()), || {
+    crate::caller::from_device(Some(phone_device(PHONE)), || {
         acting(phone(), || {
             core.integrated_take_back(&id, "t-1", M1, &first)
         })
@@ -1595,7 +1602,7 @@ fn a_message_of_a_phone_that_left_as_it_was_read_is_still_that_phones() {
         phone,
         Box::new(std::io::sink()),
         None,
-        Some(PHONE.to_string()),
+        Some(phone_device(PHONE)),
     );
     assert_eq!(client, Some(1));
     assert_eq!(hub.attached(), 0);
@@ -1846,7 +1853,7 @@ fn a_message_the_agent_has_is_told_so_however_late_its_phone_asks() {
 
 /// Asks as the phone does whether `message` is kept from every agent.
 fn take_back(core: &Core, run: &str, message: &str, signed: &Signed) -> Result<(), String> {
-    crate::caller::from_device(Some(PHONE.to_string()), || {
+    crate::caller::from_device(Some(phone_device(PHONE)), || {
         acting(phone(), || {
             core.integrated_take_back(run, "t-1", message, signed)
         })
@@ -2895,7 +2902,7 @@ fn pictures() -> Vec<Image> {
 /// Sends `message` directly with [`pictures`].
 fn direct_images(core: &Core, id: &str, message: &str, signed: &Signed) -> Result<(), String> {
     let written = Some(signed.written * 1_000);
-    crate::caller::from_device(Some(PHONE.to_string()), || {
+    crate::caller::from_device(Some(phone_device(PHONE)), || {
         acting(phone(), || {
             core.integrated_take_in(
                 id,
@@ -2981,7 +2988,7 @@ fn a_message_an_agent_refuses_as_it_comes_directly_is_told_as_unsent() {
     let run = start(&core);
     let signed = account.deposit(M1, "bad", None);
     let written = signed.written * 1_000;
-    let sent = crate::caller::from_device(Some(PHONE.to_string()), || {
+    let sent = crate::caller::from_device(Some(phone_device(PHONE)), || {
         acting(phone(), || {
             let signed = Some(&signed);
             core.integrated_take_in(

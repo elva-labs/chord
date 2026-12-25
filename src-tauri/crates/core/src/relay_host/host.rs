@@ -30,7 +30,10 @@ pub enum Out {
     /// Publish a frame to one device, or to every device of the account.
     Publish { to: Option<Id>, frame: Vec<u8> },
     /// A session was accepted: join a client of the hub for it.
-    Attach { peer: Id, session: Id },
+    Attach {
+        peer: crate::caller::RelayDevice,
+        session: Id,
+    },
     /// Lines of Chord's protocol from the session's client, for the hub.
     Lines { session: Id, lines: Vec<String> },
     /// The session ended: the hub's client for it leaves.
@@ -578,7 +581,10 @@ impl Host {
             },
         );
         vec![Out::Attach {
-            peer: from,
+            peer: crate::caller::RelayDevice {
+                id: from,
+                platform: self.peers.platform(&from),
+            },
             session,
         }]
     }

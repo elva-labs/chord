@@ -12,8 +12,8 @@ use crate::account_crypto::device::{verify_certificate, DeviceKeys};
 use crate::account_crypto::hybrid::verify_hybrid;
 use crate::account_crypto::removals::{statement_hash, RemovalLog};
 use crate::account_crypto::wire::{
-    CloseReason, DeviceCertificate, DeviceList, Id, RemovalHead, RemovalPage, RemovalStatement,
-    RotationStatement, Sha256, SigningPublicKey,
+    CloseReason, DeviceCertificate, DeviceList, Id, Platform, RemovalHead, RemovalPage,
+    RemovalStatement, RotationStatement, Sha256, SigningPublicKey,
 };
 
 use super::HostAccount;
@@ -34,7 +34,7 @@ pub struct Identity {
 /// device a removal it holds names and every device this machine removed.
 #[derive(Debug, Clone, Default)]
 pub struct Peers {
-    certificates: HashMap<Id, DeviceCertificate>,
+    certificates: HashMap<Id, (DeviceCertificate, Platform)>,
     removals: RemovalLog,
     removed_here: BTreeSet<Id>,
 }
@@ -54,7 +54,7 @@ impl Peers {
             .filter(|device| {
                 verify_certificate(aspk, account, &device.id, &device.certificate).is_ok()
             })
-            .map(|device| (device.id, device.certificate.clone()))
+            .map(|device| (device.id, (device.certificate.clone(), device.platform)))
             .collect();
         Peers {
             certificates,
@@ -67,6 +67,15 @@ impl Peers {
     /// why not: [`CloseReason::Removed`] for a device with a removal this
     /// machine holds, [`CloseReason::NotAllowed`] for any other.
     pub fn allowed(&self, device: &Id) -> Result<&DeviceCertificate, CloseReason> {
+        self.verified(device).map(|(certificate, _)| certificate)
+    }
+
+    /// The platform in the host's list for a device allowed to connect.
+    pub fn platform(&self, device: &Id) -> Option<Platform> {
+        self.verified(device).ok().map(|(_, platform)| *platform)
+    }
+
+    fn verified(&self, device: &Id) -> Result<&(DeviceCertificate, Platform), CloseReason> {
         if self.removals.removes(device) || self.removed_here.contains(device) {
             return Err(CloseReason::Removed);
         }
@@ -81,7 +90,9 @@ impl Peers {
         if self.removals.removes_verified(device) || self.removed_here.contains(device) {
             return None;
         }
-        self.certificates.get(device)
+        self.certificates
+            .get(device)
+            .map(|(certificate, _)| certificate)
     }
 
     /// Verified devices allowed now that were not allowed before.

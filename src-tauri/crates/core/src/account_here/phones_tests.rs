@@ -139,8 +139,6 @@ fn a_phone_is_added_and_listed_with_the_machine_that_added_it() {
     assert_eq!(listed.label.as_deref(), Some("Pixel 9"));
     assert_eq!(listed.platform, "android");
     let this = machines.iter().find(|machine| machine.current).unwrap();
-    assert!(desk.here.require_computer(&listed.id).is_err());
-    assert!(desk.here.require_computer(&this.id).is_ok());
     assert_eq!(listed.added_by.as_ref(), Some(&this.id));
     assert_eq!(this.added_by, None);
     assert_eq!(

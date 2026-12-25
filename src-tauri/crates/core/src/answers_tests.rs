@@ -68,7 +68,7 @@ impl Asking {
             mark,
             signed: Some((answer, signed)),
         };
-        crate::caller::from_device(Some(device.to_string()), || {
+        crate::caller::from_device(Some(phone_device(device)), || {
             acting(phone(), || {
                 self.core.integrated_answer_put(&self.run, &sent)
             })
@@ -321,7 +321,7 @@ fn a_take_back_over_the_connection_ends_an_answer_that_has_not_come_yet() {
     let asking = asking(&place, &account);
     let left = leave(&account, M1, asking.allows());
     let back = |signed: &Signed| {
-        crate::caller::from_device(Some(PHONE.to_string()), || {
+        crate::caller::from_device(Some(phone_device(PHONE)), || {
             (asking.core).integrated_take_back(&asking.run, "t-1", M1, signed)
         })
     };
@@ -334,7 +334,7 @@ fn a_take_back_over_the_connection_ends_an_answer_that_has_not_come_yet() {
 
     let used = leave(&account, M2, asking.allows());
     visit(&asking.core);
-    let why = crate::caller::from_device(Some(PHONE.to_string()), || {
+    let why = crate::caller::from_device(Some(phone_device(PHONE)), || {
         (asking.core).integrated_take_back(&asking.run, "t-1", M2, &used)
     });
     assert!(why.unwrap_err().contains("used already"));
@@ -596,7 +596,7 @@ fn an_answer_on_its_way_as_it_is_taken_back_is_told_as_used_where_it_was() {
     asking.direct(PHONE, &mark, M1, &left).unwrap();
     assert_eq!(used(&place, 1), ["answer p1 Allow"]);
     let back = || {
-        crate::caller::from_device(Some(PHONE.to_string()), || {
+        crate::caller::from_device(Some(phone_device(PHONE)), || {
             (asking.core).integrated_take_back(&asking.run, "t-1", M1, &left)
         })
     };

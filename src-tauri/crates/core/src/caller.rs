@@ -19,6 +19,31 @@ use std::cell::RefCell;
 
 use serde::{Deserialize, Serialize};
 
+use crate::account_crypto::wire::{Id, Platform};
+
+/// The peer authenticated by the relay host and its listed platform.
+/// A missing platform still identifies a relay connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayDevice {
+    pub id: Id,
+    pub platform: Option<Platform>,
+}
+
+/// Local callers have no relay device. Only listed computers may call
+/// this method over the relay.
+pub fn computer_only(method: &str) -> Result<(), String> {
+    DEVICE.with(|device| match *device.borrow() {
+        None
+        | Some(RelayDevice {
+            platform: Some(Platform::Linux | Platform::Macos | Platform::Windows),
+            ..
+        }) => Ok(()),
+        Some(_) => Err(format!(
+            "Only a computer on your account can call {method}."
+        )),
+    })
+}
+
 /// A client of the daemon as its hello named it: an id it keeps across its
 /// runs, and the name of the computer it runs on. Both are empty for a
 /// client whose hello named neither.
@@ -50,7 +75,7 @@ impl By {
 
 thread_local! {
     static CALLER: RefCell<Option<By>> = const { RefCell::new(None) };
-    static DEVICE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static DEVICE: RefCell<Option<RelayDevice>> = const { RefCell::new(None) };
 }
 
 /// Runs `call` with `by` as the caller on this thread, and puts back the
@@ -75,8 +100,8 @@ pub fn current() -> Option<By> {
 
 /// Runs `call` as asked by the account's device `device`, or by a client
 /// that did not come by the account where there is none.
-pub fn from_device<R>(device: Option<String>, call: impl FnOnce() -> R) -> R {
-    struct Restore(Option<String>);
+pub fn from_device<R>(device: Option<RelayDevice>, call: impl FnOnce() -> R) -> R {
+    struct Restore(Option<RelayDevice>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0.take();
@@ -90,7 +115,7 @@ pub fn from_device<R>(device: Option<String>, call: impl FnOnce() -> R) -> R {
 /// The device of the account whose own connection the request running on
 /// this thread came over.
 pub fn device() -> Option<String> {
-    DEVICE.with(|device| device.borrow().clone())
+    DEVICE.with(|device| device.borrow().map(|peer| peer.id.to_string()))
 }
 
 #[cfg(test)]
