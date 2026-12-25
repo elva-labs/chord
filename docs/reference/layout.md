@@ -279,12 +279,14 @@ dot each, packed beside its rail where their rows stand, the first always
 clear of the fading edge, and told apart by shape as well as colour; see
 [subagents on the rail](sessions.md#subagents-on-the-rail). The rest of
 the rows keep their height and show nothing, so the dots stay with their
-heading and nothing moves when the pane opens again. Its header row is part of the band of ground the headers
+heading and nothing moves when the pane opens again. Above the rows the
+go to field is cut at the column's edge too, its magnifier in view. The pane's header row is part of the band of ground the headers
 lie on, with no rule under it in the modern look, and on Windows and Linux
 the menu button stands in it. Between the column and the pane beside it is
 the plain gap: there is nothing to drag.
 
-The folded column is one button, and a stop for Tab. A click anywhere on it,
+The folded column is one button, and a stop for Tab. A click on what shows
+of the field opens go to and leaves the pane folded. A click anywhere else,
 or <kbd>Enter</kbd> on it, opens the pane and gives it the keyboard, and so
 does focusing the pane by its key or pressing <kbd>Cmd</kbd><kbd>B</kbd>. In a window too narrow for the pane, the fold is
 all there is and there is nothing to open.
