@@ -98,6 +98,8 @@ export interface ListedSession {
   run?: string | null;
   instance?: string | null;
   unread: boolean;
+  /** The user moved it into Earlier on its machine. */
+  earlier?: boolean;
   terminal: boolean;
   waits: Waits | null;
   /** What it waits for, in one line; null where its machine does not say. */

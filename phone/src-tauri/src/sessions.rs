@@ -108,6 +108,9 @@ pub struct SessionView {
     pub run: Option<String>,
     pub instance: Option<String>,
     pub unread: bool,
+    /// The user moved it into Earlier on its machine.
+    #[serde(default)]
+    pub earlier: bool,
     pub terminal: bool,
     pub waits: Option<Waits>,
     /// What it waits for, in one line, where its machine says.
@@ -657,6 +660,7 @@ pub fn list(
                     run: None,
                     instance: None,
                     unread: false,
+                    earlier: false,
                     terminal: false,
                     waits: None,
                     waits_for: None,
@@ -738,6 +742,7 @@ fn told(device: &str, session: &HeldRow) -> SessionView {
         run: session.run.clone(),
         instance: session.instance.clone(),
         unread: session.unread,
+        earlier: session.earlier,
         terminal: session.terminal,
         waits: session.waits,
         waits_for: session.waits_for.clone(),
@@ -996,6 +1001,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "earlier",
                 "harness",
                 "held",
                 "instance",

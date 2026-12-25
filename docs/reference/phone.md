@@ -568,6 +568,7 @@ cannot identify a chat.
 ## Sessions started by sessions
 
 A project's main sessions follow the [desktop's Earlier rule](sessions.md#what-a-row-says).
+A session moved into Earlier on its computer is there on the phone too.
 Tap **Earlier · 8** to show the eight older rows below the line.
 Search includes folded rows. Clearing it restores the folds as you left
 them. The phone keeps Earlier, Done and starter folds for the life of the app.
