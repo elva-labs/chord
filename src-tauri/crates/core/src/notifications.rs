@@ -162,9 +162,16 @@ impl Host {
                 "notifications.db"
             }))
             .ok()?;
+        let chat_tokens = db
+            .prepare("SELECT token FROM chat_tokens")
+            .ok()?
+            .query_map([], |row| row.get::<_, String>(0))
+            .ok()?
+            .collect::<rusqlite::Result<_>>()
+            .ok()?;
         Some(Arc::new(Self {
             chats: crate::chats::path(home),
-            chat_tokens: Mutex::default(),
+            chat_tokens: Mutex::new(chat_tokens),
             daemon,
             inventory: Default::default(),
             held: Default::default(),
@@ -187,6 +194,23 @@ impl Host {
             runs: Mutex::default(),
         }))
     }
+    pub(crate) fn was_chat(&self, token: &str) -> bool {
+        self.chat_tokens.lock().unwrap().contains(token)
+    }
+
+    // Children and undelivered messages can outlive a chat and the host process.
+    fn remember_chat(&self, token: &str) -> Result<()> {
+        if self.was_chat(token) {
+            return Ok(());
+        }
+        self.db.lock().unwrap().execute(
+            "INSERT OR IGNORE INTO chat_tokens(token) VALUES (?1)",
+            [token],
+        )?;
+        self.chat_tokens.lock().unwrap().insert(token.into());
+        Ok(())
+    }
+
     pub(crate) fn choices_changed(&self) {
         if !self
             .refresh

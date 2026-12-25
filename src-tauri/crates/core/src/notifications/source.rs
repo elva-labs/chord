@@ -73,7 +73,7 @@ impl Host {
                 .unwrap_or_else(|| parent.to_string())
         });
         if Path::new(project) == self.chats {
-            self.chat_tokens.lock().unwrap().insert(token.into());
+            let _ = self.remember_chat(token);
         }
         let session = Session {
             token: token.into(),
@@ -294,7 +294,9 @@ impl Host {
                 Ok(())
             })?;
         }
-        *self.chat_tokens.lock().unwrap() = chats;
+        for token in chats {
+            self.remember_chat(&token)?;
+        }
         let held: std::collections::HashSet<_> = rows
             .iter()
             .map(|r| r.token.as_str())

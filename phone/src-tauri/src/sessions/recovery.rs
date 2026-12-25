@@ -120,6 +120,8 @@ mod saved_tests {
         assert!(live.sessions[0].starter.is_none());
         let kept = first.read(String::new(), String::new()).unwrap();
         assert!(!kept.to_string().contains("Private title"));
+        list.sessions.retain(|row| row.token != "private");
+        recovery.apply(list.clone());
         flush(&first);
         let reopened = cache(&folder, 1);
         recovery.remember_in(reopened.clone());

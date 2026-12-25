@@ -2156,6 +2156,31 @@ mod tests {
     }
 
     #[test]
+    fn old_relay_phone_does_not_need_a_phone_list_flag() {
+        let home = crate::scratch::Scratch::new("old-phone");
+        let core = Core::in_home(Hub::new(Limits::default()), home.path().to_owned());
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"private", "project":crate::chats::path(home.path()), "harness":"test"
+        }))
+        .unwrap()]);
+        use crate::account_crypto::wire::Platform;
+        for platform in [Platform::Ios, Platform::Android, Platform::Linux] {
+            let device = crate::caller::RelayDevice {
+                id: [3; 16].into(),
+                platform: Some(platform),
+            };
+            let answer = crate::caller::from_device(Some(device), || {
+                crate::protocol::dispatch(&core, "sessions_held", json!({}), |_| Box::new(|_| true))
+                    .unwrap()
+            });
+            assert_eq!(
+                answer["rows"].as_array().unwrap().len(),
+                usize::from(platform == Platform::Linux)
+            );
+        }
+    }
+
+    #[test]
     fn phone_lists_omit_chats_in_answers_updates_and_replay() {
         let home = crate::scratch::Scratch::new("phone-held");
         let hub = Hub::new(Limits::default());
@@ -2201,6 +2226,7 @@ mod tests {
             assert_eq!(heard[0]["payload"]["rows"][0]["token"], "review");
             assert!(heard[0]["payload"]["rows"][0]["starter"].is_null());
             assert_eq!(heard[1]["payload"]["gone"], json!([]));
+            assert_eq!(heard[1]["payload"]["rows"], json!([]));
         }
         let heard = desktop.until(|lines| lines.len() >= 2);
         assert_eq!(heard[0]["payload"]["rows"].as_array().unwrap().len(), 2);

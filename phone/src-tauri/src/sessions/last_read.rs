@@ -226,11 +226,11 @@ impl LastRead {
                     .map(as_last_read)
                     .collect();
                 let chats = take_chats(&mut rows);
-                if chats.is_empty() {
-                    self.dirty |= self.kept.chats.remove(&machine.device).is_some();
-                } else if self.kept.chats.get(&machine.device) != Some(&chats) {
-                    self.kept.chats.insert(machine.device.clone(), chats);
-                    self.dirty = true;
+                if !chats.is_empty() {
+                    let known = self.kept.chats.entry(machine.device.clone()).or_default();
+                    let before = known.len();
+                    known.extend(chats);
+                    self.dirty |= known.len() != before;
                 }
                 self.kept.rows.insert(machine.device.clone(), rows);
             } else if matches!(machine.state, "offline" | "asleep" | "looking")
@@ -239,6 +239,18 @@ impl LastRead {
                 let Some(rows) = self.kept.rows.get(&machine.device) else {
                     continue;
                 };
+                // A held row knows when a project session stands on its own.
+                // The shared record can still name its private chat starter.
+                let roots: HashSet<_> = rows
+                    .iter()
+                    .filter(|row| row.starter.is_none())
+                    .map(|row| &row.token)
+                    .collect();
+                for row in &mut list.sessions {
+                    if row.machine == machine.device && roots.contains(&row.token) {
+                        row.starter = None;
+                    }
+                }
                 let synced: Vec<_> = list
                     .sessions
                     .iter()
@@ -400,10 +412,12 @@ mod tests {
         list.machines[0].state = "offline";
         list.machines[0].follows = Follows::Synced;
         list.sessions[0].project = "#record".into();
+        list.sessions[0].starter = Some("closed-chat".into());
         list.sessions[0].held = false;
         saved.apply_at(&mut list, 1001);
         assert_eq!(list.sessions.len(), 1);
         assert_eq!(list.sessions[0].project, held.project);
+        assert!(list.sessions[0].starter.is_none());
         flush(&cache);
     }
 

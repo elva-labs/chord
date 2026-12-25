@@ -309,13 +309,20 @@ pub fn reads_only_unkept(runs: &[RunHere], store: &SessionData) -> Vec<(String, 
 pub(crate) fn for_phone<'a>(
     rows: &'a [HeldRow],
     chats: Option<&std::path::Path>,
+    host: Option<&crate::notifications::Host>,
 ) -> std::borrow::Cow<'a, [HeldRow]> {
     let chat_tokens: std::collections::HashSet<_> = rows
         .iter()
         .filter(|row| Some(std::path::Path::new(&row.project)) == chats)
         .map(|row| row.token.as_str())
         .collect();
-    if chat_tokens.is_empty() {
+    let is_chat =
+        |token: &str| chat_tokens.contains(token) || host.is_some_and(|h| h.was_chat(token));
+    if chat_tokens.is_empty()
+        && !rows
+            .iter()
+            .any(|row| row.starter.as_deref().is_some_and(is_chat))
+    {
         return std::borrow::Cow::Borrowed(rows);
     }
     std::borrow::Cow::Owned(
@@ -323,11 +330,7 @@ pub(crate) fn for_phone<'a>(
             .filter(|row| !chat_tokens.contains(row.token.as_str()))
             .cloned()
             .map(|mut row| {
-                if row
-                    .starter
-                    .as_deref()
-                    .is_some_and(|s| chat_tokens.contains(s))
-                {
+                if row.starter.as_deref().is_some_and(is_chat) {
                     row.starter = None;
                 }
                 row

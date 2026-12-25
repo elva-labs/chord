@@ -90,6 +90,36 @@ fn open(host: &Host, event: &CreateNotification) -> NotificationContent {
 }
 
 #[test]
+fn gone_chat_cannot_notify_even_before_restart_inventory() {
+    let (home, host, clock) = setup();
+    let row = serde_json::from_value(json!({
+        "token":"chat","project":crate::chats::path(&home),"harness":"test"
+    }))
+    .unwrap();
+    host.reconcile(&[row]).unwrap();
+    host.reconcile(&[]).unwrap();
+    phones(&host, json!([{"on":true}]));
+    host.not_sent(
+        &Id::from(PHONE),
+        &Id::from([5; 16]),
+        "chat",
+        Why::SessionGone,
+    );
+    assert_eq!(count(&host), 0);
+    drop(host);
+    clock.fetch_add(3599000, Ordering::SeqCst);
+    let host = configured(home.path(), &clock);
+    phones(&host, json!([{"on":true}]));
+    host.not_sent(
+        &Id::from(PHONE),
+        &Id::from([4; 16]),
+        "chat",
+        Why::SessionGone,
+    );
+    assert_eq!(count(&host), 0);
+}
+
+#[test]
 fn even_a_shared_chat_folder_sends_no_phone_events() {
     let (home, host, _) = setup();
     let mut account = host.account.lock().unwrap();

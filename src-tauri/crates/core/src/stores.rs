@@ -39,15 +39,24 @@ use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 mod notes_0001_as_released;
 mod notifications_0001_waits;
+mod notifications_0002_chat_tokens;
 pub static NOTIFICATIONS: Store = Store::new(
     "notifications",
     "notifications could not be read or written",
-    &[Migration {
-        number: 1,
-        name: "waits",
-        breaking: false,
-        run: notifications_0001_waits::run,
-    }],
+    &[
+        Migration {
+            number: 1,
+            name: "waits",
+            breaking: false,
+            run: notifications_0001_waits::run,
+        },
+        Migration {
+            number: 2,
+            name: "chat tokens",
+            breaking: false,
+            run: notifications_0002_chat_tokens::run,
+        },
+    ],
 );
 mod runs_0001_as_released;
 mod runs_0002_followed_branch;

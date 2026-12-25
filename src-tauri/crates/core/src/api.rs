@@ -5773,6 +5773,18 @@ impl Core {
         Ok(started)
     }
 
+    pub(crate) fn phone_rows<'a>(
+        &self,
+        rows: &'a [crate::sessions_held::HeldRow],
+    ) -> std::borrow::Cow<'a, [crate::sessions_held::HeldRow]> {
+        let chats = self.home().map(crate::chats::path);
+        crate::sessions_held::for_phone(
+            rows,
+            chats.as_deref(),
+            self.integrated.notifications.as_deref(),
+        )
+    }
+
     /// Tells other devices of the rows held that changed since they were
     /// last told, and the tokens of those that went. A machine with no window calls it every
     /// [`crate::sessions_held::CHECK_EVERY_MS`].
@@ -5780,10 +5792,9 @@ impl Core {
         self.sessions_held.tell(
             || self.sessions_held(),
             |changes, before, now| {
-                use crate::sessions_held::{for_phone, Changes};
-                let chats = self.home().map(crate::chats::path);
-                let old = for_phone(before, chats.as_deref());
-                let new = for_phone(now, chats.as_deref());
+                use crate::sessions_held::Changes;
+                let old = self.phone_rows(before);
+                let new = self.phone_rows(now);
                 if matches!(
                     (&old, &new),
                     (std::borrow::Cow::Borrowed(_), std::borrow::Cow::Borrowed(_))
