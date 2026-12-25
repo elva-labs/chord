@@ -99,7 +99,7 @@ pub(crate) fn run(
 }
 
 /// A program and everything it started, ended when this is dropped.
-struct Tree {
+pub(crate) struct Tree {
     child: Option<Child>,
     #[cfg(unix)]
     family: Family,
@@ -108,12 +108,16 @@ struct Tree {
 }
 
 impl Tree {
+    pub(crate) fn stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.child.as_mut()?.stderr.take()
+    }
+
     fn pipes(&mut self) -> Option<(std::process::ChildStdin, std::process::ChildStdout)> {
         let child = self.child.as_mut()?;
         Some((child.stdin.take()?, child.stdout.take()?))
     }
 
-    fn ended(&mut self) -> bool {
+    pub(crate) fn ended(&mut self) -> bool {
         self.child.as_mut().is_none_or(ended)
     }
 }
@@ -123,7 +127,7 @@ const MARK: &str = "CHORD_REVIEW_RUN";
 
 #[cfg(unix)]
 impl Tree {
-    fn start(mut command: Command) -> io::Result<Self> {
+    pub(crate) fn start(mut command: Command) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
         let mark = uuid::Uuid::new_v4().simple().to_string();
         let child = command.process_group(0).env(MARK, &mark).spawn()?;
@@ -135,7 +139,7 @@ impl Tree {
 
     /// Ends what the program, itself ended, left behind, and says whether
     /// it succeeded.
-    fn finish(&mut self) -> bool {
+    pub(crate) fn finish(&mut self) -> bool {
         let Some(mut child) = self.child.take() else {
             return false;
         };
@@ -318,7 +322,7 @@ fn lineage(pid: u32) -> Option<(u64, u64)> {
 
 #[cfg(windows)]
 impl Tree {
-    fn start(command: Command) -> io::Result<Self> {
+    pub(crate) fn start(command: Command) -> io::Result<Self> {
         let (job, child) = job::start(command)?;
         Ok(Self {
             child: Some(child),
@@ -337,7 +341,7 @@ impl Tree {
 
     /// Ends what the program, itself ended, left behind, and says whether
     /// it succeeded.
-    fn finish(&mut self) -> bool {
+    pub(crate) fn finish(&mut self) -> bool {
         self.end();
         self.child
             .take()

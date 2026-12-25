@@ -541,7 +541,7 @@ impl Served {
             }
             let integrated = self.core.integrated_standings();
             let ptys = self.core.pty_standings();
-            let here = !integrated.is_empty() || !ptys.is_empty();
+            let here = self.core.clones.active() || !integrated.is_empty() || !ptys.is_empty();
             if here {
                 last_work = now;
             }

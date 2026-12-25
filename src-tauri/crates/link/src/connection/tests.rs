@@ -564,3 +564,13 @@ fn a_peer_refusal_is_distinct_from_an_unanswered_call() {
     );
     assert_eq!(answer.unwrap().unwrap_err(), "not connected");
 }
+
+#[test]
+fn cloning_follows_the_latest_greeting() {
+    let mut place = Place::default();
+    assert!(!place.clone_repository);
+    place.settle(&json!({"can":["cloneRepository"]}));
+    assert!(place.clone_repository);
+    place.settle(&json!({"can":[]}));
+    assert!(!place.clone_repository);
+}

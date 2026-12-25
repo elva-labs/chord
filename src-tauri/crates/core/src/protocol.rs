@@ -65,6 +65,7 @@ struct HelloParams {
 /// The answer to the first request on a connection: the protocol picked
 /// from the app's range and this one, and the daemon's build version.
 fn hello(core: &Core, params: Value) -> Result<Value, String> {
+    let phone = params["phoneList"] == true;
     let p: HelloParams = parse(params)?;
     if p.protocol[0] > p.protocol[1] {
         return Err(format!(
@@ -74,7 +75,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
     }
     let version = env!("CARGO_PKG_VERSION");
     let ours = [PROTOCOL_OLDEST, PROTOCOL];
-    let can = vec![
+    let mut can = vec![
         chord_link::protocol::FRAME_REPAIR,
         chord_link::protocol::CREATE_PROJECT,
         HISTORY_BY_ACCOUNT,
@@ -83,6 +84,9 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         chord_link::protocol::NOTIFICATIONS,
         chord_link::protocol::NOTIFICATION_REFRESH,
     ];
+    if !phone {
+        can.push("cloneRepository");
+    }
     match pick(ours, p.protocol) {
         Ok(protocol) => Ok(json!({
             "protocol": protocol,
@@ -2057,6 +2061,10 @@ fn run(
             let p: CreateProjectParams = parse(params)?;
             value(core.create_project(&p.path, &p.name)?)
         }
+        "clone_repository" => {
+            crate::caller::computer_only(method)?;
+            crate::cloning::request(core, params)
+        }
         "list_dirs" => {
             let p: DirsParams = parse(params)?;
             value(core.list_dirs(&p.path)?)
@@ -3381,6 +3389,36 @@ mod tests {
         assert!(
             refusal("1.0.0", [1, 1], [2, 3], Behind::Daemon).ends_with("update chord-remote there")
         );
+    }
+
+    #[test]
+    fn cloning_is_advertised_only_to_desktop_callers() {
+        let core = core();
+        let hello = dispatch(
+            &core,
+            "hello",
+            json!({"protocol":[PROTOCOL,PROTOCOL]}),
+            no_output,
+        )
+        .unwrap();
+        assert!(can(&hello, "cloneRepository"));
+        assert!(!PHONE_METHODS.contains(&"clone_repository"));
+        let phone = dispatch(
+            &core,
+            "hello",
+            json!({"phoneList":true,"protocol":[PROTOCOL,PROTOCOL]}),
+            no_output,
+        )
+        .unwrap();
+        assert!(!can(&phone, "cloneRepository"));
+        let answer = dispatch(
+            &core,
+            "clone_repository",
+            json!({"op":"parse","address":"team/demo"}),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(answer["remote"], "github.com/team/demo");
     }
 
     #[test]

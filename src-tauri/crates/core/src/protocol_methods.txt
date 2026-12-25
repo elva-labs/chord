@@ -4,6 +4,7 @@ agent_detect
 agent_harnesses
 browser_answer
 check_page_file
+clone_repository
 conduct_answer
 copy_file
 create_project
