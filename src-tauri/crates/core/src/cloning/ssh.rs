@@ -128,6 +128,8 @@ fn public(line: &str) -> Option<(String, String)> {
         kind,
         "ssh-ed25519"
             | "ssh-rsa"
+            | "sk-ssh-ed25519@openssh.com"
+            | "sk-ecdsa-sha2-nistp256@openssh.com"
             | "ecdsa-sha2-nistp256"
             | "ecdsa-sha2-nistp384"
             | "ecdsa-sha2-nistp521"
@@ -146,7 +148,7 @@ fn public(line: &str) -> Option<(String, String)> {
     if field()? != kind.as_bytes() {
         return None;
     }
-    if kind == "ssh-ed25519" {
+    if kind.contains("ed25519") {
         if field()?.len() != 32 {
             return None;
         }
@@ -154,13 +156,42 @@ fn public(line: &str) -> Option<(String, String)> {
         field()?;
         field()?;
     }
+    if kind.starts_with("sk-") {
+        field()?;
+    }
     if !blob.is_empty() {
         return None;
     }
     Some((
-        format!("{kind} {data}"),
+        line.trim().to_owned(),
         format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(&bytes))),
     ))
+}
+
+fn setting<'a>(config: &'a str, key: &str) -> Option<&'a str> {
+    config
+        .lines()
+        .filter_map(|s| s.split_once(' '))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.trim())
+}
+fn jump_target(config: &str) -> Option<Vec<String>> {
+    let jump = setting(config, "proxyjump")?.split(',').next()?;
+    if jump == "none" || jump.starts_with('-') {
+        return None;
+    }
+    Some(vec![format!("ssh://{}", jump.trim_start_matches("ssh://"))])
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Key {
+    Ready(String),
+    Locked {
+        state: &'static str,
+        #[serde(rename = "publicKey")]
+        public_key: Option<String>,
+    },
 }
 
 impl Machine {
@@ -179,72 +210,205 @@ impl Machine {
             Ok(()) => {}
             Err(e)
                 if e.kind() == std::io::ErrorKind::AlreadyExists
-                    && dir.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
+                    && dir.metadata().is_ok_and(|m| m.is_dir()) => {}
             Err(e) => return Err(e.to_string()),
         }
         Ok(dir)
     }
 
-    pub fn trust(&self, key: Unknown) -> Result<(), String> {
-        let mut cmd = self
-            .command("ssh-keyscan")
-            .ok_or("ssh-keyscan is unavailable")?;
-        cmd.args(["-T", "4", "-p", &key.port.to_string(), &key.host]);
-        let scanned = output(cmd).ok_or("Could not read the server key")?;
-        let (value, _) = scanned
-            .lines()
-            .filter_map(|s| public(s.split_once(char::is_whitespace)?.1))
-            .find(|(_, fp)| *fp == key.fingerprint)
-            .ok_or("The server key changed")?;
-        let host = if key.port == 22 {
-            key.host
+    fn ssh_run(
+        &self,
+        words: &[String],
+        opts: &[&str],
+        target: &[String],
+    ) -> Result<std::process::Command, String> {
+        let mut cmd = self.command(&words[0]).ok_or("Cloning requires OpenSSH")?;
+        cmd.args(opts).args(&words[1..]).args(target);
+        Ok(cmd)
+    }
+
+    pub fn settings(&self, words: &[String], target: &[String]) -> Result<String, String> {
+        output(self.ssh_run(words, &["-G"], target)?)
+            .filter(|s| setting(s, "hostname").is_some())
+            .ok_or_else(|| "Cloning requires an OpenSSH-compatible command".into())
+    }
+
+    // ProxyJump starts another SSH client. Ask that client for a strict
+    // diagnostic when the outer one only reports a verification failure.
+    pub fn jump_key(&self, words: &[String], target: &[String]) -> Option<Unknown> {
+        let config = self.settings(words, target).ok()?;
+        let jump = jump_target(&config)?;
+        let cmd = self
+            .ssh_run(
+                words,
+                &[
+                    "-v",
+                    "-T",
+                    "-o",
+                    "StrictHostKeyChecking=yes",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "PreferredAuthentications=none",
+                    "-o",
+                    "UpdateHostKeys=no",
+                    "-o",
+                    "FingerprintHash=sha256",
+                    "-o",
+                    "ConnectTimeout=8",
+                ],
+                &jump,
+            )
+            .ok()?;
+        match super::run::run(cmd, std::time::Duration::from_secs(12), |_| true) {
+            Err(super::run::Failure::Refused(raw)) => unknown(&raw),
+            _ => None,
+        }
+    }
+
+    pub fn trust(&self, url: &str, key: Unknown) -> Result<(), String> {
+        let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let dir = tmp.path();
+        let mut target = self
+            .resolved(dir, url)
+            .ok()
+            .and_then(|e| e.ssh)
+            .ok_or("SSH address changed")?;
+        let words = self
+            .ssh_command(dir)
+            .map_err(|_| "Cloning requires OpenSSH")?;
+        let mut config = self.settings(&words, &target)?;
+        if let Some(jump) = jump_target(&config) {
+            let name = setting(&config, "hostkeyalias").or_else(|| setting(&config, "hostname"));
+            if name != Some(&key.host) {
+                target = jump;
+                config = self.settings(&words, &target)?;
+            }
+        }
+        let name = setting(&config, "userknownhostsfile")
+            .and_then(|s| s.split_whitespace().next())
+            .filter(|s| *s != "none")
+            .ok_or("No SSH known hosts file configured")?;
+        let path = if let Some(rest) = name.strip_prefix("~/") {
+            self.home.join(rest)
         } else {
-            format!("[{}]:{}", key.host, key.port)
+            PathBuf::from(name)
         };
-        let path = self.ssh_dir()?.join("known_hosts");
+        if !path.is_absolute() {
+            return Err("Expected an absolute known hosts path".into());
+        }
+        if path.parent() == Some(&self.home.join(".ssh")) {
+            self.ssh_dir()?;
+        }
+        let capture = dir.join("known_hosts");
+        let file = format!(
+            "UserKnownHostsFile=\"{}\"",
+            capture.to_string_lossy().replace('\\', "/")
+        );
+        let cmd = self.ssh_run(
+            &words,
+            &[
+                "-T",
+                "-o",
+                &file,
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-o",
+                "GlobalKnownHostsFile=none",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "PreferredAuthentications=none",
+                "-o",
+                "UpdateHostKeys=no",
+                "-o",
+                "VerifyHostKeyDNS=no",
+                "-o",
+                "ConnectTimeout=8",
+                "-o",
+                "ClearAllForwardings=yes",
+                "-o",
+                "PermitLocalCommand=no",
+            ],
+            &target,
+        )?;
+        // Authentication is deliberately disabled. Only the public host key
+        // line written by OpenSSH is used, including any hashed host name.
+        let _ = super::run::run(cmd, std::time::Duration::from_secs(15), |_| true);
+        let scanned = fs::read_to_string(capture).map_err(|_| "Could not read the server key")?;
+        let line = scanned
+            .lines()
+            .find(|line| {
+                line.split_once(char::is_whitespace)
+                    .and_then(|(_, k)| public(k))
+                    .is_some_and(|(_, fp)| fp == key.fingerprint)
+            })
+            .ok_or("The server key changed")?;
         let mut opts = fs::OpenOptions::new();
         opts.append(true).create(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            opts.mode(0o600);
         }
-        if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-            return Err("Expected a regular known_hosts file".into());
+        if path.metadata().is_ok_and(|m| !m.is_file()) {
+            return Err("Expected a regular known hosts file".into());
         }
-        let mut file = opts.open(path).map_err(|e| e.to_string())?;
-        file.write_all(format!("\n{host} {value}\n").as_bytes())
+        opts.open(path)
+            .and_then(|mut f| f.write_all(format!("\n{line}\n").as_bytes()))
             .map_err(|e| e.to_string())
     }
 
-    pub fn key(&self) -> Option<String> {
+    pub fn key(&self) -> Option<Key> {
         if self.vars.contains_key("SSH_AUTH_SOCK")
             || cfg!(windows) && self.vars.contains_key("USERPROFILE")
         {
             if let Some(mut cmd) = self.command("ssh-add") {
                 cmd.arg("-L");
                 if let Some((key, _)) = output(cmd).and_then(|s| s.lines().find_map(public)) {
-                    return Some(key);
+                    return Some(Key::Ready(key));
                 }
             }
         }
-        for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
+        let mut locked = None;
+        for name in [
+            "id_ed25519",
+            "id_ecdsa",
+            "id_rsa",
+            "id_ed25519_sk",
+            "id_ecdsa_sk",
+        ] {
             let path = self.home.join(".ssh").join(name);
             if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
                 continue;
             }
-            let mut cmd = self.command("ssh-keygen")?;
-            cmd.args(["-y", "-P", "", "-f"]).arg(path);
-            if let Some((key, _)) = output(cmd).as_deref().and_then(public) {
-                return Some(key);
+            let public_key = fs::read_to_string(path.with_extension("pub"))
+                .ok()
+                .and_then(|s| public(s.lines().next()?));
+            if let Some(mut cmd) = self.command("ssh-keygen") {
+                cmd.args(["-y", "-P", "", "-f"]).arg(path);
+                if let Some((key, fp)) = output(cmd).as_deref().and_then(public) {
+                    let text = public_key
+                        .filter(|(_, id)| id == &fp)
+                        .map_or(key, |(text, _)| text);
+                    return Some(Key::Ready(text));
+                }
             }
+            locked.get_or_insert(Key::Locked {
+                state: "locked",
+                public_key: public_key.map(|(key, _)| key),
+            });
         }
-        None
+        locked
     }
 
     pub fn make_key(&self) -> Result<String, String> {
-        if let Some(key) = self.key() {
-            return Ok(key);
+        match self.key() {
+            Some(Key::Ready(key)) => return Ok(key),
+            Some(Key::Locked { .. }) => {
+                return Err("Unlock the existing SSH key in the agent".into())
+            }
+            None => {}
         }
         let dir = self.ssh_dir()?;
         let scratch = tempfile::tempdir_in(&dir).map_err(|e| e.to_string())?;
@@ -281,32 +445,14 @@ impl Machine {
     }
 }
 
-#[cfg(all(test, unix))]
 #[test]
-fn trust_writes_only_the_exact_scanned_key() {
-    use std::os::unix::fs::PermissionsExt;
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
-    let machine = Machine {
-        home: home.into(),
-        vars: std::collections::HashMap::from([("PATH".into(), home.display().to_string())]),
-    };
-    let scan = home.join("ssh-keyscan");
-    let blob = [&b"\0\0\0\x0bssh-ed25519\0\0\0\x20"[..], &[7u8; 32]].concat();
-    let key = format!("ssh-ed25519 {}", STANDARD.encode(&blob));
-    fs::write(&scan, format!("#!/bin/sh\necho 'forge.test {key}'\n")).unwrap();
-    fs::set_permissions(&scan, fs::Permissions::from_mode(0o700)).unwrap();
-    let shown = |fingerprint| Unknown {
-        host: "forge.test".into(),
-        port: 2222,
-        fingerprint,
-    };
-    let file = home.join(".ssh/known_hosts");
-    assert!(machine.trust(shown("SHA256:different".into())).is_err());
-    assert!(!file.exists());
-    machine.trust(shown(public(&key).unwrap().1)).unwrap();
-    assert_eq!(
-        fs::read_to_string(file).unwrap().trim(),
-        format!("[forge.test]:2222 {key}")
-    );
+fn hardware_public_key_keeps_its_comment() {
+    let kind = "sk-ssh-ed25519@openssh.com";
+    let mut blob = vec![];
+    for field in [kind.as_bytes(), &[5; 32], b"ssh:"] {
+        blob.extend((field.len() as u32).to_be_bytes());
+        blob.extend(field);
+    }
+    let line = format!("{kind} {} workstation", STANDARD.encode(blob));
+    assert_eq!(public(&line).unwrap().0, line);
 }

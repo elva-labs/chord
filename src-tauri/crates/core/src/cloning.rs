@@ -28,10 +28,13 @@ fn folder_name(name: &str) -> Result<(), String> {
         .unwrap_or_default()
         .trim_end()
         .to_ascii_uppercase();
-    if matches!(
-        stem.as_str(),
-        "CONIN$" | "CONOUT$" | "COM¹" | "COM²" | "COM³" | "LPT¹" | "LPT²" | "LPT³"
-    ) || RelativePath::new(&stem).is_err() && !stem.is_empty()
+    if name.eq_ignore_ascii_case(".git")
+        || name.eq_ignore_ascii_case("git~1")
+        || matches!(
+            stem.as_str(),
+            "CONIN$" | "CONOUT$" | "COM¹" | "COM²" | "COM³" | "LPT¹" | "LPT²" | "LPT³"
+        )
+        || RelativePath::new(&stem).is_err() && !stem.is_empty()
         || name.contains(['/', '\\'])
         || name.trim().is_empty()
         || RelativePath::new(name).is_err()
@@ -131,10 +134,7 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
     let op = serde_json::from_value(params).map_err(|_| "Invalid clone request")?;
     let machine = || {
         let home = core.home().ok_or("No home directory")?.to_owned();
-        let mut vars = env::environment().vars.clone();
-        if let Ok(sock) = std::env::var("SSH_AUTH_SOCK") {
-            vars.insert("SSH_AUTH_SOCK".into(), sock);
-        }
+        let vars = env::environment().vars.clone();
         Ok::<_, String>(Machine { home, vars })
     };
     Ok(match op {
@@ -176,11 +176,14 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
                     fingerprint: f,
                     ..
                 } if h == host && p == port && f == fingerprint => {
-                    machine.trust(ssh::Unknown {
-                        host,
-                        port,
-                        fingerprint,
-                    })?;
+                    machine.trust(
+                        &url,
+                        ssh::Unknown {
+                            host,
+                            port,
+                            fingerprint,
+                        },
+                    )?;
                     Value::Null
                 }
                 _ => return Err("Server key no longer matches the check".into()),

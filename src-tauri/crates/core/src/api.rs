@@ -813,7 +813,7 @@ impl Core {
             passes: Arc::default(),
             leading: Arc::default(),
             move_gate: Default::default(),
-            clones: Default::default(),
+            clones: crate::cloning::Jobs::recover(home.as_deref()),
             clone_keys: Default::default(),
             pictures: Default::default(),
             sessions_held: Arc::default(),

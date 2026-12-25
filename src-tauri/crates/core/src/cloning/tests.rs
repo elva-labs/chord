@@ -99,6 +99,69 @@ mod unix {
     }
 
     #[test]
+    fn review_credential_rewrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = machine(tmp.path());
+        fs::write(
+            tmp.path().join("config"),
+            "[url \"https://oauth2:fixture@forge.test/\"]\n insteadOf = https://forge.test/\n",
+        )
+        .unwrap();
+        assert!(m
+            .resolved(tmp.path(), "https://forge.test/team/demo")
+            .is_ok());
+    }
+    #[test]
+    fn agent_uses_the_captured_socket() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = machine(tmp.path());
+        let socket = tmp.path().join("socket");
+        m.vars
+            .insert("SSH_AUTH_SOCK".into(), socket.display().to_string());
+        program(
+            tmp.path(),
+            "ssh-add",
+            r#"test "$SSH_AUTH_SOCK" = "$HOME/socket"; echo selected"#,
+        );
+        assert_eq!(
+            run::output(m.command("ssh-add").unwrap()).unwrap().trim(),
+            "selected"
+        );
+    }
+    #[test]
+    fn review_ssh_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = machine(tmp.path());
+        fs::write(
+            tmp.path().join("config"),
+            "[core]\n sshCommand = ssh -i selected\n",
+        )
+        .unwrap();
+        program(
+            tmp.path(),
+            "ssh",
+            r#"case "$*" in *-G*) echo 'hostname forge.test';exit;; *selected*) exit 0;; *) exit 1;;esac"#,
+        );
+        for var in ["", "GIT_SSH_COMMAND", "GIT_SSH"] {
+            if var == "GIT_SSH" {
+                m.vars.remove("GIT_SSH_COMMAND");
+                fs::write(tmp.path().join("config"), "").unwrap();
+                program(tmp.path(), "selected-ssh", "echo hostname forge.test");
+                m.vars.insert(var.into(), "selected-ssh".into());
+            } else if !var.is_empty() {
+                m.vars.insert(var.into(), "ssh -i selected".into());
+            }
+            let endpoint = m
+                .resolved(tmp.path(), "git@forge.test:team/demo")
+                .ok()
+                .unwrap();
+            let cmd = m.git(tmp.path(), &endpoint).ok().unwrap();
+            assert!(cmd.get_envs().any(|(k, v)| k == "GIT_SSH_COMMAND"
+                && v.unwrap().to_string_lossy().contains("selected")));
+        }
+    }
+
+    #[test]
     fn checks_try_both_and_git_rewrites_cannot_select_a_helper() {
         let temp = tempfile::tempdir().unwrap();
         let m = machine(temp.path());
@@ -115,7 +178,7 @@ mod unix {
 test "$GIT_ALLOW_PROTOCOL" = https:ssh
 test "$GIT_TERMINAL_PROMPT" = 0
 test "$SSH_ASKPASS_REQUIRE" = never
-case "$*" in *--get-url*) for last do :; done; echo "$last";;
+case "$*" in *"config --get"*) exit 1;; *--get-url*) for last do :; done; echo "$last";;
 *'ls-remote -- https:'*) echo 'fatal: Repository not found' >&2; exit 1;;
 *'ls-remote -- git@github.com:team/demo'*) exit 0;;
 *) exit 2;; esac"#,
@@ -150,6 +213,14 @@ case "$*" in *--get-url*) for last do :; done; echo "$last";;
         let mut init = machine.command("git").unwrap();
         init.args(["init", "--bare", "--template="]).arg(&source);
         assert!(run::output(init).is_some());
+        let templates = root.join("templates");
+        fs::create_dir_all(templates.join("hooks")).unwrap();
+        program(&templates.join("hooks"), "post-checkout", "exit 1");
+        fs::write(
+            root.join("config"),
+            format!("[init]\n templateDir = {}\n", templates.display()),
+        )
+        .unwrap();
         program(root, "ssh", r#"exec git upload-pack "$HOME/source""#);
         let url = "git@forge.test:team/demo";
         assert!(matches!(machine.probe(url), check::Check::Readable { .. }));
@@ -175,6 +246,95 @@ case "$*" in *--get-url*) for last do :; done; echo "$last";;
             }
         }
         assert!(root.join("demo/.git/config").is_file());
+        assert!(root.join("demo/.git/hooks/post-checkout").is_file());
+    }
+
+    #[test]
+    fn locked_key_and_linked_known_hosts_use_the_configured_ssh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let m = machine(root);
+        let dir = root.join("keys");
+        fs::create_dir(&dir).unwrap();
+        symlink(&dir, root.join(".ssh")).unwrap();
+        let mut create = m.command("ssh-keygen").unwrap();
+        create
+            .args(["-t", "ed25519", "-C", "fixture", "-N", "locked", "-f"])
+            .arg(dir.join("id_ed25519"));
+        run::output(create).unwrap();
+        let Some(ssh::Key::Locked {
+            public_key: Some(line),
+            ..
+        }) = m.key()
+        else {
+            panic!("expected a locked key")
+        };
+        assert!(line.ends_with(" fixture"));
+        assert!(m.make_key().is_err());
+        let stored = root.join("store");
+        fs::write(&stored, "previous\n").unwrap();
+        symlink(&stored, dir.join("custom")).unwrap();
+        program(
+            root,
+            "ssh",
+            r#"
+case "$*" in
+*-G*) echo 'hostname internal';echo "userknownhostsfile $HOME/.ssh/custom";echo 'hostkeyalias alias';exit 0;;
+esac
+for arg do
+case "$arg" in
+UserKnownHostsFile=*) file=$(printf '%s' "$arg" | cut -d '"' -f 2);echo "alias $(cat "$HOME/keys/id_ed25519.pub")" > "$file";;
+esac
+done
+exit 255"#,
+        );
+        use base64::{
+            engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+            Engine,
+        };
+        use sha2::{Digest, Sha256};
+        let fp = STANDARD_NO_PAD.encode(Sha256::digest(
+            STANDARD
+                .decode(line.split_whitespace().nth(1).unwrap())
+                .unwrap(),
+        ));
+        let trust = |fingerprint| {
+            m.trust(
+                "git@forge.test:team/demo",
+                ssh::Unknown {
+                    host: "alias".into(),
+                    port: 22,
+                    fingerprint,
+                },
+            )
+        };
+        assert!(trust("wrong".into()).is_err());
+        assert_eq!(fs::read_to_string(&stored).unwrap(), "previous\n");
+        trust(format!("SHA256:{fp}")).unwrap();
+        assert!(fs::read_to_string(stored)
+            .unwrap()
+            .contains(&format!("alias {line}")));
+    }
+
+    #[test]
+    fn unknown_jump_is_named_before_the_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = machine(tmp.path());
+        program(
+            tmp.path(),
+            "ssh",
+            r#"
+case "$*" in
+*-G*) echo 'hostname forge.test'; echo 'proxyjump gateway'; exit 0;;
+*ssh://gateway*) echo 'debug1: Server host key: ssh-ed25519 SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU' >&2
+echo 'No ED25519 host key is known for gateway and you have requested strict checking.' >&2;;
+esac
+echo 'Host key verification failed.' >&2
+exit 255"#,
+        );
+        assert!(
+            matches!(m.probe("git@forge.test:team/demo"),check::Check::UnknownKey{host,..} if host=="gateway")
+        );
     }
 
     struct Events(mpsc::Sender<Value>);
@@ -186,7 +346,7 @@ case "$*" in *--get-url*) for last do :; done; echo "$last";;
 
     #[test]
     fn background_clone_reports_progress_and_cleans_only_its_staging_folder() {
-        for action in ["complete", "cancel", "fail", "race"] {
+        for action in ["complete", "cancel", "fail", "race", "stop"] {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path();
             let dest = root.join("demo");
@@ -199,13 +359,15 @@ case "$*" in *--get-url*) for last do :; done; echo "$last";;
                 root,
                 "git",
                 r#"
-case "$*" in *--get-url*) for last do :; done; echo "$last";exit 0;; esac
+case "$*" in *"config --get"*) exit 1;; *--get-url*) for last do :; done; echo "$last";exit 0;; esac
+test -z "${GIT_LFS_SKIP_SMUDGE-}"
+case "$*" in *--template=*) exit 7;; esac
 mkdir -p checkout/sub
 ln -s "$HOME/safe" checkout/link
 printf 'Receiving objects:  64%%\r' >&2
 case "$ACTION" in
-cancel) exec sleep 120;;
-fail) echo fatal: failed >&2; exit 1;;
+cancel|stop) exec sleep 120;;
+fail) i=0; while [ "$i" -lt 2500 ]; do echo "remote: Counting objects: 1%" >&2; i=$((i+1)); done; echo fatal: failed >&2; exit 1;;
 race) mkdir "$HOME/demo";;
 esac"#,
             );
@@ -229,6 +391,11 @@ esac"#,
             let next = || recv.recv_timeout(Duration::from_secs(60)).unwrap();
             let update = next();
             assert_eq!(update["percent"], 48, "{update}");
+            if action == "stop" {
+                assert!(!jobs.retire());
+                jobs.stop();
+                assert!(!jobs.active());
+            }
             if action == "cancel" {
                 assert_eq!(jobs.list()[0], update);
                 jobs.cancel(job["id"].as_str().unwrap()).unwrap();
@@ -238,12 +405,15 @@ esac"#,
                 end["state"],
                 match action {
                     "complete" => "complete",
-                    "cancel" => "cancelled",
+                    "cancel" | "stop" => "cancelled",
                     _ => "failed",
                 },
                 "{end}"
             );
             assert_eq!(jobs.list()[0], end);
+            if action == "fail" {
+                assert_eq!(end["message"], "fatal: failed");
+            }
             assert_eq!(dest.join("sub").is_dir(), action == "complete");
             assert_eq!(dest.exists(), matches!(action, "complete" | "race"));
             assert!(outside.join("keep").exists());
@@ -252,5 +422,12 @@ esac"#,
                 .to_string_lossy()
                 .starts_with(".chord-cloning-")));
         }
+    }
+}
+
+#[test]
+fn review_protects_the_parent() {
+    for name in [".git", ".GiT", "git~1", "GIT~1"] {
+        assert!(folder_name(name).is_err());
     }
 }

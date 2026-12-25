@@ -173,6 +173,7 @@ fn status() {
 fn stop_all(core: &Core) {
     static STOPPED: Once = Once::new();
     STOPPED.call_once(|| {
+        core.stop_clones();
         core.sign_in_cancel_all();
         core.integrated_stop_all();
     });

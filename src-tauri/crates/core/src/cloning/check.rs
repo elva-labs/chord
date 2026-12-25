@@ -34,7 +34,12 @@ pub enum Check {
 pub fn diagnostic(stderr: &str) -> String {
     use std::sync::LazyLock;
     static SECRETS: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)(?:[a-z]+://)[^/\s]*@|[?][^\s]*|(?:password|authorization|cookie|secret|token|bearer|private key|gh[pousr]_|github_pat_|glpat-).*").unwrap()
+        regex::Regex::new(concat!(
+            r"(?i)[a-z]+://[^/\s]*@|[?][^\s]*|",
+            r"(?:authorization|cookie)\s*:.*|(?:password|secret|token)\s*[:=]\s*\S+|",
+            r"bearer\s+\S+|(?:gh[pousr]_|github_pat_|glpat-)[a-z0-9_-]+"
+        ))
+        .unwrap()
     });
     if stderr.contains("PRIVATE KEY-----") {
         return "Git returned a private key in its diagnostics".into();
@@ -59,7 +64,11 @@ pub fn diagnostic(stderr: &str) -> String {
         .join("\n");
     text.chars()
         .filter(|c| *c == '\n' || !c.is_control())
+        .rev()
         .take(8192)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
         .collect()
 }
 
@@ -80,7 +89,7 @@ fn classify(host: &str, url: &str, raw: &str, ssh: bool) -> Check {
             fingerprint: key.fingerprint,
         };
     }
-    let lower = raw.to_ascii_lowercase();
+    let lower = diagnostic(raw).to_ascii_lowercase();
     if [
         "could not resolve host",
         "could not resolve hostname",
@@ -106,15 +115,30 @@ impl Machine {
         let result = (|| {
             let tmp = tempfile::tempdir().map_err(|e| Failure::Refused(e.to_string()))?;
             let effective = self.resolved(tmp.path(), url)?;
-            let mut cmd = self.git(tmp.path())?;
+            let mut cmd = self.git(tmp.path(), &effective)?;
             cmd.args(["ls-remote", "--", url]);
-            match run::run(cmd, Duration::from_secs(12), |_| true) {
-                Err(Failure::Refused(raw)) => Ok(classify(
-                    &effective.host,
-                    url,
-                    &raw,
-                    effective.first.as_deref() == Some("ssh"),
-                )),
+            match run::run(cmd, Duration::from_secs(60), |_| true) {
+                Err(Failure::Refused(raw)) => {
+                    let answer = classify(&effective.host, url, &raw, effective.ssh.is_some());
+                    if raw.contains("Host key verification failed")
+                        && matches!(answer, Check::Refused { .. })
+                    {
+                        if let Some(key) = effective
+                            .ssh
+                            .as_ref()
+                            .and_then(|t| self.jump_key(&self.ssh_command(tmp.path()).ok()?, t))
+                        {
+                            return Ok(Check::UnknownKey {
+                                url: url.into(),
+                                published: ssh::published(&key.host, &key.fingerprint),
+                                host: key.host,
+                                port: key.port,
+                                fingerprint: key.fingerprint,
+                            });
+                        }
+                    }
+                    Ok(answer)
+                }
                 Err(e) => Err(e),
                 Ok(()) => Ok(Check::Readable { url: url.into() }),
             }
@@ -188,4 +212,27 @@ fn only_explicit_server_errors_get_specific_answers() {
         answer("ssh: Could not resolve hostname forge.test"),
         Check::Unreachable
     ));
+}
+
+#[test]
+fn review_debug_is_not_a_network_failure() {
+    assert!(matches!(
+        classify(
+            "host",
+            "url",
+            "debug1: agent connection refused\nPermission denied",
+            true
+        ),
+        Check::Refused { .. }
+    ));
+}
+#[test]
+fn review_preserves_ordinary_words_and_the_last_error() {
+    let reason = "fatal: Support for password authentication was removed for team/secret-santa";
+    assert!(diagnostic(&format!(
+        "{}{reason}",
+        "remote: Counting objects: 1%\n".repeat(3000)
+    ))
+    .ends_with(reason));
+    assert_eq!(diagnostic(reason), reason);
 }

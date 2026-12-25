@@ -5581,6 +5581,11 @@ async fn clone_repository(
         request["path"] = json!(rest);
         let jobs = matches!(request["op"].as_str(), Some("jobs" | "start" | "cancel"));
         let mut answer = match connection {
+            Some(c) if matches!(request["op"].as_str(), Some("check" | "trust")) => c.call_within(
+                "clone_repository",
+                request,
+                std::time::Duration::from_secs(180),
+            )?,
             Some(c) => c.call("clone_repository", request)?,
             None => chord_core::cloning::request(&core, request)?,
         };

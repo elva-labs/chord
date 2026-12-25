@@ -91,10 +91,11 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
         let app = app.clone();
         let code = code.unwrap_or(0);
         let held = app.state::<crate::ending::Ending>().exit_requested(
-            core.integrated_running(),
+            core.integrated_running() || core.cloning(),
             crate::ending::CEILING,
             || crate::ending::vanish(&app),
             move || {
+                stopping.stop_clones();
                 stopping.sign_in_cancel_all();
                 stopping.integrated_stop_all();
             },
@@ -115,6 +116,7 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
         if let Some(core) = app.try_state::<std::sync::Arc<chord_core::Core>>() {
             crate::welcome::run_ends(app, &core);
             crate::power::ending(&core);
+            core.stop_clones();
             core.sign_in_cancel_all();
             core.integrated_stop_all();
         }

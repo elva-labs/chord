@@ -7,7 +7,7 @@ use crate::{
     carry::{Directory, RelativePath},
     Sink,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
@@ -23,7 +23,7 @@ pub struct Plan {
     pub subpath: Option<RelativePath>,
 }
 
-#[derive(Serialize, PartialEq)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum State {
     Running,
@@ -33,7 +33,7 @@ enum State {
     Complete,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Job {
     id: String,
     path: PathBuf,
@@ -51,21 +51,112 @@ impl Job {
 }
 
 type Shared = Arc<Mutex<Job>>;
-#[derive(Default)]
-pub(crate) struct Jobs(Mutex<Vec<Shared>>);
+pub(crate) struct Jobs {
+    entries: Mutex<Vec<Shared>>,
+    workers: Mutex<Option<Vec<std::thread::JoinHandle<()>>>>,
+}
+
+impl crate::Core {
+    pub fn cloning(&self) -> bool {
+        self.clones.active()
+    }
+    pub fn stop_clones(&self) {
+        self.clones.stop()
+    }
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::default(),
+            workers: Mutex::new(Some(Vec::new())),
+        }
+    }
+}
+
+fn records(home: &std::path::Path) -> PathBuf {
+    home.join(".chord").join("clones")
+}
+
 impl Jobs {
+    // A live core holds an exclusive lock until its staging folder is gone.
+    // After a crash the path alone is insufficient proof for removal.
+    pub fn recover(home: Option<&std::path::Path>) -> Self {
+        let jobs = Self::default();
+        let Some(files) = home.and_then(|h| records(h).read_dir().ok()) else {
+            return jobs;
+        };
+        for entry in files.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_file())
+                || !entry.file_name().to_string_lossy().starts_with("running-")
+            {
+                continue;
+            }
+            let Ok(file) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(entry.path())
+            else {
+                continue;
+            };
+            if file.try_lock().is_err() {
+                continue;
+            }
+            let Ok((mut job, stage)) = serde_json::from_reader::<_, (Job, PathBuf)>(&file) else {
+                continue;
+            };
+            job.state = State::Failed;
+            job.message = Some(format!(
+                "Clone interrupted. Check the staging folder at {}",
+                stage.display()
+            ));
+            jobs.entries.lock().unwrap().push(Arc::new(Mutex::new(job)));
+            let _ = std::fs::remove_file(entry.path());
+        }
+        jobs
+    }
+
+    pub fn retire(&self) -> bool {
+        let mut workers = self.workers.lock().unwrap();
+        if self.active() {
+            return false;
+        }
+        *workers = None;
+        true
+    }
+
+    pub(super) fn stop(&self) {
+        let mut workers = self.workers.lock().unwrap();
+        for entry in self.entries.lock().unwrap().iter() {
+            let mut j = entry.lock().unwrap();
+            if j.active() {
+                j.state = State::Cancelling;
+            }
+        }
+        for thread in workers.take().unwrap_or_default() {
+            let _ = thread.join();
+        }
+    }
+
     pub fn active(&self) -> bool {
-        self.0
+        self.entries
             .lock()
             .unwrap()
             .iter()
             .any(|j| j.lock().unwrap().active())
     }
     pub fn list(&self) -> Value {
-        Value::Array(self.0.lock().unwrap().iter().map(|j| json!(**j)).collect())
+        Value::Array(
+            self.entries
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|j| json!(**j))
+                .collect(),
+        )
     }
     pub fn cancel(&self, id: &str) -> Result<Value, String> {
-        for entry in self.0.lock().unwrap().iter() {
+        for entry in self.entries.lock().unwrap().iter() {
             let mut j = entry.lock().unwrap();
             if j.id == id {
                 if j.active() {
@@ -82,6 +173,9 @@ impl Jobs {
         sink: Arc<dyn Sink>,
         plan: Plan,
     ) -> Result<Value, String> {
+        let mut guard = self.workers.lock().unwrap();
+        let workers = guard.as_mut().ok_or("Core is exiting")?;
+        workers.retain(|w| !w.is_finished());
         let path = plan.path.join(&plan.name);
         let job = Arc::new(Mutex::new(Job {
             id: uuid::Uuid::new_v4().to_string(),
@@ -95,7 +189,7 @@ impl Jobs {
             state: State::Running,
             message: None,
         }));
-        let mut jobs = self.0.lock().unwrap();
+        let mut jobs = self.entries.lock().unwrap();
         if jobs.iter().any(|j| {
             let j = j.lock().unwrap();
             j.active() && j.path == job.lock().unwrap().path
@@ -110,7 +204,7 @@ impl Jobs {
         }
         let answer = json!(*job);
         let worker = job.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .spawn(move || {
                 let result = plan.execute(machine, &worker, &sink);
                 let final_job = {
@@ -126,6 +220,7 @@ impl Jobs {
                 sink.emit("clone_progress", final_job);
             })
             .map_err(|e| e.to_string())?;
+        workers.push(thread);
         jobs.push(job);
         Ok(answer)
     }
@@ -152,17 +247,26 @@ impl Plan {
             .map_err(message)?;
         let source = Directory::root(stage.path()).map_err(message)?;
         let identity = same_file::Handle::from_path(stage.path()).map_err(message)?;
+        let dir = records(&machine.home);
+        std::fs::create_dir_all(&dir).map_err(message)?;
+        let record = tempfile::Builder::new()
+            .prefix("running-")
+            .tempfile_in(dir)
+            .map_err(message)?;
+        record.as_file().try_lock().map_err(message)?;
+        serde_json::to_writer(record.as_file(), &(&*job.lock().unwrap(), stage.path()))
+            .map_err(message)?;
+        record.as_file().sync_all().map_err(message)?;
         let path = stage.keep();
         // The parent and staging directories stay open through the exclusive
         // rename. Cleanup checks the staging identity even after a failure.
         let result = (|| {
-            machine.resolved(&path, &self.url).map_err(failure)?;
-            let mut cmd = machine.git(&path).map_err(failure)?;
+            let endpoint = machine.resolved(&path, &self.url).map_err(failure)?;
+            let mut cmd = machine.git(&path, &endpoint).map_err(failure)?;
             cmd.args([
                 "clone",
                 "--progress",
                 "--no-recurse-submodules",
-                "--template=",
                 "--",
                 &self.url,
                 "checkout",
@@ -216,4 +320,32 @@ impl Plan {
         }
         result
     }
+}
+
+#[test]
+fn recovery_skips_locked_records_and_reports_interrupted_work() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = records(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = std::fs::File::create(dir.join("running-test")).unwrap();
+    file.try_lock().unwrap();
+    let job = Job {
+        id: "one".into(),
+        path: "demo".into(),
+        project: "demo".into(),
+        remote: "forge.test/demo".into(),
+        percent: 0,
+        state: State::Running,
+        message: None,
+    };
+    serde_json::to_writer(&file, &(job, "scratch-stage")).unwrap();
+    let recover = || Jobs::recover(Some(home.path())).list();
+    assert_eq!(recover(), json!([]));
+    drop(file);
+    let list = recover();
+    assert_eq!(list[0]["state"], "failed");
+    assert!(list[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("scratch-stage"));
 }

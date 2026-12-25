@@ -487,7 +487,8 @@ has no record of a copy there. It does not search the disk.
   and adds only the matching key to the user's known hosts. A changed
   key stops the check.
 - `publicKey` gives a public key from the agent or a usable default
-  identity. Where there is none, `makeKey` creates an Ed25519 pair
+  identity, including its comment. A locked identity gives a `locked`
+  answer with the public key when available. Where there is none, `makeKey` creates an Ed25519 pair
   without a passphrase. The private key stays on that machine.
 - `target` checks the named folder under the chosen parent. It can be
   absent, the same repository or something else. `start` takes the
@@ -500,10 +501,14 @@ has no record of a copy there. It does not search the disk.
   by id.
 
 Git checks out into a private staging folder beside the destination.
-It skips submodules and hooks. Only a finished checkout moves into
+It skips submodules and runs no checkout hooks. Git uses the user’s
+templates and fetches LFS content as in a regular clone. Only a
+finished checkout moves into
 place, and only while the name is free. Cancellation and failure remove
 the staging folder. An interrupted core can leave a hidden staging
-folder behind.
+folder behind. The next core reports the interrupted job as failed and
+names the folder. A daemon with an active clone declines retirement.
+An ordered shutdown cancels clones and waits for cleanup.
 
 ## Messages for a machine that is away
 

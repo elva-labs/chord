@@ -5712,7 +5712,7 @@ export interface Core {
   cloneStart(parent: string, name: string, url: string, subpath?: string | null): Promise<CloneJob>;
   cloneJobs(machine: string): Promise<CloneJob[]>;
   cloneCancel(machine: string, id: string): Promise<CloneJob>;
-  clonePublicKey(machine: string): Promise<string | null>;
+  clonePublicKey(machine: string): Promise<string | null | { state: "locked"; publicKey: string | null }>;
   cloneMakeKey(machine: string): Promise<string>;
   onCloneProgress(handler: (job: CloneJob) => void): Promise<() => void>;
 
