@@ -5541,6 +5541,66 @@ async fn create_project(
     .await
 }
 
+#[tauri::command]
+async fn clone_repository(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    path: String,
+    mut request: Value,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        let (host, rest, connection) = match route(&path) {
+            Route::Local(path) => (String::new(), path, None),
+            Route::Remote { host, rest } => {
+                let connection = remotes.connection(&host)?;
+                (host, rest, Some(connection))
+            }
+        };
+        let supported = connection.as_ref().is_none_or(|c| c.can_clone_repository());
+        if request["op"] == "available" {
+            let version = connection.and_then(|c| c.peer()).map(|p| p.version);
+            return Ok(json!({"supported":supported,"version":version}));
+        }
+        if !supported {
+            return Err("This machine needs a newer Chord to clone".into());
+        }
+        let known = request["op"] == "known";
+        let open = if known {
+            request["open"].take()
+        } else {
+            Value::Null
+        };
+        if known {
+            request = json!({"op":"inventory"})
+        }
+        if !request.is_object() {
+            return Err("Invalid clone request".into());
+        }
+        request["path"] = json!(rest);
+        let jobs = matches!(request["op"].as_str(), Some("jobs" | "start" | "cancel"));
+        let mut answer = match connection {
+            Some(c) => c.call("clone_repository", request)?,
+            None => chord_core::cloning::request(&core, request)?,
+        };
+        if known {
+            let present = serde_json::from_value(answer).map_err(|_| "Invalid repository list")?;
+            return chord_core::cloning::known_projects(&core, &host, present, open);
+        }
+        if jobs && !host.is_empty() {
+            for job in match &mut answer {
+                Value::Array(rows) => rows.as_mut_slice(),
+                other => std::slice::from_mut(other),
+            } {
+                *job = remote::homeward(&host, "clone_progress", job.take());
+            }
+        }
+        Ok(answer)
+    })
+    .await
+}
+
 /// The directories under a path on a host, or under its home for an empty
 /// path, each with the host on so the window can open it as it is.
 #[tauri::command]
@@ -6099,6 +6159,7 @@ pub fn run() {
             remote_stop_sessions,
             create_project,
             remote_dirs,
+            clone_repository,
             relay_machines,
             relay_look,
             relay_open,

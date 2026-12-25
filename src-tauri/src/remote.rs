@@ -167,6 +167,10 @@ pub fn went_back_homeward(host: &str, went: Value) -> Value {
 /// a pty or a path.
 pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
     match event {
+        "clone_progress" => {
+            put_back(&mut payload, "path", |path| with_host(host, path));
+            put_back(&mut payload, "project", |path| with_host(host, path));
+        }
         chord_core::pty::SESSION_ENDED => put_back(&mut payload, "id", |id| with_host_id(host, id)),
         chord_core::SESSION_IDENTIFIED => {
             put_back(&mut payload, "ptyId", |id| with_host_id(host, id))
@@ -2184,6 +2188,18 @@ mod tests {
             on_box(&entry["tombstonedIn"][0]);
             on_box(&entry["token"]["project"]);
         }
+    }
+
+    #[test]
+    fn cloning_paths_come_home_together() {
+        let job = homeward(
+            "chord://lab",
+            "clone_progress",
+            json!({"path":"/dev/repo","project":"/dev/repo/sub","id":"one"}),
+        );
+        assert_eq!(job["path"], "chord://lab/dev/repo");
+        assert_eq!(job["project"], "chord://lab/dev/repo/sub");
+        assert_eq!(job["id"], "one");
     }
 
     #[test]

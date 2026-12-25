@@ -4,8 +4,20 @@ const kept = new Map<string, SessionLogin>();
 let requests = 0;
 
 /** Login commands shared by the unit cores that do not model a filesystem. */
-export function withLoginCore<T extends object>(given: T): T & Pick<Core, "sessionLogin" | "sessionLoginsCapture" | "sessionStoreGet"> {
+export function withLoginCore<T extends object>(given: T): T & Pick<Core, "sessionLogin" | "sessionLoginsCapture" | "sessionStoreGet" | "cloneAvailable" | "cloneKnown" | "cloneParse" | "cloneCheck" | "cloneTrust" | "cloneTarget" | "cloneStart" | "cloneJobs" | "cloneCancel" | "clonePublicKey" | "cloneMakeKey" | "onCloneProgress"> {
   return {
+    cloneAvailable: async () => ({ supported: true, version: null }),
+    cloneKnown: async () => [],
+    cloneParse: async () => { throw new Error("Cloning is unavailable"); },
+    cloneCheck: async () => ({ state: "noGit" as const }),
+    cloneTrust: async () => { throw new Error("Cloning is unavailable"); },
+    cloneTarget: async () => "absent" as const,
+    cloneStart: async () => { throw new Error("Cloning is unavailable"); },
+    cloneJobs: async () => [],
+    cloneCancel: async () => { throw new Error("Cloning is unavailable"); },
+    clonePublicKey: async () => null,
+    cloneMakeKey: async () => { throw new Error("Cloning is unavailable"); },
+    onCloneProgress: async () => () => {},
     async sessionLogin(project: string, request: SessionLoginRequest) {
       requests += 1;
       const directory = request.directory ?? null;

@@ -458,6 +458,53 @@ was, as [below](#when-the-connection-goes-away) describes.
 to that machine, opened the first time it is named. What has no path to route
 by, a session's title, the end of watching, is asked of every open connection.
 
+### Cloning a repository
+
+A desktop looks for `cloneRepository` in the greeting's `can`. Without it
+the machine can still open folders. The phone has no `clone_repository`
+call. The desktop uses that method here and over the relay, with an `op`
+that names the work. Git and SSH run on the machine that will hold the
+checkout, with its login environment and SSH agent.
+
+The desktop asks for an `inventory` of the remotes of repositories the
+machine holds sessions in. It combines those with open projects and the
+account's project and session records. A project record names the remote
+and any subfolder. A session can place it on a machine and date its last
+use. Projects with no such date come last. A missing entry means Chord
+has no record of a copy there. It does not search the disk.
+
+- `parse` reads an HTTPS or SSH address, including the scp form, or
+  `owner/repo` for GitHub. It gives the host, path, normalised remote and
+  both addresses.
+- `check` asks Git for the refs without fetching objects. It tries the
+  given transport first and falls back to the other on failure. Git's URL
+  rewrites apply. Only SSH and HTTPS are allowed. The answer gives the
+  readable URL, a refusal with Git's diagnostics stripped of credentials,
+  an unknown or changed server key, no answer, or no Git.
+- An unknown key comes with its host, port and SHA256 fingerprint. The
+  answer says whether it matches a published key where Chord has the
+  forge's fingerprints. Even a match needs approval. `trust` checks again
+  and adds only the matching key to the user's known hosts. A changed
+  key stops the check.
+- `publicKey` gives a public key from the agent or a usable default
+  identity. Where there is none, `makeKey` creates an Ed25519 pair
+  without a passphrase. The private key stays on that machine.
+- `target` checks the named folder under the chosen parent. It can be
+  absent, the same repository or something else. `start` takes the
+  parent, name, URL and optional project subfolder. It returns a job
+  with the checkout path and the project path to open on success.
+- `clone_progress` reports the job id, paths, percentage and state,
+  including the final result. `jobs` gives running and recent jobs in
+  this run of the core. Closing a window or losing the connection
+  leaves the work running while the core lives. `cancel` names a job
+  by id.
+
+Git checks out into a private staging folder beside the destination.
+It skips submodules and hooks. Only a finished checkout moves into
+place, and only while the name is free. Cancellation and failure remove
+the staging folder. An interrupted core can leave a hidden staging
+folder behind.
+
 ## Messages for a machine that is away
 
 A phone can leave a message in the account for a machine that is asleep or
