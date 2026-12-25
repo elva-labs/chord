@@ -91,23 +91,36 @@ fn invalid_windows_name(name: &str) -> bool {
             })
 }
 
+pub(crate) fn folder_name(name: &str) -> Result<(), String> {
+    if name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1") {
+        return Err("That folder name is reserved for Git.".into());
+    }
+    if name.trim().is_empty() {
+        return Err("Enter a folder name.".into());
+    }
+    if matches!(name, "." | "..") || name.contains(['/', '\\']) {
+        return Err("A folder name can't contain / or \\, or be . or ..".into());
+    }
+    use icu_properties::{props::DefaultIgnorableCodePoint, CodePointSetData};
+    let ignored = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    if name.chars().any(|c| ignored.contains(c)) {
+        return Err("A folder name can't contain invisible characters.".into());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("A folder name can't contain control characters.".into());
+    }
+    #[cfg(windows)]
+    if invalid_windows_name(name) {
+        return Err("Windows does not allow that folder name.".into());
+    }
+    Ok(())
+}
+
 impl crate::Core {
     /// An empty place means this machine's home. A single mkdir claims the
     /// name, even when a dangling link occupies it.
     pub fn create_project(&self, path: &str, name: &str) -> Result<Created, String> {
-        if name.trim().is_empty() {
-            return Err("Enter a folder name.".into());
-        }
-        if matches!(name, "." | "..") || name.contains(['/', '\\']) {
-            return Err("A folder name can't contain / or \\, or be . or ..".into());
-        }
-        if name.chars().any(char::is_control) {
-            return Err("A folder name can't contain control characters.".into());
-        }
-        #[cfg(windows)]
-        if invalid_windows_name(name) {
-            return Err("Windows does not allow that folder name.".into());
-        }
+        folder_name(name)?;
         let parent = if path.is_empty() {
             self.home().ok_or("This computer has no home folder.")?
         } else {

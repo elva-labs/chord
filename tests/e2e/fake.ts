@@ -3337,6 +3337,18 @@ export async function installFakeCore(
             },
           };
         })(),
+        cloneAvailable: async () => ({ supported: true, version: null }),
+        cloneKnown: async () => [],
+        cloneParse: async () => { throw new Error("Cloning is unavailable"); },
+        cloneCheck: async () => ({ state: "noGit" as const }),
+        cloneTrust: async () => { throw new Error("Cloning is unavailable"); },
+        cloneTarget: async () => "absent" as const,
+        cloneStart: async () => { throw new Error("Cloning is unavailable"); },
+        cloneJobs: async () => [],
+        cloneCancel: async () => { throw new Error("Cloning is unavailable"); },
+        clonePublicKey: async () => null,
+        cloneMakeKey: async () => { throw new Error("Cloning is unavailable"); },
+        onCloneProgress: async () => () => {},
         remoteDirs: async (target: string, path: string) => {
           if (path === localStorage.getItem("fake.missingDir")) throw new Error("Missing folder");
           const base = path === "" ? `${target}/home/ada` : path;

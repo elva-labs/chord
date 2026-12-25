@@ -541,7 +541,7 @@ impl Served {
             }
             let integrated = self.core.integrated_standings();
             let ptys = self.core.pty_standings();
-            let here = !integrated.is_empty() || !ptys.is_empty();
+            let here = self.core.clones.active() || !integrated.is_empty() || !ptys.is_empty();
             if here {
                 last_work = now;
             }
@@ -827,6 +827,8 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
     }
 
     let why = served.wait_quit();
+    served.core.stop_clones();
+    served.core.wait_clones();
     eprintln!("ending: {why:?}");
     served.stop_hosting();
     // The socket goes first, so that a front from now on starts the next
@@ -879,10 +881,12 @@ fn close_relay_sessions_on_signal(served: &Arc<Served>) {
                 return;
             }
             let signal = libc::c_int::from(byte);
+            served.core.stop_clones();
             eprintln!("ending on signal {signal}: closing the sessions over the relay");
             let (closed, done) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 served.stop_hosting();
+                served.stop_all();
                 let _ = closed.send(());
             });
             if done.recv_timeout(SIGNAL_PATIENCE).is_err() {

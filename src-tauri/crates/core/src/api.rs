@@ -160,6 +160,8 @@ impl Drop for HarnessReservation {
 }
 
 pub struct Core {
+    pub(crate) clones: crate::cloning::Jobs,
+    pub(crate) clone_keys: crate::cloning::Offers,
     pub(crate) pictures: crate::history_picture::Transfers,
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
@@ -811,6 +813,8 @@ impl Core {
             passes: Arc::default(),
             leading: Arc::default(),
             move_gate: Default::default(),
+            clones: crate::cloning::Jobs::recover(home.as_deref()),
+            clone_keys: Default::default(),
             pictures: Default::default(),
             sessions_held: Arc::default(),
             reviewer_keys,
@@ -7834,6 +7838,8 @@ pub(crate) mod tests {
         }));
         Core {
             reviewer_keys: crate::reviewer::services::Keys::new(None),
+            clones: Default::default(),
+            clone_keys: Default::default(),
             pictures: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),

@@ -22,6 +22,7 @@ test-support = ["chord-link/test-support"]
 # cannot fetch references over HTTP or read them from the filesystem.
 jsonschema = { version = "0.64.0", default-features = false }
 tempfile = "3"
+same-file = "1"
 chord-link = { path = "../link" }
 dunce = "1"
 serde = { version = "1", features = ["derive"] }
@@ -76,7 +77,6 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 qrcode = { version = "0.15.0", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-same-file = "1"
 # The named pipe a session's tool server reaches the core's secrets on, and
 # the process id of the client at its other end. The job a review's program
 # runs in, and which program listens on a port.

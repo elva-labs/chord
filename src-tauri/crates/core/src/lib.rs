@@ -69,6 +69,7 @@ pub mod claude_records;
 mod claude_steps;
 pub mod claude_stream;
 pub mod client;
+pub mod cloning;
 pub mod cmd_shim;
 pub mod codex;
 pub mod codex_app_server;

@@ -2475,6 +2475,55 @@ export interface ProjectIdentity {
   subpath?: string | null;
 }
 
+export interface CloneAddress {
+  host: string;
+  path: string;
+  remote: string;
+  ssh: string;
+  https: string;
+  first: "ssh" | "https" | null;
+}
+
+export interface CloneSource {
+  identity: ProjectIdentity;
+  name: string;
+  /** Empty here, chord://machine elsewhere, null without location evidence. */
+  machine: string | null;
+  lastUsed: number | null;
+}
+
+export interface CloneCandidate extends CloneSource {
+  address: CloneAddress | null;
+}
+
+export interface CloneServerKey {
+  host: string;
+  port: number;
+  url: string;
+  fingerprint: string;
+  published: boolean | null;
+}
+
+export type CloneCheck =
+  | { state: "readable"; url: string }
+  | { state: "refused"; message: string }
+  | ({ state: "unknownKey" } & CloneServerKey)
+  | { state: "changedKey"; host: string }
+  | { state: "unreachable" }
+  | { state: "noGit" };
+
+export type CloneTarget = "absent" | "same" | "other";
+
+export interface CloneJob {
+  id: string;
+  path: string;
+  project: string;
+  remote: string;
+  percent: number;
+  state: "running" | "cancelling" | "cancelled" | "failed" | "complete";
+  message: string | null;
+}
+
 export interface ProjectInfo {
   path: string;
   name: string;
@@ -5652,6 +5701,20 @@ export interface Core {
   /** What the File menu's items are called, by action: Close names what
       it would close. */
   menuText(state: Record<string, string>): Promise<void>;
+
+  /** Machine is "" here or chord://machine. Parent paths include the machine. */
+  cloneAvailable(machine: string): Promise<{ supported: boolean; version: string | null }>;
+  cloneKnown(machine: string, open: CloneSource[]): Promise<CloneCandidate[]>;
+  cloneParse(machine: string, address: string): Promise<CloneAddress>;
+  cloneCheck(machine: string, address: string | ProjectIdentity, parent?: string): Promise<CloneCheck>;
+  cloneTrust(machine: string, key: CloneServerKey, parent?: string): Promise<void>;
+  cloneTarget(parent: string, name: string, url: string): Promise<CloneTarget>;
+  cloneStart(parent: string, name: string, url: string, subpath?: string | null): Promise<CloneJob>;
+  cloneJobs(machine: string): Promise<CloneJob[]>;
+  cloneCancel(machine: string, id: string): Promise<CloneJob>;
+  clonePublicKey(machine: string): Promise<string | null | { state: "locked"; publicKey: string | null } | { state: "permissions"; path: string }>;
+  cloneMakeKey(machine: string): Promise<string>;
+  onCloneProgress(handler: (job: CloneJob) => void): Promise<() => void>;
 
   /** Directories under a path on the target, or under its home for "". */
   remoteDirs(target: string, path: string): Promise<RemoteDirs>;

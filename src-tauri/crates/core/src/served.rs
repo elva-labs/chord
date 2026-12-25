@@ -609,7 +609,8 @@ impl Served {
             crate::daemon::RETIRE => {
                 let idle = self.core.integrated_standings().is_empty()
                     && self.core.pty_standings().is_empty()
-                    && !self.core.sign_in_running();
+                    && !self.core.sign_in_running()
+                    && self.core.clones.retire();
                 (json!({ "retired": idle }), idle)
             }
             crate::daemon::HOST => (json!({ "hosting": self.host() }), false),
@@ -638,9 +639,11 @@ impl Served {
 
     /// Stops every agent, sign-in and terminal.
     pub fn stop_all(&self) {
+        self.core.stop_clones();
         self.core.sign_in_cancel_all();
         self.core.integrated_stop_all();
         self.core.pty_end_all(crate::daemon::HANGUP_GRACE);
+        self.core.wait_clones();
     }
 
     pub(crate) fn end(&self, why: Quit) {
@@ -653,7 +656,11 @@ impl Served {
     /// nobody is attached; whether it did.
     pub(crate) fn end_if_empty(&self) -> bool {
         let mut gate = self.gate.lock().expect("gate lock");
-        if self.service() || gate.connections > 0 || self.hub.attached() > 0 {
+        if self.service()
+            || gate.connections > 0
+            || self.hub.attached() > 0
+            || !self.core.clones.retire()
+        {
             return false;
         }
         gate.quit.get_or_insert(Quit::Empty);

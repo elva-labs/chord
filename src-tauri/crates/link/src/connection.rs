@@ -94,6 +94,7 @@ struct Place {
     session_hold: bool,
     create_project: bool,
     session_take_in: bool,
+    clone_repository: bool,
     instance: Option<String>,
     seq: u64,
     /// The request that is the hello of the current opening, whose answer
@@ -246,6 +247,10 @@ impl Outputs {
 }
 
 impl Connection {
+    pub fn can_clone_repository(&self) -> bool {
+        self.place.lock().expect("place lock").clone_repository
+    }
+
     /// A connection with no stream yet, not alive until
     /// [`Self::reopen_carried`] gives it one. `on_event` gets every event
     /// but a pty's bytes; those go to the attached output.
@@ -314,6 +319,7 @@ impl Connection {
                 place.session_hold = false;
                 place.create_project = false;
                 place.session_take_in = false;
+                place.clone_repository = false;
             }
             *self.about.lock().expect("about lock") = None;
             self.alive.store(true, Ordering::SeqCst);
@@ -769,6 +775,7 @@ impl Place {
     fn settle(&mut self, answer: &Value) {
         self.session_hold = crate::protocol::can(answer, "sessionHold");
         self.create_project = crate::protocol::can(answer, crate::protocol::CREATE_PROJECT);
+        self.clone_repository = crate::protocol::can(answer, "cloneRepository");
         self.session_take_in = crate::protocol::can(answer, "sessionTakeIn");
         self.notifications = crate::protocol::can(answer, crate::protocol::NOTIFICATIONS);
         self.notification_refresh =

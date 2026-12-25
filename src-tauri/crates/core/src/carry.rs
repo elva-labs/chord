@@ -697,6 +697,15 @@ impl Directory {
         for name in [name, target] {
             single_name(name)?;
         }
+        self.rename_exclusive(source, name, target)
+    }
+
+    pub(crate) fn install_project(&self, source: &Self, target: &str) -> Result<(), Error> {
+        crate::project::folder_name(target).map_err(Error::Failed)?;
+        self.rename_exclusive(source, "checkout", target)
+    }
+
+    fn rename_exclusive(&self, source: &Self, name: &str, target: &str) -> Result<(), Error> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             use std::os::fd::AsRawFd;
