@@ -144,7 +144,7 @@ the name and starts no Git repository. The name must
 be a single folder name allowed on that machine. A folder already there
 is left alone. Open it opens that folder instead. A file or link with the
 same name needs a different name. Escape closes the dialog and gives the
-keyboard back to the workbench.
+keyboard back to Chord.
 
 ## Active and inactive
 
