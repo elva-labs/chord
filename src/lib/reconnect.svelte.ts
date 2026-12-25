@@ -41,6 +41,7 @@ import {
   updateLine,
 } from "$lib/integrated.svelte";
 import { refresh as refreshFiles } from "$lib/files.svelte";
+import { refreshClones } from "$lib/cloneJobs.svelte";
 import { projectLabel, refreshProject, retryProjects, workspace } from "$lib/workspace.svelte";
 import { reviewerDisconnected, reviewerReconnected } from "$lib/reviewers.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
@@ -825,6 +826,7 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
     }
   }
   retryProjects(host);
+  void refreshClones(host);
   retake(host);
   for (const project of workspace.open) if (on(project.path)) void refreshProject(project.path);
   if (workspace.active !== null && on(workspace.active)) void refreshFiles();

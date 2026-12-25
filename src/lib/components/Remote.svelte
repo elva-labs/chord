@@ -4,6 +4,7 @@
   import { returnFocus } from "$lib/layout.svelte";
   import {
     browse,
+    clone,
     changePlace,
     choices,
     createProject,
@@ -26,6 +27,7 @@
   import { apart, platformWord, relay, standingWords, stateWords } from "$lib/relay.svelte";
   import { chordAccount, openSetUp } from "$lib/chordAccount.svelte";
   import { openChordAccount } from "$lib/settings.svelte";
+  import CloneRepository from "$lib/components/CloneRepository.svelte";
   import SheetClose from "$lib/components/SheetClose.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
 
@@ -222,6 +224,8 @@
           Project on another machine
         {:else if remote.step === "place"}
           Where to put it
+        {:else if clone.setup}
+          Give {remote.target ? machineName(remote.target) : `this ${thisKind()}`} access
         {:else}
           On {remote.target === null ? `this ${thisKind()}` : machineName(remote.target)}
         {/if}
@@ -230,7 +234,7 @@
     </header>
 
     <div class="s-sheet-body">
-      {#if remote.step === "browse" && options.length > 1}
+      {#if remote.step === "browse" && !clone.setup && !clone.destination}
         <div class="s-seg" role="radiogroup" aria-label="Project" data-testid="project-choices">
           {#each options as option (option.id)}
             <button
@@ -247,7 +251,7 @@
       {#if remote.step === "pick"}
         {#if relay.machines.length > 0}
           <p class="s-say">
-            The machines in your Chord account that let others open them. Pick one, then open a folder or make a new one.
+            The machines in your Chord account that let others open them. Pick one, then open a folder, make a project or clone a repository.
           </p>
           <div class="s-card s-opts" role="listbox" aria-label="Machines" data-testid="relay-machines">
             {#each relay.machines as machine (machine.device)}
@@ -288,14 +292,14 @@
             </div>
           {/if}
         {/if}
-      {:else if remote.step === "browse" && remote.choice === "new"}
-        {#if !remote.canCreate && remote.target !== null}
+      {:else if remote.step === "browse" && remote.choice !== "open"}
+        {#if remote.target !== null && (remote.choice === "clone" ? !clone.supported : !remote.canCreate)}
           {@const name = machineName(remote.target)}
           <p class="s-say" data-testid="project-update">
             {#if update}
               {update}
             {:else}
-              {name} has Chord {remote.version}, which can't create projects yet.
+              {name} has Chord {remote.version}, which can't {remote.choice === "clone" ? "clone" : "create projects"} yet.
               {#if isDesktop(remote.device, remote.target)}
                 Update Chord on {name}, then pick it again.
               {:else}
@@ -314,6 +318,8 @@
               </button>
             {/if}
           </div>
+        {:else if remote.choice === "clone"}
+          <CloneRepository />
         {:else}
           <form onsubmit={(e) => { e.preventDefault(); void make(); }}>
             <div class="s-card">
@@ -403,7 +409,11 @@
     width: min(520px, calc(100vw - 48px));
   }
 
+  .s-sheet-title { overflow-wrap: anywhere; }
+
   .s-seg {
+    flex-wrap: wrap;
+    max-width: 100%;
     align-self: flex-start;
   }
 

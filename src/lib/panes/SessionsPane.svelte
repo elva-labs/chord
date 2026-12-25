@@ -92,6 +92,7 @@
     close as closeProject,
     goTo,
     onScreen,
+    openPath,
     makeInactive,
     removeLeftover,
     pick,
@@ -122,7 +123,9 @@
     type Woken,
   } from "$lib/conductor.svelte";
   import { isInstalled } from "$lib/hook.svelte";
-  import { hostOf, openNewProject, openRemote, pathOn } from "$lib/remote.svelte";
+  import { thisKind } from "$lib/hosting.svelte";
+  import { clones, cancelClone, diagnostic, dismissClone, type CloneRow } from "$lib/cloneJobs.svelte";
+  import { hostOf, openNewProject, openRemote, pathOn, retryClone } from "$lib/remote.svelte";
   import { apart, relay } from "$lib/relay.svelte";
   import {
     actOnReach,
@@ -162,7 +165,7 @@
     type ProjectSort,
   } from "$lib/layout.svelte";
   import { projectSummary, type ProjectActivity } from "$lib/projectSummary";
-  import { foldProjects, projectFolded, holdings, lastUsed, splitProjects, steady } from "$lib/projects.svelte";
+  import { foldProjects, projectFolded, holdings, lastUsed, sortProjects, splitProjects, steady } from "$lib/projects.svelte";
   import { unfoldSessions, viewerSettled } from "$lib/viewers.svelte";
   import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
   import { keptElsewhereFold, setElsewhereFold } from "$lib/elsewhereFolds.svelte";
@@ -1417,6 +1420,34 @@
     toggle?: () => void;
   }
 
+  /** A clone takes a place in the same order as its project, without
+      asking for sessions or folding a folder that does not exist yet. */
+  const projectSlots = $derived.by(() => {
+    const projects = split.active.map(project => ({ path: project.path, project, clone: null }));
+    if (!clones.rows.length) return projects;
+    const pending = clones.rows.filter(({ job }) => job.state !== "complete" || !workspace.open.some(p => p.path === job.project));
+    const dates = new Map(pending.map(row => [row.job.project, row.at]));
+    const paths = projects.map(item => item.path);
+    const wanted = sortProjects([...new Set([...paths, ...dates.keys()])], layout.projectSort, dates);
+    const order = new Map(steady(paths, wanted).map((path, at) => [path, at]));
+    return [...projects, ...pending.map(clone => ({ path: clone.job.project, project: null, clone }))]
+      .sort((a, b) => order.get(a.path)! - order.get(b.path)!);
+  });
+
+  function cloneAction(row: CloneRow) {
+    const { job } = row;
+    const reach = reachOf(job.path);
+    if (reach) return { label: REACH_ACTION[reach.action], run: () => actOnReach(reach) };
+    if (job.state === "failed") return { label: "Try again", run: () => void retryClone(job) };
+    if (job.state === "complete" && row.error) {
+      return { label: "Open", run: async () => {
+        if (await openPath(job.project)) dismissClone(job.id);
+      } };
+    }
+    if (job.state === "running") return { label: "Cancel", run: () => void cancelClone(job) };
+    return null;
+  }
+
   /** Every row but the subagents', in the order the pane shows them. */
   let walk = $derived.by(() => {
     const out: Row[] = [
@@ -1425,8 +1456,15 @@
       { id: "go", run: openGoTo },
       { id: "new", run: newFromHead },
     ];
-    for (const project of split.active) {
-      const path = project.path;
+    for (const { path, clone } of projectSlots) {
+      if (clone) {
+        const action = cloneAction(clone);
+        const id = clone.job.id;
+        if (action) out.push({ id: `clone:${id}`, run: action.run });
+        if (clone.job.state === "failed" || (clone.job.state === "complete" && clone.error))
+          out.push({ id: `dismiss:${id}`, run: () => dismissClone(id) });
+        continue;
+      }
       const id = `project:${path}`;
       const expanded = !projectFolded(path);
       out.push({ id, run: () => pickProject(path), expanded, toggle: () => foldProjects([path], expanded) });
@@ -3793,7 +3831,38 @@
     >
   </div>
   <div class="tree no-select">
-      {#each split.active as project (project.path)}
+      {#each projectSlots as { project, clone } (clone ? clone.job.id : project!.path)}
+        {#if clone}
+          {@const job = clone.job}
+          {@const host = hostOf(job.path)}
+          {@const action = cloneAction(clone)}
+          {@const reach = reachOf(job.path)}
+          <section class="proj cloning" data-testid="clone-row">
+            <div class="clone-title">
+              <strong title={pathOn(job.project)}>{lastSegment(job.project)}</strong>
+              <span>{host ? machineName(host) : `this ${thisKind()}`}</span>
+            </div>
+            {#if reach}<p>{reach.text}</p>{/if}
+            {#if job.state === "failed" || clone.error}
+              <p class="reason">{clone.error ?? diagnostic(job.message || "Could not clone this repository.")}</p>
+            {:else}
+              <div class="meter">
+                {job.state === "cancelling" ? "Cancelling…" : job.state === "complete" ? "Opening…" : `Cloning ${job.percent}%`}
+                <progress value={job.percent} max="100" aria-label="Cloning"></progress>
+              </div>
+            {/if}
+            <div class="clone-actions">
+              {#if action}
+                <button tabindex="-1" class:cursor={current === `clone:${job.id}`} data-row="clone:{job.id}"
+                  onclick={action.run} data-testid="clone-action">{action.label}</button>
+              {/if}
+              {#if job.state === "failed" || (job.state === "complete" && clone.error)}
+                <button tabindex="-1" class:cursor={current === `dismiss:${job.id}`} data-row="dismiss:{job.id}"
+                  onclick={() => dismissClone(job.id)} data-testid="clone-dismiss">Dismiss</button>
+              {/if}
+            </div>
+          </section>
+        {:else if project}
         <section class="proj" data-testid="project-section">
           {@render projectRow(project)}
           {#if !projectFolded(project.path)}
@@ -3801,6 +3870,7 @@
             {@render projectBody(project.path)}
           {/if}
         </section>
+        {/if}
       {/each}
 
       {#each workspace.leftover as path (path)}
@@ -4400,6 +4470,42 @@
     /* The rows and the pinned headers stack inside the list, so the
        scroll bar the list draws over them stays above every one. */
     isolation: isolate;
+  }
+
+  .cloning {
+    padding: 0 max(var(--row-inset), 14px);
+    font-size: var(--meta-size);
+    color: var(--ink-2);
+  }
+  .clone-title, .meter, .clone-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .clone-title { justify-content: space-between; padding: 6px 0; }
+  .clone-title strong, .clone-title span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .clone-title strong { color: var(--ink); font-size: 13px; }
+  .clone-title span { flex-shrink: 0; max-width: 46%; }
+  .cloning p { margin: 0; overflow-wrap: anywhere; max-height: 7em; overflow-y: auto; }
+  .reason { color: var(--del); white-space: pre-wrap; user-select: text; }
+  .meter progress { flex: 1; min-width: 0; height: 4px; accent-color: var(--accent); }
+  .clone-actions { flex-wrap: wrap; padding-top: 3px; }
+  .clone-actions button {
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    border: 0;
+    padding: 3px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+  .clone-actions button:hover, .clone-actions button.cursor {
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 
   /* A project and what stands under it. A hairline separates it from the

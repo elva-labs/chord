@@ -906,6 +906,7 @@ const tauriCore: Core = {
   menuEnabled: (state) => invoke("menu_enabled", { state }),
   menuText: (state) => invoke("menu_text", { state }),
 
+  cloneHome: homeDir,
   cloneAvailable: (path) => invoke("clone_repository", { path, request: { op: "available" } }),
   cloneKnown: (path, open) => invoke("clone_repository", { path, request: { op: "known", open } }),
   cloneParse: (path, address) => invoke("clone_repository", { path, request: { op: "parse", address } }),
@@ -1804,6 +1805,7 @@ const detachedCore: Core = {
   async createProject() {
     throw new Error("no core to create a project with");
   },
+  cloneHome: async () => { throw new Error("Cloning is unavailable"); },
   cloneAvailable: async () => ({ supported: false, version: null }),
   cloneKnown: async () => [],
   cloneParse: async () => { throw new Error("Cloning is unavailable"); },

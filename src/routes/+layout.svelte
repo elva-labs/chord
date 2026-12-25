@@ -49,6 +49,8 @@
   import { dirKnown } from "$lib/orchestratorFolder.svelte";
   import { chatsKnown } from "$lib/chats.svelte";
   import { listenIntegrated } from "$lib/integrated.svelte";
+  import { followClones } from "$lib/cloneJobs.svelte";
+  import { cloneFinished } from "$lib/remote.svelte";
   import { followOpenRequests, restore, workspace } from "$lib/workspace.svelte";
   import { followTabStops } from "$lib/tabStops";
   import { followStrayKeys } from "$lib/strayKeys";
@@ -182,6 +184,7 @@
     // never waits on it for good.
     void settleWhen(restored);
     const stopOpening = followOpenRequests(restored);
+    const stopClones = restored.then(() => followClones(cloneFinished));
     // Local rows come first. The client follower waits separately for
     // each remote machine's rows while offline machines hold nothing up.
     let stopClients = () => {};
@@ -200,6 +203,7 @@
       stopStray();
       stopMoves();
       stopOpening();
+      void stopClones.then(stop => stop());
       stopReopen();
       stopEnding();
       stopClients();

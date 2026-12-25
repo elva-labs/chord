@@ -161,7 +161,8 @@ the open project last used on this computer, or the home folder when there
 is none. Change… opens the system's folder picker there.
 
 Project on another machine lists the [machines in the account](../remote.md#opening-a-project-there).
-Pick one, then choose Open a folder or New project. Open a folder starts
+Pick one, then choose Open a folder, New project or Clone a repository.
+Open a folder starts
 at that machine's home. The arrows move between folders and Return goes
 into one. Open this folder opens the folder shown above the list.
 
@@ -177,6 +178,37 @@ be a single folder name allowed on that machine. A folder already there
 is left alone. Open it opens that folder instead. A file or link with the
 same name needs a different name. Escape closes the dialog and gives the
 keyboard back to Chord.
+
+### Clone a repository
+
+Choose New project for this computer or pick another machine. Choose
+Clone a repository. Type to filter the projects Chord knows about that
+have no recorded copy there. You can also give an SSH or HTTPS address,
+or `owner/repo` for GitHub. Leave passwords and tokens out. Return picks
+the first match.
+
+Chord checks access when you pick a repository and again when you change
+the parent folder. [Git on that machine](../remote.md#cloning-a-repository) tries SSH and
+HTTPS. What Git said shows the reason for a refusal. Set up access shows
+the machine’s public SSH key to copy to your account, or offers to make
+a key when there is none. You can also sign in from a terminal on that
+machine. Choose Try again after setting up access.
+
+Check an unfamiliar server’s fingerprint before you trust it. Even a
+match with a published key needs your approval. A mismatch or a changed
+key stops the check.
+
+Choose the parent folder and the name of the new folder. When the same
+repository is already there, Open it uses that copy. To make another,
+choose Clone a second copy and change the name or place.
+
+Clone and open starts the copy. The sessions list shows its progress and
+lets you cancel. Closing the dialog leaves the copy running. The project
+takes its place in the list when ready, in front only while the dialog
+is still showing that copy. A project inside a repository opens at its
+subfolder. After a lost connection Chord asks the machine how the copy
+went. A failed copy shows the reason. Try again checks access and lets
+you choose the destination again. Dismiss removes the message.
 
 ## Active and inactive
 

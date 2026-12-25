@@ -76,10 +76,10 @@ its platform and where it stands: online, needing an update on either side,
 looking for it, asleep or offline with when it was last seen, or not letting others open it. An unheard machine is never listed as refusing. Discovery asks again after 1, 3, 7 and 15 seconds and ends after 31 seconds; unanswered machines then show offline. A host that reads a newly verified device certificate announces itself to that device. A
 machine is asleep once it said so on its way to sleep, until it is there
 again. Only an online machine can be chosen; the others are greyed. Choosing
-one shows Open a folder and New project. The [project dialog](reference/sessions.md#opening-and-creating-projects)
-browses and creates folders on that machine. A machine that does not
-advertise `createProject` in its greeting still opens folders. New project
-says which Chord it runs and how to update it. Updating a server stops
+one opens the [project dialog](reference/sessions.md#opening-and-creating-projects)
+with Open a folder, New project and Clone a repository. A machine without
+`createProject` or `cloneRepository` in its greeting still opens folders.
+The unavailable choice says which Chord it runs and how to update it. Updating a server stops
 what runs there. A desktop updates through its own app. Back to machines returns
 to the list to pick the machine again. For creation over the relay the
 host checks the device against its own verified list when the session

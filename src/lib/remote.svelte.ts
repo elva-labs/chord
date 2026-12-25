@@ -5,16 +5,21 @@
  * of the account's machines, reached through the relay. The core routes
  * everything by it. A host is what comes before the path.
  *
- * The dialog opens an existing folder on another machine or makes a new
- * one here or there. Paths in the form keep their machine throughout.
+ * The dialog opens a folder on another machine, creates a project or
+ * clones a repository here or there. Paths in the form keep their machine throughout.
  */
 
-import { core, type RemoteDirs } from "$lib/core";
-import { lookAgain, readRelay, relayName } from "$lib/relay.svelte";
+import {
+  core, type Core, type CloneAddress, type CloneCandidate, type CloneCheck,
+  type CloneTarget, type CloneJob, type ProjectIdentity, type RemoteDirs,
+} from "$lib/core";
+import { lookAgain, readRelay, relayMachine, relayName } from "$lib/relay.svelte";
 import { ensureSessionStore } from "$lib/sessionStore";
-import { CHORD, SSH, folderAbove, hostOf, isFromSsh } from "$lib/remotePath";
-import { sortProjects } from "$lib/projects.svelte";
-import { openPath, workspace } from "$lib/workspace.svelte";
+import { CHORD, SSH, folderAbove, hostOf, isFromSsh, pathOn } from "$lib/remotePath";
+import { diagnostic, dismissClone, refreshClones, startClone } from "$lib/cloneJobs.svelte";
+import { lastSegment } from "$lib/paths";
+import { lastUsed, sortProjects } from "$lib/projects.svelte";
+import { activate, openPath, workspace } from "$lib/workspace.svelte";
 
 export { asSeenFrom, besideProject, CHORD, hostOf, isFromSsh, isRemote, parentOf, pathOn } from "$lib/remotePath";
 
@@ -22,6 +27,7 @@ export type Step = "pick" | "browse" | "place";
 export const choices = [
   { id: "open", label: "Open a folder", local: false },
   { id: "new", label: "New project", local: true },
+  { id: "clone", label: "Clone a repository", local: true },
 ] as const;
 export type Choice = (typeof choices)[number]["id"];
 
@@ -53,6 +59,7 @@ export function machineName(host: string): string {
 let generation = 0;
 
 function reset() {
+  resetClone();
   generation++;
   remote.step = "pick";
   remote.choice = "open";
@@ -122,6 +129,7 @@ export function openMachine(device: string) {
     const listing = await core().remoteDirs(opened.host, "");
     return { opened, listing };
   }, ({ opened, listing }) => {
+    void refreshClones(opened.host);
     remote.target = opened.host;
     remote.device = device;
     remote.version = opened.version;
@@ -133,6 +141,7 @@ export function openMachine(device: string) {
 }
 
 export function closeRemote() {
+  resetClone();
   generation++;
   remote.busy = false;
   remote.open = false;
@@ -140,7 +149,10 @@ export function closeRemote() {
 
 export function switchChoice(choice: Choice) {
   if (remote.busy) return;
+  if (remote.choice === choice) return;
+  resetClone();
   remote.choice = choice;
+  if (choice === "clone") void loadClone();
   remote.error = null;
   remote.taken = null;
 }
@@ -185,7 +197,9 @@ export function changePlace() {
 
 export function usePlace(path?: string) {
   if (path !== undefined) {
+    const changed = remote.place !== path;
     remote.place = path;
+    if (changed && remote.choice === "clone" && clone.pick) void checkClone();
     remote.taken = null;
   }
   remote.error = null;
@@ -210,4 +224,277 @@ export async function choose(path: string) {
 export function resetRemote() {
   reset();
   remote.open = false;
+}
+
+type Picked = { name: string; address: CloneAddress; source: string | ProjectIdentity };
+type PublicKey = Awaited<ReturnType<Core["clonePublicKey"]>>;
+
+function initialClone() {
+  return {
+    loading: true, supported: true, query: "", known: [] as CloneCandidate[],
+    parsed: null as CloneAddress | null, parsing: false, pick: null as Picked | null,
+    name: "", checking: false, answer: null as CloneCheck | null,
+    target: null as CloneTarget | null, second: false, why: false,
+    setup: false, key: undefined as PublicKey | undefined, waiting: false,
+    error: "", targetError: "", destination: "", jobId: "", retry: "",
+  };
+}
+export const clone = $state(initialClone());
+let attempt = 0;
+let targetRequest = 0;
+let parsing: Promise<void> | undefined;
+
+function resetClone() {
+  attempt++;
+  targetRequest++;
+  Object.assign(clone, initialClone());
+}
+
+export async function loadClone() {
+  const turn = ++attempt;
+  const host = remote.target ?? "";
+  clone.loading = true;
+  clone.error = "";
+  try {
+    const available = await core().cloneAvailable(host);
+    if (turn !== attempt) return;
+    if (!available.supported) {
+      clone.supported = false;
+      remote.version = available.version ?? remote.version;
+      return;
+    }
+    if (!remote.place && !host) {
+      const home = await core().cloneHome();
+      if (turn !== attempt) return;
+      remote.place = home;
+    }
+    const projects = workspace.open.flatMap(({ path, identity, name }) => identity && !isFromSsh(path)
+      ? [{ identity, name, machine: hostOf(path) ?? "", lastUsed: lastUsed(path) }] : []);
+    const known = await core().cloneKnown(host, projects);
+    if (turn === attempt) clone.known = known;
+  } catch (error) {
+    if (turn === attempt) clone.error = diagnostic(error);
+  } finally {
+    if (turn === attempt) clone.loading = false;
+  }
+}
+
+export function matches() {
+  const q = clone.query.trim().toLowerCase();
+  return clone.known.filter(row => (row.name + " " + row.identity.remote).toLowerCase().includes(q));
+}
+
+/** Reject credentials before the field paints or an address crosses the relay. */
+export function queryClone(value: string) {
+  parsing = parseQuery(value);
+  return parsing;
+}
+
+async function parseQuery(value: string) {
+  const turn = ++attempt;
+  clone.parsed = null;
+  clone.parsing = false;
+  clone.error = "";
+  const q = value.trim();
+  const credentials = /^https?:\/\/[^/]*@|^(?:ssh:\/\/)?[^/]*:[^/]*@|[?#]/i;
+  if (credentials.test(q) || /(?:gh[pousr]_|github_pat_|glpat-)[a-z0-9_-]{8,}/i.test(q)) {
+    clone.query = "";
+    clone.error = "Give the address without a token or password.";
+    return;
+  }
+  clone.query = value;
+  if (!q || matches().length) return;
+  clone.parsing = true;
+  try {
+    const address = await core().cloneParse(remote.target ?? "", q);
+    if (turn === attempt) clone.parsed = address;
+  } catch {
+    // A partial address is also a search.
+  } finally {
+    if (turn === attempt) clone.parsing = false;
+  }
+}
+
+export function changeRepository() {
+  const { query, known } = clone;
+  resetClone();
+  clone.loading = false;
+  clone.known = known;
+  return queryClone(query);
+}
+
+export async function pickClone(row?: CloneCandidate) {
+  if (!row && clone.parsing) {
+    const turn = attempt;
+    await parsing;
+    if (turn !== attempt) return;
+  }
+  const address = row ? row.address : clone.parsed;
+  if (!address) return;
+  const name = lastSegment(address.path).replace(/\.git$/, "");
+  clone.pick = { address, name: row?.name ?? name, source: row?.identity ?? clone.query.trim() };
+  clone.name = name;
+  return checkClone();
+}
+
+export async function checkClone(trust = false) {
+  const pick = clone.pick;
+  if (!pick) return;
+  if (trust && (clone.answer?.state !== "unknownKey" || clone.answer.published === false)) return;
+  const turn = ++attempt;
+  targetRequest++;
+  const host = remote.target ?? "";
+  const parent = remote.place;
+  const key = clone.answer;
+  Object.assign(clone, { checking: true, answer: null, target: null, setup: false, why: false,
+    waiting: false, error: "", targetError: "", second: false });
+  try {
+    if (trust && key?.state === "unknownKey") {
+      await core().cloneTrust(host, key, parent);
+      if (turn !== attempt) return;
+    }
+    const answer = await core().cloneCheck(host, pick.source, parent);
+    if (turn !== attempt) return;
+    if (answer.state === "readable") {
+      clone.answer = answer;
+      return inspectTarget(clone.name);
+    }
+    // A copy on disk can still open while the server is out of reach.
+    if (answer.state === "refused" || answer.state === "unreachable" || answer.state === "noGit") {
+      const request = ++targetRequest;
+      const { first, ssh, https } = pick.address;
+      const target = await core().cloneTarget(parent, clone.name.trim(), first === "ssh" ? ssh : https).catch(() => null);
+      if (request === targetRequest && target === "same") clone.target = target;
+    }
+    if (turn === attempt) clone.answer = answer;
+  } catch (error) {
+    if (turn === attempt) clone.error = diagnostic(error);
+  } finally {
+    if (turn === attempt) clone.checking = false;
+  }
+}
+
+export async function inspectTarget(value: string) {
+  const turn = ++targetRequest;
+  clone.name = value;
+  clone.error = "";
+  clone.target = null;
+  clone.targetError = "";
+  const name = value.trim();
+  if (!name || clone.answer?.state !== "readable") return;
+  if (/^(?:\.{1,2}|\.git|git~1)$/i.test(name) || /[\\/]/.test(name)) {
+    clone.targetError = "Choose another folder name.";
+    return;
+  }
+  try {
+    const target = await core().cloneTarget(remote.place, name, clone.answer.url);
+    if (turn === targetRequest) clone.target = target;
+  } catch (error) {
+    if (turn === targetRequest) clone.targetError = diagnostic(error);
+  }
+}
+
+export function setupBack() {
+  attempt++;
+  clone.setup = clone.waiting = false;
+  clone.error = "";
+}
+
+export async function setupClone(make = false) {
+  if (make && clone.key !== null) return;
+  const turn = ++attempt;
+  clone.setup = clone.waiting = true;
+  clone.key = undefined;
+  clone.error = "";
+  const host = remote.target ?? "";
+  try {
+    const key = await (make ? core().cloneMakeKey(host) : core().clonePublicKey(host));
+    if (turn === attempt) clone.key = key;
+  } catch (error) {
+    if (turn === attempt) clone.error = diagnostic(error);
+  } finally {
+    if (turn === attempt) clone.waiting = false;
+  }
+}
+
+function joinFolder(parent: string, name: string) {
+  const sep = pathOn(parent).includes("\\") ? "\\" : "/";
+  return parent.replace(/[\\/]$/, "") + sep + name.replaceAll("/", sep);
+}
+
+export function existingClone() {
+  const root = joinFolder(remote.place, clone.name.trim());
+  const source = clone.pick?.source;
+  return typeof source === "object" && source.subpath ? joinFolder(root, source.subpath) : root;
+}
+
+export async function submitClone() {
+  if (clone.answer?.state !== "readable" || clone.target !== "absent" || remote.busy || clone.destination) return;
+  const turn = ++attempt;
+  clone.name = clone.name.trim();
+  clone.destination = joinFolder(remote.place, clone.name);
+  clone.error = "";
+  const source = clone.pick?.source;
+  const retry = clone.retry;
+  try {
+    const job = await startClone(remote.place, clone.name, clone.answer.url, typeof source === "object" ? source.subpath : null);
+    if (turn === attempt) clone.jobId = job.id;
+    if (retry) dismissClone(retry);
+  } catch (error) {
+    if (turn !== attempt) return;
+    clone.destination = "";
+    await inspectTarget(clone.name);
+    if (turn === attempt) clone.error = diagnostic(error);
+  }
+}
+
+export function cloneFinished(job: CloneJob) {
+  if (!remote.open || (clone.jobId ? clone.jobId !== job.id : clone.destination !== job.path)) return;
+  if (job.state === "complete") {
+    closeRemote();
+    activate(job.project);
+  } else if (job.state === "failed") {
+    attempt++;
+    clone.destination = clone.jobId = "";
+    clone.retry = job.id;
+    clone.target = null;
+    clone.answer = null;
+    clone.error = diagnostic(job.message || "Could not clone this repository.");
+  } else void changeRepository();
+}
+
+/** A retry checks access again. The job carries a normalised remote,
+    never the original URL or any credential. */
+export async function retryClone(job: CloneJob) {
+  const parent = folderAbove(job.path);
+  if (!parent) return;
+  const host = hostOf(parent);
+  if (host) {
+    const machine = relayMachine(host.slice(CHORD.length));
+    openRemote();
+    if (!machine) return;
+    const current = generation;
+    await openMachine(machine.device);
+    if (generation !== current || remote.target !== host) return;
+  } else openNewProject();
+  remote.place = parent;
+  remote.choice = "clone";
+  const loading = loadClone();
+  const turn = attempt;
+  await loading;
+  if (attempt !== turn || !clone.supported || clone.error) return;
+  try {
+    const ssh = job.remote.split("/")[0].includes("@") || job.remote.includes("/~");
+    const address = await core().cloneParse(host ?? "", (ssh ? "ssh://" : "https://") + job.remote);
+    if (attempt !== turn) return;
+    const subpath = job.project.slice(job.path.length + 1).replaceAll("\\", "/") || null;
+    clone.name = lastSegment(job.path);
+    clone.pick = { name: clone.name, address, source: { remote: job.remote, subpath } };
+    clone.retry = job.id;
+    await checkClone();
+  } catch (error) {
+    if (turn !== attempt) return;
+    clone.loading = false;
+    clone.error = diagnostic(error);
+  }
 }
