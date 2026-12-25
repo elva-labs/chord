@@ -16,7 +16,7 @@ import {
 import { lookAgain, readRelay, relayMachine, relayName } from "$lib/relay.svelte";
 import { ensureSessionStore } from "$lib/sessionStore";
 import { CHORD, SSH, folderAbove, hostOf, isFromSsh, pathOn } from "$lib/remotePath";
-import { diagnostic, dismissClone, refreshClones, startClone } from "$lib/cloneJobs.svelte";
+import { diagnostic, dismissClone, refreshClones, startClone, usedSsh } from "$lib/cloneJobs.svelte";
 import { lastSegment } from "$lib/paths";
 import { lastUsed, sortProjects } from "$lib/projects.svelte";
 import { activate, openPath, workspace } from "$lib/workspace.svelte";
@@ -437,7 +437,7 @@ export async function submitClone() {
   const source = clone.pick?.source;
   const retry = clone.retry;
   try {
-    const job = await startClone(remote.place, clone.name, clone.answer.url, typeof source === "object" ? source.subpath : null);
+    const job = await startClone(remote.place, clone.name, clone.answer.url, clone.destination, clone.pick!.address.remote, typeof source === "object" ? source.subpath : null);
     if (turn === attempt) clone.jobId = job.id;
     if (retry) dismissClone(retry);
   } catch (error) {
@@ -484,12 +484,12 @@ export async function retryClone(job: CloneJob) {
   await loading;
   if (attempt !== turn || !clone.supported || clone.error) return;
   try {
-    const ssh = job.remote.split("/")[0].includes("@") || job.remote.includes("/~");
+    const ssh = usedSsh(job.id) || job.remote.split("/")[0].includes("@") || job.remote.includes("/~");
     const address = await core().cloneParse(host ?? "", (ssh ? "ssh://" : "https://") + job.remote);
     if (attempt !== turn) return;
     const subpath = job.project.slice(job.path.length + 1).replaceAll("\\", "/") || null;
     clone.name = lastSegment(job.path);
-    clone.pick = { name: clone.name, address, source: { remote: job.remote, subpath } };
+    clone.pick = { name: clone.name, address, source: usedSsh(job.id) && !subpath ? "ssh://" + job.remote : { remote: job.remote, subpath } };
     clone.retry = job.id;
     await checkClone();
   } catch (error) {

@@ -1,10 +1,10 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { CloneCheck, CloneJob, Core } from "$lib/core";
 import { withLoginCore } from "../fakeLogins";
-import { cancelClone, clones, diagnostic, dismissClone, receiveClone, refreshClones } from "$lib/cloneJobs.svelte";
+import { cancelClone, clones, diagnostic, dismissClone, receiveClone, refreshClones, startClone } from "$lib/cloneJobs.svelte";
 import {
   checkClone, clone, cloneFinished, closeRemote, inspectTarget, loadClone, openNewProject,
-  pickClone, queryClone, remote, setupClone, usePlace,
+  pickClone, queryClone, retryClone, submitClone, remote, setupClone, usePlace,
 } from "$lib/remote.svelte";
 import { reset, workspace } from "$lib/workspace.svelte";
 
@@ -16,12 +16,13 @@ const parse = vi.fn(async () => address);
 const target = vi.fn<Core["cloneTarget"]>();
 const key = vi.fn<Core["clonePublicKey"]>();
 const make = vi.fn<Core["cloneMakeKey"]>();
+const start = vi.fn<Core["cloneStart"]>();
 const jobs = vi.fn<Core["cloneJobs"]>();
 const cancel = vi.fn<Core["cloneCancel"]>();
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
     cloneCheck: check, cloneTrust: trust, cloneParse: parse, cloneTarget: target,
-    clonePublicKey: key, cloneMakeKey: make, cloneJobs: jobs, cloneCancel: cancel,
+    clonePublicKey: key, cloneMakeKey: make, cloneJobs: jobs, cloneStart: start, cloneCancel: cancel,
     projectInfo: async (path: string) => ({ path, name: "sample", isGit: true, repository: path }),
   }),
 }));
@@ -95,7 +96,9 @@ it("cannot trust mismatches or generate over unusable keys", async () => {
 
 it("keeps terminal states over late start, progress and cancel replies", async () => {
   const running: CloneJob = { id: "running", path: "/sample", project: "/sample/lib", remote: address.remote, state: "running", percent: 42, message: null };
-  await receiveClone(running);
+  jobs.mockResolvedValue([]);
+  start.mockResolvedValueOnce(running);
+  await startClone("/", "sample", url, running.path, running.remote);
   await receiveClone({ ...running, percent: 2 });
   expect(clones.rows[0].job.percent).toBe(42);
   await receiveClone({ ...running, state: "failed" });
@@ -103,6 +106,8 @@ it("keeps terminal states over late start, progress and cancel replies", async (
   await cancelClone(running);
   expect(clones.rows[0].job.state).toBe("failed");
   dismissClone(running.id);
+  start.mockResolvedValueOnce({ ...running, id: "done" });
+  await startClone("/", "sample", url, running.path, running.remote);
   jobs.mockResolvedValueOnce([running, { ...running, id: "done", state: "complete" }]);
   closeRemote();
   await refreshClones("");
@@ -138,4 +143,40 @@ it("keeps a second copy available after a stale refusal or folder answer", async
   await old;
   expect(clone.answer).toEqual({ state: "readable", url });
   expect(clone.target).toBe("absent");
+});
+
+it("review ignores foreign events and snapshots", async () => {
+  const other: CloneJob = { id: "foreign", path: "/other", project: "/other", remote: address.remote, state: "running", percent: 2, message: null };
+  await receiveClone(other);
+  expect.soft(clones.rows).toHaveLength(0);
+  jobs.mockResolvedValueOnce([{ ...other, state: "complete" }, { ...other, id: "foreign2", state: "failed" }]);
+  await refreshClones("");
+  expect.soft(workspace.open).toHaveLength(0);
+  expect.soft(clones.rows).toHaveLength(0);
+});
+
+it("review retries a userless SSH alias on its original port", async () => {
+  const ssh = "ssh://work:2222/team/sample";
+  const remote = "work:2222/team/sample";
+  parse.mockResolvedValueOnce({ ...address, ssh, remote });
+  await queryClone(ssh);
+  check.mockResolvedValue({ state: "readable", url: ssh });
+  const job: CloneJob = { id: "alias", path: "/home/user/sample", project: "/home/user/sample", remote, state: "failed", percent: 0, message: "Failed" };
+  jobs.mockResolvedValue([]);
+  start.mockResolvedValue(job);
+  await pickClone();
+  await submitClone();
+  await retryClone(job);
+  dismissClone(job.id);
+  expect(check).toHaveBeenLastCalledWith("", ssh, "/home/user");
+});
+
+it("recovers a lost reply only for a new job at the requested destination and remote", async () => {
+  const local: CloneJob = { id: "local", path: "/sample", project: "/sample", remote: address.remote, state: "running", percent: 3, message: null };
+  const old = { ...local, id: "old" };
+  jobs.mockResolvedValueOnce([old]).mockResolvedValueOnce([old, { ...local, id: "other", remote: "forge.test/other" }, local]);
+  start.mockRejectedValueOnce(new Error("Lost connection"));
+  await startClone("/", "sample", url, local.path, local.remote);
+  expect(clones.rows.map(row => row.job.id)).toEqual(["local"]);
+  dismissClone(local.id);
 });

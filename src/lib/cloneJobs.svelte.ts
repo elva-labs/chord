@@ -12,7 +12,26 @@ export interface CloneRow {
   error?: string;
 }
 export const clones = $state({ rows: [] as CloneRow[] });
-const retired = new Set<string>();
+interface Claim {
+  path: string;
+  remote: string;
+  previous: string[];
+  ssh: boolean;
+}
+
+// Only the reply identifies our job. A lost reply can be recovered by
+// destination and remote, excluding jobs already there before dispatch.
+const owned = new Map<string, boolean>();
+const claims = new Set<Claim>();
+const starting = new Map<Claim, Map<string, CloneJob>>();
+
+export function usedSsh(id: string) {
+  return owned.get(id) === true;
+}
+
+function matches(claim: Claim, job: CloneJob) {
+  return claim.path === job.path && claim.remote === job.remote && !claim.previous.includes(job.id);
+}
 const pending = new Set<string>();
 const snapshots = new Map<string, number>();
 let listening: Promise<() => void> | undefined;
@@ -29,14 +48,17 @@ function save() {
   try {
     const hosts = new Set(pending);
     for (const { job } of clones.rows) hosts.add(hostOf(job.path) ?? "");
-    localStorage.setItem(KEY, JSON.stringify({ hosts: [...hosts], retired: [...retired].slice(-512) }));
+    for (const claim of claims) hosts.add(hostOf(claim.path) ?? "");
+    localStorage.setItem(KEY, JSON.stringify({
+      hosts: [...hosts], ids: [...owned.keys()], ssh: [...owned.keys()].filter(usedSsh), claims: [...claims],
+    }));
   } catch {
     // Following the jobs in this window still works.
   }
 }
 
 export function dismissClone(id: string) {
-  retired.add(id);
+  owned.delete(id);
   clones.rows = clones.rows.filter(row => row.job.id !== id);
   save();
 }
@@ -51,7 +73,18 @@ function active(job: CloneJob) {
 
 /** Progress, the start reply and snapshots can arrive in any order. */
 export async function receiveClone(job: CloneJob) {
-  if (retired.has(job.id)) return;
+  if (!owned.has(job.id)) {
+    const claim = [...claims].find(c => matches(c, job));
+    if (!claim) return;
+    const early = starting.get(claim);
+    if (early) {
+      const prior = early.get(job.id);
+      if (!prior || active(prior)) early.set(job.id, job);
+      return;
+    }
+    claims.delete(claim);
+    owned.set(job.id, claim.ssh);
+  }
   const row = cloneRow(job.id);
   if (row) {
     const old = row.job;
@@ -115,6 +148,9 @@ export async function refreshClones(machine: string) {
         void receiveClone({ ...row.job, state: "failed", message: "The machine has no record of this clone." });
       }
     }
+    for (const claim of claims) {
+      if (!starting.has(claim) && (hostOf(claim.path) ?? "") === machine) claims.delete(claim);
+    }
     pending.delete(machine);
     save();
   } catch {
@@ -130,7 +166,7 @@ export async function followClones(done: typeof finished) {
   finished = done;
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    for (const id of saved.retired ?? []) retired.add(id);
+    for (const id of saved.retired ?? []) owned.delete(id);
     for (const host of saved.hosts ?? []) if (host.startsWith("chord://")) pending.add(host);
   } catch {
     // A broken record cannot prevent recovery on this computer.
@@ -144,20 +180,32 @@ export async function followClones(done: typeof finished) {
   };
 }
 
-export async function startClone(parent: string, name: string, url: string, subpath?: string | null) {
+export async function startClone(parent: string, name: string, url: string, path: string, remote: string, subpath?: string | null) {
   await listen();
   const host = hostOf(parent) ?? "";
-  pending.add(host);
+  const previous = (await core().cloneJobs(host)).filter(job => job.path === path).map(job => job.id);
+  const claim = { path, remote, previous, ssh: url.startsWith("ssh://") && !url.includes("@") };
+  const early = new Map<string, CloneJob>();
+  claims.add(claim);
+  starting.set(claim, early);
   save();
   let job: CloneJob;
   try {
     job = await core().cloneStart(parent, name, url, subpath);
   } catch (error) {
-    // A reply lost after dispatch can still have left a job there.
-    void refreshClones(host);
-    throw error;
+    starting.delete(claim);
+    const first = early.values().next().value;
+    if (!first) {
+      await refreshClones(host);
+      const recovered = clones.rows.find(row => matches(claim, row.job));
+      if (recovered) return recovered.job;
+      throw error;
+    }
+    job = first;
   }
-  pending.delete(host);
-  void receiveClone(job);
+  starting.delete(claim);
+  claims.delete(claim);
+  owned.set(job.id, claim.ssh);
+  void receiveClone(early.get(job.id) ?? job);
   return job;
 }
