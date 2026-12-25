@@ -23,7 +23,7 @@
     saveAllAndLeave,
     unsavedNames,
   } from "$lib/editor.svelte";
-  import { leaving, runningAside, runningAway, runningHere, runningQuestion } from "$lib/leaving.svelte";
+  import { localClones, leaving, runningAside, runningAway, runningHere, runningQuestion } from "$lib/leaving.svelte";
   import { tabWithin } from "$lib/tabStops";
   import { machineName as machineOf } from "$lib/reconnect.svelte";
 
@@ -50,11 +50,16 @@
   $effect(() => {
     if (ask === null) stopFailed = null;
   });
+  const copying = $derived(localClones());
+  const warning = $derived(copying.length ? `Quitting stops the ${copying.length === 1 ? "clone" : "clones"} of ${copying.join(", ")}.` : "");
   let detail = $derived(
     names.length > 0
       ? `${files} edits: ${names.join(", ")}.${runningAside(live, here)}`
       : [busy?.detail ?? "", stopFailed ?? ""].filter((part) => part !== "").join(" "),
   );
+
+  const explanation = $derived(warning && !names.length && !live.count && !here.length && !away.length
+    ? warning : [detail, warning].filter(Boolean).join(" "));
 
   const cancel: AskChoice = {
     id: "cancel",
@@ -178,7 +183,7 @@
       data-testid="close-window"
     >
       {#snippet what()}<b>{question}</b>{/snippet}
-      {#snippet fact()}{detail}{/snippet}
+      {#snippet fact()}{explanation}{/snippet}
       {#snippet actions()}<AskChoices {choices} bind:pointed />{/snippet}
     </AskCard>
   </div>

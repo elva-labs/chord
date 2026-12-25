@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
-import type { SessionHereRow } from "../../src/lib/core";
+import type { CloneJob, CloneSource, SessionHereRow } from "../../src/lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import { installNoopCore } from "./noopCore";
 
@@ -493,6 +493,21 @@ export async function installFakeCore(
       };
       const remoteCalls = () =>
         ((window as unknown as { __remoteCalls?: string[] }).__remoteCalls ??= []);
+      const cloneJobs = (): CloneJob[] => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]");
+      let progress: ((job: CloneJob) => void) | undefined;
+      const sendClone = (job: CloneJob) => {
+        sessionStorage.setItem("fake.jobs", JSON.stringify([...cloneJobs().filter(old => old.id !== job.id), job]));
+        progress?.(job);
+        return job;
+      };
+      (window as unknown as { __clone: typeof sendClone }).__clone = sendClone;
+      const addressOf = (text: string) => {
+        const ssh = text.startsWith("git@github.com:");
+        const path = text.replace(/^(?:https:\/\/github\.com\/|git@github\.com:)/, "").replace(/\.git$/, "");
+        if (!/^[\w.-]+\/[\w.-]+$/.test(path)) throw new Error("Invalid address");
+        return { host: "github.com", path, remote: "github.com/" + path,
+          ssh: ssh ? text : "git@github.com:" + path, https: "https://github.com/" + path, first: ssh ? "ssh" : null };
+      };
       const relayOfOpen = () => {
         const ids = [...new Set(open.flatMap((path) => hostFromProject(path)?.slice("chord://".length) ?? []))];
         return {
@@ -3337,18 +3352,39 @@ export async function installFakeCore(
             },
           };
         })(),
-        cloneAvailable: async () => ({ supported: true, version: null }),
-        cloneKnown: async () => [],
-        cloneParse: async () => { throw new Error("Cloning is unavailable"); },
-        cloneCheck: async () => ({ state: "noGit" as const }),
-        cloneTrust: async () => { throw new Error("Cloning is unavailable"); },
-        cloneTarget: async () => "absent" as const,
-        cloneStart: async () => { throw new Error("Cloning is unavailable"); },
-        cloneJobs: async () => [],
-        cloneCancel: async () => { throw new Error("Cloning is unavailable"); },
-        clonePublicKey: async () => null,
-        cloneMakeKey: async () => { throw new Error("Cloning is unavailable"); },
-        onCloneProgress: async () => () => {},
+        cloneHome: async () => "/home/user",
+        cloneAvailable: async () => ({ supported: !localStorage.getItem("fake.oldClone"), version: null }),
+        cloneKnown: async (host: string, projects: CloneSource[]) =>
+          projects.filter(p => p.machine !== host && p.identity.remote.startsWith("github.com/"))
+            .map(p => ({ ...p, address: addressOf("https://" + p.identity.remote) })),
+        cloneParse: async (_: string, text: string) => addressOf(text),
+        cloneCheck: async (_: string, source: string | CloneSource["identity"], parent: string) => {
+          remoteCalls().push("check " + parent);
+          await (window as unknown as { __checkHold?: Promise<void> }).__checkHold;
+          const answer = localStorage.getItem("fake.check");
+          if (answer) return JSON.parse(answer);
+          if (typeof source !== "string") return { state: "readable", url: "https://" + source.remote };
+          const address = addressOf(source);
+          return { state: "readable", url: address.first === "ssh" ? address.ssh : address.https };
+        },
+        cloneTrust: async (_: string, _key: unknown, parent: string) => {
+          remoteCalls().push("trust " + parent);
+          localStorage.removeItem("fake.check");
+        },
+        cloneTarget: async (_: string, name: string) => name === "existing" ? "same" : name === "taken" ? "other" : "absent",
+        cloneStart: async (parent: string, name: string, url: string, subpath: string | null) => {
+          const path = parent + "/" + name;
+          return sendClone({ id: crypto.randomUUID(), path, project: subpath ? path + "/" + subpath : path,
+            remote: addressOf(url).remote, percent: 24, state: "running", message: null });
+        },
+        cloneJobs: async (host: string) => cloneJobs().filter(job => (hostFromProject(job.path) ?? "") === host),
+        cloneCancel: async (_: string, id: string) => sendClone({ ...cloneJobs().find(job => job.id === id)!, state: "cancelled" }),
+        clonePublicKey: async () => JSON.parse(localStorage.getItem("fake.public") ?? "null"),
+        cloneMakeKey: async () => "ssh-ed25519 ExampleOnly desktop",
+        onCloneProgress: async (handler: typeof progress) => {
+          progress = handler;
+          return () => { progress = undefined; };
+        },
         remoteDirs: async (target: string, path: string) => {
           if (path === localStorage.getItem("fake.missingDir")) throw new Error("Missing folder");
           const base = path === "" ? `${target}/home/ada` : path;

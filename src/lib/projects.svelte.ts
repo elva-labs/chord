@@ -362,10 +362,10 @@ export function isActive(
 /** The projects in the order chosen: the latest used first, the ones
     nothing dates last, or by folder name. Ties go by path, so the order
     never flickers. */
-export function sortProjects(paths: string[], sort: ProjectSort): string[] {
+export function sortProjects(paths: string[], sort: ProjectSort, started?: Map<string, number>): string[] {
   const name = (path: string) => lastSegment(path).toLowerCase();
   const used = new Map(
-    paths.map((path) => [path, lastUsed(path) ?? -Infinity]),
+    paths.map((path) => [path, started?.get(path) ?? lastUsed(path) ?? -Infinity]),
   );
   return [...paths].sort((a, b) => {
     if (sort === "used") {

@@ -238,7 +238,7 @@ test.describe("new projects", () => {
     await page.getByTestId("sessions-menu").click();
     await page.getByTestId("new-project").click();
     await expect(page.getByTestId("remote").locator("h2")).toHaveText(/On this (Mac|PC|computer)/);
-    await expect(page.getByTestId("project-choices")).toHaveCount(0);
+    await expect(page.getByTestId("project-choice-clone")).toBeVisible();
     const field = page.getByTestId("project-name");
     await expect(field).toBeFocused();
     await expect(page.getByTestId("project-create")).toBeDisabled();

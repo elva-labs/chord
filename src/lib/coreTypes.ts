@@ -5702,6 +5702,8 @@ export interface Core {
       it would close. */
   menuText(state: Record<string, string>): Promise<void>;
 
+  /** Absolute parent when a local checkout starts at home. */
+  cloneHome(): Promise<string>;
   /** Machine is "" here or chord://machine. Parent paths include the machine. */
   cloneAvailable(machine: string): Promise<{ supported: boolean; version: string | null }>;
   cloneKnown(machine: string, open: CloneSource[]): Promise<CloneCandidate[]>;

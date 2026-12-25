@@ -161,7 +161,8 @@ the open project last used on this computer, or the home folder when there
 is none. Change… opens the system's folder picker there.
 
 Project on another machine lists the [machines in the account](../remote.md#opening-a-project-there).
-Pick one, then choose Open a folder or New project. Open a folder starts
+Pick one, then choose Open a folder, New project or Clone a repository.
+Open a folder starts
 at that machine's home. The arrows move between folders and Return goes
 into one. Open this folder opens the folder shown above the list.
 
@@ -177,6 +178,49 @@ be a single folder name allowed on that machine. A folder already there
 is left alone. Open it opens that folder instead. A file or link with the
 same name needs a different name. Escape closes the dialog and gives the
 keyboard back to Chord.
+
+### Clone a repository
+
+Choose New project for this computer or pick another machine. Choose
+Clone a repository. Type to filter the projects Chord knows about that
+have no recorded copy there. You can also give an SSH or HTTPS address,
+or `owner/repo` for GitHub. SSH addresses can include a user name, as in
+`git@github.com:team/sample.git` or `ssh://git@host:2222/team/sample`.
+Leave user names out of HTTP and HTTPS addresses. Never include a
+password or token.
+Chord removes a leading `git clone`, page fragments and GitHub tab links.
+Return picks the highlighted row. A complete address comes first,
+using the known project when its repository matches exactly.
+
+Chord checks access when you pick a repository and again when you change
+the parent folder. [Git on that machine](../remote.md#cloning-a-repository) tries SSH and
+HTTPS. What Git said shows the reason for a refusal. Set up access shows
+the machine’s public SSH key to copy to your account, or offers to make
+a key when there is none. You can also sign in from a terminal on that
+machine. Chord can open a terminal in an existing project there. After
+using it, return to New project or pick that machine again to check the
+same repository, place and folder name. Without an open project, sign in
+outside Chord and choose Try again.
+
+Check an unfamiliar server’s fingerprint before you trust it. Even a
+match with a published key needs your approval. A mismatch or a changed
+key stops the check. On an unfamiliar key, Return cancels.
+
+Choose the parent folder and the name of the new folder. When the same
+repository is already there, Open it uses that copy. To make another,
+choose Clone a second copy. Chord suggests a free name. While you edit
+the name, a match offers Open it beside the field.
+
+Clone and open starts the copy. The sessions list shows its progress and
+lets you cancel. Picking the repository again shows its progress.
+Closing the dialog leaves the copy running. Quitting stops local copies
+and the close question names them. A clone started by another computer
+stays out of this window. The project
+takes its place in the list when ready, in front only while the dialog
+is still showing that copy. A project inside a repository opens at its
+subfolder. After a lost connection Chord asks the machine how the copy
+went. Until then Cancel is unavailable. A failed copy shows the reason. Try again checks access and lets
+you choose the destination again. Dismiss removes the message.
 
 ## Active and inactive
 

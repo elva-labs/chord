@@ -4,8 +4,9 @@ const kept = new Map<string, SessionLogin>();
 let requests = 0;
 
 /** Login commands shared by the unit cores that do not model a filesystem. */
-export function withLoginCore<T extends object>(given: T): T & Pick<Core, "sessionLogin" | "sessionLoginsCapture" | "sessionStoreGet" | "cloneAvailable" | "cloneKnown" | "cloneParse" | "cloneCheck" | "cloneTrust" | "cloneTarget" | "cloneStart" | "cloneJobs" | "cloneCancel" | "clonePublicKey" | "cloneMakeKey" | "onCloneProgress"> {
+export function withLoginCore<T extends object>(given: T): T & Pick<Core, "sessionLogin" | "sessionLoginsCapture" | "sessionStoreGet" | "cloneHome" | "cloneAvailable" | "cloneKnown" | "cloneParse" | "cloneCheck" | "cloneTrust" | "cloneTarget" | "cloneStart" | "cloneJobs" | "cloneCancel" | "clonePublicKey" | "cloneMakeKey" | "onCloneProgress"> {
   return {
+    cloneHome: async () => "/home/user",
     cloneAvailable: async () => ({ supported: true, version: null }),
     cloneKnown: async () => [],
     cloneParse: async () => { throw new Error("Cloning is unavailable"); },

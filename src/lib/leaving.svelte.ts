@@ -24,6 +24,8 @@
  */
 
 import { untrack } from "svelte";
+import { clones } from "$lib/cloneJobs.svelte";
+import { lastSegment } from "$lib/paths";
 import { core } from "$lib/core";
 import { hostOf, machineName } from "$lib/remote.svelte";
 import { reconnect } from "$lib/reconnect.svelte";
@@ -51,6 +53,11 @@ export interface BusyShell {
   host?: string | null;
   /** What runs in it, the first started first. */
   running: string[];
+}
+
+export function localClones() {
+  return clones.rows.flatMap(({ job }) =>
+    !hostOf(job.path) && job.state === "running" ? [lastSegment(job.path)] : []);
 }
 
 export const leaving = $state({
@@ -157,7 +164,7 @@ function inProject(shell: Shell): string {
     effect root: call once, from the page. */
 export function watchRunning() {
   $effect(() => {
-    const any = running().count > 0 || openShells().length > 0;
+    const any = localClones().length > 0 || running().count > 0 || openShells().length > 0;
     untrack(() => void core().setRunning(any).catch(() => {}));
   });
 }
@@ -199,14 +206,14 @@ export function busyGoing(closed: Closed): Promise<BusyShell[]> {
     busy shells once they are read; otherwise the shells are read first,
     and the window goes at once when none is busy. */
 export async function leaveAsked(ask: { kind: "window" | "quit"; generation: number }) {
-  if (running().count > 0 || anyUnsaved()) {
+  if (localClones().length > 0 || running().count > 0 || anyUnsaved()) {
     leaving.busy = [];
     leaveRequested(ask);
     leaving.busy = await busyShells();
     return;
   }
   const busy = await busyShells();
-  if (busy.length === 0 && running().count === 0 && !anyUnsaved()) {
+  if (busy.length === 0 && localClones().length === 0 && running().count === 0 && !anyUnsaved()) {
     if (editor.asking?.kind === "leave") editor.asking = null;
     confirmLeave(ask.kind);
     return;

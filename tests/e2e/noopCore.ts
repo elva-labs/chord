@@ -330,6 +330,7 @@ export const noopCore = (): Core => {
     menuEnabled: nothing,
     menuText: nothing,
     createProject: nothing,
+    cloneHome: nothing,
     cloneAvailable: nothing,
     cloneKnown: nothing,
     cloneParse: nothing,

@@ -41,6 +41,7 @@ import {
   updateLine,
 } from "$lib/integrated.svelte";
 import { refresh as refreshFiles } from "$lib/files.svelte";
+import { refreshClones } from "$lib/cloneJobs.svelte";
 import { projectLabel, refreshProject, retryProjects, workspace } from "$lib/workspace.svelte";
 import { reviewerDisconnected, reviewerReconnected } from "$lib/reviewers.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
@@ -279,6 +280,14 @@ export interface Reach {
   /** The card can be put away: it says only that the machine is asleep or
       offline, which stays so until it is back. */
   closable: boolean;
+}
+
+export function cloneConnection(path: string): string | null {
+  if (!offFor(path)) return null;
+  const reach = reachOf(path);
+  if (!reach) return "Reconnecting to the machine running this clone.";
+  return reach.text.replace("Its sessions keep running there.", "The clone keeps running there.")
+    .replace("Its sessions wait there and come back when it wakes.", "The clone waits until it wakes.");
 }
 
 export function reachOf(path: string): Reach | null {
@@ -825,6 +834,7 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
     }
   }
   retryProjects(host);
+  void refreshClones(host);
   retake(host);
   for (const project of workspace.open) if (on(project.path)) void refreshProject(project.path);
   if (workspace.active !== null && on(workspace.active)) void refreshFiles();
