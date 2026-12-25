@@ -622,7 +622,7 @@ test.describe("the orchestrator folder", () => {
     await expect(folder(page)).toHaveCount(0);
     await page.getByTestId("sessions-menu").click();
     await expect(page.getByTestId("menu-orchestrator")).toHaveCount(0);
-    await expect(page.getByRole("menuitem")).toHaveText(["Open project…", "Open a project on another machine…", /^Settings…/]);
+    await expect(page.getByRole("menuitem")).toHaveText(["Open project…", "New project…", "Project on another machine…", /^Settings…/]);
   });
 
   test("lists its past sessions to resume as plain sessions, and offers nothing new", async ({ page }) => {

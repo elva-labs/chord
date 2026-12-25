@@ -140,6 +140,7 @@ pub fn unknown_method(error: &str) -> bool {
 /// change of permission mode and a compaction from a phone.
 pub const PHONE_COMPOSER: &str = "phoneComposer";
 
+pub const CREATE_PROJECT: &str = "createProject";
 pub const FRAME_REPAIR: &str = "frameRepair";
 pub const NOTIFICATIONS: &str = "notifications";
 pub const NOTIFICATION_REFRESH: &str = "notificationRefresh";
@@ -161,9 +162,9 @@ pub fn can(answer: &Value, what: &str) -> bool {
 /// sessions the machine holds and mark one read, start one that ended
 /// again from its conversation, read a conversation and the images in it,
 /// send to it, send a queued message now or take one back, change its
-/// settings, answer what it asks and stop its turn. A machine answers any
-/// client every method; the phone app keeps itself to these, so it can
-/// start no new session. A machine that answers `sessions_held` with
+/// settings, answer what it asks and stop its turn. The phone app keeps
+/// itself to these methods. The host checks computer-only requests
+/// independently. A machine that answers `sessions_held` with
 /// [`NO_SUCH_METHOD`] runs a build from before it.
 pub const PHONE_METHODS: &[&str] = &[
     "hello",

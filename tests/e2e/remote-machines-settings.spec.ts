@@ -96,7 +96,7 @@ test.describe("the account's machines in Settings", () => {
     expect(await opacity("d-mbp")).toBeLessThan(0.7);
     expect(await opacity("d-lab")).toBe(1);
 
-    await expect(page.getByTestId("machine-add")).toHaveText("Open a project on another machine…");
+    await expect(page.getByTestId("machine-add")).toHaveText("Project on another machine…");
   });
 
   test("updates a machine too old from here once asked, and says how it went", async ({ page }) => {

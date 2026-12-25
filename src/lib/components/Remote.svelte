@@ -4,15 +4,25 @@
   import { returnFocus } from "$lib/layout.svelte";
   import {
     browse,
+    changePlace,
+    choices,
+    createProject,
+    editName,
+    switchChoice,
+    usePlace,
     choose,
     closeRemote,
     machineName,
     openMachine,
+    openRemote,
     parentOf,
     pathOn,
     remote,
   } from "$lib/remote.svelte";
-  import { machines, updateCommands } from "$lib/machines.svelte";
+  import { shorten } from "$lib/paths";
+  import { thisKind } from "$lib/hosting.svelte";
+  import { updateMachine } from "$lib/reconnect.svelte";
+  import { isDesktop, machines, updateCommands } from "$lib/machines.svelte";
   import { apart, platformWord, relay, standingWords, stateWords } from "$lib/relay.svelte";
   import { chordAccount, openSetUp } from "$lib/chordAccount.svelte";
   import { openChordAccount } from "$lib/settings.svelte";
@@ -20,9 +30,9 @@
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
 
   /**
-   * Reaching a machine. Over the workbench like the settings, and closed the
-   * same ways. One of the account's machines is picked from a list, then a
-   * folder on it. With no machine to list, it says why and what to do.
+   * On this computer the dialog starts on the name. On another it starts
+   * on the machine list and shares the folder browser between opening an
+   * existing project and choosing where to put a new one.
    */
 
   let dialog: HTMLDivElement;
@@ -30,13 +40,63 @@
   // The keyboard is taken on the way in and handed back on the way out,
   // whichever way the dialog closed.
   onMount(() => {
-    dialog.focus();
+    (nameField ?? dialog).focus();
     return returnFocus;
   });
+
+  const options = $derived(choices.filter((choice) => remote.target !== null || choice.local));
+  let nameField = $state<HTMLInputElement | null>(null);
+  let update = $state("");
+  let updating = $state(false);
+  let creating = $state(false);
+  let pickAgain = $state<HTMLButtonElement | null>(null);
+
+  function backToMachines() {
+    update = "";
+    dialog.focus();
+    openRemote();
+  }
+
+  async function updateThere() {
+    remote.error = null;
+    updating = true;
+    try {
+      const said = await updateMachine(remote.device, remote.target);
+      if (!said.desktop) {
+        update = said.updated
+          ? `Updated to Chord ${said.updated}. Pick the machine again once it restarts.`
+          : "This machine already runs the latest chord-remote of its channel.";
+      }
+    } catch (error) {
+      if (dialog?.isConnected) remote.error = String(error).replace(/^Error: /, "");
+    } finally {
+      updating = false;
+    }
+  }
+
+  $effect(() => {
+    (nameField ?? pickAgain)?.focus();
+  });
+
+  async function change() {
+    await changePlace();
+    await tick();
+    nameField?.focus();
+  }
+
+  async function make() {
+    if (remote.busy) return;
+    creating = true;
+    await createProject();
+    creating = false;
+    await tick();
+    if (remote.open) nameField?.focus();
+  }
 
   /** The keyboard goes to the first machine that can be picked, also when
       the list comes after the dialog, or to the button that signs in. */
   $effect(() => {
+    void remote.step;
     void relay.machines;
     void relay.standing.state;
     untrack(() => {
@@ -88,7 +148,7 @@
       there, as its daemon said while Connect tried it: the command to run
       there stands in place of the error. */
   let tooOld = $derived(
-    remote.error === null
+    remote.step !== "pick" || remote.error === null
       ? null
       : (Object.values(machines.heard)
           .filter((heard) => heard.refused === "daemon" && heard.waiting === null && heard.at >= tried - 1_000)
@@ -123,7 +183,7 @@
     if (dirs === null) return;
     untrack(() => {
       const holder = document.activeElement;
-      if (holder !== null && holder !== dialog && dialog.contains(holder)) return;
+      if (holder !== null && holder !== dialog && dialog.contains(holder) && !holder.closest(".s-seg")) return;
       first()?.focus();
     });
   });
@@ -158,20 +218,36 @@
   >
     <header class="s-sheet-head">
       <h2 class="s-sheet-title" id="remote-title">
-        {#if remote.step === "browse" && remote.target !== null}
-          On {machineName(remote.target)}
+        {#if remote.step === "pick"}
+          Project on another machine
+        {:else if remote.step === "place"}
+          Where to put it
         {:else}
-          Open a project on another machine
+          On {remote.target === null ? `this ${thisKind()}` : machineName(remote.target)}
         {/if}
       </h2>
       <SheetClose onclick={closeRemote} testid="remote-close" />
     </header>
 
     <div class="s-sheet-body">
+      {#if remote.step === "browse" && options.length > 1}
+        <div class="s-seg" role="radiogroup" aria-label="Project" data-testid="project-choices">
+          {#each options as option (option.id)}
+            <button
+              role="radio"
+              aria-checked={remote.choice === option.id}
+              class:on={remote.choice === option.id}
+              disabled={remote.busy || updating}
+              onclick={() => switchChoice(option.id)}
+              data-testid="project-choice-{option.id}">{option.label}</button
+            >
+          {/each}
+        </div>
+      {/if}
       {#if remote.step === "pick"}
         {#if relay.machines.length > 0}
           <p class="s-say">
-            The machines in your Chord account that let others open them. Pick one, then a folder on it.
+            The machines in your Chord account that let others open them. Pick one, then open a folder or make a new one.
           </p>
           <div class="s-card s-opts" role="listbox" aria-label="Machines" data-testid="relay-machines">
             {#each relay.machines as machine (machine.device)}
@@ -212,6 +288,66 @@
             </div>
           {/if}
         {/if}
+      {:else if remote.step === "browse" && remote.choice === "new"}
+        {#if !remote.canCreate && remote.target !== null}
+          {@const name = machineName(remote.target)}
+          <p class="s-say" data-testid="project-update">
+            {#if update}
+              {update}
+            {:else}
+              {name} has Chord {remote.version}, which can't create projects yet.
+              {#if isDesktop(remote.device, remote.target)}
+                Update Chord on {name}, then pick it again.
+              {:else}
+                Updating it stops what runs there.
+              {/if}
+            {/if}
+          </p>
+          <div class="s-sheet-foot">
+            {#if !isDesktop(remote.device, remote.target) && !update}
+              <button class="s-btn pri" disabled={updating} onclick={updateThere} data-testid="project-update-there">
+                {updating ? "Updating…" : "Update Chord there"}
+              </button>
+            {:else}
+              <button class="s-btn pri" bind:this={pickAgain} onclick={backToMachines} data-testid="project-machines">
+                Back to machines
+              </button>
+            {/if}
+          </div>
+        {:else}
+          <form onsubmit={(e) => { e.preventDefault(); void make(); }}>
+            <div class="s-card">
+              <label class="s-row">
+                <span class="s-name">Name</span>
+                <span class="s-ctl">
+                  <input class="s-field" bind:this={nameField} value={remote.name}
+                    oninput={(e) => editName(e.currentTarget.value)} readonly={remote.busy}
+                    placeholder="my-project" autocomplete="off" spellcheck="false" data-testid="project-name" />
+                </span>
+              </label>
+              <div class="s-row">
+                <span class="s-name">In</span>
+                <span class="s-ctl place">
+                  <span class="s-mono" title={pathOn(remote.place)} data-testid="project-place">{shorten(pathOn(remote.place)) || "~"}</span>
+                  <button type="button" class="s-btn" disabled={remote.busy} onclick={change} data-testid="project-change">Change…</button>
+                </span>
+              </div>
+            </div>
+            {#if remote.error !== null}
+              <p class="error" role="alert" data-testid="remote-error">{remote.error}</p>
+            {:else if remote.taken !== null}
+              <p class="error" role="alert" data-testid="project-taken">There is already a folder called {remote.name} there.</p>
+            {/if}
+            <div class="s-sheet-foot">
+              {#if remote.taken !== null}
+                <button type="button" class="s-btn ground" disabled={remote.busy} onclick={() => choose(remote.taken!)} data-testid="project-open-existing">Open it</button>
+              {/if}
+              <button class="s-btn pri" type="submit" disabled={!remote.name.trim() || remote.busy || remote.taken !== null} data-testid="project-create">
+                {creating ? "Creating…" : "Create and open"}
+              </button>
+            </div>
+          </form>
+        {/if}
       {:else if remote.listing !== null}
         <p class="path" data-testid="remote-path">{pathOn(remote.listing.path)}</p>
         <!-- No folder is ever chosen, so none says it is not, which a
@@ -233,13 +369,16 @@
           {/each}
         </div>
         <div class="s-sheet-foot">
+          {#if remote.step === "place"}
+            <button class="s-btn ground back" disabled={remote.busy} onclick={() => usePlace()} data-testid="project-back">Back</button>
+          {/if}
           <button
             class="s-btn pri"
-            onclick={() => choose(remote.listing!.path)}
+            onclick={() => remote.step === "place" ? usePlace(remote.listing!.path) : choose(remote.listing!.path)}
             disabled={remote.busy}
             data-testid="remote-open"
           >
-            Open this folder
+            {remote.step === "place" ? "Use this folder" : "Open this folder"}
           </button>
         </div>
       {/if}
@@ -252,7 +391,7 @@
           </p>
           <UpdateCommand commands={updateCommands(tooOld.host)} />
         </div>
-      {:else if remote.error !== null}
+      {:else if remote.error !== null && !nameField}
         <p class="error" data-testid="remote-error">{remote.error}</p>
       {/if}
     </div>
@@ -262,6 +401,36 @@
 <style>
   .dialog {
     width: min(520px, calc(100vw - 48px));
+  }
+
+  .s-seg {
+    align-self: flex-start;
+  }
+
+  form {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .s-field {
+    width: 240px;
+    max-width: 100%;
+  }
+
+  .place {
+    flex-wrap: nowrap;
+  }
+
+  .s-mono {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .back {
+    margin-right: auto;
   }
 
   .none {
@@ -296,7 +465,7 @@
     display: flex;
     flex: none;
     flex-direction: column;
-    max-height: 40vh;
+    max-height: min(300px, 40vh);
     padding: 4px;
     overflow-y: auto;
     scrollbar-width: thin;
@@ -382,6 +551,7 @@
   }
 
   .error {
+    overflow-wrap: anywhere;
     margin: 0;
     font-size: 12.5px;
     line-height: 1.5;

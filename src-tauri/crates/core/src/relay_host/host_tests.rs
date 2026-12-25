@@ -12,7 +12,8 @@ use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::relay::{sign_here, Here, ProtocolRange};
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
-    here_flags, CloseReason, DeviceList, FrameHeader, FrameKind, Id, RemovalHead, Topic, NO_SESSION,
+    here_flags, CloseReason, DeviceList, FrameHeader, FrameKind, Id, Platform, RemovalHead, Topic,
+    NO_SESSION,
 };
 use crate::account_crypto::AccountSigningKey;
 use crate::relay::records::{Incoming, Outgoing};
@@ -61,6 +62,58 @@ fn world() -> World {
     }
 }
 
+#[test]
+fn create_project_checks_the_hosts_list_even_when_the_greeting_claims_a_computer() {
+    use crate::caller::{from_device, By, RelayDevice};
+    use serde_json::json;
+
+    crate::scratch::isolate();
+    let dir = crate::scratch::Scratch::new("relay-create");
+    let core = crate::Core::new(std::sync::Arc::new(
+        crate::events::testing::Recorder::default(),
+    ));
+    let ask = ask(1);
+    let client = machine(0xc1, &ask);
+    let mut list = listed(&[&client]);
+    for (name, platform) in [
+        ("missing", None),
+        ("unknown", Some(Platform::Unknown)),
+        ("phone", Some(Platform::Ios)),
+        ("android", Some(Platform::Android)),
+        ("computer", Some(Platform::Macos)),
+    ] {
+        let id = if let Some(platform) = platform {
+            list.devices[0].platform = platform;
+            client.id
+        } else {
+            id(0x11)
+        };
+        let peers = peers(&ask, &list, RemovalLog::default());
+        let device = RelayDevice {
+            id,
+            platform: peers.platform(&id),
+        };
+        let result = from_device(Some(device), || {
+            crate::protocol::dispatch_by(
+                &core,
+                "create_project",
+                json!({"path":dir.path(),"name":name}),
+                Some(By::from_hello(
+                    &json!({"client":"desktop","platform":"macos"}),
+                )),
+                |_| Box::new(|_| true),
+            )
+        });
+        if name == "computer" {
+            result.unwrap();
+            assert!(dir.join(name).is_dir());
+        } else {
+            assert!(result.unwrap_err().contains("Only a computer"));
+            assert!(!dir.join(name).try_exists().unwrap());
+        }
+    }
+}
+
 /// The client's `open` to the host, with what it finishes the handshake
 /// with.
 fn opening(client: &Machine, host: &Machine, session: Id, t0: Instant) -> (Opening, Vec<u8>) {
@@ -86,7 +139,10 @@ fn opened(world: &mut World, session: Id) -> Session {
     let topic = to_host(&world.client, &world.host_machine);
     let out = world.host.heard(&topic, &frame, world.t0, UNIX);
     assert!(out.contains(&Out::Attach {
-        peer: world.client.id,
+        peer: crate::caller::RelayDevice {
+            id: world.client.id,
+            platform: Some(Platform::Linux)
+        },
         session
     }));
     let sent = published(&out);

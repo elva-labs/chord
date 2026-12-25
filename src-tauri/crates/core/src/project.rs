@@ -59,6 +59,90 @@ pub struct ProjectInfo {
     pub identity_why: Option<IdentityWhy>,
 }
 
+/// Only an existing directory can be offered for opening instead.
+#[derive(Debug, Serialize)]
+pub struct Created {
+    pub path: String,
+    pub taken: bool,
+}
+
+#[cfg(any(windows, test))]
+fn invalid_windows_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    name.ends_with([' ', '.'])
+        || name.contains(['<', '>', ':', '"', '|', '?', '*'])
+        || matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+}
+
+impl crate::Core {
+    /// An empty place means this machine's home. A single mkdir claims the
+    /// name, even when a dangling link occupies it.
+    pub fn create_project(&self, path: &str, name: &str) -> Result<Created, String> {
+        if name.trim().is_empty() {
+            return Err("Enter a folder name.".into());
+        }
+        if matches!(name, "." | "..") || name.contains(['/', '\\']) {
+            return Err("A folder name can't contain / or \\, or be . or ..".into());
+        }
+        if name.chars().any(char::is_control) {
+            return Err("A folder name can't contain control characters.".into());
+        }
+        #[cfg(windows)]
+        if invalid_windows_name(name) {
+            return Err("Windows does not allow that folder name.".into());
+        }
+        let parent = if path.is_empty() {
+            self.home().ok_or("This computer has no home folder.")?
+        } else {
+            Path::new(path)
+        };
+        let folder = parent.join(name);
+        let path = folder
+            .to_str()
+            .ok_or("The folder path is not valid text.")?
+            .to_owned();
+        let taken = match std::fs::create_dir(&folder) {
+            Ok(()) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !folder.symlink_metadata().is_ok_and(|entry| entry.is_dir()) {
+                    return Err(format!("The name {name} is already taken."));
+                }
+                true
+            }
+            Err(e) => {
+                let place = parent.display();
+                return Err(match e.kind() {
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+                        format!("Can't find the folder {place}. Choose another place.")
+                    }
+                    std::io::ErrorKind::PermissionDenied => {
+                        format!("You don't have permission to create folders in {place}.")
+                    }
+                    _ => format!("Couldn't create {name} in {place}. Try another name or place."),
+                });
+            }
+        };
+        Ok(Created { path, taken })
+    }
+}
+
 pub fn describe(path: &Path) -> Result<ProjectInfo, String> {
     if !path.is_dir() {
         return Err(format!("{} is not a directory", path.display()));
@@ -580,6 +664,18 @@ fn project_name(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn windows_project_names() {
+        for name in [
+            "aux", "CON.txt", "nul .txt", "LPT¹", "com9.log", "x.", "x ", "a:b", "*",
+        ] {
+            assert!(invalid_windows_name(name), "{name}");
+        }
+        for name in ["company", "com10", "auxiliary", ".config"] {
+            assert!(!invalid_windows_name(name), "{name}");
+        }
+    }
 
     fn temp(name: &str) -> Scratch {
         Scratch::new(name)

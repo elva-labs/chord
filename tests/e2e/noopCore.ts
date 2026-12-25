@@ -329,6 +329,7 @@ export const noopCore = (): Core => {
     menuKeys: nothing,
     menuEnabled: nothing,
     menuText: nothing,
+    createProject: nothing,
     remoteDirs: nothing,
     relayMachines: (async () => ({ relay: { state: "signed_out" }, machines: [] })) as never,
     relayLook: nothing,

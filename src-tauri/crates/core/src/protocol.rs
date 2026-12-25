@@ -76,6 +76,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
     let ours = [PROTOCOL_OLDEST, PROTOCOL];
     let can = vec![
         chord_link::protocol::FRAME_REPAIR,
+        chord_link::protocol::CREATE_PROJECT,
         HISTORY_BY_ACCOUNT,
         HISTORY_PARTS,
         chord_link::protocol::PHONE_COMPOSER,
@@ -1141,6 +1142,12 @@ struct ResizeParams {
 }
 
 #[derive(Deserialize)]
+struct CreateProjectParams {
+    path: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
 struct DirsParams {
     #[serde(default)]
     path: String,
@@ -2044,6 +2051,11 @@ fn run(
             let p: PluginStartSettledParams = parse(params)?;
             core.plugin_start_settled(&p.request, p.started)?;
             Ok(Value::Null)
+        }
+        "create_project" => {
+            crate::caller::computer_only(method)?;
+            let p: CreateProjectParams = parse(params)?;
+            value(core.create_project(&p.path, &p.name)?)
         }
         "list_dirs" => {
             let p: DirsParams = parse(params)?;
@@ -4568,6 +4580,58 @@ mod tests {
         )
         .expect_err("a take names its pack");
         assert!(missing.contains("bad parameters"), "{missing}");
+    }
+
+    #[test]
+    fn create_project_is_advertised_but_not_callable_by_the_phone() {
+        let hello = dispatch(
+            &core(),
+            "hello",
+            json!({"protocol":[PROTOCOL_OLDEST, PROTOCOL]}),
+            no_output,
+        )
+        .unwrap();
+        assert!(can(&hello, chord_link::protocol::CREATE_PROJECT));
+        assert!(!PHONE_METHODS.contains(&"create_project"));
+    }
+
+    #[test]
+    fn create_project_claims_one_new_empty_folder() {
+        let dir = Scratch::new("new-project");
+        let core = core();
+        let create = |name: &str| {
+            dispatch(
+                &core,
+                "create_project",
+                json!({"path":dir.path(),"name":name}),
+                no_output,
+            )
+        };
+        for name in ["", " ", ".", "..", "a/b", "a\\b", "a\tb", "a\u{85}"] {
+            assert!(create(name).is_err(), "{name:?}");
+        }
+        let path = dir.join("shop");
+        assert!(core
+            .create_project(path.to_str().unwrap(), "nested")
+            .is_err());
+        assert_eq!(create("shop").unwrap(), json!({"path":path,"taken":false}));
+        assert_eq!(path.read_dir().unwrap().count(), 0);
+        std::fs::write(path.join("keep"), "original").unwrap();
+        assert_eq!(create("shop").unwrap(), json!({"path":path,"taken":true}));
+        assert_eq!(
+            std::fs::read_to_string(path.join("keep")).unwrap(),
+            "original"
+        );
+        std::fs::write(dir.join("file"), "text").unwrap();
+        assert!(create("file").unwrap_err().contains("taken"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&path, dir.join("link")).unwrap();
+            symlink(dir.join("missing"), dir.join("broken")).unwrap();
+            assert!(create("link").is_err());
+            assert!(create("broken").is_err());
+        }
     }
 
     #[test]

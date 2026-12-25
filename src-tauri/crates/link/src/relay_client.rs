@@ -324,7 +324,7 @@ impl<H: Hosts> RelayClient<H> {
         }
         match self.machines.device(machine) {
             Some(device) => Ok(device),
-            None => Err("this machine is not one this app has opened through your account; open it again from Open a project on another machine".into()),
+            None => Err("this machine is not one this app has opened through your account; open it again from Project on another machine".into()),
         }
     }
 

@@ -5,19 +5,25 @@
  * of the account's machines, reached through the relay. The core routes
  * everything by it. A host is what comes before the path.
  *
- * The dialog lists the account's machines that the relay reaches. One is
- * picked, its folders are browsed, and one is opened like any other.
+ * The dialog opens an existing folder on another machine or makes a new
+ * one here or there. Paths in the form keep their machine throughout.
  */
 
 import { core, type RemoteDirs } from "$lib/core";
 import { lookAgain, readRelay, relayName } from "$lib/relay.svelte";
 import { ensureSessionStore } from "$lib/sessionStore";
-import { CHORD, SSH, isFromSsh } from "$lib/remotePath";
-import { openPath } from "$lib/workspace.svelte";
+import { CHORD, SSH, folderAbove, hostOf, isFromSsh } from "$lib/remotePath";
+import { sortProjects } from "$lib/projects.svelte";
+import { openPath, workspace } from "$lib/workspace.svelte";
 
 export { asSeenFrom, besideProject, CHORD, hostOf, isFromSsh, isRemote, parentOf, pathOn } from "$lib/remotePath";
 
-export type Step = "pick" | "browse";
+export type Step = "pick" | "browse" | "place";
+export const choices = [
+  { id: "open", label: "Open a folder", local: false },
+  { id: "new", label: "New project", local: true },
+] as const;
+export type Choice = (typeof choices)[number]["id"];
 
 export const remote = $state({
   open: false,
@@ -25,6 +31,13 @@ export const remote = $state({
   /** The host the connection is open to, once it is. */
   target: null as string | null,
   listing: null as RemoteDirs | null,
+  choice: "open" as Choice,
+  device: "",
+  version: "",
+  canCreate: false,
+  place: "",
+  name: "",
+  taken: null as string | null,
   busy: false,
   error: null as string | null,
 });
@@ -36,10 +49,21 @@ export function machineName(host: string): string {
   return relayName(host.slice(CHORD.length)) ?? "another machine";
 }
 
+// Answers to a closed dialog must not change the next one.
+let generation = 0;
+
 function reset() {
+  generation++;
   remote.step = "pick";
+  remote.choice = "open";
   remote.target = null;
+  remote.device = "";
+  remote.version = "";
+  remote.canCreate = false;
   remote.listing = null;
+  remote.place = "";
+  remote.name = "";
+  remote.taken = null;
   remote.busy = false;
   remote.error = null;
 }
@@ -51,50 +75,138 @@ export function openRemote() {
   void readRelay();
 }
 
-/** One of the account's machines, by its device: opened through the
-    relay, then its folders. */
-export async function openMachine(device: string) {
+/** The most recently used project on this machine, beside its siblings.
+    The home path is empty here and qualified on another machine. */
+function startingPlace(host: string | null, home: string): string {
+  const paths = workspace.open.map(({ path }) => path).filter((path) => hostOf(path) === host);
+  const latest = sortProjects(paths, "used")[0];
+  return latest ? folderAbove(latest) ?? home : home;
+}
+
+export function openNewProject() {
+  reset();
+  remote.step = "browse";
+  remote.choice = "new";
+  remote.canCreate = true;
+  remote.place = startingPlace(null, "");
+  remote.open = true;
+}
+
+async function request<T>(work: () => Promise<T>, accept: (result: T) => void | Promise<void>) {
+  if (remote.busy) return;
+  const current = generation;
   remote.busy = true;
   remote.error = null;
   try {
+    const result = await work();
+    if (generation !== current) return;
+    // The first row must be enabled when the new listing takes focus.
+    remote.busy = false;
+    await accept(result);
+  } catch (error) {
+    if (generation !== current) return;
+    remote.busy = false;
+    remote.error = String(error).replace(/^Error: /, "");
+    if (remote.target && remote.choice === "new" && remote.error.startsWith("no such method")) {
+      remote.canCreate = false;
+      remote.error = null;
+    }
+  }
+}
+
+export function openMachine(device: string) {
+  return request(async () => {
     const opened = await core().relayOpen(device);
-    remote.target = opened.host;
     void ensureSessionStore(`${opened.host}/`);
     void readRelay();
-    await browse("");
-  } catch (error) {
-    remote.error = String(error);
-  } finally {
-    remote.busy = false;
-  }
+    const listing = await core().remoteDirs(opened.host, "");
+    return { opened, listing };
+  }, ({ opened, listing }) => {
+    remote.target = opened.host;
+    remote.device = device;
+    remote.version = opened.version;
+    remote.canCreate = opened.canCreateProject;
+    remote.listing = listing;
+    remote.place = startingPlace(opened.host, listing.path);
+    remote.step = "browse";
+  });
 }
 
 export function closeRemote() {
+  generation++;
+  remote.busy = false;
   remote.open = false;
 }
 
-/** Lists a directory on the machine; "" is its home. */
-export async function browse(path: string) {
-  if (remote.target === null) return;
-  remote.busy = true;
+export function switchChoice(choice: Choice) {
+  if (remote.busy) return;
+  remote.choice = choice;
   remote.error = null;
-  try {
-    remote.listing = await core().remoteDirs(remote.target, path);
-    remote.step = "browse";
-  } catch (error) {
-    remote.error = String(error);
-  } finally {
-    remote.busy = false;
-  }
+  remote.taken = null;
 }
 
-/** Opens a folder on the machine as a project, like any other. */
+export function editName(name: string) {
+  remote.name = name;
+  remote.taken = null;
+  remote.error = null;
+}
+
+export function browse(path: string) {
+  const host = remote.target;
+  if (host === null) return;
+  return request(() => core().remoteDirs(host, path), (listing) => {
+    remote.listing = listing;
+  });
+}
+
+export function changePlace() {
+  const host = remote.target;
+  if (host === null) {
+    return request(() => core().pickProject(remote.place), (place) => {
+      if (place !== null) usePlace(place);
+    });
+  }
+  const place = remote.place;
+  const current = generation;
+  return request(async () => {
+    try {
+      return { listing: await core().remoteDirs(host, place), error: null };
+    } catch (error) {
+      if (current !== generation || !place) throw error;
+      const listing = await core().remoteDirs(host, "");
+      return { listing, error: "Can't open that folder. It may have moved or been deleted. Showing the home folder." };
+    }
+  }, ({ listing, error }) => {
+    remote.error = error;
+    remote.listing = listing;
+    remote.step = "place";
+  });
+}
+
+export function usePlace(path?: string) {
+  if (path !== undefined) {
+    remote.place = path;
+    remote.taken = null;
+  }
+  remote.error = null;
+  remote.step = "browse";
+}
+
+export function createProject() {
+  const name = remote.name.trim();
+  if (remote.busy || !remote.canCreate || !name || remote.taken !== null) return;
+  remote.name = name;
+  return request(() => core().createProject(remote.place, name), async ({ path, taken }) => {
+    if (taken) remote.taken = path;
+    else await choose(path);
+  });
+}
+
 export async function choose(path: string) {
   closeRemote();
   await openPath(path);
 }
 
-/** Test seam. */
 export function resetRemote() {
   reset();
   remote.open = false;

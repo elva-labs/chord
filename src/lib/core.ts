@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { downloadDir, join } from "@tauri-apps/api/path";
+import { downloadDir, homeDir, join } from "@tauri-apps/api/path";
 import { Image } from "@tauri-apps/api/image";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeImage, writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -204,11 +204,14 @@ const tauriCore: Core = {
   aboutOpen: () => invoke("about_open"),
   aboutInfo: () => invoke<AboutInfo>("about_info"),
 
-  async pickProject() {
+  createProject: (path, name) => invoke<{ path: string; taken: boolean }>("create_project", { path, name }),
+
+  async pickProject(place) {
     const chosen = await openDialog({
       directory: true,
       multiple: false,
-      title: "Open project",
+      title: place === undefined ? "Open project" : "Where to put it",
+      defaultPath: place === "" ? await homeDir() : place,
     });
     return typeof chosen === "string" ? chosen : null;
   },
@@ -905,7 +908,7 @@ const tauriCore: Core = {
   remoteDirs: (host, path) => invoke<RemoteDirs>("remote_dirs", { host, path }),
   relayMachines: () => invoke<RelayMachines>("relay_machines"),
   relayLook: () => invoke<void>("relay_look"),
-  relayOpen: (device) => invoke<{ host: string; version: string }>("relay_open", { device }),
+  relayOpen: (device) => invoke<{ host: string; version: string; canCreateProject: boolean }>("relay_open", { device }),
   relayUpdate: (device) => invoke<{ updated?: string; current?: string; desktop?: true }>("relay_update", { device }),
   async onRelayChanged(handler) {
     return listen("relay_changed", () => handler());
@@ -1785,6 +1788,9 @@ const detachedCore: Core = {
   async menuKeys() {},
   async menuEnabled() {},
   async menuText() {},
+  async createProject() {
+    throw new Error("no core to create a project with");
+  },
   async remoteDirs() {
     throw new Error("no core to reach a machine with");
   },

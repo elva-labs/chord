@@ -51,7 +51,7 @@ import { machineBack } from "$lib/secrets.svelte";
 import { goOnInTerminal, goOnWithTurn, turnDone, turnGoesOn, type Going } from "$lib/cutTurn.svelte";
 import { adoptFrom } from "$lib/clients.svelte";
 import { othersNamed, othersOn } from "$lib/computers.svelte";
-import { machines, restartingOn, stateOf, type MachineState, type Restarting } from "$lib/machines.svelte";
+import { learnDesktop, machines, restartingOn, stateOf, type MachineState, type Restarting } from "$lib/machines.svelte";
 
 /** A machine whose connection is not up. One that is up has none. */
 export type Standing =
@@ -678,7 +678,15 @@ function restartsFor(host: string, to: string, stopping: ReturnType<typeof stopp
   }, RESTART_HOLD);
 }
 
-/** A machine is asked to update itself from Settings, which restarts it on
+export async function updateMachine(device: string, host: string | null) {
+  const updated = host === null ? null : updatingThere(host);
+  const said = await core().relayUpdate(device);
+  if (said.desktop) learnDesktop(device, true);
+  if (said.updated !== undefined) updated?.(said.updated);
+  return said;
+}
+
+/** A machine is asked to update itself, which restarts it on
     the build it puts in place: what that stops is counted now, and what is
     answered is called with that build once the machine says it. */
 export function updatingThere(host: string): (to: string) => void {

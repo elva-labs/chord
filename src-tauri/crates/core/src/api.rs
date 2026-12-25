@@ -6704,12 +6704,21 @@ impl Core {
     /// machine you cannot see.
     pub fn list_dirs(&self, path: &str) -> Result<Vec<DirEntry>, String> {
         let base = if path.is_empty() {
-            self.home.clone().ok_or("no home directory")?
+            self.home
+                .clone()
+                .ok_or("This computer has no home folder.")?
         } else {
             PathBuf::from(path)
         };
-        let entries = std::fs::read_dir(&base)
-            .map_err(|e| format!("could not read {}: {e}", base.display()))?;
+        let entries = std::fs::read_dir(&base).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+                format!("Can't find the folder {}.", base.display())
+            }
+            std::io::ErrorKind::PermissionDenied => {
+                format!("You don't have permission to open {}.", base.display())
+            }
+            _ => format!("Couldn't open {}.", base.display()),
+        })?;
         let mut dirs: Vec<DirEntry> = entries
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))

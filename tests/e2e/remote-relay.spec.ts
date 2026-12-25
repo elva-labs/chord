@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { dropped, installFakeCore, remoteCalls, startNew, tellRemote } from "./fake";
 
 /**
- * The account's machines the relay reaches, in the "Open a project on
+ * The account's machines the relay reaches, in the "Project on
  * another machine" dialog. The fake core lists what a test puts in
  * `fake.relay`; with nothing there the relay is off for the account, as
  * it is in production.
@@ -35,7 +35,7 @@ async function open(page: Page, relay: unknown) {
 test.describe("opening one of the account's machines", () => {
   test("says why it lists none while the relay is off", async ({ page }) => {
     await open(page, null);
-    await expect(page.getByTestId("remote").locator("h2")).toHaveText("Open a project on another machine");
+    await expect(page.getByTestId("remote").locator("h2")).toHaveText("Project on another machine");
     await expect(page.getByTestId("relay-machines")).toHaveCount(0);
     await expect(page.getByTestId("remote-none")).toHaveText("Opening machines through the account is not on for your account yet.");
     await expect(page.getByTestId("remote")).toBeFocused();

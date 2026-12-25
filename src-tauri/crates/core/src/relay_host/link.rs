@@ -48,7 +48,7 @@ impl<E: Send + 'static> Link<E> {
 
     /// Joins a client of the hub for a session just accepted, which `peer`
     /// opened.
-    pub(crate) fn attach(&mut self, session: Id, peer: Id) {
+    pub(crate) fn attach(&mut self, session: Id, peer: crate::caller::RelayDevice) {
         let (lines, from) = mpsc::channel();
         self.clients.insert(session, lines);
         self.fresh.insert(session);
@@ -60,7 +60,7 @@ impl<E: Send + 'static> Link<E> {
         });
         let served = Arc::clone(&self.served);
         thread::spawn(move || {
-            let (reader, device) = (Lines::new(from), Some(peer.to_string()));
+            let (reader, device) = (Lines::new(from), Some(peer));
             if let Some(client) = served.client_of(reader, Box::new(writer), Some(closer), device) {
                 served.hub.leave(client);
             }

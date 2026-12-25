@@ -12,7 +12,7 @@ import {
   selectedEntry,
   setView,
 } from "$lib/files.svelte";
-import { hostOf, openRemote } from "$lib/remote.svelte";
+import { hostOf, openNewProject, openRemote } from "$lib/remote.svelte";
 import {
   focusPane,
   layout,
@@ -157,6 +157,7 @@ export type CommandId =
   | "newHere"
   | "newOther"
   | "open"
+  | "newProject"
   | "remote"
   | "goBack"
   | "fork"
@@ -477,7 +478,8 @@ const COMMAND_LABELS = {
   wrapOff: "Turn word wrap off",
   collapseFolders: "Collapse all folders",
   open: "Open project",
-  remote: "Open a project on another machine",
+  newProject: "New project",
+  remote: "Project on another machine",
   setup: "Check setup",
   welcome: "Show welcome",
 };
@@ -751,6 +753,7 @@ export function commandItems(query: string): PaletteItem[] {
     // Each secret the session on screen holds, forgotten on its own.
     ...forgetCommands(),
     command("open", COMMAND_LABELS.open),
+    command("newProject", COMMAND_LABELS.newProject),
     command("remote", COMMAND_LABELS.remote),
     command("setup", COMMAND_LABELS.setup),
     command("welcome", COMMAND_LABELS.welcome),
@@ -1656,6 +1659,8 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
         }
         case "open":
           return { type: "close", then: () => void pick() };
+        case "newProject":
+          return { type: "close", then: openNewProject };
         case "remote":
           return { type: "close", then: () => void openRemote() };
         case "preview":
