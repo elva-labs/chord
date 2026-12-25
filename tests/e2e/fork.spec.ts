@@ -165,6 +165,8 @@ test.describe("forking a conversation", () => {
   test("the palette forks the session in front", async ({ page }) => {
     await open(page);
     await talk(page);
+    await page.getByTestId("project-fold").click();
+    await expect(rows(page)).toHaveCount(0);
     await page.keyboard.press(`${MOD}+Shift+P`);
     await page.keyboard.type("fork");
     const row = page.getByTestId("palette-row").filter({ hasText: "Fork this conversation" });

@@ -26,7 +26,7 @@ import {
   type Session,
 } from "$lib/sessions.svelte";
 import { closeProject as closeShells } from "$lib/terminals.svelte";
-import { drawnIn, file, forgetProject, isActive, revealSession, sortProjects, touch } from "$lib/projects.svelte";
+import { drawnIn, file, foldProjects, forgetProject, isActive, revealSession, sortProjects, touch } from "$lib/projects.svelte";
 import {
   closeFolder,
   folderShown,
@@ -401,13 +401,20 @@ export function goTo(key: string): boolean {
   if (session.project !== workspace.active) activate(session.project);
   select(key);
   if (isChatsFolder(session.project)) quickChats.key = key;
+  revealPickedSession(session);
+  return true;
+}
+
+/** A hosted session keeps its card under the project showing it. Cycling
+    reveals the same row as a direct pick without changing project order. */
+export function revealPickedSession(session: Session, markUsed = true) {
   const host = isHosted(session.project) ? projectShowing(session.token) : null;
-  if (host === null) revealSession(session);
+  if (host === null) revealSession(session, markUsed);
   else {
-    touch(host);
+    if (markUsed) touch(host);
+    else foldProjects([host], false);
     if (elsewhereFor(host).some(one => one.token === session.token)) setElsewhereFold(host, true);
   }
-  return true;
 }
 
 /** Restores what was behind a chat before it opened in the middle. */

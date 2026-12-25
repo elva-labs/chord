@@ -51,7 +51,7 @@ const heldSession: SessionHereRow = {
   terminal: false, waits: null, effort: null, profile: null, readsOnly: false,
 };
 
-async function tellOverview(page: Page) {
+async function tellOverview(page: Page, other = think) {
   await page.evaluate(
     (overview) => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview(overview),
     {
@@ -61,7 +61,7 @@ async function tellOverview(page: Page) {
       sync: { state: "running" },
       lastSynced: Date.now(),
       projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-      elsewhere: [relayOn, think],
+      elsewhere: [relayOn, other],
     },
   );
 }
@@ -463,4 +463,23 @@ test("a hosted session opens the project and the other machines group where its 
   await page.keyboard.type("Relay frame queue limits");
   await page.locator('[data-testid="palette-row"][data-kind="session"]').filter({ hasText: "Relay frame queue limits" }).click();
   await expect(card).toBeVisible();
+});
+
+test("cycling hosted sessions reveals the project displaying their cards", async ({ page }) => {
+  const first = await setup(page, studio("online", true));
+  await page.evaluate(held => {
+    (window as unknown as StudioWindow).__heldRows!.push(held);
+  }, { ...heldSession, token: think.token, title: think.title, conversation: "conv-other" });
+  await tellOverview(page, { ...think, machineId: relayOn.machineId, machine: relayOn.machine });
+  await first.click();
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+  const second = page.getByTestId("elsewhere-row").filter({ hasText: think.title });
+  await second.click();
+  await expect(page.locator(".session.on")).toContainText(think.title);
+  await expect(page.getByTestId("project-head")).toHaveCount(1);
+  await page.getByTestId("elsewhere-fold").click();
+  await page.getByTestId("project-fold").click();
+  await page.keyboard.press("ControlOrMeta+Shift+ArrowDown");
+  await expect(first).toBeVisible();
+  await expect(page.locator(".session.on")).toContainText(relayOn.title);
 });

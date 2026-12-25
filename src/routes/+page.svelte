@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { historyDue, readQuietNext, revealSession } from "$lib/projects.svelte";
+  import { historyDue, readQuietNext } from "$lib/projects.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { cubicOut } from "svelte/easing";
   import type { Tween } from "svelte/motion";
@@ -183,7 +183,7 @@
     ownerOnScreen as shellOwner,
     terminals,
   } from "$lib/terminals.svelte";
-  import { chatClosed, goTo, hookedProjects, settleFolder, workspace } from "$lib/workspace.svelte";
+  import { chatClosed, goTo, hookedProjects, revealPickedSession, settleFolder, workspace } from "$lib/workspace.svelte";
   import {
     CONTROLS_INSET,
     DEFAULT,
@@ -1171,7 +1171,7 @@
         if (layout.focus === "terminal") cycleShell(action.direction);
         else if (cycleSession(workspace.active, action.direction)) {
           const picked = activeSession();
-          if (picked) revealSession(picked, false);
+          if (picked) revealPickedSession(picked, false);
           focusPane("agent");
         }
         break;
