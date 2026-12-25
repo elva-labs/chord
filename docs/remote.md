@@ -80,8 +80,10 @@ one shows Open a folder and New project. The [project dialog](reference/sessions
 browses and creates folders on that machine. A machine that does not
 advertise `createProject` in its greeting still opens folders. New project
 says which Chord it runs and how to update it. Updating a server stops
-what runs there. A desktop updates through its own app. Phones cannot
-create projects.
+what runs there. A desktop updates through its own app. Back to machines returns
+to the list to pick the machine again. For creation over the relay the
+host checks the device against its own verified list when the session
+opens. Only a listed Mac, Windows or Linux computer may create projects.
 
 Where there is no machine to list, the dialog says why, with a way to the
 Chord account when this app is signed out.

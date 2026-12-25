@@ -14,6 +14,7 @@
     closeRemote,
     machineName,
     openMachine,
+    openRemote,
     parentOf,
     pathOn,
     remote,
@@ -47,6 +48,14 @@
   let nameField = $state<HTMLInputElement | null>(null);
   let update = $state("");
   let updating = $state(false);
+  let creating = $state(false);
+  let pickAgain = $state<HTMLButtonElement | null>(null);
+
+  function backToMachines() {
+    update = "";
+    dialog.focus();
+    openRemote();
+  }
 
   async function updateThere() {
     remote.error = null;
@@ -66,7 +75,7 @@
   }
 
   $effect(() => {
-    nameField?.focus();
+    (nameField ?? pickAgain)?.focus();
   });
 
   async function change() {
@@ -76,7 +85,10 @@
   }
 
   async function make() {
+    if (remote.busy) return;
+    creating = true;
     await createProject();
+    creating = false;
     await tick();
     if (remote.open) nameField?.focus();
   }
@@ -84,6 +96,7 @@
   /** The keyboard goes to the first machine that can be picked, also when
       the list comes after the dialog, or to the button that signs in. */
   $effect(() => {
+    void remote.step;
     void relay.machines;
     void relay.standing.state;
     untrack(() => {
@@ -290,13 +303,17 @@
               {/if}
             {/if}
           </p>
-          {#if !isDesktop(remote.device, remote.target) && !update}
-            <div class="s-sheet-foot">
+          <div class="s-sheet-foot">
+            {#if !isDesktop(remote.device, remote.target) && !update}
               <button class="s-btn pri" disabled={updating} onclick={updateThere} data-testid="project-update-there">
                 {updating ? "Updating…" : "Update Chord there"}
               </button>
-            </div>
-          {/if}
+            {:else}
+              <button class="s-btn pri" bind:this={pickAgain} onclick={backToMachines} data-testid="project-machines">
+                Back to machines
+              </button>
+            {/if}
+          </div>
         {:else}
           <form onsubmit={(e) => { e.preventDefault(); void make(); }}>
             <div class="s-card">
@@ -325,7 +342,9 @@
               {#if remote.taken !== null}
                 <button type="button" class="s-btn ground" disabled={remote.busy} onclick={() => choose(remote.taken!)} data-testid="project-open-existing">Open it</button>
               {/if}
-              <button class="s-btn pri" type="submit" disabled={!remote.name.trim() || remote.busy || remote.taken !== null} data-testid="project-create">Create and open</button>
+              <button class="s-btn pri" type="submit" disabled={!remote.name.trim() || remote.busy || remote.taken !== null} data-testid="project-create">
+                {creating ? "Creating…" : "Create and open"}
+              </button>
             </div>
           </form>
         {/if}

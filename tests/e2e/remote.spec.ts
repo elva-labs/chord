@@ -306,10 +306,16 @@ test.describe("new projects", () => {
     await page.evaluate(() => localStorage.setItem("fake.taken", "chord://m-lab/home/ada/dev"));
     await page.getByTestId("relay-machine").click();
     await page.getByTestId("project-choice-new").click();
-    await page.getByTestId("project-name").fill("dev");
+    await page.getByTestId("project-name").fill("  dev ");
+    await page.evaluate(() => localStorage.setItem("fake.holdCreate", "yes"));
     await page.getByTestId("project-create").click();
+    await expect(page.getByTestId("project-create")).toHaveText("Creating…");
+    await expect(page.getByTestId("project-create")).toBeDisabled();
+    await page.evaluate(() => window.dispatchEvent(new Event("finish-create")));
     const error = page.getByTestId("project-taken");
     await expect(error).toHaveText("There is already a folder called dev there.");
+    await expect(page.getByTestId("project-name")).toHaveValue("dev");
+    await expect(page.getByTestId("project-create")).toHaveText("Create and open");
     await expect(page.getByTestId("project-create")).toBeDisabled();
     const existing = page.getByTestId("project-open-existing");
     expect((await error.boundingBox())!.y).toBeGreaterThan((await page.getByTestId("project-place").boundingBox())!.y);
@@ -350,6 +356,46 @@ test.describe("new projects", () => {
     await expect(page.getByTestId("project-update")).toContainText("Update Chord on lab");
     await expect(page.getByTestId("remote-error")).toHaveCount(0);
     await expect(update).toHaveCount(0);
+    await expect(page.getByTestId("project-machines")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("relay-machine")).toBeFocused();
+  });
+
+  test("returns to the machine list by keyboard after updating a server", async ({ page }) => {
+    await open(page);
+    await page.evaluate((lab) => localStorage.setItem("fake.relay", JSON.stringify(lab)), {
+      ...LAB, machines: [{ ...LAB.machines[0], canCreateProject: false }],
+    });
+    await page.getByTestId("relay-machine").click();
+    await page.getByTestId("project-choice-new").click();
+    await page.getByTestId("project-update-there").click();
+    await expect(page.getByTestId("project-update")).toContainText("Updated to Chord");
+    await expect(page.getByTestId("project-machines")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("relay-machine")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("remote-dir").first()).toBeFocused();
+  });
+
+  test("offers home when the chosen folder disappears", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("relay-machine").click();
+    await page.getByTestId("project-choice-new").click();
+    await page.getByTestId("project-name").fill("shop");
+    await page.getByTestId("project-change").click();
+    await page.getByTestId("remote-dir").first().click();
+    await page.getByTestId("remote-open").click();
+    await expect(page.getByTestId("project-place")).toHaveText("~/dev");
+    await page.evaluate(() => localStorage.setItem("fake.missingDir", "chord://m-lab/home/ada/dev"));
+    await page.getByTestId("project-change").click();
+    await expect(page.getByTestId("remote-error")).toContainText("moved or been deleted");
+    await expect(page.getByTestId("remote-path")).toHaveText("/home/ada");
+    await expect(page.getByTestId("remote-dir").first()).toBeFocused();
+    await page.getByTestId("remote-open").click();
+    await expect(page.getByTestId("project-name")).toBeFocused();
+    await expect(page.getByTestId("project-name")).toHaveValue("shop");
+    await expect(page.getByTestId("project-place")).toHaveText("~");
+    await expect(page.getByTestId("remote-error")).toHaveCount(0);
   });
 
   test("a machine without creation still opens folders", async ({ page }) => {

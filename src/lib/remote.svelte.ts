@@ -166,7 +166,18 @@ export function changePlace() {
       if (place !== null) usePlace(place);
     });
   }
-  return request(() => core().remoteDirs(host, remote.place), (listing) => {
+  const place = remote.place;
+  const current = generation;
+  return request(async () => {
+    try {
+      return { listing: await core().remoteDirs(host, place), error: null };
+    } catch (error) {
+      if (current !== generation || !place) throw error;
+      const listing = await core().remoteDirs(host, "");
+      return { listing, error: "Can't open that folder. It may have moved or been deleted. Showing the home folder." };
+    }
+  }, ({ listing, error }) => {
+    remote.error = error;
     remote.listing = listing;
     remote.step = "place";
   });
@@ -182,8 +193,10 @@ export function usePlace(path?: string) {
 }
 
 export function createProject() {
-  if (!remote.canCreate || !remote.name.trim() || remote.taken !== null) return;
-  return request(() => core().createProject(remote.place, remote.name), async ({ path, taken }) => {
+  const name = remote.name.trim();
+  if (remote.busy || !remote.canCreate || !name || remote.taken !== null) return;
+  remote.name = name;
+  return request(() => core().createProject(remote.place, name), async ({ path, taken }) => {
     if (taken) remote.taken = path;
     else await choose(path);
   });

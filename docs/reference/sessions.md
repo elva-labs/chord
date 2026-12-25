@@ -134,11 +134,13 @@ at that machine's home. The arrows move between folders and Return goes
 into one. Open this folder opens the folder shown above the list.
 
 New project uses the same form and the projects and home of that machine.
-Change… opens its folder list at the place shown in the form. Use this folder
+Change… opens its folder list at the place shown in the form. When that
+folder is gone, the list opens at home and says why. Use this folder
 sets the place and returns to Name. Back keeps the place as it was.
 
 Press Return in Name or choose Create and open to make one empty folder
-and open it as a project. Chord starts no Git repository. The name must
+and open it as a project. Chord removes spaces at the start and end of
+the name and starts no Git repository. The name must
 be a single folder name allowed on that machine. A folder already there
 is left alone. Open it opens that folder instead. A file or link with the
 same name needs a different name. Escape closes the dialog and gives the

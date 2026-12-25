@@ -1739,6 +1739,9 @@ export async function installFakeCore(
         createProject: async (place: string, name: string) => {
           const path = (place || "/home/user").replace(/\/$/, "") + "/" + name;
           remoteCalls().push(`create ${path}`);
+          if (localStorage.getItem("fake.holdCreate")) {
+            await new Promise<void>((done) => window.addEventListener("finish-create", () => done(), { once: true }));
+          }
           const error = localStorage.getItem("fake.createError");
           if (error !== null) throw new Error(error);
           if (open.includes(path) || path in projectIdentities || path === localStorage.getItem("fake.taken")) {
@@ -3335,6 +3338,7 @@ export async function installFakeCore(
           };
         })(),
         remoteDirs: async (target: string, path: string) => {
+          if (path === localStorage.getItem("fake.missingDir")) throw new Error("Missing folder");
           const base = path === "" ? `${target}/home/ada` : path;
           const names = base.endsWith("/home/ada")
             ? ["dev", "notes"]

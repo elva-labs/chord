@@ -95,15 +95,14 @@ impl crate::Core {
     /// An empty place means this machine's home. A single mkdir claims the
     /// name, even when a dangling link occupies it.
     pub fn create_project(&self, path: &str, name: &str) -> Result<Created, String> {
-        if name.trim().is_empty()
-            || matches!(name, "." | "..")
-            || name.contains(['/', '\\'])
-            || name.chars().any(char::is_control)
-        {
-            return Err(
-                "Choose a folder name without separators or control characters, other than . or .."
-                    .into(),
-            );
+        if name.trim().is_empty() {
+            return Err("Enter a folder name.".into());
+        }
+        if matches!(name, "." | "..") || name.contains(['/', '\\']) {
+            return Err("A folder name can't contain / or \\, or be . or ..".into());
+        }
+        if name.chars().any(char::is_control) {
+            return Err("A folder name can't contain control characters.".into());
         }
         #[cfg(windows)]
         if invalid_windows_name(name) {
@@ -128,10 +127,16 @@ impl crate::Core {
                 true
             }
             Err(e) => {
-                return Err(format!(
-                    "Could not create {name} in {}: {e}",
-                    parent.display()
-                ))
+                let place = parent.display();
+                return Err(match e.kind() {
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+                        format!("Can't find the folder {place}. Choose another place.")
+                    }
+                    std::io::ErrorKind::PermissionDenied => {
+                        format!("You don't have permission to create folders in {place}.")
+                    }
+                    _ => format!("Couldn't create {name} in {place}. Try another name or place."),
+                });
             }
         };
         Ok(Created { path, taken })

@@ -25,6 +25,7 @@ vi.mock("$lib/core", () => ({
     pickProject: async () => "/work",
     sessionStoreGet: async () => null,
     remoteDirs: async (host: string, path: string) => {
+      if (path.endsWith("/gone")) throw new Error("Missing");
       const base = path === "" ? `${host}/home/ada` : path;
       return { path: base, dirs: [{ name: "dev", path: `${base}/dev` }] };
     },
@@ -119,14 +120,32 @@ describe("new projects", () => {
     expect(workspace.active).toBe("chord://m-lab/srv/web");
   });
 
+  it("can pick a new place from home when the previous folder is gone", async () => {
+    openRemote();
+    await openMachine("d-lab");
+    switchChoice("new");
+    usePlace("chord://m-lab/gone");
+    editName("shop");
+    await changePlace();
+    expect(remote.step).toBe("place");
+    expect(remote.listing?.path).toBe("chord://m-lab/home/ada");
+    expect(remote.error).toContain("moved or been deleted");
+    usePlace(remote.listing!.path);
+    expect(remote.error).toBeNull();
+    expect(remote.name).toBe("shop");
+    expect(remote.place).toBe("chord://m-lab/home/ada");
+  });
+
   it("keeps the name on a change and clears a collision on edit", async () => {
     openNewProject();
     expect(remote.place).toBe("");
     await createProject();
     expect(make).not.toHaveBeenCalled();
-    editName("taken");
+    editName("  taken ");
     await changePlace();
     await createProject();
+    expect(make).toHaveBeenCalledWith("/work", "taken");
+    expect(remote.name).toBe("taken");
     expect(remote.taken).toBe("/work/taken");
     expect(workspace.open).toHaveLength(0);
     editName("new");
