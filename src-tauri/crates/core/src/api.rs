@@ -499,6 +499,10 @@ impl Overheard {
 }
 
 impl Sink for Overheard {
+    fn held(&self, changes: &crate::sessions_held::Changes, phone: &crate::sessions_held::Changes) {
+        self.inner.held(changes, phone);
+    }
+
     fn emit(&self, event: &str, payload: serde_json::Value) {
         let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
         if matches!(
@@ -5773,17 +5777,39 @@ impl Core {
         Ok(started)
     }
 
+    pub(crate) fn phone_rows<'a>(
+        &self,
+        rows: &'a [crate::sessions_held::HeldRow],
+    ) -> std::borrow::Cow<'a, [crate::sessions_held::HeldRow]> {
+        let chats = self.home().map(crate::chats::path);
+        crate::sessions_held::for_phone(
+            rows,
+            chats.as_deref(),
+            self.integrated.notifications.as_deref(),
+        )
+    }
+
     /// Tells other devices of the rows held that changed since they were
     /// last told, and the tokens of those that went. A machine with no window calls it every
     /// [`crate::sessions_held::CHECK_EVERY_MS`].
     pub fn tell_sessions_held(&self) {
         self.sessions_held.tell(
             || self.sessions_held(),
-            |changes| {
-                self.sink.emit(
-                    crate::sessions_held::SESSIONS_HELD,
-                    serde_json::json!(changes),
-                )
+            |changes, before, now| {
+                use crate::sessions_held::Changes;
+                let old = self.phone_rows(before);
+                let new = self.phone_rows(now);
+                if matches!(
+                    (&old, &new),
+                    (std::borrow::Cow::Borrowed(_), std::borrow::Cow::Borrowed(_))
+                ) {
+                    self.sink.emit(
+                        crate::sessions_held::SESSIONS_HELD,
+                        serde_json::json!(changes),
+                    );
+                } else {
+                    self.sink.held(changes, &Changes::between(&old, &new));
+                }
             },
         );
     }

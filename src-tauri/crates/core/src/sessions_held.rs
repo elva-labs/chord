@@ -305,6 +305,40 @@ pub fn reads_only_unkept(runs: &[RunHere], store: &SessionData) -> Vec<(String, 
         .collect()
 }
 
+/// A chat's children in real projects stand on their own on a phone.
+pub(crate) fn for_phone<'a>(
+    rows: &'a [HeldRow],
+    chats: Option<&std::path::Path>,
+    host: Option<&crate::notifications::Host>,
+) -> std::borrow::Cow<'a, [HeldRow]> {
+    let chat_tokens: std::collections::HashSet<_> = rows
+        .iter()
+        .filter(|row| Some(std::path::Path::new(&row.project)) == chats)
+        .map(|row| row.token.as_str())
+        .collect();
+    let is_chat =
+        |token: &str| chat_tokens.contains(token) || host.is_some_and(|h| h.was_chat(token));
+    if chat_tokens.is_empty()
+        && !rows
+            .iter()
+            .any(|row| row.starter.as_deref().is_some_and(is_chat))
+    {
+        return std::borrow::Cow::Borrowed(rows);
+    }
+    std::borrow::Cow::Owned(
+        rows.iter()
+            .filter(|row| !chat_tokens.contains(row.token.as_str()))
+            .cloned()
+            .map(|mut row| {
+                if row.starter.as_deref().is_some_and(is_chat) {
+                    row.starter = None;
+                }
+                row
+            })
+            .collect(),
+    )
+}
+
 /// What changed among the sessions held since other devices were last
 /// told: each row that is new or differs, and the tokens of the rows that
 /// went.
@@ -553,12 +587,16 @@ impl Kept {
     /// Builds the rows held with `build`, and has `send` send what changed
     /// since they were last sent, if anything did. Both run under one
     /// lock, so changes go out in the order they were found.
-    pub fn tell(&self, build: impl FnOnce() -> Vec<HeldRow>, send: impl FnOnce(&Changes)) {
+    pub fn tell(
+        &self,
+        build: impl FnOnce() -> Vec<HeldRow>,
+        send: impl FnOnce(&Changes, &[HeldRow], &[HeldRow]),
+    ) {
         let mut told = self.told.lock().expect("held lock");
         let rows = build();
         let changes = Changes::between(told.as_deref().unwrap_or_default(), &rows);
         if !changes.is_empty() {
-            send(&changes);
+            send(&changes, told.as_deref().unwrap_or_default(), &rows);
         }
         *told = Some(rows);
     }
@@ -835,7 +873,7 @@ mod tests {
         let mut sent = None;
         kept.tell(
             || kept.told_by_window().unwrap_or_default(),
-            |changes| sent = Some(changes.clone()),
+            |changes, _, _| sent = Some(changes.clone()),
         );
         sent
     }

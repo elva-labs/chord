@@ -135,8 +135,17 @@ test("rounded rails connect dots and end at each level's last child", async ({ p
   const branch = (token: string) => page.locator('[data-testid="session-branch"][data-token="' + token + '"]');
   const fold = branch("parent").getByTestId("sub-sessions-fold").first();
   await expect(page.getByTestId("session-rail-in")).toHaveCount(0);
-  await expect(page.getByTestId("session-rail-stem")).toHaveCount(0);
+  await expect(page.getByTestId("session-rail-stem")).toHaveCount(2);
+  await expect(page.getByTestId("count-on")).toHaveCount(0);
+  const elbow = branch("parent").getByTestId("count-rail").first();
+  const stem = branch("parent").getByTestId("session-rail-stem").first();
+  const [a, b, count] = await Promise.all([stem.boundingBox(), elbow.boundingBox(), fold.boundingBox()]);
+  expect(b!.x).toBe(a!.x);
+  expect(b!.y).toBe(a!.y + a!.height);
+  expect(Math.abs(b!.y + b!.height - count!.y - count!.height / 2)).toBeLessThan(1);
+  await expect(elbow).toHaveCSS("border-bottom-width", "1px");
   await fold.click();
+  await expect(page.getByTestId("count-on")).toHaveCount(1);
   await page.getByTestId("done-fold").click();
   await expect(page.getByTestId("session-rail-in")).toHaveCount(7);
   await expect(page.getByTestId("session-rail-on")).toHaveCount(6);
@@ -165,7 +174,8 @@ test("rounded rails connect dots and end at each level's last child", async ({ p
   await checkRail("parent", "kid-6", true);
   await fold.click();
   await expect(page.getByTestId("session-rail-in")).toHaveCount(0);
-  await expect(page.getByTestId("session-rail-stem")).toHaveCount(0);
+  await expect(page.getByTestId("session-rail-stem")).toHaveCount(2);
+  await expect(page.getByTestId("count-on")).toHaveCount(0);
 });
 
 /** A look with a strong background of its own, dark. */

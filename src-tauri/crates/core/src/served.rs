@@ -321,8 +321,10 @@ impl Served {
             }
             return None;
         }
+        let compact = first.method == "hello" && first.params["phoneList"] == true;
+        let phone_list = compact || device.is_some_and(crate::caller::RelayDevice::is_phone);
         let client = if first.method == "hello" {
-            match self.greet(first, writer, closer) {
+            match self.greet(first, phone_list, writer, closer) {
                 Ok(client) => client,
                 Err(refused) => {
                     // Refused: the answer says why, and nothing more is
@@ -332,11 +334,23 @@ impl Served {
                 }
             }
         } else {
-            let (client, _) = self.hub.connect(writer, closer, self.fresh_start());
+            let (client, _) = self.hub.join(
+                writer,
+                closer,
+                self.fresh_start(),
+                Hello {
+                    phone_list,
+                    ..Default::default()
+                },
+                |_| None,
+            );
             self.run(client, device, first);
             client
         };
-        for request in requests {
+        for mut request in requests {
+            if compact && request.method == "sessions_held" {
+                request.params = json!({"phoneList":true});
+            }
             self.run(client, device, request);
         }
         Some(client)
@@ -352,10 +366,10 @@ impl Served {
     fn greet(
         self: &Arc<Self>,
         hello: Request,
+        phone_list: bool,
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
     ) -> Result<ClientId, ClientId> {
-        let phone_list = hello.params["phoneList"] == true;
         let params: HelloParams = serde_json::from_value(hello.params.clone()).unwrap_or_default();
         if let Some(seconds) = params.idle_limit {
             let mut idle = self.idle.lock().expect("idle lock");
@@ -427,6 +441,7 @@ impl Served {
                 protocol,
                 who,
                 conducts: params.conducts,
+                phone_list,
             },
             |joined| {
                 let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });

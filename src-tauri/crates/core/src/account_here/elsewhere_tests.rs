@@ -408,6 +408,26 @@ fn the_window_closing_holds_no_rows_and_ends_the_turns_it_showed() {
 }
 
 #[test]
+fn sync_excludes_only_the_chat_folder() {
+    use crate::events::testing::Recorder;
+    let home = Scratch::new("sync-chats");
+    let settings = Arc::new(crate::settings::Store::new(
+        &home,
+        Arc::new(Recorder::default()),
+    ));
+    let here = super::super::AccountHere::new(&home, settings, None, Arc::new(Recorder::default()));
+    let mut chat = row("private", true);
+    chat.project = crate::chats::path(&home).to_string_lossy().into_owned();
+    let mut child = row("review", true);
+    child.project = home.join("work/chats").to_string_lossy().into_owned();
+    child.starter = Some(chat.token.clone());
+    here.sessions_here(vec![chat, child]).unwrap();
+    let slot = here.inner().slot();
+    assert_eq!(slot.held.rows.len(), 1);
+    assert_eq!(slot.held.rows[0].token, "review");
+}
+
+#[test]
 fn a_pass_that_panics_still_ends_and_keeps_what_it_read() {
     use crate::events::testing::Recorder;
     let home = Scratch::new("elsewhere-panic");

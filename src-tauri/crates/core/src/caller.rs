@@ -29,6 +29,16 @@ pub struct RelayDevice {
     pub platform: Option<Platform>,
 }
 
+impl RelayDevice {
+    pub(crate) fn is_phone(self) -> bool {
+        matches!(self.platform, Some(Platform::Android | Platform::Ios))
+    }
+}
+
+pub(crate) fn phone() -> bool {
+    DEVICE.with(|device| device.borrow().is_some_and(RelayDevice::is_phone))
+}
+
 /// Local callers have no relay device. Only listed computers may call
 /// this method over the relay.
 pub fn computer_only(method: &str) -> Result<(), String> {

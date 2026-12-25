@@ -9,9 +9,9 @@
   import Icon from "$lib/components/conversation/Icon.svelte";
   import { offers } from "../platform";
   import { covered } from "../route.svelte";
-  import { setGroup, setOrder, view, type Grouping, type Ordering } from "../sessions.svelte";
+  import { foldProjects, type ProjectGroup, setGroup, setOrder, view, type Grouping, type Ordering } from "../sessions.svelte";
 
-  let { onClose }: { onClose: () => void } = $props();
+  let { onClose, projects }: { projects: ProjectGroup[]; onClose: () => void } = $props();
 
   onMount(() => (offers().backClosesView ? covered(() => onClose()) : undefined));
 
@@ -54,6 +54,14 @@
       >{order.label}{#if view.order === order.id}<span class="tick"><Icon name="check" size={16} /></span>{/if}</button
     >
   {/each}
+  <hr />
+  {#each [true, false] as folded}
+    <button role="menuitem" data-testid={folded ? "collapse-all" : "open-all"}
+      onclick={() => {
+        foldProjects(projects, folded);
+        onClose();
+      }}>{folded ? "Collapse all" : "Open all"}</button>
+  {/each}
 </div>
 
 <style>
@@ -70,7 +78,10 @@
     top: calc(var(--inset-top) + 52px);
     right: calc(var(--inset-right) + 12px);
     z-index: 4;
-    min-width: 250px;
+    min-width: min(250px, 90vw);
+    max-width: 94vw;
+    max-height: calc(100dvh - var(--inset-top) - var(--inset-foot) - 60px);
+    overflow: auto;
     padding: 5px;
     border-radius: 10px;
     background: var(--surface);
@@ -85,7 +96,8 @@
     color: var(--ink-3);
   }
 
-  button[role="menuitemradio"] {
+  .menu button {
+    min-height: 48px;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -100,11 +112,7 @@
     text-align: left;
   }
 
-  :global(:root[data-platform="iphone"]) button[role="menuitemradio"] {
-    min-height: 44px;
-  }
-
-  button[role="menuitemradio"]:active {
+  .menu button:active {
     background: color-mix(in srgb, var(--ink) 8%, transparent);
   }
 

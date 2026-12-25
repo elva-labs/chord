@@ -121,6 +121,8 @@ impl Quiet {
 }
 
 pub(crate) struct Host {
+    chats: std::path::PathBuf,
+    chat_tokens: Mutex<std::collections::HashSet<String>>,
     pub(crate) daemon: bool,
     inventory: std::sync::OnceLock<()>,
     held: Mutex<Option<(Id, Option<EpochKeys>)>>,
@@ -160,7 +162,16 @@ impl Host {
                 "notifications.db"
             }))
             .ok()?;
+        let chat_tokens = db
+            .prepare("SELECT token FROM chat_tokens")
+            .ok()?
+            .query_map([], |row| row.get::<_, String>(0))
+            .ok()?
+            .collect::<rusqlite::Result<_>>()
+            .ok()?;
         Some(Arc::new(Self {
+            chats: crate::chats::path(home),
+            chat_tokens: Mutex::new(chat_tokens),
             daemon,
             inventory: Default::default(),
             held: Default::default(),
@@ -183,6 +194,23 @@ impl Host {
             runs: Mutex::default(),
         }))
     }
+    pub(crate) fn was_chat(&self, token: &str) -> bool {
+        self.chat_tokens.lock().unwrap().contains(token)
+    }
+
+    // Children and undelivered messages can outlive a chat and the host process.
+    fn remember_chat(&self, token: &str) -> Result<()> {
+        if self.was_chat(token) {
+            return Ok(());
+        }
+        self.db.lock().unwrap().execute(
+            "INSERT OR IGNORE INTO chat_tokens(token) VALUES (?1)",
+            [token],
+        )?;
+        self.chat_tokens.lock().unwrap().insert(token.into());
+        Ok(())
+    }
+
     pub(crate) fn choices_changed(&self) {
         if !self
             .refresh
@@ -275,6 +303,9 @@ impl Host {
         turn: Option<i64>,
         now: u64,
     ) -> Result<()> {
+        if Path::new(&wait.session.project) == self.chats {
+            return Ok(());
+        }
         let Some((project, text)) = account.wants(&wait.session.project, wait.kind) else {
             return Ok(());
         };
@@ -286,7 +317,9 @@ impl Host {
             host: account.host,
             project,
             session: token.clone(),
-            conversation: (conversation != token).then(|| conversation.to_owned()),
+            conversation: (conversation != token
+                && !self.chat_tokens.lock().unwrap().contains(conversation))
+            .then(|| conversation.to_owned()),
             turn: turn.map(|t| t as u64),
             request: turn.is_none().then(|| wait.request.clone()),
             title: clean(&wait.session.title, NOTIFICATION_TITLE_BYTES),

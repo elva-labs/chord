@@ -189,6 +189,7 @@ pub struct Hello {
     pub who: By,
     /// Whether it carries out only the calls that name it conductor.
     pub conducts: bool,
+    pub phone_list: bool,
 }
 
 /// A client that is there, by the id its hello gave: the name of its
@@ -340,6 +341,7 @@ struct Open {
 }
 
 struct Client {
+    phone_list: bool,
     queue: Arc<Queue>,
     closer: Option<Closer>,
     end_reports: Option<Closer>,
@@ -358,6 +360,7 @@ struct Client {
 }
 
 struct Logged {
+    phone: Option<Arc<str>>,
     seq: u64,
     at: Instant,
     line: Arc<str>,
@@ -837,6 +840,7 @@ impl Hub {
             protocol,
             who,
             conducts,
+            phone_list,
         } = hello;
         let queue = Arc::new(Queue::default());
         let mut state = self.lock();
@@ -847,7 +851,7 @@ impl Hub {
         self.trim(&mut state, Instant::now());
         let (replay, lines) = match after {
             None => (Replay::Fresh, Vec::new()),
-            Some(after) => match state.tail(after, conducts) {
+            Some(after) => match state.tail(after, conducts, phone_list) {
                 Some(lines) => (
                     Replay::Tail {
                         events: lines.len(),
@@ -863,6 +867,7 @@ impl Hub {
                 queue: Arc::clone(&queue),
                 closer,
                 end_reports: None,
+                phone_list,
                 protocol,
                 who,
                 conducts,
@@ -1480,7 +1485,8 @@ impl Hub {
             if !old && state.log_bytes <= self.limits.log_bytes {
                 break;
             }
-            state.log_bytes -= oldest.line.len();
+            state.log_bytes -=
+                oldest.line.len() + oldest.phone.as_ref().map_or(0, |line| line.len());
             state.log.pop_front();
         }
         // An ended pty's ring is kept while its end is in the log.
@@ -1550,7 +1556,7 @@ impl State {
     /// them; None where it does not or the number is not one given yet.
     /// One that does not conduct is not given the calls that name their
     /// conductor.
-    fn tail(&self, after: u64, conducts: bool) -> Option<Vec<Arc<str>>> {
+    fn tail(&self, after: u64, conducts: bool, phone_list: bool) -> Option<Vec<Arc<str>>> {
         let next = after.checked_add(1)?;
         if next > self.next_seq {
             return None;
@@ -1569,7 +1575,15 @@ impl State {
                 .iter()
                 .skip(skip)
                 .filter(|logged| conducts || !logged.withheld)
-                .map(|logged| Arc::clone(&logged.line))
+                .map(|logged| {
+                    Arc::clone(
+                        logged
+                            .phone
+                            .as_ref()
+                            .filter(|_| phone_list)
+                            .unwrap_or(&logged.line),
+                    )
+                })
                 .collect(),
         )
     }
@@ -1587,6 +1601,15 @@ impl Drop for Hub {
 }
 
 impl Sink for Hub {
+    fn held(&self, changes: &crate::sessions_held::Changes, phone: &crate::sessions_held::Changes) {
+        let alternate = (changes != phone).then(|| serde_json::json!(phone).to_string());
+        self.publish_with_phone(
+            crate::sessions_held::SESSIONS_HELD,
+            serde_json::json!(changes),
+            alternate,
+        );
+    }
+
     fn emit(&self, event: &str, payload: Value) {
         let payload = self.conducted(event, payload);
         self.publish(event, payload);
@@ -1596,6 +1619,11 @@ impl Sink for Hub {
 impl Hub {
     /// Numbers an event, logs it and sends it to every client.
     fn publish(&self, event: &str, payload: Value) {
+        self.publish_with_phone(event, payload, None);
+    }
+
+    /// Both views have the same sequence, including an empty phone delta.
+    fn publish_with_phone(&self, event: &str, payload: Value, phone: Option<String>) {
         let (Ok(name), Ok(body)) = (
             serde_json::to_string(event),
             serde_json::to_string(&payload),
@@ -1606,7 +1634,11 @@ impl Hub {
         let mut state = self.lock();
         let seq = state.next_seq;
         state.next_seq += 1;
-        let line: Arc<str> = format!(r#"{{"event":{name},"payload":{body},"seq":{seq}}}"#).into();
+        let encode = |body: &str| -> Arc<str> {
+            format!(r#"{{"event":{name},"payload":{body},"seq":{seq}}}"#).into()
+        };
+        let line = encode(&body);
+        let phone = phone.as_deref().map(encode);
         let withheld = CONDUCTED.contains(&event)
             && payload
                 .get("conductor")
@@ -1618,9 +1650,11 @@ impl Hub {
                 self.end_ring(&mut state, &id, seq, payload.clone());
             }
         }
-        if line.len() <= self.limits.log_bytes {
-            state.log_bytes += line.len();
+        let bytes = line.len() + phone.as_ref().map_or(0, |line| line.len());
+        if bytes <= self.limits.log_bytes {
+            state.log_bytes += bytes;
             state.log.push_back(Logged {
+                phone: phone.clone(),
                 seq,
                 at: now,
                 line: Arc::clone(&line),
@@ -1637,7 +1671,13 @@ impl Hub {
             .clients
             .iter()
             .filter(|(_, client)| client.conducts || !withheld)
-            .filter(|(_, client)| !client.queue.put(Arc::clone(&line), self.limits.queue_bytes))
+            .filter(|(_, client)| {
+                let sent = phone
+                    .as_ref()
+                    .filter(|_| client.phone_list)
+                    .unwrap_or(&line);
+                !client.queue.put(Arc::clone(sent), self.limits.queue_bytes)
+            })
             .map(|(id, _)| *id)
             .collect();
         let closers = self.cut(&mut state, &over);
@@ -2116,6 +2156,84 @@ mod tests {
     }
 
     #[test]
+    fn old_relay_phone_does_not_need_a_phone_list_flag() {
+        let home = crate::scratch::Scratch::new("old-phone");
+        let core = Core::in_home(Hub::new(Limits::default()), home.path().to_owned());
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"private", "project":crate::chats::path(home.path()), "harness":"test"
+        }))
+        .unwrap()]);
+        use crate::account_crypto::wire::Platform;
+        for platform in [Platform::Ios, Platform::Android, Platform::Linux] {
+            let device = crate::caller::RelayDevice {
+                id: [3; 16].into(),
+                platform: Some(platform),
+            };
+            let answer = crate::caller::from_device(Some(device), || {
+                crate::protocol::dispatch(&core, "sessions_held", json!({}), |_| Box::new(|_| true))
+                    .unwrap()
+            });
+            assert_eq!(
+                answer["rows"].as_array().unwrap().len(),
+                usize::from(platform == Platform::Linux)
+            );
+        }
+    }
+
+    #[test]
+    fn phone_lists_omit_chats_in_answers_updates_and_replay() {
+        let home = crate::scratch::Scratch::new("phone-held");
+        let hub = Hub::new(Limits::default());
+        let core = Core::in_home(hub.clone(), home.path().to_owned());
+        let join = |phone_list, after| {
+            let lines = Lines::default();
+            hub.join(
+                lines.writer(),
+                None,
+                after,
+                Hello {
+                    phone_list,
+                    ..Default::default()
+                },
+                |_| None,
+            );
+            lines
+        };
+        let desktop = join(false, None);
+        let phone = join(true, None);
+        let row = |token: &str, project: &std::path::Path, starter: Option<&str>| {
+            serde_json::from_value::<crate::sessions_held::HeldRow>(json!({
+                "token":token, "project":project, "harness":"test", "starter": starter
+            }))
+            .unwrap()
+        };
+        let chat = row("private", &crate::chats::path(home.path()), None);
+        let child = row("review", &home.join("work/chats"), Some("private"));
+        core.sessions_held_here(vec![chat, child.clone()]);
+        let answer =
+            crate::protocol::dispatch(&core, "sessions_held", json!({"phoneList":true}), |_| {
+                Box::new(|_| true)
+            })
+            .unwrap();
+        assert_eq!(answer["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["rows"][0]["token"], "review");
+        assert!(answer["rows"][0]["starter"].is_null());
+        core.sessions_held_here(vec![child]);
+        for lines in [phone, join(true, Some(0))] {
+            let heard = lines.until(|lines| lines.len() >= 2);
+            assert_eq!(seqs(&heard), [1, 2]);
+            assert_eq!(heard[0]["payload"]["rows"].as_array().unwrap().len(), 1);
+            assert_eq!(heard[0]["payload"]["rows"][0]["token"], "review");
+            assert!(heard[0]["payload"]["rows"][0]["starter"].is_null());
+            assert_eq!(heard[1]["payload"]["gone"], json!([]));
+            assert_eq!(heard[1]["payload"]["rows"], json!([]));
+        }
+        let heard = desktop.until(|lines| lines.len() >= 2);
+        assert_eq!(heard[0]["payload"]["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(heard[1]["payload"]["gone"], json!(["private"]));
+    }
+
+    #[test]
     fn every_client_hears_every_event_in_order_with_its_number() {
         let hub = Hub::new(Limits::default());
         let (one, two) = (Lines::default(), Lines::default());
@@ -2358,6 +2476,7 @@ mod tests {
             None,
             None,
             Hello {
+                phone_list: false,
                 protocol: 1,
                 who: named(label),
                 conducts: true,
@@ -2560,6 +2679,7 @@ mod tests {
             None,
             None,
             Hello {
+                phone_list: false,
                 protocol: 1,
                 who: named("old"),
                 conducts: false,
@@ -2600,6 +2720,7 @@ mod tests {
             None,
             Some(0),
             Hello {
+                phone_list: false,
                 protocol: 1,
                 who: named("old"),
                 conducts: false,
@@ -2672,6 +2793,7 @@ mod tests {
             None,
             Some(0),
             Hello {
+                phone_list: false,
                 protocol: 1,
                 who: named("laptop"),
                 conducts: true,
@@ -3538,6 +3660,7 @@ mod tests {
                 None,
                 None,
                 Hello {
+                    phone_list: false,
                     protocol: 1,
                     who,
                     conducts: true,

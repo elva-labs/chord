@@ -15,6 +15,9 @@ struct Kept {
     machines: HashMap<String, SavedMachine>,
     #[serde(default)]
     project_records: HashMap<String, HashMap<String, String>>,
+    /// Only the tokens are needed to recognise chats in older records.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    chats: HashMap<String, HashSet<String>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -34,19 +37,39 @@ pub struct LastRead {
     synced_projects: HashSet<String>,
 }
 
+fn take_chats(rows: &mut Vec<SessionView>) -> HashSet<String> {
+    let mut chats = HashSet::new();
+    rows.retain(|row| {
+        if super::recovery::chat_folder(&row.project) {
+            chats.insert(row.token.clone());
+            return false;
+        }
+        true
+    });
+    chats
+}
+
 impl LastRead {
     pub fn new(cache: Arc<crate::history_cache::Cache>) -> Self {
-        let kept = cache
+        let mut kept: Kept = cache
             .read(String::new(), String::new())
             .and_then(|value| serde_json::from_value(value["listed"].clone()).ok())
             .unwrap_or_default();
+        let mut dirty = false;
+        for (device, rows) in &mut kept.rows {
+            let chats = take_chats(rows);
+            if !chats.is_empty() {
+                kept.chats.entry(device.clone()).or_default().extend(chats);
+                dirty = true;
+            }
+        }
         Self {
             cache,
             kept,
             online: HashSet::new(),
             checkpoint: 0,
             authorized: None,
-            dirty: false,
+            dirty,
             project_sessions: Vec::new(),
             synced_projects: HashSet::new(),
         }
@@ -100,6 +123,8 @@ impl LastRead {
             .project_records
             .keys()
             .any(|d| !allowed.contains(d));
+        self.dirty |= self.kept.chats.keys().any(|d| !allowed.contains(d));
+        self.kept.chats.retain(|d, _| allowed.contains(d));
         self.kept.project_records.retain(|d, _| allowed.contains(d));
         self.kept.machines.retain(|d, _| allowed.contains(d));
         self.kept.rows.retain(|d, _| allowed.contains(d));
@@ -107,6 +132,10 @@ impl LastRead {
         self.dirty |=
             count != self.kept.rows.len() + self.kept.seen.len() + self.kept.machines.len();
         self.authorized = Some(allowed);
+    }
+
+    pub(super) fn chat_tokens(&self) -> impl Iterator<Item = &String> {
+        self.kept.chats.values().flatten()
     }
 
     pub fn apply(&mut self, list: &mut List) {
@@ -162,6 +191,7 @@ impl LastRead {
         // live listing removes rows that were last read.
         for machine in &mut list.machines {
             if machine.state == "closed" {
+                self.dirty |= self.kept.chats.remove(&machine.device).is_some();
                 self.dirty |= self.kept.rows.remove(&machine.device).is_some();
                 self.dirty |= self.kept.project_records.remove(&machine.device).is_some();
             }
@@ -188,13 +218,20 @@ impl LastRead {
                 machine.last_seen = machine.last_seen.max(*seen);
             }
             if machine.follows == Follows::Held {
-                let rows = list
+                let mut rows = list
                     .sessions
                     .iter()
                     .filter(|row| row.machine == machine.device)
                     .cloned()
                     .map(as_last_read)
                     .collect();
+                let chats = take_chats(&mut rows);
+                if !chats.is_empty() {
+                    let known = self.kept.chats.entry(machine.device.clone()).or_default();
+                    let before = known.len();
+                    known.extend(chats);
+                    self.dirty |= known.len() != before;
+                }
                 self.kept.rows.insert(machine.device.clone(), rows);
             } else if matches!(machine.state, "offline" | "asleep" | "looking")
                 || (machine.state == "online" && machine.follows == Follows::Connecting)
@@ -202,6 +239,18 @@ impl LastRead {
                 let Some(rows) = self.kept.rows.get(&machine.device) else {
                     continue;
                 };
+                // A held row knows when a project session stands on its own.
+                // The shared record can still name its private chat starter.
+                let roots: HashSet<_> = rows
+                    .iter()
+                    .filter(|row| row.starter.is_none())
+                    .map(|row| &row.token)
+                    .collect();
+                for row in &mut list.sessions {
+                    if row.machine == machine.device && roots.contains(&row.token) {
+                        row.starter = None;
+                    }
+                }
                 let synced: Vec<_> = list
                     .sessions
                     .iter()
@@ -212,6 +261,31 @@ impl LastRead {
                     .filter(|r| synced.iter().any(|s| s.token == r.token))
                     .map(|r| r.project.clone())
                     .collect();
+                // Keep the same fold when a held folder gives way to
+                // its synced record. Several checkouts can share an id.
+                if let Some(records) = self.kept.project_records.get(&machine.device) {
+                    let mut folders = HashMap::new();
+                    for (path, id) in records {
+                        if super::recovery::chat_folder(path) {
+                            continue;
+                        }
+                        folders
+                            .entry(id.as_str())
+                            .and_modify(|folder| *folder = None)
+                            .or_insert(Some(path));
+                    }
+                    for row in list
+                        .sessions
+                        .iter_mut()
+                        .filter(|row| row.machine == machine.device)
+                    {
+                        if let Some(Some(folder)) =
+                            row.project.strip_prefix('#').and_then(|id| folders.get(id))
+                        {
+                            row.project.clone_from(folder);
+                        }
+                    }
+                }
                 for row in rows {
                     if covered.contains(&row.project)
                         || self
@@ -320,6 +394,30 @@ mod tests {
         list.machines[0].follows = Follows::Synced;
         reopened.apply_at(&mut list, 1001);
         assert!(list.sessions.is_empty());
+        flush(&cache);
+    }
+
+    #[test]
+    fn offline_folds_keep_the_known_folder_of_a_synced_record() {
+        let folder = Scratch::new("synced-fold");
+        let cache = cache(&folder, 1);
+        let mut saved = LastRead::new(cache.clone());
+        let mut list = live();
+        let held = list.sessions[0].clone();
+        saved.project_sessions(
+            vec![(held.machine.clone(), held.token.clone(), "record".into())],
+            vec!["record".into()],
+        );
+        saved.apply_at(&mut list, 1000);
+        list.machines[0].state = "offline";
+        list.machines[0].follows = Follows::Synced;
+        list.sessions[0].project = "#record".into();
+        list.sessions[0].starter = Some("closed-chat".into());
+        list.sessions[0].held = false;
+        saved.apply_at(&mut list, 1001);
+        assert_eq!(list.sessions.len(), 1);
+        assert_eq!(list.sessions[0].project, held.project);
+        assert!(list.sessions[0].starter.is_none());
         flush(&cache);
     }
 

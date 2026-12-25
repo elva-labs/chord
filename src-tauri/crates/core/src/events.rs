@@ -12,6 +12,18 @@ pub use chord_link::protocol::Output;
 /// Named events with a JSON payload, the shape the window listens to.
 pub trait Sink: Send + Sync + 'static {
     fn emit(&self, event: &str, payload: serde_json::Value);
+
+    /// The window takes the full event. A hub can also serve a phone's view.
+    fn held(
+        &self,
+        changes: &crate::sessions_held::Changes,
+        _phone: &crate::sessions_held::Changes,
+    ) {
+        self.emit(
+            crate::sessions_held::SESSIONS_HELD,
+            serde_json::json!(changes),
+        );
+    }
 }
 
 /// Events to two sinks, each hearing all of them: on a desktop that lets
@@ -23,6 +35,11 @@ pub struct Both {
 }
 
 impl Sink for Both {
+    fn held(&self, changes: &crate::sessions_held::Changes, phone: &crate::sessions_held::Changes) {
+        self.first.held(changes, phone);
+        self.second.held(changes, phone);
+    }
+
     fn emit(&self, event: &str, payload: serde_json::Value) {
         self.first.emit(event, payload.clone());
         self.second.emit(event, payload);
