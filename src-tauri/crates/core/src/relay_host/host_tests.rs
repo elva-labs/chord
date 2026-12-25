@@ -63,7 +63,7 @@ fn world() -> World {
 }
 
 #[test]
-fn create_project_checks_the_hosts_list_even_when_the_greeting_claims_a_computer() {
+fn project_creation_and_cloning_check_the_hosts_list_even_when_the_greeting_claims_a_computer() {
     use crate::caller::{from_device, By, RelayDevice};
     use serde_json::json;
 
@@ -104,10 +104,23 @@ fn create_project_checks_the_hosts_list_even_when_the_greeting_claims_a_computer
                 |_| Box::new(|_| true),
             )
         });
+        let clone = from_device(Some(device), || {
+            crate::protocol::dispatch_by(
+                &core,
+                "clone_repository",
+                json!({"op":"parse","address":"team/demo"}),
+                Some(By::from_hello(
+                    &json!({"client":"desktop","platform":"macos"}),
+                )),
+                |_| Box::new(|_| true),
+            )
+        });
         if name == "computer" {
+            assert_eq!(clone.unwrap()["remote"], "github.com/team/demo");
             result.unwrap();
             assert!(dir.join(name).is_dir());
         } else {
+            assert!(clone.unwrap_err().contains("Only a computer"));
             assert!(result.unwrap_err().contains("Only a computer"));
             assert!(!dir.join(name).try_exists().unwrap());
         }

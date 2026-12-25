@@ -4645,7 +4645,9 @@ mod tests {
                 no_output,
             )
         };
-        for name in ["", " ", ".", "..", "a/b", "a\\b", "a\tb", "a\u{85}"] {
+        for name in [
+            "", " ", ".", "..", "a/b", "a\\b", "a\tb", "a\u{85}", ".git", ".GIT", "Git~1", "git~1",
+        ] {
             assert!(create(name).is_err(), "{name:?}");
         }
         let path = dir.join("shop");

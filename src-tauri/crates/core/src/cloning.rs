@@ -21,28 +21,7 @@ struct Machine {
     vars: HashMap<String, String>,
 }
 
-fn folder_name(name: &str) -> Result<(), String> {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_uppercase();
-    if name.eq_ignore_ascii_case(".git")
-        || name.eq_ignore_ascii_case("git~1")
-        || matches!(
-            stem.as_str(),
-            "CONIN$" | "CONOUT$" | "COM¹" | "COM²" | "COM³" | "LPT¹" | "LPT²" | "LPT³"
-        )
-        || RelativePath::new(&stem).is_err() && !stem.is_empty()
-        || name.contains(['/', '\\'])
-        || name.trim().is_empty()
-        || RelativePath::new(name).is_err()
-    {
-        return Err("Invalid folder name".into());
-    }
-    Ok(())
-}
+use crate::project::folder_name;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
@@ -118,19 +97,6 @@ fn target(path: &Path, remote: &str) -> Result<&'static str, String> {
 }
 
 pub fn request(core: &Core, params: Value) -> Result<Value, String> {
-    // A qualified drive path has a slash between the relay host and drive.
-    #[cfg(windows)]
-    let params = {
-        let mut params = params;
-        if let Some(path) = params["path"]
-            .as_str()
-            .and_then(|p| p.strip_prefix('/'))
-            .filter(|p| Path::new(p).is_absolute())
-        {
-            params["path"] = json!(path);
-        }
-        params
-    };
     let op = serde_json::from_value(params).map_err(|_| "Invalid clone request")?;
     let machine = || {
         let home = core.home().ok_or("No home directory")?.to_owned();

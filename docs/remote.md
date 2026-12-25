@@ -461,9 +461,11 @@ by, a session's title, the end of watching, is asked of every open connection.
 ### Cloning a repository
 
 A desktop looks for `cloneRepository` in the greeting's `can`. Without it
-the machine can still open folders. The phone has no `clone_repository`
-call. The desktop uses that method here and over the relay, with an `op`
-that names the work. Git and SSH run on the machine that will hold the
+the machine can still open folders. The desktop uses `clone_repository`
+here and over the relay, with an `op` that names the work. Over the relay,
+both project creation and cloning require a computer in the host's
+verified device list. Both reject `.git` and `git~1` in any letter case.
+Git and SSH run on the machine that will hold the
 checkout, with its login environment and SSH agent.
 
 The desktop asks for an `inventory` of the remotes of repositories the
@@ -488,8 +490,8 @@ has no record of a copy there. It does not search the disk.
   key stops the check.
 - `publicKey` gives a public key from the agent or a usable default
   identity, including its comment. A locked identity gives a `locked`
-  answer with the public key when available. Where there is none, `makeKey` creates an Ed25519 pair
-  without a passphrase. The private key stays on that machine.
+  answer with the public key when available. With no identity, `makeKey`
+  creates an Ed25519 pair without a passphrase. The private key stays on that machine.
 - `target` checks the named folder under the chosen parent. It can be
   absent, the same repository or something else. `start` takes the
   parent, name, URL and optional project subfolder. It returns a job
@@ -503,8 +505,8 @@ has no record of a copy there. It does not search the disk.
 Git checks out into a private staging folder beside the destination.
 It skips submodules and runs no checkout hooks. Git uses the user’s
 templates and fetches LFS content as in a regular clone. Only a
-finished checkout moves into
-place, and only while the name is free. Cancellation and failure remove
+finished checkout moves into place, and only while the name is free.
+Cancellation and failure remove
 the staging folder. An interrupted core can leave a hidden staging
 folder behind. The next core reports the interrupted job as failed and
 names the folder. A daemon with an active clone declines retirement.

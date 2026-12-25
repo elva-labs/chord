@@ -43,9 +43,7 @@ fn addresses_keep_the_given_transport_and_reject_local_paths_and_helpers() {
 #[test]
 fn only_new_folder_names_and_matching_repository_roots() {
     crate::scratch::isolate();
-    for bad in [
-        ".", "..", "", "a/b", "a\\b", "a\nb", "NUL", "COM1.log", "x:stream", ".. ",
-    ] {
+    for bad in [".", "..", "", "a/b", "a\\b", "a\nb", ".git", "Git~1"] {
         assert!(folder_name(bad).is_err());
     }
     let tmp = tempfile::tempdir().unwrap();

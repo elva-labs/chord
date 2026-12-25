@@ -297,7 +297,7 @@ impl Plan {
             let mut j = job.lock().unwrap();
             if j.state == State::Running {
                 parent
-                    .rename_new(&source, "checkout", &self.name)
+                    .install_project(&source, &self.name)
                     .map_err(message)?;
                 j.percent = 100;
                 j.state = State::Complete;
