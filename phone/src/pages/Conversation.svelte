@@ -29,7 +29,9 @@
   import Media from "../components/Media.svelte";
   import PresentationSheet from "../components/PresentationSheet.svelte";
   import Viewer from "../components/PresentationViewer.svelte";
-  import { questionFor, type Presentation } from "../presentations";
+  import Markdown from "$lib/components/conversation/Markdown.svelte";
+  import { renderSaid } from "$lib/markdown";
+  import { closingFor, questionFor, type Presentation } from "../presentations";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
   import AnswerCard from "../components/AnswerCard.svelte";
@@ -73,7 +75,7 @@
   const kept = $derived(remembered?.machine === machine && remembered?.token === token ? remembered : undefined);
   $effect(() => {
     if (listed !== undefined) { remembered = listed; expired = false; return; }
-    if (!followed || kept === undefined) return;
+    if (!followed || (kept === undefined && !notice?.presentation)) return;
     const timer = setTimeout(() => { expired = true; }, 5000);
     return () => clearTimeout(timer);
   });
@@ -89,8 +91,8 @@
   const failed = $derived(relay === "unavailable" || relay === "waiting" || relay === "blocked" ||
     (relay === "connected" && (where?.state === "offline" || where?.follows === "update")));
   $effect(() => {
-    if (!opening) return;
-    if (reachable) {
+    if (!notice || opened) return;
+    if (followed && listed?.held) {
       tappedTurn = session?.lastTurn;
       opened = true;
       return;
@@ -128,7 +130,12 @@
     tapped = false;
     selected = null;
   }
+  let replied = $state(false);
+  let readFailed = $state(false);
+  let missing = $state(false);
+  let attempt = $state(0);
   function sent() {
+    replied = true;
     closeViewer();
     void tick().then(() => thread?.toFoot());
   }
@@ -143,12 +150,14 @@
     if (tapped && !viewing && reachable && talk.caughtUp) {
       const session = talk;
       let active = true;
-      void session.presentation(shown.id).catch(() => null).then(row => {
+      void attempt;
+      readFailed = false;
+      void session.presentation(shown.id).then(row => {
         if (!active) return;
         if (row) { selected = row; return; }
-        message("This presentation is no longer available.");
+        missing = true;
         closeViewer();
-      });
+      }, () => { if (active) readFailed = true; });
       return () => { active = false; };
     }
   });
@@ -411,7 +420,15 @@
   $effect(() => { chosen = asked?.request ?? null; });
 
   const linked = $derived(tapped || (!!viewing && shown?.id === viewing.id));
-  const plain = $derived(linked && !notice?.request && !asked && !media);
+  const closing = $derived(linked && shown && talk && conversation && !notice?.request && !asked && !media && !replied
+    ? closingFor(conversation, talk.presented, shown) : null);
+  const plain = $derived(closing !== null);
+  const foldedLine = $derived.by(() => {
+    if (!closing) return `Answer ${agent}`;
+    const fragment = document.createElement("template");
+    fragment.innerHTML = renderSaid(closing);
+    return fragment.content.textContent?.trim() || `Answer ${agent}`;
+  });
   const docked = $derived.by(() => {
     if (media || onlyThere || asked?.asked.type !== "questionAsked") return false;
     if (linked) return notice?.request === asked.request && (!shown?.mark || shown.mark === asked.asked.mark);
@@ -486,7 +503,9 @@
   /** Why nothing can be sent now, where nothing can. */
   const off = $derived(talk?.starting ? "Starting the session again" : null);
   $effect(() => {
-    if ((opening || tapped) && notice && followed && !listed?.held) {
+    if (shown && (terminal || (expired && !listed))) {
+      if (tapped || selected) untrack(closeViewer);
+    } else if (opening && notice && followed && !listed?.held) {
       message(`This session is no longer on ${notice.name ?? place}.`);
       untrack(leave);
     } else if (target && reachable && talk?.requestsLoaded && asked === null) {
@@ -512,7 +531,7 @@
 
 <svelte:document bind:visibilityState={visibility} />
 
-<main class="conversation" class:pending={tapped && !talk} data-testid="conversation" data-token={token}>
+<main class="conversation" class:pending={tapped && !talk && !terminal} data-testid="conversation" data-token={token}>
   <header class="top">
     <button class="ib" aria-label="Back" data-testid="back" onclick={leave}><Icon name="up" size={20} /></button>
     <span class="tt">
@@ -522,6 +541,7 @@
     <button class="ib more" aria-label="Session menu" data-testid="top-menu" onclick={() => (menu = true)}>···</button>
   </header>
 
+  {#if missing}<p class="note" role="status">This presentation is no longer available.</p>{/if}
   {#if opening && notice && !reachable}
     <div class="card plain">
       {#if failed || timedOut}
@@ -667,7 +687,7 @@
   <Media {reason} {talk} {subtitle} online={reachable} close={() => media = false} open={row => selected = row} />
 {/if}
 {#if talk && (viewing || tapped)}
-  <Viewer {reason} row={viewing} files={talk.files} online={reachable && talk.followed}
+  <Viewer retry={readFailed && reachable ? () => attempt++ : undefined} {reason} row={viewing} files={talk.files} online={reachable && talk.followed}
     loading={reachable && (!viewing || (!talk.followed && talk.phase === "reading"))}
     {place} {subtitle} close={closeViewer}>
     {#snippet dock()}
@@ -678,8 +698,8 @@
           </PresentationSheet>
         {/key}
       {:else if plain}
-        <PresentationSheet line={shown?.closing || `Answer ${agent}`}>
-          {#if shown?.closing}<p class="closing" dir="auto">{shown.closing}</p>{/if}
+        <PresentationSheet line={foldedLine}>
+          {#if closing}<div class="closing" dir="auto"><Markdown text={closing} /></div>{/if}
           {#if !reachable}<p class="sleep">{reason}</p>{/if}
           <div class="reply">{@render composer(true)}</div>
         </PresentationSheet>
@@ -696,7 +716,7 @@
   .pending { visibility: hidden; }
   .sleep, .closing { margin: 0; padding: 0 14px 10px; overflow-wrap: anywhere; }
   .sleep { font-size: 13px; color: var(--quiet-ink); }
-  .closing { overflow-y: auto; white-space: pre-wrap; }
+  .closing { overflow-y: auto; }
   .reply { flex: none; padding: 0 9px 9px; }
   .dock.sheet { margin: 0; max-height: none; flex: 1 1 auto; }
   .dock.sheet :global(.ask-card) { min-width: 0; --indent: 0px; padding: 0 14px 12px; box-shadow: none; }

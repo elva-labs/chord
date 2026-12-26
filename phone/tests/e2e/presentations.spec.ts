@@ -318,7 +318,7 @@ test("Markdown shows alt text while waiting, keeps refused text and opens sealed
 
 
 const closing = "Delays are in red, next to the planned time. Is that clear enough, or should the row stand out more?";
-async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "answered" | "long") {
+async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "answered" | "long", sessions = list(mode !== "away")) {
   const row = rows[0];
   const question = { question: "Which layout should I build?", header: null, multiple: false, other: true, secret: false,
     options: ["Beside the map", "Below the map"].map(label => ({ label, description: null })) };
@@ -327,7 +327,7 @@ async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "
   const plain = mode === "plain";
   const presentation = { id: row.id, row, ...(plain ? { closing } : { asked, mark: "mark", instance: "boot", run: "run-2" }) };
   await installFakePhone(page, {
-    sessions: list(mode !== "away"), mail: "waiting", appearance: { look: { look: "modern", appearance: theme }, themes: [] },
+    sessions, mail: "waiting", appearance: { look: { look: "modern", appearance: theme }, themes: [] },
     ...(mode === "ask" ? { gate: "locked", unlocks: ["cancelled"] } : {}),
     resolutions: [{ machine: STUDIO, token: "ferry", title: "Ferry timetable", project: "harbor-map", name: "Studio", request: plain ? null : "r", presentation }],
     conversations: { ferry: {
@@ -387,6 +387,8 @@ for (const width of shots ? [320, 412] : [320]) for (const theme of shots ? ["li
     await expect.poll(() => send.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(height-300);
     expect((await viewer.locator(".stage").boundingBox())!.height).toBeGreaterThan(70);
     await expect(words).toBeInViewport({ratio: 0.95});
+    await expect(viewer.getByTestId("focused-question")).toBeInViewport();
+    await expect(viewer.getByTestId("question").locator(".ask")).toBeHidden();
     await capture(page,"keyboard");
     await send.click();
     await expect(viewer).toBeHidden();
@@ -461,15 +463,18 @@ test("presentation tap can be answered before the first connection", async ({pag
 });
 
 test("presentation tap keeps a draft while pulling the handle down and up", async ({ page }) => {
+  await page.emulateMedia({reducedMotion:"reduce"});
   const viewer = await tap(page, "light", "ask");
   const handle = viewer.getByTestId("sheet-toggle");
   const words = viewer.getByTestId("question-words");
   await words.fill("Stack them");
+  await expect(viewer.getByTestId("question").locator(".ask")).toBeHidden();
   for (const distance of [42, -42]) {
     const box = (await handle.boundingBox())!;
     await page.mouse.move(box.x + box.width/2, box.y + 8);
     await page.mouse.down();
     await page.mouse.move(box.x + box.width/2, box.y + 8 + distance);
+    await expect.poll(async () => Math.sign(distance)*((await handle.boundingBox())!.y-box.y)).toBeGreaterThan(20);
     await page.mouse.up();
     await expect(handle).toHaveAttribute("aria-expanded", String(distance < 0));
   }
@@ -680,6 +685,7 @@ test("swiping the file and pulling the sheet use independent touch gestures", as
     await touch("touchMove",160,box.y+10+delta);
     await touch("touchEnd");
     await expect(handle).toHaveAttribute("aria-expanded",String(delta < 0));
+    await expect.poll(() => viewer.getByTestId("presentation-sheet").evaluate(el => el.getAnimations().length)).toBe(0);
     await expect(viewer.getByText("2 of 2")).toBeVisible();
   }
 });
@@ -695,4 +701,108 @@ test("a plain reply keeps its draft while the computer and phone change state", 
   await expect(sheet).toContainText("This phone is offline.");
   await expect(sheet).not.toContainText("asleep");
   await expect(field).toHaveValue("Make the row stand out");
+});
+
+async function finishedTap(page: Page, words: string, preview?: string, fail = false, terminal = false) {
+  const sessions = list();
+  sessions.sessions[0].terminal = terminal;
+  await installFakePhone(page, { sessions, mail:"waiting",
+    resolutions:[{ machine: STUDIO, token:"ferry", title:"Ferry timetable", project:"harbor-map", name:"Studio",
+      request:null, presentation:{ id:"two", closing:preview } }],
+    conversations:{ ferry:{ snapshot:relaySnapshot(false), mediaError:fail, presented:{"two/0":copy(drawing(false))},
+      history:{cut:false, presentations:fail ? [] : [rows[0]], items:[
+        {at:NOW-2000,event:{type:"turnStarted",messages:[]}},
+        {at:NOW-1000,model:"opus",event:text("words",words)}, {at:NOW,event:end()}
+      ]} } } });
+  await page.goto("/");
+  return page.getByTestId("presentation-viewer");
+}
+
+for (const preview of [undefined, "…Which?"]) test("finished notice restores full words with preview " + preview, async ({page}) => {
+  const words = "Beginning " + "時".repeat(3000) + " Which?";
+  const viewer = await finishedTap(page, words, preview);
+  await expect(viewer.locator(".closing")).toHaveText(words);
+});
+
+test("finished notice renders Markdown and folds to plain words", async ({page}) => {
+  const words = "Choose **two layouts** from [here](https://example.com).";
+  const viewer = await finishedTap(page, words, words);
+  await expect(viewer.locator(".closing strong")).toHaveText("two layouts");
+  const handle = viewer.getByTestId("sheet-toggle");
+  await handle.click();
+  await expect(handle).toHaveAccessibleName(/Answer.*Choose two layouts from here/);
+});
+
+test("finished notice does not ask again on reopening after a reply", async ({page}) => {
+  const viewer = await tap(page,"light","plain");
+  await viewer.getByTestId("composer-field").fill("Below");
+  await viewer.getByTestId("send").click();
+  await page.getByTestId("presentation-card").click();
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByTestId("presentation-sheet")).toHaveCount(0);
+});
+
+test("finished notice retires the sheet on a desktop reply or new turn", async ({page}) => {
+  const viewer = await tap(page,"light","plain");
+  await expect(viewer.getByTestId("presentation-sheet")).toBeVisible();
+  await tellEvent(page,{type:"message",message:"desk",state:"sent",error:null,text:"Answered at the desk",images:[]});
+  await expect(viewer.getByTestId("presentation-sheet")).toHaveCount(0);
+  await tellEvent(page,{type:"turnStarted",messages:["desk"]});
+  await expect(viewer.getByTestId("presentation-sheet")).toHaveCount(0);
+  await expect(viewer.getByTestId("stop")).toHaveCount(0);
+  await expect(viewer).toBeVisible();
+});
+
+test("finished notice in a terminal has a way back", async ({page}) => {
+  await finishedTap(page,closing,closing,false,true);
+  await expect(page.getByTestId("conversation-terminal")).toBeVisible();
+  await expect(page.getByTestId("back")).toBeVisible();
+});
+
+test("finished notice retries a failed card read in place", async ({page}) => {
+  const viewer = await finishedTap(page,closing,undefined,true);
+  const retry = viewer.getByText("Try again");
+  await expect(retry).toBeVisible();
+  await setConversation(page,"ferry",{snapshot:null,history:{cut:false,items:[],presentations:[rows[0]]},presented:{"two/0":copy(drawing(false))}});
+  await retry.click();
+  await expect(viewer.locator("img")).toBeVisible();
+});
+
+test("finished notice keeps Close clear at large text sizes", async ({page}) => {
+  await page.setViewportSize({width:320,height:690});
+  const viewer = await tap(page,"light","plain");
+  await page.evaluate(() => document.documentElement.style.setProperty("--text-size","135%"));
+  await drawTextSize(page);
+  const title = (await viewer.locator(".caption b").boundingBox())!;
+  const close = (await viewer.getByTestId("media-close").boundingBox())!;
+  expect(title.x).toBeGreaterThanOrEqual(close.x+close.width);
+  expect(title.x+title.width).toBeLessThanOrEqual((await viewer.getByText("1 of 2").boundingBox())!.x);
+});
+
+test("a question tap survives a partial list and preserves the earlier read mark", async ({page}) => {
+  const sessions = list();
+  Object.assign(sessions.sessions[0],{unread:true,lastTurn:NOW-5000});
+  const viewer = await tap(page,"light","ask",sessions);
+  const field = viewer.getByTestId("question-words");
+  await field.fill("Keep this");
+  expect((await heard(page)).calls.filter(c=>c.method==="sessions_held_read")).toHaveLength(0);
+  await setSessions(page,{...sessions,sessions:[]});
+  await setSessions(page,sessions);
+  await expect(field).toHaveValue("Keep this");
+  await setSessions(page,{...sessions,sessions:[]});
+  await expect(page.getByTestId("conversation-gone")).toBeVisible({timeout:10000});
+  await expect(viewer).toBeHidden();
+});
+
+test("the active question and its whole field fit above the keyboard at double text size", async ({page}) => {
+  await page.setViewportSize({width:320,height:568});
+  const viewer = await tap(page,"light","long");
+  await page.evaluate(() => document.documentElement.style.setProperty("--text-size","200%"));
+  await drawTextSize(page);
+  const field = viewer.getByTestId("question-words").first();
+  await field.fill("Stack them");
+  await moveInsets(page,{top:24,right:0,left:0,bottom:24,keyboard:260});
+  await expect(viewer.getByTestId("focused-question")).toHaveText("Which layout should I build?");
+  await expect(field).toBeInViewport({ratio:0.99});
+  await expect.poll(async () => field.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(308);
 });

@@ -21,6 +21,7 @@ export type PresentedNotice = {
   mark?: string | null;
   asked?: Extract<import("./core").IntegratedEventBody, { type: "questionAsked" }>;
   closing?: string;
+  finishedAt?: number;
 };
 export type Destination = {
   presentation?: PresentedNotice;

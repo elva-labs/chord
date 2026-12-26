@@ -4,8 +4,8 @@
   import MediaScreen from "./MediaScreen.svelte";
   import PresentedFile from "./PresentedFile.svelte";
 
-  let { reason, row, files, online, loading = false, place, subtitle, close, dock }: {
-    reason: string; row?: Presentation | null; loading?: boolean; files: Files; online: boolean; place: string; subtitle: string;
+  let { retry, reason, row, files, online, loading = false, place, subtitle, close, dock }: {
+    retry?: () => void; reason: string; row?: Presentation | null; loading?: boolean; files: Files; online: boolean; place: string; subtitle: string;
     close: () => void; dock?: Snippet;
   } = $props();
   $effect(() => {
@@ -69,7 +69,9 @@
       </div>
     {/if}
     <div class="page" bind:this={page} style:transform={offset ? `translateX(${offset}px)` : undefined}>
-      {#if loading || !row}
+      {#if retry}
+        <p role="alert">Couldn’t load the presentation.<button onclick={retry}>Try again</button></p>
+      {:else if loading || !row}
         <p role="status">{loading ? "Loading…" : reason}</p>
       {:else}
         {#key index}
@@ -91,6 +93,7 @@
 
 <style>
   p { margin: auto; padding: 14px; text-align: center; overflow-wrap: anywhere; }
+  p button { width: 100%; color: var(--accent); font: inherit; }
   .adjacent { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; pointer-events: none; color: var(--quiet-ink); }
   .adjacent img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
   .page { display: flex; flex-direction: column; min-height: 0; flex: 1; }

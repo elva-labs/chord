@@ -231,3 +231,31 @@ export function questionFor(conversation: Conversation, presented: Map<string, P
     }
   }
 }
+
+/** Text after the file belongs to this sheet only until the next input or turn. */
+export function closingFor(conversation: Conversation, presented: Map<string, Presentation>,
+    notice: import("./notifications.svelte").PresentedNotice) {
+  let turn: number | undefined;
+  let words: string | undefined;
+  const ended = notice.finishedAt;
+  for (const entry of conversation.entries) {
+    if (entry.kind === "user") {
+      if (turn !== undefined || (ended && (conversation.messages[entry.message]?.at ?? 0) > ended)) return null;
+      words = undefined;
+    }
+    if (entry.kind !== "agent") continue;
+    if (turn !== undefined && entry.turn !== turn) return null;
+    const began = conversation.turns[entry.turn]?.startedAt;
+    if (ended && began != null && began > ended) return null;
+    for (const part of entry.parts) {
+      if (part.kind === "tool" && presented.get(part.call)?.id === notice.id) {
+        turn = entry.turn;
+        words = undefined;
+      }
+      if (part.kind === "text" && part.done && !part.gap && part.text.trim() &&
+          (turn !== undefined || part.until >= (notice.row?.at ?? 0))) words = part.text;
+    }
+  }
+  if (conversation.turn || conversation.waiting.length) return null;
+  return words ?? notice.closing ?? "";
+}

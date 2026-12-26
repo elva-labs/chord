@@ -186,10 +186,10 @@
       <button bind:this={opener} class="more" aria-label="Composer controls" data-testid="composer-controls" onclick={() => (sheet = "controls")}>···</button>
     </div>
     <div class="end">
-      {#if conversation.turn !== null}
+      {#if !answer && conversation.turn !== null}
         <button class="round stop tap" aria-label="Stop" data-testid="stop" disabled={conversation.interrupting || off !== null} onclick={onStop}><span class="stop-mark"></span></button>
       {/if}
-      {#if conversation.turn === null || text.trim() !== "" || images.length > 0}
+      {#if answer || conversation.turn === null || text.trim() !== "" || images.length > 0}
       <button class="round tap" class:off={!canSend} aria-label="Send" disabled={!canSend} data-testid="send" onclick={send}
         ><Icon name="up" size={16} /></button
       >
