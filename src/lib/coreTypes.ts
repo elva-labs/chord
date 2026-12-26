@@ -2368,7 +2368,10 @@ export interface HeldProject {
   inactive: boolean;
 }
 
-export type MachineRow = Omit<SessionHereRow, "running"> & { running: boolean | null };
+export type MachineRow = Omit<SessionHereRow, "running" | "waits"> & {
+  running: boolean | null;
+  waits: SessionHereRow["waits"] | "unknown";
+};
 export interface MachineList extends Pick<RelayMachine, "device" | "machine" | "name" | "platform" | "lastSeen"> {
   state: Exclude<RelayMachine["state"], "looking"> | "connecting";
   projects: HeldProject[];
