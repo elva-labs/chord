@@ -52,7 +52,7 @@ const PROJECT = "/u/sam/chord";
 
 const ONE: ElsewhereSession = {
   token: "t1",
-  project: "p-chord",
+  project: PROJECT,
   title: "Tide times",
   harness: "claude-code",
   harnessAccount: null,
@@ -61,11 +61,7 @@ const ONE: ElsewhereSession = {
   machineId: "m2",
   machine: "Juniper",
   turn: "idle",
-  turnAt: null,
-  work: null,
-  workAt: null,
-  worktree: null,
-  notes: { brief: null, notes: [], items: [] },
+
 };
 
 const CONTINUED: Continued = {
@@ -188,8 +184,8 @@ beforeEach(() => {
   resetSessions();
   harnesses.integrable = ["claude-code"];
   resetSessionKinds();
-  chordAccount.overview.elsewhere = [ONE];
-  workspace.open = [{ path: PROJECT, name: "chord", repository: PROJECT, isGit: true } as never];
+  elsewhere.listed = { session: ONE, project: PROJECT };
+  workspace.open = [{ path: PROJECT, name: "chord", repository: PROJECT, identity: { remote: "github.com/example/chord" }, isGit: true } as never];
   workspace.active = PROJECT;
   reachable();
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = fake;
@@ -206,7 +202,7 @@ afterEach(() => {
   relay.machines = [];
   harnesses.integrable = [];
   accounts.list = {};
-  chordAccount.overview.elsewhere = [];
+  elsewhere.listed = null;
   chordAccount.overview.movedAway = [];
 });
 
@@ -214,8 +210,8 @@ describe("moving a session here", () => {
   it("holds its machine, reads what it sent, and goes on under its token with nothing asked", async () => {
     showElsewhere("t1");
     const session = (await moveHere("t1"))!;
-    expect(fake.sessionHold.mock.invocationCallOrder[0]).toBeLessThan(fake.accountContinueChecks.mock.invocationCallOrder[1]);
-    expect(fake.accountContinueChecks.mock.calls[1][4]).toBe(true);
+    expect(fake.sessionHold.mock.invocationCallOrder[0]).toBeLessThan(fake.accountContinueChecks.mock.invocationCallOrder[0]);
+    expect(fake.accountContinueChecks.mock.calls[0][4]).toBe(true);
     const choice = fake.accountContinue.mock.calls[0][0];
     expect(choice).toMatchObject({ token: "t1", into: null, account: null });
     expect(choice.claim).toBeTruthy();
@@ -253,11 +249,11 @@ describe("moving a session here", () => {
     expect(fake.sessionHold.mock.calls.some(([, request]) => request.now)).toBe(true);
   });
 
-  it("asks about a file left behind before it holds the machine, and goes on past it", async () => {
+  it("asks about a file left behind after releasing the machine, and goes on past it", async () => {
     fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
     const going = moveHere("t1");
     await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
-    expect(fake.sessionHold).not.toHaveBeenCalled();
+    expect(fake.sessionHold.mock.calls.at(-1)?.[1].cancel).toBe(true);
     answerMove("t1", "go");
     expect(await going).not.toBeNull();
     expect(fake.accountContinue.mock.calls[0][0].warnings).toContain(TOO_LARGE.id);
@@ -265,7 +261,7 @@ describe("moving a session here", () => {
   });
 
   it("lets the machine go while it asks about what only its latest showed", async () => {
-    fake.accountContinueChecks.mockResolvedValueOnce(checks()).mockResolvedValue(checks([TOO_LARGE]));
+    fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
     const going = moveHere("t1");
     await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
     expect(fake.sessionHold.mock.calls.at(-1)?.[1].cancel).toBe(true);
@@ -275,7 +271,7 @@ describe("moving a session here", () => {
   });
 
   it("asks nothing once it was cancelled as its machine was let go", async () => {
-    fake.accountContinueChecks.mockResolvedValueOnce(checks()).mockResolvedValue(checks([TOO_LARGE]));
+    fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
     fake.sessionHold.mockImplementation(async (_host, request) => {
       if (request.cancel) cancelMove("t1");
       return { state: request.cancel ? "released" : "held" };
@@ -359,7 +355,7 @@ describe("moving a session here", () => {
     const before = create(PROJECT, "old", "claude-code");
     create(PROJECT, null, "claude-code");
     chordAccount.overview.movedAway = [
-      { token: "t1", machineId: "m2", machine: "Juniper", at: 1, stage: "done", kept: null, laid: false, laidThere: false, offer: false, why: null },
+      { token: "t1", machineId: "m2", machine: "Juniper", at: 1, stage: "done", kept: null,  },
     ];
     const session = (await moveHere("t1"))!;
     expect(session.key).not.toBe(before.key);

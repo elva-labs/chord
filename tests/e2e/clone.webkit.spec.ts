@@ -16,6 +16,25 @@ async function boot(page: Page, remoteProject = false) {
   await expect(page.getByTestId("project-head")).toHaveCount(remoteProject ? 2 : 1);
 }
 
+test("clone suggestions include live projects without sessions and skip sleeping machines", async ({ page }) => {
+  await boot(page);
+  await page.evaluate(one => {
+    const list = (name: string, state: string) => ({
+      ...one, name, machine: name, device: "d-" + name, state, lastSeen: 0, rows: [],
+      projects: [{ path: "/work/" + name, name, identity: { remote: "github.com/team/" + name }, inactive: false }],
+    });
+    (window as unknown as { __setMachineLists(m: unknown): void }).__setMachineLists([
+      list("atlas", "online"), list("juniper", "asleep"),
+    ]);
+  }, machine);
+  await page.getByTestId("sessions-menu").click();
+  await page.getByTestId("new-project").click();
+  await page.getByTestId("project-choice-clone").click();
+  const options = page.getByTestId("clone-option");
+  await expect(options.filter({ hasText: "atlas" })).toBeVisible();
+  await expect(options.filter({ hasText: "juniper" })).toHaveCount(0);
+});
+
 async function local(page: Page, text = "team/sample") {
   await page.getByTestId("sessions-menu").click();
   await page.getByTestId("new-project").click();

@@ -9,14 +9,7 @@
   import InfoTip from "$lib/components/InfoTip.svelte";
   import {
     ACCOUNT_SHOWN,
-    PROJECT_SYNC_TIP,
     chordAccount,
-    clearProjectSyncError,
-    isProjectSynced,
-    newerParts,
-    projectIdentityKey,
-    projectIdentityWhyCopy,
-    setProjectSync,
   } from "$lib/chordAccount.svelte";
   import { hasOpenInfoTip } from "$lib/infoTip";
   import { stopsIn } from "$lib/tabStops";
@@ -99,7 +92,6 @@
     pick,
     projectLabel,
     projectLabelIn,
-    refreshProject,
     startSession,
     workspace,
   } from "$lib/workspace.svelte";
@@ -175,7 +167,7 @@
   import MachinePicker from "$lib/components/MachinePicker.svelte";
   import { machineLists } from "$lib/machineLists.svelte";
   import { ALL, HERE, activeAt, hostFor, machineGroups, machineStatus, needs, running as runsThere, type Listed } from "$lib/machineGroups";
-  import { cancelOpening, finishOpening, connect, copyOf, machineLabel, machineView, openListed, pickMachine, revealMachine, setRead, unavailable } from "$lib/machineView.svelte";
+  import { cancelOpening, finishOpening, connect, machineLabel, machineView, openListed, pickMachine, revealMachine, setRead, unavailable } from "$lib/machineView.svelte";
   import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
@@ -208,7 +200,7 @@
     waitingAlone,
   } from "$lib/elsewhere.svelte";
   import { movedAwayOf, movedMachine, movedNote, movingHere } from "$lib/movedAway.svelte";
-  import { canMoveHere } from "$lib/lastCopy.svelte";
+  import { canMoveHere } from "$lib/elsewhere.svelte";
   import { openOnOf } from "$lib/openable";
   import { startingThere } from "$lib/draftTransfer.svelte";
   import { askTargets, moveTo as sendTo, targetsFor, thereOf } from "$lib/sending.svelte";
@@ -542,8 +534,6 @@
     /** It stops or removes something: set apart below a separator, and in
         the colour that says so. */
     destructive?: boolean;
-    /** The project sync switch row, rendered with an inline toggle and tip. */
-    syncRow?: boolean;
     /** What it does, in a quiet line under its name. */
     detail?: string;
     /** Set apart from the items above it by a separator. */
@@ -580,80 +570,15 @@
   let projectMenuAt = $state(0);
 
   /** Whether the account sync controls are shown for open projects. */
-  function accountSyncAvailable(): boolean {
+  function accountAvailable(): boolean {
     return ACCOUNT_SHOWN && chordAccount.overview.signedIn && chordAccount.overview.keys === "held";
   }
 
-  function projectInfoOf(path: string): ProjectInfo | null {
-    return workspace.open.find((project) => project.path === path) ?? null;
-  }
-
-  /** Whether the project at `path` is switched on for sync on this account. */
-  function projectSynced(path: string): boolean {
-    if (!accountSyncAvailable() || !chordAccount.overview.switches.sessions) return false;
-    return isProjectSynced(chordAccount.overview, projectInfoOf(path)?.identity);
-  }
-
-  /** State for the "Sync to my other machines" row in a project's menu. */
-  function projectSyncMenuState(path: string) {
-    const info = projectInfoOf(path);
-    const identity = info?.identity ?? null;
-    const overview = chordAccount.overview;
-    const on = isProjectSynced(overview, identity);
-    const sessionsReadOnly = newerParts(overview).includes("sessions");
-    const key = identity !== null ? projectIdentityKey(identity) : null;
-    const error =
-      key !== null && chordAccount.projectSyncError !== null && chordAccount.projectSyncError.key === key
-        ? chordAccount.projectSyncError
-        : null;
-    const pending = key !== null && chordAccount.projectSyncPendingKey === key;
-    if (identity === null) {
-      return {
-        info,
-        identity: null,
-        on: false,
-        disabled: true,
-        why: projectIdentityWhyCopy(info?.identityWhy),
-        error: null,
-        pending: false,
-      };
-    }
-    if (sessionsReadOnly) {
-      return {
-        info,
-        identity,
-        on,
-        disabled: true,
-        why: {
-          line: "Update Chord to change sync settings.",
-          tip: "Project sync settings were saved by a newer version of Chord on another machine.",
-        },
-        error,
-        pending,
-      };
-    }
-    if (!overview.switches.sessions) {
-      return {
-        info,
-        identity,
-        on,
-        disabled: true,
-        why: {
-          line: "Sessions sync is off on this machine.",
-          tip: "Turn Sessions on in Settings to sync projects on this machine.",
-        },
-        error,
-        pending,
-      };
-    }
-    return { info, identity, on, disabled: false, why: null, error, pending };
-  }
 
   let projectItems = $derived.by((): MenuItem[] => {
     if (projectMenu === null) return [];
     const { path, other, fileable } = projectMenu;
     const agent = defaultAgent(path);
-    const syncState = isOpenHere(path) && accountSyncAvailable() && startsIn(path) ? projectSyncMenuState(path) : null;
     const heldBy = fileable ? holdingWords(path) : null;
     const searchOnly = !outsideFor(path).length && outsideFor(path, null, true).length > 0;
     return [
@@ -705,21 +630,6 @@
               run: () => {
                 makeInactive(path);
                 nav?.focus();
-              },
-            },
-          ]
-        : []),
-      ...(syncState !== null
-        ? [
-            {
-              id: "project-menu-sync",
-              label: "Sync to my other machines",
-              syncRow: true,
-              disabled: syncState.disabled,
-              run: () => {
-                if (syncState.identity !== null && syncState.info !== null) {
-                  void setProjectSync(syncState.identity, syncState.info.name, !syncState.on);
-                }
               },
             },
           ]
@@ -824,7 +734,6 @@
 
   function openProjectMenu(path: string, e: MouseEvent | null) {
     e?.preventDefault();
-    clearProjectSyncError();
     if (projectMenu?.path === path && e?.type === "click") {
       projectMenu = null;
       return;
@@ -847,16 +756,13 @@
     sessionMenu = null;
     projectMenu = { path, up, other: isOpenHere(path) && startsIn(path) ? otherWay(path) : null, fileable: canFile(path) };
     projectMenuAt = 0;
-    if (isOpenHere(path) && accountSyncAvailable() && startsIn(path)) void refreshProject(path);
     if (row?.dataset.row !== undefined) cursor = row.dataset.row;
     nav?.focus();
   }
 
-  /** An item of the project's menu runs and the menu closes behind it, except
-      the inline sync switch, which flips in place. */
   function fromProjectMenu(item: MenuItem) {
     if (item.disabled) return;
-    if (!item.syncRow) projectMenu = null;
+    projectMenu = null;
     item.run();
   }
 
@@ -1070,10 +976,9 @@
     return moved?.stage === "done" && !moved.deleted ? thereOf(session.token) : null;
   }
 
-  /** What the row of a session that went from here says of it there. Its
-      work says nothing until that machine has read it. */
+  /** What the row of a session that went from here says of it there. */
   const partsThere = (one: ElsewhereSession, note: string | null) =>
-    note === null && one.work === null && one.turn === "idle" && openOnOf(one)?.kind === "open" ? [] : rowParts(one, note);
+    note === null && one.turn === "idle" && openOnOf(one)?.kind === "open" ? [] : rowParts(one, note);
 
   /** Whether a session can be sent to another machine: one of this machine
       that nothing started, with a conversation to go on with. */
@@ -1088,7 +993,7 @@
       !movingHere(session.token) &&
       movedAwayOf(session.token) === null &&
       relay.machines.length > 0 &&
-      accountSyncAvailable() && chordAccount.overview.switches.sessions
+      accountAvailable()
     );
   }
 
@@ -1397,7 +1302,7 @@
     });
     for (const item of machineRows(path)) {
       if (startingThere[item.row.token]) continue;
-      if (localTokens.has(item.row.token) && (copyOf(item) || continuing.arrived[item.row.token])) continue;
+      if (localTokens.has(item.row.token) && continuing.arrived[item.row.token]) continue;
       if (picked === ALL && movedAwayOf(item.row.token) && own.some(e => e.kind === "session" && e.session.token === item.row.token)) continue;
       own.push({ kind: "listed", id: item.id, item, at: activeAt(item.row) });
     }
@@ -1849,10 +1754,9 @@
     const { entries, tail } = bodies.get(path) ?? NO_BODY;
     const project = `project:${path}`;
     function walkListed(item: Listed, parent: string) {
-      const copy = copyOf(item);
       const expanded = item.children.length ? !opened[item.id] : undefined;
       out.push({ id: item.id, parent, run: () => openListed(item), expanded, toggle: () => toggle(item.id),
-        moveHere: !item.row.starter && !moving(item.row.token) && (item.machine.state === "online" || (copy && canMoveHere(copy))) ? () => {
+        moveHere: !item.row.starter && !moving(item.row.token) && item.machine.state === "online" ? () => {
           openListed(item, true);
           void moveHere(item.row.token);
         } : undefined });
@@ -2318,7 +2222,6 @@
       case "Escape":
         if (hasOpenInfoTip()) return false;
         projectMenu = null;
-        clearProjectSyncError();
         e.stopPropagation();
         return true;
       default:
@@ -2470,7 +2373,6 @@
     sortOpen = false;
     projectMenu = null;
     sessionMenu = null;
-    clearProjectSyncError();
   }
 
   // An open menu goes with a press anywhere in the window outside it and the
@@ -2823,7 +2725,7 @@
         <span class="second">
           {#if moved.machine !== null}<MachineTag name={apart(moved.machine)} testid="session-moved" />{/if}
           <span class="note" data-testid="session-moved-note"
-            >{#if moved.offer || moved.kept !== null}{movedNote(moved)}{:else}{#each partsThere(went, liveThere?.note ?? (went.turn === "idle" ? session.note : null)) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
+            >{#if moved.kept !== null}{movedNote(moved)}{:else}{#each partsThere(went, liveThere?.note ?? (went.turn === "idle" ? session.note : null)) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
                   class:warm={part.tone === "warm"}
                   class:live={part.tone === "live"}>{part.text}</span
                 >{/each}{/if}</span
@@ -3323,97 +3225,6 @@
         <div class="separator" role="separator"></div>
       {/if}
       {#each projectItems as item, index (item.id)}
-        {#if item.syncRow}
-          {@const syncState = projectSyncMenuState(path)}
-          {@const syncDescribedBy =
-            syncState.error !== null
-              ? "project-menu-sync-error"
-              : syncState.why !== null
-                ? "project-menu-sync-why"
-                : undefined}
-          {#if index > 0}<div class="separator" role="separator"></div>{/if}
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div
-            class="project-sync-row"
-            class:at={projectMenuAt === index}
-            class:off={syncState.disabled}
-            onfocusin={() => {
-              projectMenuAt = index;
-            }}
-            onclick={(e) => {
-              if ((e.target as HTMLElement).closest("button") !== null) return;
-              if (!syncState.disabled) fromProjectMenu(item);
-            }}
-            data-testid="project-menu-sync"
-          >
-            <span class="project-sync-left">
-              <span id="project-menu-sync-label">{item.label}</span>
-              <InfoTip
-                text={PROJECT_SYNC_TIP}
-                label="About syncing this project"
-                size={13}
-                tabindex={0}
-                testid="project-menu-sync-info"
-              />
-            </span>
-            <Switch
-              on={syncState.on}
-              onchange={(next) => {
-                if (!syncState.disabled && syncState.identity !== null && syncState.info !== null) {
-                  void setProjectSync(syncState.identity, syncState.info.name, next);
-                }
-              }}
-              role="menuitemcheckbox"
-              tabindex={0}
-              disabled={syncState.disabled}
-              busy={syncState.pending}
-              compact
-              labelledby="project-menu-sync-label"
-              describedby={syncDescribedBy}
-              testid="project-menu-sync-switch"
-            />
-          </div>
-          {#if syncState.why !== null}
-            <div class="project-sync-why" id="project-menu-sync-why" data-testid="project-menu-sync-why">
-              <span>{syncState.why.line}</span>
-              <InfoTip
-                text={syncState.why.tip}
-                label="Why this project cannot sync"
-                size={13}
-                tabindex={0}
-                testid="project-menu-sync-why-info"
-              />
-            </div>
-          {/if}
-          {#if syncState.error !== null}
-            <div class="project-sync-error" id="project-menu-sync-error" role="alert" data-testid="project-menu-sync-error">
-              <span class="project-sync-error-text">{syncState.error.text}</span>
-              <button
-                type="button"
-                class="project-sync-retry"
-                tabindex={0}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  if (syncState.error === null) return;
-                  const err = syncState.error;
-                  // Move focus to the stable project switch before clearing the
-                  // error unmounts Retry, so keyboard navigation stays inside the menu.
-                  const menuEl = (e.currentTarget as HTMLElement).closest<HTMLElement>("[data-testid='project-menu']");
-                  const toggleEl = menuEl?.querySelector<HTMLButtonElement>("[data-testid='project-menu-sync-switch']");
-                  projectMenuAt = index;
-                  if (toggleEl !== null && toggleEl !== undefined && !toggleEl.disabled) {
-                    toggleEl.focus();
-                  } else {
-                    nav?.focus();
-                  }
-                  void setProjectSync(err.identity, err.name, err.wanted);
-                }}
-                data-testid="project-menu-sync-retry">Retry</button
-              >
-            </div>
-          {/if}
-        {:else}
           {#if (item.apart || (item.destructive && !item.joined)) && index > 0}<div class="separator" role="separator"></div>{/if}
           <button
             role="menuitem"
@@ -3430,7 +3241,6 @@
             <span>{item.label}</span>
             {#if item.detail !== undefined}<small class="detail" id="{item.id}-detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
           </button>
-        {/if}
       {/each}
     </div>
   {/if}
@@ -3491,23 +3301,6 @@
     >
       <span class="name">{@render projectName(project.path)}</span>
       <span class="project-marks">
-        {#if projectSynced(project.path)}
-          <svg
-            class="synced-mark"
-            width="11"
-            height="11"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            aria-label="Syncs to your other machines"
-            data-testid="project-synced"
-            ><path d="M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11" /><path
-              d="M3.4 2.6v2.6H6M12.6 13.4v-2.6H10"
-            /></svg
-          >
-        {/if}
         {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account" title={accountHarnesses().map(agent => `${harnessLabel(agent)}: ${loginLabel({project:project.path, agent, account:accountOf(project.path)})} login`).join("; ")}
             >{accountOf(project.path)}</span
           >{/if}
@@ -3722,9 +3515,8 @@
   {@const attached = heldSession(item)}
   {@const at = activeAt(row)}
   {@const name = row.title || "New session"}
-  {@const copy = copyOf(item)}
   {@const request = row.waits === "unknown" ? "Needs you" : row.waitsFor || row.lastLine || (row.waits ? "Needs you" : "")}
-  {@const line = machineView.pending?.id === id ? "Opening…" : request || (copy && !live ? rowParts(copy, null).map(part => part.text).join(" · ") : "")}
+  {@const line = machineView.pending?.id === id ? "Opening…" : request}
   {@const movingNow = continuing.moves[row.token]}
   {@const second = picked === ALL || !!line || !!movingNow}
   <div class="session away-row" class:on={isShown(item)} class:off={!live && picked === ALL}
@@ -4145,23 +3937,6 @@
                   data-testid="inactive-project"
                 >
                   <span class="name">{@render projectName(project.path)}</span>
-      {#if projectSynced(project.path)}
-        <svg
-          class="synced-mark"
-          width="11"
-          height="11"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          aria-label="Syncs to your other machines"
-          data-testid="project-synced"
-          ><path d="M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11" /><path
-            d="M3.4 2.6v2.6H6M12.6 13.4v-2.6H10"
-          /></svg
-        >
-      {/if}
                   {#if accountOf(project.path) !== null}<span class="tag account">{accountOf(project.path)}</span>{/if}
                   {#if !owner(project.path) && hostOf(project.path) !== null}<span class="host">{machineName(hostOf(project.path)!)}</span>{/if}
                   <span class="when" data-testid="inactive-when">{used === null ? "" : since(used, now)}</span>
@@ -4591,88 +4366,6 @@
 
   .menu > button:disabled > :not(.detail) {
     opacity: 0.45;
-  }
-
-  .project-sync-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    padding: 5px var(--pane-pad);
-    font-size: 12.5px;
-    color: var(--ink-2);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .project-sync-row:hover:not(.off),
-  .project-sync-row.at:not(.off) {
-    background: var(--surface-2);
-    color: var(--ink);
-  }
-
-  .project-sync-row.off {
-    color: var(--ink-3);
-    cursor: default;
-  }
-
-  .project-sync-left {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .project-sync-why {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 0 var(--pane-pad) 5px;
-    font-size: 11.5px;
-    line-height: 1.4;
-    color: var(--ink-3);
-    white-space: nowrap;
-  }
-
-  .project-sync-error {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-    max-width: 280px;
-    padding: 2px var(--pane-pad) 6px;
-    font-size: 11.5px;
-    line-height: 1.4;
-    color: var(--del);
-    white-space: normal;
-  }
-
-  .project-sync-error-text {
-    min-width: 0;
-  }
-
-  .project-sync-retry {
-    flex: none;
-    padding: 0 2px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: none;
-    color: var(--accent);
-    font: 500 11.5px/1.4 var(--chrome);
-    cursor: pointer;
-  }
-
-  .project-sync-retry:hover {
-    text-decoration: underline;
-  }
-
-  .project-sync-retry:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-
-  .synced-mark {
-    flex: none;
-    color: var(--ink-3);
   }
 
   /* Where a project is, when it is not here. */

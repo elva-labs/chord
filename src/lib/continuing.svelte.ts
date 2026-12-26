@@ -54,7 +54,7 @@ import { keepSpot } from "$lib/spot";
 import { identityOf, preparations, prepareProject, projectAt, sourceOf } from "$lib/sessionProject.svelte";
 import { machineLists } from "$lib/machineLists.svelte";
 import { hostFor } from "$lib/machineGroups";
-import { hostOf } from "$lib/remotePath";
+import { besideProject, hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
 import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
 import { cancelHold, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
@@ -80,6 +80,7 @@ export type Move =
 
 /** Where a session that moved here came from, for the line that says so. */
 export interface Arrived {
+  machineId: string;
   machine: string;
   at: number;
   checkout: string;
@@ -149,18 +150,15 @@ export const words = (error: unknown) => String(error).replace(/^Error: /, "");
 
 const folders = () => workspace.open.map((project) => project.path);
 
-/** The old row and the home together identify a session without a standing copy. */
+/** Identify a session by its home as well as its token. */
 export function thereOf(token: string): ElsewhereSession | null {
   if (elsewhere.listed?.session.token === token) return elsewhere.listed.session;
-  const listed = chordAccount.overview.elsewhere?.find((row) => row.token === token);
-  if (listed) return listed;
   const live = sessions.all.find(row => row.token === token && hostOf(row.project) !== null);
   const machine = live && machineLists.machines.find(m => hostFor(m) === hostOf(live.project));
   if (live && machine && machine.machine !== null) return {
     token, project: live.project, title: live.title, harness: live.agent, harnessAccount: live.account,
     machineId: machine.machine, machine: machine.name, started: live.startedAt, lastTurn: null,
-    turn: "idle", turnAt: null, work: null, workAt: null, worktree: null,
-    notes: { brief: null, notes: [], items: [] },
+    turn: machine.rows.find(row => row.token === token)?.running ? "running" : "idle",
   };
   const moved = movedAwayOf(token);
   const local = rowHere(token);
@@ -168,8 +166,7 @@ export function thereOf(token: string): ElsewhereSession | null {
   return {
     token, project: local.project, title: local.title, harness: local.agent, harnessAccount: null,
     machineId: moved.machineId, machine: moved.machine, started: null, lastTurn: null,
-    turn: "idle", turnAt: null, work: null, workAt: null, worktree: null,
-    notes: { brief: null, notes: [], items: [] },
+    turn: "idle",
   };
 }
 
@@ -282,21 +279,15 @@ export async function moveHere(token: string): Promise<Session | null> {
       if (cancelled(token)) break;
       const ways = (lines: ContinueChecks["lines"], stage: "sends" | "held") =>
         questionOf(lines, one, accepted, stage, otherAccount);
-      const listed = chordAccount.overview.elsewhere?.some((row) => row.token === token && row.machineId === one.machineId);
       const access = openOnOf(one);
       if (access?.kind === "open") {
         const identity = sourceOf(token, one.machineId) ??
-          chordAccount.overview.projects.find(p => p.id === one.project)?.identity ?? identityOf(one.project);
+          identityOf(one.project);
         if (identity && !projectAt(identity, null)) {
           if (!await prepareProject(token, identity)) break;
-        } else if (!identity && !listed && (elsewhere.listed?.session.token === token || hostOf(one.project) !== null)) {
+        } else if (!identity && (elsewhere.listed?.session.token === token || hostOf(one.project) !== null)) {
           throw new Error("This project has no git remote.");
         }
-      }
-      if (listed && (access === null || access.kind === "open")) {
-        const before = await core().accountContinueChecks(token, folders(), null, account);
-        if (cancelled(token)) break;
-        question = ways(before.lines, "sends");
       }
       if (access?.kind !== "open") {
         continuing.moves[token] = { phase: "failed", again: true, tip: null,
@@ -490,6 +481,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
   }
   if (title !== null && title.trim() !== "") named(session.key, title.trim());
   continuing.arrived[token] = {
+    machineId: continued.machineId,
     machine: nameOf(continued.machine),
     at: Date.now(),
     checkout: continued.checkout,
@@ -609,7 +601,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
     const { token, at, checkout, worktree, branch, kept, returning, undo } = one;
     if (stayed.get(token) === claimOf(one.continued) && !returning) continue;
     const queued = !undo && !returning;
-    continuing.arrived[token] = { machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
+    continuing.arrived[token] = { machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
     if (returning && !moving(token)) {
       continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0, anyway: null };
       askBack(token);
@@ -726,7 +718,8 @@ function askNow(token: string) {
 /** Gives the session `token` back, which ends its run here first, and asks
     again later where the account's answer leaves open whether it went. */
 async function giveBack(token: string): Promise<void> {
-  const from = continuing.arrived[token]?.machine ?? "another machine";
+  const arrival = continuing.arrived[token];
+  const from = arrival?.machine ?? "another machine";
   // A listing read before it went, or while it did, does not count.
   arrivals += 1;
   try {
@@ -754,7 +747,19 @@ async function giveBack(token: string): Promise<void> {
         again: false,
       };
     if (row !== undefined) close(row.key);
-    if (shown && back.outcome === "back") showElsewhere(token);
+    if (shown && back.outcome === "back") {
+      const machine = machineLists.machines.find(m => m.machine === arrival?.machineId);
+      const source = machine?.rows.find(r => r.token === token);
+      if (machine && source && machine.machine && back.machine === null) {
+        const project = besideProject(hostFor(machine), source.project);
+        elsewhere.listed = { project, session: {
+          token, project, title: source.title, harness: source.harness, harnessAccount: source.harnessAccount,
+          machineId: machine.machine, machine: machine.name, started: source.started, lastTurn: source.lastTurn,
+          turn: source.running ? "running" : "idle",
+        }};
+      }
+      showElsewhere(token);
+    }
     // Its row is closed first: until the core hears this, it starts the
     // session nowhere here and writes nothing of it.
     void core().accountMovedBackTold(token).catch(() => {});

@@ -10,8 +10,7 @@
   import { moveHere, moving } from "$lib/continuing.svelte";
   import { hangMenu } from "$lib/hangMenu";
   import { focusPane } from "$lib/layout.svelte";
-  import { canMoveHere } from "$lib/lastCopy.svelte";
-  import { movedAway, movedAwayOf, takeNewerWork } from "$lib/movedAway.svelte";
+  import { canMoveHere } from "$lib/elsewhere.svelte";
   import { thereOf } from "$lib/sending.svelte";
   import { tick } from "svelte";
 
@@ -66,9 +65,8 @@
     shut(true);
   }
 
-  let offered = $derived(movedAwayOf(token)?.offer === true);
   let movable = $derived(one !== null && canMoveHere(one));
-  let empty = $derived(!start && !movable && !offered);
+  let empty = $derived(!start && !movable);
   $effect(() => {
     if (empty) open = false;
   });
@@ -82,10 +80,6 @@
     items[Math.max(0, Math.min(at, items.length - 1))]?.focus();
   }
 
-  function take() {
-    shut(true);
-    void takeNewerWork(token);
-  }
 
   function pick() {
     shut(false);
@@ -127,9 +121,6 @@
           {/each}
         {:else if movable}
           <button role="menuitem" tabindex="-1" onclick={pick} data-testid="machine-move-here">Move here{#if hereHint}<small>{hereHint}</small>{/if}</button>
-        {/if}
-        {#if !start && offered}
-          <button role="menuitem" tabindex="-1" onclick={take} disabled={movedAway.taking !== null} data-testid="machine-take">Take the newer work</button>
         {/if}
       </div>
     {/if}

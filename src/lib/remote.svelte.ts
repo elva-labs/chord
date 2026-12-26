@@ -17,6 +17,8 @@ import { lookAgain, readRelay, relayMachine, relayName } from "$lib/relay.svelte
 import { ensureSessionStore } from "$lib/sessionStore";
 import { CHORD, SSH, folderAbove, hostOf, isFromSsh, pathOn } from "$lib/remotePath";
 import { clones, diagnostic, dismissClone, refreshClones, startClone, retryTransport } from "$lib/cloneJobs.svelte";
+import { machineLists } from "$lib/machineLists.svelte";
+import { hostFor } from "$lib/machineGroups";
 import { lastSegment } from "$lib/paths";
 import { lastUsed, sortProjects } from "$lib/projects.svelte";
 import { activate, openPath, workspace } from "$lib/workspace.svelte";
@@ -328,6 +330,15 @@ export async function loadClone() {
     }
     const projects = workspace.open.flatMap(({ path, identity, name }) => identity && !isFromSsh(path)
       ? [{ identity, name, machine: hostOf(path) ?? "", lastUsed: lastUsed(path) }] : []);
+    for (const machine of machineLists.machines) {
+      const source = hostFor(machine);
+      if (!source || machine.state !== "online") continue;
+      for (const project of machine.projects) {
+        if (!project.identity) continue;
+        const used = machine.rows.filter(row => row.project === project.path).map(row => row.lastTurn ?? row.started ?? 0);
+        projects.push({ identity: project.identity, name: project.name, machine: source, lastUsed: Math.max(0, ...used) || null });
+      }
+    }
     const known = await core().cloneKnown(host, projects);
     if (turn === attempt) clone.known = known;
   } catch (error) {

@@ -116,29 +116,22 @@ A file dropped on a terminal types its path there. Dropped on a session in Chord
 
 ## Sessions on other machines
 
-For projects switched on for sync, the machine's Sessions switch
-uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,
-alongside work snapshots.
-See [conversations in the account](reference/sessions.md#conversations-in-the-account).
-
 With another computer in the account, [pick a computer](reference/sessions.md#sessions-on-other-machines)
 below search to see its projects and sessions. The number beside it
 counts sessions that ask or are unread. All combines matching projects.
 The + and the pane's project menu work on the chosen computer, or here
-with All selected. Looking at a list needs no project sync.
+with All selected.
 
 Before the first message in a new conversation, pick its computer beside
 the title. The draft goes along. Send waits for the chosen computer
 to be ready. Cancel leaves the draft unsent. For a new conversation or a move,
 Chord [opens or clones the project](reference/sessions.md#choosing-a-computer)
-on the chosen computer first. A move works with project sync off.
+on the chosen computer first.
 
 Select a session to [open its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine)
 where it runs. Both windows can follow and answer the same turn.
-An asleep or offline machine shows its last list dimmed. A synced
-session can show [the last copy in your account](reference/sessions.md#reading-the-last-copy)
-until its computer is back.
+An asleep or offline machine shows its last list dimmed. You can open the conversation once the machine returns.
 
 To bring a session to this machine, choose Move here in the menu of the
 tag that names its machine, or in the row's menu. A Claude Code, Codex or
@@ -160,7 +153,7 @@ it back until your first message there. See [moving a session to another
 machine](reference/sessions.md#moving-a-session-to-another-machine).
 
 Both desktops must be awake and reachable. Open the same git project on
-both computers. The project can have sync off. The source [holds the
+both computers. The source [holds the
 session](reference/sessions.md#holding-a-session-for-a-move) and sends a
 fresh encrypted copy through the account. Take back there cancels a
 pending move. Chord deletes the copies made for a move once it settles.

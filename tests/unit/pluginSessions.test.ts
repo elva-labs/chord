@@ -755,10 +755,7 @@ describe("a plugin's line", () => {
         at: Date.now(),
         stage: "turn",
         kept: null,
-        laid: false,
-        laidThere: false,
-        offer: false,
-        why: null,
+
       },
     ];
     // While its turn runs here, it is still this machine's to finish.
@@ -1211,10 +1208,7 @@ describe("a plugin's tell", () => {
         at: Date.now(),
         stage: "done",
         kept: null,
-        laid: false,
-        laidThere: false,
-        offer: false,
-        why: null,
+
       },
     ];
     expect(await pluginTellAsked(tell({ request: "tell-2", session: "sid-elsewhere" }))).toBe("away");

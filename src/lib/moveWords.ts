@@ -3,16 +3,20 @@
  * point, the questions that stop it, the line where it arrived, and what
  * its agent is told ahead of the first message.
  */
-import { formatBytes } from "$lib/accountStorage.svelte";
-import type { AccountOverview, CannotAsk, ContinueCheckLine, Continued, ElsewhereSession, LeftOutFile, NoCopy } from "$lib/core";
-import { carriedAt, clock, keptNotes, lastThere, leftOutTip, machineName } from "$lib/elsewhere.svelte";
+import { formatBytes } from "$lib/formatBytes";
+import type { AccountOverview, CannotAsk, ContinueCheckLine, Continued, ElsewhereSession, LeftOutFile } from "$lib/core";
+import { clock, leftOutTip, machineName } from "$lib/elsewhere.svelte";
 import { harnessLabel, harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD } from "$lib/instructions";
 import { apart, atStart } from "$lib/relay.svelte";
-import type { OpenOn } from "$lib/openable";
-import { dayName } from "$lib/thread";
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+export interface Still {
+  text: string;
+  tip: string | null;
+  move: boolean;
+}
 
 /** Something the user settles before a session moves. */
 export interface Question {
@@ -22,130 +26,13 @@ export interface Question {
   ids: string[];
   /** What the main button does: go on past it, or fix it, after which the
       move goes on by itself. None where nothing here can. */
-  way: { kind: "accept" | "install" | "account" | "notes"; label: string } | null;
+  way: { kind: "accept" | "install" | "account"; label: string } | null;
   /** The agent or account the move waits to be here. */
   missing: { harness: string; account: string | null } | null;
   /** Another account it can move under. */
   other: string | null;
 }
 
-/** When the copy of `one` in the account is from. */
-function copyAt(one: ElsewhereSession): number | null {
-  return one.copy?.at ?? carriedAt(one) ?? lastThere(one);
-}
-
-/** A copy's time as it is said, with its day when that is not today. */
-function saidAt(at: number): string {
-  const day = dayName(at);
-  return day === "today" ? clock(at) : `${day} ${clock(at)}`;
-}
-
-/** How the copy of a session stands in its view. */
-export interface CopySeen {
-  /** The copy on screen, and when it is from where that is known. */
-  shown: { head: string; at: number | null } | null;
-  /** Why the copy the account holds now cannot be read; null while it is
-      read or shown. With a copy on screen, that one is older. */
-  none: { why: NoCopy; reason: string | null } | null;
-}
-
-/** What the line says of a session that is not open live on its machine. */
-export interface Still {
-  text: string;
-  tip: string | null;
-  /** The text says how far the copy a move goes on from reaches, so the
-      move does not ask about that again. */
-  copy: boolean;
-  /** It can be moved here. */
-  move: boolean;
-  /** Reads the copy again, where that failed. */
-  again: (() => void) | null;
-}
-
-/** Why the copy of `one` cannot be read, to go on from why its machine
-    cannot be opened. */
-function noCopyWords(why: NoCopy, one: ElsewhereSession): string {
-  switch (why) {
-    case "notSynced":
-      return "its conversation has not reached your account";
-    case "removed":
-      return "your account no longer holds its conversation";
-    case "damaged":
-      return "its copy in your account is damaged";
-    case "newer":
-      return "its copy needs a newer Chord or agent than this machine has";
-    case "changing":
-      return "its copy in your account did not match its record";
-    case "agent":
-      return `${one.harness === null ? "its agent" : harnessName(one.harness)} cannot read its copy on this machine`;
-    case "unreached":
-      return "your account cannot be reached to read its copy";
-    case "cancelled":
-    case "failed":
-      return "its copy could not be read here";
-  }
-}
-
-const capital = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-
-/** The line of `one` while it is not open live: `there` is whether its
-    machine can be opened, `failed` why opening it failed, `movable`
-    whether it can move here, and `again` reads the copy again. */
-export function stillLine(
-  one: ElsewhereSession,
-  there: OpenOn | null,
-  failed: string | null,
-  { shown, none }: CopySeen,
-  movable: boolean,
-  again: () => void,
-): Still {
-  // An older copy on screen stays while a newer one cannot be read.
-  const older = shown !== null && none !== null;
-  const missing = older ? null : none;
-  const at = shown === null ? copyAt(one) : shown.at;
-  const its = at === null ? "its last copy" : `its copy from ${saidAt(at)}`;
-  const line = (text: string, tip: string | null, move = movable): Still => ({
-    text: older ? `${text} A newer copy could not be read.` : text,
-    tip: none === null ? tip : (none.reason ?? (older ? `${capital(noCopyWords(none.why, one))}.` : tip)),
-    copy: false,
-    move,
-    again: older || (none !== null && ["changing", "unreached", "cancelled", "failed"].includes(none.why)) ? again : null,
-  });
-  if (failed !== null)
-    return line(`${failed} ${missing === null ? `This is ${its}` : capital(noCopyWords(missing.why, one))}.`, null);
-  if (there?.kind === "open")
-    return { text: `Opening on ${there.name}…`, tip: null, copy: false, move: false, again: null };
-  if (there?.kind === "looking")
-    return line(missing === null ? `Looking for ${there.name}. This is ${its}.` : `Looking for ${there.name}…`, null, false);
-  const midway = one.turn !== "idle" || (one.workSince ?? null) !== null;
-  // The move goes on from the copy the account holds now.
-  const current = shown === null || shown.head === one.copy?.head;
-  if (none === null && midway && current && there?.kind !== "closed")
-    return { ...line("", null), ...copyLine(one), copy: true };
-  const why = there?.line ?? `${atStart(machineName(one))} cannot be reached now.`;
-  const asleep = there?.kind === "off" && there.word !== undefined;
-  const rest = missing === null ? `this is ${its}` : noCopyWords(missing.why, one);
-  // What the user is asked to do stands as a sentence of its own.
-  const text = why.startsWith("Update ") ? `${why} ${capital(rest)}.` : `${why.slice(0, -1)}, and ${rest}.`;
-  return line(text, asleep ? null : (there?.tip ?? null));
-}
-
-/** A machine cut off in a turn, or with work it could not send: how far
-    the copy goes. */
-export function copyLine(one: ElsewhereSession): { text: string; tip: string } {
-  const machine = machineName(one);
-  const at = copyAt(one);
-  const lead =
-    one.turn === "cutOff"
-      ? `${atStart(machine)} fell asleep during a turn`
-      : one.turn === "running"
-        ? `${atStart(machine)} was in a turn when it was last heard from`
-        : `${atStart(machine)} has newer work it could not send`;
-  return {
-    text: `${lead}, so this goes on from ${at === null ? "its last copy" : saidAt(at)}.`,
-    tip: `Anything done there after that stays on ${machine}, kept on a branch of its own.`,
-  };
-}
 
 function filesQuestion(files: LeftOutFile[], more: number, machine: string, sent: boolean): { text: string; tip: string } {
   const count = files.length + more;
@@ -176,7 +63,7 @@ export function questionOf(
   lines: ContinueCheckLine[],
   one: ElsewhereSession,
   accepted: ReadonlySet<string>,
-  stage: "sends" | "held" | "copy",
+  stage: "sends" | "held",
   accounts: (harness: string, missing: string) => string | null = () => null,
   to: string | null = null,
 ): Question | null {
@@ -218,12 +105,6 @@ export function questionOf(
         way: line.level === "refuse" ? null : { kind: "accept", label: "Move without it" },
       });
     }
-    case "cutOff":
-    case "newerThere":
-    case "runningThere": {
-      const same = open.filter((each) => ["newerThere", "runningThere", "cutOff"].includes(each.kind));
-      return question("", { ...copyLine(one), ids: same.map((each) => each.id) });
-    }
     case "noHarness": {
       const name = line.harness === null ? "Its agent" : harnessName(line.harness);
       return question(`${name} is not installed on ${there}.`, {
@@ -242,7 +123,7 @@ export function questionOf(
     }
     case "cannotCarry":
       return question(`${harnessName(line.harness)} cannot bring its conversation along.`, {
-        way: to === null && keptNotes(one.notes) ? { kind: "notes", label: "Start from its notes" } : null,
+        way: null,
       });
     case "notReadyHere":
       return question(`${harnessName(line.harness)} cannot take its conversation on ${there} yet.`);

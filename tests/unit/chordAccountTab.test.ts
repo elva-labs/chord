@@ -4,9 +4,8 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/sve
 import RemoteMachinesTab from "$lib/components/RemoteMachinesTab.svelte";
 import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
 import Settings from "$lib/components/Settings.svelte";
-import { SIGNED_OUT, type AccountMachine, type AccountOverview, type AccountPhone, type AccountStorage } from "$lib/core";
+import { SIGNED_OUT, type AccountMachine, type AccountOverview, type AccountPhone } from "$lib/core";
 import { adoptOverview, askSignOut, chordAccount, reset, UPDATE_URL } from "$lib/chordAccount.svelte";
-import { resetStorage } from "$lib/accountStorage.svelte";
 import { closeSettings, settings } from "$lib/settings.svelte";
 import { reset as resetHook } from "$lib/hook.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
@@ -27,12 +26,6 @@ const fake = {
   calls: [] as unknown[][],
   machines: [] as AccountMachine[],
   removalSigned: true,
-  storage: {
-    usedBytes: 312 * 1024 * 1024,
-    limitBytes: 1024 * 1024 * 1024,
-    retentionDays: null as number | null,
-    streams: [] as AccountStorage["streams"],
-  } as AccountStorage,
   signOut: { outcome: "signedOut", removed: true, revoked: true } as unknown,
   phoneStartFails: false,
 };
@@ -55,9 +48,6 @@ vi.mock("$lib/core", async (original) => ({
     },
     accountContinueForget: async () => {
       throw new Error("Nothing waits on that session's home");
-    },
-    accountTakeNewerWork: async () => {
-      throw new Error("That session did not go on on another machine");
     },
     accountContinueWaiting: async () => [],
     hookStatus: async () => ({ installed: false, settings: "", events: "" }),
@@ -95,29 +85,9 @@ vi.mock("$lib/core", async (original) => ({
       fake.calls.push(["phoneAdd", pairing]);
       return signedIn({ phone: phone({ status: "adding" }) });
     },
-    accountSwitch: async (part: "look" | "agentsAndPreferences" | "sessions", on: boolean) => {
+    accountSwitch: async (part: "look" | "agentsAndPreferences", on: boolean) => {
       fake.calls.push(["switch", part, on]);
       return told({ ...chordAccount.overview, switches: { ...chordAccount.overview.switches, [part]: on } });
-    },
-    accountProjectSync: async (
-      identity: { remote: string; subpath?: string | null },
-      name: string,
-      on: boolean,
-    ) => {
-      fake.calls.push(["projectSync", identity, name, on]);
-      const sameId = (
-        a: { remote: string; subpath?: string | null },
-        b: { remote: string; subpath?: string | null },
-      ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
-      const display = identity.subpath ? `${identity.remote} · ${identity.subpath}` : identity.remote;
-      const existing = chordAccount.overview.projects;
-      const has = existing.some((project) => sameId(project.identity, identity));
-      const next = has
-        ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
-        : on
-          ? [...existing, { id: `proj-${identity.remote}-${identity.subpath ?? ""}`, identity, display, name, sync: true, never: [] }]
-          : existing;
-      return told({ ...chordAccount.overview, projects: next });
     },
     projectInfo: async (path: string) =>
       workspace.open.find((project) => project.path === path) ?? {
@@ -130,24 +100,6 @@ vi.mock("$lib/core", async (original) => ({
       },
     openUrl: async (url: string) => {
       fake.calls.push(["openUrl", url]);
-    },
-    accountStorage: async () => fake.storage,
-    accountStorageRetention: async (days: number | null) => {
-      fake.calls.push(["storageRetention", days]);
-      fake.storage = { ...fake.storage, retentionDays: days };
-      return fake.storage;
-    },
-    accountStorageEvict: async (olderThan: number) => {
-      fake.calls.push(["storageEvict", olderThan]);
-      const nowSec = nowSeconds();
-      let usedBytes = 0;
-      const streams = fake.storage.streams.map((s) => {
-        if (s.removedAt === null && s.lastUpload < olderThan) return { ...s, bytes: 0, removedAt: nowSec };
-        if (s.removedAt === null) usedBytes += s.bytes;
-        return s;
-      });
-      fake.storage = { ...fake.storage, usedBytes, streams };
-      return fake.storage;
     },
   }),
 }));
@@ -192,7 +144,6 @@ const MACHINES: AccountMachine[] = [
 
 beforeEach(() => {
   reset();
-  resetStorage();
   resetHook();
   resetWorkspace();
   closeSettings();
@@ -201,12 +152,6 @@ beforeEach(() => {
   fake.phoneStartFails = false;
   fake.machines = MACHINES.map((machine) => ({ ...machine }));
   fake.removalSigned = true;
-  fake.storage = {
-    usedBytes: 312 * 1024 * 1024,
-    limitBytes: 1024 * 1024 * 1024,
-    retentionDays: null,
-    streams: [],
-  };
   fake.signOut = { outcome: "signedOut", removed: true, revoked: true };
 });
 
@@ -344,13 +289,12 @@ describe("the account card", () => {
 describe("what syncs", () => {
   const part = (name: string) => screen.getByTestId("chord-account-syncs").querySelector(`[data-part="${name}"]`)!;
 
-  it("has switches for look, agents and preferences, and sessions, with info tips", async () => {
+  it("has switches for look, agents and preferences, with info tips", async () => {
     adoptOverview(signedIn());
     render(ChordAccountTab);
     expect(screen.getAllByTestId("sync-part").map((row) => row.getAttribute("data-part"))).toEqual([
       "look",
       "agentsAndPreferences",
-      "sessions",
     ]);
     await fireEvent.focus(screen.getByTestId("chord-account-locked-info"));
     expect(screen.getByRole("tooltip")).toHaveTextContent("Chord's server cannot read it.");
@@ -368,141 +312,6 @@ describe("what syncs", () => {
         "false",
       ),
     );
-  });
-
-  it("folds Projects that sync, toggles a project switch, and disables projects with no remote", async () => {
-    const chordId = { remote: "github.com/elva-labs/chord" };
-    const taxId = { remote: "github.com/acme/tax-returns" };
-    const portalId = { remote: "github.com/acme/client-portal", subpath: "apps/web" };
-    workspace.open = [
-      {
-        path: "/code/chord",
-        name: "chord",
-        repository: "/code/chord",
-        isGit: true,
-        identity: chordId,
-        identityWhy: null,
-      },
-      {
-        path: "/code/tax-returns",
-        name: "tax-returns",
-        repository: "/code/tax-returns",
-        isGit: true,
-        identity: taxId,
-        identityWhy: null,
-      },
-      {
-        path: "/code/scratch",
-        name: "scratch",
-        repository: null,
-        isGit: false,
-        identity: null,
-        identityWhy: "noRemote",
-      },
-    ];
-    adoptOverview(
-      signedIn({
-        projects: [
-          { id: "id-chord", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
-          { id: "id-portal", identity: portalId, display: "github.com/acme/client-portal · apps/web", name: "client-portal", sync: true, never: [] },
-        ],
-      }),
-    );
-    render(ChordAccountTab);
-    expect(screen.getByTestId("sync-projects-count")).toHaveTextContent("2 of 4");
-    expect(screen.queryByTestId("sync-projects-list")).toBeNull();
-
-    await fireEvent.click(screen.getByTestId("sync-projects-fold"));
-    expect(screen.queryByTestId("sync-projects-disabled-reason")).toBeNull();
-    const rows = screen.getAllByTestId("sync-project-row");
-    expect(rows).toHaveLength(4);
-    expect(rows[0]).toHaveTextContent("chord");
-    expect(rows[0]).toHaveTextContent("github.com/elva-labs/chord");
-    expect(within(rows[0]).getByTestId("sync-project-switch")).toHaveAttribute("aria-checked", "true");
-
-    expect(rows[1]).toHaveTextContent("tax-returns");
-    expect(rows[1]).toHaveTextContent("Off");
-    expect(within(rows[1]).getByTestId("sync-project-switch")).toHaveAttribute("aria-checked", "false");
-
-    expect(rows[2]).toHaveTextContent("scratch");
-    expect(rows[2]).toHaveTextContent("Add a git remote to sync");
-    const scratchSwitch = within(rows[2]).getByTestId("sync-project-switch");
-    expect(scratchSwitch).toBeDisabled();
-    const scratchDescribedBy = scratchSwitch.getAttribute("aria-describedby");
-    expect(scratchDescribedBy).toBeTruthy();
-    expect(document.getElementById(scratchDescribedBy!)).toHaveTextContent("Add a git remote to sync");
-    const whyInfo = within(rows[2]).getByTestId("sync-project-why-info");
-    await fireEvent.focus(whyInfo);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("A remote lets your machines match this project.");
-    await fireEvent.blur(whyInfo);
-
-    // Account-only subfolder project from another machine shows its display form.
-    expect(rows[3]).toHaveTextContent("client-portal");
-    expect(rows[3]).toHaveTextContent("github.com/acme/client-portal · apps/web");
-
-    // Switching tax-returns on calls accountProjectSync and updates the count.
-    await fireEvent.click(within(rows[1]).getByTestId("sync-project-switch"));
-    expect(fake.calls).toEqual([["projectSync", taxId, "tax-returns", true]]);
-    await waitFor(() => expect(screen.getByTestId("sync-projects-count")).toHaveTextContent("3 of 4"));
-  });
-
-  it("explains why project switches are disabled when Sessions is off or read-only, linked by aria-describedby", async () => {
-    const chordId = { remote: "github.com/elva-labs/chord" };
-    workspace.open = [
-      {
-        path: "/code/chord",
-        name: "chord",
-        repository: "/code/chord",
-        isGit: true,
-        identity: chordId,
-        identityWhy: null,
-      },
-      {
-        path: "/code/scratch",
-        name: "scratch",
-        repository: null,
-        isGit: false,
-        identity: null,
-        identityWhy: "noRemote",
-      },
-    ];
-    adoptOverview(
-      signedIn({
-        switches: { look: true, agentsAndPreferences: true, sessions: false },
-        projects: [{ id: "id-chord", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] }],
-      }),
-    );
-    const view = render(ChordAccountTab);
-    await fireEvent.click(screen.getByTestId("sync-projects-fold"));
-    const offReason = screen.getByTestId("sync-projects-disabled-reason");
-    expect(offReason).toHaveTextContent("Turn Sessions on above to change which projects sync.");
-    const rows = screen.getAllByTestId("sync-project-row");
-    const chordSwitch = within(rows[0]).getByTestId("sync-project-switch");
-    expect(chordSwitch).toBeDisabled();
-    expect(chordSwitch).toHaveAttribute("aria-describedby", "sync-projects-disabled-reason");
-    expect(document.getElementById("sync-projects-disabled-reason")).toHaveTextContent(
-      "Turn Sessions on above to change which projects sync.",
-    );
-    // The no-remote row still points at its own no-remote explanation.
-    const scratchSwitch = within(rows[1]).getByTestId("sync-project-switch");
-    expect(scratchSwitch).toBeDisabled();
-    expect(scratchSwitch.getAttribute("aria-describedby")).not.toBe("sync-projects-disabled-reason");
-
-    // Newer Sessions schema: shows the update explanation and associates it.
-    view.unmount();
-    adoptOverview(
-      signedIn({
-        newerKinds: ["project"],
-        projects: [{ id: "id-chord", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] }],
-      }),
-    );
-    render(ChordAccountTab);
-    await fireEvent.click(screen.getByTestId("sync-projects-fold"));
-    const updateReason = screen.getByTestId("sync-projects-disabled-reason");
-    expect(updateReason).toHaveTextContent("Update Chord to change which projects sync.");
-    const updatedSwitch = within(screen.getAllByTestId("sync-project-row")[0]).getByTestId("sync-project-switch");
-    expect(updatedSwitch).toBeDisabled();
-    expect(updatedSwitch).toHaveAttribute("aria-describedby", "sync-projects-disabled-reason");
   });
 
   it("reads a part a newer Chord saved only, and offers the update", async () => {
@@ -668,69 +477,5 @@ describe("phones", () => {
     render(RemoteMachinesTab);
     await fireEvent.click(screen.getByTestId("add-device"));
     expect(screen.queryByTestId("phone-row")).toBeNull();
-  });
-});
-
-describe("storage", () => {
-  const MB = 1024 * 1024;
-  const GB = 1024 * MB;
-
-  it("shows Sessions usage, changes retention, and frees older cloud copies", async () => {
-    const nowSec = nowSeconds();
-    fake.storage = {
-      usedBytes: 312 * MB,
-      limitBytes: GB,
-      retentionDays: null,
-      streams: [
-        { id: "old-1", bytes: 140 * MB, lastUpload: nowSec - 45 * DAY, removedAt: null },
-        { id: "old-2", bytes: 40 * MB, lastUpload: nowSec - 120 * DAY, removedAt: null },
-        { id: "fresh", bytes: 132 * MB, lastUpload: nowSec - 2 * DAY, removedAt: null },
-      ],
-    };
-    adoptOverview(signedIn({ storage: fake.storage }));
-    render(ChordAccountTab);
-
-    expect(screen.getByTestId("chord-account-storage")).toBeInTheDocument();
-    expect(screen.getByTestId("storage-usage")).toHaveTextContent("312 MB of 1 GB");
-    expect(screen.getByTestId("storage-retention-summary")).toHaveTextContent("Oldest leave first");
-
-    await fireEvent.click(screen.getByTestId("storage-fold"));
-    expect(screen.getByTestId("storage-say")).toHaveTextContent("Oldest cloud copies leave first.");
-
-    const select = screen.getByTestId("storage-retention-select") as HTMLSelectElement;
-    await fireEvent.change(select, { target: { value: "90" } });
-    expect(fake.calls).toEqual([["storageRetention", 90]]);
-
-    await fireEvent.click(screen.getByTestId("storage-free-open"));
-    expect(screen.getByTestId("storage-bar-leaving")).toHaveAttribute("aria-label", "Would leave: 180 MB");
-    expect(screen.getByTestId("storage-leaving-legend")).toHaveTextContent("Would leave: 180 MB");
-    expect(screen.getByTestId("storage-free-summary")).toHaveTextContent("Remove 2 cloud copies.");
-    expect(screen.getByTestId("storage-free-confirm")).toHaveTextContent("Take out 180 MB");
-
-    await fireEvent.click(screen.getByTestId("storage-age-90"));
-    expect(screen.getByTestId("storage-free-summary")).toHaveTextContent("Remove 1 cloud copy.");
-    expect(screen.getByTestId("storage-free-confirm")).toHaveTextContent("Take out 40 MB");
-
-    await fireEvent.click(screen.getByTestId("storage-free-confirm"));
-    await waitFor(() => expect(screen.getByTestId("storage-usage")).toHaveTextContent("272 MB of 1 GB"));
-    expect(screen.queryByTestId("storage-free-inset")).toBeNull();
-  });
-
-  it("shows the calm warning strip when storage is full", () => {
-    const nowSec = nowSeconds();
-    fake.storage = {
-      usedBytes: GB,
-      limitBytes: GB,
-      retentionDays: null,
-      streams: [
-        { id: "gone", bytes: 0, lastUpload: nowSec - 80 * DAY, removedAt: nowSec - 2 * DAY },
-      ],
-    };
-    adoptOverview(signedIn({ storage: fake.storage }));
-    render(ChordAccountTab);
-
-    expect(screen.getByTestId("storage-meter")).toHaveAttribute("data-full", "true");
-    expect(screen.getByTestId("storage-full-strip")).toHaveTextContent("Full.");
-    expect(screen.getByTestId("storage-full-strip")).toHaveTextContent("1 old cloud copy left this week.");
   });
 });

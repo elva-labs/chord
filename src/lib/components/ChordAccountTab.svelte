@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy } from "svelte";
   import {
     MOST_STYLE_KIB,
     PART_NAMES,
-    accountProjectRows,
     cancelSignIn,
     cardLine,
     chordAccount,
@@ -15,16 +14,12 @@
     newerParts,
     openJoining,
     openSetUp,
-    projectIdentityWhyCopy,
     said,
     setPart,
-    setProjectSync,
-    PROJECT_OFF_LINE,
     signIn,
     signOut,
     updateChord,
   } from "$lib/chordAccount.svelte";
-  import { refreshProject, workspace } from "$lib/workspace.svelte";
   import { core, type AccountSyncPart } from "$lib/core";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import Switch from "./Switch.svelte";
@@ -35,7 +30,6 @@
   import AccountPhoneAsks from "./AccountPhoneAsks.svelte";
   import AccountRequests from "./AccountRequests.svelte";
   import AccountKeyGroup from "./AccountKeyGroup.svelte";
-  import AccountStorageGroup from "./AccountStorageGroup.svelte";
   import AccountYourData from "./AccountYourData.svelte";
   import {
     askEverywhere,
@@ -66,10 +60,6 @@
       part: "agentsAndPreferences",
       tip: "Agents, teams, workflows and settings. What changes an agent waits for your yes on each machine.",
     },
-    {
-      part: "sessions",
-      tip: "Sessions, notes, conversations and work in progress for projects that sync. One switch for this machine.",
-    },
   ];
 
   let now = $state(Date.now());
@@ -85,19 +75,7 @@
   let overview = $derived(chordAccount.overview);
   let told = $derived(said(overview, now));
   let newer = $derived(newerParts(overview));
-  let projectsOpen = $state(false);
   let signedIn = $derived(overview.signedIn);
-  let keysHeld = $derived(overview.keys === "held");
-  let projectRows = $derived(accountProjectRows(workspace.open, overview));
-  let syncedProjectCount = $derived(projectRows.filter((row) => row.sync).length);
-  let sessionsReadOnly = $derived(newer.includes("sessions"));
-  let projectsDisabledReason = $derived(
-    sessionsReadOnly
-      ? "Update Chord to change which projects sync."
-      : !overview.switches.sessions
-        ? "Turn Sessions on above to change which projects sync."
-        : null,
-  );
   /** The parts a newer Chord saved are said on their rows, with the
       update, so the card does not say it again. */
   let saidOnRows = $derived(told.state === "update" && newer.length > 0 && overview.keys === "held");
@@ -110,12 +88,6 @@
   // The machines are read whenever the page shows a signed-in account.
   $effect(() => {
     if (signedIn) void loadMachines();
-  });
-  // Refresh open projects' git remote identities once when viewing sync settings.
-  $effect(() => {
-    if (!signedIn || !keysHeld) return;
-    const paths = untrack(() => workspace.open.map((project) => project.path));
-    for (const path of paths) void refreshProject(path);
   });
 
   // A question left open goes with the page.
@@ -402,102 +374,12 @@
             </div>
           </div>
         {/each}
-        <button
-          type="button"
-          class="s-row s-fold"
-          aria-expanded={projectsOpen}
-          onclick={() => (projectsOpen = !projectsOpen)}
-          data-testid="sync-projects-fold"
-        >
-          <span class="s-name">
-            <span class="s-chev" class:rot={projectsOpen} aria-hidden="true"><Icon name="chev" size={12} /></span>
-            <span>Projects that sync</span>
-          </span>
-          <span class="s-ctl">
-            <span class="s-value" data-testid="sync-projects-count"
-              >{projectRows.length === 0 ? "None" : `${syncedProjectCount} of ${projectRows.length}`}</span
-            >
-          </span>
-        </button>
-        {#if projectsOpen}
-          <div class="s-subs" data-testid="sync-projects-list">
-            {#if projectRows.length === 0}
-              <div class="s-row muted-row" data-testid="sync-projects-empty">
-                <span class="s-name"><small>Open a project with a git remote to sync it.</small></span>
-              </div>
-            {:else}
-              {#if projectsDisabledReason !== null}
-                <div class="s-row muted-row" data-testid="sync-projects-disabled-reason">
-                  <span class="s-name"
-                    ><small
-                      id="sync-projects-disabled-reason"
-                      class:warn={sessionsReadOnly}>{projectsDisabledReason}</small
-                    ></span
-                  >
-                </div>
-              {/if}
-              {#each projectRows as row, index (row.key)}
-                {@const hasRemote = row.identity !== null}
-                {@const disabled = !hasRemote || !overview.switches.sessions || sessionsReadOnly}
-                {@const whyCopy = hasRemote ? null : projectIdentityWhyCopy(row.identityWhy)}
-                {@const describedby = !hasRemote
-                  ? `sync-project-why-${index}`
-                  : projectsDisabledReason !== null
-                    ? "sync-projects-disabled-reason"
-                    : undefined}
-                <div
-                  class="s-row"
-                  data-testid="sync-project-row"
-                  data-project={row.display ?? row.name}
-                  data-synced={row.sync ? "true" : "false"}
-                  data-no-remote={hasRemote ? null : "true"}
-                >
-                  <span class="s-name proj" class:muted={!hasRemote}>
-                    <span id="sync-project-{index}">{row.name}</span>
-                    {#if row.sync && row.display !== null}
-                      <small data-testid="sync-project-sub">{row.display}</small>
-                    {:else if hasRemote}
-                      <small data-testid="sync-project-sub">Off</small>
-                    {:else if whyCopy !== null}
-                      <small id="sync-project-why-{index}" class="why-inline" data-testid="sync-project-sub"
-                        ><span>{whyCopy.line.replace(/\.$/, "")}</span><InfoTip
-                          text={whyCopy.tip}
-                          label="Why {row.name} cannot sync"
-                          size={13}
-                          testid="sync-project-why-info"
-                        /></small
-                      >
-                    {/if}
-                  </span>
-                  <div class="s-ctl">
-                    <Switch
-                      on={row.sync}
-                      onchange={(on) => {
-                        if (row.identity !== null) void setProjectSync(row.identity, row.name, on);
-                      }}
-                      {disabled}
-                      labelledby="sync-project-{index}"
-                      {describedby}
-                      testid="sync-project-switch"
-                    />
-                  </div>
-                </div>
-              {/each}
-              {#if syncedProjectCount > 0}
-                <div class="s-row muted-row" data-testid="sync-projects-off-line">
-                  <span class="s-name"><small>{PROJECT_OFF_LINE}</small></span>
-                </div>
-              {/if}
-            {/if}
-          </div>
-        {/if}
       </div>
       {#if switchError !== null}
         <p class="s-after bad" role="alert" data-testid="chord-account-switch-error">{switchError}</p>
       {/if}
     </div>
 
-    <AccountStorageGroup {now} />
   {/if}
 
   {#if overview.signedIn && overview.met.length > 0}
@@ -794,13 +676,6 @@
     gap: 4px;
   }
 
-  .proj > span:first-child {
-    font-weight: 500;
-  }
-
-  .proj.muted > span:first-child {
-    color: var(--ink-3);
-  }
 
   .why-inline {
     display: inline-flex;
