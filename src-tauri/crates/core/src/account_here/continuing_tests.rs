@@ -427,6 +427,10 @@ fn identity() -> ProjectIdentity {
 
 impl Two {
     fn new(name: &str) -> Self {
+        Self::with_sync(name, true)
+    }
+
+    fn with_sync(name: &str, sync: bool) -> Self {
         let home = Scratch::new(&format!("continue-{name}"));
         let a_home = Scratch::new(&format!("continue-{name}-there"));
         let key = *AccountKey::generate().as_bytes();
@@ -500,8 +504,10 @@ impl Two {
             a_settings,
         );
         a.start(T0 + 1).unwrap();
-        a.set_project_sync(&identity(), "chord", true, T0 + 2)
-            .unwrap();
+        if sync {
+            a.set_project_sync(&identity(), "chord", true, T0 + 2)
+                .unwrap();
+        }
         let project = a.project_id(&identity()).unwrap();
 
         let remote = home.join("remote.git");
@@ -795,7 +801,7 @@ impl Two {
         let cancel = Cancel::new();
         let outcome = self
             .here
-            .continue_here(
+            .place_for_test(
                 &self.choice(),
                 |progress| {
                     assert_eq!(progress.token, TOKEN);
@@ -1152,11 +1158,20 @@ fn continuing_lays_the_work_places_the_conversation_and_claims_the_home() {
 }
 
 impl Two {
+    /// The account accepted a legacy claim before the reply was lost.
+    fn legacy_claim_arrived(&self) {
+        let from = self.a.this_device().unwrap();
+        assert_eq!(
+            self.engine().claim_home(TOKEN, from, T0 + 65_000).unwrap(),
+            Claim::Claimed
+        );
+    }
+
     /// Continues with every answer of the account lost from the claim on.
     fn go_with_the_claim_lost(&self) -> ContinueOutcome {
         let server = self.server.clone();
         self.here
-            .continue_here(
+            .place_for_test(
                 &self.choice(),
                 move |progress| {
                     if progress.step == Step::Placing && progress.state == StepState::Done {
@@ -1208,6 +1223,7 @@ fn a_claim_whose_outcome_cannot_be_read_keeps_the_work_until_claimed_again() {
     assert!(matches!(again, ContinueOutcome::Unsure { .. }), "{again:?}");
 
     two.server.state().offline = false;
+    two.legacy_claim_arrived();
     let claimed = two.here.continue_claim(TOKEN).unwrap();
     let ContinueOutcome::Continued(continued) = claimed else {
         panic!("not continued: {claimed:?}");
@@ -1229,6 +1245,7 @@ fn a_run_that_resumes_in_a_folder_of_its_checkout_is_claimed_after_a_restart() {
     );
     two.reread();
     two.server.state().offline = false;
+    two.legacy_claim_arrived();
     let claimed = two.here.continue_claim(TOKEN).unwrap();
     let ContinueOutcome::Continued(continued) = claimed else {
         panic!("not continued: {claimed:?}");
@@ -1623,6 +1640,7 @@ fn a_run_whose_end_cannot_be_written_comes_back_only_to_be_let_go() {
         super::REMOVAL_FAILS.with(|fails| fails.set(true));
         match end {
             "claim" => {
+                two.legacy_claim_arrived();
                 let claimed = two.here.continue_claim(TOKEN).unwrap();
                 assert!(
                     matches!(claimed, ContinueOutcome::Continued(_)),
@@ -1663,7 +1681,7 @@ fn a_run_whose_end_cannot_be_written_comes_back_only_to_be_let_go() {
         let (again, told) = {
             let told = Mutex::new(Vec::new());
             let again = after
-                .continue_here(
+                .place_for_test(
                     &two.choice(),
                     |p| told.lock().unwrap().push(p.step),
                     &Cancel::new(),
@@ -1947,7 +1965,7 @@ fn a_run_cancelled_before_it_begins_does_nothing() {
     let told = Mutex::new(Vec::new());
     let outcome = two
         .here
-        .continue_here(
+        .place_for_test(
             &two.choice(),
             |p| told.lock().unwrap().push(p.step),
             &cancel,
@@ -2359,7 +2377,7 @@ fn work_not_in_the_account_goes_on_from_the_branch_the_remote_has() {
     for warnings in [vec![], vec!["a warning shown before".to_string()]] {
         let unseen = two
             .here
-            .continue_here(
+            .place_for_test(
                 &ContinueChoice {
                     warnings,
                     ..two.choice()
@@ -2826,8 +2844,8 @@ impl Two {
 fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
     use crate::held_moves;
     for phase in ["mark", "upload", "claim", "lost reply"] {
-        let two = Two::new(phase);
-        two.publish(true);
+        let two = Two::with_sync(phase, false);
+        two.local_conversation();
         let source = two.source();
         let row = serde_json::from_value(json!({
             "token":TOKEN,"harness":HARNESS,"project":two.a_repo,
@@ -2856,6 +2874,7 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
         let answer = answer.and_then(|_| offered(&source, &req, &row));
         let home = two._a_home.path();
         assert!(held_moves::check(home, TOKEN).is_err());
+        assert!(two.a.pending_delete_streams().unwrap().is_empty());
         let transfer = if phase == "mark" {
             assert_eq!(answer.unwrap_err(), "crash");
             None
@@ -2882,7 +2901,7 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
             };
             let outcome = two
                 .here
-                .continue_here(
+                .place_for_test(
                     &choice,
                     |progress| {
                         if phase == "lost reply" && progress.step == Step::Home {
@@ -2932,6 +2951,7 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
         let restarted = two.source();
         assert!(held_moves::check(home, TOKEN).is_err());
         restarted.inner().recover_moves();
+        assert_eq!(two.a.pending_delete_streams().unwrap().len(), 2);
         let here = two
             .engine()
             .homed_here()
@@ -2968,6 +2988,12 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
 }
 
 impl Two {
+    fn local_conversation(&self) {
+        let files = self._a_home.join("conversation");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n{\"turn\":2}\n").unwrap();
+    }
+
     fn moving_row(&self) -> crate::sessions_held::HeldRow {
         serde_json::from_value(json!({
             "token":TOKEN,"harness":HARNESS,"project":self.a_repo,
@@ -2994,7 +3020,7 @@ impl Two {
         let row = self.moving_row();
         let answer = source
             .hold(req, &row, |save| {
-                save(queue, &[])?;
+                save(queue.clone(), &[])?;
                 Ok(true)
             })
             .unwrap();
@@ -3010,7 +3036,7 @@ impl Two {
             ..self.choice()
         };
         self.here
-            .continue_here(&choice, |_| {}, &Cancel::new())
+            .place_for_test(&choice, |_| {}, &Cancel::new())
             .unwrap()
     }
 }
@@ -3044,7 +3070,7 @@ fn a_file_that_stays_behind_is_asked_about_before_the_session_moves() {
     };
     let outcome = two
         .here
-        .continue_here(&choice, |_| {}, &Cancel::new())
+        .place_for_test(&choice, |_| {}, &Cancel::new())
         .unwrap();
     let ContinueOutcome::Refused { lines } = outcome else {
         panic!("{outcome:?}");
@@ -3057,17 +3083,26 @@ fn a_file_that_stays_behind_is_asked_about_before_the_session_moves() {
 }
 
 #[test]
-fn an_offer_left_for_another_machine_goes_along_with_a_plain_move_here() {
+fn a_third_machine_cannot_take_a_copy_or_another_machines_offer() {
     let two = Two::new("left-offer");
     two.publish(true);
     let source = two.source();
-    two.held(&source, &two.request(id(9)), vec![message("next")]);
-    let outcome = two.take_here(None);
-    assert!(
-        matches!(outcome, ContinueOutcome::Continued(_)),
-        "{outcome:?}"
-    );
-    assert_eq!(queued_in(two._home._home.path()), ["next"]);
+    let req = two.request(id(9));
+    two.held(&source, &req, vec![message("next")]);
+    two.engine().pull(T0 + 60_000).unwrap();
+    let mut choice = two.choice();
+    assert!(two
+        .here
+        .continue_here(&choice, |_| {}, &Cancel::new())
+        .unwrap_err()
+        .contains("awake"));
+    choice.claim = Some(req.claim);
+    assert!(two
+        .here
+        .continue_here(&choice, |_| {}, &Cancel::new())
+        .is_err());
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
+    assert_eq!(queued_in(two._a_home.path()), ["next"]);
 }
 
 #[test]
@@ -3105,11 +3140,11 @@ fn a_mark_left_behind_does_not_bring_its_queue_back() {
     ));
     // The session comes back before the source looked at its mark, and
     // brings a message of its own.
-    let from = two.engine().this_device().unwrap();
+    let from = two.a.this_device().unwrap();
     crate::held_moves::take_in(there, TOKEN, "return", &[message("new")]).unwrap();
     assert_eq!(
-        two.a
-            .change_home(TOKEN, from, Change::Take(None, None), T0 + 70_000)
+        two.engine()
+            .change_home(TOKEN, from, Change::GiveBack(&|| Ok(())), T0 + 70_000)
             .unwrap(),
         Claim::Claimed
     );
@@ -3151,7 +3186,7 @@ fn a_claim_whose_record_stayed_is_not_taken_in_twice() {
     };
     let ContinueOutcome::Continued(continued) = two
         .here
-        .continue_here(&choice, |_| {}, &Cancel::new())
+        .place_for_test(&choice, |_| {}, &Cancel::new())
         .unwrap()
     else {
         panic!("not continued")
@@ -3404,7 +3439,7 @@ fn moves_are_settled_before_the_account_can_no_longer_be_asked() {
 }
 
 #[test]
-fn a_held_session_keeps_its_record_until_its_move_is_taken_back() {
+fn a_move_keeps_its_home_when_project_sync_is_turned_off() {
     let two = Two::new("record-stays");
     two.publish(true);
     let source = two.source();
@@ -3418,11 +3453,11 @@ fn a_held_session_keeps_its_record_until_its_move_is_taken_back() {
         .unwrap();
     assert!(there(&two.a));
     source.take_back(TOKEN).unwrap();
-    assert!(!there(&two.a), "the project no longer syncs");
+    assert!(there(&two.a));
 }
 
 #[test]
-fn a_session_that_does_not_sync_is_not_stopped_for_a_move() {
+fn disabling_the_account_sessions_category_prevents_a_hold() {
     let two = Two::new("not-synced");
     two.publish(true);
     let source = two.source();
@@ -3455,7 +3490,7 @@ impl Two {
         };
         let outcome = self
             .here
-            .continue_here(
+            .place_for_test(
                 &choice,
                 |progress| {
                     if progress.step == Step::Home {
@@ -3528,7 +3563,7 @@ fn a_claim_that_cannot_be_read_with_sessions_off_keeps_waiting() {
 }
 
 #[test]
-fn a_claim_that_did_not_arrive_waits_while_its_project_does_not_sync() {
+fn a_legacy_claim_that_never_arrived_cannot_take_a_sleeping_session() {
     let two = Two::new("claim-project-off");
     two.publish(true);
     assert!(matches!(
@@ -3536,23 +3571,12 @@ fn a_claim_that_did_not_arrive_waits_while_its_project_does_not_sync() {
         ContinueOutcome::Unsure { .. }
     ));
     two.server.state().offline = false;
-    let sync = |on: bool, at: u64| {
-        two.engine()
-            .set_project_sync(&identity(), "chord", on, at)
-            .unwrap();
-    };
-    sync(false, T0 + 60_000);
-    let outcome = two.here.continue_claim(TOKEN).unwrap();
-    assert!(
-        matches!(outcome, ContinueOutcome::Unsure { whole: true, .. }),
-        "{outcome:?}"
-    );
-    assert!(two.carrier.placed.exists());
-    sync(true, T0 + 70_000);
     assert!(matches!(
         two.here.continue_claim(TOKEN).unwrap(),
-        ContinueOutcome::Continued(_)
+        ContinueOutcome::Moved { .. }
     ));
+    assert_eq!(two.home_now(), two.a.this_device().unwrap());
+    assert!(!two.carrier.placed.exists());
 }
 
 #[test]
@@ -3576,8 +3600,8 @@ fn a_project_switched_off_while_a_claim_waits_leaves_the_session_here() {
         two.here.continue_claim(TOKEN).unwrap(),
         ContinueOutcome::Continued(_)
     ));
-    // Settled, it goes as those of the project do.
-    assert!(engine.homed_here().unwrap().is_empty());
+    // The home survives the switch, including after settlement.
+    assert_eq!(engine.homed_here().unwrap(), [TOKEN]);
     engine.flush(T0 + 64_000, true).unwrap();
     two.only_here(&source);
 }
@@ -4431,7 +4455,7 @@ fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
     };
     let outcome = two
         .here
-        .continue_here(&choice, |_| {}, &Cancel::default())
+        .place_for_test(&choice, |_| {}, &Cancel::default())
         .unwrap();
     let ContinueOutcome::Continued(continued) = outcome else {
         panic!("not continued: {outcome:?}");
@@ -4680,7 +4704,7 @@ fn a_session_is_taken_in_by_one_run_at_a_time() {
     gate.reached();
     let second = two
         .here
-        .continue_here(&two.choice(), |_| {}, &Cancel::new());
+        .place_for_test(&two.choice(), |_| {}, &Cancel::new());
     assert!(second.is_err(), "{second:?}");
     gate.open();
     assert!(continued(&two.taken(&asked)));
@@ -5005,8 +5029,8 @@ impl Two {
 
 #[test]
 fn messages_no_agent_has_go_along_in_the_order_written() {
-    let two = Two::new("phone-along");
-    two.publish(true);
+    let two = Two::with_sync("phone-along", false);
+    two.local_conversation();
     let (source, taken) = two.source_with();
     waits_in(&taken, TWO, 1_000);
     waits_in(&taken, ONE, 3_000);
@@ -5274,4 +5298,427 @@ fn a_machine_that_does_not_know_phone_messages_is_sent_none_and_the_phone_is_tol
     for message in [ONE, TWO, THREE] {
         assert_eq!(state_in(&taken, message), Some(State::Refused));
     }
+}
+
+// Exercise placement and recovery of standing copies saved by older builds
+// without asking for a new move through the public entry point.
+impl AccountHere {
+    fn place_for_test(
+        &self,
+        choice: &ContinueChoice,
+        progress: impl Fn(ContinueProgress),
+        cancel: &Cancel,
+    ) -> Result<ContinueOutcome, String> {
+        if choice.claim.is_some() {
+            return self.continue_here(choice, progress, cancel);
+        }
+        self.inner().continue_here(choice, &progress, cancel)
+    }
+}
+
+#[test]
+fn both_directions_without_sync_retire_the_only_copies_before_undo() {
+    for send in [false, true] {
+        let two = Two::with_sync("awake", false);
+        two.local_conversation();
+        let source = two.source();
+        let req = two.request(two.engine().this_device().unwrap());
+        assert!(!two.a.project_syncs(&two.project).unwrap());
+        assert!(two.server.state().transcripts.is_empty());
+        two.held(&source, &req, vec![]);
+        assert_eq!(two.server.state().transcripts.len(), 2);
+        assert!(two.a.pending_delete_streams().unwrap().is_empty());
+        let checks = two.here.continue_checks_now(TOKEN, &[], None).unwrap();
+        assert_eq!(checks.remote.as_deref(), Some(identity().remote()));
+        assert!(checks
+            .lines
+            .iter()
+            .any(|l| l.text.contains(identity().remote())));
+        if send {
+            let asked = TakeIn {
+                token: TOKEN.into(),
+                folder: Some(two.folders()[0].clone()),
+                claim: Some(req.claim.clone()),
+                warnings: two.shown_warnings(),
+                ..Default::default()
+            };
+            assert!(continued(&two.taken(&asked)));
+        } else {
+            let choice = ContinueChoice {
+                claim: Some(req.claim.clone()),
+                ..two.choice()
+            };
+            let outcome = two
+                .here
+                .continue_here(&choice, |_| {}, &Cancel::new())
+                .unwrap();
+            assert!(
+                matches!(outcome, ContinueOutcome::Continued(_)),
+                "{outcome:?}"
+            );
+        }
+        assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+        assert_eq!(two.a.pending_delete_streams().unwrap().len(), 2);
+        drop(source);
+        let restarted = two.source();
+        restarted.run_snapshots_now();
+        until("temporary copies deleted", || {
+            two.server
+                .state()
+                .transcripts
+                .values()
+                .all(|t| t.removed_at.is_some())
+        });
+        assert!(two.a.carrying(TOKEN).unwrap().unwrap().offer.is_none());
+        assert_eq!(
+            fs::read_to_string(two.repo.join("notes.txt")).unwrap(),
+            "not committed\n"
+        );
+        two.undo().unwrap();
+        assert_eq!(two.home_now(), two.a.this_device().unwrap());
+    }
+}
+
+#[test]
+fn no_shared_remote_refuses_before_stopping() {
+    let two = Two::with_sync("missing-remote", false);
+    git(&two.a_repo, &["remote", "remove", "origin"]);
+    let error = two
+        .source()
+        .hold(&two.request(id(9)), &two.moving_row(), |_| {
+            panic!("stopped")
+        })
+        .unwrap_err();
+    assert!(error.contains("shared git remote"));
+    assert!(two.server.state().transcripts.is_empty());
+}
+
+#[test]
+fn cancellation_retries_deletion_after_a_crash_between_streams() {
+    let two = Two::with_sync("cancel-cleanup", false);
+    two.local_conversation();
+    let source = two.source();
+    let mut req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![message("waiting")]);
+    req.cancel = true;
+    assert!(matches!(
+        source
+            .hold(&req, &two.moving_row(), |_| panic!("stopped again"))
+            .unwrap(),
+        Status::Released
+    ));
+    let pending = two.a.pending_delete_streams().unwrap();
+    assert_eq!(pending.len(), 2);
+    // The server received the first delete but the source lost the reply.
+    super::super::snapshots::delete_stream_checked(two.a.api(), &pending[0]).unwrap();
+    drop(source);
+    let restarted = two.source();
+    restarted.run_snapshots_now();
+    until("both delete receipts saved", || {
+        two.a.pending_delete_streams().unwrap().is_empty() && restarted.snapshots_idle()
+    });
+    assert!(two
+        .server
+        .state()
+        .transcripts
+        .values()
+        .all(|t| t.removed_at.is_some()));
+    assert_eq!(queued_in(two._a_home.path()), ["waiting"]);
+    assert_eq!(two.home_now(), two.a.this_device().unwrap());
+}
+
+fn live(two: &Two) -> usize {
+    two.server
+        .state()
+        .transcripts
+        .values()
+        .filter(|t| t.removed_at.is_none())
+        .count()
+}
+
+#[test]
+fn taking_back_a_move_deletes_both_streams() {
+    let two = Two::with_sync("take-back-streams", false);
+    two.local_conversation();
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![]);
+    assert_eq!(live(&two), 2);
+    source.take_back(TOKEN).unwrap();
+    until("move streams deleted", || {
+        source.run_snapshots_now();
+        live(&two) == 0
+    });
+    assert_eq!(live(&two), 0);
+}
+
+#[test]
+fn turning_sessions_off_deletes_the_streams() {
+    let two = Two::with_sync("sessions-off-streams", false);
+    two.local_conversation();
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![]);
+    source
+        .switch(crate::account_here::SyncPart::Sessions, false)
+        .unwrap();
+    assert!(crate::held_moves::check(two._a_home.path(), TOKEN).is_ok());
+    assert_eq!(two.a.pending_delete_streams().unwrap().len(), 2);
+    until("move streams deleted", || {
+        source.run_snapshots_now();
+        live(&two) == 0
+    });
+    assert_eq!(live(&two), 0, "streams left with Sessions off");
+}
+
+#[test]
+fn sign_out_deletes_the_streams() {
+    let two = Two::with_sync("sign-out-streams", false);
+    fs::write(two.repo.join("mine.txt"), "x\n").unwrap();
+    let files = two._home._home.join("conversation");
+    fs::create_dir_all(&files).unwrap();
+    fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n").unwrap();
+    let row: crate::sessions_held::HeldRow = serde_json::from_value(json!({
+        "token":TOKEN,"harness":HARNESS,"project":two.repo,
+        "cwd":two.repo.join("src"),"conversation":"c0ffee","running":false
+    }))
+    .unwrap();
+    let req = two.request(two.a.this_device().unwrap());
+    two.here
+        .hold(&req, &row, |save| {
+            save(vec![], &[])?;
+            Ok(true)
+        })
+        .unwrap();
+    assert!(matches!(
+        offered(&two.here, &req, &row).unwrap(),
+        Status::Held
+    ));
+    assert!(live(&two) >= 1);
+    two.here.sign_out().unwrap();
+    assert_eq!(live(&two), 0, "streams left after signing out");
+}
+
+#[test]
+fn a_failed_delete_at_sign_out_waits_for_the_same_account() {
+    let two = Two::with_sync("sign-out-retry", false);
+    two.local_conversation();
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![]);
+    source.take_back(TOKEN).unwrap();
+    two.server.state().offline = true;
+    source.inner().delete_before_sign_out();
+    drop(source);
+    two.server.state().offline = false;
+    let (again, engine) = two.source_again(6);
+    assert_eq!(engine.pending_delete_streams().unwrap().len(), 2);
+    until("signed-in cleanup", || {
+        again.run_snapshots_now();
+        live(&two) == 0 && engine.pending_delete_streams().unwrap().is_empty()
+    });
+}
+
+#[test]
+fn a_return_keeps_one_question_and_one_message_across_each_write() {
+    for stop in 0..=4 {
+        let two = Two::with_sync("return-writes", false);
+        two.local_conversation();
+        let source = two.source();
+        let a_row = crate::account_here::SessionRow::from(&two.moving_row());
+        source.inner().slot().held.rows = vec![a_row.clone()];
+        let req = two.request(two.engine().this_device().unwrap());
+        two.held(&source, &req, vec![]);
+        let ContinueOutcome::Continued(mut continued) = two.take_here(Some(&req.claim)) else {
+            panic!("not continued")
+        };
+        two.a.pull(T0 + 62_000).unwrap();
+        source.inner().act_on_moves_if_due();
+        assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+        until("seen away", || source.moved_away(TOKEN).is_some());
+
+        let files = two._home._home.join("conversation");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n").unwrap();
+        // Back from B to A, with a question open.
+        let b_row: crate::sessions_held::HeldRow = serde_json::from_value(json!({
+            "token":TOKEN,"harness":HARNESS,"project":two.repo,
+            "cwd":continued.folder,"conversation":"resumed","running":false
+        }))
+        .unwrap();
+        let back = two.request(two.a.this_device().unwrap());
+        two.here
+            .hold(&back, &b_row, |save| {
+                save(vec![message("next")], &[waiting_question("q1", "toolu_1")])?;
+                Ok(true)
+            })
+            .unwrap();
+        assert!(matches!(
+            offered(&two.here, &back, &b_row).unwrap(),
+            Status::Held
+        ));
+        two.a.pull(T0 + 70_000).unwrap();
+        let offer = two.a.carrying(TOKEN).unwrap().unwrap().offer.unwrap();
+        assert_eq!(offer.asks.len(), 1);
+        let from = two.engine().this_device().unwrap();
+        assert_eq!(
+            two.a
+                .change_home(
+                    TOKEN,
+                    from,
+                    Change::Take(Some(made(&offer)), None),
+                    T0 + 71_000
+                )
+                .unwrap(),
+            Claim::Claimed
+        );
+        // The claim is answered: what steps() does next.
+        continued.transfer = Some(offer);
+        continued.placed.session = "c0ffee".into();
+        let home = two._a_home.path();
+        let asks = crate::kept_asks::path(home);
+        let ticket = continued.transfer.as_ref().unwrap();
+        if stop >= 1 {
+            source.inner().came_back(TOKEN).unwrap();
+        }
+        if stop >= 2 {
+            crate::kept_asks::take_in(&asks, "c0ffee", &ticket.asks).unwrap();
+        }
+        if stop >= 3 {
+            source.inner().keep_transfer(&continued).unwrap();
+        }
+        if stop >= 4 {
+            source.inner().brought_back(TOKEN);
+        }
+        drop(source);
+        let source = two.source();
+        source.inner().slot().held.rows = vec![a_row];
+        source.inner().act_on_moves_if_due();
+        until("home here seen", || source.moved_away(TOKEN).is_none());
+        if !source.inner().took_in(&continued) {
+            source.inner().keep_transfer(&continued).unwrap();
+        }
+        assert_eq!(
+            crate::kept_asks::carried(&asks, "c0ffee"),
+            ticket.asks,
+            "stop {stop}"
+        );
+        assert_eq!(queued_in(home), ["next"], "stop {stop}");
+    }
+}
+
+#[test]
+fn an_accepted_legacy_claim_survives_a_new_device_id() {
+    for signed_out in [false, true] {
+        let two = Two::new("legacy-sign-in");
+        two.publish(true);
+        assert!(matches!(
+            two.go_with_the_claim_lost(),
+            ContinueOutcome::Unsure { .. }
+        ));
+        two.server.state().offline = false;
+        let from = two.a.this_device().unwrap();
+        assert_eq!(
+            two.engine()
+                .change_home(TOKEN, from, Change::Take(None, None), T0 + 61_000)
+                .unwrap(),
+            Claim::Claimed
+        );
+        two.engine().know_this_device().unwrap();
+        two.reread();
+        let home = two._home._home.path();
+        let here = two.restarted();
+        let engine = if signed_out {
+            let engine = Arc::new(Engine::new(
+                home,
+                id(1),
+                store_for(home, &two.key, &two.keys, 6),
+                Arc::new(api_as(&two.fake, 6)),
+                Arc::new(settings::Store::new(home, Arc::new(Recorder::default()))),
+            ));
+            engine.know_this_device().unwrap();
+            engine
+        } else {
+            two.engine()
+        };
+        here.inner().slot().engine = Some(engine);
+        let outcome = here.continue_claim(TOKEN).unwrap();
+        assert!(
+            matches!(outcome, ContinueOutcome::Continued(_)),
+            "signed_out={signed_out} placed={} {outcome:?}",
+            two.carrier.placed.exists()
+        );
+    }
+}
+
+#[test]
+fn a_move_with_sync_on_keeps_no_branch_of_work_that_went_along() {
+    let two = Two::new("carried-work");
+    two.publish(true);
+    let source = two.source();
+    let row = crate::account_here::SessionRow::from(&two.moving_row());
+    source.inner().slot().held.rows = vec![row];
+    let req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![]);
+    assert!(matches!(
+        two.take_here(Some(&req.claim)),
+        ContinueOutcome::Continued(_)
+    ));
+    two.a.pull(T0 + 62_000).unwrap();
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+    source.inner().act_on_moves_if_due();
+    until("source finished comparing work", || {
+        source
+            .moved_away(TOKEN)
+            .is_some_and(|view| view.stage == crate::account_here::afterwards::Stage::Done)
+    });
+    let receipt = two.a.moved_away().unwrap().remove(0).took.unwrap();
+    assert!(receipt.stream.is_none() && receipt.stream_head.is_none());
+    assert!(!git(&two.a_repo, &["branch", "-a"]).contains("chord/kept/"));
+}
+
+#[test]
+fn waiting_for_a_turn_checks_once_and_creates_no_record() {
+    let two = Two::with_sync("waiting-polls", false);
+    two.local_conversation();
+    let source = two.source();
+    let req = two.request(two.engine().this_device().unwrap());
+    let row = two.moving_row();
+    let gets = Arc::new(AtomicU64::new(0));
+    {
+        let gets = gets.clone();
+        two.server.hook(move |sent| {
+            if sent.path().contains("records/session/") {
+                gets.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+    }
+    assert!(matches!(
+        source.hold(&req, &row, |_| Ok(false)).unwrap(),
+        Status::Waiting
+    ));
+    let first = gets.load(Ordering::SeqCst);
+    for _ in 0..10 {
+        assert!(matches!(
+            source.hold(&req, &row, |_| Ok(false)).unwrap(),
+            Status::Waiting
+        ));
+    }
+    assert_eq!(first, 1);
+    assert_eq!(gets.load(Ordering::SeqCst), first);
+    two.server.state().offline = true;
+    assert!(matches!(
+        source.hold(&req, &row, |_| Ok(false)),
+        Ok(Status::Waiting)
+    ));
+    two.server.state().offline = false;
+    let mut cancel = req;
+    cancel.cancel = true;
+    source
+        .hold(&cancel, &row, |_| panic!("cancel stopped the session"))
+        .unwrap();
+    assert!(two.a.homed_here().unwrap().is_empty());
+    let next = two.request(id(9));
+    let before = gets.load(Ordering::SeqCst);
+    source.hold(&next, &row, |_| Ok(false)).unwrap();
+    assert_eq!(gets.load(Ordering::SeqCst), before + 1);
+    two.held(&source, &next, vec![]);
+    assert!(gets.load(Ordering::SeqCst) > before + 1);
 }

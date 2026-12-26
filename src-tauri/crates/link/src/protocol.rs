@@ -145,6 +145,9 @@ pub const PHONE_START: &str = "phoneStart";
 pub const CONDUCT_QUESTIONS: &str = "conductQuestions";
 
 pub const CREATE_PROJECT: &str = "createProject";
+pub const WATCH_HELD: &str = "watchHeld";
+/// Signed discovery bit. A regular hello to an older host replaces an open desktop.
+pub const WATCH_HERE: u8 = 1 << 2;
 pub const FRAME_REPAIR: &str = "frameRepair";
 pub const NOTIFICATIONS: &str = "notifications";
 pub const NOTIFICATION_REFRESH: &str = "notificationRefresh";

@@ -512,7 +512,7 @@ impl Served {
         clients: &mut crate::sessions_held::Recheck,
         alone: &mut crate::sessions_held::Recheck,
     ) {
-        let connected = self.hub.empty_since().is_none();
+        let connected = self.hub.has_listeners();
         if !connected && !self.core.notifications_enabled() {
             *alone = Default::default();
             return;

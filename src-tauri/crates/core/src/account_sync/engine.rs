@@ -1231,12 +1231,30 @@ impl Engine {
         now: u64,
         fed: Option<u64>,
     ) -> Result<Option<StreamLease>, Error> {
+        self.claim_delete(id, now, fed, false)
+    }
+
+    pub(crate) fn claim_delete_on_sign_out(
+        &self,
+        id: Id,
+        now: u64,
+    ) -> Result<Option<StreamLease>, Error> {
+        self.claim_delete(id, now, None, true)
+    }
+
+    fn claim_delete(
+        &self,
+        id: Id,
+        now: u64,
+        fed: Option<u64>,
+        signing_out: bool,
+    ) -> Result<Option<StreamLease>, Error> {
         let Some(lease) = self.try_lease_stream(id)? else {
             return Ok(None);
         };
         let state = self.folder.peek()?;
         if !state.pending_delete_streams.contains(&id)
-            || state.stream_delete_retry.0.is_some_and(|at| now < at)
+            || (!signing_out && state.stream_delete_retry.0.is_some_and(|at| now < at))
             || !state.stream_deletable(&id, now, fed)
         {
             return Ok(None);
@@ -1317,13 +1335,12 @@ impl Engine {
             locked.state.pending_delete_streams.extend(missing);
             locked.save()?;
         }
-        let pending_deletes =
-            if sessions_on && state.stream_delete_retry.0.is_none_or(|at| now >= at) {
-                pending.retain(|id| state.stream_deletable(id, now, fed));
-                self.available_delete_streams(pending)?
-            } else {
-                Vec::new()
-            };
+        let pending_deletes = if state.stream_delete_retry.0.is_none_or(|at| now >= at) {
+            pending.retain(|id| state.stream_deletable(id, now, fed));
+            self.available_delete_streams(pending)?
+        } else {
+            Vec::new()
+        };
         Ok(StreamTasks {
             sessions_on,
             delete_retry: state.stream_delete_retry,

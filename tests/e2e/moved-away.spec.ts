@@ -208,16 +208,14 @@ test("offers the newer work when it was not taken by itself, and says once it is
   expect(calls.filter((call) => call[0] === "takeNewerWork")).toEqual([["takeNewerWork", token]]);
 });
 
-test("Move here brings it back from its own view, with its line there", async ({ page }) => {
+test("Move here from its own view says that its machine must be awake", async ({ page }) => {
   await setup(page);
   await sessionRowOf(page, 1).click();
-  await page.evaluate(() => {
-    const w = window as unknown as { __continueChecksHold: Record<string, Promise<void>> };
-    w.__continueChecksHold = { auto: new Promise(() => {}) };
-  });
   await page.getByTestId("moved-bring-back").click();
-  await expect(page.getByTestId("move-text").filter({ visible: true })).toContainText("Moving here from");
-  await expect(page.getByTestId("moved-bring-back")).toBeDisabled();
+  await expect(page.getByTestId("move-text").filter({ visible: true })).toHaveText(
+    "Studio MacBook must be awake and reachable to move this session.",
+  );
+  await expect(page.getByTestId("moved-bring-back")).toBeEnabled();
 });
 
 test("one deleted on its machine starts here only once the user confirms it", async ({ page }) => {

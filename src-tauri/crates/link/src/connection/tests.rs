@@ -144,10 +144,10 @@ fn notification_support_belongs_to_one_opening() {
 #[test]
 fn taking_sessions_in_belongs_to_one_opening() {
     let mut place = Place::default();
-    place.settle(&json!({ "can": ["sessionHold", "sessionTakeIn"] }));
+    place.settle(&json!({ "can": ["sessionTransfer", "sessionHold", "sessionTakeIn"] }));
     assert!(place.session_hold && place.session_take_in);
-    place.settle(&json!({ "can": ["sessionHold"] }));
-    assert!(place.session_hold && !place.session_take_in);
+    place.settle(&json!({ "can": ["sessionHold", "sessionTakeIn"] }));
+    assert!(!place.session_hold && !place.session_take_in);
 }
 
 #[test]

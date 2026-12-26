@@ -224,21 +224,11 @@ test("a session with no copy offers no move where its machine could not be opene
   await expect(page.getByTestId("elsewhere-machine")).toBeDisabled();
 });
 
-test("Move here asks about a turn running on a machine whose line does not say so", async ({ page }) => {
+test("Move here keeps the last copy read only while the machine is unreachable", async ({ page }) => {
   await open(page, { state: "closed", one: { ...tide, turn: "running" } });
   await expect(thread(page)).toContainText(SAID);
-  await page.evaluate(() => {
-    const line = { kind: "runningThere", id: "running", level: "warn", text: "A turn runs there." };
-    (window as unknown as W).__continueChecks = {
-      "t-tide": {
-        token: "t-tide", machineId: "m-juniper", machine: "Juniper", harness: "claude-code", harnessAccount: null, project: "/home/ada/chord",
-        into: "checkout", places: [], lines: [line], canContinue: true, warned: true, unsure: null,
-      },
-    };
-  });
   await page.getByTestId("move-here").click();
-  await expect(says(page)).toHaveText(/^Juniper was in a turn when it was last heard from, so this goes on from 14:20\.$/);
-  await expect(page.getByTestId("move-go")).toBeVisible();
+  await expect(says(page)).toContainText("must be awake");
   expect(await calls(page, "continue")).toHaveLength(0);
 });
 

@@ -60,6 +60,11 @@ struct TauriSink(AppHandle);
 
 impl Sink for TauriSink {
     fn emit(&self, event: &str, payload: Value) {
+        if event == chord_core::account_here::ACCOUNT_CHANGED {
+            if let Some(relay) = self.0.try_state::<Arc<relay::Relay>>() {
+                relay.lists.changed();
+            }
+        }
         let _ = self.0.emit(event, payload);
     }
 }
@@ -4228,14 +4233,9 @@ async fn session_hold(
         let connection = remotes.connection(&host)?;
         let mut params = request;
         if !connection.session_hold() {
-            if params["cancel"] != true {
-                let token = params["token"].as_str().ok_or("Missing session token")?;
-                chord_core::account_here::holding::stop_older(token, |method, args| {
-                    connection.call(method, args)
-                })?;
-            }
-            return Ok(json!({"state":"legacy"}));
+            return Err("That machine needs a newer Chord.".into());
         }
+        params["sessionTransfer"] = Value::Bool(true);
         params["target"] = Value::String(core.account()?.hold_destination()?);
         params["takesMessages"] = Value::Bool(true);
         connection.call("session_hold", params)
@@ -4263,6 +4263,8 @@ async fn session_take_in(
             };
             return Ok(json!({ "state": state }));
         }
+        let mut request = request;
+        request["sessionTransfer"] = Value::Bool(true);
         connection.call("session_take_in", request)
     })
     .await
@@ -4398,11 +4400,13 @@ async fn sessions_held_open(
 async fn account_sessions_here(
     core: State<'_, Arc<Core>>,
     rows: Vec<chord_core::sessions_held::HeldRow>,
+    projects: Option<Vec<chord_core::sessions_held::HeldProject>>,
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
     blocking(move || {
         let synced = rows.iter().map(Into::into).collect();
         core.sessions_held_here(rows);
+        core.projects_held_here(projects.unwrap_or_default());
         core.account()?.sessions_here(synced)
     })
     .await
@@ -5282,6 +5286,13 @@ async fn plugin_start_settled(
     .await
 }
 
+/// The main window's initial lists and the sequence they include.
+#[tauri::command]
+fn machine_lists(relay: State<'_, Arc<relay::Relay>>) -> Value {
+    relay.lists.window(true);
+    relay.lists.snapshot()
+}
+
 /// Where the relay stands for the account this machine is signed in to,
 /// and the account's other machines with whether each can be opened:
 /// `{ relay: { state, detail? }, machines }`. No machine is listed while
@@ -5906,6 +5917,9 @@ pub fn run() {
             welcome::on_window_event(window, event);
             // The main window gone holds no sessions.
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                if let Some(relay) = window.app_handle().try_state::<Arc<relay::Relay>>() {
+                    relay.lists.window(false);
+                }
                 if let Some(core) = window.app_handle().try_state::<Arc<Core>>() {
                     core.sessions_window_closed();
                     if let Ok(account) = core.account() {
@@ -6180,6 +6194,7 @@ pub fn run() {
             create_project,
             remote_dirs,
             clone_repository,
+            machine_lists,
             relay_machines,
             relay_look,
             relay_open,

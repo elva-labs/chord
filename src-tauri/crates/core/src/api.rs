@@ -5497,6 +5497,57 @@ impl Core {
         self.running.get(id)
     }
 
+    pub fn projects_held_here(&self, mut projects: Vec<crate::sessions_held::HeldProject>) {
+        projects.retain(|p| {
+            matches!(
+                crate::remote_path::route(&p.path),
+                crate::remote_path::Route::Local(_)
+            ) && !self
+                .home()
+                .is_some_and(|home| crate::chats::path(home) == std::path::Path::new(&p.path))
+        });
+        let mut held = self.sessions_held.projects.lock().expect("held projects");
+        if *held != projects {
+            *held = projects;
+            crate::events::emit(&self.sink, crate::sessions_held::PROJECTS_HELD, &*held);
+        }
+    }
+
+    pub(crate) fn projects_held(&self) -> Vec<crate::sessions_held::HeldProject> {
+        self.sessions_held
+            .projects
+            .lock()
+            .expect("held projects")
+            .clone()
+    }
+
+    /// A daemon knows the projects of the rows it holds.
+    fn list_projects_of(&self, rows: &[crate::sessions_held::HeldRow]) {
+        if self.sessions_held.window_tells() {
+            return;
+        }
+        let mut known = self.projects_held();
+        let paths: std::collections::BTreeSet<_> = rows.iter().map(|r| &r.project).collect();
+        known.retain(|p| paths.contains(&p.path));
+        for path in paths {
+            if known.iter().any(|p| &p.path == path) {
+                continue;
+            }
+            let folder = std::path::Path::new(path);
+            known.push(crate::sessions_held::HeldProject {
+                path: path.clone(),
+                name: folder
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path)
+                    .to_owned(),
+                identity: crate::project::identify(folder).ok(),
+                inactive: false,
+            });
+        }
+        self.projects_held_here(known);
+    }
+
     /// Takes every session row the window holds, and tells other devices
     /// of this machine's when they changed.
     pub fn sessions_held_here(&self, rows: Vec<crate::sessions_held::HeldRow>) {
@@ -5516,6 +5567,7 @@ impl Core {
         let _ = self.plugin_projects(Vec::new());
         self.notifications_hear(&[]);
         self.sessions_held.window_closed();
+        self.projects_held_here(Vec::new());
         self.tell_sessions_held();
     }
 
@@ -5828,6 +5880,7 @@ impl Core {
                 use crate::sessions_held::Changes;
                 let old = self.phone_rows(before);
                 let new = self.phone_rows(now);
+                self.list_projects_of(&new);
                 if matches!(
                     (&old, &new),
                     (std::borrow::Cow::Borrowed(_), std::borrow::Cow::Borrowed(_))

@@ -198,7 +198,17 @@ test("a project that does not sync lists none", async ({ page }) => {
   await expect(page.getByTestId("elsewhere-row")).toHaveCount(0);
 });
 
+/** Has the machine the sessions are on awake and reachable. */
+const reachable = (page: Page) =>
+  page.addInitScript(() =>
+    localStorage.setItem("fake.relay", JSON.stringify({
+      relay: { state: "connected" },
+      machines: [{ device: "d-other", machine: "d2", name: "Mac mini", platform: "macos", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: Date.now() }],
+    })),
+  );
+
 test("an agent that cannot bring its conversation along starts from its notes, named as it was", async ({ page }) => {
+  await reachable(page);
   await setup(page);
   await page.evaluate(() => {
     const line = { kind: "cannotCarry", id: "carry", level: "refuse", harness: "gemini", text: "It keeps its conversation there." };

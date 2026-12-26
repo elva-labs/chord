@@ -200,7 +200,6 @@
     rowParts,
     movePart,
     showElsewhere,
-    showsElsewhere,
     waitingAlone,
   } from "$lib/elsewhere.svelte";
   import { movedAwayOf, movedMachine, movedNote, movingHere } from "$lib/movedAway.svelte";
@@ -955,8 +954,7 @@
     note === null && one.work === null && one.turn === "idle" && openOnOf(one)?.kind === "open" ? [] : rowParts(one, note);
 
   /** Whether a session can be sent to another machine: one of this machine
-      that nothing started, with a conversation to go on with, in a project
-      whose sessions the account has. */
+      that nothing started, with a conversation to go on with. */
   function sendable(session: Session): boolean {
     return (
       hostOf(session.project) === null &&
@@ -968,7 +966,7 @@
       !movingHere(session.token) &&
       movedAwayOf(session.token) === null &&
       relay.machines.length > 0 &&
-      showsElsewhere(session.project)
+      accountSyncAvailable() && chordAccount.overview.switches.sessions
     );
   }
 

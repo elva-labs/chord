@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
-import type { CloneJob, CloneSource, SessionHereRow, StartAnswer, StartEdit, StoredAccount } from "../../src/lib/core";
+import type { CloneJob, CloneSource, MachineChanges, MachineList, SessionHereRow, StartAnswer, StartEdit, StoredAccount } from "../../src/lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import { installNoopCore } from "./noopCore";
 
@@ -529,6 +529,8 @@ export async function installFakeCore(
         const put = localStorage.getItem("fake.relay");
         return put === null ? relayOfOpen() : JSON.parse(put);
       };
+      let listSeq = 0;
+      const machineLists = (): MachineList[] => JSON.parse(localStorage.getItem("fake.machineLists") ?? "[]");
       const remoteState = () =>
         (window as unknown as { __remoteState?: (state: unknown) => void }).__remoteState;
       // The machines away, as `fake.remoteStates` holds them across a
@@ -3270,6 +3272,16 @@ export async function installFakeCore(
         // on another machine, unless a test puts `{ relay, machines }` in `fake.relay` before the window
         // loads, or changes it later with `__setRelay`. Each look is
         // counted in `__relayLooks`, and each opening in `__remoteCalls`.
+        machineLists: async () => ({ seq: listSeq, machines: machineLists() }),
+        onMachineListsChanged: async (handler: (change: MachineChanges) => void) => {
+          const fake = window as unknown as { __setMachineLists?: (next: MachineList[]) => void };
+          fake.__setMachineLists = (machines) => {
+            const removed = machineLists().map(m => m.device).filter(id => !machines.some(m => m.device === id));
+            localStorage.setItem("fake.machineLists", JSON.stringify(machines));
+            handler({ seq: ++listSeq, machines, removed });
+          };
+          return () => { delete fake.__setMachineLists; };
+        },
         relayMachines: async () => relayRead(),
         relayLook: async () => {
           const w = window as unknown as { __relayLooks?: number };
@@ -4599,6 +4611,11 @@ export async function installFakeCore(
           if (request.cancel) return { state: "released" };
           // `__holdLegacy` answers as a Chord that knows no hold does.
           if ((window as unknown as { __holdLegacy?: boolean }).__holdLegacy) return { state: "legacy" };
+          const polling = window as unknown as { __loseMoveNow?: boolean };
+          if (request.now && polling.__loseMoveNow) {
+            polling.__loseMoveNow = false;
+            throw new Error("Lost hold reply");
+          }
           if ((window as unknown as { __waitForMove?: boolean }).__waitForMove && !request.now)
             return { state: "waiting" };
           // A held session's run there has ended.

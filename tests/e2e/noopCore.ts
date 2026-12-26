@@ -344,6 +344,8 @@ export const noopCore = (): Core => {
     cloneMakeKey: nothing,
     onCloneProgress: listening,
     remoteDirs: nothing,
+    machineLists: async () => ({ seq: 0, machines: [] }),
+    onMachineListsChanged: listening,
     relayMachines: (async () => ({ relay: { state: "signed_out" }, machines: [] })) as never,
     relayLook: nothing,
     relayOpen: nothing,

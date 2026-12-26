@@ -11,7 +11,7 @@
 //! client may ask for many at once, so answers never count towards what
 //! cuts a client off: past the limit, the thread that carried out the
 //! request waits for room, and the client is cut off only once it has taken
-//! nothing for a while. Events go to every client, each with
+//! nothing for a while. Events go to the clients that follow them, each with
 //! the next sequence number, and the latest of them are kept in a bounded
 //! log a client can be replayed from. A pty's bytes go into a ring of its
 //! latest output with their running offset, and from there to the clients
@@ -190,6 +190,7 @@ pub struct Hello {
     /// Whether it carries out only the calls that name it conductor.
     pub conducts: bool,
     pub phone_list: bool,
+    pub watch: bool,
 }
 
 /// A client that is there, by the id its hello gave: the name of its
@@ -342,6 +343,7 @@ struct Open {
 
 struct Client {
     phone_list: bool,
+    watch: bool,
     queue: Arc<Queue>,
     closer: Option<Closer>,
     end_reports: Option<Closer>,
@@ -359,7 +361,23 @@ struct Client {
     id: ClientId,
 }
 
+#[derive(Clone, Copy)]
+enum Audience {
+    All,
+    Lists,
+    Watchers,
+}
+impl Audience {
+    fn takes(self, watch: bool) -> bool {
+        match self {
+            Self::All => !watch,
+            Self::Lists => true,
+            Self::Watchers => watch,
+        }
+    }
+}
 struct Logged {
+    audience: Audience,
     phone: Option<Arc<str>>,
     seq: u64,
     at: Instant,
@@ -889,17 +907,22 @@ impl Hub {
             who,
             conducts,
             phone_list,
+            watch,
         } = hello;
+        let who = if watch { By::default() } else { who };
+        let phone_list = phone_list || watch;
         let queue = Arc::new(Queue::default());
         let mut state = self.lock();
         state.away.remove(&who.client);
         let id = state.next_client;
         state.next_client += 1;
-        state.empty_since = None;
+        if !watch {
+            state.empty_since = None;
+        }
         self.trim(&mut state, Instant::now());
         let (replay, lines) = match after {
             None => (Replay::Fresh, Vec::new()),
-            Some(after) => match state.tail(after, conducts, phone_list) {
+            Some(after) => match state.tail(after, conducts, phone_list, watch) {
                 Some(lines) => (
                     Replay::Tail {
                         events: lines.len(),
@@ -916,6 +939,7 @@ impl Hub {
                 closer,
                 end_reports: None,
                 phone_list,
+                watch,
                 protocol,
                 who,
                 conducts,
@@ -985,7 +1009,7 @@ impl Hub {
             for ring in state.rings.values_mut() {
                 ring.attached.remove(&client);
             }
-            if state.clients.is_empty() {
+            if !gone.watch && state.clients.values().all(|c| c.watch) {
                 state.empty_since = Some(Instant::now());
             }
             self.left(&mut state, &[gone]);
@@ -1081,9 +1105,14 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn has_listeners(&self) -> bool {
+        !self.lock().clients.is_empty()
+    }
+
     /// How many clients are attached.
     pub fn attached(&self) -> usize {
-        self.lock().clients.len()
+        self.lock().clients.values().filter(|c| !c.watch).count()
     }
 
     /// Since when nobody has been attached: the moment the last client
@@ -1275,7 +1304,12 @@ impl Hub {
         let mut state = self.lock();
         self.trim(&mut state, Instant::now());
         let State { clients, rings, .. } = &mut *state;
-        let queue = clients.get(&client).ok_or("no such client")?.queue.as_ref();
+        let queue = clients
+            .get(&client)
+            .filter(|c| !c.watch)
+            .ok_or("no such client")?
+            .queue
+            .as_ref();
         let ring = rings.get_mut(pty).ok_or("no such session")?;
         let truncated = from < ring.start || from > ring.end();
         let start = if truncated { ring.start } else { from };
@@ -1427,7 +1461,7 @@ impl Hub {
     /// Makes the ring for a pty just started, with `client` attached.
     fn open_ring(&self, pty: &str, client: ClientId) {
         let mut state = self.lock();
-        let attached = state.clients.contains_key(&client);
+        let attached = state.clients.get(&client).is_some_and(|c| !c.watch);
         let ring = state.rings.entry(pty.to_string()).or_default();
         if attached {
             ring.attached.insert(client, None);
@@ -1490,7 +1524,10 @@ impl Hub {
         if !gone_all.is_empty() {
             self.left(state, &gone_all);
         }
-        if !over.is_empty() && state.clients.is_empty() && state.empty_since.is_none() {
+        if !over.is_empty()
+            && state.clients.values().all(|c| c.watch)
+            && state.empty_since.is_none()
+        {
             state.empty_since = Some(Instant::now());
         }
         closers
@@ -1604,7 +1641,13 @@ impl State {
     /// them; None where it does not or the number is not one given yet.
     /// One that does not conduct is not given the calls that name their
     /// conductor.
-    fn tail(&self, after: u64, conducts: bool, phone_list: bool) -> Option<Vec<Arc<str>>> {
+    fn tail(
+        &self,
+        after: u64,
+        conducts: bool,
+        phone_list: bool,
+        watch: bool,
+    ) -> Option<Vec<Arc<str>>> {
         let next = after.checked_add(1)?;
         if next > self.next_seq {
             return None;
@@ -1622,6 +1665,7 @@ impl State {
             self.log
                 .iter()
                 .skip(skip)
+                .filter(|logged| logged.audience.takes(watch))
                 .filter(|logged| conducts || !logged.withheld)
                 .map(|logged| {
                     Arc::clone(
@@ -1665,7 +1709,7 @@ impl Sink for Hub {
 }
 
 impl Hub {
-    /// Numbers an event, logs it and sends it to every client.
+    /// Numbers an event, logs it and sends it to its audience.
     fn publish(&self, event: &str, payload: Value) {
         self.publish_with_phone(event, payload, None);
     }
@@ -1685,6 +1729,13 @@ impl Hub {
         let encode = |body: &str| -> Arc<str> {
             format!(r#"{{"event":{name},"payload":{body},"seq":{seq}}}"#).into()
         };
+        let audience = match event {
+            crate::sessions_held::SESSIONS_HELD | "host_sleeping" | "host_closing" => {
+                Audience::Lists
+            }
+            crate::sessions_held::PROJECTS_HELD => Audience::Watchers,
+            _ => Audience::All,
+        };
         let line = encode(&body);
         let phone = phone.as_deref().map(encode);
         let withheld = CONDUCTED.contains(&event)
@@ -1702,6 +1753,7 @@ impl Hub {
         if bytes <= self.limits.log_bytes {
             state.log_bytes += bytes;
             state.log.push_back(Logged {
+                audience,
                 phone: phone.clone(),
                 seq,
                 at: now,
@@ -1718,7 +1770,7 @@ impl Hub {
         let over: Vec<ClientId> = state
             .clients
             .iter()
-            .filter(|(_, client)| client.conducts || !withheld)
+            .filter(|(_, client)| audience.takes(client.watch) && (client.conducts || !withheld))
             .filter(|(_, client)| {
                 let sent = phone
                     .as_ref()
@@ -2229,6 +2281,38 @@ mod tests {
     }
 
     #[test]
+    fn watches_filter_live_events_replay_and_terminal_output() {
+        let hub = Hub::new(Limits::default());
+        hub.emit("integrated_event", json!({"text":"private"}));
+        hub.emit("sessions_held", json!({"rows":[],"gone":[]}));
+        let lines = Lines::default();
+        let (id, replay) = hub.join(
+            lines.writer(),
+            None,
+            Some(0),
+            Hello {
+                watch: true,
+                who: named("watch"),
+                ..Default::default()
+            },
+            |_| None,
+        );
+        assert_eq!(replay, Replay::Tail { events: 1 });
+        assert_eq!(hub.attached(), 0);
+        assert!(hub.clients().is_empty());
+        hub.open_ring("pty", id);
+        assert!(hub.attach(id, "pty", 0).is_err());
+        hub.output("pty", b"private");
+        hub.emit("integrated_event", json!({}));
+        hub.emit("projects_held", json!([]));
+        hub.emit("sessions_held", json!({"rows":[],"gone":["done"]}));
+        hub.emit("host_sleeping", json!({}));
+        let heard = lines.until(|l| l.iter().any(|e| e["event"] == "host_sleeping"));
+        assert_eq!(seqs(&heard), [2, 4, 5, 6]);
+        assert_eq!(heard.len(), 4);
+    }
+
+    #[test]
     fn phone_lists_omit_chats_in_answers_updates_and_replay() {
         let home = crate::scratch::Scratch::new("phone-held");
         let hub = Hub::new(Limits::default());
@@ -2525,6 +2609,7 @@ mod tests {
             None,
             Hello {
                 phone_list: false,
+                watch: false,
                 protocol: 1,
                 who: named(label),
                 conducts: true,
@@ -2728,6 +2813,7 @@ mod tests {
             None,
             Hello {
                 phone_list: false,
+                watch: false,
                 protocol: 1,
                 who: named("old"),
                 conducts: false,
@@ -2769,6 +2855,7 @@ mod tests {
             Some(0),
             Hello {
                 phone_list: false,
+                watch: false,
                 protocol: 1,
                 who: named("old"),
                 conducts: false,
@@ -2842,6 +2929,7 @@ mod tests {
             Some(0),
             Hello {
                 phone_list: false,
+                watch: false,
                 protocol: 1,
                 who: named("laptop"),
                 conducts: true,
@@ -3709,6 +3797,7 @@ mod tests {
                 None,
                 Hello {
                     phone_list: false,
+                    watch: false,
                     protocol: 1,
                     who,
                     conducts: true,

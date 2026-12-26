@@ -145,6 +145,8 @@ pub enum Event<H: Hosts> {
     HostLine(Id, String),
     /// A hosted session's client left the hub.
     HostGone(Id),
+    #[cfg(any(test, feature = "test-support"))]
+    Withhold(bool),
     /// Close the sessions a device has open here.
     Disconnect(Id),
     /// The system is going to sleep: tell the machines attached, and say
@@ -443,6 +445,9 @@ impl<H: Hosts> Running<H> {
         let differs = {
             let mut shared = lock(&self.shared);
             let differs = shared.standing.as_ref() != Some(&standing);
+            if standing == Standing::SignedOut {
+                shared.roster = None;
+            }
             shared.standing = Some(standing);
             differs
         };
@@ -525,6 +530,7 @@ impl<H: Hosts> Running<H> {
         }
         let (peers, withheld) = read_peers(&*self.account, &me, log, &mut self.wanted)?;
         self.keep_removals(&me, peers.removals());
+        lock(&self.shared).roster = Some((me.account, peers.listed.clone()));
         self.peers = peers;
         self.withheld = withheld;
         self.peers_read = Instant::now();
@@ -709,6 +715,11 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Host(hosting)) => self.set_hosting(hosting),
                 Ok(Event::HostLine(session, line)) => self.host_line(session, &line, now),
                 Ok(Event::HostGone(session)) => self.host_gone(session, now),
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::Withhold(withhold)) => {
+                    self.withheld = withhold;
+                    self.sync_host();
+                }
                 Ok(Event::Disconnect(device)) => self.host_disconnect(&device, now),
                 Ok(Event::Sleeping(done)) => {
                     self.host_sleeping(now);
@@ -918,6 +929,11 @@ impl<H: Hosts> Running<H> {
                     self.host_gone(session, Instant::now());
                     self.flush(Instant::now());
                 }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::Withhold(withhold)) => {
+                    self.withheld = withhold;
+                    self.sync_host();
+                }
                 Ok(Event::Disconnect(device)) => {
                     self.host_disconnect(&device, Instant::now());
                     self.flush(Instant::now());
@@ -1107,6 +1123,7 @@ impl<H: Hosts> Running<H> {
             self.probe(from, now);
         }
         let heard = Heard {
+            watch_held: here.flags & crate::protocol::WATCH_HERE != 0,
             openable: here.flags & here_flags::OPENABLE != 0,
             online: true,
             protocol: here.protocol,
@@ -1336,6 +1353,8 @@ impl<H: Hosts> Running<H> {
             self.peer_lives(from);
         }
         if let Some(end) = received.end {
+            // Only a signed here says whether hosting is enabled. A host
+            // can withhold access while it checks a removal.
             let why = match end {
                 End::Closed(reason) => closed_why(reason),
                 End::Close(_) => "the session through the relay broke off",
@@ -1568,6 +1587,7 @@ impl<H: Hosts> Running<H> {
         let read = read_peers(&*self.account, &me, log, &mut self.wanted);
         let held = read.as_ref().map_or(&self.peers, |(peers, _)| peers);
         self.keep_removals(&me, held.removals());
+        let owner = me.account;
         self.me = Some(me);
         match read {
             Ok((peers, withheld)) => {
@@ -1585,7 +1605,11 @@ impl<H: Hosts> Running<H> {
                     shared
                         .heard
                         .retain(|device, _| self.peers.allowed(device).is_ok());
-                    shared.heard.len() != before
+                    let changed = shared
+                        .roster
+                        .replace((owner, self.peers.listed.clone()))
+                        .is_none_or(|(_, old)| old != self.peers.listed);
+                    changed || shared.heard.len() != before
                 };
                 if disallowed {
                     (self.changed)();
@@ -1752,7 +1776,7 @@ impl<H: Hosts> Running<H> {
                     }
                     self.replaced.push((old.seq, old.connection));
                 }
-                let hosted: usize = self.host.attached().iter().map(|(_, n)| n).sum();
+                let hosted: usize = self.host.session_count();
                 self.journal
                     .record(Recorded::Renewed(hosted + self.sessions.len()));
                 self.send_again(None, Instant::now());

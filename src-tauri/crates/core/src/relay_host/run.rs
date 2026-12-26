@@ -629,7 +629,7 @@ impl Running {
             return;
         };
         let (account, device) = (host.identity().account, host.identity().device);
-        let sessions = host.attached().iter().map(|(_, n)| n).sum();
+        let sessions = host.session_count();
         // Without a failed renewal before it, the connection is still open
         // and nothing was missed; after one, every device is asked.
         let renewing = !old.renewal_failed;
@@ -826,20 +826,23 @@ impl Running {
                     self.link.attach(session, peer);
                     attached_changed = true;
                 }
-                Out::Lines { session, lines } => match self.link.lines(session, lines) {
-                    Some(Asked::Restart) => {
-                        // Only a newer build on the disk is worth ending the
-                        // sessions for; a hello asking again once that build
-                        // runs restarts nothing.
-                        if let Some(restart) = &self.runner.restart {
-                            if self.runner.served.waiting().is_some() {
-                                restart();
+                Out::Lines { session, lines } => {
+                    attached_changed |= self.link.fresh(session);
+                    match self.link.lines(session, lines) {
+                        Some(Asked::Restart) => {
+                            // Only a newer build on the disk is worth ending the
+                            // sessions for; a hello asking again once that build
+                            // runs restarts nothing.
+                            if let Some(restart) = &self.runner.restart {
+                                if self.runner.served.waiting().is_some() {
+                                    restart();
+                                }
                             }
                         }
+                        Some(Asked::Update(id)) => self.update(session, id),
+                        None => {}
                     }
-                    Some(Asked::Update(id)) => self.update(session, id),
-                    None => {}
-                },
+                }
                 Out::Detach { session, end } => {
                     self.record(chord_link::relay::journal::Event::ended(end));
                     self.link.detach(session);
