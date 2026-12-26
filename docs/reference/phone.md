@@ -1234,14 +1234,24 @@ Calls kept only in a desktop window are absent. The account stores
 neither these records nor the files. Replies travel over the same
 end-to-end encrypted connection as pictures in messages.
 
-For a paired phone, `integrated_history` with `heldToken` includes
+Cards stay on the computer that recorded them. Moving a session to
+another machine leaves its earlier cards behind. Permanently removing
+a session from this computer removes its journal along with its notes.
+When a window first reports its sessions, the computer sweeps journals
+unused for 30 days that belong to neither a reported nor a saved session.
+A damaged journal starts afresh. Journal failures leave desktop presenting
+and conversation history available.
+
+A paired phone requests descriptions by including `heldToken` and
+`can: ["phonePresentations"]` in `integrated_history`. The reply includes
 `presentations` in call order. Each call has a stable `id`, a nullable
 `caption` of up to 512 characters, `at` in Unix milliseconds and `files`
 in presentation order. Each file has its zero-based `index`, base `name`,
 `size` in bytes at presentation and `kind`. The kinds are `image`,
 `document` for Markdown, `diagram` for Mermaid, `page` for HTML and
 `unsupported` for files such as PDFs that need the computer. These
-descriptions contain no file locations.
+descriptions contain no file locations. Raw tool steps in history and
+live events keep their inputs, which can include paths.
 
 A history part repeats up to 32 KiB of the latest descriptions so that
 the conversation has room in the reply. Join them by id. When
@@ -1259,16 +1269,19 @@ desktop page rules without **Load anyhow**. It refuses percent escapes,
 hidden names, absolute paths, parent steps, symlinks anywhere on the
 path and anything other than a regular file. It checks the paired phone,
 the held conversation and its presentation on every part. A terminal or
-a chat cannot supply files.
+a chat cannot supply files. Windows name restrictions apply only on
+Windows. Alternate spellings work when the file system resolves them
+to the same file in that folder without following links.
 
-Opening an earlier presentation reads the file as it is now. A kept copy
-takes its place only when the original is gone. Each reply gives `mime`,
-the starting byte `start`, the current version's byte count `total` and
-`changed`. For a presented file, `changed` compares the contents with the
-version presented. A matching kept copy counts as unchanged. When the
-original digest is unavailable, the computer compares size and modification
-time. For a page resource, the computer checks whether its modification
-time is later than the presentation or the time the copy was kept.
+Opening an earlier presentation reads the file as it is now. When the
+original is gone, all cards for that path use its newest kept copy.
+Each reply gives `mime`, the starting byte `start`, the current version's
+byte count `total` and `changed`. For a presented file, `changed` compares
+the contents with the version presented. A matching kept copy counts
+as unchanged. When the original digest is unavailable, the computer
+compares size and modification time. For a page resource, the computer
+checks whether its modification time is later than the presentation
+or the time the copy was kept.
 Rebuilding identical contents can mark a resource as changed, and a
 build that preserves timestamps can hide an edit from this flag.
 
@@ -1283,15 +1296,18 @@ the decoded data on the same connection. All parts come from the version
 read at offset zero, even when the file is edited between parts. Parts
 hold at most 24 KiB before encoding so they match the 32 KiB parts used
 for pictures. Conversation traffic goes first. A connection can have two
-requests in progress and one unfinished file. The computer keeps up to
-four unfinished files and expires a continuation after 30 seconds without
-a read.
+requests in progress and one unfinished file. Starting at offset zero
+replaces that connection's unfinished file. The computer reserves up to
+four slots per device, dropping the least recently used unfinished file
+first. Closing a connection or leaving a transfer idle for 30 seconds
+releases its buffered bytes.
 
 The desktop limits apply to keep memory and disk reads bounded. Each file
 can hold up to 8 MiB and a page can load up to 64 additional files totalling
-16 MiB. The page allowance follows the presentation across connections.
-The computer counts each resource name once at its current size, including
-on a cache check. Removing a resource frees its space and slot.
+16 MiB. The page allowance follows the presentation across connections
+and starts over on each read of the HTML file at offset zero, including
+a cache hit. The computer counts each resource name once at its current
+size, including on a cache check. Removing a resource frees its space and slot.
 
 ## Composer controls
 
