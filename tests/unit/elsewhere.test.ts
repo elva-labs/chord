@@ -13,7 +13,6 @@ import {
   elsewhereFor,
   elsewhereName,
   openElsewhere,
-  opensByItself,
   rowOf,
   rowParts,
   showElsewhere,
@@ -227,12 +226,7 @@ describe("rows of other machines' sessions", () => {
     resetRelay();
   });
 
-  it("open the fold by itself only while one runs or has work not pushed", () => {
-    expect(opensByItself([one(), one({ work: work() })])).toBe(false);
-    expect(opensByItself([one(), one({ turn: "running" })])).toBe(true);
-    expect(opensByItself([one({ work: work({ changed: files("x") }) })])).toBe(
-      true,
-    );
+  it("recognises commits waiting to be pushed on another machine", () => {
     expect(unpushedThere(one({ work: work({ unpushed: 1 }) }))).toBe(true);
   });
 
@@ -291,7 +285,6 @@ describe("what is said of another machine's session", () => {
     const step = { phase: "moving", count: null, total: null, cancelling: false, late: false } as const;
     continuing.moves.t1 = { ...step };
     expect(says()).toEqual([{ text: "Moving here", tone: "live" }]);
-    expect(opensByItself([row])).toBe(true);
     continuing.moves.t1 = { phase: "asking", question: { text: "", tip: null, way: null, other: null, missing: null, ids: [] } };
     expect(says()).toEqual([{ text: "Its move needs an answer", tone: "warm" }]);
     continuing.moves.t1 = { phase: "failed", text: "", tip: null, again: true };
@@ -303,14 +296,13 @@ describe("what is said of another machine's session", () => {
     resetContinuing();
   });
 
-  it("opens the fold and says there is newer work when workSince is set", () => {
+  it("says there is newer work when workSince is set", () => {
     const stale = one({
       turn: "cutOff",
       work: work(),
       workAt: NOW - 30 * 60_000,
       workSince: NOW - 10 * 60_000,
     });
-    expect(opensByItself([stale])).toBe(true);
     expect(rowParts(stale)).toEqual([
       { text: "Cut off mid-turn", tone: "warm" },
       { text: "Newer work there", tone: "warm" },

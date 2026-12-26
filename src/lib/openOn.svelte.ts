@@ -259,6 +259,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     forget(token);
     keepSpot(token);
     goTo(row.key);
+    if (held.unread) void core().sessionsHeldRead(path, token, held.lastTurn).catch(() => {});
     return row;
   } catch (error) {
     if (!current()) return null;

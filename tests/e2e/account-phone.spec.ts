@@ -1,3 +1,4 @@
+import { projectPicker } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import { PROJECT, installFakeCore } from "./fake";
 
@@ -228,8 +229,7 @@ test.describe("the account's phones", () => {
     await expect(tab).toContainText("Mac mini");
     await expect(tab).not.toContainText("Pixel 9");
     await page.keyboard.press("Escape");
-    await page.getByTestId("sessions-menu").click();
-    await page.getByTestId("open-remote").click();
+    await projectPicker(page);
     await expect(page.getByTestId("relay-machine")).toHaveCount(1);
     await expect(page.getByTestId("relay-machine")).toContainText("Mac mini");
   });

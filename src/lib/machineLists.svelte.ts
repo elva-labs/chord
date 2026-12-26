@@ -1,6 +1,7 @@
 import { core, type MachineChanges, type MachineList } from "$lib/core";
 import { lastSegment } from "$lib/paths";
 
+let ready = $state(false);
 let current = $state<MachineList[]>([]);
 
 /** The wire sends project details once, including projects with no rows. */
@@ -19,6 +20,7 @@ const joined = $derived(current.map(machine => {
 
 /** Tokens belong to a device. Only online rows describe live activity. */
 export const machineLists = {
+  get ready() { return ready; },
   get machines() { return joined; },
 };
 
@@ -54,6 +56,7 @@ export function followMachineLists(): () => void {
           const snapshot = await core().machineLists();
           if (stopped) return;
           current = snapshot.machines;
+          ready = true;
           seq = snapshot.seq;
           continue;
         }
@@ -79,6 +82,7 @@ export function followMachineLists(): () => void {
   return () => {
     stopped = true;
     off?.();
+    ready = false;
     current = [];
   };
 }

@@ -1,10 +1,6 @@
+import { listCopies } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeCore } from "./fake";
-
-// The sessions of the user's other machines, read only: the "On other
-// machines" fold below Earlier in a project that syncs, its rows, the card
-// shown in the conversation's place with its notes and work, and going on
-// from its notes.
 
 const CHORD = "/home/ada/chord";
 const IDENTITY = { remote: "github.com/elva-labs/chord" };
@@ -84,14 +80,6 @@ const idle = {
   },
 };
 
-const quiet = {
-  ...idle,
-  token: "away-3",
-  title: "Try the old parser",
-  lastTurn: now - 26 * 3_600_000,
-  notes: { brief: null, notes: [], items: [] },
-};
-
 async function setup(
   page: Page,
   sync = true,
@@ -114,6 +102,7 @@ async function setup(
     ],
     elsewhere,
   });
+  await listCopies(page);
 }
 
 test("a project that syncs lists other machines' sessions, and one that cannot be reached shows its line", async ({
@@ -121,13 +110,10 @@ test("a project that syncs lists other machines' sessions, and one that cannot b
 }) => {
   await setup(page);
 
-  const fold = page.getByTestId("elsewhere-fold");
-  await expect(fold).toContainText("On other machines · 2");
-  // One runs there, so the fold stands open by itself.
+  const fold = page.getByTestId("project-fold");
   const rows = page.getByTestId("elsewhere-row");
   await expect(rows).toHaveCount(2);
   await expect(rows.first().getByTestId("elsewhere-row-machine")).toHaveText("Mac mini");
-  await expect(rows.first().getByTestId("elsewhere-row-state")).toContainText("Running there");
 
   await rows.nth(1).click();
   await expect(page.getByTestId("away-view")).toBeVisible();
@@ -164,38 +150,6 @@ test("a session on a machine named the same as this one reads as the other one i
   await expect(rows.first().getByTestId("elsewhere-row-machine")).toHaveText("the other Mac mini");
   await rows.first().click();
   await expect(page.getByTestId("elsewhere-machine")).toHaveText("the other Mac mini");
-});
-
-test("a fold closed by hand stays closed after a reload", async ({ page }) => {
-  await setup(page);
-  const fold = page.getByTestId("elsewhere-fold");
-  const rows = page.getByTestId("elsewhere-row");
-  await expect(rows).toHaveCount(2);
-  await fold.click();
-  await expect(rows).toHaveCount(0);
-
-  await setup(page);
-  await expect(fold).toHaveAttribute("aria-expanded", "false");
-  await expect(rows).toHaveCount(0);
-
-  await fold.click();
-  await setup(page);
-  await expect(rows).toHaveCount(2);
-});
-
-test("a machine not yet listed draws no tag", async ({ page }) => {
-  await setup(page, true, [{ ...running, machine: null }]);
-  await expect(page.getByTestId("elsewhere-row")).toHaveCount(1);
-  await expect(page.getByTestId("elsewhere-row-machine")).toHaveCount(0);
-  await page.getByTestId("elsewhere-row").click();
-  await expect(page.getByTestId("elsewhere-machine")).toHaveCount(0);
-  await expect(page.getByTestId("move-text")).toContainText("Another machine");
-});
-
-test("a project that does not sync lists none", async ({ page }) => {
-  await setup(page, false);
-  await expect(page.getByTestId("elsewhere-fold")).toHaveCount(0);
-  await expect(page.getByTestId("elsewhere-row")).toHaveCount(0);
 });
 
 test("an agent that cannot bring its conversation along starts from its notes, named as it was", async ({ page }) => {
@@ -246,10 +200,10 @@ test("a row of a project not in front brings it forward and keeps the session", 
     ],
     elsewhere: [running],
   });
+  await listCopies(page);
   await page.locator(`[data-row='project:${OTHER}']`).click();
   await page.getByTestId("elsewhere-row").click();
   await expect(page.getByTestId("away-view")).toBeVisible();
-  await page.waitForTimeout(300);
-  await expect(page.getByTestId("away-view")).toBeVisible();
+  await expect(page.locator(".session.on")).toContainText(running.title);
 });
 

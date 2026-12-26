@@ -1,3 +1,4 @@
+import { listCopies } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import { installFakeCore, startNew } from "./fake";
@@ -98,7 +99,7 @@ async function setup(page: Page, turn: "over" | "running" = "over"): Promise<str
       elsewhere: [listed("t-tide", "Tide times on the map", "m-willow", "Willow")],
     },
   );
-  await page.getByTestId("elsewhere-fold").click();
+  await listCopies(page);
   await page.getByTestId("start-agent").click();
   await startNew(page);
   await composer(page).fill(ASKED);

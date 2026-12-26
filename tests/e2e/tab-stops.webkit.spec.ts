@@ -1,3 +1,4 @@
+import { projectPicker } from "./machineFixtures";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PROJECT, foldedWidth, installFakeCore } from "./fake";
 
@@ -368,8 +369,7 @@ test("walks a dialog's own buttons round its ends", async ({ page }) => {
   await expect(page.getByTestId("resume")).toHaveCount(0);
 
   await page.getByTestId("sessions-nav").focus();
-  await page.getByTestId("sessions-menu").click();
-  await page.getByTestId("open-remote").click();
+  await projectPicker(page);
   await expect(page.getByTestId("relay-machine")).toBeFocused();
   expect(await walk(page, "Tab", 2)).toEqual(["remote-close", "relay-machine"]);
   expect(await walk(page, "Shift+Tab", 2)).toEqual(["remote-close", "relay-machine"]);

@@ -1,3 +1,4 @@
+import { listCopies } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import type { SessionHereRow } from "../../src/lib/core";
@@ -143,8 +144,7 @@ async function open(
     agent.transcript("conv-tide", items);
   }, { items, dir: COPY_DIR });
   await list(page, one);
-  const fold = page.getByTestId("elsewhere-fold");
-  if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+  await listCopies(page);
   await row(page).click();
   await expect(page.getByTestId("away-view")).toBeVisible();
 }

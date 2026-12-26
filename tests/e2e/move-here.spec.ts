@@ -1,3 +1,4 @@
+import { listCopies } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import type { SessionHereRow } from "../../src/lib/core";
@@ -179,8 +180,7 @@ async function setup(
     ]);
   });
   await setOverview(page, one);
-  const fold = page.getByTestId("elsewhere-fold");
-  if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+  await listCopies(page);
   return rowOf(page);
 }
 
@@ -265,12 +265,12 @@ test("the row's menu moves the session, and keeps what an open one can do", asyn
   const row = await setup(page);
   await row.click({ button: "right" });
   const items = page.getByTestId("session-menu").getByRole("menuitem");
-  await expect(items).toHaveText(["Move here"]);
+  await expect(items).toHaveText(["Mark as unread", "Move here"]);
   await page.keyboard.press("Escape");
 
   await openLive(page);
   await row.click({ button: "right" });
-  await expect(items.first()).toHaveText("Move here");
+  await expect(items.nth(1)).toHaveText("Move here");
   await expect(items.filter({ hasText: "Mark as unread" })).toHaveCount(1);
   await shoot(page, "04-row-menu");
   await page.getByTestId("session-menu-unread").click();
