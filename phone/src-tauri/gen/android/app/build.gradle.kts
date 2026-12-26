@@ -78,10 +78,13 @@ rust {
 
 // The Kotlin part of rustls-platform-verifier, which the app's Rust checks
 // TLS through. Its version is the one in the workspace's lock file, since
-// the two halves must match.
+// the two halves must match. The library is published only on a branch of
+// its own repository, so its files are kept in `maven/` here and a build
+// does not depend on that host. A new version's `.aar` and `.pom` come from
+// github.com/rustls/rustls-platform-verifier, branch `maven-archive`.
 repositories {
     maven {
-        url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/")
+        url = uri(rootProject.layout.projectDirectory.dir("maven"))
         content { includeGroup("org.rustls") }
     }
 }
