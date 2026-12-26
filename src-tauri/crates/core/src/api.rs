@@ -5498,6 +5498,9 @@ impl Core {
     pub fn sessions_held_here(&self, rows: Vec<crate::sessions_held::HeldRow>) {
         self.notifications_hear(&rows);
         let first = !self.sessions_held.window_tells();
+        if first {
+            crate::presentations::sweep(self, &rows);
+        }
         self.sessions_held.window(rows);
         self.tell_sessions_held();
         if let Some(mailbox) = self.mailbox.get().filter(|_| first) {
@@ -6360,7 +6363,9 @@ impl Core {
 
     /// Lets go of the notes of these sessions.
     pub fn notes_forget(&self, tokens: &[String]) -> Result<(), String> {
-        crate::notes::forget(self.notes_home()?, tokens)
+        let home = self.notes_home()?;
+        crate::presentations::forget(home, tokens);
+        crate::notes::forget(home, tokens)
     }
 
     pub fn usage_tokens(&self) -> Result<std::collections::BTreeMap<String, String>, String> {

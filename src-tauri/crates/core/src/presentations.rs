@@ -52,6 +52,73 @@ fn journal(home: &Path, token: &str) -> PathBuf {
         .join(digest(token.as_bytes()))
 }
 
+fn remove_journal(path: &Path) {
+    for file in [
+        path.to_owned(),
+        path.with_extension("tmp"),
+        path.with_extension("lock"),
+    ] {
+        let _ = fs::remove_file(file);
+    }
+}
+
+pub(crate) fn forget(home: &Path, tokens: &[String]) {
+    for token in tokens {
+        remove_journal(&journal(home, token));
+    }
+}
+
+// A window may omit sessions that are still kept on disk.
+pub(crate) fn sweep(core: &Core, rows: &[crate::sessions_held::HeldRow]) {
+    let Some(home) = core.home() else { return };
+    let Ok(entries) = fs::read_dir(crate::home::dir(home).join("presentations")) else {
+        return;
+    };
+    let Ok(store) = core.session_store_get() else {
+        return;
+    };
+    if store.unreadable {
+        return;
+    }
+    let kept: HashSet<_> = rows
+        .iter()
+        .map(|r| &r.token)
+        .chain(store.data.tokens.values().map(|t| &t.token))
+        .map(|t| journal(home, t))
+        .collect();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let base = match path.extension().and_then(|s| s.to_str()) {
+            Some("tmp" | "lock") => path.with_extension(""),
+            None => path.clone(),
+            _ => continue,
+        };
+        if kept.contains(&base)
+            || !base.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
+                s.len() == 43
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+        {
+            continue;
+        }
+        let newest = [
+            &base,
+            &base.with_extension("tmp"),
+            &base.with_extension("lock"),
+        ]
+        .into_iter()
+        .filter_map(|p| fs::symlink_metadata(p).ok()?.modified().ok())
+        .max();
+        if newest
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > crate::usage::KEPT)
+        {
+            remove_journal(&base);
+        }
+    }
+}
+
 fn load(path: &Path) -> Result<Vec<Call>, String> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
@@ -90,8 +157,14 @@ fn open(path: &Path) -> Result<File, String> {
         .ok_or(INVALID)?;
     #[cfg(windows)]
     let relative = relative.replace(std::path::MAIN_SEPARATOR, "/");
-    let relative = carry::RelativePath::new(relative).map_err(|_| INVALID)?;
-    carry::open_regular_under(root, &relative).map_err(|e| match e {
+    #[cfg(not(unix))]
+    let opened = carry::open_regular_under(
+        root,
+        &carry::RelativePath::new(relative).map_err(|_| INVALID)?,
+    );
+    #[cfg(unix)]
+    let opened = carry::open_native_under(root, relative);
+    opened.map_err(|e| match e {
         carry::Error::NotFound(_) => show::GONE.into(),
         _ => INVALID.into(),
     })
@@ -219,21 +292,25 @@ pub(crate) fn kept(
             continue;
         };
         let Ok(mut calls) = load(&path) else { continue };
-        let Some(call) = calls.iter_mut().find(|call| {
-            call.files
-                .iter()
-                .map(|f| f.path.as_path())
-                .eq(files.iter().map(Path::new))
-        }) else {
-            continue;
-        };
-        for (file, copy) in call.files.iter_mut().zip(copies) {
-            if let Some(slot) = copy
+        let mut updated = false;
+        for (original, copy) in files.iter().zip(copies) {
+            let Some(slot) = copy
                 .as_deref()
                 .and_then(|path| Path::new(path).strip_prefix(&folder).ok())
-            {
-                file.copy = Some((root.join(slot), at));
+            else {
+                continue;
+            };
+            for file in calls.iter_mut().flat_map(|call| &mut call.files) {
+                if file.path == Path::new(original)
+                    && file.copy.as_ref().is_none_or(|(_, when)| *when <= at)
+                {
+                    file.copy = Some((root.join(slot), at));
+                    updated = true;
+                }
             }
+        }
+        if !updated {
+            continue;
         }
         let _ = save(&path, &calls);
     }
@@ -378,8 +455,11 @@ fn resource(page: &Path, name: &str) -> Result<PathBuf, String> {
     // Open the spelling the phone supplied. Opening the resolved path
     // would silently follow a link to another file inside the folder.
     let requested = page.parent().ok_or(INVALID)?.join(name);
-    if dunce::simplified(&target) != requested {
-        return Err(INVALID.into());
+    let resolved = dunce::simplified(&target);
+    if resolved != requested {
+        // Only the filesystem can decide whether two spellings are aliases.
+        // Both walks must reach the same file without following links.
+        check(&open(&requested)?, resolved)?;
     }
     Ok(requested)
 }

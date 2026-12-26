@@ -691,11 +691,104 @@ fn desktop_presentation_survives_unwritable_journal() {
         files: vec![desk.folder.join("a.png").display().to_string()],
     };
     present(desk.home.path(), &request).unwrap();
+    fs::remove_dir(&path).unwrap();
+    fs::remove_file(path.with_extension("lock")).unwrap();
+    for extension in ["lock", "tmp"] {
+        let blocked = path.with_extension(extension);
+        fs::create_dir(&blocked).unwrap();
+        present(desk.home.path(), &request).unwrap();
+        fs::remove_dir(blocked).unwrap();
+    }
     assert_eq!(
         fs::read_to_string(show::requests_path(desk.home.path()))
             .unwrap()
             .lines()
             .count(),
-        1
+        3
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn native_presentations_keep_unix_names() {
+    let desk = Desk::new();
+    fs::create_dir(desk.folder.join("Notes: v1")).unwrap();
+    for name in ["a:b.png", "what?.png", "con.png", "Notes: v1/file.md"] {
+        desk.put(name, "abc");
+        let p = desk.present(&[name], "native");
+        assert_eq!(desk.read(&p).unwrap()["data"], "YWJj");
+    }
+}
+
+#[test]
+fn page_names_obey_the_volumes_case_and_unicode_rules() {
+    let desk = Desk::new();
+    desk.put("page.html", "test");
+    let mut p = desk.present(&["page.html"], "page");
+    for (name, alias) in [("Logo.png", "logo.png"), ("é.png", "é.png")] {
+        desk.put(name, "abc");
+        p["path"] = json!(alias);
+        let answer = desk.read(&p);
+        if desk.folder.join(alias).is_file() {
+            assert_eq!(answer.unwrap()["data"], "YWJj");
+        } else {
+            assert!(answer.is_err());
+        }
+    }
+}
+
+#[test]
+fn earlier_cards_share_the_latest_copy_by_path() {
+    let desk = Desk::new();
+    let outside = dunce::canonicalize(desk.home.path())
+        .unwrap()
+        .join("outside.md");
+    let name = outside.to_str().unwrap();
+    desk.put("other.md", "abc");
+    desk.put(name, "old");
+    let first = desk.present(&[name, "other.md"], "first");
+    let keep = || {
+        desk.core
+            .keep_media(&[name.to_owned()], &desk.folder)
+            .unwrap()[0]
+            .clone()
+            .unwrap()
+    };
+    let old = keep();
+    desk.put(name, "new");
+    desk.present(&[name], "again");
+    keep();
+    fs::remove_file(old).unwrap();
+    fs::remove_file(&outside).unwrap();
+    let answer = desk.read(&first).unwrap();
+    assert_eq!(answer["data"], "bmV3");
+    assert_eq!(answer["changed"], true);
+}
+
+#[test]
+fn journals_follow_permanent_removal_and_orphans_age_out() {
+    let desk = Desk::new();
+    desk.put("a.png", "photo");
+    desk.present(&["a.png"], "");
+    let home = desk.home.path();
+    let held = journal(home, "t");
+    let stale = journal(home, "stale");
+    let recent = journal(home, "recent");
+    fs::write(&recent, "[]").unwrap();
+    for path in [&held, &stale] {
+        for file in [path.clone(), path.with_extension("lock")] {
+            File::create(file)
+                .unwrap()
+                .set_modified(SystemTime::now() - crate::usage::KEPT - Duration::from_secs(60))
+                .unwrap();
+        }
+    }
+    desk.core.sessions_window_closed();
+    desk.hold();
+    assert!(!stale.exists() && !stale.with_extension("lock").exists());
+    assert!(recent.exists());
+    desk.core.sessions_held_here(Vec::new());
+    assert!(held.exists() && held.with_extension("lock").exists());
+    desk.core.notes_forget(&["t".to_owned()]).unwrap();
+    assert!(!held.exists() && !held.with_extension("lock").exists());
 }

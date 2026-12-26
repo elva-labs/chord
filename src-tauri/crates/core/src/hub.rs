@@ -1620,10 +1620,7 @@ impl Sink for Hub {
 impl Hub {
     /// Numbers an event, logs it and sends it to every client.
     fn publish(&self, event: &str, payload: Value) {
-        // The desktop request includes absolute paths. Phones resolve the
-        // presentation through the held session, including after replay.
-        let phone = (event == crate::show::PRESENT_REQUEST).then(|| "null".to_owned());
-        self.publish_with_phone(event, payload, phone);
+        self.publish_with_phone(event, payload, None);
     }
 
     /// Both views have the same sequence, including an empty phone delta.
@@ -2185,7 +2182,7 @@ mod tests {
     }
 
     #[test]
-    fn presentation_paths_stay_off_phones_live_and_on_replay() {
+    fn presentation_inputs_reach_phones_unchanged_live_and_on_replay() {
         let hub = Hub::new(Limits::default());
         let join = |phone_list, after| {
             let lines = Lines::default();
@@ -2205,10 +2202,13 @@ mod tests {
         let phone = join(true, None);
         let request = json!({"files":["/private/file.png"],"cwd":"/private"});
         hub.emit(crate::show::PRESENT_REQUEST, request.clone());
+        let event = json!({"name":"mcp__chord__present","input":request});
+        hub.emit("integrated_event", event.clone());
         for lines in [phone, join(true, Some(0))] {
-            let heard = lines.until(|lines| !lines.is_empty());
-            assert_eq!(heard[0]["payload"], Value::Null);
-            assert_eq!(seqs(&heard), [1]);
+            let heard = lines.until(|lines| lines.len() >= 2);
+            assert_eq!(heard[0]["payload"], request);
+            assert_eq!(heard[1]["payload"], event);
+            assert_eq!(seqs(&heard), [1, 2]);
         }
         assert_eq!(
             desktop.until(|lines| !lines.is_empty())[0]["payload"],
