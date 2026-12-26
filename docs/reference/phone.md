@@ -1231,19 +1231,30 @@ and clears these copies.
 When an agent presents files, a card in the conversation shows up to two
 previews, the caption and the kind or count. Tap it to open the files.
 Use **Media** in the conversation’s menu to see the latest presentations
-first. An older computer needs an update to show Media.
+first. A row from another day includes the date. An older computer needs
+an update to show Media.
+
+The phone keeps up to 64 previews in memory per open conversation,
+totalling at most 6 MiB of base64 data. Opening a file pauses preview
+requests until the viewer closes. A preview already in memory can appear
+while the full file loads.
 
 A card replaces a successful call to Chord’s `present` tool only when the
 caption and ordered file names match a presentation. For repeated matches, the
 phone uses the call times and order. Other steps stay in the conversation.
 Media can include presentations outside the conversation the phone has read.
 
-Swipe sideways or use the dots to change files. Pinch an image to zoom
-and drag it to move around. Close or go back to return to the conversation
+Swipe sideways or use the dots to change files. Press a long caption
+to read it in full. Pinch an image or diagram to zoom and drag to move
+around. Tap an image or diagram in a document to open it the same way.
+Back returns to the reading position. Close or go back to return to the conversation
 or the Media list. A line identifies a file that has changed since the
 agent presented it.
 
-The phone lays out Markdown as text. It draws Mermaid diagrams on their
+The phone shows very deeply nested Markdown and documents over 524,288
+text units (UTF-16) as plain text. Links to headings scroll within the
+document. Web and email links open in the phone’s browser and mail app.
+The phone draws Mermaid diagrams on their
 own and inside Markdown. The diagram renderer runs in a sandbox without
 network access and returns an image. The phone never fetches a document’s
 web images. For a relative image the phone shows the image’s description
@@ -1257,7 +1268,10 @@ The phone keeps up to 32 opened files, including images in Markdown.
 The limit is 24 MiB after base64 encoding and before sealing. Opening a
 saved file shows it immediately and checks for changes when connected.
 The phone checks a document before asking the computer for its images.
-The least recently opened file goes first.
+The phone groups writes to the sealed file. A document and its images
+occupy at most 16 slots together. The phone keeps the document ahead of
+its images when making room. Otherwise the least recently opened file
+goes first.
 Looking at previews leaves this order alone. If the computer is asleep,
 a file without a saved copy opens when the computer returns.
 [Privacy](#privacy) describes how these copies are protected and removed.
@@ -1304,6 +1318,14 @@ starting at zero. To load an image for a Markdown document or HTML page,
 use the same `index` and include the image's decoded relative `path`.
 The image must be in the same folder or a subfolder. Only HTML pages
 can also load stylesheets and fonts this way.
+
+For an image preview the phone requests offset zero with `preview: true`
+and omits `path` and `knownDigest`. The computer returns a single JPEG
+part up to 320 pixels on its longest side. It decodes PNG, JPEG, GIF and
+WebP within a 24 million pixel limit and the conversation picture
+decoder’s memory limits. The request waits up to three seconds for the
+decoder. A worker still finishing holds the single preview slot until
+it exits. Other image formats can still open in the viewer.
 
 The computer applies the desktop page rules without **Load anyhow**.
 It refuses percent escapes, hidden names, absolute paths, parent steps,
