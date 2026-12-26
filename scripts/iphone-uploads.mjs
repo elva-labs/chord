@@ -51,7 +51,9 @@ function sealed(parts) {
 /** What the account holds, and each request as it came. */
 const held = new Map();
 const asked = [];
-let answering = true;
+/** Whose requests are answered at once; those of the rest wait, and so does an
+    image's part until the app is answered. */
+let answering = ["iOS", "the app"];
 const waiting = [];
 /** The message the check is about, by its id. */
 let about;
@@ -81,7 +83,7 @@ const server = createServer((request, response) => {
       response.writeHead(status, { "content-type": "application/json" });
       response.end(said ? JSON.stringify(said) : "");
     };
-    if (answering) answer();
+    if (answering.includes(request.method === "PUT" ? "the app" : by)) answer();
     else waiting.push(answer);
   });
 });
@@ -138,31 +140,31 @@ const by = (who, method) => asked.filter((one) => one.by === who && one.method =
 async function check() {
   asked.length = 0;
   waiting.length = 0;
-  answering = true;
+  answering = ["iOS", "the app"];
   simctl("install", device, app);
   const message = sealed(true);
   about = message.id;
   put(message, true);
 
   console.log("A message with an image is sealed, and the app ends before the account answers.");
-  answering = false;
+  answering = [];
   const first = Number(simctl("launch", device, BUNDLE).split(": ")[1]);
   await until("iOS was given the message, with the app locked", () => by("iOS", "POST").length > 0);
   simctl("launch", device, "com.apple.Preferences");
   // As the system does for memory. A process of a simulator is one of this Mac.
   process.kill(first, "SIGKILL");
   await until("the app is ended", () => running() === undefined);
-  answering = true;
+  // What the new process asks waits, so that it is seen before the message is
+  // there. iOS is answered, as it may ask again before it starts the app.
+  answering = ["iOS"];
   waiting.splice(0).forEach((answer) => answer());
-  // What the new process asks waits, so that it is seen before the message is there.
-  answering = false;
   let second;
   await until("iOS started the app again", () => (second = running()) !== undefined).catch((error) => {
     throw new NotStarted(error.message);
   });
   if (second === first) throw new Error("The app was never ended");
   if (held.get(message.id)?.state !== "arriving") throw new Error("The message was there before the app started again");
-  answering = true;
+  answering = ["iOS", "the app"];
   waiting.splice(0).forEach((answer) => answer());
   await until("the image's part came to its address", () => asked.some((one) => one.method === "PUT"));
   await until("the account has the message whole", () => held.get(message.id)?.state === "waiting");
