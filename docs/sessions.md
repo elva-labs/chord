@@ -127,6 +127,11 @@ counts sessions that ask or are unread. All combines matching projects.
 The + and the pane's project menu work on the chosen computer, or here
 with All selected. Looking at a list needs no project sync.
 
+Before the first message in a new conversation, pick its computer beside
+the title. The draft goes along. For a new conversation or a move,
+Chord [opens or clones the project](reference/sessions.md#choosing-a-computer)
+on the chosen computer first. A move works with project sync off.
+
 Select a session to [open its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine)
 where it runs. Both windows can follow and answer the same turn.
