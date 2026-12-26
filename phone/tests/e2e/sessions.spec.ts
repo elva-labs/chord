@@ -391,6 +391,38 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test("the row menu opens in the middle under its row, and over it at the foot", async ({ page }) => {
+  const sessions = Array.from({ length: 30 }, (_, at) => session(`s${at}`, `Session ${at}`, { unread: false }));
+  await open(page, { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions });
+  const rows = page.getByTestId("session-row");
+  for (const size of [{ width: 412, height: 915 }, { width: 740, height: 360 }]) {
+    await page.setViewportSize(size);
+    await page.evaluate(() => scrollTo(0, 0));
+    const seen: string[] = [];
+    for (let at = 0; at < await rows.count(); at++) {
+      const row = (await rows.nth(at).boundingBox())!;
+      if (row.y + row.height > size.height) break;
+      await rows.nth(at).dispatchEvent("contextmenu");
+      const menu = (await page.getByTestId("session-menu").boundingBox())!;
+      expect(Math.abs(menu.x + menu.width / 2 - size.width / 2)).toBeLessThanOrEqual(1);
+      expect(menu.y).toBeGreaterThanOrEqual(0);
+      expect(menu.y + menu.height).toBeLessThanOrEqual(size.height);
+      const under = Math.abs(menu.y - (row.y + row.height + 4)) <= 1;
+      const over = Math.abs(menu.y + menu.height + 4 - row.y) <= 1;
+      // On its side there may be room neither under nor over a row.
+      if (size.height > 500) expect(under || over).toBe(true);
+      seen.push(under ? "under" : over ? "over" : "between");
+      await shoot(page, `row-menu-${size.width}-${at}`);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("session-menu")).toHaveCount(0);
+    }
+    if (size.height > 500) {
+      expect(seen[0]).toBe("under");
+      expect(seen.at(-1)).toBe("over");
+    }
+  }
+});
+
 test("long press opens only a cover, movement cancels it, and Back dismisses it", async ({ page }) => {
   await open(page, { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions: [session("one", "First")] });
   const row = rowNamed(page, "First");
