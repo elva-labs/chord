@@ -5515,3 +5515,91 @@ fn a_failed_delete_at_sign_out_waits_for_the_same_account() {
         live(&two) == 0 && engine.pending_delete_streams().unwrap().is_empty()
     });
 }
+
+#[test]
+fn a_return_keeps_one_question_and_one_message_across_each_write() {
+    for stop in 0..=4 {
+        let two = Two::with_sync("return-writes", false);
+        two.local_conversation();
+        let source = two.source();
+        let a_row = crate::account_here::SessionRow::from(&two.moving_row());
+        source.inner().slot().held.rows = vec![a_row.clone()];
+        let req = two.request(two.engine().this_device().unwrap());
+        two.held(&source, &req, vec![]);
+        let ContinueOutcome::Continued(mut continued) = two.take_here(Some(&req.claim)) else {
+            panic!("not continued")
+        };
+        two.a.pull(T0 + 62_000).unwrap();
+        source.inner().act_on_moves_if_due();
+        assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+        until("seen away", || source.moved_away(TOKEN).is_some());
+
+        let files = two._home._home.join("conversation");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n").unwrap();
+        // Back from B to A, with a question open.
+        let b_row: crate::sessions_held::HeldRow = serde_json::from_value(json!({
+            "token":TOKEN,"harness":HARNESS,"project":two.repo,
+            "cwd":continued.folder,"conversation":"resumed","running":false
+        }))
+        .unwrap();
+        let back = two.request(two.a.this_device().unwrap());
+        two.here
+            .hold(&back, &b_row, |save| {
+                save(vec![message("next")], &[waiting_question("q1", "toolu_1")])?;
+                Ok(true)
+            })
+            .unwrap();
+        assert!(matches!(
+            offered(&two.here, &back, &b_row).unwrap(),
+            Status::Held
+        ));
+        two.a.pull(T0 + 70_000).unwrap();
+        let offer = two.a.carrying(TOKEN).unwrap().unwrap().offer.unwrap();
+        assert_eq!(offer.asks.len(), 1);
+        let from = two.engine().this_device().unwrap();
+        assert_eq!(
+            two.a
+                .change_home(
+                    TOKEN,
+                    from,
+                    Change::Take(Some(made(&offer)), None),
+                    T0 + 71_000
+                )
+                .unwrap(),
+            Claim::Claimed
+        );
+        // The claim is answered: what steps() does next.
+        continued.transfer = Some(offer);
+        continued.placed.session = "c0ffee".into();
+        let home = two._a_home.path();
+        let asks = crate::kept_asks::path(home);
+        let ticket = continued.transfer.as_ref().unwrap();
+        if stop >= 1 {
+            source.inner().came_back(TOKEN).unwrap();
+        }
+        if stop >= 2 {
+            crate::kept_asks::take_in(&asks, "c0ffee", &ticket.asks).unwrap();
+        }
+        if stop >= 3 {
+            source.inner().keep_transfer(&continued).unwrap();
+        }
+        if stop >= 4 {
+            source.inner().brought_back(TOKEN);
+        }
+        drop(source);
+        let source = two.source();
+        source.inner().slot().held.rows = vec![a_row];
+        source.inner().act_on_moves_if_due();
+        until("home here seen", || source.moved_away(TOKEN).is_none());
+        if !source.inner().took_in(&continued) {
+            source.inner().keep_transfer(&continued).unwrap();
+        }
+        assert_eq!(
+            crate::kept_asks::carried(&asks, "c0ffee"),
+            ticket.asks,
+            "stop {stop}"
+        );
+        assert_eq!(queued_in(home), ["next"], "stop {stop}");
+    }
+}

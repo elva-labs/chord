@@ -443,9 +443,13 @@ impl Inner {
                 let row = rows.iter().find(|row| &row.token == token);
                 if let Some(conversation) = row.and_then(|row| row.conversation.as_ref()) {
                     let path = crate::kept_asks::path(&self.home);
-                    let restored = match engine.returned(token) {
-                        Ok(true) => crate::kept_asks::undo_departure(&path, conversation),
-                        Ok(false) => engine
+                    use crate::account_sync::moving::RequestSource;
+                    let restored = match engine.request_source(token) {
+                        Ok(RequestSource::Offer) => Ok(()),
+                        Ok(RequestSource::Undo) => {
+                            crate::kept_asks::undo_departure(&path, conversation)
+                        }
+                        Ok(RequestSource::Record) => engine
                             .carried_asks(token)
                             .map_err(|e| e.to_string())
                             .and_then(|asks| crate::kept_asks::take_in(&path, conversation, &asks)),

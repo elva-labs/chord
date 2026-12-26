@@ -99,6 +99,12 @@ pub struct Transfer {
     pub asks: Vec<Value>,
 }
 
+pub(crate) enum RequestSource {
+    Record,
+    Undo,
+    Offer,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Change<'a> {
     Offer(&'a Transfer),
@@ -296,19 +302,25 @@ impl Engine {
         }))
     }
 
-    /// A returned home has no active move. Its requests stayed on disk.
-    pub(crate) fn returned(&self, token: &str) -> Result<bool, Error> {
+    /// A live claim carries its own requests. An undo restores the ones
+    /// on disk. Only older records carry requests outside the offer.
+    pub(crate) fn request_source(&self, token: &str) -> Result<RequestSource, Error> {
         let id = self.ids()?.id(&kinds::SESSION, token);
         let state = self.folder.peek()?;
-        Ok(state
-            .mirror(kinds::SESSION.kind, &id)
-            .is_some_and(|mirror| {
-                let fields = &mirror.body.fields;
-                fields.contains_key("movedSession")
-                    && fields
-                        .get("moved")
-                        .is_some_and(|entry| entry.value.is_null())
-            }))
+        let Some(mirror) = state.mirror(kinds::SESSION.kind, &id) else {
+            return Ok(RequestSource::Record);
+        };
+        let fields = &mirror.body.fields;
+        Ok(if !fields.contains_key("movedSession") {
+            RequestSource::Record
+        } else if fields
+            .get("moved")
+            .is_some_and(|entry| entry.value.is_null())
+        {
+            RequestSource::Undo
+        } else {
+            RequestSource::Offer
+        })
     }
 
     /// The requests the session `token`'s record carries as waiting on the
