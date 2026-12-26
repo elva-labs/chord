@@ -1745,6 +1745,9 @@ fn run(
                 not(target_env = "musl")
             ))]
             {
+                if params["sessionTransfer"] != true {
+                    return Err("The other machine needs a newer Chord.".into());
+                }
                 return value(core.session_hold(&parse(params)?)?);
             }
             #[allow(unreachable_code)]
@@ -1768,6 +1771,9 @@ fn run(
                 not(target_env = "musl")
             ))]
             {
+                if params["sessionTransfer"] != true {
+                    return Err("The other machine needs a newer Chord.".into());
+                }
                 return value(core.session_take_in(&parse(params)?)?);
             }
             #[allow(unreachable_code)]
