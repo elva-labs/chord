@@ -1,4 +1,4 @@
-import type { MachineList, MachineRow, ProjectInfo } from "./core";
+import type { MachineList, MachineRow, ProjectInfo } from "$lib/core";
 import { besideProject, CHORD, hostOf } from "./remotePath";
 import { lastSegment } from "./paths";
 import { sessionForest, type SessionTree } from "./sessionForest";
