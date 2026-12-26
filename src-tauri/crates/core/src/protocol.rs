@@ -83,6 +83,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         HISTORY_PARTS,
         chord_link::protocol::PHONE_COMPOSER,
         chord_link::protocol::PHONE_START,
+        chord_link::protocol::PHONE_PRESENTATIONS,
         chord_link::protocol::NOTIFICATIONS,
         chord_link::protocol::NOTIFICATION_REFRESH,
     ];
@@ -1588,6 +1589,12 @@ fn run(
             )?)
         }
         "integrated_history" => {
+            let presentations = params
+                .get("heldToken")
+                .and_then(Value::as_str)
+                .filter(|_| crate::caller::phone())
+                .map(|token| crate::presentations::history(core, token))
+                .transpose()?;
             let p: IntegratedHistoryParams = parse(history_params(core, params)?)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             let read = if p.images_apart || p.part.is_some() {
@@ -1595,7 +1602,7 @@ fn run(
             } else {
                 Core::integrated_history
             };
-            let history = read(
+            let mut history = read(
                 core,
                 &p.agent,
                 &p.project,
@@ -1603,9 +1610,24 @@ fn run(
                 &p.session,
                 config_dir.as_deref(),
             )?;
+            if crate::caller::phone() {
+                if let Some(history) = &mut history {
+                    crate::presentations::redact(history);
+                }
+            }
             match (history, p.part) {
-                (Some(history), Some(part)) => crate::history_part::read(history, part),
-                (history, _) => value(history),
+                (Some(history), Some(part)) => {
+                    crate::history_part::with_presentations(history, part, presentations)
+                }
+                (history, _) => {
+                    let mut answer = value(history)?;
+                    if let Some(rows) = presentations {
+                        if answer.is_object() {
+                            answer["presentations"] = rows;
+                        }
+                    }
+                    Ok(answer)
+                }
             }
         }
         "history_images" => {
@@ -1798,6 +1820,8 @@ fn run(
             Ok(json!({ "rows": rows }))
         }
         "phone_projects" => core.phone_projects(),
+        "phone_presentations" => crate::presentations::list(core, parse(params)?),
+        "phone_presented_file" => core.presentations.read(core, parse(params)?),
         "phone_start" => core.phone_start(parse(params)?),
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;

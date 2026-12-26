@@ -164,6 +164,7 @@ impl Drop for HarnessReservation {
 pub struct Core {
     pub(crate) clones: crate::cloning::Jobs,
     pub(crate) clone_keys: crate::cloning::Offers,
+    pub(crate) presentations: crate::presentations::Transfers,
     pub(crate) pictures: crate::history_picture::Transfers,
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
@@ -822,6 +823,7 @@ impl Core {
             move_gate: Default::default(),
             clones: crate::cloning::Jobs::recover(home.as_deref()),
             clone_keys: Default::default(),
+            presentations: Default::default(),
             pictures: Default::default(),
             phone_starts: phone::Starts::new(daemon),
             sessions_held: Arc::default(),
@@ -6416,7 +6418,9 @@ impl Core {
         project: &Path,
     ) -> Result<Vec<Option<String>>, String> {
         let home = self.home.as_deref().ok_or("no home directory")?;
-        crate::media_copies::keep(home, files, project, home_directory().as_deref())
+        let copies = crate::media_copies::keep(home, files, project, home_directory().as_deref())?;
+        crate::presentations::kept(self, home, project, files, &copies);
+        Ok(copies)
     }
 
     /// Removes kept copies whose rows are gone.
@@ -7871,6 +7875,7 @@ pub(crate) mod tests {
             reviewer_keys: crate::reviewer::services::Keys::new(None),
             clones: Default::default(),
             clone_keys: Default::default(),
+            presentations: Default::default(),
             pictures: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),

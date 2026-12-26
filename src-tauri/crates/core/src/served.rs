@@ -324,6 +324,7 @@ impl Served {
             }
             return None;
         }
+        let media = Arc::new(());
         let compact = first.method == "hello" && first.params["phoneList"] == true;
         let phone_list = compact || device.is_some_and(crate::caller::RelayDevice::is_phone);
         let client = if first.method == "hello" {
@@ -347,14 +348,14 @@ impl Served {
                 },
                 |_| None,
             );
-            self.run(client, device, first);
+            self.run(client, device, first, &media);
             client
         };
         for mut request in requests {
             if compact && request.method == "sessions_held" {
                 request.params = json!({"phoneList":true});
             }
-            self.run(client, device, request);
+            self.run(client, device, request, &media);
         }
         Some(client)
     }
@@ -496,14 +497,33 @@ impl Served {
         client: ClientId,
         device: Option<crate::caller::RelayDevice>,
         request: Request,
+        media: &Arc<()>,
     ) {
         if !crate::caller::may_call(device, &request.method) {
             let error = format!("A phone cannot call {}.", request.method);
             self.hub.answer(client, &Message::err(request.id, error));
             return;
         }
+        // This connection has one reader. Bound workers before spawning,
+        // including those blocked on the disk or the client's answer queue.
+        let slot = if matches!(
+            request.method.as_str(),
+            "phone_presentations" | "phone_presented_file"
+        ) {
+            if Arc::strong_count(media) >= 3 {
+                self.hub.answer(
+                    client,
+                    &Message::err(request.id, crate::presentations::BUSY),
+                );
+                return;
+            }
+            Some(Arc::clone(media))
+        } else {
+            None
+        };
         let served = Arc::clone(self);
         std::thread::spawn(move || {
+            let _slot = slot;
             #[cfg(unix)]
             if served.daemon && crate::daemon::own_request(&request.method) {
                 let (answer, quit) = served.own(&request.method);
