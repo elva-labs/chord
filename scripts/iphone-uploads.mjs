@@ -53,6 +53,8 @@ const held = new Map();
 const asked = [];
 let answering = true;
 const waiting = [];
+/** The message the check is about, by its id. */
+let about;
 
 /** The JSON of a value with its keys in order. */
 const ordered = (value) =>
@@ -67,6 +69,9 @@ const server = createServer((request, response) => {
   request.on("data", (chunk) => chunks.push(chunk));
   request.on("end", () => {
     const body = Buffer.concat(chunks);
+    // A message of an attempt given up is not looked at.
+    const of = request.method === "PUT" ? request.url.split("/")[2] : JSON.parse(body.toString() || "{}").id;
+    if (of !== about) return response.writeHead(404).end();
     // iOS names the languages of its user in each request, the app in none.
     const by = request.headers["accept-language"] ? "iOS" : "the app";
     asked.push({ by, method: request.method, url: request.url, body, headers: request.headers });
@@ -109,6 +114,9 @@ async function until(what, true_, seconds = 180) {
   throw new Error(`Not in ${seconds} seconds: ${what}`);
 }
 
+/** iOS did not start the app again. */
+class NotStarted extends Error {}
+
 /** The process of the app, or nothing while it is ended. */
 function running() {
   const jobs = simctl("spawn", device, "launchctl", "list");
@@ -128,8 +136,12 @@ function put(message, withPart) {
 const by = (who, method) => asked.filter((one) => one.by === who && one.method === method);
 
 async function check() {
+  asked.length = 0;
+  waiting.length = 0;
+  answering = true;
   simctl("install", device, app);
   const message = sealed(true);
+  about = message.id;
   put(message, true);
 
   console.log("A message with an image is sealed, and the app ends before the account answers.");
@@ -145,7 +157,9 @@ async function check() {
   // What the new process asks waits, so that it is seen before the message is there.
   answering = false;
   let second;
-  await until("iOS started the app again", () => (second = running()) !== undefined);
+  await until("iOS started the app again", () => (second = running()) !== undefined).catch((error) => {
+    throw new NotStarted(error.message);
+  });
   if (second === first) throw new Error("The app was never ended");
   if (held.get(message.id)?.state !== "arriving") throw new Error("The message was there before the app started again");
   answering = true;
@@ -172,7 +186,18 @@ async function check() {
 
 await new Promise((done) => server.listen(PORT, "127.0.0.1", done));
 try {
-  await check();
+  // iOS can time out on an answer it was given and then tries again when it
+  // likes, which may be hours. The check then starts over on a new install.
+  for (let left = 2; ; left--) {
+    try {
+      await check();
+      break;
+    } catch (error) {
+      if (!(error instanceof NotStarted) || left === 0) throw error;
+      console.log(`${error.message}. Starting over.`);
+      simctl("uninstall", device, BUNDLE);
+    }
+  }
   console.log("Sealed messages leave with the app ended.");
 } catch (error) {
   console.error(error);
