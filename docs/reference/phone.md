@@ -190,17 +190,23 @@ Android WebView and iPhone WKWebView run a presented page’s inline
 scripts in a sandboxed frame with an opaque origin. The page can see
 what you type or tap inside it. It can use that input to choose which
 images, stylesheets or fonts to request from its folder on the computer.
-Only enter information you want the page and its computer to know.
+
+On Android a page can send information out in DNS lookups, including
+what you type and the contents of files the page can read. Even a
+static page can ask the phone to look up a name. Keep sensitive
+information out of presented pages and their folders.
 
 The phone serves a fixed enclosing document at a private address. Its
 content security policy applies to the page inside it. This lets the page
 run inline code without enabling inline scripts in the app. The policy
 allows inline styles and local data and blob URLs for images, fonts and
-media. It blocks remote resources, connections, workers, embedded content
-and form submissions. The enclosing policy also blocks the page from
-navigating itself to another site. Some browsers show an error in the
-frame after such an attempt. The sandbox blocks popups, navigation of the
-app and access to its document, cookies and storage.
+media. It blocks remote images and styles, fetch requests, WebSockets,
+workers, remote frames and form submissions. The enclosing policy also
+blocks the page from navigating itself to another site. Some browsers
+show an error in the frame after such an attempt. The sandbox blocks
+popups and access to the app’s document, cookies and storage. Chord
+disables history methods in subframes.
+Changes to a page’s address fragment can still add history entries.
 
 On Android the app installs its command and device credentials only in
 the main window. An opaque frame’s messages have a remote sender address
@@ -212,11 +218,13 @@ On iPhone the command credential is installed only in the main window.
 The system message handlers check the sending frame. Its request address
 alone cannot establish that a message came from the app.
 
-Chord disables DNS prefetching and removes WebRTC connection constructors
-in the page before its scripts run. Browsers vary in how they handle
-speculative connections and WebRTC. The policy cannot guarantee that no
-network traffic occurs, especially from a fresh JavaScript environment
-created by the page.
+Chord removes WebRTC connection constructors at document start in
+subframes, including frames created by a page. On iPhone the release
+app waits for WebKit to install a rule blocking HTTP and HTTPS before
+loading a presented page. On Android the web view blocks network loads
+and uses a local proxy address with no listener where proxy settings
+are available. These measures do not stop explicit DNS prefetch
+requests on Android.
 
 On Android, Chord encrypts its device secrets in app-private storage with a
 key held by Android Keystore. That key cannot be moved to another phone. Cloud
@@ -1297,6 +1305,8 @@ HTML pages open at the phone’s width. Wider pages shrink to fit and
 short, wide pages sit near the middle of the viewer. Pinch around the
 part you want to see, then drag to pan. At the fitted size a sideways
 swipe outside controls and horizontally scrolling areas changes files.
+A page can reserve a drag for its own controls. Links to sections scroll
+within the page. Other links show a message and leave the page open.
 Turning the phone fits the page again. A swipe moves the page with
 your finger. Cards, Media and the next page visible during a swipe
 use a short excerpt when available, without running another page.
@@ -1311,8 +1321,10 @@ Pages use the browser’s own layout, SVG, canvas and event handling.
 External scripts do not load. Closing the viewer removes the frame.
 A loop or excessive memory use can freeze or stop the app. Force quit
 it if necessary. The phone remembers the last running page’s presentation
-identifier and file number until it closes normally. After an interrupted
-opening, the same page opens with scripts off. Choose **Run scripts** to
+identifier and file number while the viewer is visible. Hiding or
+closing the viewer clears that record. Returning to the page restores
+it. If the app stops while the record is present, the same page opens
+with scripts off. Choose **Run scripts** to
 try again. With scripts off the page shows only static markup, without
 folder files or the viewer’s zoom gestures. [Privacy](#privacy) describes
 what scripts can access.

@@ -166,21 +166,28 @@ and the logic behind it is unit tested on its own.
 
 ### Presented pages on a phone
 
-Use a packaged build on Android and iOS. Browser tests cannot exercise
-Tauri’s injected scripts, the app’s URL scheme or the operating system’s
-handling of memory pressure.
+Use packaged release builds on Android and iOS. Any unmet check fails.
+Browser tests cannot exercise Tauri’s injected scripts, the app’s URL
+scheme or the operating system’s handling of memory pressure.
 
 1. Open both recipe pages in the demo in airplane mode. Tap a recipe,
-   swipe between pages, pinch and pan, rotate and close.
-2. Pair a computer. Present a wide page with a local stylesheet, font
-   and image. Add a second image from a timer. Let them load, put the
-   computer to sleep and open the page again from Media.
-3. Inspect the two frames. Both should report a null origin. The inner
-   document should be `about:srcdoc`. Try remote CSS, an image, a form,
-   a worker, preconnect, WebRTC and storage from the page. Try refresh
-   and assignment to location separately. Watch device traffic including
-   DNS. Record any speculative or WebRTC traffic. A blocked navigation
-   may leave an error in the frame. Close should still work.
+   swipe between pages, pinch and pan, rotate and close. Check that the
+   recipe responds, the page follows the finger and rotation fits it
+   again. Verify that app commands still work after closing.
+2. Present a wide page with a local stylesheet, font and image. Add a
+   second image from a timer. Let them load, put the computer to sleep
+   and reopen from Media. Both images, the font and styles must remain.
+3. Check both frames have null origins and the inner URL is
+   `about:srcdoc`. Use a packet capture and a TCP listener you control.
+   Confirm that control connections and DNS queries are visible. Use
+   distinct fresh hostnames for preconnect and DNS prefetch, both in
+   markup and added by script. Repeat with scripts disabled. Try remote
+   CSS, images, forms, workers, refresh and location assignment. Test
+   WebRTC at the start of the page, after `<!-->` and `<!--->`, inside
+   nested `srcdoc` frames and in a frame with a JavaScript URL. No
+   connection constructor should be available. Any page traffic,
+   including DNS or UDP, fails. Android currently fails the DNS check.
+   Storage reads must fail and Close must work after blocked navigation.
 4. In both frames try an app command, a plugin command and a channel
    fetch against a test reply. Verify in native logs that no command
    runs and the main window still receives its reply. On Android check
@@ -188,7 +195,9 @@ handling of memory pressure.
    transport with a credential, and a call to ChordDevice with an
    invalid credential returns null. On iPhone check the sender’s frame
    request URL and verify that the notice and screen handlers reject
-   subframes even with a local URL.
+   subframes even with a local URL. Post to the WebKit IPC handler
+   from a newly created empty frame. The app must stay responsive and
+   the message must not invoke a command.
 5. On an Android WebView lacking web message listeners or document
    start scripts, verify that inline code never runs, the viewer says
    scripts are off and there is no button to enable them.
@@ -196,7 +205,16 @@ handling of memory pressure.
    force quit. Reopen the page and check that it stays static. Repeat
    with a page that retains large arrays. Test **Run scripts** with a
    harmless page after force quitting while it is open. Close normally
-   and check that it runs on the next opening.
+   and check that it runs on the next opening. Background the app with
+   this page open, end the background process and reopen. Scripts must
+   run without a prompt.
+7. Tap links to the top, a section, a file and a website. The first
+   two must scroll and the others must explain why they stay put.
+   Call pushState repeatedly in the page. One Back must close the
+   viewer. Change the hash several times and close with the X. The
+   next Back must leave the underlying screen.
+8. With TalkBack and VoiceOver, read the page heading, operate a button
+   and return to Close. Each must be reachable and announced.
 
 ## Running one thing
 
