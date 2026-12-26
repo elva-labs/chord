@@ -6,7 +6,7 @@
  * tests and a page built without it get both.
  *
  * @param {string | undefined} platform
- * @returns {NonNullable<NonNullable<import("@sveltejs/kit/vite").Config["csp"]>["directives"]>["frame-src"] & {}}
+ * @returns {NonNullable<NonNullable<import("@sveltejs/kit").KitConfig["csp"]>["directives"]>["frame-src"] & {}}
  */
 export function framesFor(platform) {
   if (platform === "windows" || platform === "android") return ["http://chord-page.localhost"];
@@ -26,7 +26,7 @@ const PICTURES = /** @type {const} */ ("https://avatars.githubusercontent.com");
  * page, so `tauri dev`, the browser tests and a packaged window run under
  * the same policy.
  *
- * @type {NonNullable<NonNullable<import("@sveltejs/kit/vite").Config["csp"]>["directives"]>}
+ * @type {NonNullable<NonNullable<import("@sveltejs/kit").KitConfig["csp"]>["directives"]>}
  */
 export const windowPolicy = {
   "default-src": ["self"],
