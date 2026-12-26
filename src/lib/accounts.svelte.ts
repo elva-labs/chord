@@ -33,7 +33,28 @@ export const accounts = $state({
   picked: {} as Record<string, string | null>,
 });
 
-let originals: Settings["accounts"]["list"] = {};
+let originals = $state.raw<Settings["accounts"]["list"]>({});
+
+// A pending card can reserve an id, but only the user's answer saves
+// it. Replacing the account also replaces its directory object.
+const pendingIds = new WeakMap<AccountDirs, string>();
+
+export function startId(name: string): string | undefined {
+  if (!Object.hasOwn(accounts.list, name)) return undefined;
+  return originals[name]?.startId ?? pendingIds.get(accounts.list[name]);
+}
+
+export function startIdForCard(name: string): string | undefined {
+  if (!Object.hasOwn(accounts.list, name)) return undefined;
+  const id = startId(name) ?? crypto.randomUUID();
+  pendingIds.set(accounts.list[name], id);
+  return id;
+}
+
+/** Carry the id through an account edit while the core saves the answer. */
+export function keepStartId(name: string, startId: string) {
+  originals = { ...originals, [name]: { ...originals[name], directories: accounts.list[name], startId } };
+}
 
 const PICKED_KEY = "chord.pickedAccounts";
 

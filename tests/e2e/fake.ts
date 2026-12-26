@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
-import type { CloneJob, CloneSource, SessionHereRow } from "../../src/lib/core";
+import type { CloneJob, CloneSource, SessionHereRow, StartAnswer, StartEdit, StoredAccount } from "../../src/lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import { installNoopCore } from "./noopCore";
 
@@ -4138,11 +4138,31 @@ export async function installFakeCore(
                 Object.values(value).some((share) => typeof share !== "number" || share < 0 || share > 0.25)
               )
                 throw new Error("cards is a table of shares by palette or theme, each from 0 to 0.25");
-            } else if (!["keys", "hooks", "accounts", "workflows", "agents", "teams", "themes"].includes(field)) {
+            } else if (!["startEdit", "keys", "hooks", "accounts", "workflows", "agents", "teams", "themes"].includes(field)) {
               throw new Error(`there is no setting called ${field}`);
             }
           }
           const next: Record<string, unknown> = { ...before, ...change };
+          const edit = change.startEdit as StartEdit | undefined;
+          const list = (next.accounts as { list: Record<string, StoredAccount> }).list;
+          if (edit) {
+            delete next.startEdit;
+            const answers = (next.startAnswers ?? []) as StartAnswer[];
+            if ("allow" in edit) {
+              const { name, answer } = edit.allow;
+              if (name && answer.account) list[name].startId = answer.account;
+              next.startAnswers = [...answers, answer];
+            } else {
+              next.startAnswers = answers.filter(a => {
+                if ("remove" in edit) return JSON.stringify(a) !== JSON.stringify(edit.remove);
+                if ("forget" in edit) return a.from !== edit.forget && a.to !== edit.forget;
+                return a.from !== edit.revoke.from || a.to !== edit.revoke.to;
+              });
+            }
+          }
+          if (change.accounts && next.startAnswers)
+            next.startAnswers = (next.startAnswers as StartAnswer[]).filter(a =>
+              a.account === null || Object.values(list).some(account => account.startId === a.account));
           if (!allowed.palette.includes(next.palette as string) && !((next.palette as string) in themes))
             next.palette = "teal";
           localStorage.setItem(settingsFile, JSON.stringify(next));

@@ -74,7 +74,7 @@ export function adopt(settings: Settings) {
   adoptKeys(settings.keys ?? {});
   adoptUserStylesSetting(settings.userStyles);
   adoptNotify(settings);
-  adoptStartAsk(settings.askEveryStart);
+  adoptStartAsk(settings.askEveryStart, settings.startAnswers);
   adoptSwitches(settings.notesOn, settings.agentsOn, settings.stepTools);
   adoptCompact(settings.compact);
   adoptLastChosen(settings.lastChosen);

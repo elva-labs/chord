@@ -10,9 +10,8 @@
  * the caller's own project, on the caller's agent and account, is the
  * caller's to make. The first time a caller asks to start any other in a
  * project the window puts the question up and holds the call until it is
- * answered, and an allowed caller is remembered for that project and the
- * account its sessions run under until the board takes it back or the
- * window goes. Calls that arrive while a question is up wait their turn.
+ * answered. Standing answers belong to the pair of projects and the
+ * login. Calls that arrive while a question is up wait their turn.
  *
  * A session may start others, and those may not start any of their own:
  * one level deep, and no more than the cap at a time, so a loop of agents
@@ -51,6 +50,9 @@ import {
   hasAccounts,
   names,
   namesOwn,
+  keepStartId,
+  startId,
+  startIdForCard,
   OWN_LABEL,
 } from "$lib/accounts.svelte";
 import {
@@ -126,7 +128,7 @@ import {
   type SessionStatus,
 } from "$lib/sessions.svelte";
 import { heldHere, heldWords, movedAwayOf } from "$lib/movedAway.svelte";
-import type { HarnessId, ReviewStep, RunState, Workflow, WorkflowStep, WorkStep } from "$lib/core";
+import type { HarnessId, ReviewStep, RunState, StartAnswer, Workflow, WorkflowStep, WorkStep } from "$lib/core";
 import type { Command } from "$lib/conversation.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
 import { asSeenFrom, besideProject, hostOf, pathOn } from "$lib/remote.svelte";
@@ -180,7 +182,7 @@ import { handOver, printable } from "$lib/terminals.svelte";
 import { projectLabel, workspace } from "$lib/workspace.svelte";
 import { startsIn } from "$lib/orchestratorFolder.svelte";
 import { kindFor } from "$lib/sessionKind.svelte";
-import { startAsk } from "$lib/startAsk.svelte";
+import { editStarts, sameAnswer, startAsk } from "$lib/startAsk.svelte";
 import { switches } from "$lib/switches.svelte";
 import { forgetTeamNews, loadTeamNews, resetTeamNews, teamNews as pendingTeamNews, toldTeamNews, watchTeamNews, type TeamNews } from "$lib/teamNews.svelte";
 import { asksUserInSandbox, firstMode, fitMode, fitsBetween, modeName, narrowerOf, narrowestMode } from "$lib/modeFit";
@@ -577,6 +579,7 @@ export interface Ask {
       Null for a round of an existing session, which neither takes a
       standing answer nor gives one. */
   login: Login | null;
+  standing?: StartAnswer;
   /** The question offers this one session or none, never a standing
       answer: for an agent the workbench did not start, and while the
       settings ask before every start. */
@@ -1333,8 +1336,6 @@ const calling = new Map<string, ConductRequest>();
     handled once. */
 const seen = new Set<string>();
 const SEEN = 500;
-/** Callers with a standing answer, by caller, project and account. */
-const allowed = new SvelteSet<string>();
 /** Questions waiting for the one on screen to be answered. */
 interface Question {
   ask: Ask;
@@ -5351,23 +5352,17 @@ onWentOn((from, to) => {
 });
 
 // A session from before there were tokens kept what it started, what its
-// workflow ran and its standing answers under its id. They go to the
+// workflow ran under its id. They go to the
 // token it is given whenever it is given one, unless a run named by the id
 // still runs, whose they stay until it stops. What it started is joined
 // by session id, the id's list staying for the version before, so a move
 // made again, or by a second window, adds nothing and puts back what a
-// window that wrote over it lost. Standing answers, the rows it started in
+// window that wrote over it lost. The rows it started in
 // this run and what its workflow ran move whole: no version reads the
 // id's copy of them, and one left behind would bring back what the token
 // has since let go of.
 onMoved((id, token) => {
   if (namesLiveRun(id)) return;
-  for (const entry of [...allowed]) {
-    const [caller, project, account, bare] = JSON.parse(entry) as Allowance;
-    if (caller !== id) continue;
-    allowed.delete(entry);
-    allowed.add(allowance(token, project, { account, bare }));
-  }
   for (const [key, caller] of Object.entries(conductor.startedBy))
     if (caller === id) conductor.startedBy[key] = token;
   if (cut.delete(id)) cut.add(token);
@@ -5541,16 +5536,14 @@ function askUser(
   if (handed.has(request.id)) return Promise.resolve("no");
   const outside = outsideFolder(callerOf(request));
   const once = outside !== null || startAsk.every || every;
-  if (
-    !once &&
-    round === null &&
-    login !== null &&
-    allowed.has(allowance(callerOf(request), project, login))
-  )
-    return Promise.resolve("allow");
   const session = callingSession(request);
+  const account = once || round || trust || !login || !session ? undefined
+    : login.account === null ? null : startIdForCard(login.account);
   const ask: Ask = {
     request,
+    standing: login && session && account !== undefined
+      ? { from: session.project, to: project, account, bare: login.bare }
+      : undefined,
     outside,
     caller:
       outside !== null
@@ -5567,6 +5560,7 @@ function askUser(
     once,
     trust,
   };
+  if (covered(ask)) return Promise.resolve("allow");
   onUser.add(request.id);
   if (trust) {
     // Report the pending start now so closing this window also leaves
@@ -5813,6 +5807,12 @@ function nextAsk() {
     nextAsk();
     return;
   }
+  if (covered(head.ask)) {
+    queue.shift();
+    head.settle("allow");
+    nextAsk();
+    return;
+  }
   // Leave the question in the queue while checking so a cancellation
   // or a closed row can still withdraw it.
   if (head.beforeShow) {
@@ -5841,24 +5841,46 @@ function answerAsk(choice: Choice) {
   const settle = pending;
   conductor.asking = null;
   pending = null;
-  // A round past the limit is allowed once, whatever the button, and so is
-  // a session for an agent the workbench did not start, and every session
-  // while the settings ask before every start.
-  if (
-    ask !== null &&
-    choice === "allow" &&
-    !ask.once &&
-    ask.round === null &&
-    ask.login !== null
-  )
-    allowed.add(allowance(callerOf(ask.request), ask.project, ask.login));
+  if (choice === "allow" && ask) {
+    const offer = standingChoice(ask);
+    if (offer) {
+      const { name, answer } = offer;
+      if (name !== null && answer.account !== null) keepStartId(name, answer.account);
+      editStarts({ allow: { answer, name } });
+    } else choice = "once";
+  }
   // The next check must see the answer on disk.
   if (ask?.trust && choice === "once") recording = ask;
   settle?.(choice);
   nextAsk();
 }
 
-/** This caller may start sessions in this project from now on. */
+/** The lasting choice, shared by every surface that answers a start. */
+export function standingChoice(ask: Ask) {
+  const answer = ask.standing;
+  if (
+    !answer || ask.once || startAsk.every || ask.round || ask.trust || ask.plugin ||
+    !ask.login || callingSession(ask.request)?.project !== answer.from || !isStartable(answer.to)
+  )
+    return null;
+  const name = ask.login.account;
+  if (name !== null && startId(name) !== answer.account) return null;
+  const under = ask.named ? ` under the ${ask.named.label} account` : "";
+  const harness = answer.bare ? `${harnessLabel(answer.bare)} ` : "";
+  return {
+    answer,
+    name,
+    label: "Always allow in this project",
+    hint: `Any session in ${projectLabel(answer.from)} can start ${harness}sessions in ${projectLabel(answer.to)}${under} without asking again.`,
+  };
+}
+
+function covered(ask: Ask): boolean {
+  const offer = standingChoice(ask);
+  return offer !== null && startAsk.answers.some(a => sameAnswer(a, offer.answer));
+}
+
+/** Allows starts from the caller's project. */
 export function allow() {
   answerAsk("allow");
 }
@@ -5877,7 +5899,7 @@ export function refuse() {
     given to a question that has gone reaches no other. True when it was
     answered. */
 export function answerConduct(ask: Ask, choice: Choice): boolean {
-  if (conductor.asking !== ask) return false;
+  if (conductor.asking !== ask || (choice === "allow" && !standingChoice(ask))) return false;
   answerAsk(choice);
   return true;
 }
@@ -5889,38 +5911,16 @@ export function answerRound(ask: Ask, allowed: boolean): boolean {
   return answerConduct(ask, allowed ? "once" : "no");
 }
 
-/** The projects a caller may start sessions in without being asked. */
+/** All destinations allowed from the project of the row on the board. */
 export function allowedProjects(callerId: string): string[] {
-  const projects: string[] = [];
-  for (const entry of allowed) {
-    const [caller, project] = JSON.parse(entry) as Allowance;
-    if (caller === callerId && !projects.includes(project))
-      projects.push(project);
-  }
-  return projects;
+  const from = byToken(callerId)?.project;
+  return [...new Set(startAsk.answers.filter(a => a.from === from).map(a => a.to))];
 }
 
-/** Takes a standing answer back: the caller's next start in that project is
-    put to the user again, under whichever account. */
+/** The board takes back every login allowed for this pair of projects. */
 export function revoke(callerId: string, project: string) {
-  for (const entry of [...allowed]) {
-    const [caller, held] = JSON.parse(entry) as Allowance;
-    if (caller === callerId && held === project) allowed.delete(entry);
-  }
-}
-
-/** A standing answer: the caller, the project, and what the sessions it
-    allowed run on, the account and the agent where the account keeps no
-    directory for it. */
-type Allowance = [string, string, string | null, HarnessId | null];
-
-function allowance(caller: string, project: string, login: Login): string {
-  return JSON.stringify([
-    caller,
-    project,
-    login.account,
-    login.bare,
-  ] satisfies Allowance);
+  const from = byToken(callerId)?.project;
+  if (from) editStarts({ revoke: { from, to: project } });
 }
 
 /** Null once a row's process is up, else why it is not: the row failed,
@@ -6100,7 +6100,6 @@ export function resetConductor() {
   pending = null;
   queue.length = 0;
   picks.clear();
-  allowed.clear();
   seen.clear();
   stops.clear();
   overAtQuit.clear();

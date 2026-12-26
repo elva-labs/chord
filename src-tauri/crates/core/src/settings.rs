@@ -728,6 +728,107 @@ pub struct Accounts {
 const MOST_ACCOUNTS: usize = 16;
 const LONGEST_ACCOUNT: usize = 40;
 
+/// A machine-local answer. Both nullable fields must be explicit, since
+/// omitting either would grant starts under a different login.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartAnswer {
+    from: String,
+    to: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    account: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    bare: Option<String>,
+}
+
+impl StartAnswer {
+    fn valid(&self, accounts: &Accounts) -> bool {
+        if [&self.from, &self.to]
+            .iter()
+            .any(|path| path.trim().is_empty() || path.contains('\0'))
+        {
+            return false;
+        }
+        let Some(id) = &self.account else {
+            return self.bare.is_none();
+        };
+        if !uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.to_string() == *id) {
+            return false;
+        }
+        let mut matches = accounts
+            .list
+            .values()
+            .filter(|a| a.extra.get("startId").and_then(Value::as_str) == Some(id));
+        let Some(account) = matches.next() else {
+            return false;
+        };
+        matches.next().is_none()
+            && self.bare.as_ref().is_none_or(|agent| {
+                !agent.trim().is_empty() && !account.directories.0.contains_key(agent)
+            })
+    }
+}
+
+/// Apply just the user's edit under the settings lock. A stale window
+/// cannot restore an answer removed by another window.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+enum StartEdit {
+    Allow {
+        answer: StartAnswer,
+        name: Option<String>,
+    },
+    Remove(StartAnswer),
+    Revoke {
+        from: String,
+        to: String,
+    },
+    Forget(String),
+}
+
+impl StartEdit {
+    fn apply(self, settings: &mut Settings) -> Result<(), String> {
+        let answers = &mut settings.start_answers;
+        match self {
+            Self::Allow { answer, name } => {
+                if settings.ask_every_start {
+                    return Err("Every start needs an answer".into());
+                }
+                match (&answer.account, name) {
+                    (Some(id), Some(name)) => {
+                        let account = settings
+                            .accounts
+                            .list
+                            .get_mut(&name)
+                            .ok_or("The account was removed")?;
+                        // Accounts without an id get one with their first answer.
+                        if account
+                            .extra
+                            .entry("startId".to_owned())
+                            .or_insert_with(|| Value::String(id.clone()))
+                            != id
+                        {
+                            return Err("The account changed".into());
+                        }
+                    }
+                    (None, None) => (),
+                    _ => return Err("The start names a different account".into()),
+                }
+                if !answer.valid(&settings.accounts) {
+                    return Err("Invalid start answer".into());
+                }
+                if !answers.contains(&answer) {
+                    answers.push(answer);
+                }
+            }
+            Self::Remove(answer) => answers.retain(|a| a != &answer),
+            Self::Revoke { from, to } => answers.retain(|a| a.from != from || a.to != to),
+            Self::Forget(path) => answers.retain(|a| a.from != path && a.to != path),
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -796,6 +897,8 @@ pub struct Settings {
     /// the starter's own project on its agent and account is not asked.
     #[serde(default)]
     pub ask_every_start: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_answers: Vec<StartAnswer>,
     /// Whether a session keeps notes with the note tool and a cold, large
     /// conversation goes on from them. Off, the agent is not told to keep
     /// notes, the note tools are not offered, and a conversation is always
@@ -939,6 +1042,7 @@ impl Default for Settings {
             notifications: true,
             chime: false,
             ask_every_start: false,
+            start_answers: Vec::new(),
             notes_on: true,
             agents_on: true,
             step_tools: true,
@@ -2207,6 +2311,7 @@ fn parse_with(
         ..Settings::default()
     };
     let mut unread = Vec::new();
+    let answers = fields.remove("startAnswers");
     for (field, value) in in_order(&fields) {
         if field == "keys" {
             settings.keys = keys_lenient(value, &mut unread);
@@ -2262,6 +2367,15 @@ fn parse_with(
             unused(&mut unread, field, "", "", reason, value);
         }
     }
+    if let Some(Value::Array(entries)) = answers {
+        for entry in entries.into_iter().filter(Value::is_object) {
+            if let Ok(answer) = serde_json::from_value::<StartAnswer>(entry) {
+                if answer.valid(&settings.accounts) && !settings.start_answers.contains(&answer) {
+                    settings.start_answers.push(answer);
+                }
+            }
+        }
+    }
     // Older writers omit a cleared pin. Only an explicit null paired
     // with the switch survives as Automatic.
     settings.reviewer_automatic &= fields.get("reviewer") == Some(&Value::Null);
@@ -2287,7 +2401,16 @@ pub fn apply(
         .ok_or("a change is an object of settings by name")?;
     let mut next = settings.clone();
     for (field, value) in in_order(fields) {
-        set_field(registry, &mut next, field, value)?;
+        if field == "startEdit" {
+            serde_json::from_value::<StartEdit>(value.clone())
+                .map_err(|_| "Invalid start edit")?
+                .apply(&mut next)?;
+        } else {
+            set_field(registry, &mut next, field, value)?;
+        }
+    }
+    if fields.contains_key("accounts") {
+        next.start_answers.retain(|a| a.valid(&next.accounts));
     }
     if fields.contains_key("reviewer") && !fields.contains_key("reviewerAutomatic")
         || next.reviewer.is_some()
@@ -3272,6 +3395,50 @@ mod tests {
     use super::*;
     use crate::events::testing::Recorder;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn start_answers_require_the_whole_login_and_follow_the_account_id() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let work = json!({"directories":{"codex":"~/.work"}});
+        let answer = json!({"from":"/one","to":"/two","account":id,"bare":null});
+        let edit = json!({"startEdit":{"allow":{"answer":answer,"name":"Work"}}});
+        let settings = test_parse(&json!({"accounts":{"list":{"Work":work}}}).to_string()).unwrap();
+        let kept = test_apply(&settings, &edit).unwrap();
+        assert_eq!(kept.start_answers.len(), 1);
+        let mut file = for_file(&kept);
+        file["startAnswers"] = json!([answer,answer,null,["/one","/two",null,null],{"from":"/one","to":"/two","bare":null},
+            {"from":"/one","to":"/two","account":null},
+            {"from":"/one","to":"/two","account":"Work","bare":null},
+            {"from":"/one","to":"/two","account":null,"bare":"codex"},
+            {"from":"/one","to":"/two","account":id,"bare":"codex"},
+            {"from":"/one","to":"/two","account":null,"bare":null,"scope":1}]);
+        let read = test_parse(&file.to_string()).unwrap();
+        assert_eq!(read.start_answers, kept.start_answers);
+        let renamed = test_apply(
+            &read,
+            &json!({"accounts":{"list":{"Home":file["accounts"]["list"]["Work"]}}}),
+        )
+        .unwrap();
+        assert_eq!(renamed.start_answers, kept.start_answers);
+        for change in [
+            json!({"accounts":{"list":{"Work":work}}}),
+            json!({"startEdit":{"remove":answer}}),
+            json!({"startEdit":{"forget":"/one"}}),
+            json!({"startEdit":{"forget":"/two"}}),
+            json!({"startEdit":{"revoke":{"from":"/one","to":"/two"}}}),
+        ] {
+            assert!(test_apply(&renamed, &change)
+                .unwrap()
+                .start_answers
+                .is_empty());
+        }
+        assert!(test_apply(&renamed, &edit).is_err());
+        assert!(test_apply(
+            &test_apply(&settings, &json!({"askEveryStart":true})).unwrap(),
+            &edit
+        )
+        .is_err());
+    }
 
     #[test]
     fn an_update_keeps_one_registry_snapshot_across_retries_and_writing() {

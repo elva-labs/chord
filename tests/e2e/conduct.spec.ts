@@ -589,6 +589,41 @@ test.describe("the conductor", () => {
     expect(resumed?.prompt).toContain("Go on with the test");
   });
 
+  test("keeps a project start across a restart until removed in Settings", async ({ page }) => {
+    const start = (id: string) => push(page, {
+      id, tool: "start", arguments: { project: OTHER, prompt: "Fix the flaky test" }, session: "session-1",
+    });
+    await start("first");
+    const ask = page.getByTestId("conduct-ask");
+    const allow = ask.getByTestId("conduct-allow");
+    await expect(allow).toContainText("Always allow in this project");
+    await expect(allow).toBeEnabled();
+    await allow.hover();
+    await expect(ask).toContainText("Any session in demo can start sessions in other without asking again.");
+    await allow.click();
+    await expect.poll(async () => (await answerTo(page, "first"))?.content).toContain("Started session");
+    await page.reload();
+    await expect(page.getByTestId("started-session")).toBeVisible();
+    await start("again");
+    await expect.poll(async () => (await answerTo(page, "again"))?.content).toContain("Started session");
+    await expect(ask).toHaveCount(0);
+
+    await page.keyboard.press(`${MOD}+,`);
+    await page.getByTestId("settings-tab-sessions").click();
+    const row = page.getByTestId("start-answer");
+    await expect(row).toContainText("Starts from demo in other");
+    await expect(row).toContainText("Default account");
+    await row.scrollIntoViewIfNeeded();
+    await expect(row).toBeInViewport();
+    await row.getByTestId("start-answer-remove").click();
+    await expect(row).toHaveCount(0);
+    await page.getByTestId("settings-close").click();
+    await expect(page.getByTestId("settings-close")).toBeHidden();
+    await start("removed");
+    await expect(allow).toBeVisible();
+    await ask.getByTestId("conduct-no").click();
+  });
+
   test("starts nothing when the user says no", async ({ page }) => {
     await push(page, {
       id: "c-3",

@@ -10,9 +10,7 @@ import { PROJECT, installFakeCore, startNew } from "./fake";
  * the section is read off the pane afterwards.
  */
 
-/** A second open project. A session starting one there is asked once, and
-    is then allowed to start more in it; a start in its own project is not
-    asked about and is allowed nothing. */
+/** A second open project. Starts there need their own answer. */
 const OTHER = "/home/ada/dev/other";
 
 const AGENT = "section[data-pane='agent']";
@@ -296,7 +294,7 @@ test.describe("the board for any session", () => {
 
     // Away and back while it still asks, the section is folded as chosen.
     await page.locator(SESSIONS).getByTestId("started-session").filter({ hasText: "Fix the cache" }).click();
-    await expect(section(page)).toBeHidden();
+    await expect(page.getByTestId("board-fold")).toHaveText(/Sessions it started \(0\)/);
     await toStarter(page);
     await expect(page.getByTestId("board-fold")).toHaveAttribute("aria-expanded", "false");
     await expect(boardRows(page)).toHaveCount(0);
@@ -398,8 +396,13 @@ test.describe("the board for any session", () => {
     // may start more without being asked, so that can be taken back.
     await expect(page.getByTestId("board-empty")).toHaveText("None open now.");
     await expect(page.getByTestId("board-stop-all")).toHaveCount(0);
+    await expect(page.getByTestId("board-allowed")).toContainText("Starts allowed from demo in");
     await page.getByTestId("board-revoke").click();
     await expect(section(page)).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-sessions").click();
+    await expect(page.getByTestId("ask-start-outside")).toBeVisible();
+    await expect(page.getByTestId("start-answer")).toHaveCount(0);
   });
 
   test("cleans up only the worktrees its own starts made, once asked", async ({ page }) => {
@@ -463,14 +466,18 @@ test.describe("the board for any session", () => {
     // The helper, in the same checkout, made no worktree. Meanwhile the
     // one left behind is worked in, which no watcher says.
     await boardRow(page, "Helper").click();
-    await expect(section(page)).toHaveCount(0);
+    await expect(page.getByTestId("board-empty")).toBeVisible();
+    await expect(page.getByTestId("board-allowed-project")).toHaveText("demo");
+    await expect(page.getByTestId("board-trees")).toHaveCount(0);
     await putTrees(page, [madeTree("fix-the-cache", { merged: true, dirty: true })]);
     await toStarter(page);
     await expect(page.getByTestId("board-clean")).toBeDisabled();
 
     // And the other way round, once the work is committed.
     await boardRow(page, "Helper").click();
-    await expect(section(page)).toHaveCount(0);
+    await expect(page.getByTestId("board-empty")).toBeVisible();
+    await expect(page.getByTestId("board-allowed-project")).toHaveText("demo");
+    await expect(page.getByTestId("board-trees")).toHaveCount(0);
     await putTrees(page, [madeTree("fix-the-cache", { merged: true, dirty: false })]);
     await toStarter(page);
     await expect(page.getByTestId("board-clean")).toBeEnabled();

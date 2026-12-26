@@ -445,8 +445,24 @@ export interface Setup {
     the machine the session runs on. */
 export type AccountDirs = Partial<Record<HarnessId, string>>;
 
+export interface StartAnswer {
+  from: string;
+  to: string;
+  account: string | null;
+  bare: HarnessId | null;
+}
+
+export type StartEdit =
+  | { allow: { answer: StartAnswer; name: string | null } }
+  | { remove: StartAnswer }
+  | { revoke: { from: string; to: string } }
+  | { forget: string };
+
+export type SettingsChange = Partial<Settings> & { startEdit?: StartEdit };
+
 /** One account as the settings hold it. */
 export interface StoredAccount {
+  startId?: string;
   directories: AccountDirs;
   own?: HarnessId[];
 }
@@ -3205,6 +3221,7 @@ export interface Settings {
       starts, one in the starter's own project included. A file from
       before has none, which reads as off. */
   askEveryStart: boolean;
+  startAnswers?: StartAnswer[];
   /** Whether sessions keep notes and a cold, large conversation goes on
       from them. A file from before has none, which reads as on. */
   notesOn: boolean;
@@ -5236,7 +5253,7 @@ export interface Core {
       keys and hooks whole. Rejects with the reason when a value will not
       do, and then nothing changes. Answers with the settings as they now
       are. */
-  settingsSet(change: Partial<Settings>): Promise<Settings>;
+  settingsSet(change: SettingsChange): Promise<Settings>;
   /** Hands over the settings the window holds, for a machine whose file is
       not there. They are written only if it is still not there when the
       core comes to write; a file that is there by then stands, and is what

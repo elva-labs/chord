@@ -40,7 +40,7 @@ Let sessions talk to Chord, in the Sessions tab. Off, the app learns what a sess
 
 - **Run**, for each harness, Claude Code, Codex or Antigravity CLI: In Chord, a conversation the window draws, or In a terminal, the harness's own interface. In a terminal to begin with. [Sessions](sessions.md#sessions-in-chord) says what the difference is.
 - **Start on**, for each harness: the model, effort and mode you last chose for it. Use defaults puts back the harness's own.
-- **Ask before a session starts another**: Outside its project to begin with, so a session may start one in its own project without asking. Every time puts every start to you.
+- **Ask before a session starts another**: Outside its project to begin with, so a session may start one in its own project without asking. Every time puts every start to you. You can remove a [saved answer](reference/settings.md#sessions) below this choice.
 - **Keep listed**: how long past sessions stay listed, forever, 30 days, 7 days or 1 day. Older ones are still there to resume behind the project's Earlier line.
 - **Claude Code context**: the tokens of context at which Claude Code sessions compact. Compact my sessions at is for those you start yourself, empty to begin with, which leaves it to Claude Code. Compact started sessions at is for those another session starts, empty to begin with too, which is 300,000. A figure runs from 100,000 to 1,000,000, and None leaves it to Claude Code. A session takes it when it starts or is resumed, and a conversation running in Chord with the next message sent to it while it rests, when Claude Code is started again on the same conversation.
 - **Fold inactive projects after**: 1 day, 7 days, 30 days or never, 7 days to begin with.

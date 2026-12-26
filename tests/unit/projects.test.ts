@@ -42,6 +42,7 @@ import {
   touch,
 } from "$lib/projects.svelte";
 import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
+import { adoptStartAsk, resetStartAsk, startAsk } from "$lib/startAsk.svelte";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import "$lib/orchestrator.svelte";
 import {
@@ -78,7 +79,17 @@ beforeEach(() => {
   resetSessions();
   resetWorkspace();
   resetProjects();
+  resetStartAsk();
   resetConductor();
+});
+
+it("forgets both directions without touching the same path on another machine", () => {
+  const local = { from: "/a", to: "/b", account: null, bare: null };
+  const remote = { ...local, from: "chord://host/a" };
+  adoptStartAsk(false, [local, remote, { ...local, from: "/b", to: "/a" }]);
+  forgetProject("/a");
+  expect(startAsk.answers).toEqual([remote]);
+  expect(sent).toEqual([{ startEdit: { forget: "/a" } }]);
 });
 
 it("remembers folds by full path independently of use and forgets closed projects", () => {

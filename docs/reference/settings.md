@@ -363,9 +363,20 @@ when it leaves the account to Chord. A start from a Claude Code
 session in a terminal whose hooks have not said its mode, as with hooks
 off, is put to you, and so is a start anywhere else. Every time puts each
 one to you, in the starting session's own project too, with Allow once or
-No and never an answer that stands, as
-[orchestrator](../orchestrator.md#what-the-user-is-asked) describes. It is
-the user's to change, and an agent's settings tools refuse it.
+Don't allow. While Every time is on, Chord sets saved answers aside.
+
+Each **Always allow in this project** answer appears below the switch.
+The row names the project sessions start from, the destination when it
+differs and the account. A harness named there is the only one the
+answer covers. See [what the user is asked](../orchestrator.md#what-the-user-is-asked).
+Remove takes back that answer in every window. Removing either project
+or the account removes its answers. Renaming an account keeps them.
+A new account with the same name starts with none.
+
+Answers stay on the computer that [conducts the call](../remote.md),
+even for a project on another computer or a server. They never sync
+through the Chord account. Only you can change the switch or the answers.
+An agent's settings tools refuse both.
 
 How long a past session stays listed under its project: forever, 30 days,
 7 days or 1 day, forever to begin with. A session this app ran is listed
