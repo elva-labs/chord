@@ -78,7 +78,8 @@ shows its own sessions and an unpaired phone shows the pairing screen.
 
 The demo runs offline on Android and iPhone. **Sample computer** has five
 sessions across two projects. Tap **+** to start another with a prepared
-reply. Answer the question in **Add a dark theme**,
+reply. Open the two backgrounds in **Add a dark theme**, swipe between
+them and close the viewer to answer the question. You can also
 allow or refuse the request in **Update the packages**, or stop the work
 in **Make the start page faster**. Replies are prepared. No agent reads
 the messages. Words and attached images stay on the phone. The demo
@@ -205,10 +206,10 @@ closed. An interrupted launch without a marker repeats the wipe.
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
 Drafts, untaken messages with their attachments, and answers the computer
-has not used yet are sealed in app-private storage excluded from backup. Read conversations and cached
-pictures have separate envelopes, and so has what Settings shows: the
-account's display name, login and picture, computer and phone names, and
-notification choices. Each envelope is bound to the account and its
+has not used yet are sealed in app-private storage excluded from backup.
+Read conversations, cached pictures and saved presentations have separate
+envelopes. Another holds the account’s display name, login and picture,
+computer and phone names, and notification choices. Each envelope is bound to the account and its
 purpose. All use the same independent random key in the phone's
 keychain. The app deletes that key before clearing the files on
 sign-out, device removal or removal of the screen lock.
@@ -1226,6 +1227,34 @@ the computer to return. [Privacy](#privacy) describes how the app protects
 and clears these copies.
 
 ## Presented files
+
+When an agent presents files, a card in the conversation shows up to two
+previews, the caption and the kind or count. Tap it to open the files.
+Use **Media** in the conversation’s menu to see the latest presentations
+first. An older computer needs an update to show Media.
+
+Swipe sideways or use the dots to change files. Pinch an image to zoom
+and drag it to move around. Close or go back to return to the conversation
+or the Media list. A line identifies a file that has changed since the
+agent presented it.
+
+The phone lays out Markdown as text. It draws Mermaid diagrams on their
+own and inside Markdown. The diagram renderer runs in a sandbox without
+network access and returns an image. The phone never fetches a document’s
+web images. A relative image needs a file supplied by the computer. The
+computer currently serves these only for HTML pages, so Markdown shows
+the image’s description. HTML pages cannot be shown on the phone yet.
+For video, sound, PDF and other unsupported files the card says
+**Open on the computer**.
+
+The phone keeps up to 32 opened files within 24 MiB including base64
+encoding before sealing. Opening a saved file shows it immediately and
+checks for changes when connected. The least recently opened goes first.
+Looking at previews leaves this order alone. If the computer is asleep,
+a file without a saved copy opens when the computer returns.
+[Privacy](#privacy) describes how these copies are protected and removed.
+
+### How the computer supplies presentations
 
 A computer advertising `phonePresentations` keeps the latest 128 calls to
 `present` and up to 128 distinct Media rows for each session token.
