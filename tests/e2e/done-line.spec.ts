@@ -240,13 +240,14 @@ for (const scheme of ["light", "dark"] as const) {
     });
 
     test("subagents and finished ones, then the narrow and folded pane", async ({ page }) => {
+      await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
       await seed(page, { [LEAD]: ["Images in messages", "Contract tests"] });
       await lead(page);
       await subagent(page, "int-1", "Read the old plan");
       await joined(page, session(page));
       await shoot(page, "8-subagents-only");
       await start(page, "Typing stays quick", 1);
-      await page.keyboard.press("ControlOrMeta+b");
+      await page.keyboard.press("Meta+b");
       await still(page);
       // The start of the count and of the started session's name show, and
       // the rail leads on to the count.
