@@ -62,8 +62,7 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-start_iphone "$name"
-simctl 300 install "$device" "$app"
+start_iphone "$name" "$app"
 
 screen=$(mktemp -d)
 xcrun swiftc phone/src-tauri/ios/Sources/NoticeState.swift scripts/iphone-notices.swift -o "$screen/read"
