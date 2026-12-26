@@ -3257,7 +3257,7 @@ async function startFitted(
   if (hasAccounts() || (loginCaller !== null && savedLogin(loginCaller))) await resolveChoices(project, agent);
   const say = under.say || (hasAccounts() && account !== under.account);
   const bare =
-    account !== null && !Object.hasOwn(accounts.list[account] ?? {}, agent) ? agent : null;
+    account !== null && dirFor(account, agent) === undefined ? agent : null;
   // The account is said to the user in the question and to the caller in
   // the answer.
   const named: Named | null = say

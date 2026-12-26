@@ -1901,7 +1901,8 @@ describe("the account a started session runs under", () => {
       await settle();
     });
 
-    it("does not cover an agent the account keeps no directory for", async () => {
+    it.each(["absent", "Default"])("separates Codex when its directory is %s", async (choice) => {
+      if (choice === "Default") accounts.list.Work.codex = "";
       // Work keeps Claude Code only, so Codex under Work runs on the
       // harnesses' own login.
       accounts.overrides[B] = "Home";

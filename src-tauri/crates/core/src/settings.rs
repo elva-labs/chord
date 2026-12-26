@@ -742,6 +742,38 @@ pub struct StartAnswer {
 }
 
 impl StartAnswer {
+    // A general answer covers every harness with a separate login.
+    // Adding, replacing or removing one changes what the answer covers.
+    fn unchanged(&self, before: &Accounts, after: &Accounts) -> bool {
+        if !self.valid(after) {
+            return false;
+        }
+        let Some(id) = &self.account else { return true };
+        if self.bare.is_some() {
+            return true;
+        }
+        fn logins<'a>(
+            accounts: &'a Accounts,
+            id: &str,
+        ) -> Option<impl Iterator<Item = (&'a String, &'a String)>> {
+            let account = accounts
+                .list
+                .values()
+                .find(|a| a.extra.get("startId").and_then(Value::as_str) == Some(id))?;
+            Some(
+                account
+                    .directories
+                    .0
+                    .iter()
+                    .filter(|(_, dir)| !dir.trim().is_empty()),
+            )
+        }
+        match (logins(before, id), logins(after, id)) {
+            (Some(old), Some(new)) => old.eq(new),
+            _ => false,
+        }
+    }
+
     fn valid(&self, accounts: &Accounts) -> bool {
         if [&self.from, &self.to]
             .iter()
@@ -764,7 +796,7 @@ impl StartAnswer {
         };
         matches.next().is_none()
             && self.bare.as_ref().is_none_or(|agent| {
-                !agent.trim().is_empty() && !account.directories.0.contains_key(agent)
+                !agent.trim().is_empty() && account.directories.of(agent).is_none()
             })
     }
 }
@@ -2410,7 +2442,8 @@ pub fn apply(
         }
     }
     if fields.contains_key("accounts") {
-        next.start_answers.retain(|a| a.valid(&next.accounts));
+        next.start_answers
+            .retain(|a| a.unchanged(&settings.accounts, &next.accounts));
     }
     if fields.contains_key("reviewer") && !fields.contains_key("reviewerAutomatic")
         || next.reviewer.is_some()
@@ -3395,6 +3428,42 @@ mod tests {
     use super::*;
     use crate::events::testing::Recorder;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn default_login_has_its_own_answer_and_login_edits_end_affected_answers() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let change = |claude: &str, codex: Option<&str>| {
+            let mut work = json!({"startId":id,"directories":{"claude-code":claude}});
+            if let Some(dir) = codex {
+                work["directories"]["codex"] = json!(dir);
+            } else {
+                work["own"] = json!(["codex"]);
+            }
+            json!({"accounts":{"list":{"Work":work}}})
+        };
+        let mut settings = test_apply(&Settings::default(), &change("~/.work", None)).unwrap();
+        for bare in [None, Some("codex")] {
+            settings = test_apply(
+                &settings,
+                &json!({"startEdit":{"allow":{"name":"Work","answer":{
+                    "from":"/one","to":"/two","account":id,"bare":bare
+                }}}}),
+            )
+            .unwrap();
+        }
+        let read = test_parse(&render(&settings)).unwrap();
+        assert_eq!(read.start_answers.len(), 2);
+        let edited = test_apply(&read, &change("~/.other", None)).unwrap();
+        assert_eq!(edited.start_answers, read.start_answers[1..]);
+        let both = test_apply(&read, &change("~/.work", Some("~/.codex"))).unwrap();
+        assert!(both.start_answers.is_empty());
+        let mut both = both;
+        both.start_answers.push(read.start_answers[0].clone());
+        assert!(test_apply(&both, &change("~/.work", None))
+            .unwrap()
+            .start_answers
+            .is_empty());
+    }
 
     #[test]
     fn start_answers_require_the_whole_login_and_follow_the_account_id() {
