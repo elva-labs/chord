@@ -3,9 +3,7 @@
    * A session of this machine that went on on another machine, in its
    * conversation's place: its conversation as it was read when it left,
    * under a strip that says where and when it went on and offers to move
-   * it here, and taking the newer work when the core did not take it
-   * by itself. One whose record was deleted there cannot be moved: it is
-   * started here once the user confirms it. Nothing runs behind it, and its
+   * it here. A deleted session can be reclaimed after confirmation. Its
    * composer is off.
    */
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";

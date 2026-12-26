@@ -24,8 +24,6 @@
 //!
 //! # Reading
 //!
-//! drawn from what it says it is.
-//!
 //! A record that cannot be used is left out and named in
 //! [`Synced::skipped`]. The values of the look and the themes are given as
 //! they are, and it is for the app to check what it draws with.

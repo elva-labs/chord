@@ -675,14 +675,6 @@
     align-items: center;
     gap: 4px;
   }
-
-
-  .why-inline {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-
   .muted-row {
     min-height: 36px;
   }

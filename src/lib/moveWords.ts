@@ -98,7 +98,6 @@ export function questionOf(
       const why = {
         tooLarge: "is too large to move",
         heldBack: "holds files that never leave it",
-        removed: "is no longer in your account",
         none: "has not reached your account",
       }[line.why];
       return question(`Its work ${why} and ${stays}.`, {

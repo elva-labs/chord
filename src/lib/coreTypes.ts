@@ -3558,7 +3558,7 @@ export type ContinueCheck =
   | { kind: "recordUnreadable"; path: string };
 
 /** Why the session's work is not in the account to carry. */
-export type ContinueNotCarried = "tooLarge" | "heldBack" | "removed" | "none";
+export type ContinueNotCarried = "tooLarge" | "heldBack" | "none";
 
 /** A check, how much it weighs and what the card says of it: `info`
     says what continuing does, `warn` lets it go ahead ("Continue

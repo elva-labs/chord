@@ -227,7 +227,7 @@ pub const SESSION: Kind = Kind {
 };
 
 /// Every kind this build syncs. Themes come before the look, so a palette
-/// that names a theme finds it, agents before teams and workflows, and
+/// that names a theme finds it. Agents come before teams and workflows.
 pub const KINDS: [Kind; 13] = [
     THEME, STYLE, LOOK, KEY_CHORDS, PREFS, ACCOUNTS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW,
     HARNESS, SESSION,

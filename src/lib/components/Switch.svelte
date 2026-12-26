@@ -12,7 +12,6 @@
     label,
     labelledby,
     describedby,
-    role = "switch",
     tabindex,
     disabled = false,
     busy = false,
@@ -25,7 +24,6 @@
     label?: string;
     labelledby?: string;
     describedby?: string;
-    role?: "switch" | "menuitemcheckbox";
     tabindex?: number;
     disabled?: boolean;
     busy?: boolean;
@@ -37,7 +35,7 @@
 {#if drawn}<span class="switch" class:on class:compact class:disabled aria-hidden="true" data-testid={testid}><span class="knob"></span></span
 >{:else}<button
   type="button"
-  {role}
+  role="switch"
   {tabindex}
   class="switch"
   class:on

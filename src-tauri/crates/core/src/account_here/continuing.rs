@@ -72,8 +72,6 @@ pub enum NotCarried {
     TooLarge,
     /// A commit not pushed holds a file never carried.
     HeldBack,
-    /// The account removed it for space.
-    Removed,
     /// No snapshot was taken there.
     None,
 }
@@ -1270,7 +1268,6 @@ impl Inner {
                 let text = match why {
                     NotCarried::TooLarge => format!("Its work is too large to carry. It goes on from the branch as the remote has it; push from {there} to bring the rest."),
                     NotCarried::HeldBack => format!("Its work holds a file never carried, so it stayed on {there}. It goes on from the branch as the remote has it."),
-                    NotCarried::Removed => "Its work is no longer in the account. It goes on from the branch as the remote has it.".to_string(),
                     NotCarried::None => "Its work has not reached the account. It goes on from the branch as the remote has it.".to_string(),
                 };
                 lines.push(line(Check::WorkNotCarried { why }, Level::Warn, text));

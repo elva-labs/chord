@@ -1,9 +1,6 @@
 <script lang="ts">
   /**
-   * The machine a session is on, beside its name, as a button with Move
-   * here behind it, and taking its newer work where it went from here and
-   * the core did not take that by itself. While the session moves, and
-   * where neither can be done, it only names the machine.
+   * The session's machine and, when available, the action to move it here.
    */
   import Icon from "$lib/components/conversation/Icon.svelte";
   import { coversBrowser } from "$lib/browser.svelte";

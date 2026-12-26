@@ -2039,7 +2039,7 @@
   }
 
   /** Whether a key event originated on an interactive control embedded inside
-      the project menu (such as the sync switch, an info tip button, or retry)
+      the project menu (such as an info tip button or retry)
       that owns its own Enter/Space activation. */
   function isEmbeddedProjectMenuControl(target: EventTarget | null): boolean {
     return (
