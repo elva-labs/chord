@@ -53,7 +53,7 @@
 </script>
 <svelte:window onkeydown={key} />
 <button class="shade" tabindex="-1" aria-label="Close session menu" onclick={onClose}></button>
-<div class="menu" bind:this={element} role="dialog" aria-modal="true" aria-label="Session menu" tabindex="-1" data-testid="session-menu">
+<div class="menu" class:top bind:this={element} role="dialog" aria-modal="true" aria-label="Session menu" tabindex="-1" data-testid="session-menu">
   {#if !top}<button onclick={() => { onClose(); onOpen?.(); }}>Open</button>{/if}
   <button disabled={busy} data-testid="mark-unread" onclick={() => void act(top || !shown.unread ? "sessions_held_unread" : "sessions_held_read")}>Mark as {top || !shown.unread ? "unread" : "read"}</button>
   {#if top && !shown.terminal}
@@ -79,5 +79,11 @@
   /* A phone on its side is too low for a menu that starts by its middle. */
   @media (max-height: 500px) {
     .menu { top: 50%; max-height: calc(100dvh - var(--inset-top) - 2 * var(--inset-bottom) - 16px); overflow-y: auto; translate: 0 -50%; }
+  }
+  /* Right under the conversation's ···, which stands in the middle of a
+     bar 60 pixels high, or 44 on a low screen. */
+  .menu.top { top: calc(var(--inset-top) + 54px); right: calc(var(--inset-right) + 8px); max-height: calc(100dvh - var(--inset-top) - var(--inset-bottom) - 62px); overflow-y: auto; translate: none; }
+  @media (max-height: 500px) {
+    .menu.top { top: calc(var(--inset-top) + 46px); max-height: calc(100dvh - var(--inset-top) - var(--inset-bottom) - 54px); }
   }
 </style>

@@ -580,6 +580,24 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test("the top menu hangs under its button, upright and on its side", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  for (const size of [{ width: 412, height: 915 }, { width: 740, height: 360 }]) {
+    await page.setViewportSize(size);
+    await page.getByTestId("top-menu").click();
+    const button = (await page.getByTestId("top-menu").boundingBox())!;
+    const menu = (await page.getByTestId("session-menu").boundingBox())!;
+    const under = menu.y - (button.y + button.height);
+    expect(under).toBeGreaterThanOrEqual(0);
+    expect(under).toBeLessThanOrEqual(8);
+    expect(Math.abs(menu.x + menu.width - (button.x + button.width))).toBeLessThanOrEqual(8);
+    expect(menu.y + menu.height).toBeLessThanOrEqual(size.height);
+    await shoot(page, `top-menu-under-${size.width}`);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("session-menu")).toHaveCount(0);
+  }
+});
+
 test("half-written answers survive a lock and several questions send all choices", async ({ page }) => {
   const question = { question: "Choose destinations", header: "Scope", multiple: true, secret: false, other: true, options: [{ label: "Host", description: "" }, { label: "Relay", description: "" }] };
   await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [{ type: "questionAsked", request: "q1", call: null, parent: null, questions: [question, { ...question, question: "Why?", multiple: false, options: [] }] }] }, history: relayHistory() });
