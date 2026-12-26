@@ -6,7 +6,7 @@ let requests = 0;
 /** Login commands shared by the unit cores that do not model a filesystem. */
 export function withLoginCore<T extends object>(given: T): T & Pick<Core, "sessionLogin" | "sessionLoginsCapture" | "sessionStoreGet" | "cloneHome" | "cloneAvailable" | "cloneKnown" | "cloneParse" | "cloneCheck" | "cloneTrust" | "cloneTarget" | "cloneStart" | "cloneJobs" | "cloneCancel" | "clonePublicKey" | "cloneMakeKey" | "onCloneProgress" | "machineLists" | "onMachineListsChanged"> {
   return {
-    machineLists: async () => ({ seq: 0, machines: [] }),
+    machineLists: async () => ({ seq: 0, known: true, machines: [] }),
     onMachineListsChanged: async () => () => {},
     cloneHome: async () => "/home/user",
     cloneAvailable: async () => ({ supported: true, version: null }),

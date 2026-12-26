@@ -3283,13 +3283,13 @@ export async function installFakeCore(
         // on another machine, unless a test puts `{ relay, machines }` in `fake.relay` before the window
         // loads, or changes it later with `__setRelay`. Each look is
         // counted in `__relayLooks`, and each opening in `__remoteCalls`.
-        machineLists: async () => ({ seq: listSeq, machines: machineLists() }),
+        machineLists: async () => ({ seq: listSeq, known: localStorage.getItem("fake.machineLists") !== null && localStorage.getItem("fake.machinesUnknown") !== "true", machines: machineLists() }),
         onMachineListsChanged: async (handler: (change: MachineChanges) => void) => {
           const fake = window as unknown as { __setMachineLists?: (next: MachineList[]) => void };
           fake.__setMachineLists = (machines) => {
             const removed = machineLists().map(m => m.device).filter(id => !machines.some(m => m.device === id));
             localStorage.setItem("fake.machineLists", JSON.stringify(machines));
-            handler({ seq: ++listSeq, machines, removed });
+            handler({ seq: ++listSeq, known: true, machines, removed });
           };
           return () => { delete fake.__setMachineLists; };
         },

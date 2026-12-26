@@ -1,4 +1,4 @@
-import type { AccountOverview } from "./core";
+import type { AccountOverview } from "$lib/core";
 
 /** The question belongs to this account on this desktop. An explicit choice to host,
  * including the offer after adding a phone, settles it too. */

@@ -52,6 +52,8 @@ pub const CHECK_EVERY_MS: u64 = 2_000;
 pub enum Waits {
     Question,
     Permission,
+    #[serde(other)]
+    Unknown,
 }
 
 pub const PROJECTS_HELD: &str = "projects_held";

@@ -253,6 +253,10 @@ this computer are left out. A computer can be connecting, online, asleep,
 offline with a last sighting, closed to others, or waiting for an update
 on either computer.
 
+Each snapshot and change says whether the account's list of computers
+is known. A confirmed sign-out counts as a known empty list. A cached
+list alone cannot confirm that a computer has left the account.
+
 An open host advertises list watching in its signed discovery message and
 confirms `watchHeld` in the greeting. A computer without support needs
 an update. The desktop never opens a regular client to get its list.
@@ -264,14 +268,24 @@ A watcher can ask for the list and ping the host. It hears only list
 changes, sleep and the end of the session. It does not appear among the
 attached devices, keep the host awake or count as someone reading a
 conversation. After an interruption it waits for a ping reply behind a
-complete replay or asks for the whole list again.
+complete replay or asks for the whole list again. It applies changes heard
+during that read to the answer in order. A wait it does not recognise
+still marks the session as needing the user.
+
+Only the signed discovery message says whether the host lets others open
+it. A host checking a removal can temporarily refuse a session. The
+desktop keeps the last list as out of date and retries with backoff.
 
 The desktop keeps the last lists in a private file under the user's home
 folder, for that account alone. The file holds at most 8 MiB in total.
 An oversized save discards the previous file. A restart can show these
 rows while the host is away. An empty list replaces the old one.
 Closing access clears the rows and projects. A successful account listing
-drops computers that left the account. Signing out clears the file.
+drops computers that left the account. The desktop groups writes over
+three seconds and saves pending changes on exit. Dropping a list updates
+the file immediately. Signing out, removal of this computer or a refused
+refresh token clears the file and ends all watches. A network failure
+during refresh leaves the lists in place.
 
 ### The sessions a machine holds
 
@@ -285,7 +299,9 @@ run while one is up, its model, the mode it runs in where that is known,
 whether it is unread, whether the user moved it into Earlier, whether
 its project stands under Inactive where a window knows, whether it runs in a
 terminal, and whether it waits on
-a question, a permission or nothing. One that waits also comes with a line of
+a question, a permission or nothing. A request of an unfamiliar kind
+counts like a question and its row says “Needs you” on desktop and phone.
+A request can also come with a line of
 at most 160 characters saying for what: the question, or what its agent wants
 to do with the command or file it names, worded as the ask card words it. As
 that line may hold a command or a path, it goes only over the encrypted

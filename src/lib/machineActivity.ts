@@ -1,4 +1,4 @@
-import type { MachineList } from "./core";
+import type { MachineList } from "$lib/core";
 import { needs } from "./machineGroups";
 
 /** Only an online list describes current work. A request takes precedence

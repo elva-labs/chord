@@ -1826,7 +1826,7 @@ const detachedCore: Core = {
   async remoteDirs() {
     throw new Error("no core to reach a machine with");
   },
-  async machineLists() { return { seq: 0, machines: [] }; },
+  async machineLists() { return { seq: 0, known: true, machines: [] }; },
   async onMachineListsChanged() { return () => {}; },
   async relayMachines() {
     return { relay: { state: "signed_out" }, machines: [] };

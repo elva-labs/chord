@@ -36,6 +36,7 @@ function apply(change: MachineChanges) {
     }
     machines.set(machine.device, machine);
   }
+  ready = change.known;
   current = [...machines.values()];
 }
 
@@ -56,7 +57,7 @@ export function followMachineLists(): () => void {
           const snapshot = await core().machineLists();
           if (stopped) return;
           current = snapshot.machines;
-          ready = true;
+          ready = snapshot.known;
           seq = snapshot.seq;
           continue;
         }

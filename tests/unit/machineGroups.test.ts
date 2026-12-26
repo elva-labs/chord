@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { MachineList, MachineRow, ProjectInfo } from "$lib/core";
-import { ALL, HERE, machineGroups } from "$lib/machineGroups";
+import { ALL, HERE, machineGroups, needs } from "$lib/machineGroups";
 
 const identity = { remote: "example.org/team/map" };
 const local: ProjectInfo = { name: "map", path: "/map", identity, repository: null, isGit: true };
@@ -56,7 +56,7 @@ it("uses the watched identity even when the window still has an old checkout ide
   const host = machine("a");
   host.projects[0].identity = null;
   expect(groups(ALL, [host]).groups).toHaveLength(3);
-  expect(groups(HERE, [b]).groups.map(group => group.project.path)).toEqual(["/map"]);
+  expect(groups(HERE, [b]).groups.map(group => group.project.path)).toEqual(["/map", opened.path]);
   expect(groups(ALL, [b]).byPath.has(opened.path)).toBe(true);
 });
 
@@ -66,4 +66,12 @@ it("respects filing a remote project until the host reports fresh work", () => {
   expect(list().groups[0].active).toBe(false);
   host.rows[0].lastTurn = 6;
   expect(list().groups[0].active).toBe(true);
+});
+
+it("keeps an unfamiliar request in reach even without its starter", () => {
+  const host = machine("a");
+  host.rows = [row("new", "/empty", { starter: "missing", waits: "unknown" })];
+  const view = groups("a", [host]);
+  expect(view.groups[1].active).toBe(true);
+  expect(needs(view.groups[1].rows[0].row)).toBe(true);
 });

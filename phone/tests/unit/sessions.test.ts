@@ -65,6 +65,12 @@ describe("a row", () => {
     expect(timeWords(session("a", "", { lastTurn: null, started: null }), NOW)).toBe("");
   });
 
+  it("marks an unfamiliar request like a question without naming the kind", () => {
+    const pending = session("a", "", { waits: "unknown", unread: true });
+    expect(dotOf(pending, NOW)).toBe("permission");
+    expect(needsWords(pending)).toBe("Needs you");
+  });
+
   it("says what a session that needs you waits on", () => {
     expect(needsWords(session("a", "", { waits: "permission" }))).toBe("Wants your permission");
     expect(needsWords(session("a", "", { waits: "question", unread: true }))).toBe("Has a question");

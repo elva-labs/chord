@@ -327,7 +327,13 @@ export const SESSIONS = "Sessions";
 export const CHATS = "Chats";
 export const PROJECTS = "Projects";
 
+interface ProjectScope {
+  paths: string[];
+  prepare: (path: string) => Promise<boolean>;
+}
+
 export const palette = $state({
+  scope: null as ProjectScope | null,
   open: false,
   mode: "goto" as Mode,
   query: "",
@@ -396,6 +402,7 @@ export const openPalette = openCommands;
     is not left to its removal. */
 export function closePalette() {
   if (!palette.open) return;
+  palette.scope = null;
   palette.open = false;
   returnFocus();
   if (reduced()) return;
@@ -406,6 +413,7 @@ export function closePalette() {
 /** Test seam. */
 export function resetPalette() {
   stopLeaving();
+  palette.scope = null;
   palette.open = false;
   palette.mode = "goto";
   palette.query = "";
@@ -1026,7 +1034,7 @@ function runSections(
     by when they were last used. */
 function projectChoices(): PaletteItem[] {
   const group = "In which project";
-  const order = projectsByUse();
+  const order = palette.scope?.paths ?? projectsByUse();
   const here = onScreen();
   const paths =
     here !== null && order.includes(here)
@@ -1501,9 +1509,10 @@ function goOn(steps: Step[]): Outcome {
     one project open the project is known, and is not asked. The
     orchestrator folder is never the project, so a new session from one of
     its rows asks which. The palette opens on the step where it is shut. */
-export function beginNew(path: string | null): Outcome {
+export function beginNew(path: string | null, scope: ProjectScope | null = null): Outcome {
+  palette.scope = scope;
   if (!isReady()) return { type: "stay" };
-  const only = workspace.open.length === 1 ? workspace.open[0].path : null;
+  const only = !scope && workspace.open.length === 1 ? workspace.open[0].path : null;
   const project = (startsIn(path) ? path : null) ?? only;
   if (!palette.open) {
     palette.opened += 1;
@@ -1521,9 +1530,9 @@ export function beginNew(path: string | null): Outcome {
 
 /** The palette on a new session's step, from a button or a key outside it:
     the project's defaults when it is known, else which project. */
-export function openNew(path: string | null) {
+export function openNew(path: string | null, scope: ProjectScope | null = null) {
   void refreshHarnesses(path ?? undefined);
-  beginNew(path);
+  beginNew(path, scope);
 }
 
 /** Starts asking for a new chat: its defaults' line, which one Enter
@@ -1573,7 +1582,7 @@ export function stepBack() {
   }
   // A chat's folder is never asked for, so there is no question to go
   // back to.
-  const only = workspace.open.length === 1 || isChatsFolder(projectOfSteps(palette.steps));
+  const only = (palette.scope?.paths.length ?? workspace.open.length) === 1 || isChatsFolder(projectOfSteps(palette.steps));
   if (palette.steps.length > 0 && !only) {
     palette.steps = [];
     palette.ready = false;
@@ -1639,6 +1648,17 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
         },
       };
     case "choice": {
+      if (!palette.ready && item.step.kind === "project" && palette.scope) {
+        const scope = palette.scope;
+        const step = item.step;
+        void scope.prepare(step.path).then(ok => {
+          if (ok && palette.scope === scope && !palette.steps.length) {
+            void refreshHarnesses(step.path);
+            answer([step]);
+          }
+        });
+        return { type: "stay" };
+      }
       if (!palette.ready) return answer([...palette.steps, item.step]);
       // Found from the defaults' line: the defaults with this one answer
       // changed.

@@ -1577,6 +1577,30 @@ mod through_the_broker {
     }
 
     #[test]
+    fn temporary_refusal_keeps_the_list_and_retries_without_another_here() {
+        let world = desktops();
+        world.host();
+        let device = world.here.id;
+        let observe = watch::observing(&world.opening, account());
+        let row = serde_json::from_value(json!({
+            "token":"session", "title":"kept", "project":"/work", "harness":"codex"
+        }))
+        .unwrap();
+        world.served.core.sessions_held_here(vec![row]);
+        let machine = || observe()[device.to_string()].clone();
+        until("the initial list", || {
+            machine()["rows"][0]["title"] == "kept"
+        });
+        world.hosting.withhold_for_test(true);
+        until("access withheld", || machine()["state"] != "online");
+        assert!(world.opening.heard()[&device].openable);
+        assert_eq!(machine()["state"], "connecting");
+        assert_eq!(machine()["rows"][0]["title"], "kept");
+        world.hosting.withhold_for_test(false);
+        until("watch resumed", || machine()["state"] == "online");
+    }
+
+    #[test]
     fn watching_a_desktop_follows_its_rows_and_forgets_them_when_it_closes() {
         let world = desktops();
         world.host();
