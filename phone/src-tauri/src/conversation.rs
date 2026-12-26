@@ -258,7 +258,7 @@ pub fn call(
     }
     if matches!(method, "phone_presentations" | "phone_presented_file") && !machine.presentations()
     {
-        return Err(Failure::new(UPDATE));
+        return Err(Failure::new("Update Chord on this computer first."));
     }
     let params = shape(method, given, &followed, row)?;
     if params["account"].is_string() && !machine.reads_by_account() {

@@ -19,7 +19,7 @@ export function demoPhone(): Phone & { dispose(): void } {
   function list(): SessionsList {
     return {
       inAccount: true, relay: { state: "connected" },
-      machines: [{ phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
+      machines: [{ phonePresentations: true, phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
         lastSeen: Math.floor(Date.now() / 1000), follows: "held" }],
       sessions: sessions.map(({ row }) => ({ ...row })),
     };
@@ -47,6 +47,10 @@ export function demoPhone(): Phone & { dispose(): void } {
     const session = sessions.find(s => s.row.token === token);
     if (!session || closed) return null;
     const { row, snapshot, history } = session;
+    const presentations = token === "theme" ? [{
+      id: "looks", caption: "Two backgrounds for the recipe book", at: history.items[3].at,
+      files: ["Warm grey", "Black"].map((name, index) => ({ index, name: name + ".svg", size: 600, kind: "image" })),
+    }] : [];
     function emit(event: Event) {
       history.items.push({ event, at: Date.now(), model: snapshot.settings.model ?? undefined });
       if (followed !== token) return;
@@ -85,7 +89,19 @@ export function demoPhone(): Phone & { dispose(): void } {
       case "integrated_snapshot":
         return structuredClone({ ...snapshot, phoneComposer: true, phoneHarness: { modes: [], compact: false } });
       case "integrated_history":
-        return { ...history, items: history.items.slice() };
+        return { ...history, presentations, items: history.items.slice() };
+      case "phone_presentations":
+        return presentations;
+      case "phone_presented_file": {
+        const dark = params.index === 1;
+        const drawing = `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="420">
+          <rect width="360" height="420" fill="${dark ? "#000" : "#302c2a"}"/>
+          <text x="24" y="46" font-family="sans-serif" fill="#ffcb91">${dark ? "BLACK" : "WARM GREY"}</text>
+          <g font-family="Georgia" font-size="29" fill="white"><text x="24" y="112">Recipes</text>
+          ${["Sourdough bread", "Lemon tart", "Berry crumble"].map((name, i) =>
+            `<path d="M24 ${146+i*80}h312" stroke="#84776e"/><text x="24" y="${195+i*80}" font-size="21">${name}</text>`).join("")}</g></svg>`;
+        return { mime: "image/svg+xml", data: btoa(drawing), total: drawing.length, start: 0, changed: false, digest: String(params.index) };
+      }
       case "integrated_configure":
         for (const key of ["mode", "model", "effort"] as const) {
           if (typeof params[key] === "string") snapshot.settings[key] = params[key];

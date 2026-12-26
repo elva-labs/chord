@@ -87,6 +87,8 @@ export function sample() {
   return [
     session("theme", "Add a dark theme", 2, "Add a dark theme that follows the phone's setting.", 4, [
       text("intro", "The colours are all in one file, `theme.css`, so this is a small change. One thing to settle first."),
+      { type: "toolStarted", call: "looks", parent: null, name: "mcp__chord__present", kind: "mcp" },
+      finish("looks"),
     ], {
       type: "questionAsked", request: "theme", call: null, parent: null,
       questions: [{
