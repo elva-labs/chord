@@ -105,7 +105,7 @@ export function openListed(item: Listed, move = false) {
   const { machine, row, path } = item;
   cancelOpening();
   const live = sessions.all.find(session => session.project === path && session.token === row.token && isLive(session));
-  if (live) {
+  if (live && !move) {
     takeFromEarlier(live);
     goTo(live.key);
     if (row.unread && machine.state === "online") void setRead(item, true);

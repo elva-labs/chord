@@ -210,6 +210,7 @@
   import { movedAwayOf, movedMachine, movedNote, movingHere } from "$lib/movedAway.svelte";
   import { canMoveHere } from "$lib/lastCopy.svelte";
   import { openOnOf } from "$lib/openable";
+  import { startingThere } from "$lib/draftTransfer.svelte";
   import { askTargets, moveTo as sendTo, targetsFor, thereOf } from "$lib/sending.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
@@ -407,7 +408,7 @@
   }
   const listedKeys = $derived(new Set([...view.listed.values()].filter(item => !useWindowRow(item)).map(item => heldSession(item)?.key)));
   const pathsOf = (path: string) => view.byPath.get(path)?.paths ?? [path];
-  const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s => !listedKeys.has(s.key));
+  const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s => !listedKeys.has(s.key) && !startingThere[s.token]);
   const machineRows = (path: string) => view.byPath.get(path)?.rows.filter(item => !useWindowRow(item)) ?? [];
   const localTokens = $derived(new Set(sessions.all.filter(s => !hostOf(s.project) && !movedAwayOf(s.token)).map(s => s.token)));
   const listedTokens = $derived(new Set([...view.listed.values()].map(item => item.row.token)));
@@ -993,7 +994,7 @@
               children: targetsFor(session.token, targetOrder).map((target) => ({
                 id: `session-menu-move-to-${target.device}`,
                 label: target.name,
-                ...(target.why === null ? {} : { detail: target.why }),
+                detail: target.why ?? target.hint,
                 disabled: target.why !== null,
                 run: () => {
                   choose(session.key);
@@ -1395,6 +1396,7 @@
       return awaitingTime(session) && !wantsAttention(entry) && !holdsOne(entry) ? [] : [entry];
     });
     for (const item of machineRows(path)) {
+      if (startingThere[item.row.token]) continue;
       if (localTokens.has(item.row.token) && (copyOf(item) || continuing.arrived[item.row.token])) continue;
       if (picked === ALL && movedAwayOf(item.row.token) && own.some(e => e.kind === "session" && e.session.token === item.row.token)) continue;
       own.push({ kind: "listed", id: item.id, item, at: activeAt(item.row) });
@@ -1850,9 +1852,9 @@
       const copy = copyOf(item);
       const expanded = item.children.length ? !opened[item.id] : undefined;
       out.push({ id: item.id, parent, run: () => openListed(item), expanded, toggle: () => toggle(item.id),
-        moveHere: copy && !moving(copy.token) && canMoveHere(copy) ? () => {
+        moveHere: !item.row.starter && !moving(item.row.token) && (item.machine.state === "online" || (copy && canMoveHere(copy))) ? () => {
           openListed(item, true);
-          void moveHere(copy.token);
+          void moveHere(item.row.token);
         } : undefined });
       if (expanded) for (const child of item.children) walkListed(child, item.id);
     }
@@ -3012,6 +3014,7 @@
           <!-- Beside the item, the items it opens. -->
           <div
             class="menu sub"
+            class:destinations={item.id === "session-menu-move-to"}
             data-card
             class:up={sessionMenu?.up === true}
             use:hangBeside
@@ -4934,6 +4937,10 @@
 
   .menu.sub {
     min-width: 160px;
+  }
+
+  .menu.sub.destinations {
+    min-width: min(226px, 90vw);
   }
 
   /* The machine a session on another machine runs on, as a quiet laptop

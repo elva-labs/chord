@@ -42,7 +42,7 @@
   // The keyboard is taken on the way in and handed back on the way out,
   // whichever way the dialog closed.
   onMount(() => {
-    (nameField ?? dialog).focus();
+    if (!dialog.contains(document.activeElement)) (nameField ?? dialog).focus();
     return returnFocus;
   });
 

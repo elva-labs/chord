@@ -63,6 +63,43 @@ session once it starts, which is when it counts as used. None of the
 project's other sessions is put on screen on the way, so none of them
 starts. Backing out of the palette leaves everything as it was.
 
+### Choosing a computer
+
+With another computer in your account, a new conversation in Chord has
+a machine menu beside its title until the first message, even after a
+restart. Chats, workflows, team leads and sessions another agent starts
+have no such menu.
+
+Pick a computer to start there instead. The tag shows your choice and
+the keyboard returns to the composer. You can keep writing. Send or
+Enter holds the message until the agent is ready on that computer.
+Cancel or a failed start leaves the draft unsent on the first computer.
+When the change succeeds, the list follows the conversation. Chord stops
+the empty run it leaves behind, trying again when an unreachable computer
+comes back, even after a restart.
+
+The draft keeps its pictures, mentions and project files. The composer
+names files from outside the project that stay behind. The new session
+keeps the agent, account, model, effort, mode and Reads only. A line
+explains any fallback. A missing account you chose explicitly, a wider
+permission mode or a missing Reads only restriction stops the change.
+
+Chord matches projects by git remote and folder within the repository.
+Among several matches it prefers active projects, then the most recently
+used one. The menu names the folder. When the project is missing,
+the menu says which repository Chord will clone first. A server can
+start a session where it can open or clone the project. Only a desktop
+can [take a moving session](#moving-a-session-here).
+
+Chord uses the last clone location it knows on that computer, or its home
+folder. It opens a matching checkout already there. A different folder
+of the same name, a host key to check or missing access opens the
+[clone dialog](#clone-a-repository). Finish there to go on. Progress and
+Cancel appear above the composer. Sessions waiting for the same clone
+share it. Closing or cancelling the last one stops the clone.
+
+### Closing a session
+
 A row's own button takes the place of its time while the pointer is on the
 row, so it never covers a word of the name. On a session's row it is ×,
 which moves the session into its project's Earlier fold and stops nothing,
@@ -3583,11 +3620,9 @@ Pressing elsewhere cancels the wait.
 ### Moving a session here
 
 Moving a main session needs both desktops awake and reachable, with
-Sessions on in the account. The project can have sync off. Chord finds
-the project among the open folders by its git remote and the folder
-inside the repository. Without a shared git remote the move stops before
-the session is held. When the project is missing at the destination,
-Chord gives the remote address so you can open or clone it there.
+Sessions on in the account. The project can have sync off. Chord
+[opens or clones the project](#choosing-a-computer) before holding the
+session. Without a shared git remote the session stays where it is.
 
 A session is on one machine at a time. A tag beside its name says which
 when it is not this one. Selecting the session [opens it on its
@@ -3790,7 +3825,7 @@ session in a terminal can be sent as well.
 A machine that can take the session is listed first when the menu opens,
 and the order stays while it is open. One that cannot is grey, with the reason under its name, such as since when it is asleep or
 offline, that it is not open to your other machines, that it is a server or
-needs a newer Chord, or that the agent or the project is not there. Chord
+needs a newer Chord, or that the agent is not there. Chord
 asks each machine that is online each time the menu opens. One that turns
 out unable goes grey in its place, and the keyboard stays on the machine it
 was on. One that has not answered can still be picked, and the line says

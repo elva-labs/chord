@@ -134,7 +134,7 @@ beforeEach(() => {
   chordAccount.overview.moving = [];
   chordAccount.overview.movedAway = [];
   chordAccount.overview.elsewhere = [];
-  workspace.open = [{ path: PROJECT, name: "chord", repository: PROJECT, isGit: true } as never];
+  workspace.open = [{ path: PROJECT, name: "chord", repository: PROJECT, isGit: true, identity: { remote: "github.com/example/chord" } } as never];
   workspace.active = PROJECT;
   relay.standing = { state: "connected" } as never;
   relay.machines = [machine()];
@@ -595,4 +595,16 @@ describe("a session that went", () => {
     expect(sessions.all.filter((one) => one.token === token)).toEqual([back]);
     close(back!.key);
   });
+});
+
+it("offers a clone before a hold and refuses a project without a remote", async () => {
+  fake.sessionTakeIn.mockResolvedValue(asked([{ kind: "noProject", level: "refuse", text: "", id: "p" }]));
+  askTargets(row);
+  await settled();
+  expect(targetsFor(token)[0]).toMatchObject({ why: null, hint: "Clones chord there first" });
+  workspace.open[0].identity = null;
+  askTargets(row);
+  await settled();
+  expect(targetsFor(token)[0].why).toContain("no git remote");
+  expect(fake.sessionHold).not.toHaveBeenCalled();
 });
