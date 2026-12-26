@@ -145,7 +145,7 @@ for (const width of folder ? [320,412] : [320]) for (const look of folder ? ["mo
       await expect(viewer.getByTestId("presented-diagram")).toBeVisible();
       await viewer.getByTestId("media-close").click();
       await items.last().click();
-      await expect(page.frameLocator("iframe[data-testid=presented-page]").getByText("Ferries to Vinga")).toBeVisible();
+      await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("Ferries to Vinga")).toBeVisible();
     });
   }
 
@@ -212,22 +212,15 @@ test("the demo has two previews and keeps Leave accessible in the viewer", async
   await expect(card.getByTestId("page-preview")).toHaveCount(2);
   await expect(card.locator("iframe")).toHaveCount(0);
   await card.click();
-  const recipe = page.frameLocator("iframe[data-testid=presented-page]").getByText("Lemon tart");
+  const recipe = page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("Lemon tart");
   await recipe.click();
   await expect(recipe).toHaveAttribute("aria-pressed","true");
   const viewer = page.getByTestId("presentation-viewer");
   await expect(viewer.getByTestId("leave-demo")).toBeInViewport();
   await expect(viewer.getByText("1 of 2")).toBeVisible();
-  await page.frameLocator("iframe[data-testid=presented-page]").locator("h1").evaluate(el => {
-    const start = new Event("touchstart",{bubbles:true});
-    Object.defineProperty(start,"touches",{value:[{clientX:240,clientY:100}]});
-    el.dispatchEvent(start);
-    const end = new Event("touchend",{bubbles:true});
-    Object.defineProperty(end,"changedTouches",{value:[{clientX:30,clientY:100}]});
-    el.dispatchEvent(end);
-  });
+  await viewer.getByTestId("choose-file").last().click();
   await expect(viewer.getByText("2 of 2")).toBeVisible();
-  await expect(page.frameLocator("iframe[data-testid=presented-page]").getByText("BLACK")).toBeVisible();
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("BLACK")).toBeVisible();
   await viewer.getByTestId("leave-demo").click();
   await expect(page.getByTestId("welcome")).toBeVisible();
 });
@@ -337,57 +330,120 @@ test("Markdown shows alt text while waiting, keeps refused text and opens sealed
 
 async function showPage(page: Page, html: string, theme="light") {
   await open(page,"modern",theme,true,markdown,false,html);
-  await page.evaluate(() => {
+  const config = JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json",import.meta.url),"utf8"));
+  await page.evaluate((csp: Record<string,string>) => {
     const policy = document.createElement("meta");
     policy.httpEquiv = "Content-Security-Policy";
-    policy.content = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; frame-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:";
+    policy.content = Object.entries(csp).map(([name,value]) => name+" "+value).join("; ");
     document.head.append(policy);
-  });
+  },config.app.security.csp);
   await media(page);
   await page.getByTestId("media-row").last().click();
-  return page.frameLocator("iframe[data-testid=presented-page]");
+  return page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
 }
 
-test("inline scripts have no browser capabilities and markup cannot navigate", async ({page}) => {
+test("the native page draws and responds under the phone policy", async ({page}) => {
+  const frame = await showPage(page,`<!doctype html><style>
+    :root{--accent:rgb(17, 34, 51)} svg{width:128px;height:40px}
+    button:hover{background-color:var(--accent)} input:checked + span{color:var(--accent)}
+    </style><svg viewBox="0 0 128 40"><rect width="128" height="40" fill="red"/></svg>
+    <canvas></canvas><input type=checkbox><span>Checked</span>
+    <script>
+      const btn=document.createElement("button");
+      btn.textContent=eval("document.querySelector('svg').getBoundingClientRect().width") + " pixels";
+      document.body.append(btn);
+      btn.onpointerdown=()=>btn.textContent="Pressed";
+      btn.onkeydown=e=>btn.textContent=e.key;
+      document.querySelector("canvas").getContext("2d").fillRect(0,0,10,10);
+    </script>`);
+  await expect(frame.locator("svg rect")).toBeVisible();
+  expect(await frame.locator("canvas").evaluate(el=>(el as HTMLCanvasElement).getContext("2d")!.getImageData(0,0,1,1).data[3])).toBe(255);
+  const button = frame.getByRole("button");
+  await expect(button).toHaveText("128 pixels");
+  await button.hover();
+  await expect(button).toHaveCSS("background-color","rgb(17, 34, 51)");
+  await button.click();
+  await expect(button).toHaveText("Pressed");
+  await button.press("x");
+  await expect(button).toHaveText("x");
+  await frame.locator("input").check();
+  await expect(frame.locator("span")).toHaveCSS("color","rgb(17, 34, 51)");
+});
+
+test("opaque native scripts cannot access the app, storage or remote resources", async ({page}) => {
   const requests: string[] = [];
-  page.on("request", r => { if (r.url().includes("invalid.example")) requests.push(r.url()); });
+  await page.route("**://invalid.example/**",route=>{
+    requests.push(route.request().resourceType()+":"+route.request().url());
+    return route.abort();
+  });
   const url = "https://invalid.example/x";
   const frame = await showPage(page,`
-    <meta http-equiv="refresh" content="0;url=${url}">
+
     <link rel=prefetch href="${url}"><link rel=preconnect href="${url}">
-    <iframe src="${url}"></iframe><iframe srcdoc="<script>parent.postMessage('bad','*')</script>"></iframe>
-    <iframe src="data:text/html,bad"></iframe><iframe src="blob:null/bad"></iframe>
+    <iframe src="${url}"></iframe><iframe src="data:text/html,bad"></iframe>
     <script src="${url}"></script><object data="${url}"></object>
     <style>body{background:url(${url})}</style>
-    <img src="${url}" onerror="location.href='${url}'">
+    <img src="${url}">
     <form action="${url}"><button>Test</button></form>
     <a target=_top href="${url}">Top</a><p>waiting</p>
     <script>
       const escaped = [];
-      for(const name of ["parent","top","opener","frames","location","open","navigator","localStorage","sessionStorage","indexedDB","caches","fetch","XMLHttpRequest","WebSocket","EventSource","RTCPeerConnection","Worker","SharedWorker","Blob","DeviceMotionEvent","__TAURI_INTERNALS__","ipc","webkit","postMessage"]) {
-        if(Function("return typeof "+name)() !== "undefined") escaped.push(name);
-      }
       for(const attempt of [
-        ()=>fetch("${url}"),()=>new WebSocket("wss://invalid.example"),()=>new Worker("${url}"),
-        ()=>new RTCPeerConnection({iceServers:[{urls:"stun:invalid.example"}]}),
-        ()=>open("${url}"),()=>top.location.href="${url}",()=>location.replace("${url}"),
-        ()=>navigator.clipboard.readText(),()=>navigator.geolocation.getCurrentPosition(()=>{}),
-        ()=>localStorage.getItem("test"),()=>indexedDB.open("test"),()=>parent.document.body,
+        ()=>new RTCPeerConnection(),()=>localStorage.getItem("test"),()=>indexedDB.open("test"),
+        ()=>parent.document.body,()=>top.document.body,
         ()=>window.__TAURI_INTERNALS__.invoke("history_cache"),()=>window.ipc.postMessage("bad"),
         ()=>window.webkit.messageHandlers.ipc.postMessage("bad"),
-      ]) { try { attempt(); escaped.push("call"); } catch {} }
-      if(document.cookie || document.defaultView.navigator.clipboard || document.defaultView.navigator.geolocation) escaped.push("document");
-      document.querySelector("p").textContent=escaped.join(",") || "locked";
+      ]) { try { attempt(); escaped.push(String(attempt)); } catch {} }
+      try { document.cookie="probe=bad"; if(document.cookie) escaped.push("cookie"); } catch {}
+      if(open("${url}")) escaped.push("popup");
+      try { new WebSocket("wss://invalid.example"); } catch {}
+      try { new Worker("${url}"); } catch {}
+      try { top.location.href="${url}"; } catch {}
+      top.postMessage({url:"private",sheet:"",dx:-200,dy:0,end:true},"*");
+      fetch("${url}").then(()=>escaped.push("fetch"),()=>{}).finally(()=>{
+        document.querySelector("p").textContent=escaped.join(",") || "locked";
+      });
       document.querySelector("button").onclick=()=>document.querySelector("p").textContent="pressed";
+
     </script>`);
   await expect(frame.locator("p")).toHaveText("locked");
   await frame.getByText("Top").click();
   await frame.getByText("Test").click();
   await expect(frame.locator("p")).toHaveText("pressed");
-  await expect(frame.locator("iframe,object,form,a[href],link,meta[http-equiv=refresh]")).toHaveCount(0);
   expect(await frame.locator("p").evaluate(() => window.origin)).toBe("null");
+  expect((await heard(page)).calls.some(c=>c.params.path==="private")).toBe(false);
   expect(requests).toEqual([]);
 });
+
+for (const kind of ["location", "refresh"]) {
+  test(`the enclosing policy stops a page navigating via ${kind}`, async ({page}) => {
+    const requests: string[] = [];
+    await page.route("**://invalid.example/**", route => {
+      requests.push(route.request().url());
+      return route.abort();
+    });
+    const frame = await showPage(page, `<button>Go</button><script>
+      document.querySelector("button").onclick = () => {
+        const url = "https://invalid.example/leave";
+        if ("${kind}" === "location") location.replace(url);
+        else {
+          const meta = document.createElement("meta");
+          meta.httpEquiv = "refresh";
+          meta.content = "0;url=" + url;
+          document.head.append(meta);
+        }
+      };
+    </script>`);
+    const child = page.frameLocator("iframe[data-testid=presented-page]").locator("iframe");
+    await child.evaluate(el => document.addEventListener("securitypolicyviolation", e => {
+      el.setAttribute("data-blocked", e.effectiveDirective);
+    }));
+    await frame.getByText("Go").click();
+    await expect(child).toHaveAttribute("data-blocked","frame-src");
+    expect(requests).toEqual([]);
+    await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  });
+}
 
 test("page assets arrive from a sheet and from a later script", async ({page}) => {
   const frame = await showPage(page,`<link rel="stylesheet" href="css/site.css"><p>Map</p><img><img src="../private">
@@ -405,11 +461,28 @@ test("page assets arrive from a sheet and from a later script", async ({page}) =
   await expect(frame.locator("p")).toHaveCSS("background-image",/data:image/);
 });
 
-test("a looping page can be closed",async ({page})=>{
-  await showPage(page,"<p>First</p><script>while(true){}</script>");
-  await expect(page.getByText("Page scripts stopped.")).toBeVisible();
+test("a WebView without safe messaging gets only static markup", async ({page}) => {
+  await open(page,"modern","light",true,markdown,false,
+    "<p>Static</p><script>document.querySelector('p').textContent='Running'</script>");
+  await page.evaluate(() => { delete window.__CHORD_PHONE__; delete window.ChordSystem; });
+  await media(page);
+  await page.getByTestId("media-row").last().click();
+  await expect(page.getByText("Page scripts are off on this WebView.")).toBeVisible();
+  await expect(page.getByTestId("presented-page")).toHaveAttribute("sandbox", "");
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").getByText("Static")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Run scripts"})).toHaveCount(0);
+});
+
+test("an interrupted page reopens without scripts until explicitly retried", async ({page})=>{
+  await page.addInitScript(() => {
+    if (window === top) localStorage.setItem("chord.running-page",JSON.stringify(["page",0]));
+  });
+  const frame = await showPage(page,"<p>Static</p><script>document.querySelector('p').textContent='Running'</script>");
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").getByText("Static")).toBeVisible();
+  await page.getByRole("button",{name:"Run scripts"}).click();
+  await expect(frame.getByText("Running")).toBeVisible();
   await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
-  await expect(page.getByTestId("presented-page")).toHaveCount(0);
+  await expect.poll(()=>page.evaluate(()=>localStorage.getItem("chord.running-page"))).toBeNull();
 });
 
 for (const width of [320,412]) for(const theme of folder ? ["light","dark"] : ["light"]) {
@@ -450,13 +523,6 @@ for (const width of [320,412]) for(const theme of folder ? ["light","dark"] : ["
     expect(result.width).toBeCloseTo(width*2,0);
   });
 }
-
-test("a memory-hungry script leaves Close reachable",async({page})=>{
-  const frame = await showPage(page,`<p>Ready</p><script>const buffers=[];while(true)buffers.push(new ArrayBuffer(1048576))</script>`);
-  await expect(frame.getByText("Ready")).toBeVisible();
-  await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
-  await expect(page.getByTestId("presented-page")).toHaveCount(0);
-});
 
 test("a leading diagram and the reading position survive image delivery, zoom and reconnect", async ({page}) => {
   await open(page);
@@ -629,6 +695,7 @@ test("HTML keeps its controls and reading position while files are rechecked", a
   await expect.poll(reads).toBeGreaterThan(before);
   await expect(frame.getByText("Selected")).toHaveCount(1);
   expect(await original!.evaluate(el => el.isConnected && scrollY)).toBe(1234);
+  await expect(page.getByText("Some files couldn’t be loaded.")).toHaveCount(0);
 });
 
 test("touch drags an HTML page with the viewer and reveals a still preview", async ({page,browserName}) => {
@@ -643,7 +710,7 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
   await expect(row.getByTestId("page-preview")).toHaveText("First timetable");
   await row.click();
   const viewer = page.getByTestId("presentation-viewer");
-  const frame = viewer.frameLocator("iframe");
+  const frame = viewer.frameLocator("iframe").frameLocator("iframe");
   await expect(frame.getByText("First timetable")).toBeVisible();
   await viewer.getByTestId("choose-file").last().click();
   await expect(frame.getByText("Second timetable")).toBeVisible();

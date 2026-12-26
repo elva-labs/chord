@@ -1,15 +1,16 @@
-// The only script in the opaque frame. Even a completely forged virtual
-// document gets only these elements and attributes, never browser HTML.
+// Runs before the presented document. The port carries only requests
+// for files and swipe distances. The phone validates both independently.
 (() => {
-  const tags = new Set(("div span p h1 h2 h3 h4 h5 h6 nav section article header footer main aside " +
-    "b strong em i u s small sub sup br hr blockquote pre code ul ol li dl dt dd figure figcaption " +
-    "table caption thead tbody tr th td tfoot details summary label input textarea select option " +
-    "button output progress meter img style a time mark address fieldset legend").split(" "));
-  const attrs = new Set(("id class title alt hidden disabled checked selected placeholder value min max step " +
-    "width height colspan rowspan for role dir lang open rows cols").split(" "));
-  const send = data => parent.postMessage(data, "*");
-  const paths = new Map(), files = new Map(), ids = new WeakMap();
-  let snapshot, scheduled = false, expanded, overLimit = false;
+  document.currentScript.remove();
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel",
+    "RTCIceTransport", "RTCDtlsTransport", "RTCSctpTransport", "WebTransport"]) {
+    try { Object.defineProperty(window, name, {value:undefined, configurable:false}); } catch {}
+  }
+  const {port1,port2} = new MessageChannel();
+  const send = port1.postMessage.bind(port1);
+  top.postMessage("chord-page", "*", [port2]);
+  const paths = new Map(), files = new Map();
+  let expanded = 0, overLimit = false;
   function asset(url, sheet = "") {
     const key = JSON.stringify([url,sheet]);
     if (!paths.has(key)) {
@@ -30,114 +31,118 @@
   function css(source, sheet = "", depth = 0) {
     return source.replace(/@import\s+(?:url\(\s*)?["']?([^"')\s;]+)["']?\s*\)?\s*;|url\(\s*["']?([^"')]+)["']?\)/gi,
       (match, imported, url) => {
-        if (url && /^(#|data:)/i.test(url)) return match;
+        if (url && /^(#|data:|blob:)/i.test(url)) return match;
         const file = asset((imported || url).trim(),sheet);
         if (imported) return file?.mime === "text/css" && depth < 5 ? css(file.value,file.path,depth+1) : "";
         return file && file.mime !== "text/css" ? 'url("'+file.value+'")' : "none";
       });
   }
-  let remaining;
-  function draw(parentNode, node, depth = 0) {
-    if (--remaining < 0 || depth > 96) throw Error();
-    if (typeof node === "string") return parentNode.append(node);
-    if (!Array.isArray(node)) return;
-    const [tag,id,attributes,children] = node;
-    if (!Number.isSafeInteger(id) || !Array.isArray(attributes) || !Array.isArray(children)) return;
-    const values = new Map(attributes.filter(a => Array.isArray(a) && typeof a[0] === "string" && typeof a[1] === "string"));
-    if (tag === "link" && values.get("rel") === "stylesheet") {
-      const file = asset(values.get("href") || "");
-      if (file?.mime === "text/css") {
+
+  // Keep the browser's nodes, listeners, focus and scroll offsets intact.
+  // Remember each original reference while its data URL is in the DOM.
+  const refs = new Map();
+  function track(el) {
+    if (el.matches("link[rel~=stylesheet][href]")) {
+      const url = el.getAttribute("href");
+      if (!/^(data:|blob:)/i.test(url)) {
         const style = document.createElement("style");
-        style.textContent = css(file.value,file.path);
-        parentNode.append(style);
+        style.media = el.media;
+        el.replaceWith(style);
+        refs.set(style,{sheet:url});
       }
       return;
     }
-    if (tag === "html" || tag === "head") {
-      if (tag === "html") {
-        for (const [name,value] of values) {
-          if (attrs.has(name)) document.documentElement.setAttribute(name,value);
-          if (name === "style") document.documentElement.setAttribute(name,css(value));
+    const attr = el.matches("img") ? "src" : el.matches("image") ? "href" : null;
+    const old = refs.get(el) || {};
+    const src = attr && el.getAttribute(attr);
+    if (src !== old.drawn) old.url = src && !/^(data:|blob:|#)/i.test(src) ? src : null;
+    const style = el.matches("style") ? el.textContent : el.getAttribute("style");
+    if (style !== old.painted && !old.sheet) old.css = style && /url\(|@import/i.test(style) ? style : null;
+    if (old.sheet || old.css || old.url) refs.set(el,{...old,attr});
+    else refs.delete(el);
+  }
+  function apply() {
+    expanded = 0;
+    for (const [el,ref] of refs) {
+      if (!el.isConnected) { refs.delete(el); continue; }
+      if (ref.url) {
+        const file = asset(ref.url);
+        if (file && !file.mime.startsWith("image/")) send({miss:true});
+        const data = file?.mime.startsWith("image/") ? file.value : null;
+        ref.drawn = data;
+        if (data !== el.getAttribute(ref.attr)) {
+          if (data) el.setAttribute(ref.attr,data);
+          else el.removeAttribute(ref.attr);
         }
       }
-      for (const child of children) draw(parentNode,child,depth+1);
-      return;
-    }
-    if (!tags.has(tag) && tag !== "body" && tag !== "form") return;
-    const element = tag === "body" ? document.body : document.createElement(tag === "form" ? "div" : tag);
-    ids.set(element,id);
-    for (const [name,value] of values) {
-      if (attrs.has(name) || /^(aria|data)-[a-z0-9-]+$/.test(name)) element.setAttribute(name,value);
-      if (name === "style") element.setAttribute(name,css(value));
-      if (name === "type" && tag === "input" && /^(text|number|checkbox|radio|range|button)$/.test(value)) element.type = value;
-      if (name === "src" && tag === "img") {
-        const src = /^data:image\//i.test(value) ? {mime:"image/",value} : asset(value);
-        if (src?.mime.startsWith("image/")) element.src = src.value;
+      if (ref.sheet || ref.css) {
+        const sheet = ref.sheet && asset(ref.sheet);
+        if (sheet && sheet.mime !== "text/css") send({miss:true});
+        const text = ref.sheet ? (sheet?.mime === "text/css" ? css(sheet.value,sheet.path) : "") : css(ref.css);
+        ref.painted = text;
+        if (el.matches("style")) {
+          if (el.textContent !== text) el.textContent = text;
+        } else if (el.getAttribute("style") !== text) el.setAttribute("style",text);
       }
     }
-    if (tag === "style") element.textContent = css(children.filter(c => typeof c === "string").join(""));
-    else for (const child of children) draw(element,child,depth+1);
-    if (element !== document.body) parentNode.append(element);
+    remeasure();
   }
-
+  let scheduled = false;
+  function refresh() {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      try { apply(); } catch { send({miss:true}); }
+    });
+  }
+  const selector = "img,image,style,link[rel~=stylesheet],[style]";
+  new MutationObserver(changes => {
+    for (const {target,addedNodes,type} of changes) {
+      if (target.nodeType === 1 && target !== document.documentElement && (type === "attributes" || target.matches("style"))) track(target);
+      for (const node of addedNodes) if (node.nodeType === 1) {
+        if (node.matches(selector)) track(node);
+        for (const el of node.querySelectorAll(selector)) track(el);
+      }
+    }
+    if (refs.size && changes.some(c => c.target !== document.documentElement || c.type !== "attributes")) refresh();
+  }).observe(document, {subtree:true, childList:true, attributes:true, attributeFilter:["style","src","href","rel"]});
+  port1.onmessage = ({data}) => {
+    if (data.resolved) {
+      paths.set(JSON.stringify([data.url,data.sheet]),data.resolved);
+      if (!files.has(data.resolved)) return;
+    } else if (data.path) files.set(data.path,data);
+    else return;
+    refresh();
+  };
+  addEventListener("error", ({target}) => {
+    if (target instanceof HTMLImageElement && /^(data:|blob:)/i.test(target.src)) send({miss:true});
+  }, true);
+  addEventListener("securitypolicyviolation", ({effectiveDirective,blockedURI}) => {
+    // The first browser request for a local file can race the observer.
+    if (!/^(img|font|style)-src/.test(effectiveDirective) ||
+        !blockedURI.startsWith(location.ancestorOrigins?.[0] + "/") && !/^(chordpage:|http:\/\/chordpage\.localhost|about:)/.test(blockedURI)) send({miss:true});
+  });
+  addEventListener("DOMContentLoaded", remeasure);
+  addEventListener("load", remeasure);
   let fit = 1, zoom = 1, width, offset = 0;
   function measure() {
+    if (!document.body || !innerWidth) return;
     const root = document.documentElement;
+    const x = scrollX, y = scrollY;
     root.style.translate = "";
     root.style.zoom = "1";
-    root.style.width = innerWidth+"px";
+    root.style.width = "";
     width = Math.min(16384,Math.max(innerWidth,root.scrollWidth,document.body.scrollWidth));
     fit = innerWidth/width;
-    root.style.width = width+"px";
+    if (fit < 1 || zoom > 1) root.style.width = width+"px";
     root.style.zoom = String(fit*zoom);
     const room = innerHeight - document.body.getBoundingClientRect().height;
     offset = zoom === 1 && fit < 1 ? Math.max(0,room * 0.45) : 0;
     if (offset) root.style.translate = "0 "+offset/fit+"px";
     root.style.touchAction = zoom > 1 ? "pan-x pan-y" : "pan-y";
+    if (x || y) scrollTo(x,y);
   }
-  function paint() {
-    scheduled = false;
-    const focus = ids.get(document.activeElement);
-    const previous = [scrollX,scrollY];
-    const scrolls = new Map();
-    for (const el of document.body.querySelectorAll("*")) {
-      if (el.scrollLeft || el.scrollTop) scrolls.set(ids.get(el),[el.scrollLeft,el.scrollTop]);
-    }
-    remaining = 12000;
-    expanded = 0;
-    document.body.replaceChildren();
-    for (const el of [document.documentElement, document.body]) {
-      for (const a of [...el.attributes]) el.removeAttribute(a.name);
-    }
-    try { draw(document.body,snapshot); } catch { send({miss:true}); }
-    measure();
-    if (focus || scrolls.size) for (const el of document.body.querySelectorAll("*")) {
-      const position = scrolls.get(ids.get(el));
-      if (position) el.scrollTo(...position);
-      if (focus && ids.get(el) === focus) el.focus({preventScroll:true});
-    }
-    scrollTo(...previous);
-  }
-  addEventListener("message", ({source,data}) => {
-    if (source !== parent) return;
-    if (data.snapshot) {
-      try { snapshot = JSON.parse(data.snapshot); }
-      catch { return send({miss:true}); }
-    }
-    else if (data.resolved) {
-      paths.set(JSON.stringify([data.url,data.sheet]),data.resolved);
-      if (!files.has(data.resolved)) return;
-    } else if (data.path) files.set(data.path,data);
-    else return;
-    if (!scheduled) requestAnimationFrame(paint);
-    scheduled = true;
-  });
-  for (const type of ["click","input","change"]) addEventListener(type, ({target}) => {
-    const id = ids.get(target);
-    if (id) send({event:[id,type,target.value,target.checked]});
-  }, true);
-  addEventListener("securitypolicyviolation", () => send({miss:true}));
-  addEventListener("error", e => { if (e.target instanceof HTMLImageElement) send({miss:true}); },true);
   let pending = false;
   function remeasure() {
     if (!pending) requestAnimationFrame(() => { pending = false; measure(); });
@@ -164,13 +169,13 @@
   addEventListener("touchstart", e => {
     cancel();
     const el = e.target;
-    swipe = zoom === 1 && e.touches.length === 1 && !el.closest("button,input,textarea,select,a") ? e.touches[0] : null;
+    swipe = e.isTrusted && zoom === 1 && e.touches.length === 1 && !el.closest("button,input,textarea,select,a") ? e.touches[0] : null;
     for (let p = el; swipe && p && p !== document.body; p = p.parentElement)
       if (p.scrollWidth > p.clientWidth && /auto|scroll/.test(getComputedStyle(p).overflowX)) swipe = null;
     pinch = e.touches.length === 2 ? pair(e.touches) : null;
   },{passive:true});
   addEventListener("touchmove", e => {
-    if (swipe && e.touches.length === 1) return drag(e.touches[0],false);
+    if (swipe && e.isTrusted && e.touches.length === 1) return drag(e.touches[0],false);
     if (!pinch || e.touches.length !== 2) return;
     e.preventDefault();
     const next = pair(e.touches);
@@ -180,6 +185,7 @@
     const y = (scrollY+pinch.y-offset)*zoom/before-next.y;
     offset = 0;
     document.documentElement.style.translate = "";
+    document.documentElement.style.width = width+"px";
     document.documentElement.style.zoom = String(fit*zoom);
     document.documentElement.style.touchAction = zoom > 1 ? "pan-x pan-y" : "pan-y";
     scrollTo(x,y);
@@ -187,7 +193,7 @@
   },{passive:false});
   addEventListener("touchcancel", cancel);
   addEventListener("touchend", e => {
-    if (swipe) drag(e.changedTouches[0],true);
+    if (swipe && e.isTrusted) drag(e.changedTouches[0],true);
     if (pinch && zoom === 1) measure();
     swipe = pinch = null;
   });

@@ -1,0 +1,48 @@
+import { expect, it, vi } from "vitest";
+import ipc from "../../src-tauri/src/android_ipc.js?raw";
+import { pageMessages } from "../../src/nativePage";
+
+it("installs the Android invoke key only in the main document, including channel fetch", () => {
+  const install = new Function("window", ipc.replace("__INVOKE_KEY__", '"proof"'));
+  const postMessage = vi.fn();
+  const top = { __TAURI_INTERNALS__: {} as { postMessage(message: object): void }, ipc: {postMessage} };
+  Object.assign(top, {top});
+  const child = {top, __TAURI_INTERNALS__: {}, ipc: {postMessage}};
+  install(child);
+  expect(child.__TAURI_INTERNALS__).not.toHaveProperty("postMessage");
+  install(top);
+  top.__TAURI_INTERNALS__.postMessage({cmd:"plugin:__TAURI_CHANNEL__|fetch",payload:{id:5}});
+  expect(JSON.parse(postMessage.mock.calls[0][0])).toMatchObject({
+    cmd:"plugin:__TAURI_CHANNEL__|fetch",__TAURI_INVOKE_KEY__:"proof",payload:{id:5},
+  });
+});
+
+it("bounds file reads and rejects malformed gestures from a page", () => {
+  const ask = vi.fn(), swipe = vi.fn(), miss = vi.fn();
+  const receive = pageMessages({ask}, swipe, miss);
+  const send = (data: unknown) => receive(new MessageEvent("message",{data}));
+  for (const data of [null, {url:5}, {dx:NaN,dy:0,end:true}, {dx:0,dy:0,end:1},
+    {dx:screen.width*2+1,dy:0,end:true}, {url:"x".repeat(3073),sheet:""},
+    {url:"x",sheet:"a".repeat(1025)}]) send(data);
+  expect(ask).not.toHaveBeenCalled();
+  expect(swipe).not.toHaveBeenCalled();
+  send({dx:0,dy:0,end:true});
+  expect(swipe).toHaveBeenCalledWith(0,0,true);
+  for (let i=0;i<129;i++) send({url:"x",sheet:""});
+  expect(ask).toHaveBeenCalledTimes(128);
+  expect(miss).toHaveBeenCalledTimes(3);
+});
+
+it("caps bursts and restores the allowance over time", () => {
+  const clock = vi.spyOn(performance,"now").mockReturnValue(0);
+  try {
+    const miss = vi.fn();
+    const receive = pageMessages({ask:vi.fn()},vi.fn(),miss);
+    const message = new MessageEvent("message",{data:{miss:true}});
+    for (let i=0;i<300;i++) receive(message);
+    expect(miss).toHaveBeenCalledTimes(240);
+    clock.mockReturnValue(1000);
+    for (let i=0;i<150;i++) receive(message);
+    expect(miss).toHaveBeenCalledTimes(360);
+  } finally { clock.mockRestore(); }
+});

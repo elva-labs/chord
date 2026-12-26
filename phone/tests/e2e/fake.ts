@@ -149,6 +149,11 @@ export const onIphone = (page: Page) => page.context().browser()!.browserType().
  * itself.
  */
 export async function installFakePhone(page: Page, options: FakePhone = {}) {
+  await page.route("http://chordpage.localhost/frame", route => route.fulfill({
+    contentType:"text/html; charset=utf-8",
+    headers:{"Content-Security-Policy":readFileSync(new URL("../../src-tauri/src/page-policy.txt",import.meta.url),"utf8").trim()},
+    body:readFileSync(new URL("../../src-tauri/src/page-shell.html",import.meta.url),"utf8"),
+  }));
   const iphone = onIphone(page);
   if (iphone) {
     // The bridge needs the document's element, which the app's web view has
@@ -162,6 +167,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     });
   }
   await page.addInitScript(({ options, iphone }: { options: FakePhone; iphone: boolean }) => {
+    if (window !== window.top) return;
     const heard: Heard = { mail: [], bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
     const conversations = options.conversations ?? {};
     const histories = options.histories ?? {};

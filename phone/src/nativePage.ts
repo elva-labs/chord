@@ -1,0 +1,79 @@
+import { withPagePrelude } from "$lib/pagePrelude";
+import paint from "./pagePaint.js?raw";
+import policy from "../src-tauri/src/page-policy.txt?raw";
+import type { Swipe } from "./presentations";
+
+// Wry maps this scheme to a loopback-shaped host on Android. No
+// presentation data is ever in the request or the response.
+export function shellUrl() {
+  const apple = location.protocol === "tauri:" || (window.__TAURI_INTERNALS__ && window.ChordSystem?.system === "iphone");
+  return apple ? "chordpage://localhost/frame" : "http://chordpage.localhost/frame";
+}
+
+export function canRunPages() {
+  return window.ChordSystem?.system === "iphone" || window.ChordSystem?.pageScripts === true ||
+    (import.meta.env.DEV && !!window.__CHORD_PHONE__ && !window.__TAURI_INTERNALS__);
+}
+
+const ACTIVE = "chord.running-page";
+
+// Write before delivery. A renderer killed or stuck in page code cannot
+// clear the marker. Only a presentation id and ordinal are persisted.
+export function markPage(identity: string, retry: boolean) {
+  try {
+    if (!retry && localStorage.getItem(ACTIVE) === identity) return null;
+    localStorage.setItem(ACTIVE, identity);
+    return () => {
+      if (localStorage.getItem(ACTIVE) === identity) localStorage.removeItem(ACTIVE);
+    };
+  } catch { return null; }
+}
+
+export function staticPage(html: string) {
+  const locked = policy.trim().replace(/script-src [^;]+/, "script-src 'none'");
+  return withPagePrelude(html, `<meta http-equiv="Content-Security-Policy" content="${locked}"><meta http-equiv="x-dns-prefetch-control" content="off">`);
+}
+
+type Assets = { ask(url: string, sheet: string): void };
+
+/** No page message is a command. The only possible file reads go through
+    the current presentation's resource budget. Layout stays in the page. */
+export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void) {
+  let at = performance.now(), available = 240, requests = 0;
+  return ({data}: MessageEvent) => {
+    const now = performance.now();
+    available = Math.min(240, available + (now-at)*0.12);
+    at = now;
+    if (available < 1 || !data || typeof data !== "object") return;
+    available--;
+    if (data.miss === true) return miss();
+    if (typeof data.url === "string" && typeof data.sheet === "string") {
+      if (data.url.length > 3072 || data.sheet.length > 1024 || ++requests > 128) return miss();
+      return assets.ask(data.url, data.sheet);
+    }
+    const {dx,dy,end} = data;
+    if (Number.isFinite(dx) && Number.isFinite(dy) && typeof end === "boolean" &&
+        Math.abs(dx) <= screen.width * 2 && Math.abs(dy) <= screen.height * 2) swipe(dx,dy,end);
+  };
+}
+
+export function startPage(frame: HTMLIFrameElement, html: string, connect: (port: MessagePort) => void) {
+  const ready = (event: MessageEvent) => {
+    if (!frame.contentWindow || event.source !== frame.contentWindow[0] ||
+        event.origin !== "null" || event.data !== "chord-page" || event.ports.length !== 1) return;
+    window.removeEventListener("message",ready);
+    connect(event.ports[0]);
+  };
+  window.addEventListener("message",ready);
+  frame.onload = () => {
+    frame.onload = null;
+    const source = withPagePrelude(html, `<script>${paint}</script>`);
+    frame.contentWindow?.postMessage({html: source, scripts: true},"*");
+  };
+  frame.sandbox.add("allow-scripts");
+  frame.src = shellUrl();
+  return () => {
+    frame.onload = null;
+    window.removeEventListener("message",ready);
+  };
+}

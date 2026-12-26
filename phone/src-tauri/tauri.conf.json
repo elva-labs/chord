@@ -19,13 +19,12 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "script-src": "'self' 'wasm-unsafe-eval'",
+        "script-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data: blob:",
         "font-src": "'self' data:",
         "connect-src": "'self' ipc: http://ipc.localhost",
-        "worker-src": "'self' blob:",
-        "frame-src": "'none'",
+        "frame-src": "chordpage://localhost http://chordpage.localhost",
         "object-src": "'none'",
         "base-uri": "'self'",
         "form-action": "'none'"
