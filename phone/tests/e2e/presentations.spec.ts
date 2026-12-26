@@ -218,7 +218,7 @@ test("live presentations replace their raw step without moving earlier cards", a
     cut: false, items: [], presentations: [rows[0], rows[3]],
   } });
   await tellEvent(page, { type: "turnStarted", messages: [] });
-  await tellEvent(page, { type: "toolStarted", parent: null, call: "live", name: "chord.present", kind: "mcp" });
+  await tellEvent(page, { type: "toolStarted", parent: null, call: "live", name: "mcp__agent-workbench__present", kind: "mcp" });
   await tellEvent(page, { type: "toolInput", call: "live", parent: null, delta: null, truncated: false,
     input: { files: ["demo.mov"], caption: rows[3].caption } });
   await tellEvent(page, finish("live"));

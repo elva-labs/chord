@@ -179,6 +179,9 @@ pub fn shape(
             };
             if method == "integrated_history" {
                 params["imagesApart"] = json!(true);
+                if row.history_by_token {
+                    params["can"] = json!([chord_link::protocol::PHONE_PRESENTATIONS]);
+                }
                 if let Some(part) = given.get("part") {
                     params["part"] = part.clone();
                 }
@@ -487,6 +490,11 @@ mod tests {
         for method in ["history_images", "integrated_history"] {
             let params = shape(method, &given, &followed(None), Some(&summary)).unwrap();
             assert_eq!(params["heldToken"], "t-1");
+            if method == "integrated_history" {
+                assert_eq!(params["can"], json!(["phonePresentations"]));
+            } else {
+                assert!(params.get("can").is_none());
+            }
             assert!(params.get("project").is_none());
         }
     }

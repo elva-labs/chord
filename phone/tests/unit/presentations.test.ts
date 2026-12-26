@@ -9,11 +9,11 @@ const file: Presented = { index: 3, name: "test.md", size: 2, kind: "document" }
 const saved: Copy = { mime: "text/markdown", digest: "old", changed: false, data: btoa("hi") };
 const row = { caption: null, id: "one", files: [file], at: 1 };
 
-function transcript(...calls: { id: string; at: number; input?: unknown; failed?: boolean }[]) {
+function transcript(...calls: { id: string; at: number; name?: string; input?: unknown; failed?: boolean }[]) {
   const conversation = new Conversation();
   conversation.apply({ type: "turnStarted", messages: [] }, 0);
-  for (const { id: call, at, input = { files: ["dir/test.md"] }, failed } of calls) {
-    conversation.apply({ type: "toolStarted", parent: null, call, kind: "mcp", name: "chord.present" }, at);
+  for (const { id: call, at, name = "mcp__chord__present", input = { files: ["dir/test.md"] }, failed } of calls) {
+    conversation.apply({ type: "toolStarted", parent: null, call, kind: "mcp", name }, at);
     conversation.apply({ type: "toolInput", parent: null, call, input, delta: null, truncated: false }, at);
     const event = finish(call);
     if (event.type === "toolFinished") event.error = !!failed;
@@ -40,6 +40,21 @@ describe("presentations", () => {
     expect(joinHistory(kept, reset, "after").presentations).toEqual([]);
     expect(joinHistory(kept, reset, "before").presentations).toEqual([]);
   });
+
+  // Claude Code's tool_use.input, Codex's mcpToolCall.arguments and
+  // Antigravity's decoded Arguments all reach ToolInput as the object itself.
+  it.each(["mcp__chord__present", "mcp__agent-workbench__present", "mcp__agent_workbench__present"])(
+    "matches the unwrapped arguments of %s only on Chord servers", name => {
+      const input = { files: ["/work/reports/test.md"], caption: "Results" };
+      const conversation = transcript(
+        { id: "own", at: 1, name, input },
+        { id: "other", at: 2, name: "mcp__other__present", input },
+        { id: "bare", at: 2, name: "present", input },
+      );
+      const record = { ...row, caption: input.caption, at: 2 };
+      expect([...cards(conversation, [record])]).toEqual([["own", record]]);
+    },
+  );
 
   it("requires the ordered basenames and caption even when a different call is closer", () => {
     const input = { files: ["a/test.md", "C:\\b\\plot.png"], caption: " Report " };
