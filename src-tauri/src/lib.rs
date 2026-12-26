@@ -4238,14 +4238,9 @@ async fn session_hold(
         let connection = remotes.connection(&host)?;
         let mut params = request;
         if !connection.session_hold() {
-            if params["cancel"] != true {
-                let token = params["token"].as_str().ok_or("Missing session token")?;
-                chord_core::account_here::holding::stop_older(token, |method, args| {
-                    connection.call(method, args)
-                })?;
-            }
-            return Ok(json!({"state":"legacy"}));
+            return Err("That machine needs a newer Chord.".into());
         }
+        params["sessionTransfer"] = Value::Bool(true);
         params["target"] = Value::String(core.account()?.hold_destination()?);
         params["takesMessages"] = Value::Bool(true);
         connection.call("session_hold", params)
@@ -4273,6 +4268,8 @@ async fn session_take_in(
             };
             return Ok(json!({ "state": state }));
         }
+        let mut request = request;
+        request["sessionTransfer"] = Value::Bool(true);
         connection.call("session_take_in", request)
     })
     .await

@@ -1796,6 +1796,7 @@ impl Inner {
         // A move that cannot be taken back now is once this machine is
         // signed in to the account again.
         let moves = self.settle_moves();
+        self.delete_before_sign_out();
         let runner = {
             let mut slot = self.slot();
             slot.set_engine(None);

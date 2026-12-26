@@ -4,7 +4,7 @@
    * here or from here to another machine: on its way, waiting for its
    * turn, asking, stopped, or put back. `still` is what it says of a
    * session that cannot be opened on its machine now, with the button that
-   * moves it from the account's copy where it can, and the one that reads
+   * asks its machine for a move, and the one that reads
    * the copy again where that failed. Nothing is drawn while there is
    * nothing to say.
    */
@@ -28,7 +28,7 @@
   import { cannotAskWords, partWords, unansweredWords, type Question, type Still } from "$lib/moveWords";
   import { apart } from "$lib/relay.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
-  import { moveTo } from "$lib/sending.svelte";
+  import { moveTo, thereOf } from "$lib/sending.svelte";
   import { sources } from "$lib/sourceHold.svelte";
   import { midTurn, sessions } from "$lib/sessions.svelte";
   import { workspace } from "$lib/workspace.svelte";
@@ -41,7 +41,7 @@
   let move = $derived(continuing.moves[token] ?? null);
   /** The machine it is sent to; none for a move here. */
   let to = $derived(move === null ? null : (continuing.to[token] ?? null));
-  let one = $derived((chordAccount.overview.elsewhere ?? []).find((each) => each.token === token) ?? null);
+  let one = $derived(thereOf(token));
   let machine = $derived.by(() => {
     if (one !== null) return machineName(one);
     const from = continuing.arrived[token]?.machine;
@@ -119,7 +119,7 @@
       {#if movable || still.again !== null}
         <div class="acts">
           {#if still.again !== null}<button onclick={still.again} data-testid="copy-again">Try again</button>{/if}
-          {#if movable}<button class="pri" onclick={() => void moveHere(token, still.copy)} data-testid="move-here">Move here</button>{/if}
+          {#if movable}<button class="pri" onclick={() => void moveHere(token)} data-testid="move-here">Move here</button>{/if}
         </div>
       {/if}
     {:else if waiting}

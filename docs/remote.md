@@ -393,7 +393,9 @@ build from before it, and has none of this.
 
 A device can mark a held session unread with `sessions_held_unread`, naming its token. The machine tells its windows and followers the mark. With no window it keeps the mark in memory until a device reads the session or the machine ends. A machine that does not know the method needs an update before it can share unread marks.
 
-A desktop advertising `sessionHold` in its hello accepts `session_hold`
+A move requires `sessionTransfer` in the desktop hello and in each
+`session_hold` or `session_take_in` request. Without it the peer needs
+a newer Chord. A desktop with `sessionHold` accepts `session_hold`
 for a [move between machines](reference/sessions.md#holding-a-session-for-a-move).
 Each request names the session token, the destination device and the
 claim. Repeating it checks progress and renews the hold: `waiting` for the
@@ -408,8 +410,11 @@ A desktop advertising `sessionTakeIn` takes in a session [sent from
 another machine](reference/sessions.md#moving-a-session-to-another-machine).
 The sending desktop holds the session itself, for the device id the other
 one gives. `session_take_in` names the session token. Without a claim it
-answers that device id and what continuing the session there would run
-into. With the claim of the hold it starts the move, once for a claim, and
+answers that device id and any checks it can make. The checks for an
+offer include the canonical git remote in `remote`. The destination
+matches the open projects by git identity. An optional `folder` limits
+the search to that checkout, including one just cloned. With the claim
+of the hold it starts the move, once for a claim, and
 each further call says how far it is or how it ended, which is kept for ten
 minutes. It also takes another agent account to use, the warnings the user
 went on past, and a cancel. With `arrival` and the claim it answers only
