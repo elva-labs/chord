@@ -1238,9 +1238,10 @@ For a paired phone, `integrated_history` with `heldToken` includes
 `presentations` in call order. Each call has a stable `id`, a nullable
 `caption` of up to 512 characters, `at` in Unix milliseconds and `files`
 in presentation order. Each file has its zero-based `index`, base `name`,
-`size` in bytes and `kind`. The kinds are `image`, `document` for Markdown,
-`diagram` for Mermaid, `page` for HTML and `unsupported` for files such as
-PDFs that need the computer. These descriptions contain no file locations.
+`size` in bytes at presentation and `kind`. The kinds are `image`,
+`document` for Markdown, `diagram` for Mermaid, `page` for HTML and
+`unsupported` for files such as PDFs that need the computer. These
+descriptions contain no file locations.
 
 A history part repeats up to 32 KiB of the latest descriptions so that
 the conversation has room in the reply. Join them by id. When
@@ -1255,26 +1256,42 @@ Empty rows drop out too.
 starting at zero. For an image, stylesheet or font under an HTML page's
 folder, include its decoded relative `path`. The computer applies the
 desktop page rules without **Load anyhow**. It refuses percent escapes,
-hidden names, absolute paths, parent steps, links out of the folder and
-anything other than a regular file. It checks the paired phone, the
-held conversation and its presentation on every part. A terminal or a
-chat cannot supply files.
+hidden names, absolute paths, parent steps, symlinks anywhere on the
+path and anything other than a regular file. It checks the paired phone,
+the held conversation and its presentation on every part. A terminal or
+a chat cannot supply files.
 
-Each reply gives `mime`, the starting byte `start`, the whole byte count
-`total` and base64 `data`. Ask for the next byte after the decoded data
-on the same connection. Parts hold at most 24 KiB before encoding so
-they match the 32 KiB parts used for pictures. Conversation traffic
-goes first. A connection can have two requests in progress and one
-unfinished file.
-The computer keeps up to four unfinished files and expires a continuation
-after 30 seconds without a read.
+Opening an earlier presentation reads the file as it is now. A kept copy
+takes its place only when the original is gone. Each reply gives `mime`,
+the starting byte `start`, the current version's byte count `total` and
+`changed`. For a presented file, `changed` compares the contents with the
+version presented. A matching kept copy counts as unchanged. When the
+original digest is unavailable, the computer compares size and modification
+time. For a page resource, the computer checks whether its modification
+time is later than the presentation or the time the copy was kept.
+Rebuilding identical contents can mark a resource as changed, and a
+build that preserves timestamps can hide an edit from this flag.
+
+The first reply includes `digest`, the SHA-256 of the entire file encoded
+as URL-safe base64 without padding. A phone can open its saved copy and
+send that copy's digest as `knownDigest` at offset zero. A match returns
+`unchanged: true` without `data` and ends the read. Both `changed` and
+`unchanged` can be true when the phone already has the edited version.
+
+Otherwise each part carries base64 `data`. Ask for the next byte after
+the decoded data on the same connection. All parts come from the version
+read at offset zero, even when the file is edited between parts. Parts
+hold at most 24 KiB before encoding so they match the 32 KiB parts used
+for pictures. Conversation traffic goes first. A connection can have two
+requests in progress and one unfinished file. The computer keeps up to
+four unfinished files and expires a continuation after 30 seconds without
+a read.
 
 The desktop limits apply to keep memory and disk reads bounded. Each file
 can hold up to 8 MiB and a page can load up to 64 additional files totalling
 16 MiB. The page allowance follows the presentation across connections.
-A repeat read of the same name costs no more. The computer distinguishes
-a missing file, one over the limit and one changed since presentation.
-A kept copy can supply a missing original only when its contents match.
+The computer counts each resource name once at its current size, including
+on a cache check. Removing a resource frees its space and slot.
 
 ## Composer controls
 
