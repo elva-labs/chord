@@ -51,7 +51,6 @@ import {
   names,
   namesOwn,
   keepStartId,
-  startId,
   startIdForCard,
   OWN_LABEL,
 } from "$lib/accounts.svelte";
@@ -128,7 +127,7 @@ import {
   type SessionStatus,
 } from "$lib/sessions.svelte";
 import { heldHere, heldWords, movedAwayOf } from "$lib/movedAway.svelte";
-import type { HarnessId, ReviewStep, RunState, StartAnswer, Workflow, WorkflowStep, WorkStep } from "$lib/core";
+import type { AccountDirs, HarnessId, ReviewStep, RunState, StartAnswer, Workflow, WorkflowStep, WorkStep } from "$lib/core";
 import type { Command } from "$lib/conversation.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
 import { asSeenFrom, besideProject, hostOf, pathOn } from "$lib/remote.svelte";
@@ -579,7 +578,8 @@ export interface Ask {
       Null for a round of an existing session, which neither takes a
       standing answer nor gives one. */
   login: Login | null;
-  standing?: StartAnswer;
+  /** The source and account on the card. Its saved id can arrive while it waits. */
+  standing?: { from: string; dirs: AccountDirs | null };
   /** The question offers this one session or none, never a standing
       answer: for an agent the workbench did not start, and while the
       settings ask before every start. */
@@ -5537,12 +5537,11 @@ function askUser(
   const outside = outsideFolder(callerOf(request));
   const once = outside !== null || startAsk.every || every;
   const session = callingSession(request);
-  const account = once || round || trust || !login || !session ? undefined
-    : login.account === null ? null : startIdForCard(login.account);
+  const dirs = login?.account == null ? null : accounts.list[login.account];
   const ask: Ask = {
     request,
-    standing: login && session && account !== undefined
-      ? { from: session.project, to: project, account, bare: login.bare }
+    standing: !once && !round && !trust && login && session && dirs !== undefined
+      ? { from: session.project, dirs }
       : undefined,
     outside,
     caller:
@@ -5857,14 +5856,17 @@ function answerAsk(choice: Choice) {
 
 /** The lasting choice, shared by every surface that answers a start. */
 export function standingChoice(ask: Ask) {
-  const answer = ask.standing;
+  const source = ask.standing;
   if (
-    !answer || ask.once || startAsk.every || ask.round || ask.trust || ask.plugin ||
-    !ask.login || callingSession(ask.request)?.project !== answer.from || !isStartable(answer.to)
+    !source || ask.once || startAsk.every || ask.round || ask.trust || ask.plugin ||
+    !ask.login || callingSession(ask.request)?.project !== source.from || !isStartable(ask.project)
   )
     return null;
   const name = ask.login.account;
-  if (name !== null && startId(name) !== answer.account) return null;
+  if (name !== null && accounts.list[name] !== source.dirs) return null;
+  const account = name === null ? null : startIdForCard(name);
+  if (account === undefined) return null;
+  const answer: StartAnswer = { from: source.from, to: ask.project, account, bare: ask.login.bare };
   const under = ask.named ? ` under the ${ask.named.label} account` : "";
   const harness = answer.bare ? `${harnessLabel(answer.bare)} ` : "";
   return {

@@ -85,7 +85,7 @@
           ...(!standing
             ? []
             : [{ id: "allow", label: standing.label, testid: "conduct-allow", key: 2, run: () => run("allow") }]),
-          { id: "no", label: "Don't allow", testid: "conduct-no", key: standing ? 3 : 2, run: () => run("no") },
+          { id: "no", label: "Don't allow", testid: "conduct-no", key: ask.standing ? 3 : 2, run: () => run("no") },
         ],
   );
 

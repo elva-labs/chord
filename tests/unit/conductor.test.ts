@@ -1988,6 +1988,45 @@ describe("the account a started session runs under", () => {
       await question({ project: B, account: "Team" });
     });
 
+    it("keeps the pending id through settings news and never moves refusal onto key 2", async () => {
+      caller(A, "Work");
+      const request = handle(call("start", { project: B, prompt: "More" }, { session: "caller-1" }));
+      await settle();
+      const card = render(ConductAsk);
+      const id = standingChoice(conductor.asking!)!.answer.account;
+      adoptAccounts(accountsSettings());
+      flushSync();
+      expect(standingChoice(conductor.asking!)!.answer.account).toBe(id);
+      expect(card.getByTestId("conduct-allow")).toHaveAttribute("aria-keyshortcuts", "2");
+      startAsk.every = true;
+      flushSync();
+      expect(card.queryByTestId("conduct-allow")).toBeNull();
+      expect(card.getByTestId("conduct-no")).toHaveAttribute("aria-keyshortcuts", "3");
+      refuse();
+      await request;
+    });
+
+    it("checks a queued question against the first answer from another window", async () => {
+      caller(A, "Work");
+      const first = handle(call("start", { project: B, prompt: "First" }, { session: "caller-1" }));
+      await settle();
+      const next = handle(call("start", { project: B, prompt: "Next" }, { session: "caller-1" }));
+      await settle();
+      const settings = accountsSettings();
+      const account = crypto.randomUUID();
+      settings.list.Work.startId = account;
+      adoptAccounts(settings);
+      startAsk.answers = [{ from: A, to: B, account, bare: null }];
+      refuse();
+      await first;
+      await settle();
+      expect(conductor.asking).toBeNull();
+      started(forProject(B).at(-1)!.key, "pty-next", "sid-next");
+      flushSync();
+      await next;
+      expect(last().error).toBeNull();
+    });
+
     it("offers no lasting choice after a card's account is replaced", async () => {
       caller(A, "Work");
       const request = handle(call("start", { project: B, prompt: "More" }, { session: "caller-1" }));
