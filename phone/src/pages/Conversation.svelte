@@ -437,6 +437,13 @@
   /** An answer waits in the account while the computer is away. */
   const leaves = $derived(outbox.leaves && asked?.asked.mark !== undefined && talk?.instance != null);
   const secretAway = $derived(away && leaves && asked?.asked.type === "questionAsked" && asked.asked.questions.some((question) => question.secret));
+  const answerNote = $derived.by(() => {
+    if (reachable) return undefined;
+    if (!leaves || secretAway) return reason;
+    if (relay === "connected" && where?.state === "asleep" && where.follows === "synced")
+      return `${place} is asleep. Your answer is sent when it wakes.`;
+    return `${reason} Your answer waits for the connection.`;
+  });
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
   $effect(() => followPresence(phone(), machine, token, () => {
     if (!conversation || terminal) return null;
@@ -619,7 +626,7 @@
           {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""}
           armed={settled && (reachable || restoring || leaves) && talk.run !== null}
           id="phone-ask" answers={unanswered} onAnswered={inside ? sent : undefined}
-          questionNote={inside && away && leaves && !secretAway ? `${place} is asleep. Your answer is sent when it wakes.` : undefined}>
+          questionNote={inside ? answerNote : undefined}>
           {#snippet aside()}{#if toAnswer.length > 1}<span>{toAnswer.length - 1} more waiting</span>{/if}{/snippet}
         </RequestCard>
       {/key}
@@ -673,10 +680,11 @@
       {:else if plain}
         <PresentationSheet line={shown?.closing || `Answer ${agent}`}>
           {#if shown?.closing}<p class="closing" dir="auto">{shown.closing}</p>{/if}
+          {#if !reachable}<p class="sleep">{reason}</p>{/if}
           <div class="reply">{@render composer(true)}</div>
         </PresentationSheet>
       {:else if tapped && notice?.request && !talk?.requestsLoaded}
-        <p class="sleep">{away ? `The question opens when ${place} wakes.` : "Reading the question…"}</p>
+        <p class="sleep">{reachable ? "Reading the question…" : reason}</p>
       {/if}
     {/snippet}
   </Viewer>

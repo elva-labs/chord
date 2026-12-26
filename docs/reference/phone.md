@@ -1280,10 +1280,11 @@ up. The viewer stays open. For a finished turn the sheet shows the
 agent’s closing words and a message field. The reply goes through the
 same outbox as a message written in the conversation.
 
-When the computer sleeps, the phone shows a saved copy or explains
-why the file must wait. You can still answer a question on screen under
-the [usual rules for answers](#answers-during-reconnection). A secret
-answer needs a connection to the computer.
+When the computer is unreachable, the viewer opens a saved copy if
+there is one. The sheet says whether the phone is offline, the computer
+is asleep or the connection needs attention. You can still answer a
+question on screen under the [usual rules for answers](#answers-during-reconnection).
+A secret answer needs a connection to the computer.
 
 Swipe sideways or use the dots to change files. Press a long caption
 to read it in full. Pinch an image or diagram to zoom and drag to move

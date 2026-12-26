@@ -56,7 +56,7 @@
 
 <style>
   [data-zoom] { flex: 1; min-height: 0; background: var(--surface-2); }
-  .notice { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 30px 40px; text-align: center; gap: 6px; touch-action: pan-y; overflow-wrap: anywhere; }
+  .notice { min-height: 0; overflow-y: auto; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: safe center; padding: 0 30px 40px; text-align: center; gap: 6px; touch-action: pan-y; overflow-wrap: anywhere; }
   small { padding: 6px 12px; color: var(--quiet-ink); background: var(--surface-2); font-size: 13px; overflow-wrap: anywhere; }
   .notice small { background: transparent; padding: 0; font-size: 14px; }
   button { color: var(--accent); background: transparent; border: 0; min-height: 48px; font: inherit; }

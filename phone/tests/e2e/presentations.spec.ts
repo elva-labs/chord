@@ -630,3 +630,69 @@ test("opening a row pauses pending previews and takes the next read", async ({pa
   expect(calls[1].params.id).toBe("large2");
   expect(calls[1].params.preview).toBeUndefined();
 });
+
+test("the dock keeps the answer and names what is away", async ({page}) => {
+  await page.setViewportSize({width:320,height:690});
+  const viewer = await tap(page,"light","away");
+  await page.evaluate(() => document.documentElement.style.setProperty("--text-size","135%"));
+  await drawTextSize(page);
+  const sheet = viewer.getByTestId("presentation-sheet");
+  const words = sheet.getByTestId("question-words");
+  await words.fill("Stack them");
+  await setSessions(page,{...list(false),relay:{state:"waiting"}});
+  await expect(sheet).toContainText("This phone is offline.");
+  for (const [state,follows,reason] of [
+    ["looking","synced","Looking for Studio"],
+    ["offline","synced","Studio is offline."],
+    ["closed","synced","doesn't let other machines"],
+    ["online","connecting","is online but isn’t answering"],
+    ["app_update","synced","This app is too old"],
+    ["online","update","Chord on Studio is too old"],
+  ] as const) {
+    await setSessions(page,{...list(false),machines:[machine(STUDIO,"Studio",{state,follows,phonePresentations:true})]});
+    await expect(sheet).toContainText(reason);
+    await expect(viewer).not.toContainText("asleep");
+    await expect(words).toHaveValue("Stack them");
+    await expect(sheet.getByTestId("question-send")).toBeInViewport();
+    await expect(viewer.getByRole("status").first()).toBeInViewport();
+  }
+  await setSessions(page,list());
+  await expect(viewer.locator("img")).toBeVisible();
+  await expect(sheet).not.toContainText("too old");
+  await expect(words).toHaveValue("Stack them");
+});
+
+test("swiping the file and pulling the sheet use independent touch gestures", async ({page,browserName}) => {
+  test.skip(browserName !== "chromium");
+  const viewer = await tap(page,"light","ask");
+  const handle = viewer.getByTestId("sheet-toggle");
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type:"touchStart"|"touchMove"|"touchEnd", x = 0, y = 0) =>
+    cdp.send("Input.dispatchTouchEvent",{type,touchPoints:type === "touchEnd" ? [] : [{x,y}]});
+  await touch("touchStart",300,180);
+  await touch("touchMove",110,180);
+  await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBeLessThan(-80);
+  await touch("touchEnd");
+  await expect(viewer.getByText("2 of 2")).toBeVisible();
+  for (const delta of [64,-64]) {
+    const box = (await handle.boundingBox())!;
+    await touch("touchStart",160,box.y+10);
+    await touch("touchMove",160,box.y+10+delta);
+    await touch("touchEnd");
+    await expect(handle).toHaveAttribute("aria-expanded",String(delta < 0));
+    await expect(viewer.getByText("2 of 2")).toBeVisible();
+  }
+});
+
+test("a plain reply keeps its draft while the computer and phone change state", async ({page}) => {
+  const viewer = await tap(page,"dark","plain");
+  const sheet = viewer.getByTestId("presentation-sheet");
+  const field = sheet.getByTestId("composer-field");
+  await field.fill("Make the row stand out");
+  await setSessions(page,list(false));
+  await expect(sheet).toContainText("Studio is asleep.");
+  await setSessions(page,{...list(false),relay:{state:"waiting"}});
+  await expect(sheet).toContainText("This phone is offline.");
+  await expect(sheet).not.toContainText("asleep");
+  await expect(field).toHaveValue("Make the row stand out");
+});
