@@ -61,12 +61,11 @@ function nextPoll(token: string): Promise<void> {
 }
 
 /** Answers the claim the source offered the session under.
-    Only an unreachable machine uses the last copy without a live check.
     A failure after connecting leaves the result to the account. */
 export async function holdSource(one: ElsewhereSession, cancelled: () => boolean): Promise<string | undefined> {
   const offered = openOnOf(one);
   if (offered?.kind === "looking") throw new Error("Still looking for this machine.");
-  if (offered?.kind !== "open") return undefined;
+  if (offered?.kind !== "open") throw new Error("The other machine must be awake and reachable.");
   const { host } = await core().relayOpen(offered.device);
   return holdOn(one.token, host, undefined, cancelled);
 }
@@ -108,7 +107,7 @@ export async function holdOn(
     }
     if (result.state === "legacy") {
       delete sources[token];
-      return undefined;
+      throw new Error("The other machine needs a newer Chord.");
     }
     if (result.state === "held") {
       source.waiting = false;

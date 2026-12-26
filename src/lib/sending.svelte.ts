@@ -29,6 +29,7 @@ import {
   onScreen,
   resumeRow,
   rowHere,
+  thereOf,
   STEP_WORDS,
   words,
   type Arrived,
@@ -139,10 +140,7 @@ export function opensThere(session: Session): ElsewhereSession | null {
   return there !== null && openOnOf(there)?.kind === "open" ? there : null;
 }
 
-/** The account's row of the session `token` on another machine. */
-export function thereOf(token: string): ElsewhereSession | null {
-  return (chordAccount.overview.elsewhere ?? []).find((one) => one.token === token) ?? null;
-}
+export { thereOf };
 
 /** A machine the menu offers, with why it cannot take the session. */
 export interface Target {
@@ -254,7 +252,7 @@ async function checksThere(host: string, name: string, token: string, account: s
     if (answer.state === "checks" && answer.checks !== null) return answer.checks;
     await pause(POLL);
   }
-  throw new Error(`Your account does not show the session on ${name} yet. Its project and sessions have to sync there too.`);
+  throw new Error(`${atStart(name)} could not read the offer for this move.`);
 }
 
 /** Has the machine of `host` take the session in under `claim`, and says
