@@ -5052,6 +5052,7 @@ async fn plugin_enable(
 /// on without it. A host whose last project closed is told so too.
 #[tauri::command]
 async fn plugin_projects(
+    picked: Option<std::collections::HashMap<String, Option<String>>>,
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     paths: Vec<String>,
@@ -5070,6 +5071,7 @@ async fn plugin_projects(
                 Route::Remote { host, rest } => elsewhere.entry(host).or_default().push(rest),
             }
         }
+        core.phone_accounts(picked.unwrap_or_default());
         core.plugin_projects(here)?;
         for (host, paths) in elsewhere {
             // Saying which projects are open is news, not a request: a

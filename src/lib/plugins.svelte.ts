@@ -13,6 +13,7 @@ import {
   type ProjectInfo,
 } from "$lib/core";
 import { forgetHeardOf } from "$lib/pluginHeard.svelte";
+import { accounts } from "$lib/accounts.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 export const plugins = $state({
@@ -311,12 +312,13 @@ export function watchPluginProjects() {
   let sent: string | null = null;
   $effect(() => {
     const paths = projectsToSend(workspace.open);
-    const now = paths.join("\n");
+    const picked = Object.fromEntries(paths.filter(path => Object.hasOwn(accounts.picked, path)).map(path => [path, accounts.picked[path]]));
+    const now = JSON.stringify([paths, picked]);
     if (now === sent) return;
     sent = now;
     // A machine that could not be told hears the next change.
     void core()
-      .pluginProjects(paths)
+      .pluginProjects(paths, picked)
       .catch(() => {});
   });
 }

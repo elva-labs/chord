@@ -119,6 +119,12 @@ describe("another computer's starts", () => {
     expect(rows[0].token).toBe("tok-1");
   });
 
+  it("adopts a phone start before the agent names the conversation", () => {
+    expect(adopt(started({ sessionId: null }, { phoneStart: true }))).toBe("adopted");
+    expect(calls).toEqual(["row k0 integrated null", "reattach k0 chord://box#int-4"]);
+    expect(rows[0].token).toBe("tok-1");
+  });
+
   it("are taken up once however often they are told", () => {
     adopt(started());
     expect(adopt(started())).toBeNull();

@@ -71,9 +71,8 @@ function adoptSession(
     return "relinked";
   }
   const id = conversation ?? about.id ?? null;
-  // A run whose agent has not said its conversation yet is taken up once
-  // the machine is asked again.
-  if (id === null || sessions.all.some((session) => session.id === id)) return null;
+  // A phone start has a fresh token even before the agent names the conversation.
+  if (id === null ? !about.phoneStart : sessions.all.some((session) => session.id === id)) return null;
   const row = reopened(
     project,
     id,

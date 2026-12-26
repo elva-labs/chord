@@ -81,6 +81,8 @@ notification_choices_changed
 page_anyhow
 path_delete
 path_rename
+phone_projects
+phone_start
 ping
 plugin_action
 plugin_add
