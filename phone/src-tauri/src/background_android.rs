@@ -287,7 +287,7 @@ impl World for Beside<'_, '_, '_> {
                     0,
                     *held.id(),
                     self.folder.to_path_buf(),
-                    Arc::clone(&self.chain),
+                    self.chain.clone(),
                 );
                 crate::history_cache::listed(self.folder, *held.id(), &words.key(false).ok()??)
             });
