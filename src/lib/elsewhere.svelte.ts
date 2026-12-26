@@ -28,7 +28,7 @@ import {
   type SessionSyncRow,
   type WorkState,
 } from "$lib/core";
-import { continuing, type Move } from "$lib/continuing.svelte";
+import { continuing, thereOf, type Move } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
 import { movedAwayOf } from "$lib/movedAway.svelte";
@@ -272,8 +272,8 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
   const alone = waitingAlone().find((one) => one.session.token === token);
   if (alone !== undefined) return alone;
   const row = sessions.all.find((session) => session.token === token);
-  const there = (chordAccount.overview.elsewhere ?? []).find((one) => one.token === token);
-  if (row !== undefined && there !== undefined && showsElsewhere(row.project))
+  const there = thereOf(token);
+  if (row !== undefined && there !== null && (showsElsewhere(row.project) || chordAccount.overview.movedAway?.some((one) => one.token === token)))
     return { session: there, project: row.project };
   return null;
 }

@@ -484,12 +484,12 @@ test("a move that fails says where the session is, and it can be tried again", a
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
 });
 
-test("a session of a sleeping machine says so on one line, and moves from the account's copy", async ({ page }) => {
+test("a session of a sleeping machine says so on one line, and stays there", async ({ page }) => {
   const row = await setup(page, { state: "asleep" });
   await row.click();
   await expect(says(page)).toHaveText(/^Juniper is asleep, and this is its copy from .+\.$/);
   await page.getByTestId("move-here").click();
-  await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
+  await expect(says(page)).toContainText("must be awake");
   expect(await named(page, "sessionHold")).toHaveLength(0);
 });
 
@@ -499,13 +499,12 @@ test("a session cut off mid-turn says how far the copy goes", async ({ page }) =
   await expect(says(page)).toHaveText(/^Juniper fell asleep during a turn, so this goes on from .+\.$/);
 });
 
-test("a machine whose Chord cannot hold a session still lets it move", async ({ page }) => {
-  await setup(page, { fake: { __holdLegacy: true, __movesHere: [movedHere] } });
+test("a machine whose Chord cannot hold a session keeps it", async ({ page }) => {
+  await setup(page, { fake: { __holdLegacy: true } });
   await openLive(page);
   await moveFromTag(page);
-  await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
-  const [, choice] = (await named(page, "continue"))[0] as [string, Record<string, unknown>];
-  expect(choice).not.toHaveProperty("claim");
+  await expect(line(page)).toHaveAttribute("data-phase", "failed");
+  expect(await named(page, "continue")).toHaveLength(0);
 });
 
 test("moving from the row leaves what is in front alone but for its own line", async ({ page }) => {
@@ -556,7 +555,7 @@ const unsure = {
 test("a move the account has not answered goes on asking by itself, also after a restart", async ({ page }) => {
   await page.clock.install();
   await setup(page, {
-    state: "asleep",
+    state: "online",
     fake: {
       __continueOutcome: { [tide.token]: unsure },
       __continueWaitingRun: { [tide.token]: { project: CHORD, title: tide.title, harness: "claude-code", machineId: "m-juniper", machine: "Juniper" } },

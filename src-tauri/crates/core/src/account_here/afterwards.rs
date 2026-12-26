@@ -442,9 +442,18 @@ impl Inner {
             for token in before.keys().filter(|token| home.contains(token)) {
                 let row = rows.iter().find(|row| &row.token == token);
                 if let Some(conversation) = row.and_then(|row| row.conversation.as_ref()) {
-                    let asks = engine.carried_asks(token).unwrap_or_default();
                     let path = crate::kept_asks::path(&self.home);
-                    let _ = crate::kept_asks::take_in(&path, conversation, &asks);
+                    let restored = match engine.returned(token) {
+                        Ok(true) => crate::kept_asks::undo_departure(&path, conversation),
+                        Ok(false) => engine
+                            .carried_asks(token)
+                            .map_err(|e| e.to_string())
+                            .and_then(|asks| crate::kept_asks::take_in(&path, conversation, &asks)),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    if restored.is_err() {
+                        entries.insert(token.clone(), before[token].clone());
+                    }
                 }
             }
             let mut todo = Vec::new();
