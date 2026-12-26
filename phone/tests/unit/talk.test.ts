@@ -1,3 +1,5 @@
+import { question } from "../conduct";
+import { session } from "../lists";
 import { flushSync } from "svelte";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedSnapshot } from "../../src/core";
 import { followGate, lock } from "../../src/gate.svelte";
@@ -1432,4 +1434,44 @@ test("a replacement follow waits for the old unfollow before following the same 
   } finally { release(); }
   await vi.waitFor(() => expect(fake.phone.conversationFollow).toHaveBeenCalledTimes(calls + 1));
   expect(words(next)).toContain("Three files.");
+});
+
+test("held questions belong to one process and run and a repeated tap sends one marked answer", async () => {
+  const fake = machine(snapshot({ run: "run", instance: "instance" }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const start = question(TOKEN, "conduct-start");
+  const round = question(TOKEN, "conduct-round", "round");
+  const row = session(TOKEN, "Planner", { machine: MACHINE, run: "run", instance: "instance", conduct: [start, round] });
+  talk.syncConduct({ ...row, instance: "restart" });
+  talk.syncConduct({ ...row, run: "restart" });
+  expect(talk.conversation.open).toHaveLength(0);
+  talk.syncConduct(row);
+  talk.syncConduct(row);
+  expect(talk.conversation.open).toHaveLength(2);
+  talk.syncConduct({ ...row, conduct: [round] });
+  await talk.answer(start.request, "allow");
+  await Promise.all([talk.answer(round.request, "deny"), talk.answer(round.request, "allow")]);
+  const answers = fake.calls.filter(call => call.method === "integrated_answer");
+  expect(answers.map(call => call.params)).toMatchObject([{ request: round.request, mark: round.mark, choice: "deny" }]);
+  talk.syncConduct({ ...row, conduct: [] });
+  expect(talk.conversation.open).toHaveLength(0);
+  talk.close();
+});
+
+test("an uncertain start answer checks the held question and never repeats it", async () => {
+  const { following } = await import("../../src/sessions.svelte");
+  const fake = machine(snapshot({ run: "run", instance: "instance" }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  const start = question(TOKEN, "conduct-start");
+  const row = session(TOKEN, "Planner", { machine: MACHINE, run: "run", instance: "instance", conduct: [start] });
+  try {
+    await talk.open();
+    following.list = { inAccount: true, relay: { state: "connected" }, sessions: [row], machines: [{ device: MACHINE, follows: "held" } as never] };
+    talk.syncConduct(row);
+    fake.answerCall("integrated_answer", () => { throw { message: "closed", unsure: true }; });
+    await talk.answer(start.request, "allow");
+    await vi.waitFor(() => expect(talk.answerNotice).toContain("did not get there"));
+    expect(fake.calls.filter(call => call.method === "integrated_answer")).toHaveLength(1);
+  } finally { talk.close(); following.list = null; }
 });

@@ -60,7 +60,7 @@ test("lists plugins on other machines between what syncs and the machines", asyn
   await expect(offered).toBeVisible();
   const syncs = await box(page.getByTestId("chord-account-syncs"));
   const group = await box(offered);
-  const machines = await box(page.getByTestId("chord-account-machines"));
+  const machines = await box(page.getByTestId("chord-account-everywhere"));
   expect(group.y).toBeGreaterThan(syncs.y + syncs.height);
   expect(group.y + group.height).toBeLessThan(machines.y);
   const rows = page.getByTestId("offered-plugin");

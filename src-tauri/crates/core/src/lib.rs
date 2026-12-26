@@ -86,6 +86,7 @@ pub mod codex_profiles;
 pub mod codex_records;
 pub mod codex_rollout;
 pub(crate) mod codex_settings;
+pub mod conduct_questions;
 pub mod continue_work;
 pub mod conversation_policy;
 pub mod cwd;

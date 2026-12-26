@@ -445,8 +445,24 @@ export interface Setup {
     the machine the session runs on. */
 export type AccountDirs = Partial<Record<HarnessId, string>>;
 
+export interface StartAnswer {
+  from: string;
+  to: string;
+  account: string | null;
+  bare: HarnessId | null;
+}
+
+export type StartEdit =
+  | { allow: { answer: StartAnswer; name: string | null } }
+  | { remove: StartAnswer }
+  | { revoke: { from: string; to: string } }
+  | { forget: string };
+
+export type SettingsChange = Partial<Settings> & { startEdit?: StartEdit };
+
 /** One account as the settings hold it. */
 export interface StoredAccount {
+  startId?: string;
   directories: AccountDirs;
   own?: HarnessId[];
 }
@@ -851,6 +867,7 @@ export type PermissionChoice =
     carries the user's words to the agent. A choice with nothing precise to
     remember is never offered. */
 export interface PermissionOffer {
+  label?: string;
   choice: PermissionChoice;
   remembers: string | null;
   message: boolean;
@@ -1201,6 +1218,7 @@ export type IntegratedEventBody =
   /** Answered with `integratedAnswer` and one of `choices`. */
   | {
       type: "permissionAsked";
+      conduct?: ConductQuestion;
       review?: { mode: Policy; modeLabel: string; rule: PolicyRule; project: string; branch: string | null; harness: string; reason: string; reviewed?: CommandReview };
       request: string;
       call: string | null;
@@ -1766,6 +1784,25 @@ export interface NameRequest {
   session: string | null;
 }
 
+/** A single showing of a question owned by the conducting window. */
+export interface ConductQuestion {
+  request: string;
+  call: string;
+  session: string;
+  from: string;
+  project: string;
+  prompt: string;
+  worktree: boolean;
+  account: string | null;
+  harness: string | null;
+  kind: "start" | "round" | "gate";
+  caller?: string;
+  title: string;
+  fact: string;
+  line: string;
+  choices: (PermissionOffer & { label: string })[];
+}
+
 /** A conductor call the agent gave up on. */
 export interface ConductCancel {
   /** The call, as the request named it. */
@@ -1773,10 +1810,15 @@ export interface ConductCancel {
   cwd: string;
 }
 
+/** A phone answer wins even if its event was lost. */
+export type ConductClaim = boolean | "missing" | { phone: PermissionChoice } | void;
+
 /** A computer carrying out a conductor's call on a machine put a question
     to the user for it, or has it answered: the calling session waits on
     the user there. */
 export interface ConductAsking {
+  request?: string;
+  choice?: PermissionChoice;
   id: string;
   asking: boolean;
   /** The client carrying the call out. */
@@ -2362,6 +2404,39 @@ export interface RelayMachine {
   lastSeen: number;
 }
 
+export interface HeldProject {
+  path: string;
+  name: string;
+  identity: ProjectIdentity | null;
+  inactive: boolean;
+}
+
+export type MachineRow = Omit<SessionHereRow, "running" | "waits"> & {
+  running: boolean | null;
+  waits: SessionHereRow["waits"] | "unknown";
+};
+export interface MachineList extends Pick<RelayMachine, "device" | "machine" | "name" | "platform" | "lastSeen"> {
+  state: Exclude<RelayMachine["state"], "looking"> | "connecting";
+  projects: HeldProject[];
+  rows: MachineRow[];
+}
+
+export interface MachineLists {
+  /** Membership is authoritative, including a confirmed sign-out. */
+  known: boolean;
+  seq: number;
+  machines: MachineList[];
+}
+
+/** A missing gone array means a whole list for a new machine. */
+export interface MachineChanges {
+  /** Membership is authoritative, including a confirmed sign-out. */
+  known: boolean;
+  seq: number;
+  machines: (MachineList & { gone?: string[] })[];
+  removed: string[];
+}
+
 export interface RelayMachines {
   relay: RelayStanding;
   /** None while the relay is not connected. */
@@ -2371,6 +2446,8 @@ export interface RelayMachines {
 /** Whether the account's other machines may open this desktop, and which
     are attached to it now. */
 export interface HostingState {
+  owner?: string | null;
+  answered?: boolean;
   open: boolean;
   /** The machine is kept awake while another is attached. */
   keepAwake: boolean;
@@ -3206,6 +3283,7 @@ export interface Settings {
       starts, one in the starter's own project included. A file from
       before has none, which reads as off. */
   askEveryStart: boolean;
+  startAnswers?: StartAnswer[];
   /** Whether sessions keep notes and a cold, large conversation goes on
       from them. A file from before has none, which reads as on. */
   notesOn: boolean;
@@ -3625,6 +3703,7 @@ export interface ContinuePlace {
 
 /** The checks of another machine's session, for its card. */
 export interface ContinueChecks {
+  remote?: string;
   token: string;
   machineId: string;
   machine: string | null;
@@ -3724,6 +3803,7 @@ export type TakenIn =
 
 export interface TakeInRequest {
   token: string;
+  folder?: string;
   /** The claim this machine holds the session under. */
   claim?: string;
   account?: string | null;
@@ -3860,6 +3940,7 @@ export interface SessionSyncRow {
 /** A session the window holds, as it tells the core: what the account's
     sync writes, and what another device that follows it is told. */
 export interface SessionHereRow extends SessionSyncRow {
+  lastLine?: string | null;
   detached?: boolean;
   seenTurn?: number;
   /** The id of its run while one is up: the pty's, or the integrated
@@ -5128,8 +5209,8 @@ export interface Core {
   ): Promise<() => void>;
   /** Tells the other computers on the call's machine that a conductor's
       call this window carries out put a question to the user, or has it
-      answered. Nothing for a call on this computer's own core. */
-  conductAsking(id: string, cwd: string, asking: boolean): Promise<void>;
+      answered. Acknowledge a phone answer with received. */
+  conductAsking(id: string, cwd: string, asking: boolean, question?: ConductQuestion, request?: string, received?: boolean): Promise<ConductClaim>;
   /** Another computer carrying out a conductor's call put a question to
       the user for it, or has it answered. */
   onConductAsking(handler: (news: ConductAsking) => void): Promise<() => void>;
@@ -5237,7 +5318,7 @@ export interface Core {
       keys and hooks whole. Rejects with the reason when a value will not
       do, and then nothing changes. Answers with the settings as they now
       are. */
-  settingsSet(change: Partial<Settings>): Promise<Settings>;
+  settingsSet(change: SettingsChange): Promise<Settings>;
   /** Hands over the settings the window holds, for a machine whose file is
       not there. They are written only if it is still not there when the
       core comes to write; a file that is there by then stands, and is what
@@ -5337,7 +5418,7 @@ export interface Core {
   accountStorageEvict?(olderThan: number): Promise<AccountStorage>;
   /** Tells the core the sessions this window holds; it writes those of
       projects that sync, with their notes and work, to the account. */
-  accountSessionsHere(rows: SessionHereRow[]): Promise<void>;
+  accountSessionsHere(rows: SessionHereRow[], projects: HeldProject[]): Promise<void>;
   /** Tells the core the sessions `tokens` were archived or pruned off the
       list; their records leave the account. */
   accountSessionsGone(tokens: string[]): Promise<void>;
@@ -5348,6 +5429,7 @@ export interface Core {
   /** Marks the session `token` of `project` read as of its turn at
       `turn` on the machine that holds it. */
   sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;
+  sessionsHeldUnread(project: string, token: string): Promise<void>;
   onSessionsHeldUnread(handler: (event: { token: string; host?: string }) => void): Promise<() => void>;
   /** Hears another device mark a session this window holds read. */
   onSessionsHeldRead(handler: (event: SessionsHeldRead) => void): Promise<() => void>;
@@ -5728,6 +5810,8 @@ export interface Core {
   remoteDirs(target: string, path: string): Promise<RemoteDirs>;
   /** Where the relay stands, and the account's other machines. */
   relayMachines(): Promise<RelayMachines>;
+  machineLists(): Promise<MachineLists>;
+  onMachineListsChanged(handler: (changes: MachineChanges) => void): Promise<() => void>;
   /** Reads the account again and asks which machines are there; what
       comes of it arrives through `onRelayChanged`. */
   relayLook(): Promise<void>;
@@ -5746,9 +5830,9 @@ export interface Core {
   hostingState(): Promise<HostingState>;
   /** Lets the account's other machines open this one, or closes it to
       them, ending what they have open here. */
-  hostingSet(open: boolean): Promise<void>;
+  hostingSet(open: boolean | null, owner: string | null): Promise<void>;
   /** Whether to keep the machine awake while another is attached. */
-  hostingKeepAwake(on: boolean): Promise<void>;
+  hostingKeepAwake(on: boolean, owner: string | null): Promise<void>;
   /** Closes what a machine attached has open here now. */
   hostingDisconnect(device: string): Promise<void>;
   /** Whether other machines may open this one, or who is attached,

@@ -1,3 +1,4 @@
+import { projectPicker } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import { dropped, installFakeCore, remoteCalls, tellRemote } from "./fake";
 import type { CloneJob } from "../../src/lib/core";
@@ -32,13 +33,19 @@ async function send(page: Page, state: CloneJob["state"]) {
 
 test("walks to a known project, changes place and trusts there by keyboard", async ({ page }) => {
   await boot(page);
+  await page.waitForFunction(() => "__setMachineLists" in window);
+  await page.evaluate(one => (window as unknown as { __setMachineLists(m: unknown): void }).__setMachineLists([
+    { ...one, lastSeen: 0, projects: [], rows: [] },
+  ]), machine);
+  const lab = page.getByTestId("machine-chip").filter({ hasText: "lab" });
+  await expect(lab).toBeVisible();
   await page.keyboard.press("ControlOrMeta+1");
   const press = async (...keys: string[]) => { for (const k of keys) await page.keyboard.press(k); };
+  await press("Home", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowRight", "Enter");
+  await expect(lab).toHaveAttribute("aria-pressed", "true");
   await press("Home", "ArrowDown", "Enter");
   await expect(page.getByTestId("sessions-menu-items")).toBeVisible();
-  await press("ArrowDown", "ArrowDown", "Enter");
-  await expect(page.getByTestId("relay-machine")).toBeFocused();
-  await press("Enter");
+  await press("Home", "Enter");
   await expect(page.getByTestId("remote-dir").first()).toBeFocused();
   await press("Shift+Tab", "ArrowRight", "ArrowRight", "Enter");
   await expect(page.getByTestId("clone-query")).toBeFocused();
@@ -114,8 +121,7 @@ test("offers existing and second copies, then retry, cancellation and dismissal"
 
 test("recovers a remote job without an open project there and reconciles after a dropped connection", async ({ page }) => {
   await boot(page);
-  await page.getByTestId("sessions-menu").click();
-  await page.getByTestId("open-remote").click();
+  await projectPicker(page);
   await page.getByTestId("relay-machine").click();
   await page.getByTestId("project-choice-clone").click();
   await page.getByTestId("clone-option").click();
@@ -161,8 +167,7 @@ test("blocks unsafe keys and protects pasted credentials and Git output", async 
 test("uses a terminal on the selected machine when Git is missing", async ({ page }) => {
   await boot(page, true);
   await page.evaluate(() => localStorage.setItem("fake.check", JSON.stringify({ state: "noGit" })));
-  await page.getByTestId("sessions-menu").click();
-  await page.getByTestId("open-remote").click();
+  await projectPicker(page);
   await page.getByTestId("relay-machine").click();
   await page.getByTestId("project-choice-clone").click();
   await page.getByTestId("clone-option").click();
@@ -238,8 +243,7 @@ test("sets up access and retries a failed copy without leaving the keyboard", as
 
 test("keeps a remote subfolder on retry and allows a second background job", async ({ page }) => {
   await boot(page);
-  await page.getByTestId("sessions-menu").click();
-  await page.getByTestId("open-remote").click();
+  await projectPicker(page);
   await page.getByTestId("relay-machine").click();
   await page.getByTestId("project-choice-clone").click();
   await page.getByTestId("clone-option").click();
@@ -266,7 +270,8 @@ test("keeps a remote subfolder on retry and allows a second background job", asy
 
 test.describe("clone review", () => {
   async function there(page: Page) {
-    for (const id of ["sessions-menu", "open-remote", "relay-machine", "project-choice-clone"]) await page.getByTestId(id).click();
+    await projectPicker(page);
+    for (const id of ["relay-machine", "project-choice-clone"]) await page.getByTestId(id).click();
   }
 
   test("marks Return and puts a typed address ahead of partial matches", async ({ page }) => {
@@ -336,7 +341,7 @@ test.describe("clone review", () => {
     await expect(page.locator('[data-testid="terminal-slot"].on')).toBeVisible();
     await page.evaluate(() => localStorage.removeItem("fake.check"));
     await page.getByTestId("sessions-menu").click();
-    await page.getByTestId("new-project").click();
+    await page.getByTestId("clone-project").click();
     await expect(page.getByTestId("clone-name")).toHaveValue("custom");
     await expect(page.getByTestId("clone-place")).toHaveText("/other");
   });

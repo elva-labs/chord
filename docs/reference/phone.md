@@ -101,9 +101,9 @@ A visit started with a screen lock continues after locking and unlocking.
    choose **Install**. The permission can be turned off afterwards.
 3. Open **Chord** and unlock it with the phone's fingerprint, face or screen
    lock. A phone without a screen lock asks for one first.
-4. On the desktop, open Settings › Chord account › Add a phone and show
+4. On the desktop, open Settings › Your machines › Add a computer, server or phone… and show
    the code. On the phone, scan it or type the eight characters. Check the
-   six digits on both devices and choose **Add** on the desktop.
+   six digits on both devices and choose **Add** in Chord account on the desktop.
 
 Android may display an additional installation check. Follow the phone's
 instructions. A work or school administrator may prevent APK installation.
@@ -161,7 +161,7 @@ signs the device removal and revokes its token. The same account deletion
 path removes cached records and keys.
 
 When removal cannot be delivered, the phone still clears its local account
-and tells the person to remove this phone from Settings › Chord account on
+and tells the person to remove this phone from Settings › Your machines on
 a desktop. It cannot deliver that removal after deleting its credentials.
 
 Private settings, rename and appearance calls carry the account generation.
@@ -658,6 +658,27 @@ Reading a finished child can hide its row while the conversation stays
 open. Its history and reply box remain available. A notification can
 open it directly. A child started by an agent outside Chord has no
 starter row and follows the same rule as one whose starter is missing.
+
+### Starts and review rounds
+
+When a session asks to start another, open the asking session or tap
+its permission notification. The card shows the project, the first line
+of the prompt, any worktree and the account named by the computer.
+**Allow once** permits this start. **Don't allow** refuses it.
+Where offered, **Always allow in this project** shows which sessions,
+project and account it covers. It keeps the same
+[standing answer](../orchestrator.md#what-the-user-is-asked) as the computer.
+A review past its limit or a team gate offers **Allow one more** and
+**Stop here**.
+
+Each question has its own notification, even while another is on the
+computer's screen. The first answer closes the card everywhere. An
+[answer left in the account](#answers-left-in-the-account) names the
+same question and expires like any permission answer. A question
+withdrawn or lost with its window takes no further answer.
+
+Both devices must support these cards. Terminal sessions, folder trust,
+secret requests from Chord tools and opening web pages need the computer.
 
 ## The agent's steps on the phone
 
@@ -1532,6 +1553,9 @@ can still show the fixed “A session needs you” there, which goes once Chord
 reaches the account.
 
 ## Host notifications
+
+[Starts and review rounds](#starts-and-review-rounds) use the permission
+settings and open the asking session, including when it has a starter.
 
 The machine that runs a session keeps track of each question or permission
 waiting for a person and each turn the person started or answered. It does

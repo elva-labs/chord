@@ -179,7 +179,7 @@ test.describe("the Chord account page", () => {
     await expect(page.getByTestId("chord-account-name")).toHaveText("Not signed in");
     await expect(page.getByTestId("chord-account-sign-in")).toBeVisible();
     await expect(page.getByTestId("chord-account-syncs")).toHaveCount(0);
-    await expect(page.getByTestId("chord-account-machines")).toHaveCount(0);
+    await expect(page.getByTestId("chord-account-everywhere")).toHaveCount(0);
   });
 
   test("signed in, has the card, what syncs, then the machines", async ({ page }) => {
@@ -189,16 +189,17 @@ test.describe("the Chord account page", () => {
     const card = await box(page.getByTestId("chord-account-card"));
     const syncs = await box(page.getByTestId("chord-account-syncs"));
     const storage = await box(page.getByTestId("chord-account-storage"));
-    const machines = await box(page.getByTestId("chord-account-machines"));
+    const machines = await box(page.getByTestId("chord-account-everywhere"));
     expect(card.y + card.height).toBeLessThan(syncs.y);
     expect(syncs.y + syncs.height).toBeLessThan(storage.y);
     expect(storage.y + storage.height).toBeLessThan(machines.y);
     await expect(page.getByTestId("sync-part")).toHaveCount(3);
     await expect(page.getByTestId("sync-projects-fold")).toBeVisible();
-    await expect(page.getByTestId("machine-row")).toHaveCount(3);
+    await expect(page.getByTestId("machine-row")).toHaveCount(0);
+    await page.getByTestId("machines-remote-link").click();
+    await expect(page.getByTestId("machine-row")).toHaveCount(2);
     await expect(page.getByTestId("machines-count")).toHaveText("3 machines");
-    await expect(page.getByTestId("machine-this")).toBeVisible();
-    await expect(page.locator('[data-testid="machine-row"][data-current="true"] [data-testid="machine-remove"]')).toHaveCount(0);
+    await expect(page.getByTestId("this-machine-row").getByTestId("machine-remove")).toHaveCount(0);
   });
 
   test("shows Sessions storage, changes retention, and previews and frees older copies", async ({ page }) => {
@@ -281,12 +282,13 @@ test.describe("the Chord account page", () => {
   test("opens a machine's removal under its row, and removes it on yes", async ({ page }) => {
     await setOverview(page, signedIn());
     await openPage(page);
+    await page.getByTestId("settings-tab-machines").click();
     const row = page.locator('[data-testid="machine-row"][data-machine="air"]');
     await row.getByTestId("machine-remove").click();
     const ask = page.getByTestId("machine-remove-ask");
     await expect(ask).toBeVisible();
-    await expect(ask).toContainText("Remove MacBook Air?");
-    const under = await box(row);
+    await expect(ask).toContainText("Remove the other MacBook Air?");
+    const under = await box(row.locator(".s-row"));
     const asked = await box(ask);
     expect(Math.abs(asked.y - (under.y + under.height))).toBeLessThanOrEqual(1.5);
     expect(Math.abs(asked.width - under.width)).toBeLessThanOrEqual(1);
@@ -304,6 +306,7 @@ test.describe("the Chord account page", () => {
       (window as unknown as { __setRemovalSigned: (signed: boolean) => void }).__setRemovalSigned(false),
     );
     await openPage(page);
+    await page.getByTestId("settings-tab-machines").click();
     const row = page.locator('[data-testid="machine-row"][data-machine="air"]');
     await row.getByTestId("machine-remove").click();
     await page.getByTestId("machine-remove-confirm").click();

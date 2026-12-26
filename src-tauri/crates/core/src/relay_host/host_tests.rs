@@ -376,7 +376,10 @@ fn a_here_that_asks_is_answered_and_a_head_beyond_the_hosts_reads_the_log() {
         UNIX,
     )
     .unwrap();
-    assert_eq!(here.flags, here_flags::OPENABLE | here_flags::ANSWER);
+    assert_eq!(
+        here.flags,
+        here_flags::OPENABLE | here_flags::ANSWER | chord_link::protocol::WATCH_HERE
+    );
 
     let ahead = RemovalHead {
         seq: 3,
@@ -645,7 +648,8 @@ fn disconnecting_a_device_closes_its_sessions_and_it_may_open_again() {
     );
     assert!(world.host.attached().is_empty());
     opened(&mut world, id(0x5f));
-    assert_eq!(world.host.attached(), vec![(world.client.id, 1)]);
+    assert_eq!(world.host.session_count(), 1);
+    assert!(world.host.attached().is_empty());
 }
 
 #[test]
@@ -976,12 +980,14 @@ fn only_a_verified_normal_hello_replaces_its_devices_previous_client() {
         refusal(&world.host.heard(&topic, &forged, now, UNIX)),
         Some(CloseReason::HandshakeFailed)
     );
-    let attached = vec![(world.client.id, 1), (other.id, 1)];
+    let attached = vec![(world.client.id, 1)];
+    assert_eq!(world.host.session_count(), 2);
     assert_eq!(world.host.attached(), attached);
 
     let new = id(14);
     let mut next = opened(&mut world, new);
-    assert_eq!(world.host.attached(), [(world.client.id, 2), (other.id, 1)]);
+    assert_eq!(world.host.session_count(), 3);
+    assert_eq!(world.host.attached(), attached);
     let hello = next.send(&greeting, now).unwrap();
     let out = world.host.heard(&topic, &hello[0], now, UNIX);
     assert!(out.starts_with(&[Out::Detach {

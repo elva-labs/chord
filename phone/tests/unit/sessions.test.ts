@@ -65,6 +65,12 @@ describe("a row", () => {
     expect(timeWords(session("a", "", { lastTurn: null, started: null }), NOW)).toBe("");
   });
 
+  it("marks an unfamiliar request like a question without naming the kind", () => {
+    const pending = session("a", "", { waits: "unknown", unread: true });
+    expect(dotOf(pending, NOW)).toBe("permission");
+    expect(needsWords(pending)).toBe("Needs you");
+  });
+
   it("says what a session that needs you waits on", () => {
     expect(needsWords(session("a", "", { waits: "permission" }))).toBe("Wants your permission");
     expect(needsWords(session("a", "", { waits: "question", unread: true }))).toBe("Has a question");
@@ -88,7 +94,7 @@ describe("a machine away", () => {
 
   it("says how to open a machine closed to others, and what to update on one too old", () => {
     const closed = awayOf(machine(NUC, "nuc", { state: "closed" }), NOW);
-    expect(closed?.text).toContain("Let your other machines open this one");
+    expect(closed?.text).toContain("Use this machine from my others");
     expect(closed).toMatchObject({ seen: null, closable: false });
     expect(awayOf(machine(NUC, "nuc", { follows: "update" }), NOW)?.text).toMatch(/^Chord on nuc is too old/);
     expect(awayOf(machine(NUC, "nuc", { state: "app_update" }), NOW)?.text).toMatch(/^This app is too old/);

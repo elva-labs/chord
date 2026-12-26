@@ -1,7 +1,7 @@
 import { demo } from "./demo/demo.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { IntegratedEventBody, RelayMachine, RelayStanding } from "./core";
+import type { ConductQuestion, IntegratedEventBody, RelayMachine, RelayStanding } from "./core";
 
 /**
  * What only a phone does, beside the core it shares with the desktop.
@@ -55,7 +55,7 @@ export interface Insets {
 export const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 /** What a session waits on from the person. */
-export type Waits = "question" | "permission";
+export type Waits = "question" | "permission" | "unknown";
 
 /** How the phone follows a machine's sessions: by what the machine told
     over its connection, while a connection to it opens, or by the synced
@@ -80,6 +80,7 @@ export interface FollowedMachine {
 
 /** One session of the list. */
 export interface ListedSession {
+  conduct?: (ConductQuestion & { mark: string })[];
   /** The token of the session that started this one, when known. */
   starter?: string | null;
   token: string;

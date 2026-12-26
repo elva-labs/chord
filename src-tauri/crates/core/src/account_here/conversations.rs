@@ -132,7 +132,6 @@ impl Inner {
                             &project,
                             &mut checkpoint,
                             &settings,
-                            false,
                             &active,
                         );
                         if let Ok(changed) = result {
@@ -186,7 +185,6 @@ impl Inner {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn publish(
     inner: &Inner,
     engine: &Engine,
@@ -194,19 +192,18 @@ fn publish(
     project: &str,
     checkpoint: &mut Checkpoint,
     settings: &crate::settings::Settings,
-    force: bool,
     active: &dyn Fn() -> bool,
 ) -> Result<bool, Failure> {
     let now = inner.time.now();
     let registry = inner.settings.registry();
     let Some(harness) = registry.adapter_for(&row.harness) else {
-        return if force { Err(Failure::Read) } else { Ok(false) };
+        return Ok(false);
     };
     let Some(carry) = harness.carry() else {
-        return if force { Err(Failure::Read) } else { Ok(false) };
+        return Ok(false);
     };
     let Some(session) = row.conversation.as_deref() else {
-        return if force { Err(Failure::Read) } else { Ok(false) };
+        return Ok(false);
     };
     let asks = crate::kept_asks::carried(&crate::kept_asks::path(&inner.home), session);
     let asks_text = if asks.is_empty() {
@@ -229,7 +226,7 @@ fn publish(
             && checkpoint
                 .checked_at
                 .is_some_and(|at| now.saturating_sub(at) >= RUNNING_EVERY_MS));
-    if !force && (now < checkpoint.retry_at || (!due && !checkpoint.interrupted)) {
+    if now < checkpoint.retry_at || (!due && !checkpoint.interrupted) {
         return Ok(false);
     }
     let named = row
@@ -238,7 +235,7 @@ fn publish(
         .and_then(|name| settings.accounts.list.get(name));
     // A named account that disappeared must never fall back to another login.
     if row.harness_account.is_some() && named.is_none() {
-        return if force { Err(Failure::Read) } else { Ok(false) };
+        return Ok(false);
     }
     let vars = &crate::env::environment().vars;
     let account_dir = crate::account::harness_dir(
@@ -270,8 +267,7 @@ fn publish(
     let taken = carry
         .take_out(&ctx, &conversation)
         .map_err(|_| Failure::Read)?;
-    let idle_partial_only = !force
-        && !row.running
+    let idle_partial_only = !row.running
         && !checkpoint.interrupted
         && !ended
         && !turn_changed
@@ -288,7 +284,7 @@ fn publish(
         platform: Platform::current(),
     };
     let (mut candidate, _lease) = transfer_guarded(
-        engine, &row.token, project, &source, &taken, checkpoint, active,
+        engine, &row.token, project, &source, &taken, checkpoint, active, None,
     )?;
     candidate.checked_at = Some(now);
     candidate.last_turn = row.last_turn;
@@ -315,34 +311,87 @@ fn publish(
         .ok_or(Failure::Read)
 }
 
-pub(super) fn final_upload(
+/// A complete base, independent of the checkpoint of any standing copy.
+pub(super) fn for_move(
     inner: &Inner,
     engine: &Engine,
     row: &super::SessionRow,
-) -> Result<serde_json::Value, String> {
-    let (project, mut checkpoint) = engine
-        .conversation_checkpoint(&row.token)
-        .map_err(|e| e.to_string())?
-        .ok_or("The session is not synced here.")?;
-    publish(
-        inner,
+    identity: crate::project::ProjectIdentity,
+    worktree: Option<String>,
+    stream: crate::account_crypto::wire::Id,
+    active: &dyn Fn() -> bool,
+) -> Result<(serde_json::Value, crate::account_sync::moving::Details), String> {
+    let registry = inner.settings.registry();
+    let harness = registry.adapter_for(&row.harness).ok_or("Unknown agent.")?;
+    let carry = harness
+        .carry()
+        .ok_or("This agent cannot move its conversation.")?;
+    let session = row.conversation.as_deref().ok_or("Missing conversation.")?;
+    let settings = inner.settings.load().settings;
+    let named = row
+        .harness_account
+        .as_ref()
+        .map(|name| {
+            settings
+                .accounts
+                .list
+                .get(name)
+                .ok_or("Missing agent account.")
+        })
+        .transpose()?;
+    let vars = &crate::env::environment().vars;
+    let account_dir = crate::account::harness_dir(
+        harness.describe(),
+        &inner.home,
+        named.and_then(|a| a.directories.of(&row.harness)),
+        vars,
+    );
+    let ctx = CarryCtx {
+        account_dir: &account_dir,
+        state_dir: &crate::home::dir(&inner.home),
+        vars,
+    };
+    let folder = row.cwd.clone().unwrap_or_else(|| row.project.clone());
+    let conversation = carry
+        .conversation(&ctx, session, Path::new(&folder))
+        .map_err(|e| e.to_string())?;
+    let taken = carry
+        .take_out(&ctx, &conversation)
+        .map_err(|e| e.to_string())?;
+    let version = carry.version(&ctx).map_err(|e| e.to_string())?;
+    let origin = Origin {
+        project_root: row.project.clone(),
+        folder,
+        home: inner.home.to_string_lossy().into(),
+        platform: Platform::current(),
+    };
+    let (checkpoint, _lease) = transfer_guarded(
         engine,
-        row,
-        &project,
-        &mut checkpoint,
-        &inner.settings.load().settings,
-        true,
-        &|| true,
+        &row.token,
+        "",
+        "",
+        &taken,
+        &mut Checkpoint::default(),
+        active,
+        Some(stream),
     )
     .map_err(|_| "Could not upload the final conversation.")?;
-    let (_, checkpoint) = engine
-        .conversation_checkpoint(&row.token)
-        .map_err(|e| e.to_string())?
-        .ok_or("The session is no longer here.")?;
-    let stream = checkpoint.stream.ok_or("The conversation is missing.")?;
+    let details = crate::account_sync::moving::Details {
+        identity,
+        worktree,
+        harness: row.harness.clone(),
+        account: row.harness_account.clone(),
+        conversation,
+        version,
+        origin,
+        title: row.title.clone(),
+    };
     let head = crate::account_crypto::envelope::transcript_head(&stream, checkpoint.parts.clone());
     let hex: String = head.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(serde_json::json!({"id":stream,"head":hex,"seq":checkpoint.parts.last().map_or(0,|p|p.0)}))
+    Ok((
+        serde_json::json!({"id":stream,"head":hex,"seq":checkpoint.parts.last().map_or(0,|p|p.0)}),
+        details,
+    ))
 }
 
 #[derive(Debug)]
@@ -509,9 +558,19 @@ pub(super) fn transfer(
     taken: &TakenOut,
     previous: &mut Checkpoint,
 ) -> Result<(Checkpoint, Option<crate::account_sync::engine::StreamLease>), Failure> {
-    transfer_guarded(engine, token, project, source, taken, previous, &|| true)
+    transfer_guarded(
+        engine,
+        token,
+        project,
+        source,
+        taken,
+        previous,
+        &|| true,
+        None,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transfer_guarded(
     engine: &Engine,
     token: &str,
@@ -520,6 +579,7 @@ fn transfer_guarded(
     taken: &TakenOut,
     previous: &mut Checkpoint,
     active: &dyn Fn() -> bool,
+    temporary: Option<crate::account_crypto::wire::Id>,
 ) -> Result<(Checkpoint, Option<crate::account_sync::engine::StreamLease>), Failure> {
     if taken.entries.is_empty() || taken.entries.len() > MAX_ENTRIES {
         return Err(Failure::Read);
@@ -638,7 +698,7 @@ fn transfer_guarded(
         return Err(Failure::Read);
     }
     let stream = if base {
-        random_id()
+        temporary.unwrap_or_else(random_id)
     } else {
         previous.stream.ok_or(Failure::Read)?
     };
@@ -666,7 +726,7 @@ fn transfer_guarded(
         if !active() {
             return Err(Failure::Read);
         }
-        if !started {
+        if temporary.is_none() && !started {
             let mut attempt = previous.clone();
             attempt.interrupted = true;
             if !engine
@@ -680,10 +740,11 @@ fn transfer_guarded(
             started = true;
         }
         let seq = candidate.parts.last().map_or(1, |(seq, _)| seq + 1);
-        if !engine
-            .conversation_checkpoint(token)
-            .map_err(|_| Failure::Read)?
-            .is_some_and(|(p, _)| p == project)
+        if temporary.is_none()
+            && !engine
+                .conversation_checkpoint(token)
+                .map_err(|_| Failure::Read)?
+                .is_some_and(|(p, _)| p == project)
         {
             return Err(Failure::Read);
         }
@@ -700,7 +761,7 @@ fn transfer_guarded(
             &compressed,
         )
         .map_err(|failure| {
-            if !failure.touched_server && !committed_any {
+            if temporary.is_none() && !failure.touched_server && !committed_any {
                 previous.interrupted = original_interrupted;
                 let _ = engine.begin_conversation_upload(token, project, previous, None);
                 if base {

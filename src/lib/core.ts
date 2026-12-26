@@ -122,6 +122,7 @@ import {
   type PtySize,
   type PtySized,
   type RelayMachines,
+  type MachineChanges,
   type RemoteDaemon,
   type RemoteDirs,
   type RemoteState,
@@ -577,8 +578,8 @@ const tauriCore: Core = {
   },
   conductAnswer: (id, cwd, content, error) =>
     invoke<void>("conduct_answer", { id, cwd, content, error }),
-  conductAsking: (id, cwd, asking) =>
-    invoke<void>("conduct_asking", { id, cwd, asking }),
+  conductAsking: (id, cwd, asking, question, request, received) =>
+    invoke<import("./coreTypes").ConductClaim>("conduct_asking", { id, cwd, asking, question, request, received }),
   async onConductAsking(handler) {
     return listen<ConductAsking>("conduct_asking", (event) =>
       handler(event.payload),
@@ -690,12 +691,13 @@ const tauriCore: Core = {
   accountMachineRemove: (id) => invoke<AccountMachineRemoved>("account_machine_remove", { id }),
   accountMachineRename: (name, id) => invoke<AccountMachine[] | null>("account_machine_rename", { name, id: id ?? null }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
-  accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
+  accountSessionsHere: (rows, projects) => invoke<void>("account_sessions_here", { rows, projects }),
   notificationPresent: (project) => invoke<boolean | null>("notification_present", { project }),
   sessionsHeld: (host) => invoke("sessions_held", { host }),
   sessionsHeldResume: (project, token) => invoke("sessions_held_resume", { project, token }),
   sessionsHeldOpen: (project, token, open) => invoke("sessions_held_open", { project, token, open }),
   sessionsHeldSeen: (project, token, turn, requests) => invoke<void>("sessions_held_seen", { project, token, turn, requests }),
+  sessionsHeldUnread: (project, token) => invoke<void>("sessions_held_unread", { project, token }),
   sessionsHeldRead: (project, token, turn) => invoke<void>("sessions_held_read", { project, token, turn }),
   async onSessionsHeldUnread(handler) { return listen<{ token: string; host?: string }>("sessions_held_unread", (event) => handler(event.payload)); },
   async onSessionsHeldRead(handler) {
@@ -920,6 +922,8 @@ const tauriCore: Core = {
   cloneMakeKey: (path) => invoke("clone_repository", { path, request: { op: "makeKey" } }),
   onCloneProgress: (handler) => listen<CloneJob>("clone_progress", (event) => handler(event.payload)),
   remoteDirs: (host, path) => invoke<RemoteDirs>("remote_dirs", { host, path }),
+  machineLists: () => invoke("machine_lists"),
+  onMachineListsChanged: (handler) => listen<MachineChanges>("machine_lists_changed", (event) => handler(event.payload)),
   relayMachines: () => invoke<RelayMachines>("relay_machines"),
   relayLook: () => invoke<void>("relay_look"),
   relayOpen: (device) => invoke<{ host: string; version: string; canCreateProject: boolean }>("relay_open", { device }),
@@ -928,8 +932,8 @@ const tauriCore: Core = {
     return listen("relay_changed", () => handler());
   },
   hostingState: () => invoke<HostingState>("hosting_state"),
-  hostingSet: (open) => invoke<void>("hosting_set", { open }),
-  hostingKeepAwake: (on) => invoke<void>("hosting_keep_awake", { on }),
+  hostingSet: (open, owner) => invoke<void>("hosting_set", { open, owner }),
+  hostingKeepAwake: (on, owner) => invoke<void>("hosting_keep_awake", { on, owner }),
   hostingDisconnect: (device) => invoke<void>("hosting_disconnect", { device }),
   async onHostingChanged(handler) {
     return listen("hosting_changed", () => handler());
@@ -1498,6 +1502,7 @@ const detachedCore: Core = {
   async sessionsHeldResume() { throw new Error("not connected to Chord's core"); },
   async sessionsHeldOpen() { return null; },
   async sessionsHeldSeen() {},
+  async sessionsHeldUnread() {},
   async sessionsHeldRead() {},
   async onSessionsHeldUnread() { return () => {}; },
   async onSessionsHeldRead() {
@@ -1821,6 +1826,8 @@ const detachedCore: Core = {
   async remoteDirs() {
     throw new Error("no core to reach a machine with");
   },
+  async machineLists() { return { seq: 0, known: true, machines: [] }; },
+  async onMachineListsChanged() { return () => {}; },
   async relayMachines() {
     return { relay: { state: "signed_out" }, machines: [] };
   },

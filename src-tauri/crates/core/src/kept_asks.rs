@@ -84,6 +84,9 @@ struct Kept {
     /// there alone.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     went: BTreeMap<String, u64>,
+    /// Requests held locally for Undo, unavailable to the running agent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    away: BTreeMap<String, Vec<Entry>>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
@@ -218,6 +221,7 @@ fn edit(file: &Path, change: impl FnOnce(&mut Kept) -> bool) -> Result<(), Strin
     }
     kept.asks.retain(|_, entries| !entries.is_empty());
     kept.went.retain(|_, at| *at >= oldest);
+    kept.away.retain(|key, _| kept.went.contains_key(key));
     let text = serde_json::to_string_pretty(&kept).map_err(|e| e.to_string())?;
     write_own(file, &text)
 }
@@ -318,10 +322,23 @@ pub fn holds(file: &Path, conversation: &str) -> bool {
 /// open here takes no answer.
 pub fn went_elsewhere(file: &Path, conversation: &str) -> Result<(), String> {
     edit(file, |kept| {
-        kept.asks.remove(conversation);
+        if let Some(asks) = kept.asks.remove(conversation) {
+            kept.away.insert(conversation.to_string(), asks);
+        }
         kept.went
             .insert(conversation.to_string(), crate::integrated::now_millis());
         true
+    })
+}
+
+/// Undo reopens the requests on the original machine. A normal return
+/// takes its own fresh set through the offer instead.
+pub fn undo_departure(file: &Path, conversation: &str) -> Result<(), String> {
+    edit(file, |kept| {
+        if let Some(asks) = kept.away.remove(conversation) {
+            kept.asks.insert(conversation.to_string(), asks);
+        }
+        kept.went.remove(conversation).is_some()
     })
 }
 
@@ -773,6 +790,21 @@ mod tests {
         // None carried leaves none.
         take_in(&to, "c1", &[]).unwrap();
         assert!(!holds(&to, "c1"));
+    }
+
+    #[test]
+    fn undo_restores_only_the_requests_of_the_last_departure() {
+        let (_home, file) = scratch("kept-undo");
+        keep(&file, "c1", &question("q1")).unwrap();
+        went_elsewhere(&file, "c1").unwrap();
+        went_elsewhere(&file, "c1").unwrap();
+        assert!(!holds(&file, "c1"));
+        undo_departure(&file, "c1").unwrap();
+        assert!(holds_request(&file, "c1", "q1"));
+        went_elsewhere(&file, "c1").unwrap();
+        take_in(&file, "c1", &[]).unwrap();
+        undo_departure(&file, "c1").unwrap();
+        assert!(!holds(&file, "c1"));
     }
 
     #[test]

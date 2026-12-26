@@ -1,3 +1,4 @@
+import { projectPicker } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import { PROJECT, installFakeCore } from "./fake";
 
@@ -36,7 +37,8 @@ async function open(page: Page, machines: unknown[] = [HERE, MINI], relay: unkno
     }),
   );
   await page.keyboard.press("ControlOrMeta+,");
-  await page.getByTestId("settings-tab-chordAccount").click();
+  await page.getByTestId("settings-tab-machines").click();
+  await page.getByTestId("add-device").click();
   await expect(page.getByTestId("phone-row")).toBeVisible();
 }
 
@@ -107,14 +109,15 @@ test.describe("adding a phone", () => {
     await setMachines(page, [HERE, MINI, PIXEL]);
     await phone(page, { status: "added", device: "pixel" });
     await expect(page.getByTestId("phone-said")).toContainText("Pixel 9 is in your account");
-    await expect(page.getByTestId("machines-count")).toHaveText("2 machines, 1 phone");
-    await expect(page.getByTestId("machine-row").last()).toContainText("Pixel 9");
+    await expect(page.getByTestId("settings-heading")).toHaveText("Chord account");
 
     // This machine is closed to the others, and stays so unless asked.
     await expect(page.getByTestId("host-open-ask")).toContainText("The phone can open this machine once you let it.");
     await page.getByTestId("host-open-cancel").click();
     await expect(page.getByTestId("phone-said")).toHaveCount(0);
-    await expect(page.getByTestId("phone-start")).toBeVisible();
+    await page.getByTestId("settings-tab-machines").click();
+    await expect(page.getByTestId("machines-count")).toHaveText("2 machines, 1 phone");
+    await expect(page.getByTestId("machine-row").last()).toContainText("Pixel 9");
   });
 
   test("leaves it asking when the check of who is there is cancelled", async ({ page }) => {
@@ -149,6 +152,8 @@ test.describe("adding a phone", () => {
     await page.getByTestId("phone-not-me").click();
     await expect(page.getByTestId("phone-said")).toContainText("The phone was turned away");
     await page.getByTestId("phone-said-button").click();
+    await page.getByTestId("settings-tab-machines").click();
+    await page.getByTestId("add-device").click();
     await expect(page.getByTestId("phone-start")).toBeVisible();
   });
 
@@ -185,7 +190,7 @@ test.describe("adding a phone", () => {
     await open(page);
     await page.getByTestId("phone-start").click();
     const fits = () =>
-      page.getByTestId("chord-account-machines").evaluate((group) => group.scrollWidth <= group.clientWidth);
+      page.getByTestId("settings").evaluate((group) => group.scrollWidth <= group.clientWidth);
     await expect(page.getByTestId("phone-code")).toBeVisible();
     await expect(page.getByTestId("phone-code")).toContainText("Install Chord for Android: github.com/elva-labs/chord/releases.");
     const download = page.getByTestId("phone-download");
@@ -208,14 +213,14 @@ test.describe("the account's phones", () => {
     await expect(offer.getByRole("checkbox")).not.toBeChecked();
     await offer.getByRole("checkbox").check();
     await page.getByTestId("machine-remove-confirm").click();
-    await expect(page.getByTestId("machine-row")).toHaveCount(1);
+    await expect(page.getByTestId("machine-row")).toHaveCount(0);
     expect(await calls(page)).toEqual([
       ["machineRemove", "mini"],
       ["machineRemove", "pixel"],
     ]);
   });
 
-  test("are left out of Remote machines and the machine picker", async ({ page }) => {
+  test("appear in Your machines but stay out of the project picker", async ({ page }) => {
     const listed = (id: string, name: string, platform: string, state: string) => ({
       device: id, machine: `m-${id}`, name, platform, state, choosable: state === "online", chordVersion: "1.0.0", lastSeen: NOW,
     });
@@ -226,11 +231,22 @@ test.describe("the account's phones", () => {
     await page.getByTestId("settings-tab-machines").click();
     const tab = page.getByTestId("settings-machines");
     await expect(tab).toContainText("Mac mini");
-    await expect(tab).not.toContainText("Pixel 9");
+    await expect(tab).toContainText("Pixel 9");
     await page.keyboard.press("Escape");
-    await page.getByTestId("sessions-menu").click();
-    await page.getByTestId("open-remote").click();
+    await projectPicker(page);
     await expect(page.getByTestId("relay-machine")).toHaveCount(1);
     await expect(page.getByTestId("relay-machine")).toContainText("Mac mini");
   });
+});
+
+test("a phone can be renamed while the relay is off", async ({ page }) => {
+  await open(page, [HERE, PIXEL], { relay: { state: "off" }, machines: [] });
+  const row = page.locator('[data-testid="machine-row"][data-device="pixel"]');
+  await row.getByTestId("machine-row-rename").click();
+  const field = row.getByTestId("machine-name-field");
+  await field.fill("Pocket");
+  await field.press("Enter");
+  await expect(row).toContainText("Pocket");
+  await expect(row.getByTestId("machine-remove")).toBeVisible();
+  await expect(row.getByTestId("machine-update")).toHaveCount(0);
 });

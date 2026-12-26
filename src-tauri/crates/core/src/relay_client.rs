@@ -11,6 +11,7 @@
 //! to a headless machine is a client of its daemon's hub.
 
 mod hosting;
+pub mod watch;
 
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -33,6 +34,7 @@ pub use hosting::{Desktop, DESKTOP_UPDATES};
 /// What a desktop hosts with: the core and hub it serves, and the machine
 /// id its paths are named by.
 pub struct Hosting {
+    pub account: crate::account_crypto::wire::Id,
     pub served: Arc<Served>,
     pub machine: String,
 }
@@ -110,12 +112,8 @@ impl RelayClient {
     }
 
     /// The system is going to sleep: each machine attached is told, and
-    /// this waits up to `within` for that to go out. Nothing is said when
-    /// none is attached.
+    /// this waits up to `within` for that to go out. Watchers hear it too.
     pub fn going_to_sleep(&self, within: Duration) {
-        if self.0.attached_here().is_empty() {
-            return;
-        }
         let (done, wait) = mpsc::channel();
         self.0.tell(Event::Sleeping(done));
         let _ = wait.recv_timeout(within);

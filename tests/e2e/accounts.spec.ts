@@ -454,7 +454,9 @@ test.describe("a session started by a session under another account", () => {
     await expect(ask.getByTestId("conduct-account")).toHaveText(
       "Under the Work account, not the project's own.",
     );
-    await page.getByTestId("conduct-allow").click();
+    await ask.getByTestId("conduct-allow").hover();
+    await expect(ask).toContainText("under the Work account without asking again.");
+    await ask.getByTestId("conduct-allow").click();
     await expect(ask).toHaveCount(0);
 
     // The new session's agent is pointed at the same account's directory,

@@ -8,7 +8,7 @@
 //! machine to be tried again runs out. Connections are opened on threads
 //! of their own, since opening one waits on the network. A machine that
 //! failed is tried again after a wait that doubles, up to
-//! [`FOLLOW_BACKOFF`]; Try now tries it at once. A machine that is no longer
+//! four seconds; Try now tries it at once. A machine that is no longer
 //! online has its connection closed.
 //!
 //! A machine whose connection dropped is kept while it is tried again, so
@@ -36,9 +36,6 @@ use super::{list, Link, List};
 
 /// How often the synced records are read again.
 pub const RECORDS_EVERY: Duration = Duration::from_secs(60);
-
-/// A machine still answering discovery gets another attempt within four seconds.
-const FOLLOW_BACKOFF: Duration = Duration::from_secs(4);
 
 /// Upper bound for account listing retries.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
@@ -543,12 +540,13 @@ impl Inner {
                 } else {
                     0
                 };
+                let (pause, stage) = chord_link::relay_client::follow::retry(tries, stage);
                 slots.insert(
                     device,
                     Slot::Waiting {
-                        until: Instant::now() + wait_after(tries).min(FOLLOW_BACKOFF),
+                        until: Instant::now() + pause,
                         tries: tries + 1,
-                        stage: (stage * 2).min(Duration::from_secs(20)),
+                        stage,
                         kept,
                     },
                 );

@@ -1,5 +1,4 @@
-import { closeElsewhere, elsewhereFor, isHosted, projectShowing, unhost } from "$lib/elsewhere.svelte";
-import { setElsewhereFold } from "$lib/elsewhereFolds.svelte";
+import { closeElsewhere, isHosted, projectShowing, unhost } from "$lib/elsewhere.svelte";
 import { quickChats } from "$lib/quickChats.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { untrack } from "svelte";
@@ -49,6 +48,8 @@ const KEY = "chord.workspace";
 
 export const workspace = $state({
   open: [] as ProjectInfo[],
+  /** Explicit navigation may reveal the same session twice. */
+  reveal: null as { path: string } | null,
   offline: [] as string[],
   /** Projects whose machine was found away during this start. */
   away: [] as string[],
@@ -168,10 +169,14 @@ export function followedWorktree(): string | null {
  * `spike/main-truck`.
  */
 export function projectLabel(path: string): string {
+  return projectLabelIn(path, workspace.open);
+}
+
+export function projectLabelIn(path: string, scope: ProjectInfo[]): string {
   if (isChatsFolder(path)) return "Chats";
-  const project = workspace.open.find((candidate) => candidate.path === path);
+  const project = scope.find((candidate) => candidate.path === path);
   if (project === undefined) return lastSegment(path);
-  const others = workspace.open.filter(
+  const others = scope.filter(
     (candidate) => candidate.path !== path && candidate.name === project.name && !isHosted(candidate.path),
   );
   if (others.length === 0) return project.name;
@@ -408,12 +413,12 @@ export function goTo(key: string): boolean {
 /** A hosted session keeps its card under the project showing it. Cycling
     reveals the same row as a direct pick without changing project order. */
 export function revealPickedSession(session: Session, markUsed = true) {
+  workspace.reveal = { path: drawnIn(session) };
   const host = isHosted(session.project) ? projectShowing(session.token) : null;
   if (host === null) revealSession(session, markUsed);
   else {
     if (markUsed) touch(host);
     else foldProjects([host], false);
-    if (elsewhereFor(host).some(one => one.token === session.token)) setElsewhereFold(host, true);
   }
 }
 

@@ -70,8 +70,9 @@ its sessions, removes the service and signs the machine out.
 
 ## Opening a project there
 
-"Project on another machine", in the menu on the sessions pane's title
-row, lists the account's machines. Each shows its name from the device list,
+Pick a computer in the [sessions pane](reference/sessions.md#sessions-on-other-machines)
+and use + or the pane's menu to open a project, start one or clone a repository.
+The machine list shows each computer's name from the device list,
 its platform and where it stands: online, needing an update on either side,
 looking for it, asleep or offline with when it was last seen, or not letting others open it. An unheard machine is never listed as refusing. Discovery asks again after 1, 3, 7 and 15 seconds and ends after 31 seconds; unanswered machines then show offline. A host that reads a newly verified device certificate announces itself to that device. A
 machine is asleep once it said so on its way to sleep, until it is there
@@ -88,22 +89,18 @@ opens. Only a listed Mac, Windows or Linux computer may create projects.
 Where there is no machine to list, the dialog says why, with a way to the
 Chord account when this app is signed out.
 
-The account's phones are in neither this list nor the one in Settings, since a
-phone runs no sessions. They are listed in Settings › Chord account, where one
+Phones run no sessions and stay out of the picker. They appear in
+Settings › Your machines, where a phone
 is [added](reference/settings.md#adding-a-phone). The
 [Android preview](reference/phone.md) has installation and privacy details.
 [Phone image reads](reference/phone.md#images-in-earlier-messages) use
 session tokens and picture ids. The host gives conversation traffic
 priority over queued picture parts.
 
-Settings › Remote machines says at its head whether the relay is on for the
-account and, when it is not, why. Under it are the account's machines with
-where each stands, its Chord version, what runs there and what to do, as
-[versions](#versions) describes, those
-that do not let themselves be opened greyed with how to turn it on there, and
-a project here on a machine the account no longer lists. The last row opens
-the same dialog. Settings › Chord account says of each machine whether it can
-be opened, and removing one closes its relay connections at once.
+[Settings › Your machines](reference/settings.md#your-machines) shows the
+relay status, the account's devices, live session counts and what each
+[version](#versions) needs. It also lists projects on machines no longer in
+the account. Removing a machine closes its relay connections at once.
 
 The desktop reads whether the relay is on when the app starts, again after a
 sign-in and each time the dialog opens, and then asks the relay which machines
@@ -124,9 +121,9 @@ machine first signs in. A machine whose name is the same as this one's reads
 its row in Settings says it has this machine's name and that renaming it
 tells them apart.
 
-Any machine of the account can be renamed from Settings › Remote machines:
+Any machine of the account can be renamed from Settings › Your machines:
 another machine from its row in the list, which has Rename, and this machine
-from This machine at the foot of the page. Rename turns the name into a
+from the first group on the page. Rename turns the name into a
 field with the whole name chosen, so typing replaces it. Return keeps the
 name typed, as does a click away unless the field is empty or unchanged, and
 Escape leaves the name as it was. A name that is empty, longer than 63 bytes
@@ -136,8 +133,7 @@ such as a machine no longer in the account. Opening Rename on another row
 while a name is on its way leaves that name to finish on its own: where the
 account does not take it, the reason shows under that machine's name until
 its Rename is opened again or a later name for it is taken. A field whose
-row leaves the list, as every row does while the relay is not connected,
-closes and sends nothing, and stays closed when the row comes back. A field
+row leaves the list closes and sends nothing, and stays closed when the row comes back. A field
 whose row moves, as rows do when a machine comes online or goes to sleep,
 stays open with what is typed in it.
 The account keeps the name sealed with its keys, so only machines of the
@@ -180,12 +176,22 @@ key could only run it, when its daemon starts, on `sign-in`, `update` and
 
 ## Letting other machines open the desktop
 
-A desktop can be opened by the account's other machines too, once the person
-lets other machines open it, with the switch under This machine at the foot of
-Settings › Remote machines, which says first that the other machines can then
-run commands here. That is off until turned on, and kept for the machine alone
-in `~/.chord/remote/hosting.json`, outside the settings, so settings sync
-never carries it to another machine. While it is on and the app runs, the
+**Use this machine from my others** in Settings › Your machines lets
+your other machines and phones see sessions, start work and run commands
+here. When this desktop joins an account with another device, or a second
+device joins, Chord asks once. A desktop already signed in with other
+devices gets the same question. It appears above the composer or at the foot
+of the pane after three quiet seconds. It waits for menus, dialogs and other
+questions to close. Turn on allows access and Not now leaves it off. Closing
+the window without answering leaves the question for next time. A desktop already open to others skips the question. Adding a phone
+has its own [question](reference/settings.md#adding-a-phone).
+
+Access starts off for each account. Chord keeps the answer, access and the
+keep-awake choice for each account on this computer in
+`~/.chord/remote/hosting.json`. These choices do not sync. Signing out closes
+access. Signing back in to the same account restores its choices. Chord
+assigns an existing switch without an account to the account signed in when
+it first reads the switch. With no account signed in it stays closed. While it is on and the app runs, the
 desktop's connection to the relay says it may be opened, and any device of the
 account, a phone included, may open it on the same terms as a machine with no
 window. The relay takes one connection per device, so the desktop hosts on the
@@ -221,7 +227,8 @@ them again, and shutting a machine out for good is removing it from the
 account. When the app quits, each attached machine is told before the
 connection closes. When the system is going to sleep, each attached machine is
 told so it can show the desktop asleep rather than offline, until it is heard
-again; nothing is said when none is attached. macOS says so before it sleeps,
+again. A desktop watching the list also hears when the machine sleeps.
+macOS says so before it sleeps,
 Windows through a suspend notification, and Linux through logind, which the
 app holds back with a delay lock until the machines are told. A second
 setting, also off until turned on and kept in the same file, keeps the machine
@@ -230,12 +237,55 @@ macOS, the thread's execution state on Windows, and an idle inhibitor lock
 through `systemd-inhibit` on Linux where there is one. It is let go when the
 last machine leaves, and never stops a sleep the person asks for.
 
-Selecting a session under On other machines [opens its live
+Selecting a session on another machine [opens its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine).
 Like the phone, the desktop looks up the session by token in
 `sessions_held`. It follows the run by its id even when the machine's
 own window started it. Only an integrated session without a run needs
 `sessions_held_resume`.
+
+### Watching another computer
+
+While its window is open, a signed-in desktop follows the session list of
+each other computer in the account. The relay checks the device list,
+certificates and removals as it does when opening a project. Phones and
+this computer are left out. A computer can be connecting, online, asleep,
+offline with a last sighting, closed to others, or waiting for an update
+on either computer.
+
+Each snapshot and change says whether the account's list of computers
+is known. A confirmed sign-out counts as a known empty list. A cached
+list alone cannot confirm that a computer has left the account.
+
+An open host advertises list watching in its signed discovery message and
+confirms `watchHeld` in the greeting. A computer without support needs
+an update. The desktop never opens a regular client to get its list.
+Watching and opening a project share the relay connection. They have
+separate encrypted sessions and replay positions. A new greeting replaces
+only the same kind of session from that device.
+
+A watcher can ask for the list and ping the host. It hears only list
+changes, sleep and the end of the session. It does not appear among the
+attached devices, keep the host awake or count as someone reading a
+conversation. After an interruption it waits for a ping reply behind a
+complete replay or asks for the whole list again. It applies changes heard
+during that read to the answer in order. A wait it does not recognise
+still marks the session as needing the user.
+
+Only the signed discovery message says whether the host lets others open
+it. A host checking a removal can temporarily refuse a session. The
+desktop keeps the last list as out of date and retries with backoff.
+
+The desktop keeps the last lists in a private file under the user's home
+folder, for that account alone. The file holds at most 8 MiB in total.
+An oversized save discards the previous file. A restart can show these
+rows while the host is away. An empty list replaces the old one.
+Closing access clears the rows and projects. A successful account listing
+drops computers that left the account. The desktop groups writes over
+three seconds and saves pending changes on exit. Dropping a list updates
+the file immediately. Signing out, removal of this computer or a refused
+refresh token clears the file and ends all watches. A network failure
+during refresh leaves the lists in place.
 
 ### The sessions a machine holds
 
@@ -249,7 +299,9 @@ run while one is up, its model, the mode it runs in where that is known,
 whether it is unread, whether the user moved it into Earlier, whether
 its project stands under Inactive where a window knows, whether it runs in a
 terminal, and whether it waits on
-a question, a permission or nothing. One that waits also comes with a line of
+a question, a permission or nothing. A request of an unfamiliar kind
+counts like a question and its row says “Needs you” on desktop and phone.
+A request can also come with a line of
 at most 160 characters saying for what: the question, or what its agent wants
 to do with the command or file it names, worded as the ask card words it. As
 that line may hold a command or a path, it goes only over the encrypted
@@ -261,8 +313,13 @@ on the relay or by `phoneList` in its greeting. This includes older phone
 apps that omit the flag. The greeting skips the separate inventory of
 runs and terminals. The computer leaves
 chats out of the phone's list, updates and replay. A change to chats alone
-gives the phone an empty update with the same sequence number. Other
-computers receive the full update. The list includes
+gives the phone an empty update with the same sequence number. Desktop
+watchers receive the same changes without chats. Regular
+desktop clients receive the full update. A watcher also receives the
+projects, including open projects with no sessions. Each folder comes
+with its name, its Git identity where available and whether it is inactive.
+A row names its folder and includes the last line shown under its title
+when known. The list includes
 the fields for display, grouping and actions. For rows with `historyByToken`,
 the computer looks up the current conversation, folder and harness account
 when the phone reads history or images by `heldToken`. Older computers send
@@ -336,7 +393,9 @@ build from before it, and has none of this.
 
 A device can mark a held session unread with `sessions_held_unread`, naming its token. The machine tells its windows and followers the mark. With no window it keeps the mark in memory until a device reads the session or the machine ends. A machine that does not know the method needs an update before it can share unread marks.
 
-A desktop advertising `sessionHold` in its hello accepts `session_hold`
+A move requires `sessionTransfer` in the desktop hello and in each
+`session_hold` or `session_take_in` request. Without it the peer needs
+a newer Chord. A desktop with `sessionHold` accepts `session_hold`
 for a [move between machines](reference/sessions.md#holding-a-session-for-a-move).
 Each request names the session token, the destination device and the
 claim. Repeating it checks progress and renews the hold: `waiting` for the
@@ -351,8 +410,11 @@ A desktop advertising `sessionTakeIn` takes in a session [sent from
 another machine](reference/sessions.md#moving-a-session-to-another-machine).
 The sending desktop holds the session itself, for the device id the other
 one gives. `session_take_in` names the session token. Without a claim it
-answers that device id and what continuing the session there would run
-into. With the claim of the hold it starts the move, once for a claim, and
+answers that device id and any checks it can make. The checks for an
+offer include the canonical git remote in `remote`. The destination
+matches the open projects by git identity. An optional `folder` limits
+the search to that checkout, including one just cloned. With the claim
+of the hold it starts the move, once for a claim, and
 each further call says how far it is or how it ended, which is kept for ten
 minutes. It also takes another agent account to use, the warnings the user
 went on past, and a cancel. With `arrival` and the claim it answers only
@@ -425,10 +487,10 @@ can neither read a session nor open one. [Who may open a
 machine](#who-may-open-a-machine) has the terms.
 
 **The hub** stands between the daemon's core and its clients. Answers go only
-to the client that asked, under the id it gave. Every event goes to every
-client with a sequence number, and the latest events, up to 4 MB or ten
-minutes, are kept so that a client can be sent what came after a number it
-names. Each pty keeps its last megabyte of output with the running byte
+to the client that asked, under the id it gave. The hub numbers events and
+sends each to the clients that follow it. It keeps up to 4 MB or ten minutes
+of events to send a client what came after a number it names. Each pty
+keeps its last megabyte of output with the running byte
 offset; the client that started a pty hears it from the first byte, and
 `pty_attach` sends any other client the bytes from an offset, then the live
 ones. Nothing the hub sends waits on a client: each has a queue drained by a
@@ -516,6 +578,13 @@ has no record of a copy there. It does not search the disk.
   When a start reply is lost, the window looks for a new job at the
   chosen destination with the same normalized remote. A clone started
   elsewhere does not open a project here.
+
+When a session needs a checkout on another desktop, Chord uses these
+same operations with the project's git identity. It checks for a matching
+checkout under the last known clone parent on that computer, or its home
+folder. It checks access before cloning and leaves trust and changes of
+destination to the dialog. The move waits until the project opens and
+passes its folder as the receiving computer names it.
 
 Git checks out into a private staging folder beside the destination.
 It skips submodules and runs no checkout hooks. Git uses the user’s
@@ -873,7 +942,7 @@ and terminals say the same. The Asleep and Offline lines have a close button:
 a line closed stays away, in later runs of the app too, until the relay lists
 the machine as there again, and a later spell asleep or offline shows it anew.
 Its rows and its name beside the project stay as they were, and the machine
-can still be tried again from Settings › Remote machines. A machine the relay
+can still be tried again from Settings › Your machines. A machine the relay
 lists as there is tried and shown as any other. The moment the relay hears an asleep or offline machine
 again, its connection is tried at once rather than after the wait between
 tries.
@@ -995,7 +1064,7 @@ Closing a row that follows a run started elsewhere leaves the run going.
 A run this window started is its own, also when the machine's report of it
 arrives before the answer to the start, and closing its row stops it.
 
-Every event goes to every computer, and a request from any is taken. A session
+Each attached computer hears the events and can make requests. A session
 or shell started on one shows on the other, under each project it has open on
 that machine, as an ordinary row that is unread until opened; nothing opens a
 project by itself. What the other computer did is named where it shows: a

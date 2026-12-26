@@ -36,6 +36,7 @@ import {
   worktreeLine,
   type LeftTree,
 } from "$lib/orchestrator.svelte";
+import { resetStartAsk, startAsk } from "$lib/startAsk.svelte";
 import { conductor, resetConductor, treesMadeBy } from "$lib/conductor.svelte";
 import { linkFor } from "$lib/integrated.svelte";
 import {
@@ -148,6 +149,7 @@ const keys = (list: Session[]) => list.map((session) => session.key);
 beforeEach(() => {
   resetSessions();
   resetConductor();
+  resetStartAsk();
   resetWorkspace();
   fake.trees = {};
   fake.removed = [];
@@ -671,6 +673,12 @@ describe("the board for any session", () => {
       },
     ],
   };
+
+  it("keeps the board hidden when the project only has a standing answer", () => {
+    const session = live(A, "pty-1", "sid-1");
+    startAsk.answers = [{ from: A, to: B, account: null, bare: null }];
+    expect(boardOf(session)).toBeNull();
+  });
 
   it("is the session on screen once it has started some, wherever it runs", () => {
     const starter = live(A, "pty-1", "sid-1");

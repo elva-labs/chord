@@ -1018,6 +1018,39 @@ impl AccountHere {
         self.inner.overview()
     }
 
+    pub fn signed_in_id(&self) -> Option<Id> {
+        let slot = self.inner.slot();
+        let seen = slot.seen.as_ref()?;
+        let store = &self.inner.wiring.get()?.store;
+        (seen.tokens && !store.without_tokens(&seen.account)).then_some(seen.account)
+    }
+
+    /// The account allowed to host, excluding a revoked sign-in still shown in Settings.
+    pub fn hosting_id(&self) -> Option<Id> {
+        let (id, runner, ended) = {
+            let slot = self.inner.slot();
+            if slot.everywhere_here {
+                return None;
+            }
+            (
+                slot.seen.as_ref()?.account,
+                slot.runner.clone(),
+                slot.ended.clone(),
+            )
+        };
+        let stopped = ended.or_else(|| {
+            runner.and_then(|r| match r.status() {
+                Status::Stopped(error) => error,
+                _ => None,
+            })
+        });
+        (!matches!(
+            stopped,
+            Some(sync::Error::Api(account_api::Error::SignedOutEverywhere))
+        ))
+        .then_some(id)
+    }
+
     /// Where the machine stands with the account, as last read from the
     /// keychain. Asks nothing of the network.
     pub fn standing(&self) -> Standing {
@@ -1763,6 +1796,7 @@ impl Inner {
         // A move that cannot be taken back now is once this machine is
         // signed in to the account again.
         let moves = self.settle_moves();
+        self.delete_before_sign_out();
         let runner = {
             let mut slot = self.slot();
             slot.set_engine(None);

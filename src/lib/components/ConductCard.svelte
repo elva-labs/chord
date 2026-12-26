@@ -5,6 +5,10 @@
   import { agentByKey, allAgents, READS_ONLY_ABOUT } from "$lib/agents.svelte";
   import {
     accountWords,
+    conductOffers,
+    conductPlace,
+    conductTitle,
+    standingChoice,
     answerConduct,
     pickForPlugin,
     pluginPickOf,
@@ -67,24 +71,18 @@
     if (answerConduct(ask, choice)) onAnswered?.();
   }
 
+  let standing = $derived(standingChoice(ask));
   let choices = $derived<AskChoice[]>(
     ask.trust
       ? [
           { id: "trust", label: "Trust", testid: "conduct-trust", key: 1, primary: true, run: () => run("once") },
           { id: "no", label: "Don't trust", testid: "conduct-no", key: 2, run: () => run("no") },
         ]
-      : ask.round !== null
-      ? [
-          { id: "round-allow", label: "Allow one more", testid: "conduct-allow-round", key: 1, primary: true, run: () => run("once") },
-          { id: "round-stop", label: "Stop here", testid: "conduct-no", key: 2, run: () => run("no") },
-        ]
-      : [
-          { id: "once", label: "Allow once", testid: "conduct-once", key: 1, primary: true, run: () => run("once") },
-          ...(ask.once
-            ? []
-            : [{ id: "allow", label: "Allow its starts in this project", testid: "conduct-allow", key: 2, run: () => run("allow") }]),
-          { id: "no", label: "Don't allow", testid: "conduct-no", key: ask.once ? 2 : 3, run: () => run("no") },
-        ],
+      : conductOffers(ask).map(({ choice, label }, index) => {
+          const value = choice === "allowAlways" ? "allow" : choice === "deny" ? "no" : "once";
+          const id = ask.round ? (value === "once" ? "round-allow" : "round-stop") : value;
+          return { id, label, testid: ask.round ? (value === "once" ? "conduct-allow-round" : "conduct-no") : `conduct-${value}`, key: value === "no" && ask.standing ? 3 : index + 1, primary: index === 0, run: () => run(value) };
+        }),
   );
 
   /** What the pointed answer does. */
@@ -94,7 +92,7 @@
     if (at === "round-allow") return "Starts this one round. A round after it is asked about again.";
     if (at === "round-stop") return `Refuses the start, and ${who} is told to ask you how to go on.`;
     if (at === "once") return "Starts this one session. The next one is asked about again.";
-    if (at === "allow") return `Starts it, and ${who} starts sessions in this project without asking from now on.`;
+    if (at === "allow" && standing) return standing.hint;
     if (ask.plugin !== undefined) return "Starts nothing. The plugin hears nothing back.";
     return `Starts nothing, and ${who} is told you did not allow it.`;
   });
@@ -158,9 +156,7 @@
 >
   {#snippet what()}
     {#if ask.trust}<b><Plain text={who} /></b> wants to start a session{#if ask.project !== ask.trust.folder}{" in "}<Plain text={ask.project} />{/if}
-    {:else if ask.round !== null}<b><Plain text={who} /></b> wants another round of <Plain
-        text={ask.round.step}
-      />{:else}<b><Plain text={who} /></b> wants to start a session{/if}
+    {:else}<b><Plain text={who} /></b> <Plain text={conductTitle(ask)} />{/if}
   {/snippet}
   {#snippet fact()}
     {#if ask.trust}
@@ -224,8 +220,7 @@
   {#snippet means()}<Plain text={said} />{/snippet}
 </AskCard>
 
-{#snippet where()}{#if saysWhere}In <Plain text={ask.project} />{ask.worktree ? ", in a worktree of its own" : ""}.{:else if ask.worktree}In
-    a worktree of its own.{/if}{#if ask.named !== null}{" "}<span data-testid="conduct-account">{accountWords(ask.named)}</span
+{#snippet where()}<Plain text={conductPlace(ask)} />{#if ask.named !== null}{" "}<span data-testid="conduct-account">{accountWords(ask.named)}</span
     >{/if}{/snippet}
 
 {#snippet prompt()}<Plain text={ask.prompt} />{/snippet}

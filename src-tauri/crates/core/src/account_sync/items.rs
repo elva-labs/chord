@@ -245,11 +245,15 @@ pub fn items(kind: &Kind, here: &Here, ids: &Ids) -> Option<BTreeMap<String, Fie
             items.insert(MAIN.to_string(), item);
         }
         Shape::Accounts => {
+            let mut list = settings.accounts.list.clone();
+            for account in list.values_mut() {
+                account.extra.remove("startId");
+            }
             items.insert(
                 MAIN.to_string(),
                 Map::from_iter([(
                     "list".into(),
-                    serde_json::to_value(&settings.accounts.list).unwrap_or_default(),
+                    serde_json::to_value(list).unwrap_or_default(),
                 )]),
             );
         }
@@ -374,6 +378,7 @@ pub const SESSION_FIELDS: &[&str] = &[
     "last_exchanges",
     "stream",
     "transfer",
+    "movedSession",
     "carried",
     "moved",
     "asks",
@@ -609,6 +614,23 @@ pub fn lay_checked(
             };
             let mut accounts = serde_json::to_value(&settings.accounts).unwrap_or_default();
             accounts["list"] = list.clone();
+            // The account record carries no authority to name a local
+            // login. Keep its id only on entries left untouched.
+            if let Some(incoming) = accounts["list"].as_object_mut() {
+                for (name, value) in incoming {
+                    if let Some(fields) = value.as_object_mut() {
+                        fields.remove("startId");
+                    }
+                    if let Some(local) = settings.accounts.list.get(name) {
+                        let mut held = local.clone();
+                        if let Some(id) = held.extra.remove("startId") {
+                            if serde_json::to_value(held).is_ok_and(|v| v == *value) {
+                                value["startId"] = id;
+                            }
+                        }
+                    }
+                }
+            }
             change("accounts", accounts)
         }
         Shape::Hooks => {

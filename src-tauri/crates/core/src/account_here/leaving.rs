@@ -189,6 +189,7 @@ impl Inner {
         let account = self.account()?;
         let api = wiring.api()?;
         let moves = self.settle_moves();
+        self.delete_before_sign_out();
         self.stop_runner();
         drop(moves);
         let settled = match wiring.client.access_token() {

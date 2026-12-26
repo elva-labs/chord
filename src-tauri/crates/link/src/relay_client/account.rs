@@ -45,6 +45,9 @@ pub trait HostAccount: Send + Sync {
     fn relay(&self) -> Result<RelayConfig, Unready>;
     /// `GET /v1/devices`.
     fn devices(&self) -> Result<DeviceList, Unready>;
+    fn labels(&self, _list: &DeviceList) -> std::collections::HashMap<Id, String> {
+        Default::default()
+    }
     /// `GET /v1/devices/removals?after=<after>`.
     fn removals(&self, after: u32) -> Result<RemovalPage, Unready>;
     /// The devices this machine removed itself.
@@ -155,6 +158,28 @@ impl HostAccount for ClientAccount {
     fn devices(&self) -> Result<DeviceList, Unready> {
         let (_, api, _) = self.client.account_snapshot().map_err(api_unready)?;
         api.devices().map_err(api_unready)
+    }
+
+    fn labels(&self, list: &DeviceList) -> std::collections::HashMap<Id, String> {
+        let Ok(Some(record)) = self.client.store().load() else {
+            return Default::default();
+        };
+        let Some(keys) = record.epoch_keys() else {
+            return Default::default();
+        };
+        list.devices
+            .iter()
+            .filter_map(|d| {
+                let name = crate::account_crypto::envelope::open_label(
+                    keys,
+                    record.id(),
+                    &d.id,
+                    &d.label.0,
+                )
+                .ok()?;
+                Some((d.id, name))
+            })
+            .collect()
     }
 
     fn removals(&self, after: u32) -> Result<RemovalPage, Unready> {

@@ -273,7 +273,7 @@ impl Served {
     }
 
     /// Serves one client: reads its requests from `reader` until it ends,
-    /// and sends its answers and every event to `writer`. Hands back the
+    /// and sends its answers and subscribed events to `writer`. Hands back the
     /// client, still joined, or None where it said nothing.
     pub fn client(
         self: &Arc<Self>,
@@ -325,8 +325,10 @@ impl Served {
             return None;
         }
         let media = Arc::new(());
+        let watch = first.method == "hello" && first.params["watchHeld"] == true;
         let compact = first.method == "hello" && first.params["phoneList"] == true;
-        let phone_list = compact || device.is_some_and(crate::caller::RelayDevice::is_phone);
+        let phone_list =
+            watch || compact || device.is_some_and(crate::caller::RelayDevice::is_phone);
         let client = if first.method == "hello" {
             match self.greet(first, phone_list, writer, closer) {
                 Ok(client) => client,
@@ -352,7 +354,13 @@ impl Served {
             client
         };
         for mut request in requests {
-            if compact && request.method == "sessions_held" {
+            if watch {
+                match request.method.as_str() {
+                    "ping" => {}
+                    "sessions_held" => request.params = json!({"watchHeld":true}),
+                    _ => break,
+                }
+            } else if compact && request.method == "sessions_held" {
                 request.params = json!({"phoneList":true});
             }
             self.run(client, device, request, &media);
@@ -375,7 +383,8 @@ impl Served {
         closer: Option<Closer>,
     ) -> Result<ClientId, ClientId> {
         let params: HelloParams = serde_json::from_value(hello.params.clone()).unwrap_or_default();
-        if let Some(seconds) = params.idle_limit {
+        let watch = hello.params["watchHeld"] == true;
+        if let Some(seconds) = params.idle_limit.filter(|_| !watch) {
             let mut idle = self.idle.lock().expect("idle lock");
             *idle = (*idle).max(Duration::from_secs(seconds));
         }
@@ -393,12 +402,22 @@ impl Served {
                 );
                 return Err(self
                     .hub
-                    .join(writer, closer, None, Hello::default(), |_| line)
+                    .join(
+                        writer,
+                        closer,
+                        None,
+                        Hello {
+                            watch,
+                            ..Default::default()
+                        },
+                        |_| line,
+                    )
                     .0);
             }
         };
         if !self.daemon {
             if let Some(can) = answer["can"].as_array_mut() {
+                can.push(Value::String("sessionTransfer".into()));
                 can.push(Value::String("sessionHold".into()));
                 can.push(Value::String("sessionTakeIn".into()));
             }
@@ -408,7 +427,11 @@ impl Served {
             .resume
             .filter(|resume| resume.instance == self.instance)
             .map(|resume| resume.seq);
-        let after = wanted.or_else(|| self.fresh_start());
+        let after = if watch {
+            wanted
+        } else {
+            wanted.or_else(|| self.fresh_start())
+        };
         // Read before joining: the core is not called under the hub's lock.
         let running = if phone_list {
             Vec::new()
@@ -444,7 +467,8 @@ impl Served {
             Hello {
                 protocol,
                 who,
-                conducts: params.conducts,
+                conducts: !watch && params.conducts,
+                watch,
                 phone_list,
             },
             |joined| {
@@ -453,7 +477,9 @@ impl Served {
                 answer["instance"] = json!(instance);
                 answer["seq"] = json!(after.filter(|_| replayed).unwrap_or(joined.latest));
                 answer["resumed"] = json!(resumed);
-                answer["clients"] = json!(joined.clients);
+                if !watch {
+                    answer["clients"] = json!(joined.clients);
+                }
                 if let Some(machine) = &machine {
                     answer["machine"] = json!(machine);
                 }

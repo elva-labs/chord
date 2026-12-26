@@ -258,7 +258,7 @@ test("a machine closed to others says how to open it, and one too old what to up
   await shoot(page, "sessions-closed-update-offline");
   const closed = project(page, "chord").getByTestId("away-card");
   await expect(closed).toContainText(
-    "studio doesn't let other machines open it. To see all its sessions here, turn it on there: Settings › Remote machines › Let your other machines open this one.",
+    "studio doesn't let other machines open it. To see all its sessions here, turn it on there: Settings › Your machines › Use this machine from my others.",
   );
   await expect(closed.getByTestId("away-close")).toHaveCount(0);
   await expect(project(page, "demo").getByTestId("away-card")).toContainText(
@@ -683,3 +683,12 @@ for (const scheme of ["light", "dark"] as const) {
     await shoot(page, "only-old-" + scheme);
   });
 }
+
+test("an unfamiliar request stays visible without guessing its kind", async ({ page }) => {
+  const list = mockupList();
+  const relay = list.sessions.find(s => s.token === "relay")!;
+  relay.waits = "unknown";
+  relay.waitsFor = null;
+  await open(page, list);
+  await expect(rowNamed(page, "Bound the relay's frame queue").locator("em.asks")).toHaveText("Needs you");
+});

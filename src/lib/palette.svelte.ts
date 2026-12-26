@@ -12,7 +12,10 @@ import {
   selectedEntry,
   setView,
 } from "$lib/files.svelte";
-import { hostOf, openNewProject, openRemote } from "$lib/remote.svelte";
+import { ALL, activeAt, hostFor, machineGroups, needs, rowId } from "$lib/machineGroups";
+import { machineLists } from "$lib/machineLists.svelte";
+import { machineLabel, openListed, revealMachine } from "$lib/machineView.svelte";
+import { hostOf, openNewProject } from "$lib/remote.svelte";
 import {
   focusPane,
   layout,
@@ -158,7 +161,6 @@ export type CommandId =
   | "newOther"
   | "open"
   | "newProject"
-  | "remote"
   | "goBack"
   | "fork"
   | "preview"
@@ -192,7 +194,18 @@ export type PaletteItem =
       group: null;
     }
   | {
+      kind: "listed";
+      id: string;
+      label: string;
+      group: string;
+      machine: string;
+      project: string;
+      when: string;
+      waiting: boolean;
+    }
+  | {
       kind: "session";
+      machine?: string;
       id: string;
       label: string;
       /** Nothing names it yet, so its label is "New session". */
@@ -314,7 +327,13 @@ export const SESSIONS = "Sessions";
 export const CHATS = "Chats";
 export const PROJECTS = "Projects";
 
+interface ProjectScope {
+  paths: string[];
+  prepare: (path: string) => Promise<boolean>;
+}
+
 export const palette = $state({
+  scope: null as ProjectScope | null,
   open: false,
   mode: "goto" as Mode,
   query: "",
@@ -383,6 +402,7 @@ export const openPalette = openCommands;
     is not left to its removal. */
 export function closePalette() {
   if (!palette.open) return;
+  palette.scope = null;
   palette.open = false;
   returnFocus();
   if (reduced()) return;
@@ -393,6 +413,7 @@ export function closePalette() {
 /** Test seam. */
 export function resetPalette() {
   stopLeaving();
+  palette.scope = null;
   palette.open = false;
   palette.mode = "goto";
   palette.query = "";
@@ -479,7 +500,6 @@ const COMMAND_LABELS = {
   collapseFolders: "Collapse all folders",
   open: "Open project",
   newProject: "New project",
-  remote: "Project on another machine",
   setup: "Check setup",
   welcome: "Show welcome",
 };
@@ -629,6 +649,26 @@ export function readPastForGoTo() {
   void loadMissingHistories(workspace.open.map((project) => project.path));
 }
 
+const watched = $derived(machineGroups(ALL, machineLists.machines, [], new Set(), () => null));
+function watchedItems(query: string, now: number): PaletteItem[] {
+  const found: PaletteItem[] = [];
+  for (const { id, row, path, machine } of watched.listed.values()) {
+    const label = row.title || "New session";
+    const tag = machineLabel(machine);
+    const project = watched.byPath.get(path)!.project.name;
+    if (!matches([label, tag, project].join(" "), query)) continue;
+    found.push({ kind: "listed", id, label, machine: tag, group: SESSIONS, project,
+      waiting: needs(row), when: row.running ? "now" : since(activeAt(row), now) });
+  }
+  return found;
+}
+
+function changedAt(item: PaletteItem) {
+  if (item.kind === "session") return lastChanged(item.session);
+  if (item.kind === "listed") return activeAt(watched.listed.get(item.id)!.row);
+  return 0;
+}
+
 /** The sessions, the chats and the projects a query leaves, in that order,
     then the command for the file in the viewer when something is typed
     that it matches, first when the text is the start of its name: go to
@@ -637,8 +677,9 @@ export function goToItems(query: string): PaletteItem[] {
   const now = Date.now();
   const rows = sessions.all
     .filter(session => !isChat(session))
-    .sort((a, b) => lastChanged(b) - lastChanged(a))
     .flatMap((session): PaletteItem[] => {
+      const source = machineLists.machines.find(m => hostFor(m) === hostOf(session.project));
+      if (source && watched.listed.has(rowId(source, session))) return [];
       const owner = mainOrActive(session) ? null : rowStarter(session);
       const project = projectLabel(session.project);
       const name = rowName(session);
@@ -648,6 +689,7 @@ export function goToItems(query: string): PaletteItem[] {
       return [{
         kind: "session",
         id: `session:${session.key}`,
+        ...(source ? { machine: machineLabel(source) } : {}),
         label,
         unnamed: name === null,
         group: SESSIONS,
@@ -656,6 +698,8 @@ export function goToItems(query: string): PaletteItem[] {
         when: since(activeShown(session, now), now),
       }];
     });
+  rows.push(...watchedItems(query, now));
+  rows.sort((a, b) => changedAt(b) - changedAt(a));
   const earlier = pastItems(query, now);
   const talks = chatItems(query, now);
   const projects = projectsByUse()
@@ -676,7 +720,7 @@ export function goToItems(query: string): PaletteItem[] {
     view !== null &&
     shown.length > 0 &&
     view.label.toLowerCase().startsWith(query.trim().toLowerCase());
-  if (sessions.all.length === 0 && workspace.open.length === 0 && pastChats().length === 0) {
+  if (!rows.length && sessions.all.length === 0 && workspace.open.length === 0 && pastChats().length === 0) {
     const open: PaletteItem = {
       kind: "command",
       id: "command:open",
@@ -754,7 +798,6 @@ export function commandItems(query: string): PaletteItem[] {
     ...forgetCommands(),
     command("open", COMMAND_LABELS.open),
     command("newProject", COMMAND_LABELS.newProject),
-    command("remote", COMMAND_LABELS.remote),
     command("setup", COMMAND_LABELS.setup),
     command("welcome", COMMAND_LABELS.welcome),
   ];
@@ -991,7 +1034,7 @@ function runSections(
     by when they were last used. */
 function projectChoices(): PaletteItem[] {
   const group = "In which project";
-  const order = projectsByUse();
+  const order = palette.scope?.paths ?? projectsByUse();
   const here = onScreen();
   const paths =
     here !== null && order.includes(here)
@@ -1288,7 +1331,7 @@ export function paletteItems(): PaletteItem[] {
   if (palette.mode === "new") return stepItems(palette.query);
   return palette.mode === "goto"
     ? goToItems(palette.query)
-    : commandItems(palette.query);
+    : [...commandItems(palette.query), ...(palette.query.trim() && machineLists.machines.length ? goToItems(palette.query).filter(item => item.kind === "listed" || item.kind === "session") : [])];
 }
 
 /** Whether picking an item does anything: the jump with nothing waiting
@@ -1313,12 +1356,15 @@ export function pickable(item: PaletteItem): boolean {
     something. */
 export function startingId(): string | null {
   if (palette.query.trim() !== "") return null;
-  if (palette.mode === "goto")
-    return (
-      goToItems("").find(
-        (item) => item.kind === "session" && item.session.key !== sessions.active,
-      )?.id ?? null
-    );
+  if (palette.mode === "goto") {
+    const active = sessions.active === null ? null : byKey(sessions.active);
+    return goToItems("").find(item => {
+      if (item.kind === "session") return item.session.key !== sessions.active;
+      if (item.kind !== "listed") return false;
+      const listed = watched.listed.get(item.id)!;
+      return active?.project !== listed.path || active.token !== listed.row.token;
+    })?.id ?? null;
+  }
   if (palette.mode !== "new") return null;
   const project = projectOfSteps(palette.steps);
   if (palette.ready) return palette.as && project !== null ? asStart(project) : null;
@@ -1463,9 +1509,10 @@ function goOn(steps: Step[]): Outcome {
     one project open the project is known, and is not asked. The
     orchestrator folder is never the project, so a new session from one of
     its rows asks which. The palette opens on the step where it is shut. */
-export function beginNew(path: string | null): Outcome {
+export function beginNew(path: string | null, scope: ProjectScope | null = null): Outcome {
+  palette.scope = scope;
   if (!isReady()) return { type: "stay" };
-  const only = workspace.open.length === 1 ? workspace.open[0].path : null;
+  const only = !scope && workspace.open.length === 1 ? workspace.open[0].path : null;
   const project = (startsIn(path) ? path : null) ?? only;
   if (!palette.open) {
     palette.opened += 1;
@@ -1483,9 +1530,9 @@ export function beginNew(path: string | null): Outcome {
 
 /** The palette on a new session's step, from a button or a key outside it:
     the project's defaults when it is known, else which project. */
-export function openNew(path: string | null) {
+export function openNew(path: string | null, scope: ProjectScope | null = null) {
   void refreshHarnesses(path ?? undefined);
-  beginNew(path);
+  beginNew(path, scope);
 }
 
 /** Starts asking for a new chat: its defaults' line, which one Enter
@@ -1535,7 +1582,7 @@ export function stepBack() {
   }
   // A chat's folder is never asked for, so there is no question to go
   // back to.
-  const only = workspace.open.length === 1 || isChatsFolder(projectOfSteps(palette.steps));
+  const only = (palette.scope?.paths.length ?? workspace.open.length) === 1 || isChatsFolder(projectOfSteps(palette.steps));
   if (palette.steps.length > 0 && !only) {
     palette.steps = [];
     palette.ready = false;
@@ -1567,11 +1614,21 @@ function keyboardToSessions() {
 export function pickItem(item: PaletteItem, alone = false): Outcome {
   if (!pickable(item)) return { type: "stay" };
   switch (item.kind) {
+    case "listed":
+      return { type: "close", then: () => {
+        const listed = watched.listed.get(item.id);
+        if (!listed) return;
+        revealMachine(listed.path);
+        openListed(listed);
+      } };
     case "session":
       if (alone) return beginNew(item.session.project);
       return {
         type: "close",
-        then: () => void (goTo(item.session.key) && focusPane("agent")),
+        then: () => {
+          revealMachine(item.session.project);
+          if (goTo(item.session.key)) focusPane("agent");
+        },
       };
     case "past":
       if (alone) return beginChat();
@@ -1584,12 +1641,24 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
       return {
         type: "close",
         then: () => {
+          revealMachine(item.path);
           bringForward(item.path);
           if (sessions.active !== null) focusPane("agent");
           else void tick().then(keyboardToSessions);
         },
       };
     case "choice": {
+      if (!palette.ready && item.step.kind === "project" && palette.scope) {
+        const scope = palette.scope;
+        const step = item.step;
+        void scope.prepare(step.path).then(ok => {
+          if (ok && palette.scope === scope && !palette.steps.length) {
+            void refreshHarnesses(step.path);
+            answer([step]);
+          }
+        });
+        return { type: "stay" };
+      }
       if (!palette.ready) return answer([...palette.steps, item.step]);
       // Found from the defaults' line: the defaults with this one answer
       // changed.
@@ -1661,8 +1730,6 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
           return { type: "close", then: () => void pick() };
         case "newProject":
           return { type: "close", then: openNewProject };
-        case "remote":
-          return { type: "close", then: () => void openRemote() };
         case "preview":
           return { type: "close", then: () => setView("rendered") };
         case "source":

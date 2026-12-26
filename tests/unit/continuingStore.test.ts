@@ -235,26 +235,12 @@ describe("moving a session here", () => {
     expect(sessions.all).toHaveLength(2);
   });
 
-  it("goes on from the account's copy without a hold when its machine is asleep", async () => {
+  it("requires a reachable machine even with an account copy", async () => {
     reachable("asleep");
-    await moveHere("t1");
+    expect(await moveHere("t1")).toBeNull();
+    expect(move()).toMatchObject({ phase: "failed", text: expect.stringContaining("awake") });
     expect(fake.sessionHold).not.toHaveBeenCalled();
-    expect(fake.accountContinue.mock.calls[0][0].claim).toBeUndefined();
-  });
-
-  it("asks before going on from a copy cut off in a turn, unless its line said so", async () => {
-    reachable("asleep");
-    const cut: ContinueCheckLine = { kind: "cutOff", at: null, workAt: null, level: "warn", text: "Cut off.", id: "cut" };
-    fake.accountContinueChecks.mockResolvedValue(checks([cut]));
-    const going = moveHere("t1");
-    await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
-    answerMove("t1", "cancel");
-    expect(await going).toBeNull();
-    expect(move()).toBeUndefined();
-
-    expect(await moveHere("t1", true)).not.toBeNull();
-    expect(fake.accountContinue.mock.calls[0][0].warnings).toContain("cut");
-    fake.accountContinueChecks.mockResolvedValue(checks());
+    expect(fake.accountContinue).not.toHaveBeenCalled();
   });
 
   it("waits for the turn there while the session can still be written to, until Move now", async () => {

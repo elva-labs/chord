@@ -1019,3 +1019,48 @@ fn a_message_not_sent_is_told_also_while_the_user_is_at_the_machine() {
     host.flush().unwrap();
     assert_eq!(count(&host), 1);
 }
+
+#[test]
+fn conduct_waits_are_permissions_in_the_callers_conversation_until_closed() {
+    let (home, host, clock) = setup();
+    host.start("agent", "work", "/project", None, Some("lead"), None, false);
+    let line = "Claude wants to start a session in chord under Work";
+    let put = |id| host.conduct("agent", "work", id, line).unwrap();
+    put("conduct-old");
+    assert_eq!(count(&host), 0);
+    phones(&host, json!([{"on":true,"conductQuestions":true}]));
+    host.report_open("work", "screen".into(), true).unwrap();
+    put("conduct-seen");
+    host.seen("work", None, &["conduct-seen".into()]).unwrap();
+    put("conduct-gone");
+    host.resolve("work", Some("conduct-gone")).unwrap();
+    put("conduct-open");
+    put("conduct-open");
+    host.integrated(
+        "agent",
+        &Event::TurnEnded {
+            outcome: crate::integrated::Outcome::Done,
+            error: None,
+            total_cost_usd: None,
+            duration_ms: None,
+            usage: None,
+            activity: None,
+        },
+    )
+    .unwrap();
+    clock.fetch_add(5000, Ordering::SeqCst);
+    host.flush().unwrap();
+    assert_eq!(count(&host), 1);
+    drain(&host, |op| {
+        let body = open(&host, &create(op));
+        assert_eq!(body.kind, NotificationKind::Permission);
+        assert_eq!(body.text.as_deref(), Some(line));
+        assert_eq!(body.session, "work");
+        assert_eq!(body.conversation, None);
+        assert_eq!(body.request.as_deref(), Some("conduct-open"));
+        Answer::Ok
+    });
+    drop(host);
+    let host = configured(home.path(), &clock);
+    assert_eq!(host.unseen("work").unwrap()["requests"], json!([]));
+}

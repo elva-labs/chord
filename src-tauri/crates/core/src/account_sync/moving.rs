@@ -14,7 +14,7 @@
 //! left, and the moved session is listed on its own.
 //!
 //! A machine that froze its session offers it in the record, as `transfer`.
-//! A claim takes the offer along, whoever it was made for, and names it in
+//! Its destination must present the exact offer. The claim names it in
 //! `carried`, so that the machine that made it knows whether its queued
 //! messages went with the session. The offer can only be withdrawn by the
 //! same conditional write a claim makes, so one of the two happens.
@@ -66,13 +66,25 @@ pub struct Carrying {
     pub offer: Option<Transfer>,
 }
 
-/// A single invitation to take the frozen session, made for the device it
-/// names. Another machine can claim the home in its place, and takes along
-/// what the offer carries. The work record can change independently of the
-/// session.
+/// Placement metadata lives only inside the outstanding offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Details {
+    pub identity: crate::project::ProjectIdentity,
+    pub harness: String,
+    pub account: Option<String>,
+    pub conversation: Conversation,
+    pub version: Version,
+    pub origin: Origin,
+    pub title: Option<String>,
+    pub worktree: Option<String>,
+}
+
+/// A single invitation to the device the source held the session for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transfer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Details>,
     pub id: String,
     /// The machine that made it. An offer stands only while that machine
     /// is the home: a version that knows no offers leaves it in the record
@@ -87,6 +99,12 @@ pub struct Transfer {
     pub asks: Vec<Value>,
 }
 
+pub(crate) enum RequestSource {
+    Record,
+    Undo,
+    Offer,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Change<'a> {
     Offer(&'a Transfer),
@@ -95,6 +113,8 @@ pub(crate) enum Change<'a> {
     Release,
     /// Only reads whether this machine is still the home.
     Inspect,
+    /// A legacy placement may have been accepted under a previous login.
+    Recover,
     Take(Option<Taking<'a>>, Option<&'a Took>),
     /// Makes the machine this one claimed the session from its home again,
     /// for a move that is undone. What it holds is run just before each
@@ -179,6 +199,7 @@ pub struct MovedAway {
     /// that went on again from another machine took nothing from here.
     pub ours: bool,
     pub took: Option<Took>,
+    pub temporary: bool,
     /// The work snapshot its new home published, when its `work` record is
     /// that machine's.
     pub there: Option<crate::work_snapshot::WorkSnapshot>,
@@ -225,27 +246,51 @@ impl Engine {
         let Some(home) = text("home").and_then(|home| home.parse::<Id>().ok()) else {
             return Ok(None);
         };
-        if home == device || !project_syncs(&state, &ids, &project) {
+        let offer = standing_offer(&item, &home.to_string());
+        let details = offer.as_ref().and_then(|o| o.details.as_ref());
+        if home == device
+            || (details.is_none()
+                && !item.contains_key("movedSession")
+                && !project_syncs(&state, &ids, &project))
+        {
             return Ok(None);
         }
         let read = |field: &str| item.get(field).filter(|value| !value.is_null()).cloned();
-        let stream = read("stream")
-            .and_then(|value| serde_json::from_value::<PublishedStream>(value).ok())
-            .and_then(|published| {
-                let valid = published.head.len() == 64
-                    && published
-                        .head
-                        .bytes()
-                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-                if !valid {
-                    return None;
-                }
-                Some(StreamHead {
-                    id: published.id.parse().ok()?,
-                    head: published.head,
-                    seq: published.seq,
-                })
-            });
+        let stream = if details.is_some() {
+            offer.as_ref().map(|o| o.stream.clone())
+        } else {
+            read("stream")
+        }
+        .and_then(|value| serde_json::from_value::<PublishedStream>(value).ok())
+        .and_then(|published| {
+            let valid = published.head.len() == 64
+                && published
+                    .head
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            if !valid {
+                return None;
+            }
+            Some(StreamHead {
+                id: published.id.parse().ok()?,
+                head: published.head,
+                seq: published.seq,
+            })
+        });
+        if let Some(details) = details {
+            return Ok(Some(Carrying {
+                token: token.to_string(),
+                project: projects::id_for(&state, &ids, &details.identity),
+                harness: Some(details.harness.clone()),
+                harness_account: details.account.clone(),
+                conversation: Some(details.conversation.clone()),
+                version: Some(details.version.clone()),
+                origin: Some(details.origin.clone()),
+                stream,
+                home,
+                offer,
+            }));
+        }
         Ok(Some(Carrying {
             token: token.to_string(),
             project: projects::id_now(&state, &ids, &project),
@@ -258,6 +303,27 @@ impl Engine {
             home,
             offer: standing_offer(&item, &home.to_string()),
         }))
+    }
+
+    /// A live claim carries its own requests. An undo restores the ones
+    /// on disk. Only older records carry requests outside the offer.
+    pub(crate) fn request_source(&self, token: &str) -> Result<RequestSource, Error> {
+        let id = self.ids()?.id(&kinds::SESSION, token);
+        let state = self.folder.peek()?;
+        let Some(mirror) = state.mirror(kinds::SESSION.kind, &id) else {
+            return Ok(RequestSource::Record);
+        };
+        let fields = &mirror.body.fields;
+        Ok(if !fields.contains_key("movedSession") {
+            RequestSource::Record
+        } else if fields
+            .get("moved")
+            .is_some_and(|entry| entry.value.is_null())
+        {
+            RequestSource::Undo
+        } else {
+            RequestSource::Offer
+        })
     }
 
     /// The requests the session `token`'s record carries as waiting on the
@@ -285,12 +351,14 @@ impl Engine {
     /// Makes this machine the home of the session `token`, on the version
     /// of its record whose home is still `from`, and writes it to the
     /// account at once.
+    #[cfg(test)]
     pub fn claim_home(&self, token: &str, from: Id, now: u64) -> Result<Claim, Error> {
         self.claim_home_with(token, from, None, now)
     }
 
     /// Claims the home as [`Engine::claim_home`] does, writing into `moved`
     /// the work this machine took.
+    #[cfg(test)]
     pub fn claim_home_with(
         &self,
         token: &str,
@@ -314,6 +382,89 @@ impl Engine {
             .is_some_and(|claims| claims.iter().any(|held| held == claim)))
     }
 
+    /// Establish a home before freezing. A lost create cannot leave an
+    /// invitation in flight. A conflicting create must be read back.
+    pub(crate) fn prepare_move(
+        &self,
+        token: &str,
+        project: Option<&str>,
+        now: u64,
+    ) -> Result<(), Error> {
+        let device = self.this_device()?;
+        let kind = &kinds::SESSION;
+        if !is_valid_record_id(token) || !switched_on(&*self.folder.peek()?, kind.part) {
+            return Err(Error::Settings(
+                "Turn on Sessions in the account first.".into(),
+            ));
+        }
+        let home = self.change_home(token, device, Change::Inspect, now)?;
+        if home == Claim::Claimed {
+            return Ok(());
+        }
+        if home == Claim::Gone {
+            let Some(project) = project else {
+                return Ok(());
+            };
+            let id = self.ids()?.id(kind, token);
+            // The project may have stopped syncing on this machine.
+            // Recreate only over its own confirmed tombstone.
+            let previous = self
+                .folder
+                .peek()?
+                .mirror(kind.kind, &id)
+                .filter(|mirror| mirror.gone)
+                .map_or(0, |mirror| mirror.version);
+            let mut body = super::body::Body::default();
+            {
+                let mut locked = self.folder.lock()?;
+                for (field, value) in [
+                    ("token", Value::from(token)),
+                    ("project", Value::from(project)),
+                    ("home", Value::from(device.to_string())),
+                    ("movedSession", Value::Bool(true)),
+                    (
+                        "state",
+                        serde_json::json!({"state":"idle","device":device.to_string(),"at":now}),
+                    ),
+                ] {
+                    let stamp = locked.state.clock.stamp_over(None, now);
+                    body.set(field, super::body::Entry::new(value, stamp, device));
+                }
+                locked.save()?;
+            }
+            let account = self.account_id();
+            let place = RecordPlace {
+                account: &account,
+                kind: kind.kind,
+                id: &id,
+                version: previous
+                    .checked_add(1)
+                    .ok_or(Error::KeepsChanging(kind.kind))?,
+                schema: SCHEMA,
+            };
+            let sealed = seal_record(&self.keys_for_writing()?, &place, &body.to_json())
+                .map_err(|error| Error::Seal(error.to_string()))?;
+            let put = PutRecord {
+                if_version: previous,
+                schema: SCHEMA,
+                body: sealed.into(),
+                deleted: false,
+            };
+            match self.api().put_record(kind.kind, &id, &put) {
+                Ok(_) | Err(account_api::Error::Conflict { .. }) => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if home != Claim::Gone
+            || self.change_home(token, device, Change::Inspect, now)? != Claim::Claimed
+        {
+            return Err(Error::Settings(
+                "This machine cannot confirm it has the session.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Changes who is the home of the session `token`, or what is offered
     /// of it, in one conditional write. `from` is the home a claim takes
     /// over from, for a machine releasing its own session the device id it
@@ -332,7 +483,7 @@ impl Engine {
         let device = self.this_device()?;
         let id = ids.id(&kinds::SESSION, token);
         let kind = &kinds::SESSION;
-        let ours = matches!(change, Change::Release | Change::Inspect);
+        let ours = matches!(change, Change::Release | Change::Inspect | Change::Recover);
         for _ in 0..ATTEMPTS {
             self.go_on()?;
             match self.api().record(kind.kind, &id) {
@@ -370,8 +521,8 @@ impl Engine {
                 let Some(item) = items::winning(kind, &id, &mirror.body, &ids) else {
                     return Ok(Claim::Unread);
                 };
-                // Only a new offer or claim needs the project to sync. One
-                // that was made is answered, and withdrawn, without.
+                // Standing copies have project settings. An offer carrying
+                // its own placement details stands independently.
                 let project = item.get("project").and_then(Value::as_str).unwrap_or("");
                 let syncs = project_syncs(&locked.state, &ids, project);
                 let home = item
@@ -399,17 +550,28 @@ impl Engine {
                         if home != device {
                             return Ok(Claim::Moved(home));
                         }
-                        if !matches_heads(ticket)
+                        if (ticket.details.is_none() && !matches_heads(ticket))
                             || ticket.from != device.to_string()
                             || ticket.target == device.to_string()
                             || ticket.target.parse::<Id>().is_err()
                         {
                             return Ok(Claim::Changed);
                         }
-                        if !syncs {
+                        if ticket.details.is_some() {
+                            fields.insert("movedSession".into(), Value::Bool(true));
+                        } else if !syncs {
                             return Ok(Claim::Unread);
                         }
                         fields.insert("transfer".into(), serde_json::json!(ticket));
+                    }
+                    Change::Recover => {
+                        return Ok(
+                            if home == device || locked.state.earlier_devices.contains(&home) {
+                                Claim::Claimed
+                            } else {
+                                Claim::Moved(home)
+                            },
+                        );
                     }
                     Change::Release | Change::Inspect => {
                         if home != device && home != from {
@@ -471,8 +633,13 @@ impl Engine {
                         }
                         if let Some(Taking { offer, found }) = taking {
                             if held != Some(&serde_json::json!(offer))
-                                || !found
-                                    && (offer.target != device.to_string() || !matches_heads(offer))
+                                || if offer.details.is_some() {
+                                    found || offer.target != device.to_string()
+                                } else {
+                                    !found
+                                        && (offer.target != device.to_string()
+                                            || !matches_heads(offer))
+                                }
                             {
                                 return Ok(Claim::Changed);
                             }
@@ -483,7 +650,9 @@ impl Engine {
                         } else if standing_offer(&item, &home.to_string()).is_some() {
                             return Ok(Claim::Changed);
                         }
-                        if !syncs {
+                        if taking.is_none_or(|t| t.offer.details.is_none())
+                            && (!syncs || item.contains_key("movedSession"))
+                        {
                             return Ok(Claim::Unread);
                         }
                         if held.is_some() {
@@ -498,7 +667,13 @@ impl Engine {
                         );
                         let mut moved = serde_json::json!({ "at": now, "from": from.to_string(), "to": device.to_string() });
                         if let Some(took) = took {
-                            moved["took"] = serde_json::to_value(took).unwrap_or(Value::Null);
+                            // A temporary snapshot leaves only the Git comparison keys.
+                            let mut receipt = took.clone();
+                            if taking.is_some_and(|t| t.offer.details.is_some()) {
+                                receipt.stream = None;
+                                receipt.stream_head = None;
+                            }
+                            moved["took"] = serde_json::to_value(receipt).unwrap_or(Value::Null);
                         }
                         fields.insert("moved".into(), moved);
                         // The session that started it stays on the machine it left.
@@ -663,7 +838,9 @@ impl Engine {
             else {
                 continue;
             };
-            let Some(project) = text("project").filter(|p| project_syncs(&state, &ids, p)) else {
+            let Some(project) = text("project")
+                .filter(|p| item.contains_key("movedSession") || project_syncs(&state, &ids, p))
+            else {
                 continue;
             };
             let Some(home) = text("home").and_then(|home| home.parse::<Id>().ok()) else {
@@ -726,6 +903,7 @@ impl Engine {
                 at,
                 ours,
                 took,
+                temporary: item.contains_key("movedSession"),
                 there,
                 branch,
             });

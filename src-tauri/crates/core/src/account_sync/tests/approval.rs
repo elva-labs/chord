@@ -436,6 +436,33 @@ fn with_four_machines_a_second_pull_sees_an_agent_pushed_just_before() {
 }
 
 #[test]
+fn start_answers_and_their_login_ids_stay_on_the_conductor() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    let id = uuid::Uuid::new_v4().to_string();
+    a.set(json!({"accounts":{"list":{"Work":{"directories":{"codex":"~/.work"}}}}}));
+    a.send(
+        json!({"startEdit":{"allow":{"name":"Work","answer":{
+            "from":"/one","to":"chord://host/two","account":id,"bare":null
+        }}}}),
+        T0 + 100,
+    );
+    assert_eq!(a.settings().start_answers.len(), 1);
+    b.engine.pull(T0 + 6000).unwrap();
+    let waiting = b.engine.waiting().unwrap();
+    let item = waiting
+        .iter()
+        .find(|item| item.kind == "harness-accounts")
+        .unwrap();
+    b.engine
+        .approve(item.kind, &item.id, &item.digest, T0 + 6001)
+        .unwrap();
+    let remote = b.settings();
+    assert!(!remote.accounts.list["Work"].extra.contains_key("startId"));
+    assert!(remote.start_answers.is_empty());
+}
+
+#[test]
 fn shared_harness_logins_keep_equal_directories_and_wait_for_approval() {
     let world = World::new();
     let (a, b) = two(&world);

@@ -163,7 +163,7 @@ describe("opening a session on its machine", () => {
       kind: "closed",
       name: "Studio",
       line: "Studio is not open to your other machines.",
-      tip: "To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.",
+      tip: "To open it from here, turn it on there: Settings › Your machines › Use this machine from my others.",
     });
   });
 

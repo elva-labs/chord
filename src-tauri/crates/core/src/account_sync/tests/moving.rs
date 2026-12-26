@@ -361,6 +361,7 @@ fn offer(a: &Machine, b: &Machine) -> crate::account_sync::moving::Transfer {
     b.engine.pull(T0 + 9000).unwrap();
     let stream = b.engine.carrying(TOKEN).unwrap().unwrap().stream.unwrap();
     let ticket = Transfer {
+        details: None,
         id: uuid::Uuid::new_v4().to_string(),
         from: a.engine.this_device().unwrap().to_string(),
         target: b.engine.this_device().unwrap().to_string(),

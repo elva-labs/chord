@@ -10,9 +10,7 @@ import { PROJECT, installFakeCore, startNew } from "./fake";
  * the section is read off the pane afterwards.
  */
 
-/** A second open project. A session starting one there is asked once, and
-    is then allowed to start more in it; a start in its own project is not
-    asked about and is allowed nothing. */
+/** A second open project. Starts there need their own answer. */
 const OTHER = "/home/ada/dev/other";
 
 const AGENT = "section[data-pane='agent']";
@@ -377,7 +375,7 @@ test.describe("the board for any session", () => {
       .toBe("run the unit tests");
   });
 
-  test("stops them all only once asked, and takes back what it was allowed", async ({ page }) => {
+  test("hides the board after stopping all sessions even with a project answer", async ({ page }) => {
     await begin(page);
     await startElsewhere(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
     await startElsewhere(page, { prompt: "Bump the client", name: "Bump the client" });
@@ -394,12 +392,24 @@ test.describe("the board for any session", () => {
     await page.getByTestId("board-stop-all").click();
     await page.getByTestId("board-stop-all-ask-confirm").click();
     await expect(boardRows(page)).toHaveCount(0);
-    // The starter is still there and on screen. The section stays while it
-    // may start more without being asked, so that can be taken back.
-    await expect(page.getByTestId("board-empty")).toHaveText("None open now.");
-    await expect(page.getByTestId("board-stop-all")).toHaveCount(0);
-    await page.getByTestId("board-revoke").click();
     await expect(section(page)).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-sessions").click();
+    await expect(page.getByTestId("start-answer")).toContainText("Allowed without asking · Default account");
+  });
+
+  test("removes the project answer while the started session keeps the board open", async ({ page }) => {
+    await begin(page);
+    await startElsewhere(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await toStarter(page);
+    await expect(page.getByTestId("board-allowed")).toContainText("Starts allowed from demo in");
+    await page.getByTestId("board-revoke").click();
+    await expect(page.getByTestId("board-allowed")).toHaveCount(0);
+    await expect(boardRows(page)).toHaveCount(1);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-sessions").click();
+    await expect(page.getByTestId("ask-start-outside")).toBeVisible();
+    await expect(page.getByTestId("start-answer")).toHaveCount(0);
   });
 
   test("cleans up only the worktrees its own starts made, once asked", async ({ page }) => {

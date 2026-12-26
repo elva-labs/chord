@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
-import type { CloneJob, CloneSource, SessionHereRow } from "../../src/lib/core";
+import type { CloneJob, CloneSource, MachineChanges, MachineList, SessionHereRow, StartAnswer, StartEdit, StoredAccount } from "../../src/lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import { installNoopCore } from "./noopCore";
 
@@ -529,6 +529,16 @@ export async function installFakeCore(
         const put = localStorage.getItem("fake.relay");
         return put === null ? relayOfOpen() : JSON.parse(put);
       };
+      let listSeq = 0;
+      function changeMark(project: string, token: string, unread: boolean, turn: number | null = null) {
+        const machines = machineLists();
+        const host = hostFromProject(project);
+        const row = machines.find(m => host === 'chord://' + m.machine)?.rows.find(r => r.token === token);
+        if (!row || (turn !== null && (row.lastTurn ?? 0) > turn)) return;
+        row.unread = unread;
+        (window as unknown as { __setMachineLists?: (next: MachineList[]) => void }).__setMachineLists?.(machines);
+      }
+      const machineLists = (): MachineList[] => JSON.parse(localStorage.getItem("fake.machineLists") ?? "[]");
       const remoteState = () =>
         (window as unknown as { __remoteState?: (state: unknown) => void }).__remoteState;
       // The machines away, as `fake.remoteStates` holds them across a
@@ -1376,8 +1386,12 @@ export async function installFakeCore(
         answered: new Map(),
         handlers: new Set(),
         set(overview) {
+          const before = heldAccount.overview;
           heldAccount.seq += 1;
           heldAccount.overview = { ...overview, seq: heldAccount.seq };
+          if (before.login !== overview.login || before.signedIn !== overview.signedIn || before.signedOutEverywhere !== overview.signedOutEverywhere) {
+            (window as unknown as { __hostingHeard?: () => void }).__hostingHeard?.();
+          }
           for (const handler of heldAccount.handlers) handler(heldAccount.overview);
         },
         key: {
@@ -2569,9 +2583,10 @@ export async function installFakeCore(
         // A question this window puts up for a call it carries out, told
         // to the other computers, kept for the test; and theirs, pushed by
         // the test through `__conductAsking`.
-        conductAsking: async (id: string, cwd: string, asking: boolean) => {
+        conductAsking: async (id: string, cwd: string, asking: boolean, question?: unknown) => {
           const w = window as unknown as { __conductAskings?: unknown[] };
-          (w.__conductAskings ??= []).push({ id, cwd, asking });
+          (w.__conductAskings ??= []).push({ id, cwd, asking, question });
+          return true;
         },
         onConductAsking: async (handler: (news: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__conductAsking = handler;
@@ -3269,6 +3284,16 @@ export async function installFakeCore(
         // on another machine, unless a test puts `{ relay, machines }` in `fake.relay` before the window
         // loads, or changes it later with `__setRelay`. Each look is
         // counted in `__relayLooks`, and each opening in `__remoteCalls`.
+        machineLists: async () => ({ seq: listSeq, known: localStorage.getItem("fake.machineLists") !== null && localStorage.getItem("fake.machinesUnknown") !== "true", machines: machineLists() }),
+        onMachineListsChanged: async (handler: (change: MachineChanges) => void) => {
+          const fake = window as unknown as { __setMachineLists?: (next: MachineList[]) => void };
+          fake.__setMachineLists = (machines) => {
+            const removed = machineLists().map(m => m.device).filter(id => !machines.some(m => m.device === id));
+            localStorage.setItem("fake.machineLists", JSON.stringify(machines));
+            handler({ seq: ++listSeq, known: true, machines, removed });
+          };
+          return () => { delete fake.__setMachineLists; };
+        },
         relayMachines: async () => relayRead(),
         relayLook: async () => {
           const w = window as unknown as { __relayLooks?: number };
@@ -3318,22 +3343,35 @@ export async function installFakeCore(
         // unless it says otherwise. Each change the window asks for is
         // counted in `__hostingCalls`, and told back as the app tells it.
         ...(() => {
-          const read = () =>
-            JSON.parse(
-              localStorage.getItem("fake.hosting") ?? '{"open":false,"keepAwake":false,"heldAwake":false,"attached":[]}',
-            );
+          const owner = () => heldAccount.overview.signedIn && !heldAccount.overview.signedOutEverywhere
+            ? heldAccount.overview.login ?? "account" : null;
+          const key = () => "fake.hosting." + owner();
+          const read = () => {
+            const seed = localStorage.getItem("fake.hosting");
+            if (owner() && seed) {
+              localStorage.setItem(key(), seed);
+              localStorage.removeItem("fake.hosting");
+            }
+            return {
+              open: false, keepAwake: false, heldAwake: false, attached: [], answered: false,
+              ...JSON.parse(localStorage.getItem(key()) ?? "{}"),
+              owner: owner(),
+            };
+          };
           const w = window as unknown as { __hostingCalls?: string[]; __hostingHeard?: () => void };
           const change = (call: string, edit: (state: Record<string, unknown>) => void) => {
             (w.__hostingCalls ??= []).push(call);
             const state = read();
             edit(state);
-            localStorage.setItem("fake.hosting", JSON.stringify(state));
+            localStorage.setItem(key(), JSON.stringify(state));
             w.__hostingHeard?.();
           };
           return {
             hostingState: async () => read(),
-            hostingSet: async (open: boolean) =>
+            hostingSet: async (open: boolean | null) =>
               change(`open ${open}`, (state) => {
+                state.answered = true;
+                if (open === null) return;
                 state.open = open;
                 if (!open) state.attached = [];
               }),
@@ -3345,7 +3383,7 @@ export async function installFakeCore(
             onHostingChanged: async (handler: () => void) => {
               w.__hostingHeard = handler;
               (window as unknown as Record<string, unknown>).__setHosting = (state: unknown) => {
-                localStorage.setItem("fake.hosting", JSON.stringify(state));
+                localStorage.setItem(key(), JSON.stringify(state));
                 handler();
               };
               return () => {};
@@ -3371,9 +3409,14 @@ export async function installFakeCore(
           remoteCalls().push("trust " + parent);
           localStorage.removeItem("fake.check");
         },
-        cloneTarget: async (_: string, name: string) => name === "existing" ? "same" : name === "taken" ? "other" : "absent",
+        cloneTarget: async (_: string, name: string) => {
+          if (localStorage.getItem("fake.existing") === name || name === "existing") return "same";
+          return localStorage.getItem("fake.occupied") === name || name === "taken" ? "other" : "absent";
+        },
         cloneStart: async (parent: string, name: string, url: string, subpath: string | null) => {
           const path = parent + "/" + name;
+          const destination = subpath ? path + "/" + subpath : path;
+          projectIdentities[destination] = { identity: { remote: addressOf(url).remote, subpath } };
           return sendClone({ id: crypto.randomUUID(), path, project: subpath ? path + "/" + subpath : path,
             remote: addressOf(url).remote, percent: 24, state: "running", message: null });
         },
@@ -4138,11 +4181,31 @@ export async function installFakeCore(
                 Object.values(value).some((share) => typeof share !== "number" || share < 0 || share > 0.25)
               )
                 throw new Error("cards is a table of shares by palette or theme, each from 0 to 0.25");
-            } else if (!["keys", "hooks", "accounts", "workflows", "agents", "teams", "themes"].includes(field)) {
+            } else if (!["startEdit", "keys", "hooks", "accounts", "workflows", "agents", "teams", "themes"].includes(field)) {
               throw new Error(`there is no setting called ${field}`);
             }
           }
           const next: Record<string, unknown> = { ...before, ...change };
+          const edit = change.startEdit as StartEdit | undefined;
+          const list = (next.accounts as { list: Record<string, StoredAccount> }).list;
+          if (edit) {
+            delete next.startEdit;
+            const answers = (next.startAnswers ?? []) as StartAnswer[];
+            if ("allow" in edit) {
+              const { name, answer } = edit.allow;
+              if (name && answer.account) list[name].startId = answer.account;
+              next.startAnswers = [...answers, answer];
+            } else {
+              next.startAnswers = answers.filter(a => {
+                if ("remove" in edit) return JSON.stringify(a) !== JSON.stringify(edit.remove);
+                if ("forget" in edit) return a.from !== edit.forget && a.to !== edit.forget;
+                return a.from !== edit.revoke.from || a.to !== edit.revoke.to;
+              });
+            }
+          }
+          if (change.accounts && next.startAnswers)
+            next.startAnswers = (next.startAnswers as StartAnswer[]).filter(a =>
+              a.account === null || Object.values(list).some(account => account.startId === a.account));
           if (!allowed.palette.includes(next.palette as string) && !((next.palette as string) in themes))
             next.palette = "teal";
           localStorage.setItem(settingsFile, JSON.stringify(next));
@@ -4360,8 +4423,10 @@ export async function installFakeCore(
         },
         // The read marks sent to the machine a session runs on are kept in
         // `__readMarksSent`.
+        sessionsHeldUnread: async (project: string, token: string) => changeMark(project, token, true),
         sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
           const w = window as unknown as { __readMarksSent?: unknown[] };
+          changeMark(project, token, false, turn);
           (w.__readMarksSent ??= []).push({ project, token, turn });
         },
         // Another device's read mark is heard through `__sessionsHeldRead`.
@@ -4578,6 +4643,11 @@ export async function installFakeCore(
           if (request.cancel) return { state: "released" };
           // `__holdLegacy` answers as a Chord that knows no hold does.
           if ((window as unknown as { __holdLegacy?: boolean }).__holdLegacy) return { state: "legacy" };
+          const polling = window as unknown as { __loseMoveNow?: boolean };
+          if (request.now && polling.__loseMoveNow) {
+            polling.__loseMoveNow = false;
+            throw new Error("Lost hold reply");
+          }
           if ((window as unknown as { __waitForMove?: boolean }).__waitForMove && !request.now)
             return { state: "waiting" };
           // A held session's run there has ended.
@@ -4593,10 +4663,10 @@ export async function installFakeCore(
         // `__takeIn`, by its host, or the `state` there; and under a claim with
         // `__taking` while that is set, then `__takenIn`, or that it took it.
         // It answers no checks while `__checksWait` is set.
-        sessionTakeIn: async (host: string, request: { token: string; claim?: string; cancel?: boolean; arrival?: boolean }) => {
+        sessionTakeIn: async (host: string, request: { token: string; folder?: string; claim?: string; cancel?: boolean; arrival?: boolean }) => {
           accountCalls.push(["takeIn", host, request]);
           const w = window as unknown as {
-            __takeIn?: Record<string, { state?: string; lines?: unknown[] }>;
+            __takeIn?: Record<string, { state?: string; lines?: unknown[]; unlisted?: boolean }>;
             __taking?: unknown;
             __checksWait?: boolean;
             __takenIn?: { outcome: { outcome: string } };
@@ -4607,7 +4677,10 @@ export async function installFakeCore(
           const there = w.__takeIn?.[host];
           if (there?.state !== undefined) return { state: there.state };
           if (request.claim === undefined)
-            return { state: "checks", device: `id-${host}`, checks: { token: request.token, lines: there?.lines ?? [] } };
+            return { state: "checks", device: `id-${host}`, checks: there?.unlisted ? null : {
+              token: request.token, project: request.folder,
+              lines: request.folder ? there?.lines?.filter(line => (line as {kind: string}).kind !== "noProject") ?? [] : there?.lines ?? [],
+            } };
           if (request.cancel) return { state: "ended", outcome: { outcome: "cancelled", step: "files", left: null } };
           if (w.__taking) return w.__taking;
           const ended = w.__takenIn ?? {

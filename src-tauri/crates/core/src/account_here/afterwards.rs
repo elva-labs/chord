@@ -442,9 +442,22 @@ impl Inner {
             for token in before.keys().filter(|token| home.contains(token)) {
                 let row = rows.iter().find(|row| &row.token == token);
                 if let Some(conversation) = row.and_then(|row| row.conversation.as_ref()) {
-                    let asks = engine.carried_asks(token).unwrap_or_default();
                     let path = crate::kept_asks::path(&self.home);
-                    let _ = crate::kept_asks::take_in(&path, conversation, &asks);
+                    use crate::account_sync::moving::RequestSource;
+                    let restored = match engine.request_source(token) {
+                        Ok(RequestSource::Offer) => Ok(()),
+                        Ok(RequestSource::Undo) => {
+                            crate::kept_asks::undo_departure(&path, conversation)
+                        }
+                        Ok(RequestSource::Record) => engine
+                            .carried_asks(token)
+                            .map_err(|e| e.to_string())
+                            .and_then(|asks| crate::kept_asks::take_in(&path, conversation, &asks)),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    if restored.is_err() {
+                        entries.insert(token.clone(), before[token].clone());
+                    }
                 }
             }
             let mut todo = Vec::new();
@@ -1217,7 +1230,7 @@ fn source(one: &MovedAway, newer_here: bool) -> Option<Source> {
                 from_there: true,
             })
         });
-    if published.is_some() || !newer_here {
+    if published.is_some() || !newer_here || one.temporary {
         return published;
     }
     let took = one.took.as_ref()?;
