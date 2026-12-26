@@ -232,6 +232,9 @@ pub struct State {
     pub archived_homes: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub retired_copies: bool,
+    /// The home list has been read despite a legacy Sessions opt-out.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) homes_listed: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub retiring_streams: BTreeSet<Id>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -323,6 +326,7 @@ impl Default for State {
             records: BTreeMap::new(),
             archived_homes: Default::default(),
             retired_copies: false,
+            homes_listed: false,
             retiring_streams: Default::default(),
             stream_delete_not_before: Default::default(),
             default_gone: None,
@@ -382,6 +386,9 @@ impl State {
     /// those already read up to it.
     pub fn read_kinds(&mut self, kinds: &[&'static Kind]) {
         let unread = self.kinds_unread();
+        if kinds.iter().any(|kind| kind.kind == "session") {
+            self.homes_listed = true;
+        }
         let kinds: Vec<String> = KINDS
             .iter()
             .filter(|kind| !unread.contains(kind) || kinds.contains(kind))
@@ -402,7 +409,12 @@ impl State {
         };
         KINDS
             .iter()
-            .filter(|kind| !read.iter().any(|known| known == kind.kind))
+            .filter(|kind| {
+                !read.iter().any(|known| known == kind.kind)
+                    || (kind.kind == "session"
+                        && !self.homes_listed
+                        && self.switches.rest.get("sessions") == Some(&Value::Bool(false)))
+            })
             .collect()
     }
 

@@ -3867,6 +3867,18 @@ fn archive_releases_only_after_the_previous_machine_claims_the_deleted_home() {
     ));
     assert_eq!(two.home_now(), two.a.this_device().unwrap());
     assert!(two.engine().reclaim_home(TOKEN, T0 + 67000).is_err());
+    // The test agent is shared by the two machines. Forget the archived placement.
+    *two.carrier.target.lock().unwrap() = None;
+    let target = two.engine().this_device().unwrap();
+    let req = two.request(target);
+    two.held(&source, &req, vec![]);
+    let outcome = two.take_here(Some(&req.claim));
+    assert!(
+        matches!(outcome, ContinueOutcome::Continued(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(two.home_now(), target);
+    assert!(two.a.reclaim_home(TOKEN, T0 + 68000).is_err());
 }
 
 #[test]
@@ -5398,4 +5410,220 @@ fn waiting_for_a_turn_checks_once_and_creates_no_record() {
     assert_eq!(gets.load(Ordering::SeqCst), before + 1);
     two.held(&source, &next, vec![]);
     assert!(gets.load(Ordering::SeqCst) > before + 1);
+}
+
+mod departures {
+    use super::*;
+    use crate::account_here::afterwards::Stage;
+
+    #[test]
+    fn an_offer_without_details_needs_an_update() {
+        let two = Two::new("sp-older");
+        two.publish(true);
+        let engine = two.engine();
+        let kind = "session";
+        let mut offer = engine.carrying(TOKEN).unwrap().unwrap().offer.unwrap();
+        offer.details = None;
+        // As beta.39 writes it: the whole record, without details.
+        let from = two.a.this_device().unwrap();
+        {
+            let mut locked = engine.folder().lock().unwrap();
+            let m = locked
+                .state
+                .records
+                .get_mut(kind)
+                .unwrap()
+                .values_mut()
+                .next()
+                .unwrap();
+            let mut value = json!(offer);
+            value.as_object_mut().unwrap().remove("details");
+            m.body.fields.get_mut("transfer").unwrap().value = value;
+            locked.save().unwrap();
+        }
+
+        let error = two
+            .here
+            .continue_checks(TOKEN, &two.folders(), None, None)
+            .err()
+            .unwrap();
+        assert!(error.contains("needs an update"), "{error}");
+        assert_eq!(two.home_now(), from);
+    }
+
+    #[test]
+    fn homes_skipped_with_sessions_off_are_listed_once() {
+        let two = Two::new("sp-off");
+        let engine = two.engine();
+        two.a
+            .prepare_move(TOKEN, Some(&two.project), T0 + 100)
+            .unwrap();
+        {
+            let mut locked = engine.folder().lock().unwrap();
+            locked.state.records.remove("session");
+            locked.state.homes_listed = false;
+            locked.state.feed = two.server.state().feed.len() as u64;
+            locked
+                .state
+                .switches
+                .rest
+                .insert("sessions".into(), json!(false));
+            let feed = locked.state.feed;
+            locked.state.kinds_read = Some(crate::account_sync::state::KindsRead {
+                kinds: crate::account_sync::kinds::KINDS
+                    .iter()
+                    .map(|k| k.kind.to_string())
+                    .chain(["project".into(), "note".into(), "work".into()])
+                    .collect(),
+                feed,
+            });
+            locked.save().unwrap();
+        }
+        engine.start(T0 + 7_000).unwrap();
+        engine.catch_up(T0 + 7500).unwrap();
+        engine.pull(T0 + 8_000).unwrap();
+
+        assert_eq!(
+            engine.homed_elsewhere(TOKEN).unwrap(),
+            Some(two.a.this_device().unwrap())
+        );
+        assert!(engine.folder().peek().unwrap().kinds_unread().is_empty());
+    }
+    fn gone(name: &str) -> (Two, AccountHere) {
+        let two = Two::new(name);
+        two.local_conversation();
+        let source = two.source();
+        source.inner().slot().held.rows =
+            vec![crate::account_here::SessionRow::from(&two.moving_row())];
+        let req = two.request(two.engine().this_device().unwrap());
+        two.held(&source, &req, vec![]);
+        let outcome = two.take_here(Some(&req.claim));
+        assert!(
+            matches!(outcome, ContinueOutcome::Continued(_)),
+            "{outcome:?}"
+        );
+        two.a.pull(T0 + 61_000).unwrap();
+        (two, source)
+    }
+    fn pass(source: &AccountHere) {
+        source.settle_departures();
+        until("departure settled", || !source.settling());
+    }
+
+    fn branches(two: &Two) -> String {
+        git(
+            &two.a_repo,
+            &[
+                "branch",
+                "--list",
+                "chord/kept/*",
+                "--format=%(refname:short)",
+            ],
+        )
+    }
+
+    #[test]
+    fn laying_recovers_the_kept_branch_and_is_removed_on_return() {
+        let (two, source) = gone("old-laying");
+        let away = two.a.moved_away().unwrap();
+        let there = two._a_home.path();
+        crate::held_moves::remove(there, TOKEN).unwrap();
+        let path = crate::home::dir(there).join("moved-away.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            json!({TOKEN: {
+                "to": away[0].to.to_string(), "at": away[0].at, "stage": "laying",
+                "kept": "kept/before", "laid": false, "offer": false
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        source.reads_moves_again();
+
+        assert_eq!(
+            source.moved_away(TOKEN).unwrap().kept.as_deref(),
+            Some("kept/before")
+        );
+        pass(&source);
+        assert_eq!(
+            source.moved_away(TOKEN).unwrap().kept.as_deref(),
+            Some("kept/before")
+        );
+        two.a.write_test_home(TOKEN, &two.project, T0 + 70_000);
+        pass(&source);
+        assert!(source.moved_away(TOKEN).is_none());
+        assert!(!fs::read_to_string(path).unwrap_or_default().contains(TOKEN));
+    }
+
+    #[test]
+    fn commits_the_other_machine_did_not_get_are_kept_on_a_branch() {
+        let (two, source) = gone("late-commit");
+        fs::write(two.a_repo.join("late.rs"), "x\n").unwrap();
+        git(&two.a_repo, &["add", "late.rs"]);
+        git(&two.a_repo, &["commit", "-qm", "late"]);
+
+        pass(&source);
+        let branch = source.moved_away(TOKEN).unwrap().kept.unwrap();
+        assert_eq!(branches(&two), branch);
+        assert_eq!(
+            git(&two.a_repo, &["show", &format!("{branch}:late.rs")]),
+            "x"
+        );
+    }
+
+    #[test]
+    fn a_turn_still_running_here_finishes_before_anything_is_kept() {
+        let (two, source) = gone("late-turn");
+        source.inner().slot().held.rows[0].running = true;
+        fs::write(two.a_repo.join("late.rs"), "x").unwrap();
+        pass(&source);
+        assert_eq!(source.moved_away(TOKEN).unwrap().stage, Stage::Turn);
+        assert!(branches(&two).is_empty());
+        source.inner().slot().held.rows[0].running = false;
+        pass(&source);
+        assert!(!branches(&two).is_empty());
+    }
+
+    #[test]
+    fn a_restart_after_keeping_makes_no_second_branch() {
+        let (two, source) = gone("late-restart");
+        fs::write(two.a_repo.join("late.rs"), "x").unwrap();
+        pass(&source);
+        let branch = source.moved_away(TOKEN).unwrap().kept.unwrap();
+        // A stop between the branch and the last write.
+        let path = crate::home::dir(two._a_home.path()).join("moved-away.json");
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("\"done\"", "\"keeping\"");
+        fs::write(&path, text).unwrap();
+        source.reads_moves_again();
+        pass(&source);
+
+        assert_eq!(branches(&two), branch);
+        assert_eq!(source.moved_away(TOKEN).unwrap().kept.unwrap(), branch);
+    }
+
+    #[test]
+    fn a_checkout_mid_rebase_is_left_alone_with_a_reason() {
+        let (two, source) = gone("sp-rebase");
+        fs::write(two.a_repo.join("src/lib.rs"), "one\n").unwrap();
+        git(&two.a_repo, &["commit", "-qam", "one"]);
+        git(&two.a_repo, &["checkout", "-qb", "side", "HEAD~1"]);
+        fs::write(two.a_repo.join("src/lib.rs"), "two\n").unwrap();
+        git(&two.a_repo, &["commit", "-qam", "two"]);
+        let _ = crate::git::command(&two.a_repo)
+            .args(["rebase", "feature"])
+            .output();
+        assert!(two.a_repo.join(".git/rebase-merge").exists());
+
+        let before = fs::read(two.a_repo.join("src/lib.rs")).unwrap();
+        pass(&source);
+        assert!(two.a_repo.join(".git/rebase-merge").exists());
+        assert_eq!(before, fs::read(two.a_repo.join("src/lib.rs")).unwrap());
+        assert!(branches(&two).is_empty());
+        let view = source.moved_away(TOKEN).unwrap();
+        assert!(view.kept.is_none());
+        assert!(view.why.is_some());
+    }
 }

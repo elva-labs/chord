@@ -30,6 +30,7 @@ pub enum Stage {
     /// A turn of it still runs here.
     Turn,
     /// Its checkout is being read and kept.
+    #[serde(alias = "laying")]
     Keeping,
     Done,
 }
@@ -116,6 +117,17 @@ impl super::AccountHere {
     #[cfg(test)]
     pub(crate) fn reads_moves_again(&self) {
         self.inner.slot().moves.read = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settle_departures(&self) {
+        self.inner.slot().moves.checked_at = None;
+        self.inner.act_on_moves_if_due();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settling(&self) -> bool {
+        self.inner.slot().moves.working
     }
 
     /// This machine's session `token` as it went on on another machine,

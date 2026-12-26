@@ -223,12 +223,14 @@ impl Engine {
             return Ok(None);
         };
         let offer = standing_offer(&item, &home.to_string());
-        let Some(details) = offer.as_ref().and_then(|o| o.details.as_ref()) else {
-            return Ok(None);
-        };
-        if home == device {
+        if home == device || offer.is_none() {
             return Ok(None);
         }
+        let Some(details) = offer.as_ref().and_then(|o| o.details.as_ref()) else {
+            return Err(Error::Settings(
+                "The other machine needs an update before it can move this session.".into(),
+            ));
+        };
         let stream = offer
             .as_ref()
             .and_then(|o| serde_json::from_value::<PublishedStream>(o.stream.clone()).ok())
