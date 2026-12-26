@@ -570,7 +570,8 @@ ones, and the project's past sessions after them. A row not active for more than
 than three rows with nothing running, the first two stand and the rest fold
 away.
 
-A row moved into Earlier by its × folds away at once, running or not, and
+A row moved into Earlier by its × folds away at once, running or not, one
+another session started included when it stands without its starter, and
 stays there across a restart or a reload until the session is active again
 or is opened from the fold. It keeps its place there when the session takes
 another id, as when it goes on as a fresh conversation, goes back to an

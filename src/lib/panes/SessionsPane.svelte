@@ -1259,9 +1259,14 @@
     return entry.kind === "session" && entry.session.status !== "dormant";
   }
 
+  /** Whether a session is unread or waits on the user. */
+  function asksForUser(session: Session): boolean {
+    return session.unread || session.needs !== null || isAsking(session);
+  }
+
   /** A read failure stays listed but lets its row and starter fold. */
   function staysVisible(session: Session): boolean {
-    if (session.unread || session.needs !== null || isAsking(session)) return true;
+    if (asksForUser(session)) return true;
     if (session.status === "failed" || session.status === "crashed") return false;
     return rowStarter(session) !== null && (isLive(session) || session.key === sessions.active);
   }
@@ -1338,7 +1343,9 @@
     if (entry.kind !== "session") return false;
     const { session } = entry;
     if (!inEarlier(session, knownActive(session) ?? 0)) return false;
-    return !wantsAttention(entry) && !holdsOne(entry);
+    // One another session started, standing here without its starter, folds
+    // while it runs, as any other does.
+    return !asksForUser(session) && !holdsOne(entry);
   }
 
   /** Whether a session row's × moves it into Earlier: a row under its
