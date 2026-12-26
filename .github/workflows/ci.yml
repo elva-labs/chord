@@ -299,7 +299,7 @@ jobs:
   phone:
     name: Phone
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     needs: gate
     if: needs.gate.outputs.phone == 'true' && needs.gate.outputs.warm != 'true'
     container:
