@@ -258,14 +258,24 @@ A watcher can ask for the list and ping the host. It hears only list
 changes, sleep and the end of the session. It does not appear among the
 attached devices, keep the host awake or count as someone reading a
 conversation. After an interruption it waits for a ping reply behind a
-complete replay or asks for the whole list again.
+complete replay or asks for the whole list again. It applies changes heard
+during that read to the answer in order. A wait it does not recognise
+still marks the session as needing the user.
+
+Only the signed discovery message says whether the host lets others open
+it. A host checking a removal can temporarily refuse a session. The
+desktop keeps the last list as out of date and retries with backoff.
 
 The desktop keeps the last lists in a private file under the user's home
 folder, for that account alone. The file holds at most 8 MiB in total.
 An oversized save discards the previous file. A restart can show these
 rows while the host is away. An empty list replaces the old one.
 Closing access clears the rows and projects. A successful account listing
-drops computers that left the account. Signing out clears the file.
+drops computers that left the account. The desktop groups writes over
+three seconds and saves pending changes on exit. Dropping a list updates
+the file immediately. Signing out, removal of this computer or a refused
+refresh token clears the file and ends all watches. A network failure
+during refresh leaves the lists in place.
 
 ### The sessions a machine holds
 

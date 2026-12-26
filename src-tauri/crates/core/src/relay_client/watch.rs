@@ -12,11 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
     mpsc::{self, SyncSender},
     Arc, Mutex,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LIMIT: u64 = 8 << 20;
 type Wake = SyncSender<()>;
@@ -57,7 +58,7 @@ struct Machine {
     state: String,
     last_seen: u64,
     #[serde(flatten)]
-    list: List,
+    list: Arc<List>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -66,10 +67,29 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[derive(Default)]
 struct Feed {
-    list: Option<List>,
-    changed: bool,
+    list: Option<Arc<List>>,
+    pending: Vec<(String, Value)>,
     online: bool,
     update: Option<&'static str>,
+}
+
+impl Feed {
+    fn change(&mut self, event: &str, payload: Value) -> Result<(), serde_json::Error> {
+        if let Some(list) = &mut self.list {
+            return Arc::make_mut(list).apply(event, payload);
+        }
+        self.pending.push((event.to_owned(), payload));
+        Ok(())
+    }
+
+    fn accept(&mut self, answer: Value) -> Result<(), serde_json::Error> {
+        let mut list: List = serde_json::from_value(answer)?;
+        for (event, payload) in self.pending.drain(..) {
+            list.apply(&event, payload)?;
+        }
+        self.list = Some(Arc::new(list));
+        Ok(())
+    }
 }
 
 #[derive(PartialEq)]
@@ -109,13 +129,10 @@ impl Watch {
                 }
                 SESSIONS_HELD | PROJECTS_HELD => {
                     let mut held = lock(&heard);
-                    held.changed = true;
-                    if let Some(list) = &mut held.list {
-                        if list.apply(event, payload).is_err() {
-                            held.list = None;
-                            held.online = false;
-                            let _ = closed.send(Signal::Closed);
-                        }
+                    if held.change(event, payload).is_err() {
+                        held.list = None;
+                        held.online = false;
+                        let _ = closed.send(Signal::Closed);
                     }
                 }
                 _ => return,
@@ -149,40 +166,39 @@ impl Watch {
                         None => {}
                     }
                 }
-                if !matches!(opened, Ok(true)) {
-                    connection.close();
+                if matches!(opened, Ok(true)) {
+                    let mut held = lock(&feed);
+                    held.online = connection.is_alive();
+                    drop(held);
                     let _ = wake.try_send(());
-                    if opened.is_ok() || lock(&feed).update.is_some() {
-                        break;
-                    }
-                    let (pause, next) = follow::retry(tries, wait);
-                    let until = std::time::Instant::now() + pause;
-                    while let Ok(stop) = ended
-                        .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-                    {
-                        if stop == Signal::Stop {
+                    while connection.is_alive() {
+                        if ended.recv() != Ok(Signal::Closed) {
+                            connection.close();
                             return;
                         }
+                        if lock(&feed).list.is_none() {
+                            connection.close();
+                        }
                     }
-                    tries += 1;
-                    wait = next;
-                    continue;
+                    tries = 0;
+                    wait = follow::STAGE_WAIT;
                 }
-                let mut held = lock(&feed);
-                held.online = connection.is_alive();
-                drop(held);
+                connection.close();
                 let _ = wake.try_send(());
-                while connection.is_alive() {
-                    if ended.recv() != Ok(Signal::Closed) {
-                        connection.close();
+                if matches!(opened, Ok(false)) || lock(&feed).update.is_some() {
+                    break;
+                }
+                let (pause, next) = follow::retry(tries, wait);
+                let until = std::time::Instant::now() + pause;
+                while let Ok(stop) =
+                    ended.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                {
+                    if stop == Signal::Stop {
                         return;
                     }
-                    if lock(&feed).list.is_none() {
-                        connection.close();
-                    }
                 }
-                tries = 0;
-                wait = follow::STAGE_WAIT;
+                tries += 1;
+                wait = next;
             }
         });
         result
@@ -221,17 +237,10 @@ impl Watch {
                 if !ping {
                     let mut held = lock(feed);
                     held.list = None;
-                    held.changed = false;
+                    held.pending.clear();
                 }
             },
-            |answer, _| {
-                let mut held = lock(feed);
-                if held.changed {
-                    return false;
-                }
-                held.list = serde_json::from_value(answer).ok();
-                held.list.is_some()
-            },
+            |answer, _| lock(feed).accept(answer).is_ok(),
         )?;
         Ok(true)
     }
@@ -244,12 +253,12 @@ struct Published {
 }
 
 impl Published {
-    fn replace(&mut self, machines: Machines) -> Option<Value> {
-        if self.machines == machines {
+    fn replace(&mut self, machines: &Machines) -> Option<Value> {
+        if &self.machines == machines {
             return None;
         }
         let mut changed = Vec::new();
-        for (device, machine) in &machines {
+        for (device, machine) in machines {
             let old = self.machines.get(device);
             if old == Some(machine) {
                 continue;
@@ -268,7 +277,7 @@ impl Published {
             .filter(|d| !machines.contains_key(*d))
             .cloned()
             .collect();
-        self.machines = machines;
+        self.machines.clone_from(machines);
         self.seq += 1;
         Some(json!({"seq":self.seq,"machines":changed,"removed":removed}))
     }
@@ -313,14 +322,6 @@ fn save(path: &Path, owner: Id, machines: &Machines) -> std::io::Result<()> {
     Ok(())
 }
 
-fn state(state: &str, support: bool) -> &str {
-    match state {
-        "online" if !support => "update",
-        "looking" => "connecting",
-        other => other,
-    }
-}
-
 fn reconcile(
     client: &RelayClient,
     owner: Id,
@@ -328,23 +329,33 @@ fn reconcile(
     watches: &mut HashMap<Id, Watch>,
     wake: &Wake,
     active: bool,
-) {
+) -> bool {
     let Some(listed) = client.computers(owner) else {
         watches.clear();
-        return;
+        for machine in machines.values_mut() {
+            if matches!(machine.state.as_str(), "online" | "connecting") {
+                machine.state = "offline".into();
+            }
+        }
+        return false;
     };
-    let heard = client.heard();
     let connected = active && client.standing() == Standing::Connected;
+    let count = machines.len();
     machines.retain(|d, _| listed.iter().any(|m| m.device.to_string() == *d));
+    let mut dropped = machines.len() != count;
     watches.retain(|d, _| listed.iter().any(|m| m.device == *d));
-    for row in client.rows(&listed) {
+    for row in client.watch_rows(&listed) {
         let Ok(device) = row.device.parse::<Id>() else {
             continue;
         };
         let previous = machines.get(&row.device);
         let mut list = previous.map(|m| m.list.clone()).unwrap_or_default();
         let mut last_seen = row.last_seen.max(previous.map_or(0, |m| m.last_seen));
-        let mut status = state(row.state, heard.get(&device).is_some_and(|h| h.watch_held));
+        let mut status = if row.state == "looking" {
+            "connecting"
+        } else {
+            row.state
+        };
         if !connected && matches!(status, "online" | "connecting") {
             status = "offline"
         }
@@ -369,8 +380,11 @@ fn reconcile(
             last_seen = last_seen.max(chord_link::account_signin::now());
         }
         if matches!(status, "closed" | "update" | "app_update") {
-            list = List::default();
+            list = Arc::default();
         }
+        dropped |= list.rows.is_empty()
+            && list.projects.is_empty()
+            && previous.is_some_and(|m| !m.list.rows.is_empty() || !m.list.projects.is_empty());
         machines.insert(
             row.device.clone(),
             Machine {
@@ -384,6 +398,40 @@ fn reconcile(
             },
         );
     }
+    dropped
+}
+
+#[derive(Default)]
+struct Cache {
+    owner: Option<Id>,
+    machines: Machines,
+    watches: HashMap<Id, Watch>,
+    due: Option<Instant>,
+}
+
+impl Cache {
+    fn clear(&mut self, path: &Path) {
+        *self = Self::default();
+        if let Err(error) = std::fs::remove_file(path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("could not clear the machine lists: {error}");
+            }
+        }
+    }
+
+    fn changed(&mut self, now: Instant) {
+        self.due.get_or_insert(now + Duration::from_secs(3));
+    }
+
+    fn flush(&mut self, path: &Path, now: Instant, force: bool) {
+        let Some(id) = self.owner else { return };
+        if self.due.is_some_and(|due| force || due <= now) {
+            self.due = None;
+            if save(path, id, &self.machines).is_err() {
+                eprintln!("could not save the machine lists");
+            }
+        }
+    }
 }
 
 /// One publisher for the main window. Relay callbacks only wake its thread.
@@ -391,7 +439,9 @@ fn reconcile(
 pub struct Lists {
     published: Mutex<Published>,
     wake: std::sync::OnceLock<Wake>,
-    active: std::sync::atomic::AtomicBool,
+    active: AtomicBool,
+    stopping: AtomicBool,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Drop for Lists {
@@ -416,6 +466,15 @@ impl Lists {
         self.changed();
     }
 
+    /// Wait for the last pending lists to reach disk before process exit.
+    pub fn quit(&self) {
+        self.stopping.store(true, Ordering::Release);
+        self.changed();
+        if let Some(worker) = lock(&self.worker).take() {
+            let _ = worker.join();
+        }
+    }
+
     pub fn start(
         self: &Arc<Self>,
         core: Arc<Core>,
@@ -428,44 +487,66 @@ impl Lists {
             return;
         }
         let this = Arc::downgrade(self);
-        std::thread::spawn(move || {
+        *lock(&self.worker) = Some(std::thread::spawn(move || {
             use crate::account_here::Standing as Account;
-            let mut owner = None;
-            let mut watches = HashMap::new();
-            let mut machines = Machines::new();
-            loop {
-                {
-                    let Some(lists) = this.upgrade() else { return };
-                    let Ok(account) = core.account() else { return };
-                    let active = lists.active.load(std::sync::atomic::Ordering::Acquire);
-                    if let Some(id) = account.signed_in_id() {
-                        if owner != Some(id) {
-                            watches.clear();
-                            machines = read(&path, id);
-                            owner = Some(id);
+            let Ok(account) = core.account() else { return };
+            if let Ok(sign_in) = account.sign_in_client() {
+                let signal = tx.clone();
+                sign_in.store().on_session_change(move || {
+                    let _ = signal.try_send(());
+                });
+            }
+            let mut cache = Cache::default();
+            while let Some(lists) = this.upgrade() {
+                let stopping = lists.stopping.load(Ordering::Acquire);
+                let mut dropped = false;
+                let standing = account.standing();
+                if let Some(id) = account.signed_in_id() {
+                    if cache.owner != Some(id) {
+                        if cache.owner.is_some() {
+                            cache.clear(&path);
                         }
-                        reconcile(&client, id, &mut machines, &mut watches, &tx, active);
-                    } else if matches!(account.standing(), Account::SignedOut) {
-                        watches.clear();
-                        machines.clear();
-                        owner = None;
-                        let _ = std::fs::remove_file(&path);
+                        cache.machines = read(&path, id);
+                        cache.owner = Some(id);
                     }
-                    let change = lock(&lists.published).replace(machines.clone());
-                    if let Some(change) = change {
-                        if let Some(id) = owner {
-                            if save(&path, id, &machines).is_err() {
-                                eprintln!("could not save the machine lists");
-                            }
-                        }
-                        emit(change);
-                    };
+                    let active = lists.active.load(Ordering::Acquire);
+                    dropped = reconcile(
+                        &client,
+                        id,
+                        &mut cache.machines,
+                        &mut cache.watches,
+                        &tx,
+                        active,
+                    );
+                } else if matches!(standing, Account::SignedOut | Account::SignedIn) {
+                    // A known account can retain its keys after its tokens are revoked.
+                    cache.clear(&path);
                 }
-                if rx.recv().is_err() {
-                    return;
+                let change = lock(&lists.published).replace(&cache.machines);
+                if cache.owner.is_some() && (change.is_some() || dropped) {
+                    cache.changed(Instant::now());
+                }
+                if let Some(change) = change {
+                    emit(change);
+                }
+                drop(lists);
+                if stopping {
+                    break;
+                }
+                cache.flush(&path, Instant::now(), dropped);
+                if let Some(due) = cache.due {
+                    if matches!(
+                        rx.recv_timeout(due.saturating_duration_since(Instant::now())),
+                        Err(mpsc::RecvTimeoutError::Disconnected)
+                    ) {
+                        break;
+                    }
+                } else if rx.recv().is_err() {
+                    break;
                 }
             }
-        });
+            cache.flush(&path, Instant::now(), true);
+        }));
     }
 }
 
@@ -486,11 +567,109 @@ mod tests {
     use super::*;
     use crate::relay_host::test_support::id;
     #[test]
-    fn old_hosts_never_receive_a_watch_hello() {
-        assert_eq!(state("online", false), "update");
-        assert_eq!(state("app_update", false), "app_update");
-        assert_eq!(state("closed", false), "closed");
-        assert_eq!(state("online", true), "online");
+    fn changes_during_a_read_apply_in_order_over_the_answer() {
+        let mut feed = Feed::default();
+        let row =
+            |title: &str| json!({"project":"/work","token":"a","harness":"codex","title":title});
+        feed.change(SESSIONS_HELD, json!({"rows":[row("first")],"gone":[]}))
+            .unwrap();
+        feed.change(SESSIONS_HELD, json!({"rows":[],"gone":["a","b"]}))
+            .unwrap();
+        feed.change(PROJECTS_HELD, json!([])).unwrap();
+        feed.change(SESSIONS_HELD, json!({"rows":[row("last")],"gone":[]}))
+            .unwrap();
+        let mut other = row("other");
+        other["token"] = json!("b");
+        feed.accept(json!({"rows":[row("old"),other],"projects":[{"path":"/empty","name":"empty","inactive":true,"identity":null}]})).unwrap();
+        let list = feed.list.unwrap();
+        assert_eq!(list.rows.len(), 1);
+        assert_eq!(json!(list.rows[0])["title"], "last");
+        assert!(list.projects.is_empty());
+    }
+
+    #[test]
+    fn unfamiliar_waits_still_need_the_user_in_snapshots_and_changes() {
+        let row = json!({"project":"/work","token":"a","harness":"codex","waits":"future"});
+        let mut list: List = serde_json::from_value(json!({"rows":[row],"projects":[]})).unwrap();
+        assert_eq!(json!(list.rows[0])["waits"], "unknown");
+        list.rows.clear();
+        list.apply(SESSIONS_HELD, json!({"rows":[row],"gone":[]}))
+            .unwrap();
+        assert_eq!(json!(list.rows[0])["waits"], "unknown");
+    }
+
+    #[test]
+    fn losing_the_session_stops_watches_and_cancels_pending_saves() {
+        let scratch = crate::scratch::Scratch::new("held-revoked");
+        let path = scratch.path().join("lists.json");
+        let mut cache = Cache {
+            owner: Some(id(1)),
+            ..Cache::default()
+        };
+        let (stop, ended) = mpsc::channel();
+        cache.watches.insert(
+            id(2),
+            Watch {
+                feed: Arc::default(),
+                connection: Connection::unopened(Box::new(|_, _| {})),
+                stop,
+            },
+        );
+        cache.machines.insert(
+            "desk".into(),
+            serde_json::from_value(json!({
+                "device":"desk","platform":"linux","state":"online","lastSeen":1,
+                "rows":[{"project":"/work","token":"a","harness":"codex"}],"projects":[]
+            }))
+            .unwrap(),
+        );
+        save(&path, id(1), &cache.machines).unwrap();
+        assert!(path.exists());
+        cache.changed(Instant::now());
+        cache.clear(&path);
+        assert!(matches!(ended.try_recv(), Ok(Signal::Stop)));
+        assert!(cache.machines.is_empty() && cache.owner.is_none() && cache.due.is_none());
+        assert!(!path.exists());
+        cache.flush(&path, Instant::now(), true);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn writes_share_a_deadline_and_flush_on_drop_and_exit() {
+        let scratch = crate::scratch::Scratch::new("held-writes");
+        let path = scratch.path().join("lists.json");
+        let owner = id(1);
+        let mut cache = Cache {
+            owner: Some(owner),
+            ..Cache::default()
+        };
+        let start = Instant::now();
+        for i in 0..=3 {
+            let now = start + Duration::from_secs(i);
+            cache.machines.insert(
+                "desk".into(),
+                serde_json::from_value(json!({
+                    "device":"desk","platform":"linux","state":"online","lastSeen":i,
+                    "rows":[{"project":"/work","token":"a","harness":"codex"}],"projects":[]
+                }))
+                .unwrap(),
+            );
+            cache.changed(now);
+            cache.flush(&path, now, false);
+            assert_eq!(path.exists(), i == 3);
+        }
+        assert_eq!(read(&path, owner)["desk"].last_seen, 3);
+        let now = start + Duration::from_secs(4);
+        let saved = std::mem::take(&mut cache.machines);
+        cache.changed(now);
+        cache.flush(&path, now, true);
+        assert!(!path.exists());
+        assert!(cache.due.is_none());
+        cache.machines = saved;
+        cache.changed(now);
+        cache.flush(&path, now, true);
+        assert_eq!(read(&path, owner)["desk"].last_seen, 3);
+        assert!(cache.due.is_none());
     }
 
     #[test]

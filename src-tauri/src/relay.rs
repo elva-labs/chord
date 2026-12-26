@@ -271,6 +271,7 @@ impl Relay {
     /// The app is quitting: each machine attached is told, the client
     /// stops, and the machine is let sleep.
     pub fn quit(&self) {
+        self.lists.quit();
         if let Some(client) = self.client.get() {
             client.quit(QUIT_TELL);
         }
