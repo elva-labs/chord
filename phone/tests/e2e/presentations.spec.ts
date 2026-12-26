@@ -919,6 +919,43 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
     await touch("touchEnd");
     await expect(viewer.getByText("1 of 2")).toBeVisible();
   }
+  // Drawn over the whole page, as a mockup's own shade is.
+  const cover = async (html: string) => frame.locator("main").evaluate((el,html) => {
+    el.removeAttribute("style");
+    el.innerHTML = html;
+    const child = el.firstElementChild as HTMLElement;
+    child.style.cssText = "position:fixed;inset:0;width:100%;height:100%";
+    child.addEventListener("click",() => document.body.dataset.clicks = String(Number(document.body.dataset.clicks ?? 0)+1));
+  },html);
+  const body = frame.locator("body");
+  await cover('<input type="range">');
+  await touch("touchStart",300);
+  await touch("touchMove",100);
+  await touch("touchEnd");
+  await expect(viewer.getByText("1 of 2")).toBeVisible();
+  for (const html of ["<button>Press</button>",'<a href="#here">Go</a>']) {
+    await cover(html);
+    await body.evaluate(el => delete el.dataset.clicks);
+    await touch("touchStart",300);
+    await touch("touchEnd");
+    await expect(body).toHaveAttribute("data-clicks","1");
+    // Too short to change files, and still no press.
+    await touch("touchStart",300);
+    await touch("touchMove",280);
+    await touch("touchMove",262);
+    await touch("touchEnd");
+    await page.waitForTimeout(100);
+    await expect(body).toHaveAttribute("data-clicks","1");
+    await touch("touchStart",300);
+    await touch("touchMove",200);
+    await touch("touchMove",100);
+    await touch("touchEnd");
+    await expect(frame.getByText("Second timetable")).toBeVisible();
+    await expect(viewer.getByText("2 of 2")).toBeVisible();
+    await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBe(0);
+    await viewer.getByTestId("choose-file").first().click();
+    await expect(frame.getByText("First timetable")).toBeVisible();
+  }
   await touch("touchStart",175,235);
   await touch("touchMove",90,320);
   await touch("touchEnd");
