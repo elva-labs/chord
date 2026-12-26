@@ -245,7 +245,7 @@ test("a machine closed to others says how to open it, and one too old what to up
     relay: { state: "connected" },
     machines: [
       machine(STUDIO, "studio", { state: "closed", follows: "away" }),
-      machine(LAB, "lab", { follows: "update" }),
+      machine(LAB, "lab", { state: "update", follows: "update" }),
       machine(NUC, "nuc", { state: "offline", follows: "away" }),
     ],
     sessions: [
@@ -269,6 +269,15 @@ test("a machine closed to others says how to open it, and one too old what to up
   const offline = page.getByTestId("away-card").filter({ hasText: "nuc is offline" });
   await expect(offline).toBeVisible();
   await expect(rowNamed(page, "Synced work")).toHaveCSS("opacity", "0.62");
+});
+
+test("a phone needing an update shows the last rows with the reason", async ({ page }) => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "studio", { state: "app_update", follows: "update" })];
+  list.sessions = [session("a", "Saved work", { held: false, live: false })];
+  await open(page, list);
+  await expect(rowNamed(page, "Saved work")).toHaveCSS("opacity", "0.62");
+  await expect(page.getByTestId("away-card")).toContainText("This app is too old for Chord on studio.");
 });
 
 test("with the relay out of reach one line says so in place of each machine's", { tag: "@state" }, async ({ page }) => {

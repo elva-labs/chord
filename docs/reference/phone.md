@@ -458,7 +458,9 @@ those computers and rows remain available after an offline restart.
 Closing access discards saved private rows. Restored rows are dimmed, with no unread
 attention, running turn or pending requests. Opening one reads the phone's
 conversation copy when available. A live list replaces its saved rows,
-including an empty list.
+including an empty list. A session listed live also replaces its saved
+row on another computer. When either end needs an update, the phone
+shows the last rows it read and says which end to update.
 
 A successful account listing removes saved data for computers no longer in
 that account. A failed listing keeps the previous copy. Online observations

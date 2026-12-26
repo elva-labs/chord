@@ -141,6 +141,22 @@ impl LastRead {
         self.online = online;
         // An absent machine may still be being discovered. Only an authoritative
         // live listing removes rows that were last read.
+        let listing: HashSet<_> = list
+            .machines
+            .iter()
+            .filter(|m| m.follows == Follows::Held)
+            .map(|m| m.device.as_str())
+            .collect();
+        let live: HashSet<_> = list
+            .sessions
+            .iter()
+            .filter(|row| row.held && listing.contains(row.machine.as_str()))
+            .map(|row| row.token.clone())
+            .collect();
+        for rows in self.kept.rows.values_mut() {
+            rows.retain(|row| !live.contains(&row.token));
+        }
+        let mut saved = HashMap::<String, usize>::new();
         for machine in &mut list.machines {
             if machine.state == "closed" {
                 self.dirty |= self.kept.chats.remove(&machine.device).is_some();
@@ -184,20 +200,33 @@ impl LastRead {
                     self.dirty |= known.len() != before;
                 }
                 self.kept.rows.insert(machine.device.clone(), rows);
-            } else if matches!(machine.state, "offline" | "asleep" | "looking")
-                || (machine.state == "online" && machine.follows == Follows::Connecting)
+            } else if matches!(
+                machine.state,
+                "offline" | "asleep" | "looking" | "update" | "app_update"
+            ) || (machine.state == "online" && machine.follows == Follows::Connecting)
             {
                 let Some(rows) = self.kept.rows.get(&machine.device) else {
                     continue;
                 };
                 for row in rows {
-                    if list
-                        .sessions
-                        .iter()
-                        .any(|known| known.machine == row.machine && known.token == row.token)
-                    {
+                    if let Some(&index) = saved.get(&row.token) {
+                        let known = &list.sessions[index];
+                        let rank = |r: &SessionView| {
+                            (
+                                r.last_turn.or(r.started),
+                                self.kept.seen.get(&r.machine).copied(),
+                                r.machine.clone(),
+                            )
+                        };
+                        if rank(row) > rank(known) {
+                            list.sessions[index] = as_last_read(row.clone());
+                        }
                         continue;
                     }
+                    if list.sessions.iter().any(|known| known.token == row.token) {
+                        continue;
+                    }
+                    saved.insert(row.token.clone(), list.sessions.len());
                     list.sessions.push(as_last_read(row.clone()));
                 }
             }
@@ -345,12 +374,64 @@ mod tests {
     }
 
     #[test]
-    fn refusing_machines_do_not_restore_private_rows() {
+    fn live_home_replaces_the_sleeping_home_across_restarts() {
+        let folder = Scratch::new("last-read-move");
+        let store = cache(&folder, 1);
+        let mut list = live();
+        LastRead::new(store.clone()).apply_at(&mut list, 1000);
+        flush(&store);
+        let store = cache(&folder, 1);
+        let mut laptop = list.machines[0].clone();
+        laptop.device = "laptop".into();
+        list.machines[0].state = "asleep";
+        list.machines[0].follows = Follows::Away;
+        list.machines.push(laptop);
+        list.sessions[0].machine = "laptop".into();
+        LastRead::new(store.clone()).apply_at(&mut list, 1001);
+        assert_eq!(list.sessions.len(), 1);
+        assert!(list.sessions[0].held);
+        flush(&store);
+        let store = cache(&folder, 1);
+        let mut saved = LastRead::new(store.clone());
+        assert!(saved.kept.rows["studio"].is_empty());
+        list.sessions.clear();
+        list.machines[1].state = "offline";
+        list.machines[1].follows = Follows::Away;
+        saved.apply_at(&mut list, 1002);
+        assert_eq!(list.sessions.len(), 1);
+        assert_eq!(list.sessions[0].machine, "laptop");
+        let mut older = list.sessions[0].clone();
+        older.machine = "studio".into();
+        older.last_turn = Some(1);
+        saved.kept.rows.insert("studio".into(), vec![older]);
+        saved.kept.rows.get_mut("laptop").unwrap()[0].last_turn = Some(2);
+        for _ in 0..2 {
+            list.sessions.clear();
+            list.machines.reverse();
+            saved.apply_at(&mut list, 1003);
+            assert_eq!(list.sessions.len(), 1);
+            assert_eq!(list.sessions[0].machine, "laptop");
+        }
+        flush(&store);
+    }
+
+    #[test]
+    fn updates_keep_last_read_rows_until_access_is_closed() {
         let folder = Scratch::new("last-read-refusal");
         let cache = cache(&folder, 1);
         let mut remembered = LastRead::new(cache.clone());
         let live = live();
         remembered.apply_at(&mut live.clone(), 1000);
+        for state in ["app_update", "update"] {
+            let mut list = live.clone();
+            list.machines[0].state = state;
+            list.machines[0].follows = Follows::Update;
+            list.sessions.clear();
+            remembered.apply_at(&mut list, 1001);
+            assert_eq!(list.sessions.len(), 1);
+            assert!(!list.sessions[0].held);
+            assert_eq!(list.machines[0].state, state);
+        }
         for state in ["closed", "app_update", "update"] {
             let mut list = live.clone();
             list.machines[0].state = state;

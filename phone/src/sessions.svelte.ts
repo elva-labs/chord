@@ -16,7 +16,7 @@ import { demo } from "./demo/demo.svelte";
  * A machine that is away says so under its first open project, as the
  * desktop does for a remote one: asleep or offline with when it was last
  * seen and Try now, closed to other machines with how to open it, too old
- * with what to update. Its rows come from sync and its last read, drawn dimmed. The
+ * with what to update. Its rows come from its last read, drawn dimmed. The
  * card of a machine asleep or offline can be put away; it stays away, across
  * starts too, until the machine is seen online again. While the relay is
  * not connected one line at the top says so in place of every machine's.
