@@ -1,11 +1,11 @@
 //! One complete encrypted export per move.
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::streams::{fetch_stream, upload_segment, FetchError};
+use super::streams::{fetch_stream, upload_sealed, FetchError};
 use super::Inner;
 use crate::account_crypto::envelope::SegmentPlace;
 use crate::account_sync::moving::Carrying;
@@ -15,14 +15,19 @@ use crate::carry::{self, CarryCtx, Content, Entry, Growth, Origin, Platform, Tak
 const FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
 
+pub(super) struct Upload<'a> {
+    pub stream: crate::account_crypto::wire::Id,
+    pub work_bytes: u64,
+    pub active: &'a dyn Fn() -> bool,
+}
+
 pub(super) fn for_move(
     inner: &Inner,
     engine: &Engine,
     row: &super::SessionRow,
     identity: crate::project::ProjectIdentity,
     worktree: Option<String>,
-    stream: crate::account_crypto::wire::Id,
-    active: &dyn Fn() -> bool,
+    upload: Upload<'_>,
 ) -> Result<(serde_json::Value, crate::account_sync::moving::Details), String> {
     let registry = inner.settings.registry();
     let harness = registry.adapter_for(&row.harness).ok_or("Unknown agent.")?;
@@ -68,8 +73,14 @@ pub(super) fn for_move(
         home: inner.home.to_string_lossy().into(),
         platform: Platform::current(),
     };
-    let parts = transfer(engine, &taken, active, stream)
-        .map_err(|_| "Could not upload the final conversation.")?;
+    let stream = upload.stream;
+    let parts =
+        transfer(engine, &taken, upload.active, stream, upload.work_bytes).map_err(|error| {
+            format!(
+                "Could not upload the final conversation. {}",
+                error.reason()
+            )
+        })?;
     let details = crate::account_sync::moving::Details {
         identity,
         worktree,
@@ -91,15 +102,28 @@ pub(super) fn for_move(
 #[derive(Debug)]
 pub(super) enum Failure {
     Read,
+    Reason(String),
+}
+impl Failure {
+    fn reason(self) -> String {
+        match self {
+            Self::Read => "The conversation could not be read or changed while being read.".into(),
+            Self::Reason(reason) => reason,
+        }
+    }
+
+    fn because(error: impl std::fmt::Display) -> Self {
+        Self::Reason(error.to_string())
+    }
 }
 impl From<std::io::Error> for Failure {
-    fn from(_: std::io::Error) -> Self {
-        Self::Read
+    fn from(error: std::io::Error) -> Self {
+        Self::because(error)
     }
 }
 impl From<carry::Error> for Failure {
-    fn from(_: carry::Error) -> Self {
-        Self::Read
+    fn from(error: carry::Error) -> Self {
+        Self::because(error)
     }
 }
 
@@ -152,43 +176,50 @@ pub(super) fn transfer(
     taken: &TakenOut,
     active: &dyn Fn() -> bool,
     stream: crate::account_crypto::wire::Id,
+    work_bytes: u64,
 ) -> Result<Vec<(u32, [u8; 32])>, Failure> {
     if taken.entries.is_empty() || taken.entries.len() > MAX_ENTRIES {
         return Err(Failure::Read);
     }
-    let keys = engine.epoch_keys().map_err(|_| Failure::Read)?;
+    let keys = engine.epoch_keys().map_err(Failure::because)?;
     let account = engine.account_id();
     let limit = engine
         .api()
         .account()
-        .map_err(|_| Failure::Read)?
+        .map_err(Failure::because)?
         .limits
         .storage_bytes;
-    let _lease = engine.lease_stream(stream).map_err(|_| Failure::Read)?;
-    let mut parts = Vec::new();
-    let mut bytes = 0u64;
+    let place = |seq| SegmentPlace {
+        account: &account,
+        session: &stream,
+        seq,
+        base: true,
+    };
+    // Spool only ciphertext. This bounds memory and measures the exact export
+    // before either stream can evict the other.
+    let mut spool = tempfile::tempfile()?;
+    let mut sizes = Vec::new();
+    let mut bytes = work_bytes;
     let mut frame = Vec::new();
-    let mut emit = |frame: &mut Vec<u8>, more: bool| -> Result<(), Failure> {
-        let compressed = crate::stream_bytes::compress(&mut frame.as_slice(), frame.len() as u64)?;
-        if !active() || bytes.saturating_add(compressed.len() as u64 + 45) > limit {
-            return Err(Failure::Read);
+    let mut emit = |frame: &mut Vec<u8>| -> Result<(), Failure> {
+        if !active() {
+            return Err(Failure::Reason("The move was taken back.".into()));
         }
-        let seq = parts.len() as u32 + 1;
-        let (sha, size) = upload_segment(
-            engine.api(),
+        let compressed = crate::stream_bytes::compress(&mut frame.as_slice(), frame.len() as u64)?;
+        let sealed = crate::account_crypto::envelope::seal_compressed_segment(
             &keys,
-            SegmentPlace {
-                account: &account,
-                session: &stream,
-                seq,
-                base: true,
-            },
-            more,
+            &place(sizes.len() as u32 + 1),
             &compressed,
         )
-        .map_err(|_| Failure::Read)?;
-        parts.push((seq, sha));
-        bytes += size;
+        .map_err(|_| Failure::Reason("Could not encrypt the conversation.".into()))?;
+        bytes = bytes.saturating_add(sealed.len() as u64);
+        if bytes > limit {
+            return Err(Failure::Reason(
+                "The conversation and work together exceed the account’s storage limit.".into(),
+            ));
+        }
+        spool.write_all(&sealed)?;
+        sizes.push(sealed.len());
         frame.clear();
         Ok(())
     };
@@ -208,7 +239,7 @@ pub(super) fn transfer(
         reader.seek(SeekFrom::Start(offset))?;
         loop {
             if frame.len() + 8192 >= FRAME_BYTES {
-                emit(&mut frame, true)?;
+                emit(&mut frame)?;
             }
             let count = (length - offset).min((FRAME_BYTES - frame.len() - 8192) as u64) as usize;
             let header = FrameHeader {
@@ -235,7 +266,27 @@ pub(super) fn transfer(
         }
     }
     if !frame.is_empty() {
-        emit(&mut frame, false)?;
+        emit(&mut frame)?;
+    }
+    spool.rewind()?;
+    let _lease = engine.lease_stream(stream).map_err(Failure::because)?;
+    let mut parts = Vec::new();
+    for (index, &size) in sizes.iter().enumerate() {
+        if !active() {
+            return Err(Failure::Reason("The move was taken back.".into()));
+        }
+        frame.resize(size, 0);
+        spool.read_exact(&mut frame)?;
+        let seq = index as u32 + 1;
+        let (sha, _) = upload_sealed(
+            engine.api(),
+            &keys,
+            place(seq),
+            index + 1 < sizes.len(),
+            &frame,
+        )
+        .map_err(Failure::because)?;
+        parts.push((seq, sha));
     }
     Ok(parts)
 }

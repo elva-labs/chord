@@ -93,16 +93,18 @@ impl Inner {
         let _ = wait.recv_timeout(limit);
     }
 }
+pub(super) fn collect(checkout: &Path) -> Result<SnapshotOutcome, String> {
+    work_snapshot::build(checkout, &[], SnapshotLimits::default(), None)
+        .map_err(|_| "Could not collect the latest work.".into())
+}
+
 pub(super) fn for_move(
     engine: &Engine,
-    checkout: &Path,
-    limits: SnapshotLimits,
+    built: SnapshotOutcome,
     now: u64,
     stream: Id,
     active: &dyn Fn() -> bool,
 ) -> Result<Option<WorkSnapshot>, String> {
-    let built = work_snapshot::build(checkout, &[], limits, None)
-        .map_err(|_| "Could not collect the latest work.")?;
     let (size, too_large, left_out, left_out_more) = match built {
         SnapshotOutcome::NothingToCarry => return Ok(None),
         SnapshotOutcome::Unchanged => return Err("Missing work snapshot.".into()),

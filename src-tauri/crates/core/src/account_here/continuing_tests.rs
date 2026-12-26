@@ -663,15 +663,14 @@ impl Two {
 
         let stream = super::super::streams::random_id();
         let parts =
-            super::super::conversations::transfer(&self.a, taken, &|| true, stream).unwrap();
+            super::super::conversations::transfer(&self.a, taken, &|| true, stream, 0).unwrap();
         let head = crate::account_crypto::envelope::transcript_head(&stream, parts.clone());
         let hex: String = head.iter().map(|b| format!("{b:02x}")).collect();
         let snapshot = snapshot
             .then(|| {
                 super::super::snapshots::for_move(
                     &self.a,
-                    &a_repo,
-                    SnapshotLimits::default(),
+                    super::super::snapshots::collect(&a_repo).unwrap(),
                     T0 + 300,
                     super::super::streams::random_id(),
                     &|| true,
@@ -4114,6 +4113,38 @@ fn an_upload_under_way_holds_up_no_other_session_and_can_be_taken_back() {
     two.engine().pull(T0 + 60_000).unwrap();
     assert!(two.engine().carrying(TOKEN).unwrap().is_none());
     assert_eq!(queued_in(there), ["next"]);
+}
+
+#[test]
+fn a_move_checks_both_streams_before_upload_and_reports_the_account_error() {
+    let two = Two::new("move-budget");
+    two.local_conversation();
+    fs::write(two.a_repo.join("notes.txt"), "work ".repeat(20)).unwrap();
+    let crate::work_snapshot::SnapshotOutcome::Ready(work) =
+        super::super::snapshots::collect(&two.a_repo).unwrap()
+    else {
+        panic!("expected work")
+    };
+    let source = two.source();
+    let row = two.moving_row();
+    for (limit, refuse, reason) in [
+        (work.sealed_size() + 32, false, "together exceed"),
+        (1 << 30, true, "the account is full"),
+    ] {
+        two.server.state().storage_limit = limit;
+        two.server.state().fail_all_uploads = refuse;
+        let req = two.request(id(9));
+        source
+            .hold(&req, &row, |save| {
+                save(vec![], &[])?;
+                Ok(true)
+            })
+            .unwrap();
+        let error = offered(&source, &req, &row).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert!(two.server.state().transcripts.is_empty());
+        assert!(crate::held_moves::check(two._a_home.path(), TOKEN).is_ok());
+    }
 }
 
 #[test]

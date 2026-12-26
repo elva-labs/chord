@@ -486,20 +486,27 @@ impl Inner {
                     one.claim == mark.claim && one.left.is_none() && one.extra == mark.extra
                 })
         };
+        let work = crate::work_state::read(&checkout).ok_or("Could not read the checkout.")?;
+        let built = snapshots::collect(&checkout)?;
+        let work_bytes = match &built {
+            crate::work_snapshot::SnapshotOutcome::Ready(snapshot) => snapshot.sealed_size(),
+            _ => 0,
+        };
         let (stream, details) = conversations::for_move(
             self,
             engine,
             &row,
             identity,
             worktree,
-            conversation,
-            &active,
+            conversations::Upload {
+                stream: conversation,
+                work_bytes,
+                active: &active,
+            },
         )?;
         let asks =
             crate::kept_asks::carried(&crate::kept_asks::path(&self.home), &mark.conversation);
-        let work = crate::work_state::read(&checkout).ok_or("Could not read the checkout.")?;
-        let limits = crate::work_snapshot::SnapshotLimits::default();
-        let snapshot = snapshots::for_move(engine, &checkout, limits, now, files, &active)?;
+        let snapshot = snapshots::for_move(engine, built, now, files, &active)?;
         let queue = self.still_goes(&mark.queue)?;
         let ticket = Transfer {
             id: mark.claim.clone(),

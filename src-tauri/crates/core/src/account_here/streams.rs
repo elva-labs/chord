@@ -48,7 +48,7 @@ pub(super) fn upload_base(
 }
 
 /// Seals and commits one bounded compressed frame on a transcript stream.
-pub(super) fn upload_segment(
+fn upload_segment(
     api: &Api,
     keys: &crate::account_crypto::keyring::EpochKeys,
     place: SegmentPlace<'_>,
@@ -57,7 +57,17 @@ pub(super) fn upload_segment(
 ) -> Result<([u8; 32], u64), account_api::Error> {
     let sealed = seal_compressed_segment(keys, &place, compressed)
         .map_err(|_| account_api::Error::NotSent("could not seal stream segment"))?;
-    let sha = segment_sha256(&sealed);
+    upload_sealed(api, keys, place, more, &sealed)
+}
+
+pub(super) fn upload_sealed(
+    api: &Api,
+    keys: &crate::account_crypto::keyring::EpochKeys,
+    place: SegmentPlace<'_>,
+    more: bool,
+    sealed: &[u8],
+) -> Result<([u8; 32], u64), account_api::Error> {
+    let sha = segment_sha256(sealed);
     let size = sealed.len() as u64;
     let begin = BeginSegment {
         seq: place.seq,
@@ -68,7 +78,7 @@ pub(super) fn upload_segment(
         more,
     };
     let upload = api.begin_segment(place.session, &begin)?;
-    api.upload(upload, &sealed)?;
+    api.upload(upload, sealed)?;
     api.commit_segment(place.session, place.seq)?;
     Ok((sha, size))
 }

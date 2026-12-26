@@ -3871,7 +3871,8 @@ including after a restart or from a phone. A record of a hold that cannot
 be read holds back its own session and no other.
 
 The source saves fresh stream IDs on disk before uploading the encrypted
-conversation and work. Once both are ready, the source offers the exact
+conversation and work. It checks that both fit together within the account’s
+storage limit before uploading either. Once both are ready, the source offers the exact
 versions to the destination with the pending requests, queue and details
 needed to place the session. A request or queue too large for the account
 record stops the move. Only the named destination can use the offer. It
