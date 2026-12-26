@@ -2377,6 +2377,35 @@ export interface RelayMachine {
   lastSeen: number;
 }
 
+export interface HeldProject {
+  path: string;
+  name: string;
+  identity: ProjectIdentity | null;
+  inactive: boolean;
+}
+
+export type MachineRow = Omit<SessionHereRow, "running" | "waits"> & {
+  running: boolean | null;
+  waits: SessionHereRow["waits"] | "unknown";
+};
+export interface MachineList extends Pick<RelayMachine, "device" | "machine" | "name" | "platform" | "lastSeen"> {
+  state: Exclude<RelayMachine["state"], "looking"> | "connecting";
+  projects: HeldProject[];
+  rows: MachineRow[];
+}
+
+export interface MachineLists {
+  seq: number;
+  machines: MachineList[];
+}
+
+/** A missing gone array means a whole list for a new machine. */
+export interface MachineChanges {
+  seq: number;
+  machines: (MachineList & { gone?: string[] })[];
+  removed: string[];
+}
+
 export interface RelayMachines {
   relay: RelayStanding;
   /** None while the relay is not connected. */
@@ -3876,6 +3905,7 @@ export interface SessionSyncRow {
 /** A session the window holds, as it tells the core: what the account's
     sync writes, and what another device that follows it is told. */
 export interface SessionHereRow extends SessionSyncRow {
+  lastLine?: string | null;
   detached?: boolean;
   seenTurn?: number;
   /** The id of its run while one is up: the pty's, or the integrated
@@ -5353,7 +5383,7 @@ export interface Core {
   accountStorageEvict?(olderThan: number): Promise<AccountStorage>;
   /** Tells the core the sessions this window holds; it writes those of
       projects that sync, with their notes and work, to the account. */
-  accountSessionsHere(rows: SessionHereRow[]): Promise<void>;
+  accountSessionsHere(rows: SessionHereRow[], projects: HeldProject[]): Promise<void>;
   /** Tells the core the sessions `tokens` were archived or pruned off the
       list; their records leave the account. */
   accountSessionsGone(tokens: string[]): Promise<void>;
@@ -5744,6 +5774,8 @@ export interface Core {
   remoteDirs(target: string, path: string): Promise<RemoteDirs>;
   /** Where the relay stands, and the account's other machines. */
   relayMachines(): Promise<RelayMachines>;
+  machineLists(): Promise<MachineLists>;
+  onMachineListsChanged(handler: (changes: MachineChanges) => void): Promise<() => void>;
   /** Reads the account again and asks which machines are there; what
       comes of it arrives through `onRelayChanged`. */
   relayLook(): Promise<void>;
