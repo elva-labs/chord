@@ -386,6 +386,14 @@ struct Logged {
     /// A call that names its conductor, which only clients that conduct
     /// are told of.
     withheld: bool,
+    /// The one client told of it, where it is one client's to act on.
+    only: Option<String>,
+}
+
+/// Whether an event for `only` goes to the client `who`. A client without
+/// an id is never the one, and neither is any where `only` is empty.
+fn meant_for(only: Option<&str>, who: &By) -> bool {
+    only.is_none_or(|only| !who.client.is_empty() && who.client == only)
 }
 
 impl Hub {
@@ -923,7 +931,7 @@ impl Hub {
         self.trim(&mut state, Instant::now());
         let (replay, lines) = match after {
             None => (Replay::Fresh, Vec::new()),
-            Some(after) => match state.tail(after, conducts, phone_list, watch) {
+            Some(after) => match state.tail(after, &who, conducts, phone_list, watch) {
                 Some(lines) => (
                     Replay::Tail {
                         events: lines.len(),
@@ -1663,6 +1671,7 @@ impl State {
     fn tail(
         &self,
         after: u64,
+        who: &By,
         conducts: bool,
         phone_list: bool,
         watch: bool,
@@ -1686,6 +1695,7 @@ impl State {
                 .skip(skip)
                 .filter(|logged| logged.audience.takes(watch))
                 .filter(|logged| conducts || !logged.withheld)
+                .filter(|logged| meant_for(logged.only.as_deref(), who))
                 .map(|logged| {
                     Arc::clone(
                         logged
@@ -1762,6 +1772,15 @@ impl Hub {
                 .get("conductor")
                 .and_then(Value::as_str)
                 .is_some_and(|conductor| !conductor.is_empty());
+        // A plugin's line is delivered by whoever is told of it, so one
+        // client is: none beside a desktop's own window. While nobody is
+        // there it waits in the log.
+        let only = (event == crate::plugins::PLUGIN_TELL)
+            .then(|| match self.here_id() {
+                Some(_) => Some(String::new()),
+                None => self.conductor_for(&mut state, None, now),
+            })
+            .flatten();
         if event == crate::pty::SESSION_ENDED {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
                 let id = id.to_string();
@@ -1778,6 +1797,7 @@ impl Hub {
                 at: now,
                 line: Arc::clone(&line),
                 withheld,
+                only: only.clone(),
             });
         } else {
             // A replay from before this event would leave it out, so none
@@ -1790,6 +1810,7 @@ impl Hub {
             .clients
             .iter()
             .filter(|(_, client)| audience.takes(client.watch) && (client.conducts || !withheld))
+            .filter(|(_, client)| meant_for(only.as_deref(), &client.who))
             .filter(|(_, client)| {
                 let sent = phone
                     .as_ref()
@@ -3805,6 +3826,57 @@ mod tests {
         // The window's answer closes the call.
         hub.answered_here("c-1");
         assert!(!hub.lock().open.contains_key("c-1"));
+    }
+
+    /// The requests of the plugin lines a client was told of, once it has
+    /// heard the event `last`.
+    fn tells(lines: &Lines, last: &str) -> Vec<String> {
+        let heard = lines.until(|lines| events(lines).iter().any(|l| l["event"] == last));
+        events(&heard)
+            .into_iter()
+            .filter(|l| l["event"] == crate::plugins::PLUGIN_TELL)
+            .map(|l| l["payload"]["request"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_plugin_s_line_goes_to_a_desktop_s_window_alone() {
+        let (hub, _core, _window) = desktop();
+        let (laptop, posing) = (Lines::default(), Lines::default());
+        join_as(&hub, &laptop, "laptop");
+        join_as(&hub, &posing, "desk");
+        hub.emit(crate::plugins::PLUGIN_TELL, json!({ "request": "t-1" }));
+        hub.emit("after", json!({}));
+        assert!(tells(&laptop, "after").is_empty());
+        assert!(tells(&posing, "after").is_empty());
+    }
+
+    #[test]
+    fn a_plugin_s_line_goes_to_one_client_of_a_machine_with_no_window() {
+        let hub = Hub::new(Limits::default());
+        let (laptop, studio) = (Lines::default(), Lines::default());
+        join_as(&hub, &laptop, "laptop");
+        join_as(&hub, &studio, "studio");
+        hub.emit(crate::plugins::PLUGIN_TELL, json!({ "request": "t-1" }));
+        hub.emit("after", json!({}));
+        let told = [tells(&laptop, "after"), tells(&studio, "after")].concat();
+        assert_eq!(told, ["t-1"]);
+        // A replay gives it to no other client either.
+        let late = Lines::default();
+        hub.join(
+            late.writer(),
+            None,
+            Some(0),
+            Hello {
+                phone_list: false,
+                watch: false,
+                protocol: 1,
+                who: named("late"),
+                conducts: true,
+            },
+            |_| None,
+        );
+        assert!(tells(&late, "after").is_empty());
     }
 
     #[test]

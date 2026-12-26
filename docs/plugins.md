@@ -544,7 +544,10 @@ budget. A line past either goes nowhere.
 The session is told the text as the plugin's, behind "From the github
 plugin, not the user:", which tells the agent who wrote it. A conversation
 shows it as the plugin's words, without the lead. The window stays where
-it is: the session is not brought on screen. A conversation at rest takes
+it is: the session is not brought on screen. With several computers
+connected to the one the plugin runs on, one delivers the line: the app's
+own window there, or the computer connected longest where Chord runs
+without one. A conversation at rest takes
 the line as its next turn, and one at work has it queued, as a message of
 the user's would be. A terminal is typed it as one line while it is idle,
 as a sent line is; while it is not, the window holds the plugin's newest
