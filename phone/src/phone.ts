@@ -445,6 +445,7 @@ export interface Phone {
     notifications. */
 interface ChordSystem {
   pageScripts?: boolean;
+  proxyReady?: boolean;
   system?: "iphone";
   noticeState?():string;
   retryNotices?(): void;

@@ -152,13 +152,18 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     page = webView
-    if (!BuildConfig.DEBUG || !BuildConfig.LIVE_DEV_SERVER) {
+    val proxySupported = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+    val ready = java.util.concurrent.atomic.AtomicBoolean(BuildConfig.DEBUG && BuildConfig.LIVE_DEV_SERVER)
+    if (!ready.get()) {
       webView.settings.blockNetworkLoads = true
       // Speculative connects can bypass blockNetworkLoads. A proxy keeps
       // those local, though explicit DNS prefetch can still reach a resolver.
-      if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-        val proxy = ProxyConfig.Builder().addProxyRule("127.0.0.1:1").build()
-        ProxyController.getInstance().setProxyOverride(proxy, mainExecutor) {}
+      if (proxySupported) {
+        val proxy = ProxyConfig.Builder().addProxyRule("127.0.0.1:1").removeImplicitRules().build()
+        ProxyController.getInstance().setProxyOverride(proxy, mainExecutor) {
+          ready.set(true)
+          webView.evaluateJavascript("window.dispatchEvent(new Event('chord-page-ready'))", null)
+        }
       }
     }
     // Java interfaces are visible in every frame. Only the main
@@ -166,13 +171,14 @@ class MainActivity : TauriActivity() {
     if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
       val key = UUID.randomUUID().toString()
-      webView.addJavascriptInterface(Device(key), "ChordDevice")
+      webView.addJavascriptInterface(Device(key, ready), "ChordDevice")
       WebViewCompat.addDocumentStartJavaScript(webView, """
         if (window === window.top) (() => {
           const key = "$key";
           const call = (method, arg = "") => window.ChordDevice.call(key, method, String(arg));
           window.ChordSystem = {
-            pageScripts: true,
+            pageScripts: $proxySupported,
+            get proxyReady() { return call("proxyReady") === "true"; },
             pendingNotice: () => call("pendingNotice"),
             consumedNotice: id => call("consumedNotice", id),
             noticeState: () => call("noticeState"),
@@ -205,13 +211,14 @@ class MainActivity : TauriActivity() {
     ViewCompat.requestApplyInsets(webView)
   }
 
-  private inner class Device(private val key: String) {
+  private inner class Device(private val key: String, private val ready: java.util.concurrent.atomic.AtomicBoolean) {
     private val system = ChordSystem()
 
     @JavascriptInterface
     fun call(proof: String?, method: String?, argument: String?): String? {
       if (proof != key || argument == null) return null
       when (method) {
+        "proxyReady" -> return ready.get().toString()
         "pendingNotice" -> return system.pendingNotice()
         "consumedNotice" -> system.consumedNotice(argument)
         "noticeState" -> return system.noticeState()
