@@ -48,7 +48,8 @@ import {
   starterTokenOf,
   type Session,
 } from "$lib/sessions.svelte";
-import { close as closeProject, workspace } from "$lib/workspace.svelte";
+import { isActive } from "$lib/projects.svelte";
+import { close as closeProject, onScreen, workspace } from "$lib/workspace.svelte";
 
 /** How often the times are said again, in milliseconds. */
 export const TICK_MS = 30_000;
@@ -532,11 +533,15 @@ export function followSessionsHere(rowFor: (session: Session) => SessionHereRow)
   const stop = $effect.root(() => {
     $effect(() => {
       const rows = sessions.all.filter((session) => session.status !== "failed").map(rowFor);
-      const said = JSON.stringify(rows);
+      const current = onScreen();
+      const projects = workspace.open.map(({ path, name, identity }) => ({
+        path, name, identity: identity ?? null, inactive: !isActive(path, current, elsewhere.now),
+      }));
+      const said = JSON.stringify({ rows, projects });
       if (said === last) return;
       last = said;
       core()
-        .accountSessionsHere(rows)
+        .accountSessionsHere(rows, projects)
         .catch(() => (last = ""));
     });
   });

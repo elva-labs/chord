@@ -122,6 +122,7 @@ import {
   type PtySize,
   type PtySized,
   type RelayMachines,
+  type MachineChanges,
   type RemoteDaemon,
   type RemoteDirs,
   type RemoteState,
@@ -690,7 +691,7 @@ const tauriCore: Core = {
   accountMachineRemove: (id) => invoke<AccountMachineRemoved>("account_machine_remove", { id }),
   accountMachineRename: (name, id) => invoke<AccountMachine[] | null>("account_machine_rename", { name, id: id ?? null }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
-  accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
+  accountSessionsHere: (rows, projects) => invoke<void>("account_sessions_here", { rows, projects }),
   notificationPresent: (project) => invoke<boolean | null>("notification_present", { project }),
   sessionsHeld: (host) => invoke("sessions_held", { host }),
   sessionsHeldResume: (project, token) => invoke("sessions_held_resume", { project, token }),
@@ -920,6 +921,8 @@ const tauriCore: Core = {
   cloneMakeKey: (path) => invoke("clone_repository", { path, request: { op: "makeKey" } }),
   onCloneProgress: (handler) => listen<CloneJob>("clone_progress", (event) => handler(event.payload)),
   remoteDirs: (host, path) => invoke<RemoteDirs>("remote_dirs", { host, path }),
+  machineLists: () => invoke("machine_lists"),
+  onMachineListsChanged: (handler) => listen<MachineChanges>("machine_lists_changed", (event) => handler(event.payload)),
   relayMachines: () => invoke<RelayMachines>("relay_machines"),
   relayLook: () => invoke<void>("relay_look"),
   relayOpen: (device) => invoke<{ host: string; version: string; canCreateProject: boolean }>("relay_open", { device }),
@@ -1821,6 +1824,8 @@ const detachedCore: Core = {
   async remoteDirs() {
     throw new Error("no core to reach a machine with");
   },
+  async machineLists() { return { seq: 0, machines: [] }; },
+  async onMachineListsChanged() { return () => {}; },
   async relayMachines() {
     return { relay: { state: "signed_out" }, machines: [] };
   },
