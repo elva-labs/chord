@@ -1155,7 +1155,7 @@ for (const background of ["locked", "hidden", "disconnected"] as const) {
     const fake = machine();
     const talk = new Talk(fake.phone, MACHINE, TOKEN);
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-    const connection = (held: boolean) => fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: MACHINE, follows: held ? "held" : "synced" } as never] });
+    const connection = (held: boolean) => fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: MACHINE, follows: held ? "held" : "away" } as never] });
     const active = (yes: boolean) => {
       if (background === "locked") fake.tell({ state: yes ? "open" : "locked", ask: false });
       if (background === "hidden") { visibility.mockReturnValue(yes ? "visible" : "hidden"); document.dispatchEvent(new Event("visibilitychange")); }
@@ -1298,7 +1298,7 @@ for (const state of ["hidden", "disconnected"] as const) {
       if (state === "hidden") {
         visibility.mockReturnValue(yes ? "visible" : "hidden");
         document.dispatchEvent(new Event("visibilitychange"));
-      } else fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: MACHINE, follows: yes ? "held" : "synced" } as never] });
+      } else fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: MACHINE, follows: yes ? "held" : "away" } as never] });
     };
     try {
       await talk.open();

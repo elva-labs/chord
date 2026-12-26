@@ -28,7 +28,7 @@ fn event_with(b: &Bench, n: u8, change: impl FnOnce(&mut NotificationContent)) -
         version: 1,
         kind: NotificationKind::Question,
         host: id(2),
-        project: b.put_project(1, 1, "github.com/a/private", true),
+        project: b.ids().notification_project("/private"),
         session: "private session".into(),
         conversation: None,
         turn: None,
@@ -130,6 +130,27 @@ fn newer_epochs_are_taken_up_and_removal_wipes_the_cache() {
 }
 
 #[test]
+fn folder_mutes_use_the_sending_hosts_id_and_path_without_account_projects() {
+    let b = Bench::new();
+    let row = (
+        id(2).to_string(),
+        "/private".to_string(),
+        "private".to_string(),
+    );
+    let rows = folders(
+        &b.client,
+        [row.clone(), row.clone(), (id(4).to_string(), row.1, row.2)].into_iter(),
+    )
+    .unwrap();
+    let list = rows.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_ne!(list[0]["host"], list[1]["host"]);
+    assert!(list
+        .iter()
+        .all(|p| p["ids"][0] == b.ids().notification_project("/private")));
+}
+
+#[test]
 fn service_and_phone_must_opt_in_and_mutes_precede_delivery() {
     let b = Bench::new();
     event(&b, 3);
@@ -142,7 +163,7 @@ fn service_and_phone_must_opt_in_and_mutes_precede_delivery() {
     for (i, p) in [
         json!({"on":true,"question":false}),
         json!({"on":true,"machines":[id(2)]}),
-        json!({"on":true,"projects":{(id(2).to_string()):[b.put_project(1,1,"github.com/a/private",true)]}}),
+        json!({"on":true,"projects":{(id(2).to_string()):[b.ids().notification_project("/private")]}}),
     ]
     .into_iter()
     .enumerate()
@@ -169,39 +190,6 @@ fn unknown_epoch_and_offline_fallback_respect_choices() {
         assert_eq!(offline.show.is_some(), n == 5);
         b.desk.server.state().offline = false;
     }
-}
-
-#[test]
-fn muted_project_keeps_its_identity_across_rotation() {
-    let b = ready();
-    let old = b.put_project(1, 1, "github.com/a/p", true);
-    b.reader.refresh().unwrap();
-    rotate(&b.desk, &[]);
-    let new = b.put_project(1, 2, "github.com/a/p", true);
-    assert_ne!(old, new);
-    choices(
-        &b,
-        json!({"on":true,"projects":{(id(2).to_string()):[old]}}),
-    );
-    let mut e = event(&b, 6);
-    let held = b.desk.world.record();
-    let keys = held.epoch_keys().unwrap();
-    let mut body = open_notification(
-        keys,
-        &id(1),
-        &e.id,
-        &e.host,
-        e.sealed.as_ref().unwrap().as_slice(),
-    )
-    .unwrap();
-    body.project = new;
-    e.sealed = Some(Bytes(
-        seal_notification(keys, &id(1), &e.id, &body).unwrap(),
-    ));
-    b.desk.server.state().events.insert(e.id, e);
-    assert!(receive(&b.client, Some(id(6))).cancel.contains(&id(6)));
-    event(&b, 7);
-    assert!(receive(&b.client, Some(id(7))).show.is_some());
 }
 
 #[test]
@@ -368,15 +356,13 @@ fn a_child_permission_opens_and_is_silenced_only_in_the_child() {
     let tap = destination(&b.client, id(21));
     assert_eq!(tap["token"], "private session");
     assert_eq!(tap["request"], "request");
-    b.put_project(2, 2, "github.com/a/private", false);
-    assert_eq!(destination(&b.client, id(21)), "expired");
 }
 
 #[test]
 fn local_filters_are_sealed_and_do_not_cross_machines() {
     let b = ready();
     let e = event(&b, 23);
-    let project = b.put_project(1, 1, "github.com/a/private", true);
+    let project = b.ids().notification_project("/private");
     choices(
         &b,
         json!({"on":true,"projects":{(id(3).to_string()):[project,"private alias"]}}),
@@ -620,9 +606,8 @@ fn a_message_that_was_not_sent_is_heard_again_where_it_could_not_be_written_down
 #[test]
 fn a_notice_of_a_message_follows_the_choices_of_its_machine_and_project() {
     let b = ready();
-    let project = b.put_project(1, 1, "github.com/a/private", true);
-    let other = b.put_project(2, 1, "github.com/a/other", true);
-    b.put_session("muted", 2, &project, 1);
+    let project = b.ids().notification_project("/private");
+    let other = b.ids().notification_project("/other");
     b.reader.refresh().unwrap();
     let host = id(2).to_string();
     let off = |id: &str| json!({"on":true,"projects":{(host.clone()):[id]}});
@@ -634,7 +619,7 @@ fn a_notice_of_a_message_follows_the_choices_of_its_machine_and_project() {
         ),
         (json!({"on":true,"machines":[host]}), "muted", false),
         (off(&project), "muted", false),
-        (off(&other), "muted", true),
+        (off(&other), "muted", false),
         // Its project may be the one that is off.
         (off(&other), "deleted", false),
         (json!({"on":true}), "deleted", true),
@@ -644,11 +629,6 @@ fn a_notice_of_a_message_follows_the_choices_of_its_machine_and_project() {
         let says = Sessions::read(&b.client).unwrap().of(&id(2), token);
         assert_eq!(says.is_some(), told, "{fields} {token}");
     }
-    // A session of the same token on another machine is another one.
-    choices(&b, json!({"on":true}));
-    let sessions = Sessions::read(&b.client).unwrap();
-    assert!(sessions.of(&id(2), "muted").unwrap()["project"].is_string());
-    assert!(sessions.of(&id(3), "muted").unwrap()["project"].is_null());
 }
 
 #[test]

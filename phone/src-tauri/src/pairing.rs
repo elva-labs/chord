@@ -387,6 +387,7 @@ impl Pairing {
         generation: u64,
         save: Option<chord_link::account_inbox::Choices>,
         event: Option<String>,
+        list: crate::sessions::List,
     ) -> Result<serde_json::Value, Failure> {
         self.account_call(generation, |account| {
             if let Some(event) = event {
@@ -397,19 +398,37 @@ impl Pairing {
             }
             #[cfg(target_os = "android")]
             let changed = save.is_some();
-            let result =
+            let mut result =
                 chord_link::account_inbox::settings_for(&account.client, save, push_target())
                     .map_err(|_| Failure::new("Could not load notifications."))?;
             #[cfg(target_os = "android")]
             if changed && !result.is_null() {
                 crate::background_android::registration();
             }
+            if !result.is_null() {
+                result["projects"] = chord_link::account_inbox::folders(
+                    &account.client,
+                    list.sessions
+                        .into_iter()
+                        .map(|s| (s.machine, s.project, s.project_name)),
+                )
+                .map_err(|_| Failure::new("Could not load projects."))?;
+            }
             Ok(result)
         })
     }
 
     /// Reads the profile and devices without holding the pairing state.
+    #[cfg(test)]
     pub fn settings(&self, generation: u64) -> Result<serde_json::Value, Failure> {
+        self.settings_with_projects(generation, Vec::new())
+    }
+
+    pub fn settings_with_projects(
+        &self,
+        generation: u64,
+        sessions: Vec<crate::sessions::SessionView>,
+    ) -> Result<serde_json::Value, Failure> {
         self.account_call(generation, |account| {
             let record = account
                 .store
@@ -435,9 +454,18 @@ impl Pairing {
             });
             // Choices that could not be read are left out, apart from null,
             // which says the service has none.
-            if let Ok(choices) =
+            if let Ok(mut choices) =
                 chord_link::account_inbox::settings_for(&account.client, None, push_target())
             {
+                if !choices.is_null() && !sessions.is_empty() {
+                    choices["projects"] = chord_link::account_inbox::folders(
+                        &account.client,
+                        sessions
+                            .into_iter()
+                            .map(|s| (s.machine, s.project, s.project_name)),
+                    )
+                    .map_err(|_| Failure::new("Could not load projects."))?;
+                }
                 settings["notifications"] = choices;
             }
             Ok(settings)

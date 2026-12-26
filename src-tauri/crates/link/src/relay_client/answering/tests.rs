@@ -678,7 +678,7 @@ mod through_the_broker {
             json!({"check": 1, "records": [
                 {"kind": "look", "id": "main", "version": 4, "deleted": false},
                 {"kind": "theme", "id": "t1", "version": 2, "deleted": true},
-                {"kind": "session", "id": "never", "version": 0, "deleted": false},
+                {"kind": "session", "id": "never"},
                 {"kind": "agent", "id": "a1"},
             ]})
         );

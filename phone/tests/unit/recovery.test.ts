@@ -9,7 +9,7 @@ const live: SessionsList = {
   machines: [machine(STUDIO, "Studio"), machine(LAB, "Lab")],
   sessions: [session("one", "Live title")],
 };
-const looking = machine(STUDIO, "Studio", { state: "looking", follows: "synced" });
+const looking = machine(STUDIO, "Studio", { state: "looking", follows: "away" });
 const shown = () => display.list(following.list)!;
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -37,7 +37,7 @@ test("resume, discovery and failed opens share a deadline without masking the li
   fake.setSessions({ ...live, machines: [looking, live.machines[1]], sessions: [] });
   vi.advanceTimersByTime(4000);
   const opening = machine(STUDIO, "Studio", { follows: "connecting" });
-  const lab = machine(LAB, "Lab", { state: "offline", follows: "synced" });
+  const lab = machine(LAB, "Lab", { state: "offline", follows: "away" });
   fake.setSessions({ ...live, machines: [lab, opening], sessions: [] });
   expect(following.list?.sessions).toEqual([]);
   expect(shown().sessions).toEqual(live.sessions);
@@ -55,7 +55,7 @@ test("resume, discovery and failed opens share a deadline without masking the li
 
 test("sleep, refusal, removal and sign-out discard retained rows immediately", () => {
   for (const machines of [[], ...(["asleep", "closed", "update"] as const).map(state =>
-    [machine(STUDIO, "Studio", { state, follows: state === "update" ? "update" : "synced" })])]) {
+    [machine(STUDIO, "Studio", { state, follows: state === "update" ? "update" : "away" })])]) {
     take(live);
     take({ ...live, machines: [looking], sessions: [] });
     take({ ...live, machines, sessions: [] });
@@ -145,7 +145,7 @@ test("after a long absence only a machine held on leaving gets fresh grace", () 
   const lost = { ...live, machines: [looking, live.machines[1]], sessions: [] };
   take(lost);
   display.leave(lost);
-  take({ ...lost, machines: [looking, machine(LAB, "Lab", { state: "offline", follows: "synced" })] });
+  take({ ...lost, machines: [looking, machine(LAB, "Lab", { state: "offline", follows: "away" })] });
   vi.advanceTimersByTime(180_001);
   display.resume();
   expect(display.pending(STUDIO)).toBe(false);
@@ -154,7 +154,7 @@ test("after a long absence only a machine held on leaving gets fresh grace", () 
 
 test("an already reported offline machine stays offline even after a recent connection", () => {
   take(live);
-  const offline = { ...live, machines: [machine(STUDIO, "Studio", { state: "offline", follows: "synced" })], sessions: [] };
+  const offline = { ...live, machines: [machine(STUDIO, "Studio", { state: "offline", follows: "away" })], sessions: [] };
   take(offline);
   vi.advanceTimersByTime(12_000);
   display.leave(offline);

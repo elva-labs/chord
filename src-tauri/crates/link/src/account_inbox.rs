@@ -10,7 +10,6 @@ use crate::{
         wire::*,
     },
     account_phone::keys,
-    account_records::{Project, Reader, Synced},
     account_signin::{phone::SKEW, Client},
     account_store,
     relay_client::{load_removals, removals_path},
@@ -109,17 +108,14 @@ impl Choices {
             && ![self.question, self.permission, self.finished].contains(&Some(false))
     }
     /// Whether the phone wants to hear that a message for a session of
-    /// `host`, in the project `own`, was not sent. There is no switch of its
-    /// own for these. A project that is not known may be one switched off.
-    fn takes_not_sent(&self, own: Option<&Project>, host: &Id) -> bool {
+    /// `host` was not sent. There is no switch of its
+    /// own for these. A missing project may be one switched off.
+    fn takes_not_sent(&self, host: &Id) -> bool {
         let host = host.to_string();
         let off = self.projects.get(&host).filter(|off| !off.is_empty());
-        let muted = off.is_some_and(|off| {
-            own.is_none_or(|project| project.ids.iter().any(|id| off.contains(id)))
-        });
-        self.on && !self.machines.contains(&host) && !muted
+        self.on && !self.machines.contains(&host) && off.is_none()
     }
-    fn takes(&self, projects: &[Project], body: &NotificationContent) -> bool {
+    fn takes(&self, body: &NotificationContent) -> bool {
         let host = body.host.to_string();
         if !self.on || self.machines.contains(&host) {
             return false;
@@ -137,9 +133,6 @@ impl Choices {
             return true;
         };
         !off.contains(&body.project)
-            && !projects
-                .iter()
-                .any(|p| p.ids.contains(&body.project) && p.ids.iter().any(|id| off.contains(id)))
     }
 }
 
@@ -350,7 +343,6 @@ impl Cache {
             .filter_map(|e| e.sealed.as_ref())
             .max_by_key(|s| epoch_of(s.as_slice()).unwrap_or_default());
         let held = Self::keys(client, newest)?;
-        let projects = Reader::new(client.clone()).fresh_projects(api, &held)?;
         let devices = api.devices()?;
         let removed = load_removals(&removals_path(client.store().folder()), &self.account);
         let trusted = held.trusted().ok_or(Error::NotSignedIn)?;
@@ -404,11 +396,7 @@ impl Cache {
                 Some(b) if b.host != host || b.expires <= now => false,
                 Some(b) if b.version == NOTIFICATION_CONTENT_VERSION => {
                     expires = expires.min(b.expires);
-                    now < expires
-                        && projects
-                            .iter()
-                            .any(|p| p.sync && p.ids.contains(&b.project))
-                        && choices.takes(&projects, b)
+                    now < expires && !b.project.is_empty() && choices.takes(b)
                 }
                 _ => choices.all(Some(&host)),
             };
@@ -428,18 +416,9 @@ impl Cache {
                         open_label(held.epoch_keys()?, &self.account, &host, d.label.as_slice())
                             .ok()
                     });
-                    let project = projects.iter().find(|p| p.ids.contains(&b.project));
-                    let project = project.map(|p| &p.name);
-                    let harness = Reader::new(client.clone()).read().ok().and_then(|records| {
-                        records
-                            .sessions
-                            .into_iter()
-                            .find(|s| s.home == host && s.token == b.session)
-                            .and_then(|s| s.harness)
-                    });
                     out.details = Some(serde_json::json!({
                         "kind": b.kind, "title": b.title, "text": b.text.filter(|_|choices.text!=Some(false)),
-                        "harness": harness, "name": name, "project": project, "remaining": expires-now
+                        "name": name, "remaining": expires-now
                     }));
                     // The desktop can also show the request in its starter's
                     // dock. The phone answers it in the asking session.
@@ -449,7 +428,7 @@ impl Cache {
                     };
                     out.destination = Some(serde_json::json!({
                         "machine": host, "token": token,
-                        "request": b.request, "title": b.title, "name": name, "project": project
+                        "request": b.request, "title": b.title, "name": name
                     }));
                 }
             }
@@ -487,6 +466,19 @@ fn place<'a>(account: &'a Id, id: &'a str) -> RecordPlace<'a> {
         version: 1,
         schema: 1,
     }
+}
+
+/// Build the project switches from the phone's last list of each machine.
+pub fn folders(
+    client: &Client,
+    rows: impl Iterator<Item = (String, String, String)>,
+) -> Result<serde_json::Value, Error> {
+    let held = current(client)?;
+    let ids = held
+        .epoch_keys()
+        .and_then(|keys| crate::account_sync::ids::Ids::new(keys, held.id()))
+        .ok_or(Error::NotSignedIn)?;
+    Ok(rows.collect::<BTreeSet<_>>().into_iter().map(|(host,path,name)| serde_json::json!({"host":host,"ids":[ids.notification_project(&path)],"name":name})).collect())
 }
 
 /// Local choices share the inbox lock, account binding and atomic replacement.
@@ -543,22 +535,7 @@ pub fn settings_for(
         None => return Err(Error::Invalid("choices")),
     };
     cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
-    let synced = Reader::new(client.clone())
-        .read()
-        .map_err(|_| Error::Invalid("projects"))?;
-    let mut projects = Vec::new();
-    for p in synced.projects.iter().filter(|p| p.sync) {
-        for host in synced
-            .sessions
-            .iter()
-            .filter(|s| s.project == p.id)
-            .map(|s| s.home)
-            .collect::<BTreeSet<_>>()
-        {
-            projects.push(serde_json::json!({"host":host,"ids":p.ids,"name":p.name}));
-        }
-    }
-    Ok(serde_json::json!({"choices":choices,"projects":projects,"unsupported":cache.unsupported}))
+    Ok(serde_json::json!({"choices":choices,"projects":[],"unsupported":cache.unsupported}))
 }
 
 /// Resolve only a freshly verified, still waiting event. No seen write.
@@ -619,7 +596,6 @@ pub struct Sessions {
     client: Client,
     held: account_store::Account,
     choices: Choices,
-    records: Synced,
     /// What the account calls its machines, asked with the first notice.
     names: OnceCell<BTreeMap<Id, String>>,
 }
@@ -635,10 +611,8 @@ impl Sessions {
             Some(_) if cache.available => cache.saved(&held)?.choices,
             _ => Choices::default(),
         };
-        let records = Reader::new(client.clone()).read();
         Ok(Self {
             client: client.clone(),
-            records: records.map_err(|_| Error::Invalid("records"))?,
             held,
             choices,
             names: OnceCell::new(),
@@ -649,18 +623,12 @@ impl Sessions {
     /// besides why it was not sent, or `None` where the phone's choices want
     /// no notice of it. It goes without the machine's name where the account
     /// does not tell that now.
-    pub fn of(&self, host: &Id, token: &str) -> Option<serde_json::Value> {
-        let mut sessions = self.records.sessions.iter();
-        let session = sessions.find(|s| s.home == *host && s.token == token);
-        let mut projects = self.records.projects.iter();
-        let project = session.and_then(|s| projects.find(|p| p.id == s.project));
-        if !self.choices.takes_not_sent(project, host) {
+    pub fn of(&self, host: &Id, _token: &str) -> Option<serde_json::Value> {
+        if !self.choices.takes_not_sent(host) {
             return None;
         }
         Some(serde_json::json!({
-            "title": session.map(|s| &s.title), "harness": session.and_then(|s| s.harness.as_ref()),
             "name": self.names.get_or_init(|| self.named().unwrap_or_default()).get(host),
-            "project": project.map(|p| &p.name)
         }))
     }
 
@@ -747,8 +715,8 @@ fn receive_inner(
                         body.version == NOTIFICATION_CONTENT_VERSION && body.host == event.host
                     })
                 {
-                    silent |= body.expires <= now
-                        || choices.as_ref().is_some_and(|c| !c.takes(&[], &body));
+                    silent |=
+                        body.expires <= now || choices.as_ref().is_some_and(|c| !c.takes(&body));
                     out.identify(&body);
                 }
             }

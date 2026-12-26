@@ -7,7 +7,7 @@ import type { Message } from "$lib/conversation.svelte";
 import { fakePhone } from "./fakePhone";
 
 const HERE: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
-const GONE: SessionsList = { ...HERE, machines: [{ ...HERE.machines[0], state: "asleep", follows: "synced" }] };
+const GONE: SessionsList = { ...HERE, machines: [{ ...HERE.machines[0], state: "asleep", follows: "away" }] };
 const [A, B, C] = ["1", "2", "3"].map((digit) => `${digit.repeat(8)}-1111-4111-8111-111111111111`);
 const NOW = 1_766_472_480_000;
 const stops: (() => void)[] = [];
@@ -1383,7 +1383,7 @@ for (const [how, inAccount] of [["with its copy in the account", true], ["that o
     const shown: string[] = [];
     there().shown = { failed: () => shown.push("failed"), uncertain: () => shown.push("uncertain"), sending: () => shown.push("sending"), starting() {}, started() {}, readAgain() {} };
     // Time the computer is away does not count.
-    it.fake.setSessions({ ...UNLISTED, machines: UNLISTED.machines.map((row) => ({ ...row, state: "asleep", follows: "synced" })) });
+    it.fake.setSessions({ ...UNLISTED, machines: UNLISTED.machines.map((row) => ({ ...row, state: "asleep", follows: "away" })) });
     await settle(60 * 60_000);
     it.fake.setSessions(UNLISTED);
     await settle(8 * 60_000);
@@ -2405,4 +2405,3 @@ test("a message sent on asks for a computer that takes images", async () => {
   expect(it.of("onward")).toEqual([{ ask: "onward", machine: "n", images: true, missing: false, hops: 0 }]);
   expect(outboxOf("n", "s").unsent).toMatchObject([{ text: "Look", images: PICTURES, was: A }]);
 });
-

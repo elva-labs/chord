@@ -21,7 +21,7 @@ it("keeps alias mutes local to a host and restores them after a machine mute", a
   await vi.waitFor(() => expect(store.state.data?.choices.projects).toEqual({ a: [], b: ["new"] }));
 });
 it("distinguishes an offline computer from an old host", () => {
-  expect(outdated(machine("a", "studio", { follows: "synced" }))).toBe(false);
+  expect(outdated(machine("a", "studio", { follows: "away" }))).toBe(false);
   expect(outdated(machine("a", "studio", { notifications: false }))).toBe(true);
 });
 

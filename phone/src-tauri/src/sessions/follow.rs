@@ -26,7 +26,6 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chord_link::account_records::Synced;
 use chord_link::connection::Carried;
 use chord_link::relay::journal::{Event as Recorded, Journal};
 use chord_link::relay_client::{Row, Standing};
@@ -75,12 +74,7 @@ pub trait Records: Send + Sync {
     /// Asks the account what changed. Answers whether its machines may
     /// have changed.
     fn refresh(&self) -> bool;
-    fn read(&self) -> Option<Synced>;
 }
-
-/// One account's records as last read, none before the first read. Shared
-/// by each following of that account in turn.
-pub type LastSynced = Arc<Mutex<Option<Arc<Synced>>>>;
 
 /// Called with the list each time it changes.
 pub type Emit = Arc<dyn Fn(&List) + Send + Sync>;
@@ -127,7 +121,6 @@ struct Inner {
     last: Mutex<Option<List>>,
     /// Set under `last`, so no list is told once it is.
     stopped: AtomicBool,
-    synced: LastSynced,
     reading: AtomicBool,
     retry_epoch: AtomicU64,
     wake: Mutex<mpsc::Sender<Wake>>,
@@ -149,32 +142,23 @@ pub fn wait_after(tries: u32) -> Duration {
     Duration::from_secs(1u64 << tries.min(6)).min(LONGEST_WAIT)
 }
 
-fn keep_read(kept: &LastSynced, read: Option<Synced>) {
-    if let Some(read) = read {
-        *lock(kept) = Some(Arc::new(read));
-    }
-}
-
 impl Following {
     /// Starts following. `relay` is made with what to call when what it
-    /// heard changes; the phone says hello to each machine as `label`. The
-    /// list has what `synced` holds until `records` are read.
+    /// heard changes; the phone says hello to each machine as `label`.
     pub fn start(
         relay: impl FnOnce(Changed) -> Arc<dyn Relay>,
         records: Arc<dyn Records>,
-        synced: LastSynced,
         label: String,
         emit: Emit,
         tell: Tell,
     ) -> Self {
-        Self::start_recovering(relay, records, synced, label, emit, tell, Arc::default())
+        Self::start_recovering(relay, records, label, emit, tell, Arc::default())
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn start_recovering(
         relay: impl FnOnce(Changed) -> Arc<dyn Relay>,
         records: Arc<dyn Records>,
-        synced: LastSynced,
         label: String,
         emit: Emit,
         tell: Tell,
@@ -202,7 +186,6 @@ impl Following {
             rows: Mutex::new(rows),
             last: Mutex::default(),
             stopped: AtomicBool::new(false),
-            synced,
             reading: AtomicBool::new(false),
             retry_epoch: AtomicU64::new(0),
             wake: Mutex::new(wake),
@@ -562,22 +545,13 @@ impl Inner {
         }
         let inner = Arc::clone(self);
         self.spawn(move || {
-            if lock(&inner.synced).is_none() {
-                inner.keep_synced();
-                inner.send(Wake::Changed);
-            }
             let devices = inner.records.refresh();
-            inner.keep_synced();
             inner.reading.store(false, Ordering::SeqCst);
             if devices {
                 inner.relay.look();
             }
             inner.send(Wake::Changed);
         });
-    }
-
-    fn keep_synced(&self) {
-        keep_read(&self.synced, self.records.read());
     }
 
     fn made(&self) -> List {
@@ -588,9 +562,7 @@ impl Inner {
                 _ => None,
             })
             .collect();
-        let synced_read = lock(&self.synced).clone();
-        let synced = synced_read.clone().unwrap_or_default();
-        let mut list = list(&self.relay.standing(), &lock(&self.rows), &links, &synced);
+        let mut list = list(&self.relay.standing(), &lock(&self.rows), &links);
         {
             let slots = lock(&self.slots);
             for row in &mut list.machines {
@@ -609,21 +581,6 @@ impl Inner {
         }
         let mut recovery = lock(&self.recovery);
         recovery.account_devices(self.relay.listed_devices());
-        if synced_read.is_some() {
-            recovery.project_sessions(
-                synced
-                    .sessions
-                    .iter()
-                    .map(|s| (s.home.to_string(), s.token.clone(), s.project.clone()))
-                    .collect(),
-                synced
-                    .projects
-                    .iter()
-                    .filter(|p| p.sync)
-                    .flat_map(|p| p.ids.clone())
-                    .collect(),
-            );
-        }
         recovery.apply(list)
     }
 
@@ -647,47 +604,6 @@ pub(crate) mod tests {
     use crate::sessions::watch::{Again, Watch};
     use crate::sessions::Follows;
     use serde_json::json;
-
-    #[test]
-    fn failed_record_read_preserves_synced_ownership_while_offline() {
-        use crate::history_cache::tests::{cache, flush};
-        use chord_link::{account_records::Project, scratch::Scratch};
-        let folder = Scratch::new("failed-synced-read");
-        let cache = cache(&folder, 1);
-        let mut recovery = super::super::recovery::Recovery::default();
-        recovery.remember_in(cache.clone());
-        let mut live = super::super::recovery::tests::live();
-        recovery.project_sessions(
-            vec![(
-                live.machines[0].device.clone(),
-                live.sessions[0].token.clone(),
-                "record".into(),
-            )],
-            vec!["record".into()],
-        );
-        recovery.apply(live.clone());
-        let mut synced = Synced::default();
-        synced.projects.push(Project {
-            id: "record".into(),
-            ids: vec!["record".into()],
-            name: "Project".into(),
-            remote: "remote".into(),
-            subpath: None,
-            sync: true,
-        });
-        let kept = Arc::new(Mutex::new(Some(Arc::new(synced))));
-        keep_read(&kept, None);
-        let read = lock(&kept).clone().unwrap();
-        recovery.project_sessions(
-            vec![],
-            read.projects.iter().flat_map(|p| p.ids.clone()).collect(),
-        );
-        live.machines[0].state = "offline";
-        live.machines[0].follows = Follows::Synced;
-        live.sessions.clear();
-        assert!(recovery.apply(live).sessions.is_empty());
-        flush(&cache);
-    }
 
     /// What an open of one machine answers: a far end, or a failure.
     pub(crate) type Serve = Box<dyn Fn() -> Result<(Carried, FarEnd), String> + Send>;
@@ -777,32 +693,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// Records that count how often they are refreshed and read.
-    #[derive(Default)]
-    struct CountedRecords {
-        refreshed: Mutex<usize>,
-        read: Mutex<usize>,
-    }
-
-    impl Records for CountedRecords {
-        fn refresh(&self) -> bool {
-            *lock(&self.refreshed) += 1;
-            false
-        }
-        fn read(&self) -> Option<Synced> {
-            *lock(&self.read) += 1;
-            Some(Synced::default())
-        }
-    }
-
     pub(crate) struct NoRecords;
 
     impl Records for NoRecords {
         fn refresh(&self) -> bool {
             false
-        }
-        fn read(&self) -> Option<Synced> {
-            Some(Synced::default())
         }
     }
 
@@ -852,7 +747,6 @@ pub(crate) mod tests {
                 given
             },
             Arc::new(NoRecords),
-            LastSynced::default(),
             "Pixel 9".into(),
             emit,
             tell,
@@ -957,7 +851,7 @@ pub(crate) mod tests {
         });
         let list = heard.last().unwrap();
         let follows: Vec<_> = list.machines.iter().map(|m| m.follows).collect();
-        assert_eq!(follows, [Follows::Held, Follows::Held, Follows::Synced]);
+        assert_eq!(follows, [Follows::Held, Follows::Held, Follows::Away]);
         let mut opens = relay.opens();
         opens.sort();
         assert_eq!(opens, ["lab", "studio"]);
@@ -1001,7 +895,7 @@ pub(crate) mod tests {
         until("the list says it is away", || {
             heard
                 .last()
-                .is_some_and(|list| list.machines[0].follows == Follows::Synced)
+                .is_some_and(|list| list.machines[0].follows == Follows::Away)
         });
         relay.set(vec![machine("studio", "online")]);
         until("the machine is followed again", || relay.opens().len() == 2);
@@ -1219,39 +1113,6 @@ pub(crate) mod tests {
         until("the machine is opened on the new network", || {
             heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
         });
-    }
-
-    #[test]
-    fn the_records_are_read_once_a_refresh_however_often_the_list_is_made() {
-        let relay = FakeRelay::new();
-        lock(&relay.far).insert("studio".into(), serving(&["a"]));
-        relay.set(vec![machine("studio", "online")]);
-        let records = Arc::new(CountedRecords::default());
-        let given = Arc::clone(&relay);
-        let following = Following::start(
-            move |changed| {
-                *lock(&given.changed) = Some(changed);
-                given
-            },
-            Arc::clone(&records) as Arc<dyn Records>,
-            LastSynced::default(),
-            "Pixel 9".into(),
-            Arc::new(|_| {}),
-            Arc::new(|_, _| {}),
-        );
-        until("the records were refreshed", || {
-            *lock(&records.refreshed) == 1
-        });
-        until("and read after", || *lock(&records.read) == 2);
-        for _ in 0..20 {
-            let _ = following.list();
-        }
-        relay.set(vec![machine("studio", "asleep")]);
-        relay.set(vec![machine("studio", "online")]);
-        thread::sleep(Duration::from_millis(50));
-        assert_eq!(*lock(&records.read), 2);
-        following.try_now();
-        until("Try now reads them again", || *lock(&records.read) == 3);
     }
 
     #[test]

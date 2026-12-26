@@ -3,7 +3,6 @@
 use super::List;
 
 /// Older computers give full paths in their held rows, on either OS.
-/// A synced project id alone cannot establish that it is the chat folder.
 pub(super) fn chat_folder(path: &str) -> bool {
     let mut parts = path.rsplit(['/', '\\']).filter(|part| !part.is_empty());
     parts.next() == Some("chats") && matches!(parts.next(), Some(".chord" | ".agent-workbench"))
@@ -17,16 +16,6 @@ pub struct Recovery {
 impl Recovery {
     pub fn remember_in(&mut self, cache: std::sync::Arc<crate::history_cache::Cache>) {
         self.last_read = Some(super::last_read::LastRead::new(cache));
-    }
-
-    pub fn project_sessions(
-        &mut self,
-        sessions: Vec<(String, String, String)>,
-        projects: Vec<String>,
-    ) {
-        if let Some(saved) = &mut self.last_read {
-            saved.project_sessions(sessions, projects);
-        }
     }
 
     pub fn account_devices(&mut self, devices: Option<Vec<String>>) {
@@ -126,20 +115,11 @@ mod saved_tests {
         let reopened = cache(&folder, 1);
         recovery.remember_in(reopened.clone());
         list.machines[0].state = "offline";
-        list.machines[0].follows = Follows::Synced;
+        list.machines[0].follows = Follows::Away;
         list.sessions.clear();
         let restored = recovery.apply(list.clone());
         assert_eq!(restored.sessions.len(), 1);
         assert_eq!(restored.sessions[0].project, "/work/chats");
-        let mut synced = restored.sessions[0].clone();
-        synced.project = "#id".into();
-        synced.token = "private".into();
-        list.sessions.push(synced);
-        assert!(recovery
-            .apply(list)
-            .sessions
-            .iter()
-            .all(|row| row.token != "private"));
         flush(&reopened);
         assert!(chat_folder("/home/.agent-workbench/chats/"));
         assert!(!chat_folder("/home/.chord/chats/project"));
@@ -156,7 +136,7 @@ mod saved_tests {
         assert!(first.read(String::new(), String::new()).is_some());
         flush(&first);
         let mut offline = live.clone();
-        offline.machines[0].follows = Follows::Synced;
+        offline.machines[0].follows = Follows::Away;
         offline.machines[0].state = "offline";
         offline.sessions.clear();
         let reopened = cache(&folder, 1);
@@ -175,7 +155,7 @@ mod saved_tests {
         let third = cache(&folder, 1);
         let mut recovery = Recovery::default();
         recovery.remember_in(third.clone());
-        offline.machines[0].follows = Follows::Synced;
+        offline.machines[0].follows = Follows::Away;
         assert!(recovery.apply(offline.clone()).sessions.is_empty());
         flush(&third);
         // Another account cannot read these rows.

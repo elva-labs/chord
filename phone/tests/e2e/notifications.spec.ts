@@ -119,7 +119,7 @@ for (const away of [true, false])
   test(away ? "away has no approvals" : "deleted goes back to list", async ({ page }) => {
     const sessions = mockupList();
     sessions.sessions = [];
-    if (away) Object.assign(sessions.machines[0], { follows: "synced", state: "offline" });
+    if (away) Object.assign(sessions.machines[0], { follows: "away", state: "offline" });
     await installFakePhone(page, { sessions, resolutions: [target] });
     await page.goto("/");
     if (away) await expect(page.getByTestId("conversation-away")).toContainText("Opens when studio is back");
@@ -347,7 +347,7 @@ for (const away of [false, true])
     }));
     const sessions = mockupList();
     if (away) {
-      Object.assign(sessions.machines[0], { follows: "synced", state: "asleep" });
+      Object.assign(sessions.machines[0], { follows: "away", state: "asleep" });
       for (const row of sessions.sessions) if (row.machine === STUDIO) row.held = false;
     }
     await installFakePhone(page, {

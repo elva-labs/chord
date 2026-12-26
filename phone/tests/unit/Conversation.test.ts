@@ -28,7 +28,7 @@ async function open(fake = fakePhone()) {
 }
 
 function omit(away = false) {
-  following.list = { ...following.list!, sessions: [], machines: [machine(STUDIO, "Studio", away ? { follows: "synced" } : {})] };
+  following.list = { ...following.list!, sessions: [], machines: [machine(STUDIO, "Studio", away ? { follows: "away" } : {})] };
   flushSync();
 }
 
@@ -77,7 +77,7 @@ for (const props of [{ machine: STUDIO, token: "two" }, { machine: "another", to
 test("remounting the conversation page while its machine is offline keeps the thread", async () => {
   const view = await open();
   expect(screen.getByText("Readable history")).toBeInTheDocument();
-  following.list = { ...following.list!, machines: [machine(STUDIO, "Studio", { follows: "synced" })] };
+  following.list = { ...following.list!, machines: [machine(STUDIO, "Studio", { follows: "away" })] };
   flushSync();
   view.unmount();
   render(ConversationPage, { props: { machine: STUDIO, token: "one" } });
@@ -115,7 +115,7 @@ test("an away conversation hides catching up until its machine returns", async (
   expect(screen.queryByTestId("conversation-catching-up")).toBeNull();
   await vi.advanceTimersByTimeAsync(1);
   expect(screen.getByTestId("conversation-catching-up")).toBeInTheDocument();
-  take({ ...following.list!, machines: [machine(STUDIO, "Studio", { state: "looking", follows: "synced" })] });
+  take({ ...following.list!, machines: [machine(STUDIO, "Studio", { state: "looking", follows: "away" })] });
   flushSync();
   expect(screen.queryByTestId("conversation-catching-up")).toBeNull();
   expect(screen.queryByTestId("conversation-stalled")).toBeNull();
@@ -160,7 +160,7 @@ describe("notification reports", () => {
     const { shown } = await front();
     following.list = {
       ...following.list!,
-      machines: [machine(STUDIO, "Studio", { state: "offline", follows: "synced" })],
+      machines: [machine(STUDIO, "Studio", { state: "offline", follows: "away" })],
       sessions: [session("one", "First", { held: false })],
     };
     flushSync();

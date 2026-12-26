@@ -451,30 +451,17 @@ It reads only the bounded connection journal. There is no diagnostics screen.
 
 ## Last listed sessions
 
-The phone keeps the last rows listed by each connected computer, including
-sessions in projects that do not sync. Computer labels are kept too, so
+The phone keeps the last rows listed by each connected computer.
+Computer labels are kept too, so
 those computers and rows remain available after an offline restart.
 
-When an older computer includes a chat, the phone keeps only its token
-in the sealed list to recognise it in synced records. Older phones ignore
-the separate set of tokens and read the other rows as usual.
-
-Synced projects supply their own session rows. Session identity establishes
-which full folder belongs to a synced record; display names do not. That
-relationship remains known when the last synced session is deleted, but is
-removed when the project stops syncing. When a record belongs to just one
-known folder, its offline rows share that folder's project fold.
-Saved rows supplement only
-projects without synced rows, while a computer is offline, asleep, being
-looked for or connecting. Refusing computers and computers requiring an
-update show only synced rows. Closing access discards saved private rows. Restored rows are dimmed, with no unread
+Closing access discards saved private rows. Restored rows are dimmed, with no unread
 attention, running turn or pending requests. Opening one reads the phone's
 conversation copy when available. A live list replaces its saved rows,
 including an empty list.
 
 A successful account listing removes saved data for computers no longer in
-that account. A failed listing keeps the previous copy. A failed synced-record read also
-keeps the last successful record view and its project mappings. Online observations
+that account. A failed listing keeps the previous copy. Online observations
 are checkpointed at most every three minutes, with immediate saves for row
 changes and when a computer goes away. Online rows keep the account's
 last-seen value; an away row also uses the phone's latest observation.
@@ -622,8 +609,7 @@ or alerts. The computer recognises older phone apps by the verified
 platform on the relay. Messages already queued to a chat remain under
 **Waiting messages**. A session a chat starts in a project stays in that
 project after the chat closes.
-With older computers the phone can recognise a chat by its folder, or
-match a synced session to a saved row by its token. Known chat tokens
+With older computers the phone can recognise a chat by its folder. Known chat tokens
 survive an update to the computer. A project name alone
 cannot identify a chat.
 
@@ -1310,7 +1296,7 @@ and no switch in Chord. On iPhone, Open Settings leads to one switch for
 Chord. Choose the kinds of alerts in Chord itself.
 
 Switching off a machine silences all its projects and keeps their settings.
-Only projects that share sessions can send notifications. Choices belong
+The phone lists projects by the folders each computer reports. Choices belong
 to this phone. They take effect locally and sync as an encrypted record
 identified by the phone's device id. Each field merges independently.
 The [host](#host-notifications) reads those records to decide which events
@@ -1407,8 +1393,7 @@ computer may have, or one whose conversation is in front. Seeing in the
 conversation that it was not sent takes the notification away, and so does
 putting its words back or removing it. When Android ends Chord at that very
 moment, the notification can stay for its 7 days. A message to a machine or project that
-is switched off is told of only in its conversation. Where the session was
-deleted and its project is no longer known, that holds as soon as any project
+is switched off is told of only in its conversation. When the notice carries no project, that holds as soon as any project
 of the machine is switched off. Android's channel Messages not sent turns off
 these alone.
 
@@ -1437,8 +1422,8 @@ so with or without a window. An automatic answer or a turn another session
 answers for needs no notification. A session started by an agent outside
 Chord receives notifications in its own conversation.
 
-The host creates an event only when the account service offers notifications,
-the project shares its sessions and a phone wants the event. Computer input
+The host creates an event only when the account service offers notifications
+and a phone wants the event. Computer input
 in the last three minutes holds it back. The host checks keyboard and
 pointer idle time locally. Where the system gives none, the desktop uses
 input in Chord. On Linux the local daemon can read the last such input

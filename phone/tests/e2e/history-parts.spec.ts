@@ -4,7 +4,7 @@ import { NOW, STUDIO, machine, session } from "../lists";
 import { heard, installFakePhone } from "./fake";
 import type { SessionsList } from "../../src/phone";
 
-const list = (away = false): SessionsList => ({ inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio", away ? { state: "asleep", follows: "synced" } : {})], sessions: [session("parts", "Read a long conversation", { projectName: "chord", harness: "claude-code", running: false, ...(away ? { held: false, live: false } : {}) })] });
+const list = (away = false): SessionsList => ({ inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio", away ? { state: "asleep", follows: "away" } : {})], sessions: [session("parts", "Read a long conversation", { projectName: "chord", harness: "claude-code", running: false, ...(away ? { held: false, live: false } : {}) })] });
 function history(): ReadHistory {
   const items: ReadHistory["items"] = [];
   for (let i = 0; i < 80; i++) items.push(

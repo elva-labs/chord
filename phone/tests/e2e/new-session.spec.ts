@@ -40,7 +40,7 @@ for (const look of ["modern", "terminal"]) for (const appearance of ["light", "d
       appearance: { look: { look, appearance }, themes: [] },
       sessions: { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [
         machine(STUDIO, "Studio", { phoneStart: true }), machine(LAB, "Lab"),
-        machine(NUC, "Attic", { state: "asleep", follows: "synced" }),
+        machine(NUC, "Attic", { state: "asleep", follows: "away" }),
       ] },
     });
     await page.goto("/");
@@ -80,7 +80,7 @@ test("a lost start reply can be retried before the desktop reports its row", asy
   const start = page.getByTestId("start-session");
   await start.click();
   await expect(page.getByRole("alert")).toContainText("connection closed");
-  await setSessions(page, { ...list, machines: [{ ...host, state: "offline", follows: "synced" }] });
+  await setSessions(page, { ...list, machines: [{ ...host, state: "offline", follows: "away" }] });
   await expect(start).toBeDisabled();
   await setSessions(page, list);
   await expect(start).toBeEnabled();
@@ -112,7 +112,7 @@ test("all three choices survive a drop, a lock and Back and reach the host", asy
   }
   const message = page.getByTestId("new-message");
   await message.fill("Check the timetable");
-  await setSessions(page, { ...list, machines: [studio, { ...lab, state: "offline", follows: "synced" }] });
+  await setSessions(page, { ...list, machines: [studio, { ...lab, state: "offline", follows: "away" }] });
   await expect(page.getByTestId("pick-Agent")).toContainText("–");
   await setSessions(page, list);
   await expect(page.getByTestId("pick-Agent")).toContainText("Claude Code");
