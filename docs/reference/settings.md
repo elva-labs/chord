@@ -371,7 +371,9 @@ differs and the account. A harness named there is the only one the
 answer covers. See [what the user is asked](../orchestrator.md#what-the-user-is-asked).
 Remove takes back that answer in every window. Removing either project
 or the account removes its answers. Renaming an account keeps them.
-A new account with the same name starts with none.
+A new account with the same name starts with none. Changing the set
+of separate logins ends the answer for those logins. A harness set to
+Default has its own answer, which ends when it gets a separate login.
 
 Answers stay on the computer that [conducts the call](../remote.md),
 even for a project on another computer or a server. They never sync

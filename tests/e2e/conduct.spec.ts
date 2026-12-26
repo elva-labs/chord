@@ -612,7 +612,7 @@ test.describe("the conductor", () => {
     await page.getByTestId("settings-tab-sessions").click();
     const row = page.getByTestId("start-answer");
     await expect(row).toContainText("Starts from demo in other");
-    await expect(row).toContainText("Default account");
+    await expect(row).toContainText("Allowed without asking · Default account");
     await row.scrollIntoViewIfNeeded();
     await expect(row).toBeInViewport();
     await row.getByTestId("start-answer-remove").click();

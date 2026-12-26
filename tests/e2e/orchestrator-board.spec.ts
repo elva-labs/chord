@@ -294,7 +294,7 @@ test.describe("the board for any session", () => {
 
     // Away and back while it still asks, the section is folded as chosen.
     await page.locator(SESSIONS).getByTestId("started-session").filter({ hasText: "Fix the cache" }).click();
-    await expect(page.getByTestId("board-fold")).toHaveText(/Sessions it started \(0\)/);
+    await expect(section(page)).toBeHidden();
     await toStarter(page);
     await expect(page.getByTestId("board-fold")).toHaveAttribute("aria-expanded", "false");
     await expect(boardRows(page)).toHaveCount(0);
@@ -375,7 +375,7 @@ test.describe("the board for any session", () => {
       .toBe("run the unit tests");
   });
 
-  test("stops them all only once asked, and takes back what it was allowed", async ({ page }) => {
+  test("hides the board after stopping all sessions even with a project answer", async ({ page }) => {
     await begin(page);
     await startElsewhere(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
     await startElsewhere(page, { prompt: "Bump the client", name: "Bump the client" });
@@ -392,13 +392,20 @@ test.describe("the board for any session", () => {
     await page.getByTestId("board-stop-all").click();
     await page.getByTestId("board-stop-all-ask-confirm").click();
     await expect(boardRows(page)).toHaveCount(0);
-    // The starter is still there and on screen. The section stays while it
-    // may start more without being asked, so that can be taken back.
-    await expect(page.getByTestId("board-empty")).toHaveText("None open now.");
-    await expect(page.getByTestId("board-stop-all")).toHaveCount(0);
+    await expect(section(page)).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-sessions").click();
+    await expect(page.getByTestId("start-answer")).toContainText("Allowed without asking · Default account");
+  });
+
+  test("removes the project answer while the started session keeps the board open", async ({ page }) => {
+    await begin(page);
+    await startElsewhere(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await toStarter(page);
     await expect(page.getByTestId("board-allowed")).toContainText("Starts allowed from demo in");
     await page.getByTestId("board-revoke").click();
-    await expect(section(page)).toHaveCount(0);
+    await expect(page.getByTestId("board-allowed")).toHaveCount(0);
+    await expect(boardRows(page)).toHaveCount(1);
     await page.keyboard.press("ControlOrMeta+,");
     await page.getByTestId("settings-tab-sessions").click();
     await expect(page.getByTestId("ask-start-outside")).toBeVisible();
@@ -466,18 +473,14 @@ test.describe("the board for any session", () => {
     // The helper, in the same checkout, made no worktree. Meanwhile the
     // one left behind is worked in, which no watcher says.
     await boardRow(page, "Helper").click();
-    await expect(page.getByTestId("board-empty")).toBeVisible();
-    await expect(page.getByTestId("board-allowed-project")).toHaveText("demo");
-    await expect(page.getByTestId("board-trees")).toHaveCount(0);
+    await expect(section(page)).toHaveCount(0);
     await putTrees(page, [madeTree("fix-the-cache", { merged: true, dirty: true })]);
     await toStarter(page);
     await expect(page.getByTestId("board-clean")).toBeDisabled();
 
     // And the other way round, once the work is committed.
     await boardRow(page, "Helper").click();
-    await expect(page.getByTestId("board-empty")).toBeVisible();
-    await expect(page.getByTestId("board-allowed-project")).toHaveText("demo");
-    await expect(page.getByTestId("board-trees")).toHaveCount(0);
+    await expect(section(page)).toHaveCount(0);
     await putTrees(page, [madeTree("fix-the-cache", { merged: true, dirty: false })]);
     await toStarter(page);
     await expect(page.getByTestId("board-clean")).toBeEnabled();

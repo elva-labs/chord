@@ -20,7 +20,6 @@ import { dirsOf } from "$lib/accounts.svelte";
 import { parentsFrom, resumesWords } from "$lib/autoResume.svelte";
 import { core, type Worktree } from "$lib/core";
 import {
-  allowedProjects,
   trustPending,
   oneLine,
   placeTextOf,
@@ -399,17 +398,10 @@ export function startedRows(session: Session): Session[] {
 }
 
 /** The session whose section stands at the changes pane's foot: the one
-    on screen, while it has sessions it started, its project has a
-    standing answer, or it has worktrees its starts left behind. */
+    on screen, while it has sessions it started or worktrees they left behind. */
 export function boardOf(session: Session | null): Session | null {
   if (session === null) return null;
-  if (
-    startedRows(session).length > 0 ||
-    allowedProjects(session.token).length > 0 ||
-    treesFor(session).length > 0
-  )
-    return session;
-  return null;
+  return startedRows(session).length > 0 || treesFor(session).length > 0 ? session : null;
 }
 
 /** Whether the worktrees left behind are worth reading for a session: one

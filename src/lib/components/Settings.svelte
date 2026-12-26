@@ -1175,7 +1175,7 @@
                       <div class="s-row" data-testid="start-answer">
                         <span class="s-name" title={answer.from === answer.to ? answer.from : `${answer.from} to ${answer.to}`}>
                           {#if answer.from === answer.to}Starts in {projectLabel(answer.to)}{:else}Starts from {projectLabel(answer.from)} in {projectLabel(answer.to)}{/if}
-                          <small>{accountLabel(name)} account{answer.bare ? `, ${harnessLabel(answer.bare)} only` : ""}</small>
+                          <small>Allowed without asking · {accountLabel(name)} account{answer.bare ? `, ${harnessLabel(answer.bare)} only` : ""}</small>
                         </span>
                         <div class="s-ctl">
                           <button class="s-btn" data-testid="start-answer-remove" onclick={() => editStarts({ remove: answer })}>Remove</button>

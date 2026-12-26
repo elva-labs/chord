@@ -81,7 +81,7 @@
       : conductOffers(ask).map(({ choice, label }, index) => {
           const value = choice === "allowAlways" ? "allow" : choice === "deny" ? "no" : "once";
           const id = ask.round ? (value === "once" ? "round-allow" : "round-stop") : value;
-          return { id, label, testid: value === "once" && ask.round ? "conduct-allow-round" : `conduct-${value}`, key: index + 1, primary: index === 0, run: () => run(value) };
+          return { id, label, testid: ask.round ? (value === "once" ? "conduct-allow-round" : "conduct-no") : `conduct-${value}`, key: value === "no" && ask.standing ? 3 : index + 1, primary: index === 0, run: () => run(value) };
         }),
   );
 
