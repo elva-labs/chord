@@ -934,12 +934,17 @@ impl Engine {
         };
         let mut marked: Vec<(&Kind, String)> = Vec::new();
         let mut work_held = Vec::new();
+        let mut compact = Vec::new();
         for (key, item) in ours(state, ids, &kinds::SESSION, "home", &here, off) {
             if self.holds(&item) {
                 work_held.extend(text(&item, "work"));
                 continue;
             }
-            marked.push((&kinds::SESSION, key));
+            if item.contains_key("movedSession") {
+                compact.push((key, item.clone()));
+            } else {
+                marked.push((&kinds::SESSION, key));
+            }
             if let Some(token) = text(&item, "token") {
                 marked.push((&kinds::NOTE, ids.id(&kinds::NOTE, &token)));
             }
@@ -949,7 +954,41 @@ impl Engine {
                 marked.push((&kinds::WORK, key));
             }
         }
-        Ok(mark_deleting(state, marked, now))
+        let mut changed = mark_deleting(state, marked, now);
+        for (key, item) in compact {
+            let mut clear = Map::new();
+            for field in item.keys() {
+                if !matches!(
+                    field.as_str(),
+                    "token"
+                        | "project"
+                        | "home"
+                        | "state"
+                        | "movedSession"
+                        | "moved"
+                        | "carried"
+                        | "transfer"
+                ) {
+                    clear.insert(field.clone(), Value::Null);
+                }
+            }
+            if let Some(stream) = item
+                .get("stream")
+                .and_then(|v| v["id"].as_str())
+                .and_then(|id| id.parse().ok())
+            {
+                state.pending_delete_streams.insert(stream);
+            }
+            changed |= stamp(
+                state,
+                &kinds::SESSION,
+                &key,
+                clear,
+                self.this_device()?,
+                now,
+            );
+        }
+        Ok(changed)
     }
 
     /// Deletes this machine's `session` and `note` records of the sessions

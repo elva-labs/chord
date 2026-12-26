@@ -45,8 +45,8 @@ export function cancelHold(token: string): void {
   wake.get(token)?.();
 }
 
-/** How many polls in a row can fail while the source uploads. */
-const UPLOAD_ERRORS = 5;
+/** How many polls in a row can fail while waiting for the turn or upload. */
+const POLL_ERRORS = 5;
 
 function nextPoll(token: string): Promise<void> {
   return new Promise((resolve) => {
@@ -61,12 +61,11 @@ function nextPoll(token: string): Promise<void> {
 }
 
 /** Answers the claim the source offered the session under.
-    Only an unreachable machine uses the last copy without a live check.
     A failure after connecting leaves the result to the account. */
 export async function holdSource(one: ElsewhereSession, cancelled: () => boolean): Promise<string | undefined> {
   const offered = openOnOf(one);
   if (offered?.kind === "looking") throw new Error("Still looking for this machine.");
-  if (offered?.kind !== "open") return undefined;
+  if (offered?.kind !== "open") throw new Error("The other machine must be awake and reachable.");
   const { host } = await core().relayOpen(offered.device);
   return holdOn(one.token, host, undefined, cancelled);
 }
@@ -99,16 +98,15 @@ export async function holdOn(
       result = await core().sessionHold(host, { ...named(token, source), now: source.now });
       failed = 0;
     } catch (error) {
-      // The upload goes on without the connection, so a few lost answers
-      // do not end the move.
+      // A lost poll can be retried under the same claim.
       failed += 1;
-      if (!uploading || failed >= UPLOAD_ERRORS) throw error;
+      if ((!uploading && !source.waiting) || failed >= POLL_ERRORS) throw error;
       await nextPoll(token);
       continue;
     }
     if (result.state === "legacy") {
       delete sources[token];
-      return undefined;
+      throw new Error("The other machine needs a newer Chord.");
     }
     if (result.state === "held") {
       source.waiting = false;

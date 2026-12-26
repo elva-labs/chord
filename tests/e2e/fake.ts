@@ -4590,6 +4590,11 @@ export async function installFakeCore(
           if (request.cancel) return { state: "released" };
           // `__holdLegacy` answers as a Chord that knows no hold does.
           if ((window as unknown as { __holdLegacy?: boolean }).__holdLegacy) return { state: "legacy" };
+          const polling = window as unknown as { __loseMoveNow?: boolean };
+          if (request.now && polling.__loseMoveNow) {
+            polling.__loseMoveNow = false;
+            throw new Error("Lost hold reply");
+          }
           if ((window as unknown as { __waitForMove?: boolean }).__waitForMove && !request.now)
             return { state: "waiting" };
           // A held session's run there has ended.

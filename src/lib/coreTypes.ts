@@ -3653,6 +3653,7 @@ export interface ContinuePlace {
 
 /** The checks of another machine's session, for its card. */
 export interface ContinueChecks {
+  remote?: string;
   token: string;
   machineId: string;
   machine: string | null;
@@ -3752,6 +3753,7 @@ export type TakenIn =
 
 export interface TakeInRequest {
   token: string;
+  folder?: string;
   /** The claim this machine holds the session under. */
   claim?: string;
   account?: string | null;
