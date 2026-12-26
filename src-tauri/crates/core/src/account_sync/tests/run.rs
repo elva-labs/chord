@@ -463,6 +463,7 @@ enum RetirementFault {
     Damaged,
     Conflict,
     Refused,
+    Permanent,
     Disconnect,
 }
 
@@ -525,7 +526,9 @@ fn sync_during_retirement(fault: RetirementFault, archived: bool) {
             RetirementFault::Conflict if n == 0 => {
                 fake.answer(409, &ErrorBody::new(ErrorCode::VersionConflict, ""));
             }
-            RetirementFault::Refused if n < 2 => {
+            RetirementFault::Permanent | RetirementFault::Refused
+                if fault == RetirementFault::Permanent || n < 2 =>
+            {
                 fake.answer(400, &ErrorBody::new(ErrorCode::BadRequest, ""));
             }
             RetirementFault::Disconnect => {
@@ -571,6 +574,19 @@ fn sync_during_retirement(fault: RetirementFault, archived: bool) {
             .retirement_skipped
             .contains(&format!("{kind}/bad")));
         assert!(a.state().archived_homes.is_empty());
+    } else if fault == RetirementFault::Permanent {
+        for _ in 0..6 {
+            clock.advance(FEED_EVERY_MS);
+            run_once();
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 5);
+        assert!(a.state().retired_copies);
+        assert!(a
+            .state()
+            .retirement_skipped
+            .contains(&format!("{kind}/bad")));
+        assert!(a.state().archived_homes.is_empty());
+        assert!(!a.state().pending_delete_streams.contains(&id(9)));
     } else if fault != RetirementFault::Disconnect {
         let r = world.named(kind, "bad").unwrap();
         assert_eq!(epoch_of(r.body.as_ref().unwrap().as_slice()).unwrap(), 2);
@@ -623,4 +639,49 @@ fn disconnected_retirement_ends_only_its_own_step() {
     for archived in [false, true] {
         sync_during_retirement(RetirementFault::Disconnect, archived);
     }
+}
+
+#[test]
+fn retirement_stops_after_five_refusals_across_restarts() {
+    for archived in [false, true] {
+        sync_during_retirement(RetirementFault::Permanent, archived);
+    }
+}
+
+#[test]
+fn retirement_rate_limit_stops_the_step_until_the_server_deadline() {
+    let w = World::new();
+    let a = w.machine(2).started(T0);
+    for key in ["a", "b", "c"] {
+        w.server.state().put_raw(w.record(
+            "work",
+            key,
+            1,
+            2,
+            &[("device", json!(id(2)), super::world::stamp(T0))],
+        ));
+    }
+    let attempts = Arc::new(AtomicU64::new(0));
+    let calls = attempts.clone();
+    let fake = w.fake.clone();
+    w.server.hook(move |sent| {
+        if sent.path().contains("/records/work/") && sent.body.is_some() {
+            calls.fetch_add(1, Ordering::SeqCst);
+            fake.answer(429, &json!({"error":"rate_limited","retry_after":120}));
+        }
+    });
+    let clock = Clock::at(T0);
+    let runner = runner(&w, &a, &clock);
+    until("first pass", || runner.passes() > 0);
+    assert_eq!(runner.status(), Status::Running);
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    clock.advance(119_000);
+    pass(&runner, || runner.wake());
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    clock.advance(1_000);
+    runner.wake();
+    until("retry", || attempts.load(Ordering::SeqCst) >= 2);
+    runner.stop();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    w.server.hook(|_| {});
 }

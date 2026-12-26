@@ -230,6 +230,9 @@ pub struct State {
     pub records: BTreeMap<String, BTreeMap<String, Mirror>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub archived_homes: BTreeMap<String, u64>,
+    /// Homes to reclaim if their archived sessions are opened here again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub archived_here: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub retired_copies: bool,
     /// Kind/id pairs left alone because the record could not be opened.
@@ -333,6 +336,7 @@ impl Default for State {
             settings_file: false,
             records: BTreeMap::new(),
             archived_homes: Default::default(),
+            archived_here: Default::default(),
             retired_copies: false,
             retirement_skipped: Default::default(),
             retirement_retries: Default::default(),

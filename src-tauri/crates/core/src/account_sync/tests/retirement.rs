@@ -152,3 +152,67 @@ fn a_partially_readable_owner_record_cannot_authorize_deletion() {
     assert!(w.named("session", "copy").unwrap().deleted);
     assert!(!a.state().pending_delete_streams.contains(&id(9)));
 }
+
+const TOKEN: &str = "0a1b2c3d-0000-4000-8000-00000000abcd";
+
+fn moved_home(
+    w: &World,
+    a: &super::world::Machine,
+    version: u64,
+    home: u8,
+    offered: bool,
+) -> String {
+    let key = a
+        .engine
+        .ids()
+        .unwrap()
+        .id(&crate::account_sync::kinds::SESSION, TOKEN);
+    let mut fields = vec![
+        ("token", json!(TOKEN), stamp(T0)),
+        ("project", json!(key), stamp(T0)),
+        ("home", json!(id(home)), stamp(T0)),
+        ("movedSession", json!(true), stamp(T0)),
+        ("title", json!("private"), stamp(T0)),
+    ];
+    if offered {
+        fields.push(("transfer", json!({"from":id(home)}), stamp(T0)));
+    }
+    w.server
+        .state()
+        .put_raw(w.record("session", &key, version, 3, &fields));
+    key
+}
+
+#[test]
+fn archive_after_compaction_checks_the_current_home_and_offer() {
+    for (home, offered) in [(2, false), (3, false), (2, true)] {
+        let w = World::new();
+        let a = w.machine(2).started(T0);
+        let key = moved_home(&w, &a, 1, 2, false);
+        a.engine.pull(T0).unwrap();
+        a.engine.retire_copies(T0).unwrap();
+        assert_eq!(a.state().mirror("session", &key).unwrap().version, 2);
+        a.engine.archive_homes(&[TOKEN.into()]).unwrap();
+        assert_eq!(a.state().archived_homes[&key], 2);
+        moved_home(&w, &a, 3, home, offered);
+        a.engine.retire_copies(T0 + 1).unwrap();
+        assert_eq!(
+            w.named("session", &key).unwrap().deleted,
+            home == 2 && !offered
+        );
+    }
+}
+
+#[test]
+fn resume_cancels_a_queued_archive_before_cleanup() {
+    let w = World::new();
+    let a = w.machine(2).started(T0);
+    let key = moved_home(&w, &a, 1, 2, false);
+    a.engine.pull(T0).unwrap();
+    a.engine.archive_homes(&[TOKEN.into()]).unwrap();
+    assert!(a.state().archived_homes.contains_key(&key));
+    a.engine.resume_homes([TOKEN].into_iter(), T0 + 1).unwrap();
+    assert!(a.state().archived_homes.is_empty());
+    a.engine.retire_copies(T0 + 2).unwrap();
+    assert!(!w.named("session", &key).unwrap().deleted);
+}

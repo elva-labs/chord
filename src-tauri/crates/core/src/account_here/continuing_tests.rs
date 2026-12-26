@@ -5658,3 +5658,29 @@ mod departures {
         assert!(view.why.is_some());
     }
 }
+
+#[test]
+fn resuming_an_archived_session_reclaims_the_deleted_home() {
+    let two = Two::new("resume-archived");
+    two.publish(true);
+    assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+    two.here.sessions_gone(vec![TOKEN.into()]).unwrap();
+    until("archived", || {
+        two.engine()
+            .folder()
+            .peek()
+            .unwrap()
+            .archived_homes
+            .is_empty()
+    });
+    two.a.pull(T0 + 62000).unwrap();
+    assert!(two.a.home_deleted(TOKEN));
+    let row = crate::account_here::SessionRow::from(&two.moving_row());
+    two.here.sessions_here(vec![row]).unwrap();
+    assert!(two
+        .engine()
+        .homed_here()
+        .unwrap()
+        .contains(&TOKEN.to_string()));
+    assert!(two.a.reclaim_home(TOKEN, T0 + 65000).is_err());
+}

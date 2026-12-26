@@ -79,6 +79,12 @@ impl super::AccountHere {
     pub fn sessions_here(&self, mut rows: Vec<SessionRow>) -> Result<(), String> {
         let chats = crate::chats::path(&self.inner.home);
         rows.retain(|r| Path::new(&r.project) != chats);
+        let engine = self.inner.slot().engine.clone();
+        if let Some(engine) = engine.filter(|_| !rows.is_empty()) {
+            engine
+                .resume_homes(rows.iter().map(|r| r.token.as_str()), self.inner.time.now())
+                .map_err(|e| e.to_string())?;
+        }
         let mut slot = self.inner.slot();
         if slot.held.rows != rows {
             slot.held

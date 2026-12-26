@@ -495,6 +495,7 @@ pub struct Engine {
     pub(super) setting_up: Mutex<()>,
     /// Where the rewrite goes on from in the next pass, once a pass read
     /// its most pages.
+    archive_lock: Mutex<()>,
     rewriting: Mutex<Option<Rewriting>>,
     /// The harness manifests a deletion from the account removed here, by
     /// record id, with the machine the account says deleted it, for the
@@ -1102,6 +1103,7 @@ impl Engine {
             device_changes: AtomicU64::new(0),
             notification_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
+            archive_lock: Mutex::new(()),
             rewriting: Mutex::new(None),
             harnesses_removed: Mutex::new(BTreeMap::new()),
         }

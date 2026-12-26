@@ -70,6 +70,10 @@ impl Engine {
         })
     }
     pub(crate) fn archive_homes(&self, tokens: &[String]) -> Result<(), Error> {
+        let _guard = self
+            .archive_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let (device, ids) = self.device_and_ids()?;
         let mut locked = self.folder.lock()?;
         let mut changed = false;
@@ -87,10 +91,50 @@ impl Engine {
                 continue;
             }
             let version = m.version;
+            locked.state.archived_here.insert(id.clone());
             locked.state.archived_homes.insert(id, version);
             changed = true;
         }
         if changed {
+            locked.save()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resume_homes<'a>(
+        &self,
+        tokens: impl Iterator<Item = &'a str>,
+        now: u64,
+    ) -> Result<(), Error> {
+        let state = self.folder.peek()?;
+        if state.archived_here.is_empty() && state.archived_homes.is_empty() {
+            return Ok(());
+        }
+        let ids = self.ids()?;
+        for token in tokens {
+            let id = ids.id(&kinds::SESSION, token);
+            if !state.archived_here.contains(&id) && !state.archived_homes.contains_key(&id) {
+                continue;
+            }
+            // Wait out any deletion already sent, then cancel its next attempt
+            // before checking who owns the session in the account.
+            let _guard = self
+                .archive_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            {
+                let mut locked = self.folder.lock()?;
+                if locked.state.archived_homes.remove(&id).is_some() {
+                    locked.state.archive_retries.remove(&id);
+                    locked.state.archived_here.insert(id.clone());
+                    locked.save()?;
+                } else if !locked.state.archived_here.contains(&id) {
+                    continue;
+                }
+            }
+            self.reclaim_home(token, now)?;
+            let mut locked = self.folder.lock()?;
+            locked.state.archived_here.remove(&id);
             locked.save()?;
         }
         Ok(())
@@ -156,7 +200,7 @@ impl Engine {
         };
         let sealed = seal_record(&self.keys_for_writing()?, &place, &body.to_json())
             .map_err(|e| Error::Seal(e.to_string()))?;
-        self.api.put_record(
+        let written = self.api.put_record(
             &r.kind,
             &r.id,
             &PutRecord {
@@ -166,21 +210,28 @@ impl Engine {
                 deleted: false,
             },
         )?;
-
+        let mut locked = self.folder.lock()?;
+        if locked
+            .state
+            .mirror("session", &r.id)
+            .is_some_and(|m| m.version == r.version)
+        {
+            locked.state.mirror_mut("session", &r.id).version = written.version;
+            locked.save()?;
+        }
         Ok(())
     }
 
     fn retire_archive(
         &self,
         id: &str,
-        version: u64,
         device: Id,
         keys: &EpochKeys,
         now: u64,
     ) -> Result<(), Error> {
         self.go_on()?;
         let r = match self.api.record("session", id) {
-            Ok(r) if !r.deleted && r.version == version => r,
+            Ok(r) if !r.deleted => r,
             Ok(_) | Err(account_api::Error::NotFound) => return Ok(()),
             Err(error) => return Err(error.into()),
         };
@@ -227,12 +278,26 @@ impl Engine {
             if !due(id) {
                 continue;
             }
-            let result = self.retire_archive(id, *version, device, &keys, now);
+            let _guard = self
+                .archive_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.folder.peek()?.archived_homes.get(id) != Some(version) {
+                continue;
+            }
+            let result = self.retire_archive(id, device, &keys, now);
             let mut locked = self.folder.lock()?;
             if locked.state.archived_homes.get(id) == Some(version) {
-                if let Some(wait) = retry_record(result, now, state.archive_retries.get(id))? {
+                let wait = retry_record(result, now, state.archive_retries.get(id))?;
+                if let Some(wait) = wait.filter(|w| !exhausted(w)) {
                     locked.state.archive_retries.insert(id.clone(), wait);
                 } else {
+                    if wait.is_some() {
+                        locked
+                            .state
+                            .retirement_skipped
+                            .insert(format!("session/{id}"));
+                    }
                     locked.state.archived_homes.remove(id);
                     locked.state.archive_retries.remove(id);
                 }
@@ -323,7 +388,6 @@ impl Engine {
         // to the stream. Publish to the deletion worker only after the pass.
         {
             let mut lock = self.folder.lock()?;
-            lock.state.retirement_skipped.extend(skipped);
             lock.state.retiring_streams.extend(streams);
             lock.save()?;
         }
@@ -344,7 +408,11 @@ impl Engine {
                 retry_record(result, now, previous)?
             };
             if let Some(wait) = wait {
-                retries.insert(key, wait);
+                if exhausted(&wait) {
+                    skipped.insert(key);
+                } else {
+                    retries.insert(key, wait);
+                }
                 protect_local(state, &r, &mut protected);
                 protected.extend(ids);
                 uncertain |= matches!(r.kind.as_str(), "work" | "session");
@@ -354,6 +422,7 @@ impl Engine {
         }
         let mut lock = self.folder.lock()?;
         let s = &mut lock.state;
+        s.retirement_skipped.extend(skipped);
         s.retirement_retries = retries;
         // A checkpoint or old mirror alone cannot establish that an
         // unreadable record is finished with its stream.
@@ -394,6 +463,12 @@ impl Engine {
     }
 }
 
+// Record waits double from five seconds. The fifth refusal is final.
+// A rate limit or broken connection delays the step and consumes no attempt.
+fn exhausted(wait: &(u64, u64)) -> bool {
+    wait.1 >= super::super::run::FIRST_BACKOFF_MS * 16
+}
+
 fn retry_record(
     result: Result<(), Error>,
     now: u64,
@@ -406,7 +481,9 @@ fn retry_record(
                 || matches!(
                     error,
                     Error::Api(
-                        account_api::Error::Unreachable(_) | account_api::Error::SessionChanged
+                        account_api::Error::Unreachable(_)
+                            | account_api::Error::SessionChanged
+                            | account_api::Error::RateLimited { .. }
                     )
                 ) =>
         {
