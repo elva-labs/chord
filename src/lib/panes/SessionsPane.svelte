@@ -4272,8 +4272,9 @@
   }
 
   /* Folded wide, the start of each session's name shows beside its dot,
-     fading out over the last few pixels before the column's edge, so the
-     rows read whole up to it rather than dimmed. */
+     and the start of each count, such as Done and Earlier, beside its
+     chevron. They fade out over the last few pixels before the column's
+     edge, so the rows read whole up to it rather than dimmed. */
   .nav.folded.wide {
     mask-image: linear-gradient(to right, #000 calc(var(--folded) - 10px), transparent calc(var(--folded) - 2px));
   }
@@ -4302,15 +4303,15 @@
   .nav.folded .icon,
   .nav.folded .host,
   .nav.folded .flag,
-  .nav.folded .fold,
+  .nav.folded:not(.wide) .fold,
   .nav.folded .add-here,
-  .nav.folded .inactive,
+  .nav.folded:not(.wide) .inactive,
   .nav.folded .cursor::before,
   .error-row.folded {
     visibility: hidden;
   }
 
-  .nav.folded.wide .session .first .label {
+  .nav.folded.wide .session:not(.sub) .label {
     visibility: visible;
   }
 
@@ -5732,13 +5733,13 @@
     left: calc(var(--row-inset) + 3px - var(--indent));
   }
 
-  /* The narrow column hides the count, so no rail leads to it. */
-  .nav.folded .into-done,
-  .nav.folded .session:has(+ :global(.finished.from-dot))::after {
+  /* The narrowest column hides the count, so no rail leads to it. */
+  .nav.folded:not(.wide) .into-done,
+  .nav.folded:not(.wide) .session:has(+ :global(.finished.from-dot))::after {
     display: none;
   }
 
-  .nav.folded .rail-in:has(+ .into-done) {
+  .nav.folded:not(.wide) .rail-in:has(+ .into-done) {
     clip-path: none;
   }
 
