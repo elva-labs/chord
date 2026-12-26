@@ -3833,6 +3833,10 @@ ends the wait. Chord saves the request and ends the process without
 answering it. A message the agent has been given and has not started on
 counts as a running turn.
 
+The source checks the home when the move starts and again when the
+session is ready to stop. While waiting it retries lost replies under
+the same claim. Cancelling during the wait creates no session record.
+
 The source records the session, the destination, the claim and queued
 messages on disk, those of an earlier move that were not sent yet
 included. Messages from a phone that wait for the session's next run [go
@@ -3852,12 +3856,17 @@ resume the placed session.
 The claim or its withdrawal clears the offer. Once the source reads the
 new home or confirms the withdrawal, it records both streams for deletion
 before releasing the hold. It retries interrupted deletions after a
-restart or reconnection. A failed upload, Cancel and Take back use the
+restart or reconnection, even with Sessions off. At sign-out Chord tries
+for up to two seconds, then leaves unfinished deletions listed for the
+next sign-in to that account. A failed upload, Cancel and Take back use the
 same cleanup. Undo uses the original files and requests kept on the
 source. It needs no copy in the account.
 
 For a project with sync off, the account keeps the session token, project
 identifier, home, machine identifiers, move time and recent claim IDs.
+When the destination can report what it took, it includes the commit,
+working tree and staged tree IDs and the snapshot time. These let the
+source recognise work that went along without keeping a branch for it.
 Machine names come from the account's device list. The session record
 keeps no title, notes, messages, requests or work. A project switched on
 for sync keeps its [regular copies](#conversations-in-the-account)
@@ -4027,8 +4036,9 @@ notes to start from.
 
 The source reads the new home and marks its row with the other machine's
 name. Its checkout stays on disk. A later move to a third machine updates
-the tag. When standing copies or an earlier move supply work to compare,
-Chord also checks the checkout and acts once for that move, even across
+the tag. Chord compares the checkout with what the destination took.
+When the destination cannot say, Chord treats local changes and unpushed
+commits as work to keep. It acts once for that move, even across
 a restart:
 
 - a turn still running here finishes; nothing stops it;
