@@ -9,7 +9,7 @@
     phoneSaid,
     type PhoneButton,
   } from "$lib/chordAccount.svelte";
-  import { hosting } from "$lib/hosting.svelte";
+  import { hosting, setOpen } from "$lib/hosting.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
   import HostOpenAsk from "./HostOpenAsk.svelte";
   import KeyPasswordAsk, { wrongPasswordWords } from "./KeyPasswordAsk.svelte";
@@ -41,6 +41,11 @@
     makeNewKey: "Make a new key",
     notMe: "Not me",
   };
+
+  async function declineHosting() {
+    await setOpen(null);
+    if (!hosting.error) await hidePhone();
+  }
 
   function press(button: PhoneButton) {
     if (button === "notMe") void phoneNotMe();
@@ -94,7 +99,7 @@
     {/if}
   </div>
   {#if offerOpen}
-    <HostOpenAsk lead="The phone can open this machine once you let it." cancelWords="Not now" cancel={() => void hidePhone()} />
+    <HostOpenAsk lead="The phone can open this machine once you let it." cancelWords="Not now" cancel={declineHosting} />
   {/if}
 {/if}
 {#if error !== null && (asks !== null || told !== null)}

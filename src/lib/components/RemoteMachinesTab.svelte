@@ -1,37 +1,12 @@
 <script lang="ts">
-  /**
-   * The Settings page of the machines this computer runs sessions on. At
-   * its head, whether Chord's relay is on for the account and, when not,
-   * why. Then the account's other machines through the relay, by name,
-   * each online, asleep, offline or not letting itself be opened, greyed
-   * when it cannot be; a project here on a machine no longer in the
-   * account; and, while the relay is away, the machines projects here are
-   * on. Each row has its dot, how it is reached, the Chord it runs, what
-   * runs there, and where its Chord stands against this app. A machine
-   * through the account has Rename, which turns its name into a field as
-   * this machine's does at the foot. A machine of the same name as this
-   * one reads "the other" before it, and its line says it has this
-   * machine's name and to rename it. What needs
-   * doing opens under its row: Restart for an update waiting, the command
-   * to run there for a machine too old, with Update there, which asks
-   * first, and Try again. A machine through the account on an older
-   * release than this app offers the same Update there. A desktop, which
-   * updates itself as an app, says to update Chord there instead, from
-   * when it is known to be one: it said so as it was opened, or as it
-   * refused Update there.
-   * The last row opens the machine picker.
-   *
-   * At the foot, signed in to the account, this machine: its name in the
-   * account, which Rename turns into a field with the name chosen, where
-   * Return or a click away keeps a new name and Escape leaves it as it
-   * was; the switch that
-   * lets the account's other machines open it, which asks first in the
-   * row since it lets them run commands here; once on, whether to keep the
-   * machine awake while one is attached; and the machines attached now,
-   * each with Disconnect.
-   */
+  import { machineLists } from "$lib/machineLists.svelte";
+  import { activityLine } from "$lib/machineActivity";
+  import InfoTip from "./InfoTip.svelte";
+  import { agoWords as accountAgo, ACCOUNT_SHOWN, countMachines, isPhone, machineLine, newKeyAfterRemoval, phonesToRemoveWith, removeMachine } from "$lib/chordAccount.svelte";
+  import { listWords } from "$lib/accountChanges";
+  import AccountAddPhone from "./AccountAddPhone.svelte";
   import { onMount, tick, untrack } from "svelte";
-  import { type RelayMachine } from "$lib/core";
+  import { type AccountMachine, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
   import { chordAccount, loadMachines, openSetUp, seenWords, thisMachineName } from "$lib/chordAccount.svelte";
   import {
@@ -47,7 +22,7 @@
   } from "$lib/machineRename.svelte";
   import { isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, updateMachine, whatRuns } from "$lib/reconnect.svelte";
-  import { hostOf, openRemote } from "$lib/remote.svelte";
+  import { hostOf } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
   import { isVersion, olderThan } from "$lib/version";
   import { apart, lookAgain, platformWord, readRelay, relay, sameAsThis, standingWords } from "$lib/relay.svelte";
@@ -60,21 +35,19 @@
     setOpen,
     thisKind,
   } from "$lib/hosting.svelte";
-  import { closeSettings, openChordAccount } from "$lib/settings.svelte";
+  import { openChordAccount } from "$lib/settings.svelte";
   import { workspace, projectLabel } from "$lib/workspace.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
   import HostOpenAsk from "./HostOpenAsk.svelte";
   import Switch from "$lib/components/Switch.svelte";
-  import Icon from "$lib/components/conversation/Icon.svelte";
 
   onMount(() => {
-    // This machine's name in the account, for the group at the foot.
-    if (chordAccount.overview.signedIn && chordAccount.machines === null) void loadMachines();
     // The machines as the account lists them now, so a name changed on
     // another machine shows here.
     void readRelay();
     // The name's field starts closed each time the page opens.
     resetRename();
+    return () => { chordAccount.removedUnsigned = []; };
   });
 
   let now = $state(Date.now());
@@ -83,7 +56,101 @@
     return () => clearInterval(timer);
   });
 
-  let signedIn = $derived(chordAccount.overview.signedIn);
+  let overview = $derived(chordAccount.overview);
+  let signedIn = $derived(overview.signedIn && overview.signedOutEverywhere === null);
+  let adding = $state(false);
+  let phoneStatus = $derived(overview.phone?.status);
+  onMount(() => {
+    adding = phoneStatus === "open" || phoneStatus === "expired" || phoneStatus === "unsupported";
+  });
+
+  $effect(() => {
+    if (signedIn) void loadMachines();
+  });
+
+  // Follow the code to its request while the instructions are on screen.
+  $effect(() => {
+    if (adding && phoneStatus === "request") openChordAccount();
+  });
+
+  let devices = $derived(signedIn ? chordAccount.machines ?? [] : []);
+  let current = $derived(devices.find(one => one.current));
+  let byId = $derived(new Map(devices.map(one => [one.id, one])));
+  let lists = $derived(new Map(machineLists.machines.map(one => [one.device, one])));
+
+  // The account still lists devices while discovery is unavailable. Phones
+  // have no session list and their relay state describes no hosting ability.
+  let others = $derived.by(() => {
+    const rows = new Map([...relay.machines, ...relay.phones].map(one => [one.device, one]));
+    for (const [id, row] of rows) {
+      const list = lists.get(id);
+      if (row.state === "online" && list && list.state !== "connecting") {
+        rows.set(id, { ...row, state: list.state, lastSeen: list.lastSeen || row.lastSeen });
+      }
+    }
+    for (const one of devices) {
+      if (one.current || rows.has(one.id)) continue;
+      const list = lists.get(one.id);
+      rows.set(one.id, {
+        device: one.id, machine: list?.machine ?? null, name: one.label, platform: one.platform,
+        chordVersion: one.version, lastSeen: one.lastSeen, choosable: false,
+        state: !list || list.state === "connecting" ? "looking" : list.state,
+      });
+    }
+    if (current) rows.delete(current.id);
+    return [...rows.values()].sort((a, b) => Number(isPhone(a.platform)) - Number(isPhone(b.platform)));
+  });
+
+  let removing = $state<string | null>(null);
+  function deviceName(machine: AccountMachine): string {
+    return machine.label ?? (isPhone(machine.platform) ? "Unnamed phone" : "Unnamed machine");
+  }
+
+  /** The phones ticked to go with the machine being removed. */
+  let removingToo = $state<string[]>([]);
+
+  let removeButtons: Record<string, HTMLButtonElement | undefined> = $state({});
+
+  async function cancelRemove() {
+    const id = removing;
+    removing = null;
+    await tick();
+    if (id) removeButtons[id]?.focus();
+  }
+
+  function confirmRemoval(node: HTMLElement) {
+    node.querySelector<HTMLButtonElement>("[data-testid=machine-remove-cancel]")?.focus();
+    function key(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      event.preventDefault();
+      void cancelRemove();
+    }
+    node.addEventListener("keydown", key);
+    return { destroy: () => node.removeEventListener("keydown", key) };
+  }
+
+  function askRemove(id: string) {
+    removing = id;
+    removingToo = [];
+  }
+
+  function tickPhone(id: string, on: boolean) {
+    removingToo = on ? [...removingToo, id] : removingToo.filter((one) => one !== id);
+  }
+
+  async function remove(id: string) {
+    removing = null;
+    await removeMachine(id, removingToo);
+    await readRelay();
+  }
+
+  /** Which machine added a phone, as its line in a removal says. */
+  function addedByWords(phone: AccountMachine): string {
+    const by = devices.find((one) => one.id === phone.addedBy);
+    return by === undefined ? "Added by a machine no longer on your account" : `Added by ${deviceName(by)}`;
+  }
+
   let connectedRelay = $derived(relay.standing.state === "connected");
 
   /** The host each machine through the relay is reached as, where it said
@@ -92,7 +159,7 @@
     return machine.machine === null ? null : `${CHORD}${machine.machine}`;
   }
 
-  let relayHosts = $derived(new Set(relay.machines.map(relayHost).filter((host) => host !== null)));
+  let relayHosts = $derived(new Set(others.map(relayHost).filter((host) => host !== null)));
 
   /** The projects here on a machine the account no longer lists, by host,
       while the relay is connected and so the list is whole. */
@@ -109,13 +176,14 @@
       : [],
   );
 
-  /** The hosts the projects are on, once each, while the relay is not
-      connected and so lists none above. */
+  /** Project hosts without a matching account row while the relay is away. */
   let listed = $derived(
     connectedRelay
       ? []
-      : Array.from(new Set(workspace.open.map((project) => hostOf(project.path)).filter((host) => host !== null))),
+      : [...new Set(workspace.open.map(project => hostOf(project.path)).filter((host): host is string => host !== null && !relayHosts.has(host)))],
   );
+
+  let showOthers = $derived(signedIn || others.length || gone.length || listed.length);
 
   /** Connected: this run heard its daemon, which took the hello, and the
       connection is up. */
@@ -171,16 +239,30 @@
   };
 
   function seenLower(machine: RelayMachine): string | null {
+    if (!machine.lastSeen) return null;
     const seen = seenWords(machine.lastSeen, now);
     return seen === "Active now" ? null : `${seen[0].toLowerCase()}${seen.slice(1)}`;
   }
 
   function through(machine: RelayMachine): Through {
     const host = relayHost(machine);
-    const platform = platformWord(machine.platform);
-    const version = machine.chordVersion === "" ? null : `Chord ${machine.chordVersion}`;
+    const platform = machine.platform === "macos" || machine.platform === "darwin" ? "macOS" : platformWord(machine.platform);
     const desktop = isDesktop(machine.device, host);
     const parts = (...all: (string | null)[]) => all.filter((part) => part !== null).join(" · ");
+    const list = lists.get(machine.device);
+    if (!connectedRelay) {
+      const last = Math.max(machine.lastSeen, byId.get(machine.device)?.lastSeen ?? 0, list?.lastSeen ?? 0);
+      const seen = last ? `last seen ${accountAgo(last * 1000, now)}` : "Last seen unknown";
+      return { live: false, dim: false, line: parts(platform, seen), word: null, need: null };
+    }
+    if (isPhone(machine.platform)) {
+      const seen = seenWords(byId.get(machine.device)?.lastSeen ?? machine.lastSeen, now);
+      return { live: seen === "Active now", dim: false, line: parts(platform ?? "Phone", seen.replace("Last seen", "seen")), word: null, need: null };
+    }
+    if (machine.looking || machine.state === "looking") {
+      const status = "Looking for this machine…";
+      return { live: false, dim: false, line: parts(platform, status), word: null, need: null };
+    }
     switch (machine.state) {
       case "asleep":
       case "offline": {
@@ -188,7 +270,7 @@
         return {
           live: false,
           dim: false,
-          line: parts(said, "through your account", platform, seenLower(machine)),
+          line: parts(platform, seenLower(machine)),
           word: { text: said, tone: null },
           need: null,
         };
@@ -197,7 +279,7 @@
         return {
           live: false,
           dim: true,
-          line: parts("In your account", platform, "doesn't let other machines open it"),
+          line: parts(platform),
           word: { text: "Not open", tone: null },
           need: "closed",
         };
@@ -205,7 +287,7 @@
         return {
           live: true,
           dim: false,
-          line: parts("Online", "through your account", platform, version),
+          line: parts(platform),
           word: { text: "Too old", tone: "bad" },
           need: desktop ? "desktop" : "update",
         };
@@ -213,14 +295,14 @@
         return {
           live: true,
           dim: false,
-          line: parts("Online", "through your account", platform, version),
+          line: parts(platform),
           word: { text: "Newer than this app", tone: "bad" },
           need: "newer",
         };
       default: {
         const heard = host === null ? undefined : machines.heard[host];
         const runs = host === null ? null : whatRuns(host);
-        const line = parts("Online", "through your account", platform, version, runs);
+        const line = parts(platform, list ? activityLine(list) : runs ?? "Online");
         // What its hello said, where it says more than that it connects.
         if (heard !== undefined && host !== null) {
           const said = word(host);
@@ -250,9 +332,12 @@
       machine's, that being why it reads "the other" before its name, and
       that renaming it tells them apart. */
   function lineOf(machine: RelayMachine, told: Through): string {
-    if (machine.name === null || !sameAsThis(machine.name)) return told.line;
     const parts = told.line.split(" · ");
-    parts.splice(1, 0, `same name as this ${kind}, rename it to tell them apart`);
+    if (machine.name !== null && sameAsThis(machine.name)) {
+      parts.splice(1, 0, `same name as this ${kind}, rename it to tell them apart`);
+    }
+    const version = machine.chordVersion || byId.get(machine.device)?.version;
+    if (version && version !== machines.app) parts.push(`Chord ${version}`);
     return parts.join(" · ");
   }
 
@@ -272,7 +357,7 @@
     updateAsk = null;
     updatingOn = device;
     delete updateSaid[device];
-    const machine = relay.machines.find((one) => one.device === device)?.machine ?? null;
+    const machine = others.find((one) => one.device === device)?.machine ?? null;
     try {
       const said = await updateMachine(device, machine === null ? null : `${CHORD}${machine}`);
       if (said.desktop === true) return;
@@ -293,6 +378,11 @@
   /** The switch asks first before it lets other machines in, and stays
       off until the ask is answered; pressed again, it closes the ask. */
   let asking = $state(false);
+  $effect(() => {
+    // A confirmation applies only to the account that opened it.
+    void hosting.owner;
+    asking = false;
+  });
 
   function flip(next: boolean) {
     if (next) {
@@ -304,10 +394,8 @@
     void setOpen(false);
   }
 
-  async function addMachine() {
-    closeSettings();
-    await tick();
-    void openRemote();
+  function revealInstructions(node: HTMLElement) {
+    node.scrollIntoView?.({ block: "nearest" });
   }
 
   let kind = $derived(thisKind());
@@ -335,13 +423,11 @@
     node.select();
   }
 
-  /** Whether the row of the field open is no longer drawn: another
-      machine's goes while the relay is not connected, this machine's once
-      it is signed out. */
+  /** A field on a device that left the account closes without saving. */
   function renamingRowGone(): boolean {
     const device = renaming.device;
     if (device === null) return !signedIn;
-    return !relay.machines.some((machine) => machine.device === device);
+    return !others.some((machine) => machine.device === device);
   }
 
   /** The device ids of the machines listed, in their order as last
@@ -356,7 +442,7 @@
   // Before the rows are drawn again: a field whose row leaves the list
   // closes without sending, and one whose row moves keeps its focus.
   $effect.pre(() => {
-    const listed = relay.machines.map((machine) => machine.device);
+    const listed = others.map((machine) => machine.device);
     const here = signedIn;
     untrack(() => {
       closeUnlisted(listed, here);
@@ -429,227 +515,13 @@
 {/snippet}
 
 <section data-testid="settings-machines">
-  <p class="s-lede">
-    The machines in your Chord account, opened through it end to end encrypted: Chord's relay passes what they say and
-    cannot read it.{#if machines.app !== null}{` This app is Chord ${machines.app}.`}{/if}
-  </p>
-
-  <div class="s-grp">
-    <div class="s-card">
-      <div class="s-row" data-testid="relay-head" data-state={relay.standing.state}>
-        <span class="s-name"><span>Through your Chord account</span><small>{head.line}</small></span>
-        <div class="s-ctl">
-          {#if relay.standing.state === "signed_out"}
-            <button class="s-btn" onclick={signedIn ? openSetUp : openChordAccount} data-testid="relay-head-account"
-              >Chord account…</button
-            >
-          {:else}
-            <span class="s-value {head.tone ?? ''}" data-testid="relay-head-word">{head.word}</span>
-          {/if}
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="s-grp">
-    <div class="s-card">
-      {#each relay.machines as machine (machine.device)}
-        {@const told = through(machine)}
-        {@const host = relayHost(machine)}
-        {@const name = machine.name === null ? "Unnamed machine" : apart(machine.name)}
-        {@const heard = host === null ? undefined : machines.heard[host]}
-        <div
-          class="s-wrap"
-          class:dim={told.dim}
-          data-testid="machine-row"
-          data-device={machine.device}
-          data-host={host}
-          data-state={machine.state}
-        >
-          <div class="s-row">
-            {#if renamingOn(machine.device)}
-              <span class="s-name naming"
-                ><span class="nm"
-                  ><span class="dot" class:live={told.live} aria-hidden="true"></span>{@render nameField(
-                    `${name}'s name`,
-                  )}</span
-                >{@render nameLine()}</span
-              >
-            {:else}
-              {@const failed = failedOn(machine.device)}
-              <span class="s-name"
-                ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span>{name}</span
-                >{#if failed !== null}<small class="bad" role="alert" data-testid="machine-row-error">{failed}</small
-                  >{:else}<small data-testid="machine-line">{lineOf(machine, told)}</small>{/if}</span
-              >
-              <div class="s-ctl">
-                {#if told.word !== null}
-                  <span class="s-value {told.word.tone ?? ''}" data-testid="machine-state">{told.word.text}</span>
-                {/if}
-                <button
-                  class="s-btn"
-                  bind:this={renameButtons[machine.device]}
-                  onclick={() => startRename(machine.device, machine.name ?? "")}
-                  aria-label={`Rename ${name}`}
-                  data-testid="machine-row-rename">Rename</button
-                >
-              </div>
-            {/if}
-          </div>
-          {#if told.need !== null}
-            <div class="inset" data-testid="machine-inset">
-              {#if told.need === "closed"}
-                <span
-                  >To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this
-                  one.</span
-                >
-              {:else if told.need === "update" || told.need === "behind"}
-                {@const said = updateSaid[machine.device]}
-                <span
-                  >{told.need === "update"
-                    ? `It runs Chord ${machine.chordVersion}, too old for this app.`
-                    : `It runs Chord ${machine.chordVersion}, older than this app's ${machines.app}.`} Update it there from here,
-                  or run this on {name}, then Try again:</span
-                >
-                <UpdateCommand commands={RELAY_UPDATE} />
-                {#if updateAsk === machine.device}
-                  <div class="ask" data-testid="machine-update-ask">
-                    <span
-                      ><b>Update Chord on {name}?</b> It puts the latest chord-remote there and restarts it, which stops the sessions
-                      and terminals running there; their conversations come back.</span
-                    >
-                    <div class="s-line">
-                      <span class="grow"></span>
-                      <button class="s-btn" onclick={() => (updateAsk = null)} data-testid="machine-update-cancel">Cancel</button>
-                      <button
-                        class="s-btn pri"
-                        onclick={() => void updateThere(machine.device, name)}
-                        data-testid="machine-update-confirm">Update</button
-                      >
-                    </div>
-                  </div>
-                {:else}
-                  <div class="s-line">
-                    <span class="grow" class:bad={said?.bad} role={said?.bad ? "alert" : undefined} data-testid="machine-update-said"
-                      >{updatingOn === machine.device ? `Updating ${name}…` : (said?.text ?? "")}</span
-                    >
-                    <button
-                      class="s-btn"
-                      onclick={() => (updateAsk = machine.device)}
-                      disabled={updatingOn !== null}
-                      data-testid="machine-update">Update there…</button
-                    >
-                    <button class="s-btn" onclick={() => void lookAgain()} data-testid="machine-try">Try again</button>
-                  </div>
-                {/if}
-              {:else if told.need === "desktop"}
-                {@const tooOld = told.word?.text === "Too old"}
-                <div class="s-line">
-                  <span class="grow" data-testid="machine-desktop"
-                    >It runs Chord {machine.chordVersion}, {tooOld ? "too old for this app" : `older than this app's ${machines.app}`}.
-                    {name} runs the desktop app, which updates itself: update Chord on {name}.</span
-                  >
-                  {#if tooOld}
-                    <button class="s-btn" onclick={() => void lookAgain()} data-testid="machine-try">Try again</button>
-                  {/if}
-                </div>
-              {:else if told.need === "newer"}
-                <div class="s-line">
-                  <span class="grow">{name} runs a newer Chord than this app. Update Chord here to use it.</span>
-                  <button class="s-btn" onclick={() => void lookAgain()} data-testid="machine-try">Try again</button>
-                </div>
-              {:else if host !== null && (told.need === "waiting" || told.need === "restart")}
-                <div class="s-line">
-                  <span class="grow"
-                    >{told.need === "waiting"
-                      ? `Chord ${heard?.waiting} is there. It updates by itself once nothing runs; Restart stops what runs now, and the conversations come back.`
-                      : `It runs Chord ${heard?.version}, too old for this app; ${heard?.waiting} is there and starts on Restart.`}</span
-                  >
-                  <button class="s-btn" onclick={() => askRestart(host)} data-testid="machine-restart">Restart…</button>
-                </div>
-              {/if}
-            </div>
-          {/if}
-        </div>
-      {/each}
-      {#each gone as [host, paths] (host)}
-        {@const names = paths.map(projectLabel)}
-        <div class="s-wrap dim" data-testid="machine-row" data-host={host} data-state="gone">
-          <div class="s-row">
-            <span class="s-name"
-              ><span class="nm"><span class="dot" aria-hidden="true"></span>{machineName(host)}</span><small
-                data-testid="machine-line"
-                >No longer in your account · {names.length === 1
-                  ? `the project ${names[0]} here is on it`
-                  : `${names.length} projects here are on it`}</small
-              ></span
-            >
-            <div class="s-ctl"><span class="s-value" data-testid="machine-state">Signed out</span></div>
-          </div>
-          <div class="inset" data-testid="machine-inset">
-            <span
-              >It was signed out or removed. Run <code>chord-remote sign-in</code> there to open it again, or close {names.length ===
-              1
-                ? names[0]
-                : "its projects"} in the sessions pane.</span
-            >
-          </div>
-        </div>
-      {/each}
-      {#each listed as host (host)}
-        {@const said = word(host)}
-        {@const needs = need(host)}
-        {@const name = machineName(host)}
-        {@const heard = machines.heard[host]}
-        <div class="s-wrap" data-testid="machine-row" data-host={host}>
-          <div class="s-row">
-            <span class="s-name"
-              ><span class="nm"
-                ><span class="dot" class:live={connected(host)} aria-hidden="true"></span>{name}</span
-              ><small data-testid="machine-line">{line(host)}</small></span
-            >
-            <div class="s-ctl">
-              <span class="s-value {said.tone ?? ''}" data-testid="machine-state">{said.text}</span>
-            </div>
-          </div>
-          {#if needs !== null}
-            <div class="inset" data-testid="machine-inset">
-              {#if needs === "waiting" || needs === "restart"}
-                <div class="s-line">
-                  <span class="grow"
-                    >{needs === "waiting"
-                      ? `Chord ${heard?.waiting} is there. It updates by itself once nothing runs; Restart stops what runs now, and the conversations come back.`
-                      : `It runs Chord ${heard?.version}, too old for this app; ${heard?.waiting} is there and starts on Restart.`}</span
-                  >
-                  <button class="s-btn" onclick={() => askRestart(host)} data-testid="machine-restart">Restart…</button>
-                </div>
-              {:else if needs === "update"}
-                <span>Run this on {name} to update it, then Try again:</span>
-                <UpdateCommand commands={updateCommands(host)} />
-                <div class="s-line">
-                  <span class="grow"></span>
-                  <button class="s-btn" onclick={() => void tryNow(host)} data-testid="machine-try">Try again</button>
-                </div>
-              {:else}
-                <div class="s-line">
-                  <span class="grow">{name} runs a newer Chord than this app. Update Chord here to use it.</span>
-                  <button class="s-btn" onclick={() => void tryNow(host)} data-testid="machine-try">Try again</button>
-                </div>
-              {/if}
-            </div>
-          {/if}
-        </div>
-      {/each}
-      <button class="s-row s-add" onclick={addMachine} data-testid="machine-add">
-        <span class="s-name"><span class="s-plus"><Icon name="plus" size={12} /></span>Project on another machine…</span>
-      </button>
-    </div>
-  </div>
-
   {#if signedIn}
     <div class="s-grp" data-testid="this-machine">
       <div class="s-head">
-        <h3 class="s-title">This machine</h3>
+        <h3 class="s-title">This {kind}</h3>
+        {#if devices.length}
+          <span class="s-hint">In your account · <span data-testid="machines-count">{countMachines(devices)}</span></span>
+        {/if}
       </div>
       <div class="s-card">
         <div class="s-row" data-testid="this-machine-row">
@@ -663,7 +535,7 @@
                   class="bad"
                   role="alert"
                   data-testid="machine-row-error">{failed}</small
-                >{:else}<small data-testid="machine-name-line">Your other machines know this {kind} by this name</small
+                >{:else}<small data-testid="machine-name-line">{current ? machineLine(current, now) : machines.app ? `Chord ${machines.app}` : ""}</small
                 >{/if}
             {/if}
           </span>
@@ -682,10 +554,8 @@
         </div>
         <div class="s-row">
           <span class="s-name"
-            ><span id="host-open-label">Let your other machines open this one</span><small data-testid="host-open-line"
-              >{hosting.open
-                ? `On. Your other machines can start sessions here while Chord runs on this ${kind}.`
-                : `Off. Your other machines can't open this ${kind}. They can still be opened from here.`}</small
+            ><span id="host-open-label">Use this machine from my others</span><small data-testid="host-open-line"
+              >Your other machines and phones can see its sessions, start work and run commands here</small
             ></span
           >
           <div class="s-ctl">
@@ -751,13 +621,389 @@
       </div>
     {/if}
   {/if}
+
+  {#if !connectedRelay}
+    <div class="s-grp">
+      <div class="s-card">
+        <div class="s-row" data-testid="relay-head" data-state={relay.standing.state}>
+          <span class="s-name">{signedIn ? head.line : "Sign in to see your other machines and use their sessions here."}</span>
+          <div class="s-ctl">
+            {#if ACCOUNT_SHOWN && (!signedIn || relay.standing.state === "signed_out")}
+              <button class="s-btn" onclick={signedIn ? openSetUp : openChordAccount} data-testid="relay-head-account">Chord account…</button>
+            {:else}
+              <span class="s-value {head.tone ?? ''}" data-testid="relay-head-word">{head.word}</span>
+            {/if}
+          </div>
+        </div>
+      </div>
+      {#if !signedIn && listed.length && machines.app}<p class="s-after">This app is Chord {machines.app}.</p>{/if}
+    </div>
+  {/if}
+
+  {#if showOthers}
+    <div class="s-grp">
+      <div class="s-head">
+        <h3 class="s-title">Your other machines</h3>
+      </div>
+      <div class="s-card">
+        {#if signedIn && !chordAccount.machines && !others.length && !chordAccount.machinesError}
+          <div class="s-empty" data-testid="machines-reading">Reading the machines</div>
+        {/if}
+        {#each others as machine (machine.device)}
+          {@const device = byId.get(machine.device)}
+          {@const told = through(machine)}
+          {@const quiet = told.word?.text === "Up to date" && lists.has(machine.device)}
+          {@const detail = connectedRelay && device
+            ? machineLine({ ...device, version: machine.chordVersion || device.version }, now)
+            : [told.line, machine.chordVersion && `Chord ${machine.chordVersion}`].filter(Boolean).join(" · ")}
+          {@const host = relayHost(machine)}
+          {@const name = machine.name === null ? (isPhone(machine.platform) ? "Unnamed phone" : "Unnamed machine") : apart(machine.name)}
+          {@const heard = host === null ? undefined : machines.heard[host]}
+          <div
+            class="s-wrap"
+            class:dim={told.dim}
+            data-testid="machine-row"
+            data-device={machine.device}
+            data-machine={machine.device}
+            data-phone={isPhone(machine.platform) ? "true" : null}
+            data-host={host}
+            data-state={machine.state}
+          >
+            <div class="s-row" class:device={!renamingOn(machine.device)}>
+              {#if renamingOn(machine.device)}
+                <span class="s-name naming"
+                  ><span class="nm"
+                    ><span class="dot" class:live={told.live} aria-hidden="true"></span>{@render nameField(
+                      `${name}'s name`,
+                    )}</span
+                  >{@render nameLine()}</span
+                >
+              {:else}
+                {@const failed = failedOn(machine.device)}
+                <span class="s-name"
+                  ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span><span class="label">{name}</span>
+                    <InfoTip text={[name, detail, quiet ? told.word?.text : null].filter(Boolean).join(" · ")} label={`Details for ${name}`} tabindex={0} testid="machine-info" /></span
+                  >{#if failed !== null}<small class="bad" role="alert" data-testid="machine-row-error">{failed}</small
+                    >{:else}<small data-testid="machine-line">{lineOf(machine, told)}</small>{/if}</span
+                >
+                <div class="s-ctl">
+                  {#if told.word !== null && !quiet}
+                    <span class="s-value {told.word.tone ?? ''}" data-testid="machine-state">{told.word.text}</span>
+                  {/if}
+                  <button
+                    class="s-btn"
+                    bind:this={renameButtons[machine.device]}
+                    onclick={() => startRename(machine.device, machine.name ?? "")}
+                    aria-label={`Rename ${name}`}
+                    data-testid="machine-row-rename">Rename</button
+                  >
+                  {#if device && !device.current}
+                    <button class="s-btn" bind:this={removeButtons[device.id]} onclick={() => askRemove(device.id)} disabled={removing === device.id}
+                      aria-label={`Remove ${name}`} data-testid="machine-remove">Remove</button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+            {#if device && removing === device.id}
+              {@const added = phonesToRemoveWith(device, devices)}
+              <div class="s-inset" use:confirmRemoval data-testid="machine-remove-ask">
+                <p>
+                  <b>Remove {name}?</b> It is signed out and gets nothing more from your account, and its
+                  connections to your other machines through Chord's relay close at once. What it has already downloaded
+                  stays readable on it. If it was lost or stolen, make a new account key as well.
+                </p>
+                {#if added.length > 0}
+                  <fieldset class="added" data-testid="machine-remove-phones">
+                    <legend
+                      >{added.length === 1 ? "This phone stays" : "These phones stay"} on your account unless you remove
+                      {added.length === 1 ? "it" : "them"} too. Remove any you do not know.</legend
+                    >
+                    {#each added as phone (phone.id)}
+                      <label data-testid="machine-remove-phone" data-phone={phone.id}>
+                        <input
+                          type="checkbox"
+                          checked={removingToo.includes(phone.id)}
+                          onchange={(event) => tickPhone(phone.id, event.currentTarget.checked)}
+                        />
+                        <span>{deviceName(phone)}<small>{addedByWords(phone)}</small></span>
+                      </label>
+                    {/each}
+                  </fieldset>
+                {/if}
+                <div class="s-line end">
+                  <button class="s-btn" onclick={cancelRemove} data-testid="machine-remove-cancel"
+                    >Cancel</button
+                  >
+                  <button class="s-btn danger" onclick={() => void remove(device.id)} data-testid="machine-remove-confirm"
+                    >Remove</button
+                  >
+                </div>
+              </div>
+            {/if}
+            {#if told.need !== null}
+              <div class="inset" data-testid="machine-inset">
+                {#if told.need === "closed"}
+                  <span
+                    >To open it from here, turn it on there: Settings › Your machines › Use this machine from my others.</span
+                  >
+                {:else if told.need === "update" || told.need === "behind"}
+                  {@const said = updateSaid[machine.device]}
+                  <span
+                    >{told.need === "update"
+                      ? `It runs Chord ${machine.chordVersion}, too old for this app.`
+                      : `It runs Chord ${machine.chordVersion}, older than this app's ${machines.app}.`} Update it there from here,
+                    or run this on {name}, then Try again:</span
+                  >
+                  <UpdateCommand commands={RELAY_UPDATE} />
+                  {#if updateAsk === machine.device}
+                    <div class="ask" data-testid="machine-update-ask">
+                      <span
+                        ><b>Update Chord on {name}?</b> It puts the latest chord-remote there and restarts it, which stops the sessions
+                        and terminals running there; their conversations come back.</span
+                      >
+                      <div class="s-line">
+                        <span class="grow"></span>
+                        <button class="s-btn" onclick={() => (updateAsk = null)} data-testid="machine-update-cancel">Cancel</button>
+                        <button
+                          class="s-btn pri"
+                          onclick={() => void updateThere(machine.device, name)}
+                          data-testid="machine-update-confirm">Update</button
+                        >
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="s-line">
+                      <span class="grow" class:bad={said?.bad} role={said?.bad ? "alert" : undefined} data-testid="machine-update-said"
+                        >{updatingOn === machine.device ? `Updating ${name}…` : (said?.text ?? "")}</span
+                      >
+                      <button
+                        class="s-btn"
+                        onclick={() => (updateAsk = machine.device)}
+                        disabled={updatingOn !== null}
+                        data-testid="machine-update">Update there…</button
+                      >
+                      <button class="s-btn" onclick={() => void lookAgain()} data-testid="machine-try">Try again</button>
+                    </div>
+                  {/if}
+                {:else if told.need === "desktop"}
+                  {@const tooOld = told.word?.text === "Too old"}
+                  <div class="s-line">
+                    <span class="grow" data-testid="machine-desktop"
+                      >It runs Chord {machine.chordVersion}, {tooOld ? "too old for this app" : `older than this app's ${machines.app}`}.
+                      {name} runs the desktop app, which updates itself: update Chord on {name}.</span
+                    >
+                    {#if tooOld}
+                      <button class="s-btn" onclick={() => void lookAgain()} data-testid="machine-try">Try again</button>
+                    {/if}
+                  </div>
+                {:else if told.need === "newer"}
+                  <div class="s-line">
+                    <span class="grow">{name} runs a newer Chord than this app. Update Chord here to use it.</span>
+                    <button class="s-btn" onclick={() => void lookAgain()} data-testid="machine-try">Try again</button>
+                  </div>
+                {:else if host !== null && (told.need === "waiting" || told.need === "restart")}
+                  <div class="s-line">
+                    <span class="grow"
+                      >{told.need === "waiting"
+                        ? `Chord ${heard?.waiting} is there. It updates by itself once nothing runs; Restart stops what runs now, and the conversations come back.`
+                        : `It runs Chord ${heard?.version}, too old for this app; ${heard?.waiting} is there and starts on Restart.`}</span
+                    >
+                    <button class="s-btn" onclick={() => askRestart(host)} data-testid="machine-restart">Restart…</button>
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/each}
+        {#each gone as [host, paths] (host)}
+          {@const names = paths.map(projectLabel)}
+          <div class="s-wrap dim" data-testid="machine-row" data-host={host} data-state="gone">
+            <div class="s-row">
+              <span class="s-name"
+                ><span class="nm"><span class="dot" aria-hidden="true"></span>{machineName(host)}</span><small
+                  data-testid="machine-line"
+                  >No longer in your account · {names.length === 1
+                    ? `the project ${names[0]} here is on it`
+                    : `${names.length} projects here are on it`}</small
+                ></span
+              >
+              <div class="s-ctl"><span class="s-value" data-testid="machine-state">Signed out</span></div>
+            </div>
+            <div class="inset" data-testid="machine-inset">
+              <span
+                >It was signed out or removed. Run <code>chord-remote sign-in</code> there to open it again, or close {names.length ===
+                1
+                  ? names[0]
+                  : "its projects"} in the sessions pane.</span
+              >
+            </div>
+          </div>
+        {/each}
+        {#each listed as host (host)}
+          {@const said = word(host)}
+          {@const needs = need(host)}
+          {@const name = machineName(host)}
+          {@const heard = machines.heard[host]}
+          <div class="s-wrap" data-testid="machine-row" data-host={host}>
+            <div class="s-row">
+              <span class="s-name"
+                ><span class="nm"
+                  ><span class="dot" class:live={connected(host)} aria-hidden="true"></span>{name}</span
+                ><small data-testid="machine-line">{line(host)}</small></span
+              >
+              <div class="s-ctl">
+                <span class="s-value {said.tone ?? ''}" data-testid="machine-state">{said.text}</span>
+              </div>
+            </div>
+            {#if needs !== null}
+              <div class="inset" data-testid="machine-inset">
+                {#if needs === "waiting" || needs === "restart"}
+                  <div class="s-line">
+                    <span class="grow"
+                      >{needs === "waiting"
+                        ? `Chord ${heard?.waiting} is there. It updates by itself once nothing runs; Restart stops what runs now, and the conversations come back.`
+                        : `It runs Chord ${heard?.version}, too old for this app; ${heard?.waiting} is there and starts on Restart.`}</span
+                    >
+                    <button class="s-btn" onclick={() => askRestart(host)} data-testid="machine-restart">Restart…</button>
+                  </div>
+                {:else if needs === "update"}
+                  <span>Run this on {name} to update it, then Try again:</span>
+                  <UpdateCommand commands={updateCommands(host)} />
+                  <div class="s-line">
+                    <span class="grow"></span>
+                    <button class="s-btn" onclick={() => void tryNow(host)} data-testid="machine-try">Try again</button>
+                  </div>
+                {:else}
+                  <div class="s-line">
+                    <span class="grow">{name} runs a newer Chord than this app. Update Chord here to use it.</span>
+                    <button class="s-btn" onclick={() => void tryNow(host)} data-testid="machine-try">Try again</button>
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/each}
+        {#if chordAccount.removedUnsigned.length > 0}
+          {@const several = chordAccount.removedUnsigned.length > 1}
+          <div class="s-inset" role="status" data-testid="machine-removed-unsigned">
+            <p class="alone">
+              <b>{listWords(chordAccount.removedUnsigned.map(deviceName))}</b>
+              {several ? "were" : "was"} removed without a signed statement: your other machines learn of
+              {several ? "them" : "it"} from the account only.
+              <button class="inline-link" onclick={() => { newKeyAfterRemoval(); openChordAccount(); }} data-testid="machine-removed-new-key"
+                >Make a new account key</button
+              >
+              to keep {several ? "them" : "it"} out.
+            </p>
+          </div>
+        {/if}
+        {#if signedIn}
+          <button class="s-row s-add" onclick={() => (adding = !adding)} aria-expanded={adding} data-testid="add-device">
+            <span class="s-name">Add a computer, server or phone…</span>
+          </button>
+          {#if adding}
+            <div class="s-inset" use:revealInstructions data-testid="add-instructions">
+              <p><b>Computer</b> Sign in to the same Chord account on the other computer.</p>
+              <p class="alone"><b>Server</b> Run <code>chord-remote sign-in</code> on the server.</p>
+            </div>
+            {#if overview.keys === "held"}
+              <AccountAddPhone />
+            {:else}
+              <button class="s-row s-add" onclick={openSetUp}>Set up your account to add a phone…</button>
+            {/if}
+          {/if}
+        {/if}
+      </div>
+      {#if chordAccount.machinesError !== null}
+        <p class="s-after bad" role="alert" data-testid="machines-error">{chordAccount.machinesError}</p>
+      {/if}
+      {#if phoneStatus === "open"}
+        <p class="s-after" data-testid="phone-after">The code only lets a phone ask. Check the digits in Chord account before adding it.</p>
+      {/if}
+    </div>
+  {/if}
+
+  {#if connectedRelay}
+    <p class="s-after" data-testid="relay-head" data-state="connected" title={head.line}>
+      Through your Chord account · Relay <span data-testid="relay-head-word">{head.word}</span> · End-to-end encrypted
+    </p>
+  {/if}
 </section>
 
 <style>
+  .s-add .s-name { color: var(--accent); }
+  .label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .s-line.end { justify-content: flex-end; }
+  .s-btn.danger { color: var(--del); }
+  .added {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    margin: 0 0 12px;
+    padding: 0;
+    border: 0;
+  }
+
+  .added legend {
+    padding: 0 0 6px;
+  }
+
+  .added label {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    color: var(--ink);
+  }
+
+  .added input {
+    flex: none;
+    margin: 2px 0 0;
+    accent-color: var(--accent);
+  }
+
+  .added label span {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .added small {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+
+  .s-inset p.alone {
+    margin-bottom: 0;
+  }
+
+  .inline-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
   .nm {
     display: flex;
     align-items: center;
     gap: 7px;
+  }
+
+  /* At narrow widths the second line has the width of the whole row. */
+  @media (max-width: 930px) {
+    .device {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 0;
+    }
+    .device .s-name { display: contents; }
+    .device .s-ctl { grid-column: 2; grid-row: 1; max-width: none; }
+    .device small { grid-column: 1 / -1; }
+    .dim .device .s-name > * { opacity: 0.55; }
   }
 
   .dot {

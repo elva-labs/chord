@@ -3,7 +3,7 @@
 
   /**
    * The question before this machine lets the account's other machines open
-   * it, with what that allows: under its switch in Settings › Remote
+   * it, with what that allows: under its switch in Settings › Your
    * machines, and once a phone was added while the switch is off. Turning
    * it on answers `done`; a failure is said here and leaves it off.
    */
@@ -26,9 +26,10 @@
 <div class="s-inset" data-testid="host-open-ask">
   <p>
     {#if lead !== null}{lead}{/if}
-    <b>Let your other machines open this {kind}?</b> Any machine signed in to your Chord account can then start
-    sessions here, run commands and read and change files, as you can at this keyboard. It is reached only while
-    Chord runs here and the {kind} is awake. You can close a machine's connection here at any time.
+    <b>Use this machine from my others?</b>
+    Any machine signed in to your Chord account can then start sessions here, run commands and read and change files,
+    as you can at this keyboard. It is reached only while Chord runs here and the {kind} is awake. You can close a
+    machine's connection here at any time.
   </p>
   {#if hosting.error !== null}<p class="bad" role="alert" data-testid="host-open-error">{hosting.error}</p>{/if}
   <div class="s-line">

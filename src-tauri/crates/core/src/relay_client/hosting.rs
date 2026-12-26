@@ -31,6 +31,7 @@ pub struct Desktop {
 
 /// What the desktop hosts with while it lets itself be opened.
 struct Hosting {
+    account: Id,
     /// What a hello is answered with of the account.
     status: Arc<Status>,
     /// The host, once the client knows who it is and is connected.
@@ -74,11 +75,16 @@ impl Hosts for Desktop {
         if self.hosting.is_some() {
             return false;
         }
-        let With { served, machine } = with;
+        let With {
+            account,
+            served,
+            machine,
+        } = with;
         let status = Arc::new(Status::default());
         served.host_over_relay(&machine, Arc::clone(&status));
         let link = Link::new(served, events.clone(), line_event, gone_event);
         self.hosting = Some(Hosting {
+            account,
             status,
             host: None,
             link,
@@ -121,6 +127,12 @@ impl Hosts for Desktop {
         let Some(hosting) = &mut self.hosting else {
             return Vec::new();
         };
+        // A new identity may reach the runner before the desktop closes the old host.
+        if hosting.account != me.account {
+            hosting.link.clear();
+            hosting.host = None;
+            return Vec::new();
+        }
         let mut out = Vec::new();
         if let Some(mut old) = hosting
             .host

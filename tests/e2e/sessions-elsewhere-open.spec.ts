@@ -144,7 +144,7 @@ test("a machine closed to others says so, with where to change it", async ({ pag
   await row.click();
   await expect(page.getByTestId("move-text")).toHaveText(/^Studio is not open to your other machines, and this is its copy from .+\.$/);
   await page.getByTestId("move-info").hover();
-  await expect(page.getByRole("tooltip")).toContainText("Settings › Remote machines › Let your other machines open this one.");
+  await expect(page.getByRole("tooltip")).toContainText("Settings › Your machines › Use this machine from my others.");
 });
 
 test("a session of a machine that was asleep opens live by itself once it is back", async ({ page }) => {

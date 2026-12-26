@@ -59,7 +59,7 @@ export function openOnFor(
         kind: "closed",
         name,
         line: `${atStart(name)} is not open to your other machines.`,
-        tip: `To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
+        tip: `To open it from here, turn it on there: Settings › Your machines › Use this machine from my others.`,
       };
     case "asleep":
       return { ...off(`${atStart(name)} is asleep.`, lastSeenLine(machine.lastSeen, now)), word: "Asleep" };

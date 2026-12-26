@@ -71,8 +71,8 @@ its sessions, removes the service and signs the machine out.
 ## Opening a project there
 
 Pick a computer in the [sessions pane](reference/sessions.md#sessions-on-other-machines)
-and use Open project, New project or Clone a repository in its menu.
-Project on another machine in Settings lists the account's machines. Each shows its name from the device list,
+and use + or the pane's menu to open a project, start one or clone a repository.
+The machine list shows each computer's name from the device list,
 its platform and where it stands: online, needing an update on either side,
 looking for it, asleep or offline with when it was last seen, or not letting others open it. An unheard machine is never listed as refusing. Discovery asks again after 1, 3, 7 and 15 seconds and ends after 31 seconds; unanswered machines then show offline. A host that reads a newly verified device certificate announces itself to that device. A
 machine is asleep once it said so on its way to sleep, until it is there
@@ -89,22 +89,18 @@ opens. Only a listed Mac, Windows or Linux computer may create projects.
 Where there is no machine to list, the dialog says why, with a way to the
 Chord account when this app is signed out.
 
-The account's phones are in neither this list nor the one in Settings, since a
-phone runs no sessions. They are listed in Settings › Chord account, where one
+Phones run no sessions and stay out of the picker. They appear in
+Settings › Your machines, where a phone
 is [added](reference/settings.md#adding-a-phone). The
 [Android preview](reference/phone.md) has installation and privacy details.
 [Phone image reads](reference/phone.md#images-in-earlier-messages) use
 session tokens and picture ids. The host gives conversation traffic
 priority over queued picture parts.
 
-Settings › Remote machines says at its head whether the relay is on for the
-account and, when it is not, why. Under it are the account's machines with
-where each stands, its Chord version, what runs there and what to do, as
-[versions](#versions) describes, those
-that do not let themselves be opened greyed with how to turn it on there, and
-a project here on a machine the account no longer lists. The last row opens
-the same dialog. Settings › Chord account says of each machine whether it can
-be opened, and removing one closes its relay connections at once.
+[Settings › Your machines](reference/settings.md#your-machines) shows the
+relay status, the account's devices, live session counts and what each
+[version](#versions) needs. It also lists projects on machines no longer in
+the account. Removing a machine closes its relay connections at once.
 
 The desktop reads whether the relay is on when the app starts, again after a
 sign-in and each time the dialog opens, and then asks the relay which machines
@@ -125,9 +121,9 @@ machine first signs in. A machine whose name is the same as this one's reads
 its row in Settings says it has this machine's name and that renaming it
 tells them apart.
 
-Any machine of the account can be renamed from Settings › Remote machines:
+Any machine of the account can be renamed from Settings › Your machines:
 another machine from its row in the list, which has Rename, and this machine
-from This machine at the foot of the page. Rename turns the name into a
+from the first group on the page. Rename turns the name into a
 field with the whole name chosen, so typing replaces it. Return keeps the
 name typed, as does a click away unless the field is empty or unchanged, and
 Escape leaves the name as it was. A name that is empty, longer than 63 bytes
@@ -137,8 +133,7 @@ such as a machine no longer in the account. Opening Rename on another row
 while a name is on its way leaves that name to finish on its own: where the
 account does not take it, the reason shows under that machine's name until
 its Rename is opened again or a later name for it is taken. A field whose
-row leaves the list, as every row does while the relay is not connected,
-closes and sends nothing, and stays closed when the row comes back. A field
+row leaves the list closes and sends nothing, and stays closed when the row comes back. A field
 whose row moves, as rows do when a machine comes online or goes to sleep,
 stays open with what is typed in it.
 The account keeps the name sealed with its keys, so only machines of the
@@ -181,12 +176,22 @@ key could only run it, when its daemon starts, on `sign-in`, `update` and
 
 ## Letting other machines open the desktop
 
-A desktop can be opened by the account's other machines too, once the person
-lets other machines open it, with the switch under This machine at the foot of
-Settings › Remote machines, which says first that the other machines can then
-run commands here. That is off until turned on, and kept for the machine alone
-in `~/.chord/remote/hosting.json`, outside the settings, so settings sync
-never carries it to another machine. While it is on and the app runs, the
+**Use this machine from my others** in Settings › Your machines lets
+your other machines and phones see sessions, start work and run commands
+here. When this desktop joins an account with another device, or a second
+device joins, Chord asks once. A desktop already signed in with other
+devices gets the same question. It appears above the composer or at the foot
+of the pane after three quiet seconds. It waits for menus, dialogs and other
+questions to close. Turn on allows access and Not now leaves it off. Closing
+the window without answering leaves the question for next time. A desktop already open to others skips the question. Adding a phone
+has its own [question](reference/settings.md#adding-a-phone).
+
+Access starts off for each account. Chord keeps the answer, access and the
+keep-awake choice for each account on this computer in
+`~/.chord/remote/hosting.json`. These choices do not sync. Signing out closes
+access. Signing back in to the same account restores its choices. Chord
+assigns an existing switch without an account to the account signed in when
+it first reads the switch. With no account signed in it stays closed. While it is on and the app runs, the
 desktop's connection to the relay says it may be opened, and any device of the
 account, a phone included, may open it on the same terms as a machine with no
 window. The relay takes one connection per device, so the desktop hosts on the
@@ -937,7 +942,7 @@ and terminals say the same. The Asleep and Offline lines have a close button:
 a line closed stays away, in later runs of the app too, until the relay lists
 the machine as there again, and a later spell asleep or offline shows it anew.
 Its rows and its name beside the project stay as they were, and the machine
-can still be tried again from Settings › Remote machines. A machine the relay
+can still be tried again from Settings › Your machines. A machine the relay
 lists as there is tried and shown as any other. The moment the relay hears an asleep or offline machine
 again, its connection is tried at once rather than after the wait between
 tries.

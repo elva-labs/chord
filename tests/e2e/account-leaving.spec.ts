@@ -43,7 +43,7 @@ test.beforeEach(async ({ page }) => {
   });
   await page.keyboard.press("ControlOrMeta+,");
   await page.getByTestId("settings-tab-chordAccount").click();
-  await expect(page.getByTestId("machine-row")).toHaveCount(3);
+  await expect(page.getByTestId("account-everywhere")).toBeVisible();
 });
 
 test.describe("sign out everywhere", () => {

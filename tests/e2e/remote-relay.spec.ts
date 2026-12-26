@@ -225,7 +225,7 @@ test.describe("a project on one of the account's machines out of reach", () => {
     await expect(line.getByRole("button", { name: "Close" })).toHaveCount(0);
   });
 
-  test("with the relay off, points at Settings › Remote machines", async ({ page }) => {
+  test("with the relay off, points at Settings › Your machines", async ({ page }) => {
     await onStudio(page, studio({}));
     await setRelay(page, { relay: { state: "off" }, machines: [] });
     await tellRemote(page, dropped(STUDIO, { trying: false }));
