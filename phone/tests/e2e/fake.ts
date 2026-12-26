@@ -17,7 +17,10 @@ export interface FakeConversation {
   thumbnails?: Record<string, IntegratedImage>;
   imageError?: string;
   snapshot: IntegratedSnapshot | null;
-  history: IntegratedHistory | null;
+  history: ReadHistory | null;
+  media?: import("../../src/presentations").Presentation[];
+  presented?: Record<string, import("../../src/presentations").Copy>;
+  mediaError?: boolean;
   /** Why the history could not be read, where it could not. */
   historyError?: string;
   /** The machine never answers a send, so the message stays sending. */
@@ -160,6 +163,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     const heard: Heard = { mail: [], bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
     const conversations = options.conversations ?? {};
     const histories = options.histories ?? {};
+    const copies = new Map<string, import("../../src/presentations").Copy>();
     const pictures = new Map<string, IntegratedImage>();
     heard.outgoing = options.outgoing ?? null;
     const appearanceListeners = new Set<() => void>();
@@ -212,6 +216,17 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       switch (method) {
         case "conversation_shown":
           return null;
+        case "phone_presentations":
+          if (followed.mediaError) throw Error();
+          return params.history ? followed.history?.presentations : followed.media ?? [];
+        case "phone_presented_file": {
+          const file = followed.presented?.[[params.id, params.index, params.path].filter(v => v !== undefined).join("/")];
+          if (!file) throw Error();
+          const start = Number(params.offset);
+          const bytes = atob(file.data);
+          return { ...file, start, total: bytes.length, unchanged: params.knownDigest === file.digest,
+            data: params.knownDigest === file.digest ? undefined : btoa(bytes.slice(start, start + 24576)) };
+        }
         case "history_images":
           if (followed.imageError) throw { message: followed.imageError };
           if (typeof params.picture === "string") {
@@ -328,6 +343,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       if (pairing.state === "paired" && (view.state !== "paired" || view.account !== pairing.account)) {
         heard.outgoing = null;
         pictures.clear();
+        copies.clear();
       }
       pairing = view;
       if (view.state !== "paired") delete options.keptSettings;
@@ -369,6 +385,12 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         return structuredClone(prefs);
       },
       async destination(){requireOpen();return options.resolutions!.shift()!;},
+      async presentedCache(machine, token, id, _preview, copy) {
+        requireOpen();
+        const key = JSON.stringify([machine, token, id]);
+        if (copy) copies.set(key, copy);
+        return copies.get(key) ?? null;
+      },
       async pictureCache(machine, token, id, full, image) {
         requireOpen();
         const key = JSON.stringify([machine, token, id, full]);

@@ -25,6 +25,10 @@
   import type { RequestAnswers } from "$lib/requestAsk";
   import { Steps, currentSteps, shownSteps } from "$lib/steps.svelte";
   import SessionMenu from "../components/SessionMenu.svelte";
+  import PresentationCard from "../components/PresentationCard.svelte";
+  import Media from "../components/Media.svelte";
+  import Viewer from "../components/PresentationViewer.svelte";
+  import type { Presentation } from "../presentations";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
   import AnswerCard from "../components/AnswerCard.svelte";
@@ -102,8 +106,14 @@
   const harness = $derived(session?.harness == null ? null : (HARNESSES[session.harness] ?? { agent: session.harness, product: session.harness }));
   const agent = $derived(harness?.agent ?? "the agent");
 
-  let menu = $state(false);
   let talk = $state<Talk | null>(null);
+  let menu = $state(false);
+  let media = $state(false);
+  let viewing = $state.raw<Presentation | null>(null);
+  const supported = $derived(followed ? !!where?.phonePresentations : !!(where?.phonePresentations || talk?.presentations.length || talk?.media));
+  const subtitle = $derived([session?.title, session?.projectName, place].filter(Boolean).join(" · "));
+  const presented = $derived(supported ? talk?.presented : undefined);
+  setContext("thread-tool-result", (call: string) => presented?.has(call) ? presentation : undefined);
 
   const showCatchUp = delayedNotice(() =>
     reachable && talk?.phase === "open" && talk.catchingUp
@@ -373,7 +383,7 @@
     // The page can retain an old row while the host is reconnecting.
     const live = following.list?.sessions.find(row => row.machine === machine && row.token === token);
     if (!live?.held) return "front";
-    const current = talk.caughtUp && !menu;
+    const current = talk.caughtUp && !menu && !media && !viewing;
     return {
       finished: current && !conversation.working && !live.running && !asked,
       request: current && !onlyThere ? asked?.request ?? null : null,
@@ -549,7 +559,19 @@
   {/if}
 </main>
 
-{#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={leave} />{/if}
+{#snippet presentation(call: string)}
+  {@const row = presented?.get(call)}
+  {#if talk && row}
+    <PresentationCard {row} files={talk.files} online={reachable} open={() => viewing = row} />
+  {/if}
+{/snippet}
+{#if talk && media}
+  <Media {talk} {subtitle} online={reachable} close={() => media = false} open={row => viewing = row} />
+{/if}
+{#if talk && viewing}
+  <Viewer row={viewing} files={talk.files} online={reachable} {place} {subtitle} close={() => viewing = null} />
+{/if}
+{#if menu && session}<SessionMenu onMedia={supported && talk ? () => media = true : undefined} session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={leave} />{/if}
 
 <style>
   .undo {
