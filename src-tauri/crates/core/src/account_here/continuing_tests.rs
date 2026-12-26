@@ -5426,3 +5426,92 @@ fn cancellation_retries_deletion_after_a_crash_between_streams() {
     assert_eq!(queued_in(two._a_home.path()), ["waiting"]);
     assert_eq!(two.home_now(), two.a.this_device().unwrap());
 }
+
+fn live(two: &Two) -> usize {
+    two.server
+        .state()
+        .transcripts
+        .values()
+        .filter(|t| t.removed_at.is_none())
+        .count()
+}
+
+#[test]
+fn taking_back_a_move_deletes_both_streams() {
+    let two = Two::with_sync("take-back-streams", false);
+    two.local_conversation();
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![]);
+    assert_eq!(live(&two), 2);
+    source.take_back(TOKEN).unwrap();
+    until("move streams deleted", || {
+        source.run_snapshots_now();
+        live(&two) == 0
+    });
+    assert_eq!(live(&two), 0);
+}
+
+#[test]
+fn turning_sessions_off_deletes_the_streams() {
+    let two = Two::with_sync("sessions-off-streams", false);
+    two.local_conversation();
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![]);
+    source
+        .switch(crate::account_here::SyncPart::Sessions, false)
+        .unwrap();
+    assert!(crate::held_moves::check(two._a_home.path(), TOKEN).is_ok());
+    assert_eq!(two.a.pending_delete_streams().unwrap().len(), 2);
+    until("move streams deleted", || {
+        source.run_snapshots_now();
+        live(&two) == 0
+    });
+    assert_eq!(live(&two), 0, "streams left with Sessions off");
+}
+
+#[test]
+fn sign_out_deletes_the_streams() {
+    let two = Two::with_sync("sign-out-streams", false);
+    fs::write(two.repo.join("mine.txt"), "x\n").unwrap();
+    let files = two._home._home.join("conversation");
+    fs::create_dir_all(&files).unwrap();
+    fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n").unwrap();
+    let row: crate::sessions_held::HeldRow = serde_json::from_value(json!({
+        "token":TOKEN,"harness":HARNESS,"project":two.repo,
+        "cwd":two.repo.join("src"),"conversation":"c0ffee","running":false
+    }))
+    .unwrap();
+    let req = two.request(two.a.this_device().unwrap());
+    two.here
+        .hold(&req, &row, |save| {
+            save(vec![], &[])?;
+            Ok(true)
+        })
+        .unwrap();
+    assert!(matches!(
+        offered(&two.here, &req, &row).unwrap(),
+        Status::Held
+    ));
+    assert!(live(&two) >= 1);
+    two.here.sign_out().unwrap();
+    assert_eq!(live(&two), 0, "streams left after signing out");
+}
+
+#[test]
+fn a_failed_delete_at_sign_out_waits_for_the_same_account() {
+    let two = Two::with_sync("sign-out-retry", false);
+    two.local_conversation();
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![]);
+    source.take_back(TOKEN).unwrap();
+    two.server.state().offline = true;
+    source.inner().delete_before_sign_out();
+    drop(source);
+    two.server.state().offline = false;
+    let (again, engine) = two.source_again(6);
+    assert_eq!(engine.pending_delete_streams().unwrap().len(), 2);
+    until("signed-in cleanup", || {
+        again.run_snapshots_now();
+        live(&two) == 0 && engine.pending_delete_streams().unwrap().is_empty()
+    });
+}
