@@ -444,6 +444,7 @@ export interface Phone {
     iPhone a script of the app's own, which says so and has nothing of the
     notifications. */
 interface ChordSystem {
+  pageScripts?: boolean;
   system?: "iphone";
   noticeState?():string;
   retryNotices?(): void;

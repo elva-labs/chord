@@ -41,6 +41,7 @@ mod mobile;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod not_sent;
 mod outgoing;
+mod page_frame;
 pub mod pairing;
 pub mod platform;
 #[cfg(debug_assertions)]
@@ -1211,9 +1212,12 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     edge::log_panics_by_location();
-    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    let builder = tauri::Builder::default()
+        .register_uri_scheme_protocol("chordpage", |_, request| page_frame::shell(request))
+        .plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "android")]
     let builder = builder
+        .invoke_system(include_str!("android_ipc.js"))
         .plugin(tauri_plugin_biometric::init())
         .plugin(android::plugin())
         .plugin(android::scanner());

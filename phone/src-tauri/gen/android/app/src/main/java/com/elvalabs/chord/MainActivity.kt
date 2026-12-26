@@ -12,6 +12,9 @@ import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.util.UUID
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -147,7 +150,33 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     page = webView
-    webView.addJavascriptInterface(ChordSystem(), "ChordSystem")
+    // Java interfaces are visible in every frame. Only the main
+    // document receives the capability to call this WebView's interface.
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+      val key = UUID.randomUUID().toString()
+      webView.addJavascriptInterface(Device(key), "ChordDevice")
+      WebViewCompat.addDocumentStartJavaScript(webView, """
+        if (window === window.top) (() => {
+          const key = "$key";
+          const call = (method, arg = "") => window.ChordDevice.call(key, method, String(arg));
+          window.ChordSystem = {
+            pageScripts: true,
+            pendingNotice: () => call("pendingNotice"),
+            consumedNotice: id => call("consumedNotice", id),
+            noticeState: () => call("noticeState"),
+            retryNotices: () => call("retryNotices"),
+            allowNotices: () => call("allowNotices"),
+            noticeSettings: kind => call("noticeSettings", kind),
+            insets: () => call("insets"),
+            bars: dark => call("bars", dark)
+          };
+        })();
+      """.trimIndent(), setOf("*"))
+    } else {
+      // The viewer uses an empty sandbox on these WebViews.
+      webView.addJavascriptInterface(ChordSystem(), "ChordSystem")
+    }
     ViewCompat.setOnApplyWindowInsetsListener(webView) { view, windowInsets ->
       val covered = windowInsets.getInsets(
         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -163,6 +192,26 @@ class MainActivity : TauriActivity() {
       windowInsets
     }
     ViewCompat.requestApplyInsets(webView)
+  }
+
+  private inner class Device(private val key: String) {
+    private val system = ChordSystem()
+
+    @JavascriptInterface
+    fun call(proof: String?, method: String?, argument: String?): String? {
+      if (proof != key || argument == null) return null
+      when (method) {
+        "pendingNotice" -> return system.pendingNotice()
+        "consumedNotice" -> system.consumedNotice(argument)
+        "noticeState" -> return system.noticeState()
+        "retryNotices" -> system.retryNotices()
+        "allowNotices" -> system.allowNotices()
+        "noticeSettings" -> system.noticeSettings(argument)
+        "insets" -> return system.insets()
+        "bars" -> system.bars(argument == "true")
+      }
+      return null
+    }
   }
 
   private inner class ChordSystem {

@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden}</style>
+<body>
+<script>
+  // The enclosing document's frame-src also applies when the page
+  // tries to replace itself. Only the app can install the first srcdoc.
+  function openPage(event) {
+    if (event.source !== parent || parent === window || typeof event.data?.html !== "string") return;
+    removeEventListener("message", openPage);
+    const child = document.createElement("iframe");
+    child.title = "Presented document";
+    child.setAttribute("sandbox", event.data.scripts === true ? "allow-scripts" : "");
+    child.referrerPolicy = "no-referrer";
+    child.srcdoc = event.data.html;
+    document.body.append(child);
+  }
+  addEventListener("message", openPage);
+</script>
