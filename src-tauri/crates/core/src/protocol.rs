@@ -83,6 +83,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         HISTORY_BY_ACCOUNT,
         HISTORY_PARTS,
         chord_link::protocol::PHONE_COMPOSER,
+        chord_link::protocol::PHONE_START,
         chord_link::protocol::NOTIFICATIONS,
         chord_link::protocol::NOTIFICATION_REFRESH,
     ];
@@ -1391,6 +1392,7 @@ fn run(
             value(spawned)
         }
         "integrated_start" => {
+            crate::caller::computer_only(method)?;
             let p: IntegratedStartParams = parse(params)?;
             let fork = p
                 .fork
@@ -1807,6 +1809,8 @@ fn run(
             }
             Ok(json!({ "rows": rows }))
         }
+        "phone_projects" => core.phone_projects(),
+        "phone_start" => core.phone_start(parse(params)?),
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;
             value(core.sessions_held_resume(&p.token)?)
@@ -2021,6 +2025,7 @@ fn run(
             value(core.plugin_enable(&p.id, &p.name, p.on)?)
         }
         "plugin_projects" => {
+            crate::caller::computer_only(method)?;
             let p: PluginProjectsParams = parse(params)?;
             core.plugin_projects(p.paths)?;
             Ok(Value::Null)

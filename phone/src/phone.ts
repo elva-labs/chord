@@ -55,7 +55,7 @@ export interface Insets {
 export const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 /** What a session waits on from the person. */
-export type Waits = "question" | "permission";
+export type Waits = "question" | "permission" | "unknown";
 
 /** How the phone follows a machine's sessions: by what the machine told
     over its connection, while a connection to it opens, or by the synced
@@ -64,6 +64,7 @@ export type Follows = "held" | "connecting" | "update" | "synced";
 
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
+  phoneStart?: boolean;
   removed?: string[];
   notifications?: boolean|null;
   device: string;
@@ -148,12 +149,15 @@ export interface ConversationItem {
 /** The event the conversation's items come in. */
 export const CONVERSATION_CHANGED = "chord-conversation";
 
-/** What the page may ask of a session, with what is the page's own to
+/** The two start calls address the machine with an empty token.
+    What the page may ask of a session, with what is the page's own to
     give; the app fills in the run and where its history is kept. The
     session it follows takes every method, one it followed before only a
     message, the start it needs and reads that check its delivery. Any
     other is refused. */
 export type ConversationMethod =
+  | "phone_projects"
+  | "phone_start"
   | "integrated_snapshot"
   | "integrated_history"
   | "history_images"

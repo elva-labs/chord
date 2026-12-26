@@ -70,8 +70,9 @@ its sessions, removes the service and signs the machine out.
 
 ## Opening a project there
 
-"Project on another machine", in the menu on the sessions pane's title
-row, lists the account's machines. Each shows its name from the device list,
+Pick a computer in the [sessions pane](reference/sessions.md#sessions-on-other-machines)
+and use Open project, New project or Clone a repository in its menu.
+Project on another machine in Settings lists the account's machines. Each shows its name from the device list,
 its platform and where it stands: online, needing an update on either side,
 looking for it, asleep or offline with when it was last seen, or not letting others open it. An unheard machine is never listed as refusing. Discovery asks again after 1, 3, 7 and 15 seconds and ends after 31 seconds; unanswered machines then show offline. A host that reads a newly verified device certificate announces itself to that device. A
 machine is asleep once it said so on its way to sleep, until it is there
@@ -231,7 +232,7 @@ macOS, the thread's execution state on Windows, and an idle inhibitor lock
 through `systemd-inhibit` on Linux where there is one. It is let go when the
 last machine leaves, and never stops a sleep the person asks for.
 
-Selecting a session under On other machines [opens its live
+Selecting a session on another machine [opens its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine).
 Like the phone, the desktop looks up the session by token in
 `sessions_held`. It follows the run by its id even when the machine's
@@ -246,6 +247,10 @@ certificates and removals as it does when opening a project. Phones and
 this computer are left out. A computer can be connecting, online, asleep,
 offline with a last sighting, closed to others, or waiting for an update
 on either computer.
+
+Each snapshot and change says whether the account's list of computers
+is known. A confirmed sign-out counts as a known empty list. A cached
+list alone cannot confirm that a computer has left the account.
 
 An open host advertises list watching in its signed discovery message and
 confirms `watchHeld` in the greeting. A computer without support needs
@@ -289,7 +294,9 @@ run while one is up, its model, the mode it runs in where that is known,
 whether it is unread, whether the user moved it into Earlier, whether
 its project stands under Inactive where a window knows, whether it runs in a
 terminal, and whether it waits on
-a question, a permission or nothing. One that waits also comes with a line of
+a question, a permission or nothing. A request of an unfamiliar kind
+counts like a question and its row says “Needs you” on desktop and phone.
+A request can also come with a line of
 at most 160 characters saying for what: the question, or what its agent wants
 to do with the command or file it names, worded as the ask card words it. As
 that line may hold a command or a path, it goes only over the encrypted

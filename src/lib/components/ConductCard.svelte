@@ -5,6 +5,7 @@
   import { agentByKey, allAgents, READS_ONLY_ABOUT } from "$lib/agents.svelte";
   import {
     accountWords,
+    standingChoice,
     answerConduct,
     pickForPlugin,
     pluginPickOf,
@@ -67,6 +68,7 @@
     if (answerConduct(ask, choice)) onAnswered?.();
   }
 
+  let standing = $derived(standingChoice(ask));
   let choices = $derived<AskChoice[]>(
     ask.trust
       ? [
@@ -80,10 +82,10 @@
         ]
       : [
           { id: "once", label: "Allow once", testid: "conduct-once", key: 1, primary: true, run: () => run("once") },
-          ...(ask.once
+          ...(!standing
             ? []
-            : [{ id: "allow", label: "Allow its starts in this project", testid: "conduct-allow", key: 2, run: () => run("allow") }]),
-          { id: "no", label: "Don't allow", testid: "conduct-no", key: ask.once ? 2 : 3, run: () => run("no") },
+            : [{ id: "allow", label: standing.label, testid: "conduct-allow", key: 2, run: () => run("allow") }]),
+          { id: "no", label: "Don't allow", testid: "conduct-no", key: ask.standing ? 3 : 2, run: () => run("no") },
         ],
   );
 
@@ -94,7 +96,7 @@
     if (at === "round-allow") return "Starts this one round. A round after it is asked about again.";
     if (at === "round-stop") return `Refuses the start, and ${who} is told to ask you how to go on.`;
     if (at === "once") return "Starts this one session. The next one is asked about again.";
-    if (at === "allow") return `Starts it, and ${who} starts sessions in this project without asking from now on.`;
+    if (at === "allow" && standing) return standing.hint;
     if (ask.plugin !== undefined) return "Starts nothing. The plugin hears nothing back.";
     return `Starts nothing, and ${who} is told you did not allow it.`;
   });

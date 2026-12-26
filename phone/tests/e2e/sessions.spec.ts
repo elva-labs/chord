@@ -683,3 +683,12 @@ for (const scheme of ["light", "dark"] as const) {
     await shoot(page, "only-old-" + scheme);
   });
 }
+
+test("an unfamiliar request stays visible without guessing its kind", async ({ page }) => {
+  const list = mockupList();
+  const relay = list.sessions.find(s => s.token === "relay")!;
+  relay.waits = "unknown";
+  relay.waitsFor = null;
+  await open(page, list);
+  await expect(rowNamed(page, "Bound the relay's frame queue").locator("em.asks")).toHaveText("Needs you");
+});

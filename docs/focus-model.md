@@ -140,6 +140,8 @@ the same entry while sessions change state and move under it.
 
 **Go to** opens on <kbd>Cmd</kbd><kbd>P</kbd> and lists the sessions, then the
 projects. A session matches on its name or on the label of its project.
+With several computers, both palettes find sessions across them as you
+type. A tag names the computer for a session elsewhere.
 Sessions are listed by their latest change, the latest first, each with a
 dot for its state, its project and the time since it was last active. With nothing typed the
 cursor starts on the first session that is not the one on screen, so Enter
@@ -174,7 +176,7 @@ screen can do.
 **Commands** open on <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd> and list every
 action the keys can do, each with its shortcut, and the ones that have none: new
 session, new session in the project on screen, Open project, New project,
-Project on another machine, and Preview file or Show source for the file in the viewer when it
+and Preview file or Show source for the file in the viewer when it
 is Markdown, HTML, Mermaid or SVG (the commands have no shortcut). With a
 text file shown as text in the editor, Turn word wrap on or Turn word wrap off
 is listed too, with its shortcut, in place of the action of that name. With
@@ -613,7 +615,9 @@ session you are in, else your project, or the selected file. Everything in
 the sessions pane is on that cursor, the order and menu
 buttons on its title row, the field that opens go to and the
 new-session button included, the menus' items walked with the arrows while
-one is open. <kbd>Delete</kbd> closes the project under the cursor, and
+one is open. The machine row is one stop after the new-session button.
+Left and Right walk the buttons. Enter picks a computer or opens the
+menu of those that did not fit. <kbd>Delete</kbd> closes the project under the cursor, and
 moves the session under it into its project's Earlier fold, as the row's ×
 does; on a chat it closes the chat. A session another session started is
 left alone: only its own × or its starter's board stops it. The menu key, or <kbd>Shift</kbd><kbd>F10</kbd>,

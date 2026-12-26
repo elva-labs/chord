@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
-import type { MachineList, MachineChanges, CloneJob, CloneSource, SessionHereRow } from "../../src/lib/core";
+import type { CloneJob, CloneSource, MachineChanges, MachineList, SessionHereRow, StartAnswer, StartEdit, StoredAccount } from "../../src/lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import { installNoopCore } from "./noopCore";
 
@@ -530,6 +530,14 @@ export async function installFakeCore(
         return put === null ? relayOfOpen() : JSON.parse(put);
       };
       let listSeq = 0;
+      function changeMark(project: string, token: string, unread: boolean, turn: number | null = null) {
+        const machines = machineLists();
+        const host = hostFromProject(project);
+        const row = machines.find(m => host === 'chord://' + m.machine)?.rows.find(r => r.token === token);
+        if (!row || (turn !== null && (row.lastTurn ?? 0) > turn)) return;
+        row.unread = unread;
+        (window as unknown as { __setMachineLists?: (next: MachineList[]) => void }).__setMachineLists?.(machines);
+      }
       const machineLists = (): MachineList[] => JSON.parse(localStorage.getItem("fake.machineLists") ?? "[]");
       const remoteState = () =>
         (window as unknown as { __remoteState?: (state: unknown) => void }).__remoteState;
@@ -3271,13 +3279,13 @@ export async function installFakeCore(
         // on another machine, unless a test puts `{ relay, machines }` in `fake.relay` before the window
         // loads, or changes it later with `__setRelay`. Each look is
         // counted in `__relayLooks`, and each opening in `__remoteCalls`.
-        machineLists: async () => ({ seq: listSeq, machines: machineLists() }),
+        machineLists: async () => ({ seq: listSeq, known: localStorage.getItem("fake.machineLists") !== null && localStorage.getItem("fake.machinesUnknown") !== "true", machines: machineLists() }),
         onMachineListsChanged: async (handler: (change: MachineChanges) => void) => {
           const fake = window as unknown as { __setMachineLists?: (next: MachineList[]) => void };
           fake.__setMachineLists = (machines) => {
             const removed = machineLists().map(m => m.device).filter(id => !machines.some(m => m.device === id));
             localStorage.setItem("fake.machineLists", JSON.stringify(machines));
-            handler({ seq: ++listSeq, machines, removed });
+            handler({ seq: ++listSeq, known: true, machines, removed });
           };
           return () => { delete fake.__setMachineLists; };
         },
@@ -4150,11 +4158,31 @@ export async function installFakeCore(
                 Object.values(value).some((share) => typeof share !== "number" || share < 0 || share > 0.25)
               )
                 throw new Error("cards is a table of shares by palette or theme, each from 0 to 0.25");
-            } else if (!["keys", "hooks", "accounts", "workflows", "agents", "teams", "themes"].includes(field)) {
+            } else if (!["startEdit", "keys", "hooks", "accounts", "workflows", "agents", "teams", "themes"].includes(field)) {
               throw new Error(`there is no setting called ${field}`);
             }
           }
           const next: Record<string, unknown> = { ...before, ...change };
+          const edit = change.startEdit as StartEdit | undefined;
+          const list = (next.accounts as { list: Record<string, StoredAccount> }).list;
+          if (edit) {
+            delete next.startEdit;
+            const answers = (next.startAnswers ?? []) as StartAnswer[];
+            if ("allow" in edit) {
+              const { name, answer } = edit.allow;
+              if (name && answer.account) list[name].startId = answer.account;
+              next.startAnswers = [...answers, answer];
+            } else {
+              next.startAnswers = answers.filter(a => {
+                if ("remove" in edit) return JSON.stringify(a) !== JSON.stringify(edit.remove);
+                if ("forget" in edit) return a.from !== edit.forget && a.to !== edit.forget;
+                return a.from !== edit.revoke.from || a.to !== edit.revoke.to;
+              });
+            }
+          }
+          if (change.accounts && next.startAnswers)
+            next.startAnswers = (next.startAnswers as StartAnswer[]).filter(a =>
+              a.account === null || Object.values(list).some(account => account.startId === a.account));
           if (!allowed.palette.includes(next.palette as string) && !((next.palette as string) in themes))
             next.palette = "teal";
           localStorage.setItem(settingsFile, JSON.stringify(next));
@@ -4372,8 +4400,10 @@ export async function installFakeCore(
         },
         // The read marks sent to the machine a session runs on are kept in
         // `__readMarksSent`.
+        sessionsHeldUnread: async (project: string, token: string) => changeMark(project, token, true),
         sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
           const w = window as unknown as { __readMarksSent?: unknown[] };
+          changeMark(project, token, false, turn);
           (w.__readMarksSent ??= []).push({ project, token, turn });
         },
         // Another device's read mark is heard through `__sessionsHeldRead`.

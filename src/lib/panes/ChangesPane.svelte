@@ -790,8 +790,7 @@
     return editTreeVisible() ? `calc(${layout.editTreeDrawn}px + var(--splitter-inner-w))` : "auto";
   });
 
-  /** The projects this session may start sessions in without being
-      asked, each with the × that takes the standing answer back. */
+  /** Destinations allowed from the current project, across accounts. */
   let allowedHere = $derived(board === null ? [] : allowedProjects(board.token));
   /** The worktrees the line under the sessions counts: those its own
       starts made and left behind. */
@@ -806,7 +805,7 @@
   /** Whether the line says what is left behind or why what is left stayed. */
   let cleaned = $state(false);
 
-  /** The next start this caller makes in that project is put to the user. */
+  /** Take back the project’s answers for this destination. */
   function revokeProject(project: string) {
     if (board === null) return;
     revoke(board.token, project);
@@ -1438,7 +1437,7 @@
                   {/each}
                   {#each allowedHere as project (project)}
                     <li class="board-line" data-testid="board-allowed">
-                      <span>Allowed to start sessions in</span>
+                      <span>Starts allowed from {projectLabel(board.project)} in</span>
                       <span id={allowedId(project)} class="allowed" class:cursor={cursorId === allowedId(project)}
                         ><span data-testid="board-allowed-project">{projectLabel(project)}</span><button
                           class="revoke"
@@ -1448,8 +1447,8 @@
                             sectionCursor = sectionEntries.findIndex((entry) => entry.id === allowedId(project));
                             revokeProject(project);
                           }}
-                          aria-label="Ask again before starting a session in {projectLabel(project)}"
-                          title="Ask again"
+                          aria-label="Remove all starts allowed from this project in {projectLabel(project)}"
+                          title="Remove for this project"
                           data-testid="board-revoke">×</button
                         ></span
                       >
@@ -2464,7 +2463,7 @@
     color: var(--ink-3);
   }
 
-  /* What the starter has been allowed, and what its starts left behind. */
+  /* The project’s answers and the worktrees this session left behind. */
   .board-line {
     display: flex;
     align-items: center;

@@ -7,8 +7,8 @@
 //! `sessions_held` is one to update, and its connection is closed.
 //!
 //! Every call goes through [`Machine::call`], which refuses a method that
-//! is not one of [`PHONE_METHODS`]: the phone starts no new session there,
-//! and reads no file or terminal.
+//! is not one of [`PHONE_METHODS`]: a phone starts sessions only in open
+//! projects and reads no file or terminal.
 //!
 //! An event may come while the answer to `sessions_held` is on its way, and
 //! the two cannot be ordered. Rows are taken from an answer only when no
@@ -106,6 +106,7 @@ pub struct Machine {
     resumed: AtomicBool,
     /// The machine reads a history by its account's name.
     by_account: AtomicBool,
+    starts: AtomicBool,
     composer: AtomicBool,
     composer_harnesses: Mutex<Value>,
 }
@@ -184,6 +185,7 @@ impl Machine {
             said,
             resumed: AtomicBool::new(false),
             by_account: AtomicBool::new(false),
+            starts: AtomicBool::new(false),
             composer: AtomicBool::new(false),
             composer_harnesses: Mutex::new(Value::Null),
         });
@@ -292,6 +294,10 @@ impl Machine {
         self.by_account.load(Ordering::SeqCst)
     }
 
+    pub fn starts(&self) -> bool {
+        self.starts.load(Ordering::SeqCst)
+    }
+
     /// Whether the machine advertises the phone's composer controls.
     pub fn composer_controls(&self) -> bool {
         self.composer.load(Ordering::SeqCst)
@@ -322,6 +328,10 @@ impl Machine {
                 self.resumed.store(false, Ordering::SeqCst);
             }
             *lock(&self.composer_harnesses) = answer["composerHarnesses"].clone();
+            self.starts.store(
+                can(answer, chord_link::protocol::PHONE_START),
+                Ordering::SeqCst,
+            );
             self.composer.store(
                 can(answer, chord_link::protocol::PHONE_COMPOSER),
                 Ordering::SeqCst,
@@ -899,13 +909,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn composer_controls_require_an_explicit_capability() {
+    fn composer_controls_and_starts_require_explicit_capabilities() {
         for supported in [false, true] {
             let (carried, _far) = FarEnd::start(Box::new(move |method, _| match method {
                 "hello" => {
                     let mut answer = hello_ok()?;
                     if supported {
-                        answer["can"] = json!([chord_link::protocol::PHONE_COMPOSER]);
+                        answer["can"] = json!([
+                            chord_link::protocol::PHONE_COMPOSER,
+                            chord_link::protocol::PHONE_START
+                        ]);
                     }
                     Ok(answer)
                 }
@@ -913,6 +926,7 @@ pub(crate) mod tests {
             }));
             let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
             assert_eq!(machine.composer_controls(), supported);
+            assert_eq!(machine.starts(), supported);
         }
     }
 

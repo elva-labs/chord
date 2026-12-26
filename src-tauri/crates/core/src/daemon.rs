@@ -1706,6 +1706,51 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_is_refused_every_method_but_its_own_whatever_it_sends() {
+        use crate::account_crypto::wire::Platform;
+        crate::scratch::isolate();
+        let call = |platform, first: &str, method: &str| {
+            let hub = Hub::new(crate::hub::Limits::default());
+            let served = Served::new(Arc::new(Core::new(hub.clone())), hub, IDLE_LIMIT, None);
+            let heard = Lines::default();
+            let ours = json!({ "protocol": [PROTOCOL_OLDEST, PROTOCOL] });
+            let mut says = if first == "hello" {
+                hello(ours)
+            } else {
+                String::new()
+            };
+            says += &format!("{}\n", json!({"id": 7, "method": method, "params": {}}));
+            served.client_of(
+                io::Cursor::new(says),
+                Box::new(heard.clone()),
+                None,
+                Some(crate::caller::RelayDevice {
+                    id: [4; 16].into(),
+                    platform,
+                }),
+            );
+            let is_it = |line: &&Value| line["id"] == 7;
+            let lines = heard.until(|lines| lines.iter().any(|line| is_it(&line)));
+            let answer = lines.iter().find(is_it).unwrap().clone();
+            answer["error"].to_string().contains("A phone cannot call")
+        };
+        for platform in [Some(Platform::Android), Some(Platform::Ios), None] {
+            for method in [
+                "pty_spawn",
+                "pty_shell",
+                "integrated_trust",
+                "session_store_update",
+                "conduct_answer",
+            ] {
+                assert!(call(platform, "hello", method), "{method}");
+            }
+            assert!(call(platform, "", "stop"), "the daemon's own request");
+            assert!(!call(platform, "hello", "ping"));
+        }
+        assert!(!call(Some(Platform::Macos), "hello", "pty_spawn"));
+    }
+
+    #[test]
     fn the_build_on_the_disk_is_asked_its_version_once_for_each_file_there() {
         let scratch = Scratch::new("daemon-on-disk");
         let path = scratch.join("chord-remote");

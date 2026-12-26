@@ -39,7 +39,7 @@ export function tool(call: string, value: string, edit = false, running = false)
 
 type Request = IntegratedSnapshot["requests"][number];
 
-function session(token: string, title: string, minutes: number, prompt: string, ageMinutes: number, steps: Event[], ask?: Request) {
+export function session(token: string, title: string, minutes: number, prompt: string, ageMinutes: number, steps: Event[], ask?: Request) {
   const now = Date.now();
   const project = token === "links" ? "website" : "recipes";
   const started = now - ageMinutes * 60_000;

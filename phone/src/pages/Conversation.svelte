@@ -52,7 +52,7 @@
 
   import { followPresence } from "../presence.svelte";
   import {message,type Destination} from "../notifications.svelte";
-  let { machine, token, notice, unsent }: { notice?:Destination; machine: string; token: string; unsent?: string } = $props();
+  let { machine, token, notice, unsent, first }: { first?: { id: string; text: string }; notice?:Destination; machine: string; token: string; unsent?: string } = $props();
 
   const listed = $derived(display.retained(machine, token) ?? following.list?.sessions.find((s) => s.machine === machine && s.token === token));
   // Once the machine confirms this session, normal conversation recovery
@@ -113,7 +113,7 @@
   // through a drop of the connection.
   $effect(() => {
     if (talk === null || talk.machine !== machine || talk.token !== token) talk = shownTalk(machine, token);
-    if ((talk === null || (talk.closed && listed !== undefined) || talk.machine !== machine || talk.token !== token) && !terminal && (session !== undefined || kept !== undefined || outbox.pending)) talk = talkFor(phone(), machine, token);
+    if ((talk === null || (talk.closed && listed !== undefined) || talk.machine !== machine || talk.token !== token) && !terminal && (session !== undefined || kept !== undefined || outbox.pending || first)) talk = talkFor(phone(), machine, token, first);
   });
 
   let omitted = false;

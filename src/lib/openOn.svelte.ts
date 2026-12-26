@@ -174,6 +174,7 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     path, held.conversation, held.harness, held.cwd, held.model, held.harnessAccount,
     terminal ? "terminal" : "integrated", null, true, held.token,
   );
+  row.fromMachineList = true;
   if (!existing) {
     row.title = held.title ?? row.title;
     row.profile = held.profile;
@@ -259,6 +260,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     forget(token);
     keepSpot(token);
     goTo(row.key);
+    if (held.unread) void core().sessionsHeldRead(path, token, held.lastTurn).catch(() => {});
     return row;
   } catch (error) {
     if (!current()) return null;

@@ -248,13 +248,14 @@ impl Watch {
 
 #[derive(Default)]
 struct Published {
+    known: bool,
     seq: u64,
     machines: Machines,
 }
 
 impl Published {
-    fn replace(&mut self, machines: &Machines) -> Option<Value> {
-        if &self.machines == machines {
+    fn replace(&mut self, machines: &Machines, known: bool) -> Option<Value> {
+        if self.known == known && &self.machines == machines {
             return None;
         }
         let mut changed = Vec::new();
@@ -277,9 +278,10 @@ impl Published {
             .filter(|d| !machines.contains_key(*d))
             .cloned()
             .collect();
+        self.known = known;
         self.machines.clone_from(machines);
         self.seq += 1;
-        Some(json!({"seq":self.seq,"machines":changed,"removed":removed}))
+        Some(json!({"seq":self.seq,"known":known,"machines":changed,"removed":removed}))
     }
 }
 
@@ -322,6 +324,12 @@ fn save(path: &Path, owner: Id, machines: &Machines) -> std::io::Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct Membership {
+    known: bool,
+    dropped: bool,
+}
+
 fn reconcile(
     client: &RelayClient,
     owner: Id,
@@ -329,7 +337,7 @@ fn reconcile(
     watches: &mut HashMap<Id, Watch>,
     wake: &Wake,
     active: bool,
-) -> bool {
+) -> Membership {
     let Some(listed) = client.computers(owner) else {
         watches.clear();
         for machine in machines.values_mut() {
@@ -337,7 +345,7 @@ fn reconcile(
                 machine.state = "offline".into();
             }
         }
-        return false;
+        return Membership::default();
     };
     let connected = active && client.standing() == Standing::Connected;
     let count = machines.len();
@@ -398,7 +406,10 @@ fn reconcile(
             },
         );
     }
-    dropped
+    Membership {
+        known: true,
+        dropped,
+    }
 }
 
 #[derive(Default)]
@@ -453,7 +464,7 @@ impl Drop for Lists {
 impl Lists {
     pub fn snapshot(&self) -> Value {
         let published = lock(&self.published);
-        json!({"seq":published.seq,"machines":published.machines.values().collect::<Vec<_>>()})
+        json!({"seq":published.seq,"known":published.known,"machines":published.machines.values().collect::<Vec<_>>()})
     }
     pub fn changed(&self) {
         if let Some(tx) = self.wake.get() {
@@ -499,7 +510,7 @@ impl Lists {
             let mut cache = Cache::default();
             while let Some(lists) = this.upgrade() {
                 let stopping = lists.stopping.load(Ordering::Acquire);
-                let mut dropped = false;
+                let mut membership = Membership::default();
                 let standing = account.standing();
                 if let Some(id) = account.signed_in_id() {
                     if cache.owner != Some(id) {
@@ -510,7 +521,7 @@ impl Lists {
                         cache.owner = Some(id);
                     }
                     let active = lists.active.load(Ordering::Acquire);
-                    dropped = reconcile(
+                    membership = reconcile(
                         &client,
                         id,
                         &mut cache.machines,
@@ -521,8 +532,10 @@ impl Lists {
                 } else if matches!(standing, Account::SignedOut | Account::SignedIn) {
                     // A known account can retain its keys after its tokens are revoked.
                     cache.clear(&path);
+                    membership.known = true;
                 }
-                let change = lock(&lists.published).replace(&cache.machines);
+                let Membership { known, dropped } = membership;
+                let change = lock(&lists.published).replace(&cache.machines, known);
                 if cache.owner.is_some() && (change.is_some() || dropped) {
                     cache.changed(Instant::now());
                 }
@@ -566,6 +579,20 @@ pub(super) fn observing(client: &RelayClient, owner: Id) -> impl Fn() -> Value +
 mod tests {
     use super::*;
     use crate::relay_host::test_support::id;
+    #[test]
+    fn an_authoritative_empty_list_is_published_even_without_row_changes() {
+        let lists = Lists::default();
+        assert_eq!(lists.snapshot()["known"], false);
+        let change = lock(&lists.published)
+            .replace(&Machines::new(), true)
+            .unwrap();
+        assert_eq!(change["known"], true);
+        assert_eq!(lists.snapshot()["known"], true);
+        assert!(lock(&lists.published)
+            .replace(&Machines::new(), true)
+            .is_none());
+    }
+
     #[test]
     fn changes_during_a_read_apply_in_order_over_the_answer() {
         let mut feed = Feed::default();
