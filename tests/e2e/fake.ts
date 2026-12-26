@@ -530,6 +530,14 @@ export async function installFakeCore(
         return put === null ? relayOfOpen() : JSON.parse(put);
       };
       let listSeq = 0;
+      function changeMark(project: string, token: string, unread: boolean, turn: number | null = null) {
+        const machines = machineLists();
+        const host = hostFromProject(project);
+        const row = machines.find(m => host === 'chord://' + m.machine)?.rows.find(r => r.token === token);
+        if (!row || (turn !== null && (row.lastTurn ?? 0) > turn)) return;
+        row.unread = unread;
+        (window as unknown as { __setMachineLists?: (next: MachineList[]) => void }).__setMachineLists?.(machines);
+      }
       const machineLists = (): MachineList[] => JSON.parse(localStorage.getItem("fake.machineLists") ?? "[]");
       const remoteState = () =>
         (window as unknown as { __remoteState?: (state: unknown) => void }).__remoteState;
@@ -3271,13 +3279,13 @@ export async function installFakeCore(
         // on another machine, unless a test puts `{ relay, machines }` in `fake.relay` before the window
         // loads, or changes it later with `__setRelay`. Each look is
         // counted in `__relayLooks`, and each opening in `__remoteCalls`.
-        machineLists: async () => ({ seq: listSeq, machines: machineLists() }),
+        machineLists: async () => ({ seq: listSeq, known: localStorage.getItem("fake.machineLists") !== null && localStorage.getItem("fake.machinesUnknown") !== "true", machines: machineLists() }),
         onMachineListsChanged: async (handler: (change: MachineChanges) => void) => {
           const fake = window as unknown as { __setMachineLists?: (next: MachineList[]) => void };
           fake.__setMachineLists = (machines) => {
             const removed = machineLists().map(m => m.device).filter(id => !machines.some(m => m.device === id));
             localStorage.setItem("fake.machineLists", JSON.stringify(machines));
-            handler({ seq: ++listSeq, machines, removed });
+            handler({ seq: ++listSeq, known: true, machines, removed });
           };
           return () => { delete fake.__setMachineLists; };
         },
@@ -4392,8 +4400,10 @@ export async function installFakeCore(
         },
         // The read marks sent to the machine a session runs on are kept in
         // `__readMarksSent`.
+        sessionsHeldUnread: async (project: string, token: string) => changeMark(project, token, true),
         sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
           const w = window as unknown as { __readMarksSent?: unknown[] };
+          changeMark(project, token, false, turn);
           (w.__readMarksSent ??= []).push({ project, token, turn });
         },
         // Another device's read mark is heard through `__sessionsHeldRead`.

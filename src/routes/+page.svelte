@@ -109,7 +109,6 @@
   import { loadNotices } from "$lib/notice.svelte";
   import { loadZoom, zoomed } from "$lib/zoom.svelte";
   import { loadStartedFolds } from "$lib/startedFolds.svelte";
-  import { loadElsewhereFolds } from "$lib/elsewhereFolds.svelte";
   import { loadEarlier } from "$lib/earlier.svelte";
   import { handle as handleDrag } from "$lib/drops.svelte";
   import { stash } from "$lib/exits";
@@ -239,7 +238,6 @@
   loadZoom();
   loadEditorSize();
   loadStartedFolds();
-  loadElsewhereFolds();
   loadEarlier();
 
   // What is on screen, on record for the agent's tools and for the core

@@ -1,3 +1,4 @@
+import { projectPicker } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import { PROJECT, dropped, installFakeCore, startNew, tellRemote } from "./fake";
 
@@ -188,8 +189,7 @@ test("stands the × of each dialog in the settings' look in the middle of its bu
   await page.getByTestId("resume-close").click();
 
   await page.getByTestId("sessions-nav").focus();
-  await page.getByTestId("sessions-menu").click();
-  await page.getByTestId("open-remote").click();
+  await projectPicker(page);
   expect(await off("remote-close")).toBeLessThanOrEqual(0.5);
   await page.getByTestId("remote-close").click();
 

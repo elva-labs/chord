@@ -1,3 +1,4 @@
+import { listCopies } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import type { SessionHereRow } from "../../src/lib/core";
@@ -66,7 +67,7 @@ async function tellOverview(page: Page, other = think) {
   );
 }
 
-async function setup(page: Page, relay: unknown, held: string[] = []) {
+async function setup(page: Page, relay: unknown, held: string[] = [], other = think) {
   await installFakeCore(page, {
     open: [CHORD],
     keepIntegrated: true,
@@ -92,8 +93,8 @@ async function setup(page: Page, relay: unknown, held: string[] = []) {
       { at, event: { type: "text", block: "copied", parent: null, text: "Copied.", done: true } },
     ]);
   });
-  await tellOverview(page);
-  await page.getByTestId("elsewhere-fold").click();
+  await tellOverview(page, other);
+  await listCopies(page);
   return page.getByTestId("elsewhere-row").filter({ hasText: relayOn.title });
 }
 
@@ -123,7 +124,7 @@ test("a press opens the picked conversation without continuing checks", async ({
   expect(await remoteCalls(page)).toContain("sessions_held_resume t-relay");
   expect(await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.filter(c => c.method === "start")))
     .toMatchObject([{ options: { project: THERE, session: "conv-relay" } }]);
-  await expect(page.getByTestId("elsewhere-fold")).toContainText("On other machines · 2");
+  await expect(page.getByTestId("elsewhere-row")).toHaveCount(2);
 });
 
 test("a failed opening says why on its line, and another press tries again", async ({ page }) => {
@@ -452,11 +453,10 @@ test("one deadline includes discovery and opening, with no flash on a quick pick
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
 });
 
-test("a hosted session opens the project and the other machines group where its card stands", async ({ page }) => {
+test("a hosted session opens the project where its card stands", async ({ page }) => {
   const card = await setup(page, studio("online", true));
   await card.click();
   await expect(page.getByTestId("composer-input")).toBeFocused();
-  await page.getByTestId("elsewhere-fold").click();
   await page.getByTestId("project-fold").click();
   await expect(card).toHaveCount(0);
   await page.getByTestId("go-to").click();
@@ -466,18 +466,16 @@ test("a hosted session opens the project and the other machines group where its 
 });
 
 test("cycling hosted sessions reveals the project displaying their cards", async ({ page }) => {
-  const first = await setup(page, studio("online", true));
+  const first = await setup(page, studio("online", true), [], { ...think, machineId: relayOn.machineId, machine: relayOn.machine });
   await page.evaluate(held => {
     (window as unknown as StudioWindow).__heldRows!.push(held);
   }, { ...heldSession, token: think.token, title: think.title, conversation: "conv-other" });
-  await tellOverview(page, { ...think, machineId: relayOn.machineId, machine: relayOn.machine });
   await first.click();
   await expect(page.getByTestId("composer-input")).toBeFocused();
   const second = page.getByTestId("elsewhere-row").filter({ hasText: think.title });
   await second.click();
   await expect(page.locator(".session.on")).toContainText(think.title);
   await expect(page.getByTestId("project-head")).toHaveCount(1);
-  await page.getByTestId("elsewhere-fold").click();
   await page.getByTestId("project-fold").click();
   await page.keyboard.press("ControlOrMeta+Shift+ArrowDown");
   await expect(first).toBeVisible();

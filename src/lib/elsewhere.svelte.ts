@@ -3,8 +3,7 @@
  * this machine's sessions of projects that sync to the account, deciding
  * which and when, and the account overview carries the other machines'
  * sessions back. The window tells the core of every session it holds,
- * draws the other machines' under each project in a fold of their own
- * below Earlier, and opens a picked session on its machine when possible.
+ * and opens a picked session on its machine when possible.
  *
  * One whose agent cannot bring its conversation along can start a fresh
  * session of the same harness in this project, briefed with its notes.
@@ -121,6 +120,7 @@ export function projectShowing(token: string): string | null {
 export const elsewhere = $state({
   /** The token of the other machine's session on screen, if any. */
   open: null as string | null,
+  listed: null as { session: ElsewhereSession; project: string } | null,
   /** The session and project in front when it was put on screen; the
       selection gives way once either changes. `over` says that it was
       shown here with its line, which stays while its machine opens. */
@@ -264,9 +264,11 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
   const token = elsewhere.open;
   if (token === null) return null;
   for (const project of workspace.open) {
-    const session = elsewhereFor(project.path).find((one) => one.token === token);
+    const session = elsewhereFor(project.path).find(one => one.token === token &&
+      (elsewhere.listed?.session.token !== token || one.machineId === elsewhere.listed.session.machineId));
     if (session !== undefined) return { session, project: project.path };
   }
+  if (elsewhere.listed?.session.token === token) return elsewhere.listed;
   const alone = waitingAlone().find((one) => one.session.token === token);
   if (alone !== undefined) return alone;
   const row = sessions.all.find((session) => session.token === token);
@@ -288,6 +290,7 @@ export function showElsewhere(token: string, mode: Mode = "pick") {
 }
 
 export function closeElsewhere() {
+  elsewhere.listed = null;
   elsewhere.open = null;
   elsewhere.at = null;
 }
@@ -316,19 +319,6 @@ export function keptNotes(notes: ElsewhereNotes): boolean {
     more. */
 function commitsWord(count: number): string {
   return count >= UNPUSHED_MOST ? `${UNPUSHED_MOST}+` : String(count);
-}
-
-/** Whether the fold of a project's other machines' sessions stands open
-    before the user opens or closes it: while one of them runs there or
-    has work not pushed, or it is on its way here. */
-export function opensByItself(list: ElsewhereSession[]): boolean {
-  return list.some(
-    (one) =>
-      one.turn === "running" ||
-      unpushedThere(one) ||
-      (one.workSince ?? null) !== null ||
-      continuing.moves[one.token] !== undefined,
-  );
 }
 
 /** The machine a session is on, by its name, or a stand-in until the

@@ -55,7 +55,7 @@ export interface Insets {
 export const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 /** What a session waits on from the person. */
-export type Waits = "question" | "permission";
+export type Waits = "question" | "permission" | "unknown";
 
 /** How the phone follows a machine's sessions: by what the machine told
     over its connection, while a connection to it opens, or by the synced
