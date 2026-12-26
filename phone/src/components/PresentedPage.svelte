@@ -1,0 +1,78 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import { pageProtection, canRunPages, markPage, pageMessages, startPage, staticPage } from "../nativePage";
+  import { pageAssets } from "../pageAssets";
+  import type { Files, Presented, Swipe } from "../presentations";
+
+  let { html, files, id, file, online, swipe }: {
+    html: string; files: Files; id: string; file: Presented; online: boolean; swipe: Swipe;
+  } = $props();
+  let frame: HTMLIFrameElement;
+  let link = $state(false);
+  let missed = $state(false);
+  let unavailable = $state(false);
+  let stopped = $state(false);
+  let retry = $state(false);
+  const supported = canRunPages();
+  let protectedView = $state(pageProtection());
+  $effect(() => {
+    const update = () => protectedView = pageProtection();
+    window.addEventListener("chord-page-ready", update);
+    update();
+    return () => window.removeEventListener("chord-page-ready", update);
+  });
+  $effect(() => {
+    if (!protectedView) return;
+    const source = html;
+    const clear = supported && markPage(JSON.stringify([id,file.index]), retry);
+    link = unavailable = missed = false;
+    stopped = !clear;
+    if (!clear) {
+      frame.setAttribute("sandbox", "");
+      frame.srcdoc = staticPage(source);
+      return;
+    }
+    let port: MessagePort | undefined;
+    const assets = pageAssets(files, id, untrack(() => file), false,
+      data => port?.postMessage(data), any => unavailable = any);
+    $effect(() => assets.connect(online));
+    const receive = pageMessages(assets, swipe, () => missed = true, () => link = true);
+    const stop = startPage(frame, source, channel => {
+      port = channel;
+      port.onmessage = receive;
+    });
+    frame.removeAttribute("srcdoc");
+    return () => {
+      stop();
+      port?.close();
+      assets.stop();
+      clear();
+    };
+  });
+</script>
+
+<iframe bind:this={frame} title={file.name ?? "Mockup"} data-testid="presented-page" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+{#if protectedView === false}
+  <small role="status">This page can’t be shown because network restrictions failed.</small>
+{:else if protectedView === undefined}
+  <small role="status">Waiting for the web view’s network restrictions.</small>
+{:else if stopped}
+  <small role="status">
+    {#if supported}
+      Page scripts are off after an interrupted opening.
+      <button onclick={() => retry = true}>Run scripts</button>
+    {:else}
+      Page scripts are off on this WebView.
+    {/if}
+  </small>
+{:else if link}
+  <small role="status">This link goes nowhere here.</small>
+{:else if missed || unavailable}
+  <small role="status">Some files couldn’t be loaded.</small>
+{/if}
+
+<style>
+  iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: white; }
+  small { padding: 6px 12px; color: var(--quiet-ink); background: var(--surface-2); font-size: 13px; }
+  button { color: var(--accent); background: transparent; border: 0; min-height: 44px; font: inherit; }
+</style>

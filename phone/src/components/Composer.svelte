@@ -17,6 +17,7 @@
     conversation: Conversation;
     /** The agent, by the name it speaks under. */
     agent: string;
+    answer?: boolean;
     /** A process runs for the session, so its model and effort can change. */
     running: boolean;
     /** Why nothing can be sent now, where nothing can. */
@@ -33,7 +34,7 @@
     attachments?: Attachments;
   }
 
-  let { conversation, agent, running, off = null, onCompact, compactAvailable = false, controlsAvailable = false, harnessModes = [], onStop, onSend, onConfigure, text = $bindable(""), attachments = new Attachments() }: Props = $props();
+  let { conversation, agent, answer = false, running, off = null, onCompact, compactAvailable = false, controlsAvailable = false, harnessModes = [], onStop, onSend, onConfigure, text = $bindable(""), attachments = new Attachments() }: Props = $props();
 
   let field = $state<HTMLTextAreaElement | null>(null);
   let draft = $state<HTMLElement | null>(null);
@@ -144,7 +145,7 @@
   }
 </script>
 
-<div class="composer" class:dark={screen.dark} data-testid="composer">
+<div class="composer" class:answer class:dark={screen.dark} data-testid="composer">
   <div class="draft" bind:this={draft}>
   {#if images.length > 0 || reading > 0}
     <div class="images" data-testid="composer-images">
@@ -170,8 +171,8 @@
     bind:value={text}
     rows="1"
     dir="auto"
-    placeholder="Message {agent}"
-    aria-label="Message {agent}"
+    placeholder="{answer ? 'Answer' : 'Message'} {agent}"
+    aria-label="{answer ? 'Answer' : 'Message'} {agent}"
     enterkeyhint="enter"
     data-testid="composer-field"
   ></textarea>
@@ -185,10 +186,10 @@
       <button bind:this={opener} class="more" aria-label="Composer controls" data-testid="composer-controls" onclick={() => (sheet = "controls")}>···</button>
     </div>
     <div class="end">
-      {#if conversation.turn !== null}
+      {#if !answer && conversation.turn !== null}
         <button class="round stop tap" aria-label="Stop" data-testid="stop" disabled={conversation.interrupting || off !== null} onclick={onStop}><span class="stop-mark"></span></button>
       {/if}
-      {#if conversation.turn === null || text.trim() !== "" || images.length > 0}
+      {#if answer || conversation.turn === null || text.trim() !== "" || images.length > 0}
       <button class="round tap" class:off={!canSend} aria-label="Send" disabled={!canSend} data-testid="send" onclick={send}
         ><Icon name="up" size={16} /></button
       >
@@ -255,6 +256,14 @@
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, var(--rule));
   }
 
+  .composer.answer {
+    display: flex; flex-direction: row; align-items: center;
+    margin: 0; padding: 3px 6px 3px 12px; min-height: 52px;
+  }
+  .answer .draft { flex: 1; min-width: 0; display: block; margin: 0; }
+  .answer textarea { margin: 0; max-height: 4.5em; }
+  .answer .picks { display: none; }
+  .answer .round { width: 36px; height: 36px; }
   .composer.dark {
     background: rgb(255 255 255 / 0.06);
   }

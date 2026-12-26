@@ -55,6 +55,7 @@ describe("the words", () => {
       madeFor: "for Android",
       noticesIn: "Android",
       openNoticeSettings: "Open system settings",
+      notificationDetails: "Show details while unlocked",
       pushContents: "Names are fetched and decrypted on this phone. The push itself carries only an id.",
     });
   });

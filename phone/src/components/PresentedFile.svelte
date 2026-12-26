@@ -1,0 +1,64 @@
+<script lang="ts">
+  import { contents, dataUrl, description, kind, title, type Swipe, type Copy, type Files, type Presentation, type Presented } from "../presentations";
+  import ZoomImage from "./ZoomImage.svelte";
+  import Page from "./PresentedPage.svelte";
+  import Document from "./PresentedDocument.svelte";
+
+  let { swipe, reason, row, file, files, online, place, step }: {
+    swipe: Swipe; reason?: string; row: Presentation; file: Presented; files: Files; online: boolean; place: string; step: (by: number) => void;
+  } = $props();
+  let copy = $state.raw<Copy | null>(null);
+  let checked = $state(false);
+  let failed = $state(false);
+  let attempt = $state(0);
+  const many = $derived(row.files.length > 1);
+  const what = $derived(many ? description(row).replace(/^\d+ /, "") : kind(file).toLowerCase());
+
+  $effect(() => {
+    void attempt;
+    if (file.kind === "unsupported") return;
+    const controller = new AbortController();
+    // Reading the document at offset zero resets its resource allowance.
+    // Until that check completes, its images can still open from disk.
+    checked = false;
+    failed = false;
+    void files.open(row.id, file, online, controller.signal, value => copy = value)
+      .then(() => { if (!controller.signal.aborted) checked = true; })
+      .catch(() => { if (!controller.signal.aborted) failed = true; });
+    return () => controller.abort();
+  });
+</script>
+
+{#if file.kind === "unsupported"}
+  <div class="notice">Open on the computer</div>
+{:else if copy}
+  {#if copy.changed}<small role="status">This file has changed since it was presented.</small>{/if}
+  {#if failed}<small role="status">Couldn’t check the saved copy.</small>{/if}
+  {#if file.kind === "image"}
+    <div data-zoom>
+      <ZoomImage src={dataUrl(copy)} alt={file.name ?? title(row)} {step} failed={() => { copy = null; failed = true; }} />
+    </div>
+  {:else if file.kind === "page"}
+    <Page html={contents(copy)} {files} id={row.id} {file} online={online && checked} {swipe} />
+  {:else}
+    <Document text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
+  {/if}
+{:else if !online}
+  <div class="notice" role="status">
+    {#if reason && !reason.includes(" is asleep.")}<strong>{reason}</strong>{:else}
+    <strong>{place} is asleep</strong>
+    <small>The {what} {many ? "are" : "is"} on {place}, and {many ? "open" : "opens"} here when it wakes.</small>{/if}
+  </div>
+{:else if failed}
+  <div class="notice" role="alert">Couldn’t open this file.<button onclick={() => attempt++}>Try again</button></div>
+{:else}
+  <div class="notice" role="status">Loading…</div>
+{/if}
+
+<style>
+  [data-zoom] { flex: 1; min-height: 0; background: var(--surface-2); }
+  .notice { min-height: 0; overflow-y: auto; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: safe center; padding: 0 30px 40px; text-align: center; gap: 6px; touch-action: pan-y; overflow-wrap: anywhere; }
+  small { padding: 6px 12px; color: var(--quiet-ink); background: var(--surface-2); font-size: 13px; overflow-wrap: anywhere; }
+  .notice small { background: transparent; padding: 0; font-size: 14px; }
+  button { color: var(--accent); background: transparent; border: 0; min-height: 48px; font: inherit; }
+</style>

@@ -61,6 +61,7 @@ export type Follows = "held" | "connecting" | "update" | "away";
 
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
+  phonePresentations?: boolean;
   phoneStart?: boolean;
   removed?: string[];
   notifications?: boolean|null;
@@ -157,6 +158,8 @@ export type ConversationMethod =
   | "phone_start"
   | "integrated_snapshot"
   | "integrated_history"
+  | "phone_presentations"
+  | "phone_presented_file"
   | "history_images"
   | "integrated_send"
   | "integrated_send_now"
@@ -353,6 +356,7 @@ export interface Phone {
   mail?(ask: MailAsk): Promise<unknown>;
   notifications?(save?:import("./notifications.svelte").Choices):Promise<import("./notifications.svelte").Preferences|null>;
   destination?(event:string):Promise<import("./notifications.svelte").Resolution>;
+  presentedCache?(machine: string, token: string, id: string, preview: boolean, copy?: import("./presentations").Copy): Promise<import("./presentations").Copy | null>;
   pictureCache?(machine: string, token: string, id: string, full: boolean, image?: import("./core").IntegratedImage): Promise<import("./core").IntegratedImage | null>;
   historyCache?(machine: string, token: string, history?: import("./historyParts").ReadHistory): Promise<import("./historyParts").ReadHistory | null>;
   /** Sealed outgoing words, scoped to the current account. */
@@ -437,6 +441,8 @@ export interface Phone {
     iPhone a script of the app's own, which says so and has nothing of the
     notifications. */
 interface ChordSystem {
+  pageScripts?: boolean;
+  proxyReady?: boolean;
   system?: "iphone";
   noticeState?():string;
   retryNotices?(): void;
@@ -501,6 +507,7 @@ function scopedPhone(account: number | null): Phone {
   };
   return {
     ...tauriPhone,
+    presentedCache: (machine, token, id, preview, image) => ask("history_cache", { machine, token, history: null, picture: { id, full: true, presented: true, preview, image } }),
     pictureCache: (machine, token, id, full, image) => ask("history_cache", { machine, token, history: null, picture: { id, full, image } }),
     historyCache: (machine, token, history) => ask("history_cache", { machine, token, history: history ?? null }),
     outgoing: (words) => ask<string | null>("outgoing", { words: words ?? null }),
@@ -623,6 +630,7 @@ const detachedPhone: Phone = {
 
 declare global {
   interface Window {
+    __CHORD_PAGE_READY__?: boolean;
     ChordSystem?: ChordSystem;
     /** Set by the browser tests before the app loads. One that leaves the
         screen out has it from the bridge, as the app does. */

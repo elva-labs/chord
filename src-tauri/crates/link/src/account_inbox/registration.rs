@@ -25,11 +25,14 @@ impl Choices {
         for entry in body.fields.values() {
             clock.observe(entry.stamp, now_ms);
         }
-        let fields = serde_json::json!({
+        let mut fields = serde_json::json!({
             "on":self.on, "question":self.question.unwrap_or(true),
             "permission":self.permission.unwrap_or(true),"finished":self.finished.unwrap_or(true),
             "machines":self.machines,"projects":self.projects
         });
+        if let Some(text) = self.text {
+            fields["text"] = text.into();
+        }
         for (field, value) in fields.as_object().expect("preference fields") {
             let current = body.fields.get(field);
             if current.is_some_and(|e| e.value == *value) {

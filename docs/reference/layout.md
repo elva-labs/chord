@@ -705,6 +705,8 @@ its files as they are now, or the copy kept of one presented from outside the
 project's own checkout once the file is gone. A file gone with no copy leaves
 its row, and a row left with no file leaves the list;
 [present](../hooks.md) says what is copied and when the list looks.
+The [phone reference](phone.md#presented-files) describes which calls
+the computer can serve to a paired phone.
 **Sessions it started** follows it while the session on screen has started sessions
 of its own or worktrees they left behind. There is a row for each session,
 with the controls to stop

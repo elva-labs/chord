@@ -108,6 +108,7 @@ pub struct Machine {
     by_account: AtomicBool,
     conduct: AtomicBool,
     starts: AtomicBool,
+    presentations: AtomicBool,
     composer: AtomicBool,
     composer_harnesses: Mutex<Value>,
 }
@@ -188,6 +189,7 @@ impl Machine {
             by_account: AtomicBool::new(false),
             conduct: AtomicBool::new(false),
             starts: AtomicBool::new(false),
+            presentations: AtomicBool::new(false),
             composer: AtomicBool::new(false),
             composer_harnesses: Mutex::new(Value::Null),
         });
@@ -300,6 +302,10 @@ impl Machine {
         self.starts.load(Ordering::SeqCst)
     }
 
+    pub fn presentations(&self) -> bool {
+        self.presentations.load(Ordering::SeqCst)
+    }
+
     /// Whether the machine advertises the phone's composer controls.
     pub fn composer_controls(&self) -> bool {
         self.composer.load(Ordering::SeqCst)
@@ -319,7 +325,7 @@ impl Machine {
         let previous = self.instance();
         self.connection.reopen_carried(carried);
         let hello = self.connection.hello(
-            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR,chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
+            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
             wait,
         );
         let replay = hello.as_ref().is_ok_and(|answer| {
@@ -330,6 +336,10 @@ impl Machine {
                 self.resumed.store(false, Ordering::SeqCst);
             }
             *lock(&self.composer_harnesses) = answer["composerHarnesses"].clone();
+            self.presentations.store(
+                can(answer, chord_link::protocol::PHONE_PRESENTATIONS),
+                Ordering::SeqCst,
+            );
             self.conduct.store(
                 can(answer, chord_link::protocol::CONDUCT_QUESTIONS),
                 Ordering::SeqCst,
@@ -845,7 +855,7 @@ pub(crate) mod tests {
         assert_eq!(machine.link(), Link::Held(vec![]));
         assert_eq!(
             lock(&far.params)[0],
-            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR,chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
+            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
         );
     }
 
@@ -927,6 +937,7 @@ pub(crate) mod tests {
                         answer["can"] = json!([
                             chord_link::protocol::PHONE_COMPOSER,
                             chord_link::protocol::PHONE_START,
+                            chord_link::protocol::PHONE_PRESENTATIONS,
                             chord_link::protocol::CONDUCT_QUESTIONS
                         ]);
                     }
@@ -937,6 +948,7 @@ pub(crate) mod tests {
             let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
             assert_eq!(machine.composer_controls(), supported);
             assert_eq!(machine.starts(), supported);
+            assert_eq!(machine.presentations(), supported);
             assert_eq!(machine.conduct.load(Ordering::SeqCst), supported);
         }
     }

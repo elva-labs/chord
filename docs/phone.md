@@ -25,6 +25,10 @@ explains attention requests, filters and nested folds.
 A conversation opens on its last turns and reads earlier messages as you
 scroll up. The phone keeps read text and recently viewed pictures sealed
 and available offline. Tap a thumbnail to open an image and pinch to zoom.
+Tap a presentation card or choose **Media** in the conversation’s menu to
+see [images, documents, diagrams and HTML pages](reference/phone.md#presented-files)
+the agent showed. Pinch a wide page to zoom in. Recently opened files are
+available offline while the phone keeps their saved copies.
 Drafts and waiting messages keep their attachments across restarts.
 Where the account service offers it, words and images you send are also left sealed in
 your account, so a computer that is asleep gets them when it is back,
@@ -62,7 +66,10 @@ explains device names, appearance and signing out.
 
 When the account service offers notifications, open Settings › This phone
 › Notifications to choose which sessions can reach this phone. A request
-alert opens the session that asked, even inside a closed fold. The
+alert opens the session that asked, even inside a closed fold. When an
+agent shows files and asks about them, the alert opens the files with
+the question underneath. A finished turn can open the same files with
+the agent’s closing words and a reply field. The
 [phone notification settings](reference/phone.md#phone-notifications)
 cover permissions, delivery and privacy on Android and iPhone.
 

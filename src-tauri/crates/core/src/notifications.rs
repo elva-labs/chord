@@ -92,6 +92,7 @@ struct Wait {
     kind: NotificationKind,
     request: String,
     text: Option<String>,
+    presentation: Option<serde_json::Value>,
 }
 impl Wait {
     fn conversation(&self) -> &str {
@@ -130,6 +131,8 @@ impl Quiet {
 }
 
 pub(crate) struct Host {
+    home: std::path::PathBuf,
+    pub(crate) instance: std::sync::OnceLock<String>,
     hosting: std::path::PathBuf,
     chats: std::path::PathBuf,
     chat_tokens: Mutex<std::collections::HashSet<String>>,
@@ -180,6 +183,8 @@ impl Host {
             .collect::<rusqlite::Result<_>>()
             .ok()?;
         let host = Arc::new(Self {
+            home: home.to_owned(),
+            instance: Default::default(),
             hosting: crate::desktop_host::settings_path(&dir),
             chats: crate::chats::path(home),
             chat_tokens: Mutex::new(chat_tokens),
@@ -379,7 +384,7 @@ impl Host {
         }
         content.created = now / 1000;
         content.expires = content.created + NOTIFICATION_SECONDS;
-        self.enqueue(tx, account, id, &content, Some(&wait.session), now)
+        self.enqueue(tx, account, id, &content, Some(wait), now)
     }
 
     /// Seals the event `id` under the newest key and queues it.
@@ -389,7 +394,7 @@ impl Host {
         account: &Account,
         id: Id,
         content: &NotificationContent,
-        session: Option<&Session>,
+        wait: Option<&Wait>,
         now: u64,
     ) -> Result<()> {
         let held = self.held.lock().unwrap();
@@ -398,8 +403,10 @@ impl Host {
             None => &account.keys,
             _ => return Err(rusqlite::Error::InvalidQuery),
         };
-        let named = NamedNotification {
+        let session = wait.map(|w| &w.session);
+        let mut named = NamedNotification {
             body: content.clone(),
+            presentation: wait.and_then(|w| w.presentation.clone()),
             project_name: session.and_then(|s| {
                 Path::new(&s.project)
                     .file_name()?
@@ -410,6 +417,37 @@ impl Host {
                 .map(|s| clean(&s.harness, 64))
                 .filter(|s| !s.is_empty()),
         };
+        // A long question needs a live read. Never truncate its choices or
+        // let optional context crowd out the route to the conversation.
+        for field in ["asked", "closing", "row", "presentation"] {
+            if named.presentation.is_none()
+                || serde_json::to_vec(&named)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?
+                    .len()
+                    < NOTIFICATION_PADDED_BYTES
+            {
+                break;
+            }
+            if field == "presentation" {
+                named.presentation = None;
+            } else if let Some(fields) = named
+                .presentation
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                if field == "closing" {
+                    if let Some(words) = fields.get_mut(field) {
+                        if let Some(text) = words.as_str().filter(|s| s.len() > 64) {
+                            *words =
+                                format!("…{}", &text[text.ceil_char_boundary(text.len() - 64)..])
+                                    .into();
+                            continue;
+                        }
+                    }
+                }
+                fields.remove(field);
+            }
+        }
         let sealed = seal_named(keys, &account.account, &id, &named)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         outbox::enqueue(

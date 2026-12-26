@@ -46,6 +46,7 @@ fn event_with(b: &Bench, n: u8, change: impl FnOnce(&mut NotificationContent)) -
             body: content,
             project_name: Some("private".into()),
             harness: Some("codex".into()),
+            presentation: None,
         },
     )
     .unwrap();
@@ -785,6 +786,67 @@ fn apple_retry_keeps_known_mutes_and_the_visible_request_silent() {
     assert!(delivery.show.is_none());
     choices(&b, json!({"on":true,"question":false}));
     assert!(apple_delivery(&b.client, Some(e.id), false).show.is_none());
+}
+
+#[test]
+fn hiding_details_keeps_the_verified_presentation_destination() {
+    use crate::account_crypto::envelope::{seal_named, NamedNotification};
+    for text in [false, true] {
+        let b = ready();
+        choices(&b, json!({"on": true, "text": text}));
+        let mut event = event_with(&b, 17, |c| c.text = Some("Which layout?".into()));
+        let held = b.desk.world.record();
+        let keys = held.epoch_keys().unwrap();
+        let content = open_notification(
+            keys,
+            &id(1),
+            &event.id,
+            &event.host,
+            event.sealed.as_ref().unwrap().as_slice(),
+        )
+        .unwrap();
+        let presentation = json!({"id":"two","about":"2 mockups"});
+        let notice = NamedNotification {
+            body: content,
+            project_name: Some("private".into()),
+            harness: Some("codex".into()),
+            presentation: Some(presentation.clone()),
+        };
+        // A phone reading only the original fields can still open the conversation.
+        let original: NotificationContent =
+            serde_json::from_slice(&serde_json::to_vec(&notice).unwrap()).unwrap();
+        assert_eq!(original, notice.body);
+        let sealed = seal_named(keys, &id(1), &event.id, &notice).unwrap();
+        assert_eq!(
+            open_notification(keys, &id(1), &event.id, &event.host, &sealed).unwrap(),
+            notice.body
+        );
+        event.sealed = Some(Bytes(sealed));
+        b.desk.server.state().events.insert(event.id, event.clone());
+        let details = receive(&b.client, Some(event.id)).details.unwrap();
+        assert_eq!(details["project"].as_str(), text.then_some("private"));
+        assert_eq!(details["harness"], "codex");
+        assert_eq!(details["about"].as_str(), text.then_some("2 mockups"));
+        assert_eq!(details["text"].as_str(), text.then_some("Which layout?"));
+        assert_eq!(
+            destination(&b.client, event.id)["presentation"],
+            presentation
+        );
+    }
+}
+
+#[test]
+fn a_hidden_finished_alert_omits_session_and_location() {
+    let b = ready();
+    choices(&b, json!({"on": true, "text": false}));
+    let event = event_with(&b, 17, |c| {
+        c.kind = NotificationKind::Finished;
+        c.request = None;
+    });
+    let details = receive(&b.client, Some(event.id)).details.unwrap();
+    for field in ["title", "project", "name", "about", "text"] {
+        assert!(details[field].is_null(), "{field}");
+    }
 }
 
 #[test]

@@ -1,3 +1,4 @@
+import { cards, Files, isPresent, type Presentation } from "./presentations";
 import { joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
@@ -87,6 +88,7 @@ export class Talk {
   conversation = $state(new Conversation());
   /** A snapshot from the machine has settled the initial request list. */
   requestsLoaded = $state(false);
+  cacheRead = $state(false);
   phase = $state<Phase>("reading");
   /** Why the conversation could not be read. */
   why = $state<string | null>(null);
@@ -118,6 +120,68 @@ export class Talk {
   /** The place of the snapshot laid last, where its core says. */
   #laid: number | undefined;
   #reading = $state.raw<Promise<void> | null>(null);
+  readonly files: Files;
+  presentations = $state.raw<Presentation[]>([]);
+  presented = $state.raw(new Map<string, Presentation>());
+  media = $state.raw<Presentation[] | null>(null);
+  #revision = 0;
+
+  /** A verified tap can supply a marked request before the first live snapshot. */
+  fromNotice(request: string, shown: import("./notifications.svelte").PresentedNotice) {
+    const { asked, run, instance, mark } = shown;
+    if (this.requestsLoaded || this.#closed || !run || !instance || !mark ||
+        asked?.type !== "questionAsked" || asked.request !== request || asked.mark !== mark ||
+        !asked.questions?.length) return;
+    const known = this.conversation.requests.find(q => q.request === request);
+    if (known && (known.state !== "open" || known.asked.mark !== mark)) return;
+    this.instance = instance;
+    this.run = run;
+    if (!known) this.conversation.apply(asked);
+    this.phase = "open";
+  }
+
+  async presentation(id: string) {
+    const rows = await this.#call<Presentation[]>("phone_presentations", { history: true });
+    return rows.find(row => row.id === id);
+  }
+
+  #mediaRevision = 0;
+  async readMedia() {
+    const revision = ++this.#mediaRevision;
+    const rows = await this.#call<Presentation[]>("phone_presentations");
+    if (this.#closed || revision !== this.#mediaRevision) return;
+    this.media = rows;
+    this.#keepHistory();
+  }
+
+  // Keep existing pairs stable while a new live call awaits its description.
+  #pair(rows: Presentation[]) {
+    this.presentations = rows;
+    this.presented = cards(this.conversation, rows);
+  }
+
+  #descriptions(history: ReadHistory, revision: number) {
+    if (revision !== this.#revision) {
+      history.presentations = this.presentations;
+      history.earlierPresentations = false;
+    }
+    this.#pair(history.presentations ?? []);
+    if (history.earlierPresentations) void this.#refreshPresentations();
+  }
+
+  async #refreshPresentations() {
+    const revision = ++this.#revision;
+    const rows = await this.#call<Presentation[]>("phone_presentations", { history: true }).catch(() => null);
+    if (!rows || this.#closed || revision !== this.#revision) return;
+    this.#revision++;
+    this.#pair(rows);
+    this.#history ??= { items: [], cut: false };
+    this.#history.presentations = rows;
+    this.#history.earlierPresentations = false;
+    this.#keepHistory();
+    if (this.media) void this.readMedia().catch(() => {});
+  }
+
   #history: ReadHistory | null = null;
   #sentAfterCursor = new Map<string, string>();
   #live: IntegratedHistory["items"] = [];
@@ -138,13 +202,17 @@ export class Talk {
     if (this.#saveTimer !== null) return;
     this.#saveTimer = setTimeout(() => {
       this.#saveTimer = null;
-      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => !["compacting", "compacted"].includes(item.event.type)), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
+      this.#saveNow();
     }, 3000);
   }
   #saveNow() {
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
-    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => !["compacting", "compacted"].includes(item.event.type)), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
+    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, {
+      ...this.#history, media: this.media ?? undefined,
+      live: this.#live.filter(item => !["compacting", "compacted"].includes(item.event.type)),
+      models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels),
+    }).catch(() => {});
   }
   #earlierRetryAt = 0;
   hasEarlier = $state(false);
@@ -158,6 +226,7 @@ export class Talk {
 
   /** Rebuilds the joined history with its visible entry anchored. */
   async earlier(beforeLay?: () => void) {
+    const revision = this.#revision;
     const kept = this.#history;
     if (Date.now() < this.#earlierRetryAt || !kept?.part || !this.hasEarlier || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
     const provisionalBefore = new Set(this.#provisional);
@@ -178,6 +247,7 @@ export class Talk {
       const unnamed = ["plan", "compacted", "notice", "goal", "reviewStarted", "reviewed"];
       this.conversation.lay({ items: this.#history.items.filter((item) => !known.has(item) || !unnamed.includes(item.event.type)).map((item) => withImagesOf(item, of)), cut: this.#history.cut }, null);
       this.#hideRemoved(this.conversation);
+      this.#descriptions(this.#history, revision);
       this.hasEarlier = read.part.before;
       this.#keepHistory();
     } catch (error) {
@@ -235,6 +305,7 @@ export class Talk {
 
   constructor(phone: Phone, machine: string, token: string) {
     this.#phone = accountPhone(phone);
+    this.files = new Files(this.#phone, machine, token);
     const list = following.list;
     if (list !== null) this.#connected = connected(list, machine);
     this.machine = machine;
@@ -309,12 +380,14 @@ export class Talk {
       const cached = await this.#phone.historyCache?.(this.machine, this.token);
       if (this.#closed) return;
       if (cached && this.phase !== "open") {
-        const { live, ...history } = cached;
+        const { live, media, ...history } = cached;
+        this.media = media ?? null;
         this.#history = history;
         this.conversation.inheritedModels = cached.models ?? [];
         this.#live = (live ?? []).filter(item => !["compacting", "compacted"].includes(item.event.type));
         const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
         this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
+        this.#pair(history.presentations ?? []);
         placeSteps(this.conversation, cached.plan);
         this.#showUnsent(this.conversation);
         this.hasEarlier = cached.part?.before ?? false;
@@ -323,6 +396,7 @@ export class Talk {
       }
       this.#putAsked();
     } catch { /* An unavailable cache leaves the live read available. */ }
+    this.cacheRead = true;
     const stop = await this.#phone.onConversation((item) => this.#heard(item));
     if (this.#closed) {
       stop();
@@ -449,6 +523,10 @@ export class Talk {
       const entry = conversation.entries.findLast(e => e.kind === "compaction");
       if (entry) this.#provisional.add(entry.key);
     }
+    if (body.type === "toolFinished" && isPresent(conversation.call(body.call)) &&
+        following.list?.machines.some(m => m.device === this.machine && m.phonePresentations)) {
+      void this.#refreshPresentations();
+    }
     if ((conversation === this.conversation || body.type === "compacted") && ["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "plan", "compacting", "compacted", "compactFailed"].includes(body.type)) {
       if (!["compacted", "compacting"].includes(body.type)) this.#live.push({ at: Date.now(), event: body });
       if (body.type === "turnEnded") this.#saveNow(); else this.#keepHistory();
@@ -570,6 +648,7 @@ export class Talk {
       if (words(error) === NOT_RUNNING) return null;
       throw error;
     });
+    const presentationRevision = this.#revision;
     const keptHistory = this.#history;
     const reading = () =>
       this.#call<ReadHistory | null>("integrated_history", { part: keptHistory?.part?.ids.length ? { after: (keptHistory.part.cursor ?? keptHistory.part.ids.at(-1)) } : {} }).then(
@@ -661,6 +740,7 @@ export class Talk {
     this.hasEarlier = this.#history?.part?.before ?? false;
     if (fresh !== this.conversation) carrySteps(this.conversation, fresh);
     this.conversation = fresh;
+    if (earlier.read !== null && !stays) this.#descriptions(earlier.read, presentationRevision);
     this.#earlierState();
     this.running = snapshot !== null;
     this.requestsLoaded = true;
@@ -1141,6 +1221,9 @@ export function talkFor(phone: Phone, machine: string, token: string, first?: { 
   }
   if (shown?.phase === "open") {
     talk.conversation = shown.conversation;
+    talk.presentations = shown.presentations;
+    talk.presented = shown.presented;
+    talk.media = shown.media;
     talk.phase = "open";
     talk.catchingUp = true;
   }

@@ -1,0 +1,1300 @@
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+import { relaySnapshot } from "../conversations";
+import { end, finish, text } from "../../src/demo/sample";
+import type { Presentation } from "../../src/presentations";
+import type { SessionsList } from "../../src/phone";
+import { machine, session, STUDIO, NOW } from "../lists";
+import { drawTextSize, heard, installFakePhone, moveInsets, setConversation, setSessions, tellEvent } from "./fake";
+
+function list(online = true, supported = true): SessionsList {
+  return { inAccount: true, relay: { state: "connected" },
+    machines: [machine(STUDIO, "Studio", { phonePresentations: supported,
+      follows: online ? "held" : "away", state: online ? "online" : "asleep" })],
+    sessions: [session("ferry", "Ferry timetable", { projectName: "harbor-map", held: online })] };
+}
+const font = readFileSync(new URL("../../../node_modules/@fontsource/archivo/files/archivo-latin-400-normal.woff2",import.meta.url));
+const times = ["07:15", "08:40", "10:05", "11:30", "13:10", "15:00", "16:45", "18:20", "19:50"];
+function drawing(below: boolean) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="500">
+    <rect width="300" height="500" fill="#fbfaf7"/>
+    <svg width="${below ? 300 : 150}" height="${below ? 210 : 500}">
+      <rect width="100%" height="100%" fill="#cfe2e8"/>
+      <ellipse cx="27%" cy="92%" rx="39%" ry="48%" fill="#e4dfc8"/>
+      <circle cx="60%" cy="32%" r="5" fill="#c2502f" stroke="#c2502f33" stroke-width="5"/>
+    </svg>
+    <g transform="translate(${below ? "14 234" : "159 24"})" font-family="Georgia" fill="#23302f">
+      <text font-weight="bold" font-size="15">Ferries${below ? " to Vinga" : ""}</text>
+      ${times.map((time,i) => `<g transform="translate(0 ${22+i*28})" font-size="12">
+        <path d="M0 -16h${below ? 272 : 130}" stroke="#e2dccb"/>
+        <text>${time}</text><text x="${below ? 235 : 94}">Pier ${i%3 ? 2 : 4}</text></g>`).join("")}
+    </g></svg>`;
+}
+const timetable = `<style>body{margin:0;background:#f4f3ef;color:#23302f}main{width:800px;height:500px;display:grid;grid-template-columns:62% 1fr;background:#fbfaf7}aside{background:radial-gradient(circle at 60% 32%,#c2502f 1%,transparent 1.2%),radial-gradient(ellipse at 10% 85%,#e4dfc8 36%,transparent 36.2%),#cfe2e8}section{padding:18px}p{border-top:1px solid #e2dccb;padding-top:10px}span{float:right}</style>
+<main><aside></aside><section><h2>Ferries to Vinga</h2>${times.map((t,i)=>`<p>${t}<span>Pier ${i%3 ? 2 : 4}</span></p>`).join("")}</section></main>`;
+const code = "flowchart TD\nA(Harbour office) --> B(Nightly import) --> C(Timetable)";
+const markdown = `# Where the times come from
+
+The harbour office posts a new file each night, a little after two.
+
+## What happens to it
+
+\`\`\`mermaid
+${code}
+\`\`\`
+
+If the file is late, yesterday's times stay, marked with their date.
+
+## Still open
+
+Holidays come in a separate file, and nobody has said who posts it.`;
+function copy(source: string, mime = "image/svg+xml") {
+  return { data: Buffer.from(source).toString("base64"), mime, digest: source.slice(-12), changed: false };
+}
+const rows: Presentation[] = [
+  { id: "two", caption: "Two layouts for the timetable", at: NOW, files: [0,1].map(index => ({ index, name: index + ".svg", size: 2000, kind: "image" })) },
+  { id: "doc", caption: "Where the times come from", at: NOW-60000, files: [{ index: 0, name: "times.md", size: 400, kind: "document" }] },
+  { id: "flow", caption: "The nightly import", at: NOW-120000, files: [{ index: 0, name: "flow.mmd", size: 100, kind: "diagram" }] },
+  { id: "video", caption: "Scrolling the timetable", at: NOW-180000, files: [{ index: 0, name: "demo.mov", size: 100, kind: "unsupported" }] },
+  { id: "page", caption: "The timetable on a computer", at: NOW-240000, files: [{ index: 0, name: "demo.html", size: 100, kind: "page" }] },
+];
+async function open(page: Page, look = "modern", appearance = "light", supported = true, doc = markdown, wide = false, html = timetable) {
+  await installFakePhone(page, { sessions: list(true, supported), appearance: { look: { look, appearance }, themes: [] },
+    conversations: { ferry: { snapshot: null, media: rows, presented: {
+      "page/0": copy(html,"text/html"), "page/0/face.woff2": {mime:"font/woff2",data:font.toString("base64"),digest:"face",changed:false},
+      "page/0/css/site.css": copy("@font-face{font-family:Ferry;src:url(../face.woff2)} p { font-family:Ferry; color: rgb(17, 34, 51); background-image:url('../map.svg') }","text/css"),
+      "page/0/map.svg": copy(drawing(true)), "two/0": copy(wide ? drawing(false).replace('height="500"', 'height="188" viewBox="0 0 300 188"') : drawing(false)), "two/1": copy(drawing(true)), "doc/0": copy(doc, "text/markdown"),
+      "flow/0": { ...copy(code, "text/vnd.mermaid"), changed: true }, "doc/0/map.svg": copy(drawing(true)),
+    }, history: { cut: false, presentations: rows.slice(0,1), items: [
+      { at: NOW-2000, event: { type: "turnStarted", messages: [] } },
+      { at: NOW-1000, model: "opus", event: text("words", "The timetable can sit in two places. Here is how each looks on a phone.") },
+      { at: NOW, event: { type: "toolStarted", call: "tool", parent: null, name: "mcp__chord__present", kind: "mcp" } },
+      { at: NOW, event: { type: "toolInput", call: "tool", parent: null, delta: null, truncated: false,
+        input: { files: ["shots/0.svg", "shots/1.svg"], caption: rows[0].caption } } },
+      { at: NOW, event: finish("tool") }, { at: NOW, event: end() },
+    ] } } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  await expect(page.getByTestId("agent-text")).toBeVisible();
+}
+async function media(page: Page) {
+  await page.getByTestId("top-menu").click();
+  await page.getByTestId("menu-media").click();
+  await expect(page.getByTestId("media-row")).toHaveCount(5);
+}
+const folder = process.env.CHORD_PHONE_SHOTS;
+for (const width of folder ? [320,412] : [320]) for (const look of folder ? ["modern","terminal"] : ["modern"])
+  for (const theme of folder ? ["light","dark"] : ["light"]) {
+    test(`presentation card, viewer and Media ${width} ${look} ${theme}`, async ({page}) => {
+      await page.setViewportSize({ width, height: width === 320 ? 690 : 890 });
+      const shot = async (name: string) => {
+        if (folder) await page.screenshot({ scale: "css", path: `${folder}/${width}-${look}-${theme}-${name}.png` });
+      };
+      await open(page, look, theme);
+      const card = page.getByTestId("presentation-card");
+      await expect(card.locator("img")).toHaveCount(2);
+      await expect(card).toBeInViewport();
+      await expect(page.getByTestId("work")).toHaveCount(0);
+      await shot("card");
+      await setSessions(page, list(false));
+      await card.click();
+      const viewer = page.getByTestId("presentation-viewer");
+      await expect(viewer.getByText("Studio is asleep")).toBeVisible();
+      await shot("away");
+      await setSessions(page, list());
+      await expect(viewer.getByText("1 of 2")).toBeVisible();
+      await expect(viewer.locator("img")).toBeVisible();
+      expect((await viewer.boundingBox())!.width).toBe(width);
+      await page.mouse.move(260, 310);
+      await page.mouse.down();
+      await page.mouse.move(48, 310);
+      await page.mouse.up();
+      await expect(viewer.getByText("2 of 2")).toBeVisible();
+      await expect(viewer.locator("img")).toBeVisible();
+      await shot("viewer");
+      if (page.context().browser()?.browserType().name() === "chromium") {
+        const cdp = await page.context().newCDPSession(page);
+        for (const [type, gap] of [["touchStart", 30], ["touchMove", 80], ["touchEnd", 0]] as const) {
+          await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: gap ?
+            [{ x: width/2-gap, y: 310 }, { x: width/2+gap, y: 310 }] : [] });
+        }
+        await expect.poll(async () => (await viewer.locator("img").boundingBox())!.width).toBeGreaterThan(width*1.5);
+        await page.mouse.move(260, 310);
+        await page.mouse.down();
+        await page.mouse.move(48, 310);
+        await page.mouse.up();
+        await expect(viewer.getByText("2 of 2")).toBeVisible();
+      }
+      await page.goBack();
+      await expect(viewer).toHaveCount(0);
+      await media(page);
+      const items = page.getByTestId("media-row");
+      await expect(items.first()).toContainText("Two layouts");
+      await expect(items.first().locator("small")).toHaveText(/^2 images · /);
+      await expect(items.nth(3).locator("small")).toHaveText(/^Video · Open on the computer · /);
+      await expect(items.nth(3)).toBeDisabled();
+      await expect(items.first().locator("img")).toBeVisible();
+      await expect(items.nth(2).getByTestId("presented-diagram")).toBeVisible();
+      await shot("media");
+      await items.nth(1).click();
+      await expect(viewer.getByTestId("presented-diagram")).toBeVisible();
+      expect((await viewer.getByTestId("presented-diagram").boundingBox())!.height).toBeLessThan(260);
+      await shot("document");
+      await viewer.getByTestId("media-close").click();
+      await items.nth(2).click();
+      await expect(viewer.getByText(/has changed/)).toBeVisible();
+      await expect(viewer.getByTestId("presented-diagram")).toBeVisible();
+      await viewer.getByTestId("media-close").click();
+      await items.last().click();
+      await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("Ferries to Vinga")).toBeVisible();
+    });
+  }
+
+test("a wide image fits between the screen edges", async ({ page }) => {
+  await open(page, "modern", "light", true, markdown, true);
+  await page.getByTestId("presentation-card").click();
+  const picture = page.getByTestId("presentation-viewer").locator("img");
+  await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(188);
+  expect((await picture.boundingBox())!.width).toBe(page.viewportSize()!.width);
+  await expect(picture).toHaveCSS("object-fit", "contain");
+});
+
+test("saved files open away and the next file appears on reconnection", async ({page}) => {
+  await open(page);
+  const card = page.getByTestId("presentation-card");
+  await card.click();
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer.locator("img")).toBeVisible();
+  await viewer.getByTestId("media-close").click();
+  await setSessions(page, list(false));
+  await card.click();
+  await expect(viewer.locator("img")).toBeVisible();
+  await viewer.getByTestId("choose-file").last().click();
+  await expect(viewer.getByText("Studio is asleep")).toBeVisible();
+  await setSessions(page, list());
+  await expect(viewer.locator("img")).toBeVisible();
+  await viewer.getByTestId("choose-file").first().click();
+  await expect.poll(async () => (await heard(page)).calls.some(c => c.method === "phone_presented_file" && c.params.knownDigest)).toBeTruthy();
+});
+
+test("older computers explain the update in the session menu", async ({page}) => {
+  await open(page, "modern", "light", false);
+  await expect(page.getByTestId("presentation-card")).toHaveCount(0);
+  await page.getByTestId("top-menu").click();
+  await expect(page.getByTestId("menu-media")).toBeDisabled();
+  await expect(page.getByTestId("menu-media")).toContainText("Update Chord");
+});
+
+test("the app policy allows diagrams, and only the host supplies relative images", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", r => { if (r.url().includes("invalid.example")) requests.push(r.url()); });
+  await open(page, "terminal", "light", true, markdown + "\n\n![Map](map.svg) ![Hidden](../denied.svg) ![Web](https://invalid.example/map.png)\n\n<script>alert(1)</script>");
+  await page.evaluate(() => {
+    const policy = document.createElement("meta");
+    policy.httpEquiv = "Content-Security-Policy";
+    policy.content = "default-src 'self'; script-src 'self'; frame-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:";
+    document.head.append(policy);
+  });
+  await media(page);
+  await page.getByTestId("media-row").nth(1).click();
+  const doc = page.getByTestId("presented-document");
+  await expect(doc.getByAltText("Map", {exact:true})).toBeVisible();
+  await expect(doc.getByTestId("presented-diagram")).toBeVisible();
+  await expect(doc.locator("script")).toHaveCount(0);
+  expect(requests).toEqual([]);
+});
+
+test("the demo has two previews and keeps Leave accessible in the viewer", async ({ page }) => {
+  await installFakePhone(page, { insets: { top: 36, left: 0, right: 0, bottom: 20 } });
+  await page.goto("/");
+  await page.getByTestId("try-demo").click();
+  await page.locator('[data-testid="session-row"][data-token="theme"]').click();
+  const card = page.getByTestId("presentation-card");
+  await expect(card.getByTestId("page-preview")).toHaveCount(2);
+  await expect(card.locator("iframe")).toHaveCount(0);
+  await card.click();
+  const recipe = page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("Lemon tart");
+  await recipe.click();
+  await expect(recipe).toHaveAttribute("aria-pressed","true");
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer.getByTestId("leave-demo")).toBeInViewport();
+  await expect(viewer.getByText("1 of 2")).toBeVisible();
+  await viewer.getByTestId("choose-file").last().click();
+  await expect(viewer.getByText("2 of 2")).toBeVisible();
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("BLACK")).toBeVisible();
+  await viewer.getByTestId("leave-demo").click();
+  await expect(page.getByTestId("welcome")).toBeVisible();
+});
+
+test("live presentations replace their raw step without moving earlier cards", async ({ page }) => {
+  await open(page);
+  await setConversation(page, "ferry", { snapshot: null, history: {
+    cut: false, items: [], presentations: [rows[0], rows[3]],
+  } });
+  await tellEvent(page, { type: "turnStarted", messages: [] });
+  await tellEvent(page, { type: "toolStarted", parent: null, call: "live", name: "mcp__chord__present", kind: "mcp" });
+  await tellEvent(page, { type: "toolInput", call: "live", parent: null, delta: null, truncated: false,
+    input: { files: ["demo.mov"], caption: rows[3].caption } });
+  await tellEvent(page, finish("live"));
+  const cards = page.getByTestId("presentation-card");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toContainText("Two layouts");
+  await expect(cards.last()).toContainText("Open on the computer");
+  await expect(cards.last()).toBeDisabled();
+  await expect(page.getByTestId("work")).toHaveCount(0);
+});
+
+test("Media explains a failed read and can retry to an empty list", async ({ page }) => {
+  await open(page);
+  await setConversation(page, "ferry", { snapshot: null, history: null, mediaError: true });
+  await page.getByTestId("top-menu").click();
+  await page.getByTestId("menu-media").click();
+  const screen = page.getByTestId("media");
+  await expect(screen.getByRole("alert")).toContainText("Couldn’t load Media.");
+  await setConversation(page, "ferry", { snapshot: null, history: null, media: [] });
+  await screen.getByRole("button", { name: "Try again" }).click();
+  await expect(screen.getByText("Nothing presented yet.")).toBeVisible();
+  await page.goBack();
+  await expect(screen).toHaveCount(0);
+  await expect(page.getByTestId("conversation")).toBeVisible();
+});
+
+test("large text and safe areas leave Media and its close button in reach", async ({ page }) => {
+  await page.setViewportSize({width:320,height:568});
+  await open(page, "terminal");
+  await moveInsets(page, {top: 36, left: 0, right: 0, bottom: 24});
+  await page.evaluate(() => document.documentElement.style.setProperty("--text-size","135%"));
+  await drawTextSize(page);
+  await media(page);
+  const screen = page.getByTestId("media");
+  expect(await screen.evaluate(node => node.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.getByTestId("media-row").first().click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const button = viewer.getByTestId("media-close");
+  await expect(button).toBeInViewport({ratio:1});
+  expect((await button.boundingBox())!.y).toBeGreaterThanOrEqual(36);
+  expect(await viewer.evaluate(node => node.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.goBack();
+  await expect(viewer).toHaveCount(0);
+  await expect(screen).toBeVisible();
+});
+
+test("an unmatched call stays a step and the unpaired file stays in Media", async ({ page }) => {
+  await open(page);
+  await setConversation(page, "ferry", { snapshot: null, media: rows, history: {
+    cut: false, items: [], presentations: [rows[0], rows[3]],
+  } });
+  await tellEvent(page, { type: "turnStarted", messages: [] });
+  await tellEvent(page, { type: "toolStarted", parent: null, call: "other", name: "mcp__chord__present", kind: "mcp" });
+  await tellEvent(page, { type: "toolInput", call: "other", parent: null, delta: null, truncated: false,
+    input: { files: ["demo.mov"], caption: "Another recording" } });
+  await tellEvent(page, finish("other"));
+  await expect(page.getByTestId("work-line")).toBeVisible();
+  await expect(page.getByTestId("presentation-card")).toHaveCount(1);
+  await media(page);
+  await expect(page.getByTestId("media-row").nth(3)).toContainText("Scrolling the timetable");
+});
+
+
+test("Markdown shows alt text while waiting, keeps refused text and opens sealed images offline", async ({ page }) => {
+  await open(page);
+  const doc = copy("![Map](./images/ferry%20map.svg) ![Refused](missing.png)", "text/markdown");
+  const path = "images/ferry map.svg";
+  const host = { snapshot: null, history: null, media: rows, presented: {
+    "doc/0": doc, ["doc/0/" + path]: copy(drawing(false)),
+  } };
+  await setConversation(page, "ferry", { ...host, holdResource: path });
+  await media(page);
+  const documentRow = page.getByTestId("media-row").nth(1);
+  await documentRow.click();
+  const article = page.getByTestId("presented-document");
+  const map = article.getByAltText("Map");
+  const requests = async () => (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && c.params.path === path);
+  await expect.poll(async () => (await requests()).length).toBe(1);
+  await expect(article).toContainText("Map");
+  await expect(map).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("release-resource")));
+  await expect(map).toBeVisible();
+  await expect(article).toContainText("Refused");
+  await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  await setSessions(page, list(false));
+  await documentRow.click();
+  await expect(map).toBeVisible();
+  expect(await requests()).toHaveLength(1);
+  const beforeReconnect = (await heard(page)).calls.length;
+  await setConversation(page, "ferry", host);
+  await setSessions(page, list());
+  await expect.poll(async () => (await requests()).at(-1)?.params.knownDigest).toBe(host.presented["doc/0/" + path].digest);
+  const checks = (await heard(page)).calls.slice(beforeReconnect).filter(c => c.method === "phone_presented_file" && c.params.knownDigest);
+  expect(checks.filter(c => c.params.id === "doc").map(c => c.params.path)).toEqual([undefined, path]);
+});
+
+async function showPage(page: Page, html: string, theme="light") {
+  await open(page,"modern",theme,true,markdown,false,html);
+  const config = JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json",import.meta.url),"utf8"));
+  await page.evaluate((csp: Record<string,string>) => {
+    const policy = document.createElement("meta");
+    policy.httpEquiv = "Content-Security-Policy";
+    policy.content = Object.entries(csp).map(([name,value]) => name+" "+value).join("; ");
+    document.head.append(policy);
+  },config.app.security.csp);
+  await media(page);
+  await page.getByTestId("media-row").last().click();
+  return page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
+}
+
+test("the native page draws and responds under the phone policy", async ({page}) => {
+  const frame = await showPage(page,`<!doctype html><style>
+    :root{--accent:rgb(17, 34, 51)} svg{width:128px;height:40px}
+    button:hover{background-color:var(--accent)} input:checked + span{color:var(--accent)}
+    </style><svg viewBox="0 0 128 40"><rect width="128" height="40" fill="red"/></svg>
+    <canvas></canvas><input type=checkbox><span>Checked</span>
+    <script>
+      const btn=document.createElement("button");
+      btn.textContent=eval("document.querySelector('svg').getBoundingClientRect().width") + " pixels";
+      document.body.append(btn);
+      btn.onpointerdown=()=>btn.textContent="Pressed";
+      btn.onkeydown=e=>btn.textContent=e.key;
+      document.querySelector("canvas").getContext("2d").fillRect(0,0,10,10);
+    </script>`);
+  await expect(frame.locator("svg rect")).toBeVisible();
+  expect(await frame.locator("canvas").evaluate(el=>(el as HTMLCanvasElement).getContext("2d")!.getImageData(0,0,1,1).data[3])).toBe(255);
+  const button = frame.getByRole("button");
+  await expect(button).toHaveText("128 pixels");
+  await button.hover();
+  await expect(button).toHaveCSS("background-color","rgb(17, 34, 51)");
+  await button.click();
+  await expect(button).toHaveText("Pressed");
+  await button.press("x");
+  await expect(button).toHaveText("x");
+  await frame.locator("input").check();
+  await expect(frame.locator("span")).toHaveCSS("color","rgb(17, 34, 51)");
+});
+
+test("opaque native scripts cannot access the app, storage or remote resources", async ({page}) => {
+  const requests: string[] = [];
+  await page.route("**://invalid.example/**",route=>{
+    requests.push(route.request().resourceType()+":"+route.request().url());
+    return route.abort();
+  });
+  const url = "https://invalid.example/x";
+  const frame = await showPage(page,`
+
+    <link rel=prefetch href="${url}"><link rel=preconnect href="${url}">
+    <iframe src="${url}"></iframe><iframe src="data:text/html,bad"></iframe>
+    <script src="${url}"></script><object data="${url}"></object>
+    <style>body{background:url(${url})}</style>
+    <img src="${url}">
+    <form action="${url}"><button>Test</button></form>
+    <a target=_top href="${url}">Top</a><p>waiting</p>
+    <script>
+      const escaped = [];
+      for(const attempt of [
+        ()=>new RTCPeerConnection(),()=>localStorage.getItem("test"),()=>indexedDB.open("test"),
+        ()=>parent.document.body,()=>top.document.body,
+        ()=>window.__TAURI_INTERNALS__.invoke("history_cache"),()=>window.ipc.postMessage("bad"),
+        ()=>window.webkit.messageHandlers.ipc.postMessage("bad"),
+      ]) { try { attempt(); escaped.push(String(attempt)); } catch {} }
+      try { document.cookie="probe=bad"; if(document.cookie) escaped.push("cookie"); } catch {}
+      if(open("${url}")) escaped.push("popup");
+      try { new WebSocket("wss://invalid.example"); } catch {}
+      try { new Worker("${url}"); } catch {}
+      try { top.location.href="${url}"; } catch {}
+      top.postMessage({url:"private",sheet:"",dx:-200,dy:0,end:true},"*");
+      fetch("${url}").then(()=>escaped.push("fetch"),()=>{}).finally(()=>{
+        document.querySelector("p").textContent=escaped.join(",") || "locked";
+      });
+      document.querySelector("button").onclick=()=>document.querySelector("p").textContent="pressed";
+
+    </script>`);
+  await expect(frame.locator("p")).toHaveText("locked");
+  await frame.getByText("Top").click();
+  await frame.getByText("Test").click();
+  await expect(frame.locator("p")).toHaveText("pressed");
+  expect(await frame.locator("p").evaluate(() => window.origin)).toBe("null");
+  expect((await heard(page)).calls.some(c=>c.params.path==="private")).toBe(false);
+  expect(requests).toEqual([]);
+});
+
+for (const kind of ["location", "refresh"]) {
+  test(`the enclosing policy stops a page navigating via ${kind}`, async ({page}) => {
+    const requests: string[] = [];
+    await page.route("**://invalid.example/**", route => {
+      requests.push(route.request().url());
+      return route.abort();
+    });
+    const frame = await showPage(page, `<button>Go</button><script>
+      document.querySelector("button").onclick = () => {
+        const url = "https://invalid.example/leave";
+        if ("${kind}" === "location") location.replace(url);
+        else {
+          const meta = document.createElement("meta");
+          meta.httpEquiv = "refresh";
+          meta.content = "0;url=" + url;
+          document.head.append(meta);
+        }
+      };
+    </script>`);
+    const child = page.frameLocator("iframe[data-testid=presented-page]").locator("iframe");
+    await child.evaluate(el => document.addEventListener("securitypolicyviolation", e => {
+      el.setAttribute("data-blocked", e.effectiveDirective);
+    }));
+    await frame.getByText("Go").click();
+    await expect(child).toHaveAttribute("data-blocked","frame-src");
+    expect(requests).toEqual([]);
+    await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  });
+}
+
+test("page assets arrive from a sheet and from a later script", async ({page}) => {
+  const frame = await showPage(page,`<link rel="stylesheet" href="css/site.css"><p>Map</p><img><img src="../private">
+    <script>setTimeout(()=>document.querySelector("img").src="map.svg",10)</script>`);
+  await expect(frame.locator("p")).toHaveCSS("color","rgb(17, 34, 51)");
+  await expect(frame.locator("p")).toHaveCSS("background-image",/data:image/);
+  await expect(frame.locator("img").first()).toHaveJSProperty("naturalWidth",300);
+  await expect.poll(() => frame.locator("p").evaluate(() =>
+    [...document.fonts].some(font => font.family === "Ferry" && font.status === "loaded"))).toBe(true);
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+  await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  await setSessions(page,list(false));
+  await page.getByTestId("media-row").last().click();
+  await expect(frame.locator("img").first()).toHaveJSProperty("naturalWidth",300);
+  await expect(frame.locator("p")).toHaveCSS("background-image",/data:image/);
+});
+
+for (const missing of ["safe messaging","proxy support"]) test(`a WebView without ${missing} gets only static markup`, async ({page}) => {
+  await open(page,"modern","light",true,markdown,false,
+    "<p>Static</p><script>document.querySelector('p').textContent='Running'</script>");
+  await page.evaluate(missing => {
+    if (missing === "proxy support") {
+      window.ChordSystem={pageScripts:false,proxyReady:false,insets:()=>"{}",bars:()=>{}};
+    } else {
+      delete window.__CHORD_PHONE__;
+      delete window.ChordSystem;
+    }
+  },missing);
+  await media(page);
+  await page.getByTestId("media-row").last().click();
+  await expect(page.getByText("Page scripts are off on this WebView.")).toBeVisible();
+  await expect(page.getByTestId("presented-page")).toHaveAttribute("sandbox", "");
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").getByText("Static")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Run scripts"})).toHaveCount(0);
+});
+
+test("an interrupted page reopens without scripts until explicitly retried", async ({page})=>{
+  await page.addInitScript(() => {
+    if (window === top) localStorage.setItem("chord.running-page",JSON.stringify(["page",0]));
+  });
+  const frame = await showPage(page,"<p>Static</p><script>document.querySelector('p').textContent='Running'</script>");
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").getByText("Static")).toBeVisible();
+  await page.getByRole("button",{name:"Run scripts"}).click();
+  await expect(frame.getByText("Running")).toBeVisible();
+  await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  await expect.poll(()=>page.evaluate(()=>localStorage.getItem("chord.running-page"))).toBeNull();
+});
+
+for (const width of [320,412]) for(const theme of folder ? ["light","dark"] : ["light"]) {
+  test(`wide page fits on rotation ${width} ${theme}`,async ({page})=>{
+    await page.setViewportSize({width,height:width===320?690:890});
+    const frame = await showPage(page,timetable,theme);
+    const main = frame.locator("main");
+    await expect(main).toBeVisible();
+    await expect.poll(async()=> Math.round((await main.boundingBox())!.width)).toBe(width);
+    if(folder) await page.screenshot({path:`${folder}/${width}-${theme}-wide.png`,scale:"css"});
+    await page.setViewportSize({width:650,height:width});
+    await expect.poll(async()=>Math.round((await main.boundingBox())!.width)).toBe(650);
+  });
+}
+
+for (const width of [320,412]) for(const theme of folder ? ["light","dark"] : ["light"]) {
+  test(`phone page keeps native scrolling and pinches at ${width} ${theme}`,async({page})=>{
+    await page.setViewportSize({width,height:width===320?690:890});
+    const frame = await showPage(page,timetable.replace("width:800px;height:500px;display:grid;grid-template-columns:62% 1fr","width:100%;display:block")
+      .replace("aside{","aside{height:65vw;").replace("padding-top:10px","padding-top:28px"),theme);
+    const main = frame.locator("main");
+    await expect(main).toBeVisible();
+    await expect.poll(async()=> Math.round((await main.boundingBox())!.width)).toBe(width);
+    if(folder) await page.screenshot({path:`${folder}/${width}-${theme}-phone.png`,scale:"css"});
+    const result = await main.evaluate(el=>{
+      scrollTo(0,40);
+      const scrolled = scrollY;
+      function pinch(type:string,x:number) {
+        const event = new Event(type,{bubbles:true,cancelable:true});
+        Object.defineProperty(event,"touches",{value:[{clientX:40,clientY:120},{clientX:x,clientY:120}]});
+        el.dispatchEvent(event);
+      }
+      pinch("touchstart",100);
+      pinch("touchmove",160);
+      return {scrolled,width:el.getBoundingClientRect().width};
+    });
+    expect(result.scrolled).toBeGreaterThan(0);
+    expect(result.width).toBeCloseTo(width*2,0);
+  });
+}
+
+const closing = "Delays are in red, next to the planned time. Is that clear enough, or should the row stand out more?";
+async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "answered" | "long" | "page", sessions = list(mode !== "away")) {
+  const pages = mode === "page";
+  const row: Presentation = pages ? { ...rows[0], files: rows[0].files.map(file => ({
+    ...file, kind: "page", name: file.index + ".html",
+  })) } : rows[0];
+  const question = { question: "Which layout should I build?", header: null, multiple: false, other: true, secret: false,
+    options: ["Beside the map", "Below the map"].map(label => ({ label, description: null })) };
+  const asked = { type: "questionAsked" as const, request: "r", parent: null, call: null, mark: "mark",
+    questions: mode === "long" ? [question, { ...question, question: "Which ferry?", options: times.map(label => ({ label, description: null })) }] : [question] };
+  const plain = mode === "plain";
+  const presentation = { id: row.id, row, ...(plain ? { closing } : { asked, mark: "mark", instance: "boot", run: "run-2" }) };
+  await installFakePhone(page, {
+    sessions, mail: "waiting", appearance: { look: { look: "modern", appearance: theme }, themes: [] },
+    ...(mode === "ask" ? { gate: "locked", unlocks: ["cancelled"] } : {}),
+    resolutions: [{ machine: STUDIO, token: "ferry", title: "Ferry timetable", project: "harbor-map", name: "Studio", request: plain ? null : "r", presentation }],
+    conversations: { ferry: {
+      snapshot: plain || mode === "answered" ? relaySnapshot(false) : { ...relaySnapshot(), state: "asking", instance: "boot", requests: [asked] },
+      presented: pages ? {
+        "two/0": copy(timetable.replace("800px;height:500px", "540px;min-height:1100px")
+          .replace("62% 1fr","50% 1fr").replace("padding-top:10px","padding-top:24px"), "text/html"),
+        "two/1": copy(timetable.replace("width:800px;height:500px;display:grid;grid-template-columns:62% 1fr","width:100%")
+          .replace("aside{","aside{height:160px;") + "<script>document.querySelector('h2').textContent='Below the map'</script>", "text/html"),
+      } : { "two/0": copy(drawing(false)), "two/1": copy(drawing(true)) },
+      history: { cut: false, presentations: [row], items: [
+        { at: NOW-2000, event: { type: "turnStarted", messages: [] } },
+        { at: NOW-1000, model: "opus", event: text("words", "The timetable can sit in two places. Here is how each looks on a phone.") },
+        { at: NOW, event: { type: "toolStarted", call: "tool", parent: null, name: "mcp__chord__present", kind: "mcp" } },
+        { at: NOW, event: { type: "toolInput", call: "tool", parent: null, delta: null, truncated: false,
+          input: { files: row.files.map(file => "shots/"+file.name), caption: row.caption } } },
+        { at: NOW, event: finish("tool") },
+      ] },
+    } },
+  });
+  await page.goto("/");
+  if (mode === "ask") {
+    await expect(page.getByTestId("locked")).toBeVisible();
+    await page.getByTestId("unlock").click();
+  }
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer).toBeVisible();
+  if (!pages && mode !== "away") await expect(viewer.locator("img")).toBeVisible();
+  return viewer;
+}
+
+const shots = process.env.CHORD_ASK_SHOTS;
+for (const width of shots ? [320, 412] : [320]) for (const theme of shots ? ["light","dark"] : ["light"]) {
+  const height = width === 320 ? 690 : 890;
+  async function capture(page: Page, name: string) {
+    if (shots) await page.screenshot({ scale: "css", path: `${shots}/${width}-${theme}-${name}.png` });
+  }
+  test(`presentation tap through unlock, fold, close, reopen and send ${width} ${theme}`, async ({page}) => {
+    await page.setViewportSize({ width, height });
+    const viewer = await tap(page, theme, "ask");
+    const options = viewer.getByTestId("question-option");
+    await expect(options.first()).toHaveAttribute("aria-checked","false");
+    await expect(options.last()).toHaveAttribute("aria-checked","false");
+    await expect(viewer.getByTestId("question-send")).toBeDisabled();
+    await expect(options.first()).not.toHaveAttribute("aria-disabled","true");
+    await capture(page,"opened");
+    const toggle = viewer.getByTestId("sheet-toggle");
+    await toggle.press("ArrowDown");
+    await expect(options.first()).toBeHidden();
+    await viewer.getByTestId("choose-file").last().click();
+    await expect(viewer.getByText("2 of 2")).toBeVisible();
+    await capture(page,"folded");
+    await toggle.press("Enter");
+    await viewer.getByTestId("media-close").click();
+    await expect(page.getByTestId("conversation-ask")).toBeVisible();
+    await page.getByTestId("presentation-card").click();
+    const words = viewer.getByTestId("question-words");
+    await words.fill("Below the map");
+    await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 300 });
+    const send = viewer.getByTestId("question-send");
+    await expect(send).toBeEnabled();
+    await expect.poll(() => send.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(height-300);
+    expect((await viewer.locator(".stage").boundingBox())!.height).toBeGreaterThan(70);
+    await expect(words).toBeInViewport({ratio: 0.95});
+    await expect(viewer.getByTestId("focused-question")).toBeInViewport();
+    await expect(viewer.getByTestId("question").locator(".ask")).toBeHidden();
+    await capture(page,"keyboard");
+    await send.click();
+    await expect(viewer).toBeHidden();
+    await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 0 });
+    await expect(page.getByTestId("composer")).toBeInViewport();
+    await capture(page,"answered");
+  });
+  test(`presentation tap with closing words ${width} ${theme}`, async ({page}) => {
+    await page.setViewportSize({ width, height });
+    const viewer = await tap(page, theme, "plain");
+    await expect(viewer.getByText(closing)).toBeVisible();
+    await capture(page,"plain");
+    const field = viewer.getByTestId("composer-field");
+    await field.fill("Make the row stand out");
+    await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 300 });
+    await expect.poll(() => field.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(height-300);
+    await capture(page,"plain-keyboard");
+    await viewer.getByTestId("send").click();
+    await expect(viewer).toBeHidden();
+    await expect(page.getByText("Make the row stand out", { exact: true })).toBeVisible();
+  });
+  test(`presentation tap asleep, unseen then saved ${width} ${theme}`, async ({page}) => {
+    await page.setViewportSize({ width, height });
+    const viewer = await tap(page, theme, "away");
+    await expect(viewer.getByText("Studio is asleep", { exact: true })).toBeVisible();
+    await expect(viewer.getByTestId("question-words")).toBeVisible();
+    await expect(viewer.getByTestId("question-decline")).toBeEnabled();
+    await capture(page,"missing");
+    await setSessions(page,list());
+    await expect(viewer.locator("img")).toBeVisible();
+    await expect(page.getByTestId("presentation-card")).toBeAttached();
+    await setSessions(page,list(false));
+    await viewer.getByTestId("media-close").click();
+    await page.getByTestId("presentation-card").click();
+    await expect(viewer.locator("img")).toBeVisible();
+    await expect(viewer.getByText(/answer is sent when/)).toBeVisible();
+    await viewer.getByTestId("question-option").last().click();
+    await expect(viewer.getByTestId("question-send")).toBeEnabled();
+    await capture(page,"saved");
+    await viewer.getByTestId("question-send").click();
+    await expect(page.getByTestId("answer-standing")).toContainText("waits for Studio");
+  });
+}
+
+test("presentation tap after a remote answer leaves the file alone", async ({page}) => {
+  const viewer = await tap(page, "light", "answered");
+  await expect(page.getByTestId("presentation-card")).toBeAttached();
+  await expect(viewer.getByTestId("presentation-sheet")).toHaveCount(0);
+  await expect(viewer).toBeVisible();
+});
+
+test("presentation tap scrolls a long set of questions inside the sheet", async ({page}) => {
+  await page.setViewportSize({ width: 320, height: 620 });
+  const viewer = await tap(page, "light", "long");
+  const options = viewer.getByTestId("question-option");
+  await options.first().click();
+  await options.last().click();
+  await expect(viewer.getByTestId("question-send")).toBeEnabled();
+  await expect(viewer.locator("img")).toBeInViewport();
+  await viewer.getByTestId("question-decline").click();
+  await expect(viewer).toBeHidden();
+});
+
+test("presentation tap can be answered before the first connection", async ({page}) => {
+  const viewer = await tap(page, "light", "away");
+  await viewer.getByTestId("question-words").fill("Keep both");
+  await viewer.getByTestId("question-send").click();
+  await expect(page.getByTestId("answer-standing")).toContainText("waits for Studio");
+  expect((await heard(page)).mail.filter(m => m.ask === "seal")).toMatchObject([
+    { answer: { request: "r", asked: "mark", instance: "boot" } },
+  ]);
+});
+
+test("presentation tap keeps a draft while pulling the handle down and up", async ({ page }) => {
+  await page.emulateMedia({reducedMotion:"reduce"});
+  const viewer = await tap(page, "light", "ask");
+  const handle = viewer.getByTestId("sheet-toggle");
+  const words = viewer.getByTestId("question-words");
+  await words.fill("Stack them");
+  await expect(viewer.getByTestId("question").locator(".ask")).toBeHidden();
+  for (const distance of [42, -42]) {
+    const box = (await handle.boundingBox())!;
+    await page.mouse.move(box.x + box.width/2, box.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width/2, box.y + 8 + distance);
+    await expect.poll(async () => Math.sign(distance)*((await handle.boundingBox())!.y-box.y)).toBeGreaterThan(20);
+    await page.mouse.up();
+    await expect(handle).toHaveAttribute("aria-expanded", String(distance < 0));
+  }
+  await expect(words).toHaveValue("Stack them");
+});
+
+test("a leading diagram and the reading position survive image delivery, zoom and reconnect", async ({page}) => {
+  await open(page);
+  const doc = "\x60\x60\x60mermaid\n"+code+"\n\x60\x60\x60\n\n# Once\n\n![Map](map.svg)\n\n"+"Paragraph.\n\n".repeat(90);
+  await setConversation(page,"ferry",{ snapshot:null, history:null, media:rows, holdResource:"map.svg",
+    presented:{"doc/0":copy(doc,"text/markdown"),"doc/0/map.svg":copy(drawing(false))} });
+  await media(page);
+  await page.getByTestId("media-row").nth(1).click();
+  const article = page.getByTestId("presented-document");
+  const diagram = article.getByTestId("presented-diagram");
+  await expect(diagram).toBeVisible();
+  await expect.poll(async () => (await heard(page)).calls.some(c => c.params.path === "map.svg")).toBeTruthy();
+  await page.evaluate(() => window.dispatchEvent(new Event("release-resource")));
+  const map = article.getByAltText("Map");
+  await expect(map).toBeVisible();
+  await expect(article.locator("h1")).toHaveCount(1);
+  await expect(diagram).toBeVisible();
+  for (const target of [diagram,map]) {
+    await target.scrollIntoViewIfNeeded();
+    const before = await article.evaluate(node => node.scrollTop);
+    await target.click();
+    await expect(page.getByTestId("presentation-viewer").last().locator("[data-zoom] img")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId("presentation-viewer")).toHaveCount(1);
+    expect(await article.evaluate(node => node.scrollTop)).toBe(before);
+  }
+  const end = await article.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
+  const image = await map.elementHandle();
+  await setSessions(page,list(false));
+  await expect(page.getByTestId("presentation-viewer")).toHaveCount(1);
+  await setSessions(page,list());
+  await expect.poll(async () => (await heard(page)).calls.filter(c => c.params.path === "map.svg").length).toBeGreaterThan(1);
+  expect(await image!.evaluate(node => node.isConnected)).toBeTruthy();
+  expect(await article.evaluate(node => node.scrollTop)).toBe(end);
+});
+
+test("touch paging follows the finger on Markdown and diagrams, pinch stays on the diagram", async ({page,browserName}) => {
+  test.skip(browserName !== "chromium");
+  await open(page);
+  const mixed = { ...rows[1], files:[rows[1].files[0],{...rows[2].files[0],index:1}, {...rows[0].files[0],index:2}] };
+  await setConversation(page,"ferry",{snapshot:null,history:null,media:[mixed,rows[0],...rows.slice(2)],
+    presented:{"doc/0":copy("# Document","text/markdown"),"doc/1":copy(code,"text/vnd.mermaid"),"doc/2":copy(drawing(true))}});
+  await media(page);
+  await page.getByTestId("media-row").first().click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const pager = viewer.locator(".page");
+  await pager.evaluate(node => {
+    const animate = node.animate.bind(node);
+    node.animate = (...args) => {
+      node.dataset.settles = String(Number(node.dataset.settles ?? 0) + 1);
+      return animate(...args);
+    };
+  });
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type:"touchStart"|"touchMove"|"touchEnd", ...xs:number[]) =>
+    cdp.send("Input.dispatchTouchEvent",{type,touchPoints:xs.map(x=>({x,y:310}))});
+  await expect(viewer.getByTestId("presented-document")).toBeVisible();
+  for (const n of [2,3]) {
+    if (n === 3) {
+      await expect(viewer.locator("[data-zoom] img")).toBeVisible();
+      await page.emulateMedia({ reducedMotion:"reduce" });
+    }
+    await touch("touchStart",310);
+    await touch("touchMove",150);
+    await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBeLessThan(-80);
+    await touch("touchEnd");
+    await expect(viewer.getByText(n+" of 3")).toBeVisible();
+    // Only the first swipe animates. The second uses reduced motion.
+    await expect(pager).toHaveAttribute("data-settles","1");
+    await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBe(0);
+  }
+  await viewer.getByTestId("choose-file").nth(1).click();
+  const picture = viewer.locator("[data-zoom] img");
+  await expect(picture).toBeVisible();
+  await touch("touchStart",175,235);
+  await touch("touchMove",90,320);
+  await touch("touchEnd");
+  await expect.poll(async () => (await picture.boundingBox())!.width).toBeGreaterThan(600);
+  await touch("touchStart",300);
+  await touch("touchMove",100);
+  await touch("touchEnd");
+  await expect(viewer.getByText("2 of 3")).toBeVisible();
+});
+
+test("Media dates older rows, expands the caption and returns focus through both screens", async ({page}) => {
+  await open(page);
+  const card = page.getByTestId("presentation-card");
+  await card.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(card).toBeFocused();
+  const day = new Date(2020,1,7);
+  const caption = "Full description ".repeat(18);
+  await setConversation(page,"ferry",{snapshot:null,history:null,media:[{...rows[0],caption,at:+day},...rows.slice(1)]});
+  await media(page);
+  const row = page.getByTestId("media-row").first();
+  await expect(row.locator("small")).toContainText(day.toLocaleString([], {month:"short",day:"numeric"}));
+  await row.press("Enter");
+  const title = page.getByTestId("presentation-viewer").locator("header b");
+  await title.click();
+  expect((await title.boundingBox())!.height).toBeGreaterThan(48);
+  await page.keyboard.press("Escape");
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("top-menu")).toBeFocused();
+});
+
+test("unreachable presentations distinguish the phone from the computer",async ({page})=>{
+  await open(page);
+  await setSessions(page,{...list(false),relay:{state:"waiting"}});
+  await page.getByTestId("presentation-card").click();
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer).toContainText("This phone is offline.");
+  for (const [state,reason] of [["looking","Looking for Studio"],["offline","Studio is offline"],["closed","doesn't let other machines"]] as const) {
+    await setSessions(page,{...list(false),machines:[machine(STUDIO,"Studio",{state,follows:"away",phonePresentations:true})]});
+    await expect(viewer).toContainText(reason);
+  }
+});
+
+test("deep Markdown opens as plain text",async ({page})=>{
+  await open(page,"modern","light",true,">".repeat(20000)+" bottom");
+  await media(page);
+  await page.getByTestId("media-row").nth(1).click();
+  await expect(page.getByTestId("presented-document").locator("pre")).toContainText("bottom");
+});
+
+test("local headings scroll and email links use the system opener",async ({page})=>{
+  await open(page,"modern","light",true,"[Mail](mailto:a@example.com) [Contents](#the-end)\n\n"+"Words.\n\n".repeat(100)+"# The End");
+  await media(page);
+  await page.getByTestId("media-row").nth(1).click();
+  const article = page.getByTestId("presented-document");
+  await article.getByText("Mail").click();
+  await expect.poll(async () => (await heard(page)).opened).toContain("mailto:a@example.com");
+  await article.getByText("Contents").click();
+  await expect(article.locator("h1")).toBeInViewport();
+});
+
+test("opening a row pauses pending previews and takes the next read", async ({page}) => {
+  await open(page);
+  await expect(page.getByTestId("presentation-card").locator("img")).toHaveCount(2);
+  const pictures = rows.map((row,i) => ({...row,id:"large"+i,files:[{...rows[0].files[0],size:2_000_000}]}));
+  await setConversation(page,"ferry",{snapshot:null,history:null,media:pictures,holdPreview:true,
+    presented:Object.fromEntries(pictures.map(row=>[row.id+"/0",copy(drawing(true))]))});
+  await media(page);
+  const reads = async () => (await heard(page)).calls.filter(c=>String(c.params.id).startsWith("large"));
+  await expect.poll(async () => (await reads()).length).toBe(1);
+  await page.getByTestId("media-row").nth(2).click();
+  await expect(page.getByTestId("presentation-viewer")).toBeVisible();
+  await page.evaluate(()=>window.dispatchEvent(new Event("release-preview")));
+  await expect(page.getByTestId("presentation-viewer").locator("img")).toBeVisible();
+  const calls = await reads();
+  expect(calls).toHaveLength(2);
+  expect(calls[0].params.preview).toBe(true);
+  expect(calls[1].params.id).toBe("large2");
+  expect(calls[1].params.preview).toBeUndefined();
+});
+
+test("HTML keeps its controls and reading position while files are rechecked", async ({page}) => {
+  const frame = await showPage(page, `<button onclick="this.textContent='Selected'">Select</button>
+    <img src="map.svg"><main style="height:3000px">Ferries</main>`);
+  const image = frame.locator("img");
+  await expect(image).toHaveJSProperty("naturalWidth", 300);
+  await frame.getByText("Select").click();
+  await expect(frame.getByText("Selected")).toBeVisible();
+  const original = await image.elementHandle();
+  await image.evaluate(() => scrollTo(0, 1234));
+  const reads = async () => (await heard(page)).calls.filter(c => c.params.path === "map.svg").length;
+  const before = await reads();
+  await setSessions(page, list(false));
+  await setSessions(page, list());
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(frame.getByText("Selected")).toHaveCount(1);
+  expect(await original!.evaluate(el => el.isConnected && scrollY)).toBe(1234);
+  await expect(page.getByText("Some files couldn’t be loaded.")).toHaveCount(0);
+});
+
+test("touch drags an HTML page with the viewer and reveals a still preview", async ({page,browserName}) => {
+  test.skip(browserName !== "chromium");
+  await open(page);
+  const pages = {...rows[4], files:[rows[4].files[0], {...rows[4].files[0],index:1,name:"other.html"}]};
+  await setConversation(page,"ferry",{snapshot:null,history:null,media:[pages,...rows.slice(0,4)],
+    presented:{"page/0":copy("<main>First timetable</main>","text/html"),
+      "page/1":copy("<main>Second timetable</main>","text/html")}});
+  await media(page);
+  const row = page.getByTestId("media-row").first();
+  await expect(row.getByTestId("page-preview")).toHaveText("First timetable");
+  await row.click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const frame = viewer.frameLocator("iframe").frameLocator("iframe");
+  await expect(frame.getByText("First timetable")).toBeVisible();
+  await viewer.getByTestId("choose-file").last().click();
+  await expect(frame.getByText("Second timetable")).toBeVisible();
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type:"touchStart"|"touchMove"|"touchEnd", ...xs:number[]) =>
+    cdp.send("Input.dispatchTouchEvent",{type,touchPoints:xs.map(x=>({x,y:310}))});
+  await touch("touchStart",60);
+  await touch("touchMove",170);
+  await expect.poll(async () => Math.round((await viewer.locator(".page").boundingBox())!.x)).toBe(110);
+  await expect(viewer.locator(".adjacent")).toHaveText("First timetable");
+  await expect(viewer.locator("iframe")).toHaveCount(1);
+  await touch("touchMove",260);
+  await expect.poll(async () => Math.round((await viewer.locator(".page").boundingBox())!.x)).toBe(200);
+  await touch("touchEnd");
+  await expect(frame.getByText("First timetable")).toBeVisible();
+  await expect(viewer.getByText("1 of 2")).toBeVisible();
+  await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBe(0);
+  for (const mode of ["none","touchstart","touchmove"]) {
+    await frame.locator("main").evaluate((el,mode) => {
+      el.style.height = "600px";
+      el.style.touchAction = mode === "none" ? "none" : "auto";
+      if (mode !== "none") el.addEventListener(mode,e=>e.preventDefault(),{passive:false,once:true});
+    },mode);
+    await touch("touchStart",300);
+    await touch("touchMove",100);
+    await touch("touchEnd");
+    await expect(viewer.getByText("1 of 2")).toBeVisible();
+  }
+  await touch("touchStart",175,235);
+  await touch("touchMove",90,320);
+  await touch("touchEnd");
+  const main = frame.locator("main");
+  await expect.poll(async () => (await main.boundingBox())!.width).toBeGreaterThan(600);
+  await touch("touchStart",300);
+  await touch("touchMove",100);
+  await touch("touchEnd");
+  await expect(viewer.getByText("1 of 2")).toBeVisible();
+  expect((await viewer.locator(".page").boundingBox())!.x).toBe(0);
+});
+
+test("the frame guard precedes abrupt comments, child documents and javascript frames", async ({page}) => {
+  const frame = await showPage(page,`<!--><script>window.early = typeof RTCPeerConnection</script>--><!doctype html>
+    <p>Ready</p><iframe srcdoc="<iframe srcdoc='nested'></iframe>"></iframe>
+    <script>onmessage=e=>document.title="ran";onload=()=>requestAnimationFrame(()=>document.querySelector("p").textContent="Loaded")</script>
+    <iframe src="javascript:parent.postMessage(typeof RTCPeerConnection,'*')"></iframe>`);
+  await expect(frame.getByText("Loaded")).toBeVisible();
+  expect(await frame.locator("p").evaluate(()=>Reflect.get(window,"early"))).toBe("undefined");
+  await expect(frame.frameLocator("iframe").first().frameLocator("iframe").getByText("nested")).toBeVisible();
+  expect(await frame.locator("p").evaluate(()=>document.title)).not.toBe("ran");
+  for (const child of page.frames().filter(f=>f.url()==="about:srcdoc")) {
+    expect(await child.evaluate(()=>typeof RTCPeerConnection)).toBe("undefined");
+  }
+});
+
+test("page links scroll locally and explain other destinations without leaving", async ({page}) => {
+  const frame = await showPage(page,`<a href="#section">Down</a>
+    <div style="height:1800px"></div><div id="section"><a href="#">Up</a>
+    <a href="other.html">Other</a><a href="https://invalid.example/">Web</a></div>`);
+  await frame.getByText("Down").click();
+  await expect(frame.getByText("Up")).toBeInViewport();
+  for (const name of ["Other","Web"]) {
+    await frame.getByText(name).click();
+    await expect(page.getByText("This link goes nowhere here.")).toBeVisible();
+  }
+  await frame.getByText("Up").click();
+  await expect(frame.getByText("Down")).toBeInViewport();
+});
+
+for (const count of [5,60]) test(`frame history methods are inert and closing skips ${count} fragment entries`, async ({page}) => {
+  const frame = await showPage(page,`<button onclick="for(let i=0;i<${count};i++) location.hash=i">Hashes</button>
+    <script>for(let i=0;i<20;i++) history.pushState(i,''); history.replaceState(1,'');
+    history.back(); history.go(-3); history.forward()</script>`);
+  await expect(frame.getByText("Hashes")).toBeVisible();
+  expect(await frame.locator("body").evaluate(()=>history.state)).toBeNull();
+  await frame.getByText("Hashes").click();
+  await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  await expect.poll(()=>page.evaluate(()=>history.state?.covers)).toBe(1);
+  await page.evaluate(()=>history.back());
+  await expect(page.getByTestId("media")).toHaveCount(0);
+  await expect(page.getByTestId("agent-text")).toBeVisible();
+});
+
+test("page scripts cannot capture asset replies through MessageEvent getters", async ({page}) => {
+  const frame = await showPage(page,`<!---><script>
+    const read=Object.getOwnPropertyDescriptor(MessageEvent.prototype,"data").get;
+    Object.defineProperty(MessageEvent.prototype,"data",{get(){
+      if(this.target instanceof MessagePort) document.title="stolen";
+      return read.call(this);
+    }});
+  </script>--><!doctype html><img src="map.svg">`);
+  await expect(frame.locator("img")).toHaveJSProperty("naturalWidth",300);
+  expect(await frame.locator("img").evaluate(()=>document.title)).not.toBe("stolen");
+});
+
+test("responsive images, posters and conditional imports load and unsupported CSS is reported", async ({page}) => {
+  const frame = await showPage(page,`<style>@import url("css/site.css") screen;</style>
+    <p>Imported</p><img srcset="map.svg 1x, map.svg 2x">
+    <picture><source srcset="map.svg"><img></picture><video poster="map.svg"></video>`);
+  await expect(frame.locator("p")).toHaveCSS("color","rgb(17, 34, 51)");
+  await expect(frame.locator("img").first()).toHaveJSProperty("naturalWidth",150);
+  await expect(frame.locator("picture img")).toHaveJSProperty("naturalWidth",300);
+  await expect(frame.locator("video")).toHaveAttribute("poster",/^data:image/);
+  await expect(page.getByText("Some files couldn’t be loaded.")).toHaveCount(0);
+  await frame.locator("p").evaluate(el=>el.setAttribute("style",'background-image:image-set("map.svg" 1x)'));
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+});
+
+test("style animation beside a local file does not interrupt smooth scrolling", async ({page}) => {
+  const frame = await showPage(page,`<img src="map.svg"><main style="height:5000px"></main>
+    <script>function animate(t){document.querySelector("main").style.opacity=0.5+0.4*Math.sin(t);requestAnimationFrame(animate)}animate(0)</script>`);
+  const img = frame.locator("img");
+  await expect(img).toHaveJSProperty("naturalWidth",300);
+  await img.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    scrollTo({top:3000,behavior:"smooth"}); resolve();
+  }))));
+  await expect.poll(()=>img.evaluate(()=>Math.round(scrollY))).toBe(3000);
+});
+
+test("the iPhone viewer waits for its native network policy", async ({page,browserName}) => {
+  test.skip(browserName !== "webkit");
+  await open(page);
+  await media(page);
+  await page.evaluate(()=>Object.defineProperty(window,"__TAURI_INTERNALS__",{value:{},configurable:true}));
+  await page.getByTestId("media-row").last().click();
+  await expect(page.getByText("Waiting for the web view’s network restrictions.")).toBeVisible();
+  expect(await page.getByTestId("presented-page").getAttribute("src")).toBeNull();
+  await page.evaluate(()=>{
+    window.__CHORD_PAGE_READY__ = false;
+    window.dispatchEvent(new Event("chord-page-ready"));
+  });
+  await expect(page.getByText("This page can’t be shown because network restrictions failed.")).toBeVisible();
+  expect(await page.getByTestId("presented-page").getAttribute("src")).toBeNull();
+  await page.evaluate(()=>{
+    Reflect.deleteProperty(window,"__TAURI_INTERNALS__");
+    window.__CHORD_PAGE_READY__ = true;
+    window.dispatchEvent(new Event("chord-page-ready"));
+  });
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").locator("main")).toBeVisible();
+});
+
+test("Trusted Types preserves page scripting and script-built child DOM", async ({page})=>{
+  const frame = await showPage(page,`<main></main><script>
+    document.querySelector("main").innerHTML = '<button onclick="this.textContent=42">Press</button>';
+    const script = document.createElement('script');
+    script.textContent = 'document.body.dataset.result=eval("6*7")';
+    document.body.append(script);
+  </script><iframe srcdoc="<body><script>document.body.innerHTML='nested'</script>"></iframe>`);
+  await expect(frame.locator("body")).toHaveAttribute("data-result","42");
+  await frame.getByText("Press").click();
+  await expect(frame.getByText("42")).toBeVisible();
+  await expect(frame.frameLocator("iframe").getByText("nested")).toBeVisible();
+});
+
+test("pages can handle links and switch hash routes without growing history", async ({page})=>{
+  const frame = await showPage(page,`<a href="other" onclick="this.textContent='Handled';return false">Own</a>
+    <a href="#/two">Two</a><p>One</p><script>onhashchange=()=>document.querySelector("p").textContent=location.hash</script>`);
+  const length = await page.evaluate(()=>history.length);
+  await frame.getByText("Own").click();
+  await expect(frame.getByText("Handled")).toBeVisible();
+  await frame.getByText("Two").click();
+  await expect(frame.locator("p")).toHaveText("#/two");
+  await expect(page.getByText("This link goes nowhere here.")).toHaveCount(0);
+  expect(await page.evaluate(()=>history.length)).toBe(length);
+});
+
+test("Android waits for proxy readiness before loading HTML", async ({page})=>{
+  await open(page);
+  await media(page);
+  await page.evaluate(()=>{
+    window.ChordSystem={pageScripts:true,proxyReady:false,insets:()=>"{}",bars:()=>{}};
+  });
+  await page.getByTestId("media-row").last().click();
+  await expect(page.getByText("Waiting for the web view’s network restrictions.")).toBeVisible();
+  expect(await page.getByTestId("presented-page").getAttribute("src")).toBeNull();
+  await page.evaluate(()=>{
+    window.ChordSystem!.proxyReady=true;
+    window.dispatchEvent(new Event("chord-page-ready"));
+  });
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").locator("main")).toBeVisible();
+});
+
+test("the dock keeps the answer and names what is away", async ({page}) => {
+  await page.setViewportSize({width:320,height:690});
+  const viewer = await tap(page,"light","away");
+  await page.evaluate(() => document.documentElement.style.setProperty("--text-size","135%"));
+  await drawTextSize(page);
+  const sheet = viewer.getByTestId("presentation-sheet");
+  const words = sheet.getByTestId("question-words");
+  await words.fill("Stack them");
+  await setSessions(page,{...list(false),relay:{state:"waiting"}});
+  await expect(sheet).toContainText("This phone is offline.");
+  for (const [state,follows,reason] of [
+    ["looking","away","Looking for Studio"],
+    ["offline","away","Studio is offline."],
+    ["closed","away","doesn't let other machines"],
+    ["online","connecting","is online but isn’t answering"],
+    ["app_update","away","This app is too old"],
+    ["online","update","Chord on Studio is too old"],
+  ] as const) {
+    await setSessions(page,{...list(false),machines:[machine(STUDIO,"Studio",{state,follows,phonePresentations:true})]});
+    await expect(sheet).toContainText(reason);
+    await expect(viewer).not.toContainText("asleep");
+    await expect(words).toHaveValue("Stack them");
+    await expect(sheet.getByTestId("question-send")).toBeInViewport();
+    await expect(viewer.getByRole("status").first()).toBeInViewport();
+  }
+  await setSessions(page,list());
+  await expect(viewer.locator("img")).toBeVisible();
+  await expect(sheet).not.toContainText("too old");
+  await expect(words).toHaveValue("Stack them");
+});
+
+test("swiping the file and pulling the sheet use independent touch gestures", async ({page,browserName}) => {
+  test.skip(browserName !== "chromium");
+  const viewer = await tap(page,"light","ask");
+  const handle = viewer.getByTestId("sheet-toggle");
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type:"touchStart"|"touchMove"|"touchEnd", x = 0, y = 0) =>
+    cdp.send("Input.dispatchTouchEvent",{type,touchPoints:type === "touchEnd" ? [] : [{x,y}]});
+  await touch("touchStart",300,180);
+  await touch("touchMove",110,180);
+  await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBeLessThan(-80);
+  await touch("touchEnd");
+  await expect(viewer.getByText("2 of 2")).toBeVisible();
+  for (const delta of [64,-64]) {
+    const box = (await handle.boundingBox())!;
+    await touch("touchStart",160,box.y+10);
+    await touch("touchMove",160,box.y+10+delta);
+    await touch("touchEnd");
+    await expect(handle).toHaveAttribute("aria-expanded",String(delta < 0));
+    await expect.poll(() => viewer.getByTestId("presentation-sheet").evaluate(el => el.getAnimations().length)).toBe(0);
+    await expect(viewer.getByText("2 of 2")).toBeVisible();
+  }
+});
+
+test("a plain reply keeps its draft while the computer and phone change state", async ({page}) => {
+  const viewer = await tap(page,"dark","plain");
+  const sheet = viewer.getByTestId("presentation-sheet");
+  const field = sheet.getByTestId("composer-field");
+  await field.fill("Make the row stand out");
+  await setSessions(page,list(false));
+  await expect(sheet).toContainText("Studio is asleep.");
+  await setSessions(page,{...list(false),relay:{state:"waiting"}});
+  await expect(sheet).toContainText("This phone is offline.");
+  await expect(sheet).not.toContainText("asleep");
+  await expect(field).toHaveValue("Make the row stand out");
+});
+
+async function finishedTap(page: Page, words: string, preview?: string, fail = false, terminal = false) {
+  const sessions = list();
+  sessions.sessions[0].terminal = terminal;
+  await installFakePhone(page, { sessions, mail:"waiting",
+    resolutions:[{ machine: STUDIO, token:"ferry", title:"Ferry timetable", project:"harbor-map", name:"Studio",
+      request:null, presentation:{ id:"two", closing:preview } }],
+    conversations:{ ferry:{ snapshot:relaySnapshot(false), mediaError:fail, presented:{"two/0":copy(drawing(false))},
+      history:{cut:false, presentations:fail ? [] : [rows[0]], items:[
+        {at:NOW-2000,event:{type:"turnStarted",messages:[]}},
+        {at:NOW-1000,model:"opus",event:text("words",words)}, {at:NOW,event:end()}
+      ]} } } });
+  await page.goto("/");
+  return page.getByTestId("presentation-viewer");
+}
+
+for (const preview of [undefined, "…Which?"]) test("finished notice restores full words with preview " + preview, async ({page}) => {
+  const words = "Beginning " + "時".repeat(3000) + " Which?";
+  const viewer = await finishedTap(page, words, preview);
+  await expect(viewer.locator(".closing")).toHaveText(words);
+});
+
+test("finished notice renders Markdown and folds to plain words", async ({page}) => {
+  const words = "Choose **two layouts** from [here](https://example.com).";
+  const viewer = await finishedTap(page, words, words);
+  await expect(viewer.locator(".closing strong")).toHaveText("two layouts");
+  const handle = viewer.getByTestId("sheet-toggle");
+  await handle.click();
+  await expect(handle).toHaveAccessibleName(/Answer.*Choose two layouts from here/);
+});
+
+test("finished notice does not ask again on reopening after a reply", async ({page}) => {
+  const viewer = await tap(page,"light","plain");
+  await viewer.getByTestId("composer-field").fill("Below");
+  await viewer.getByTestId("send").click();
+  await page.getByTestId("presentation-card").click();
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByTestId("presentation-sheet")).toHaveCount(0);
+});
+
+test("finished notice retires the sheet on a desktop reply or new turn", async ({page}) => {
+  const viewer = await tap(page,"light","plain");
+  await expect(viewer.getByTestId("presentation-sheet")).toBeVisible();
+  await tellEvent(page,{type:"message",message:"desk",state:"sent",error:null,text:"Answered at the desk",images:[]});
+  await expect(viewer.getByTestId("presentation-sheet")).toHaveCount(0);
+  await tellEvent(page,{type:"turnStarted",messages:["desk"]});
+  await expect(viewer.getByTestId("presentation-sheet")).toHaveCount(0);
+  await expect(viewer.getByTestId("stop")).toHaveCount(0);
+  await expect(viewer).toBeVisible();
+});
+
+test("finished notice in a terminal has a way back", async ({page}) => {
+  await finishedTap(page,closing,closing,false,true);
+  await expect(page.getByTestId("conversation-terminal")).toBeVisible();
+  await expect(page.getByTestId("back")).toBeVisible();
+});
+
+test("finished notice retries a failed card read in place", async ({page}) => {
+  const viewer = await finishedTap(page,closing,undefined,true);
+  const retry = viewer.getByText("Try again");
+  await expect(retry).toBeVisible();
+  await setConversation(page,"ferry",{snapshot:null,history:{cut:false,items:[],presentations:[rows[0]]},presented:{"two/0":copy(drawing(false))}});
+  await retry.click();
+  await expect(viewer.locator("img")).toBeVisible();
+});
+
+test("finished notice keeps Close clear at large text sizes", async ({page}) => {
+  await page.setViewportSize({width:320,height:690});
+  const viewer = await tap(page,"light","plain");
+  await page.evaluate(() => document.documentElement.style.setProperty("--text-size","135%"));
+  await drawTextSize(page);
+  const title = (await viewer.locator(".caption b").boundingBox())!;
+  const close = (await viewer.getByTestId("media-close").boundingBox())!;
+  expect(title.x).toBeGreaterThanOrEqual(close.x+close.width);
+  expect(title.x+title.width).toBeLessThanOrEqual((await viewer.getByText("1 of 2").boundingBox())!.x);
+});
+
+test("a question tap survives a partial list and preserves the earlier read mark", async ({page}) => {
+  const sessions = list();
+  Object.assign(sessions.sessions[0],{unread:true,lastTurn:NOW-5000});
+  const viewer = await tap(page,"light","ask",sessions);
+  const field = viewer.getByTestId("question-words");
+  await field.fill("Keep this");
+  expect((await heard(page)).calls.filter(c=>c.method==="sessions_held_read")).toHaveLength(0);
+  await setSessions(page,{...sessions,sessions:[]});
+  await setSessions(page,sessions);
+  await expect(field).toHaveValue("Keep this");
+  await setSessions(page,{...sessions,sessions:[]});
+  await expect(page.getByTestId("conversation-gone")).toBeVisible({timeout:10000});
+  await expect(viewer).toBeHidden();
+});
+
+test("the active question and its whole field fit above the keyboard at double text size", async ({page}) => {
+  await page.setViewportSize({width:320,height:568});
+  const viewer = await tap(page,"light","long");
+  await page.evaluate(() => document.documentElement.style.setProperty("--text-size","200%"));
+  await drawTextSize(page);
+  const field = viewer.getByTestId("question-words").first();
+  await field.fill("Stack them");
+  await moveInsets(page,{top:24,right:0,left:0,bottom:24,keyboard:260});
+  await expect(viewer.getByTestId("focused-question")).toHaveText("Which layout should I build?");
+  await expect(field).toBeInViewport({ratio:0.99});
+  await expect.poll(async () => field.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(308);
+});
+
+const pageShots = process.env.CHORD_PAGE_ASK_SHOTS;
+for (const width of [320,412]) for (const theme of pageShots ? ["light","dark"] : ["light"]) {
+  test(`notification opens HTML with a docked question at ${width} ${theme}`, async ({page,browserName})=>{
+    await page.setViewportSize({width,height:width === 320 ? 690 : 890});
+    // Playwright WebKit can tap but cannot inject a touch drag. Replay the
+    // touch sequence at the page's registered handlers in that engine.
+    if (browserName === "webkit") await page.addInitScript(()=>{
+      if (location.href !== "about:srcdoc") return;
+      const listen = window.addEventListener.bind(window);
+      window.addEventListener = function(type:string, handler:EventListenerOrEventListenerObject, options?:boolean|AddEventListenerOptions) {
+        if (type.startsWith("touch") && typeof handler === "function") {
+          listen("simulate-"+type, (event: Event) => {
+            const point = {screenX:(event as CustomEvent).detail,screenY:100};
+            handler({target:event.target,isTrusted:true,touches:type==="touchend"?[]:[point],changedTouches:[point]} as unknown as TouchEvent);
+          });
+        }
+        listen(type,handler,options);
+      } as typeof window.addEventListener;
+    });
+    const viewer = await tap(page,theme,"page");
+    const sheet = viewer.getByTestId("presentation-sheet");
+    const frame = viewer.frameLocator("iframe").frameLocator("iframe");
+    const main = frame.locator("main");
+    await expect(frame.getByText("Ferries to Vinga")).toBeVisible();
+    await expect(sheet).toContainText("Which layout should I build?");
+    await expect.poll(async()=>Math.round((await main.boundingBox())!.width)).toBe(width);
+    const box = (await viewer.getByTestId("presented-page").boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual((await sheet.boundingBox())!.y+1);
+    await expect(sheet.getByTestId("question-send")).toBeInViewport();
+    await expect(sheet.getByTestId("question-option").first()).not.toHaveAttribute("aria-disabled","true");
+    if (pageShots && browserName === "chromium") await page.screenshot({path:`${pageShots}/${width}-${theme}.png`,scale:"css"});
+    await main.evaluate(()=>scrollTo(0,100));
+    await expect.poll(()=>main.evaluate(()=>scrollY)).toBeGreaterThan(50);
+    const option = sheet.getByTestId("question-option").last();
+    await option.click();
+    await expect(option).toHaveAttribute("aria-checked","true");
+    const cdp = browserName === "chromium" ? await page.context().newCDPSession(page) : null;
+    async function touch(type:"touchStart"|"touchMove"|"touchEnd", x:number) {
+      if (cdp) await cdp.send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x,y:box.y+80}]});
+      else await main.evaluate((el,{type,x})=>el.dispatchEvent(new CustomEvent("simulate-"+type.toLowerCase(),{bubbles:true,detail:x})),{type,x});
+    }
+    await touch("touchStart",width-50);
+    await touch("touchMove",70);
+    await expect.poll(async()=> (await viewer.locator(".page").boundingBox())!.x).toBeLessThan(-80);
+    await touch("touchEnd",70);
+    await expect(viewer.getByText("2 of 2")).toBeVisible();
+    await expect(frame.getByText("Below the map")).toBeVisible();
+    await expect(option).toHaveAttribute("aria-checked","true");
+    await sheet.getByTestId("question-send").click();
+    await expect(viewer).toBeHidden();
+    expect((await heard(page)).mail.filter(m=>m.ask==="seal")).toMatchObject([
+      {answer:{request:"r",asked:"mark",instance:"boot",answers:[["Below the map"]]}},
+    ]);
+  });
+}

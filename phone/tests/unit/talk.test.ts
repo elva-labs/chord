@@ -1475,3 +1475,25 @@ test("an uncertain start answer checks the held question and never repeats it", 
     expect(fake.calls.filter(call => call.method === "integrated_answer")).toHaveLength(1);
   } finally { talk.close(); following.list = null; }
 });
+
+test("late history cannot replace a completed presentation refresh", async () => {
+  const fake = machine();
+  const part = { ids: ["a","b","c","d"], before:true, after:false, missing:false, shortened:false };
+  const rows = [{id:"latest",at:1,caption:null,files:[]}];
+  let release!: () => void;
+  let refresh!: () => void;
+  fake.answerCall("integrated_history", params => (params.part as {before?: string}).before
+    ? new Promise(done => { release = () => done({items:[],cut:false,presentations:[],part:{...part,ids:[],before:false}}); })
+    : {...HISTORY,part,earlierPresentations:true});
+  fake.answerCall("phone_presentations", () => new Promise(done => {refresh = () => done(rows);}));
+  const talk = new Talk(fake.phone,MACHINE,TOKEN);
+  await talk.open();
+  const earlier = talk.earlier();
+  await settle();
+  refresh();
+  await settle();
+  expect(talk.presentations).toEqual(rows);
+  release();
+  await earlier;
+  expect(talk.presentations).toEqual(rows);
+});

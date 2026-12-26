@@ -89,7 +89,7 @@ impl Delivery {
 #[serde(default)]
 pub struct Choices {
     on: bool,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<bool>,
     question: Option<bool>,
     permission: Option<bool>,
@@ -402,9 +402,9 @@ impl Cache {
                 .ok()
             });
             let now = client.phone_now();
-            let (body, project, harness) = match named {
-                Some(n) => (Some(n.body), n.project_name, n.harness),
-                None => (None, None, None),
+            let (body, project, harness, presentation) = match named {
+                Some(n) => (Some(n.body), n.project_name, n.harness, n.presentation),
+                None => (None, None, None, None),
             };
             let not_sent = body
                 .as_ref()
@@ -443,9 +443,24 @@ impl Cache {
                         open_label(held.epoch_keys()?, &self.account, &host, d.label.as_slice())
                             .ok()
                     });
+                    let presentation = presentation.filter(|p| {
+                        matches!(
+                            b.kind,
+                            NotificationKind::Question | NotificationKind::Finished
+                        ) && b.conversation.is_none()
+                            && p["id"].is_string()
+                    });
+                    let hidden = choices.text == Some(false);
+                    let private = hidden
+                        && matches!(
+                            b.kind,
+                            NotificationKind::Question | NotificationKind::Finished
+                        );
                     out.details = Some(serde_json::json!({
-                        "kind": b.kind, "title": b.title, "text": b.text.filter(|_|choices.text!=Some(false)),
-                        "project":project,"harness":harness,"name": name, "remaining": expires-now
+                        "kind": b.kind, "title": (!private).then_some(&b.title), "text": b.text.filter(|_| !hidden),
+                        "about": presentation.as_ref().filter(|_| !hidden).map(|p| &p["about"]),
+                        "hidden": hidden,
+                        "harness": harness, "name": (!private).then_some(&name), "project": (!private).then_some(&project), "remaining": expires-now
                     }));
                     // The desktop can also show the request in its starter's
                     // dock. The phone answers it in the asking session.
@@ -453,10 +468,14 @@ impl Cache {
                         NotificationKind::Permission | NotificationKind::Question => b.session,
                         _ => b.conversation.unwrap_or(b.session),
                     };
-                    out.destination = Some(serde_json::json!({
+                    let mut destination = serde_json::json!({
                         "machine": host, "token": token,
-                        "project":project,"harness":harness,"request": b.request, "title": b.title, "name": name
-                    }));
+                        "harness":harness,"request": b.request, "title": b.title, "name": name, "project": project
+                    });
+                    if let Some(shown) = presentation {
+                        destination["presentation"] = shown;
+                    }
+                    out.destination = Some(destination);
                 }
             }
             self.events.insert(id, event);

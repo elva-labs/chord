@@ -150,6 +150,7 @@ mod notifications;
 mod one_at_a_time;
 pub mod page_files;
 pub mod plugins;
+mod presentations;
 mod process_tree;
 pub mod processes;
 pub mod project;

@@ -13,7 +13,7 @@ export type Route =
   | { screen: "new" }
   | { screen: "settings" }
   | { screen: "notifications" }
-  | { screen: "session"; first?: { id: string; text: string }; notice?:import("./notifications.svelte").Destination; machine: string; token: string; /** The message it opens at. */ unsent?: string }
+  | { screen: "session"; viewerClosed?: boolean; first?: { id: string; text: string }; notice?:import("./notifications.svelte").Destination; machine: string; token: string; /** The message it opens at. */ unsent?: string }
   /** The camera, pushed over Welcome. */
   | { screen: "scan" }
   /** The typed pairing code, pushed over Welcome or in place of Scan. */
@@ -70,7 +70,7 @@ export function back() {
 
 /** What covers the screen on top, the last over the others, each put away
     by its `close`. */
-let covers: { close: () => void; pushed: boolean }[] = [];
+let covers: { close: () => void; pushed: boolean; length: number }[] = [];
 /** The entry of a cover put away by the page is being left: the history
     goes back on its own time. Another put away meanwhile is `owed`. */
 let leaving = false;
@@ -83,13 +83,14 @@ function pushCovers() {
     if (cover.pushed) return;
     cover.pushed = true;
     history.pushState({ depth: route.stack.length - 1, covers: i + 1 }, "");
+    cover.length = history.length;
   });
 }
 
 /** Covers the screen on top, so the system's back calls `close` instead
     of leaving the screen. The returned function says the cover is gone. */
-export function covered(close: () => void): () => void {
-  const mine = { close, pushed: false };
+export function covered(close: () => void, embedded = false): () => void {
+  const mine = { close, pushed: false, length: 0 };
   covers.push(mine);
   pushCovers();
   return () => {
@@ -100,8 +101,21 @@ export function covered(close: () => void): () => void {
       owed += 1;
       return;
     }
+    // Chromium caps joint history at 50. Once full, length no longer
+    // tells us how many entries the frame displaced. Rebuild the stack
+    // instead of waiting for a popstate that might never arrive.
+    if (embedded && history.length === 50) {
+      history.replaceState({ depth: 0 }, "");
+      for (let depth = 1; depth < route.stack.length; depth++) history.pushState({ depth }, "");
+      for (const cover of covers) cover.pushed = false;
+      pushCovers();
+      return;
+    }
     leaving = true;
-    history.back();
+    // Fragment changes in an embedded document share the joint history.
+    const extra = history.length - mine.length;
+    if (embedded && extra > 0 && history.state?.covers === covers.length + 1) history.go(-1 - extra);
+    else history.back();
   };
 }
 

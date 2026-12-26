@@ -29,6 +29,7 @@
  */
 
 import { core, type AnyhowFile } from "$lib/core";
+import { withPagePrelude } from "$lib/pagePrelude";
 import { WATCH_BLOCKS } from "$lib/pageFit";
 
 /** What a frame is answered with in place of a document the app no
@@ -164,14 +165,9 @@ function prelude(base: string | null, anyhow: Anyhow | null): string {
   );
 }
 
-/** The doctype and anything before it, which must stay first for the page
-    to be laid out as it asks. */
-const LEAD = /^(?:﻿)?\s*(?:<!--[\s\S]*?-->\s*)*<!doctype[^>]*>/i;
-
 /** The page with the prelude put in front of it, after its doctype. */
 export function pageDocument(html: string, base: string | null, anyhow: Anyhow | null = null): string {
-  const lead = LEAD.exec(html)?.[0] ?? "";
-  return lead + prelude(base, anyhow) + html.slice(lead.length);
+  return withPagePrelude(html, prelude(base, anyhow));
 }
 
 /** The outer frame's document: the policy, and the page in a frame of its

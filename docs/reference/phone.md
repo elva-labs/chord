@@ -78,7 +78,8 @@ shows its own sessions and an unpaired phone shows the pairing screen.
 
 The demo runs offline on Android and iPhone. **Sample computer** has five
 sessions across two projects. Tap **+** to start another with a prepared
-reply. Answer the question in **Add a dark theme**,
+reply. Open the two backgrounds in **Add a dark theme**, swipe between
+them and close the viewer to answer the question. You can also
 allow or refuse the request in **Update the packages**, or stop the work
 in **Make the start page faster**. Replies are prepared. No agent reads
 the messages. Words and attached images stay on the phone. The demo
@@ -185,6 +186,54 @@ through a lock. Signing out, removal or a different account clears it.
 
 ## Privacy
 
+Android WebView and iPhone WKWebView run a presented page’s inline
+scripts in a sandboxed frame with an opaque origin. The page can see
+what you type or tap inside it. It can use that input to choose which
+images, stylesheets or fonts to request from its folder on the computer.
+
+On Android scripts run immediately on supported devices. They can
+send information out in DNS lookups, including what you type and
+the contents of files the page can read. Keep sensitive information
+out of presented pages and their folders. With scripts off, Chord
+removes link elements that can request lookups and connections before
+the browser displays the page.
+
+The phone serves a fixed enclosing document at a private address. Its
+content security policy applies to the page inside it. This lets the page
+run inline code without enabling inline scripts in the app. The policy
+allows inline styles and local data and blob URLs for images, fonts and
+media. It blocks remote images and styles, fetch requests, WebSockets,
+workers, remote frames and form submissions. The enclosing policy also
+blocks the page from navigating itself to another site. Some browsers
+show an error in the frame after such an attempt. The sandbox blocks
+popups and access to the app’s document, cookies and storage. Chord
+disables history methods in subframes.
+Changes to a page’s address fragment can still add history entries.
+
+On Android the app installs its command and device credentials only in
+the main window. An opaque frame’s messages have a remote sender address
+and cannot call local commands. Keeping the command credential out of
+frames also protects pending channel replies, which can be fetched
+without the usual command permission check. WebViews without support for
+sender identification, document start scripts or proxy overrides show
+static HTML only.
+On iPhone the command credential is installed only in the main window.
+The system message handlers check the sending frame. Its request address
+alone cannot establish that a message came from the app.
+
+Chord removes WebRTC connection constructors when subframe documents
+start. Android skips that step for a frame’s initial empty document.
+Chord uses Trusted Types to prevent a JavaScript URL from running
+code there. The page itself can still create HTML and scripts.
+
+On Android the web view blocks network loads. Before running a page,
+Chord waits for a proxy override that directs connections to an unused
+local port, including connections to localhost, loopback and link-local
+addresses. Explicit DNS prefetch requests can still reach the resolver.
+On iPhone the release app waits for WebKit to install a rule blocking
+HTTP and HTTPS. If compilation fails twice the viewer reports that
+it cannot show the page.
+
 On Android, Chord encrypts its device secrets in app-private storage with a
 key held by Android Keystore. That key cannot be moved to another phone. Cloud
 backup and phone-to-phone transfer of app data are disabled. The app asks
@@ -205,10 +254,10 @@ closed. An interrupted launch without a marker repeats the wipe.
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
 Drafts, untaken messages with their attachments, and answers the computer
-has not used yet are sealed in app-private storage excluded from backup. Read conversations and cached
-pictures have separate envelopes, and so has what Settings shows: the
-account's display name, login and picture, computer and phone names, and
-notification choices. Each envelope is bound to the account and its
+has not used yet are sealed in app-private storage excluded from backup.
+Read conversations, cached pictures and saved presentations have separate
+envelopes. Another holds the account’s display name, login and picture,
+computer and phone names, and notification choices. Each envelope is bound to the account and its
 purpose. All use the same independent random key in the phone's
 keychain. The app deletes that key before clearing the files on
 sign-out, device removal or removal of the screen lock.
@@ -1234,6 +1283,214 @@ The phone caches up to 32 thumbnails and full images together, within
 the computer to return. [Privacy](#privacy) describes how the app protects
 and clears these copies.
 
+## Presented files
+
+When an agent presents files, a card in the conversation shows up to two
+previews, the caption and the kind or count. Tap it to open the files.
+Use **Media** in the conversation’s menu to see the latest presentations
+first. A row from another day includes the date. An older computer needs
+an update to show Media.
+
+The phone keeps up to 64 previews in memory per open conversation,
+totalling at most 6 MiB of base64 data. Opening a file pauses preview
+requests until the viewer closes. A preview already in memory can appear
+while the full file loads.
+
+A card replaces a successful call to Chord’s `present` tool only when the
+caption and ordered file names match a presentation. For repeated matches, the
+phone uses the call times and order. Other steps stay in the conversation.
+Media can include presentations outside the conversation the phone has read.
+
+A [notification](#phone-notifications) about a presentation opens the
+viewer directly. The question sits below the file. Nothing is selected
+until you choose an answer. You can also write your own answer where the
+question allows it. Scroll inside the question to see more choices or
+questions. Pull the handle down or press **Collapse answer** to leave one
+line. Pull up or press **Answer** to expand it. The handle also takes the
+up and down arrow keys.
+
+**Send** and **Skip** return to the end of the conversation. Closing the
+viewer leaves the question open. Tap the card to answer beside the file
+again. A question answered elsewhere disappears when the phone catches
+up. The viewer stays open. For a finished turn the sheet shows the
+agent’s closing words and a message field. The reply goes through the
+same outbox as a message written in the conversation. The sheet closes
+when someone replies or another turn starts. Opening the card again
+then shows just the file.
+
+While you type, the first line of the question stays above the field.
+A failed read of the card offers **Try again** in the viewer. A session
+missing from the connected computer’s list has five seconds to return.
+After that, the conversation says the session is gone. A session now
+running in a terminal points you to the desktop.
+
+When the computer is unreachable, the viewer opens a saved copy if
+there is one. The sheet says whether the phone is offline, the computer
+is asleep or the connection needs attention. You can still answer a
+question on screen under the [usual rules for answers](#answers-during-reconnection).
+A secret answer needs a connection to the computer.
+
+Swipe sideways or use the dots to change files. Press a long caption
+to read it in full. Pinch an image or diagram to zoom and drag to move
+around. Tap an image or diagram in a document to open it the same way.
+Back returns to the reading position. Close or go back to return to the conversation
+or the Media list. A line identifies a file that has changed since the
+agent presented it.
+
+The phone shows very deeply nested Markdown and documents over 524,288
+text units (UTF-16) as plain text. Links to headings scroll within the
+document. Web and email links open in the phone’s browser and mail app.
+The phone draws Mermaid diagrams on their
+own and inside Markdown. The diagram renderer runs in a sandbox without
+network access and returns an image. The phone never fetches a document’s
+web images. For a relative image the phone shows the image’s description
+until the computer supplies the file or a saved copy opens. The description
+stays if the computer refuses the image and there is no saved copy.
+
+HTML pages open at the phone’s width. Wider pages shrink to fit and
+short, wide pages sit near the middle of the viewer. Pinch around the
+part you want to see, then drag to pan. At the fitted size a sideways
+swipe outside controls and horizontally scrolling areas changes files.
+A page can reserve a drag for its own controls and handle its own
+links. Section links scroll within the page. A fragment can also
+switch views without adding a Back step. Other unhandled links show
+a message and leave the page open.
+Turning the phone fits the page again. A swipe moves the page with
+your finger. Cards, Media and the next page visible during a swipe
+use a short excerpt when available, without running another page.
+
+The phone asks the computer for local images, stylesheets and fonts as
+they are needed, including those named by a stylesheet or added by a
+script. The page stays visible during loading. Reconnecting checks
+these files without restarting an unchanged page. Missing resources stay
+blank and a line below the page says when something could not load.
+
+Pages use the browser’s own layout, SVG, canvas and event handling.
+External scripts do not load. Closing the viewer removes the frame.
+A loop or excessive memory use can freeze or stop the app. Force quit
+it if necessary. The phone remembers the last running page’s presentation
+identifier and file number while the viewer is visible. Hiding or
+closing the viewer clears that record. Returning to the page restores
+it. If the app stops while the record is present, the same page opens
+with scripts off. Choose **Run scripts** to
+try again. With scripts off the page shows only static markup, without
+folder files or the viewer’s zoom gestures. [Privacy](#privacy) describes
+what scripts can access.
+
+For video, sound, PDF and other unsupported files the card says
+**Open on the computer**.
+
+The phone keeps up to 32 opened files, including images in Markdown
+and each file loaded by a page.
+The limit is 24 MiB after base64 encoding and before sealing. Opening a
+saved file shows it immediately and checks for changes when connected.
+The phone checks a document before asking the computer for its images.
+The phone groups writes to the sealed file. A document or page and its
+resources occupy at most 16 slots together. The phone keeps the document
+or page ahead of its resources when making room. A saved page can open
+with missing files after eviction. Otherwise the least recently opened file
+goes first.
+Looking at previews leaves this order alone. If the computer is asleep,
+a file without a saved copy opens when the computer returns.
+[Privacy](#privacy) describes how these copies are protected and removed.
+
+### How the computer supplies presentations
+
+A computer advertising `phonePresentations` keeps the latest 128 calls to
+`present` and up to 128 distinct Media rows for each session token.
+The computer starts recording calls when it supports this capability.
+Calls kept only in a desktop window are absent. The account stores
+neither these records nor the files. Replies travel over the same
+end-to-end encrypted connection as pictures in messages.
+
+Cards stay on the computer that recorded them. Moving a session to
+another machine leaves its earlier cards behind. Permanently removing
+a session from this computer removes its journal along with its notes.
+When a window first reports its sessions, the computer sweeps journals
+unused for 30 days that belong to neither a reported nor a saved session.
+A damaged journal starts afresh. Journal failures leave desktop presenting
+and conversation history available.
+
+A paired phone requests descriptions by including `heldToken` and
+`can: ["phonePresentations"]` in `integrated_history`. The reply includes
+`presentations` in call order. Each call has a stable `id`, a nullable
+`caption` of up to 512 characters, `at` in Unix milliseconds and `files`
+in presentation order. Each file has its zero-based `index`, base `name`,
+`size` in bytes at presentation and `kind`. The kinds are `image`,
+`document` for Markdown, `diagram` for Mermaid, `page` for HTML and
+`unsupported` for files such as PDFs that need the computer. These
+descriptions contain no file locations. Raw tool steps in history and
+live events keep their inputs, which can include paths.
+
+A history part repeats up to 32 KiB of the latest descriptions so that
+the conversation has room in the reply. Join them by id. When
+`earlierPresentations` is true, `phone_presentations` with `token` and
+`history` set to true returns all retained calls in order. With just
+`token` it returns the [Media list](layout.md) newest first. The latest
+call for each set of files wins regardless of order. Files known to be
+gone with no kept copy drop out, leaving the other indices unchanged.
+Empty rows drop out too.
+
+`phone_presented_file` takes `token`, `id`, `index` and a byte `offset`
+starting at zero. To load an image for a Markdown document or HTML page,
+use the same `index` and include the image's decoded relative `path`.
+The image must be in the same folder or a subfolder. Only HTML pages
+can also load stylesheets and fonts this way.
+
+For an image preview the phone requests offset zero with `preview: true`
+and omits `path` and `knownDigest`. The computer returns a single JPEG
+part up to 320 pixels on its longest side. It decodes PNG, JPEG, GIF and
+WebP within a 24 million pixel limit and the conversation picture
+decoder’s memory limits. The request waits up to three seconds for the
+decoder. A worker still finishing holds the single preview slot until
+it exits. Other image formats can still open in the viewer.
+
+The computer applies the desktop page rules without **Load anyhow**.
+It refuses percent escapes, hidden names, absolute paths, parent steps,
+symlinks anywhere on the path and anything other than a regular file.
+It checks the paired phone, the held conversation and its presentation
+on every part. A terminal or a chat cannot supply files. Windows name
+restrictions apply only on Windows. Alternate spellings work when the
+file system resolves them to the same file in that folder without
+following links.
+
+Opening an earlier presentation reads the file as it is now. When the
+original is gone, all cards for that path use its newest kept copy.
+Each reply gives `mime`, the starting byte `start`, the current version's
+byte count `total` and `changed`. For a presented file, `changed` compares
+the contents with the version presented. A matching kept copy counts
+as unchanged. When the original digest is unavailable, the computer
+compares size and modification time. For a resource loaded by a document or
+page, the computer checks whether its modification time is later than
+the presentation or the time the copy was kept.
+Rebuilding identical contents can mark a resource as changed, and a
+build that preserves timestamps can hide an edit from this flag.
+
+The first reply includes `digest`, the SHA-256 of the entire file encoded
+as URL-safe base64 without padding. A phone can open its saved copy and
+send that copy's digest as `knownDigest` at offset zero. A match returns
+`unchanged: true` without `data` and ends the read. Both `changed` and
+`unchanged` can be true when the phone already has the edited version.
+
+Otherwise each part carries base64 `data`. Ask for the next byte after
+the decoded data on the same connection. All parts come from the version
+read at offset zero, even when the file is edited between parts. Parts
+hold at most 24 KiB before encoding so they match the 32 KiB parts used
+for pictures. Conversation traffic goes first. A connection can have two
+requests in progress and one unfinished file. Starting at offset zero
+replaces that connection's unfinished file. The computer reserves up to
+four slots per device, dropping the least recently used unfinished file
+first. Closing a connection or leaving a transfer idle for 30 seconds
+releases its buffered bytes.
+
+The desktop limits apply to keep memory and disk reads bounded. Each file
+can hold up to 8 MiB. Each Markdown document or HTML page can load up
+to 64 additional files totalling 16 MiB. The allowance follows the
+presentation across connections and starts over on each read of the
+document or page at offset zero, including a cache hit.
+The computer counts each resource name once at its current size,
+including on a cache check. Removing a resource frees its space and slot.
+
 ## Composer controls
 
 The composer stays inside the conversation card. Its paperclip picks images;
@@ -1335,9 +1592,17 @@ the same alerts remain or the account cannot be reached.
 
 Chord fetches and decrypts the details
 on the phone. The lock screen shows only “A session needs you”.
-Open takes you through App lock to the conversation. For a permission
-or question, it opens the session that asked, even when another session
-started it. A tap does not answer a request or mark it read. The machine
+On an unlocked Android phone an alert can say “Claude asks about
+2 mockups” with the question underneath. Turn off **Show details while
+unlocked** to show only who asks. Finished turns then say “Finished”.
+Neither alert shows the session title, project or computer with details off.
+
+Open takes you through App lock to the [viewer](#presented-files) for
+a presentation, or to the conversation for other alerts. Phones and
+computers without this feature open the conversation. A permission or
+question opens the session that asked, even when another session started
+it. A notice already retired by the account opens the list with an
+expiry message. A tap does not answer a request or mark it read. The machine
 must still have the request open to accept an answer.
 
 While App lock is open and the conversation is in front and connected,
@@ -1430,7 +1695,6 @@ checks the switch when it creates an event and again before sending it.
 A server signed in to be opened sends notifications by default. When it
 shares a home directory with the desktop app, it follows the desktop’s
 saved sharing choice for that account.
-Project and agent names travel inside the sealed notification.
 
 The host creates an event only when the account service offers notifications
 and a phone wants the event. Computer input
@@ -1464,6 +1728,24 @@ A message from a phone that the host refuses or drops makes an event for the
 account's phones whose choices take the machine and the project. It names the
 message by its id, with the session and why it was not sent. Only the phone
 that sent the message shows it. Input at the computer does not hold it back.
+
+For a question in the main conversation the computer checks the latest
+presentation in the session at the time of the request. It must belong
+to the current turn and come after the person’s last message or answer.
+There is no time limit within that turn. The same rule applies when an
+integrated turn finishes successfully. A question still waiting for an
+answer keeps its own notice. Permissions, starts and
+review rounds always open the conversation.
+
+The sealed event includes the project and agent names. An optional
+presentation in the same event names the call by id. The names take
+priority when space is short.
+It includes the kind and count, and room permitting, the card and the
+marked question or closing words. A shortened copy starts with an ellipsis
+and keeps the end of the message. The phone shows the full words from
+the conversation when available. It gets the files separately.
+A question too large to fit comes from the live session when connected.
+The phone never offers a partial set of choices.
 
 The host seals the session title, the kind of event, the machine and project
 ids and the destination under the account's newest key. A request can include

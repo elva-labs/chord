@@ -55,6 +55,7 @@
     answers: RequestAnswers;
     /** What stands beside the line that says who asks. */
     aside?: Snippet;
+    questionNote?: string;
     /** Drawn for a thumb: the whole command and change stand open and
         scroll in the card, a pick waits for Send, what each answer on
         screen keeps is said, and the words of a deny have a way back. */
@@ -77,6 +78,7 @@
     id,
     answers,
     aside,
+    questionNote,
     touch = false,
     place: runsIn = null,
     onAnswered,
@@ -802,7 +804,10 @@
   {@const questions = asked.questions}
   {#snippet questionLine()}{@render asking(asked.parent)} asks{/snippet}
   {#snippet questionRestarted()}<span data-testid="ask-restarted">{restarted(asked)}</span>{/snippet}
-  {#snippet questionAnswers()}<AskChoices choices={replies(questions)} armed={takes(request)} />{/snippet}
+  {#snippet questionAnswers()}
+    {#if questionNote}<p class="question-note">{questionNote}</p>{/if}
+    <AskChoices choices={replies(questions)} armed={takes(request)} />
+  {/snippet}
   <AskCard
     bind:element
     role="group"
@@ -1197,6 +1202,8 @@
     flex: 1;
     min-width: 180px;
   }
+
+  .question-note { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); }
 
   .asked {
     container-type: inline-size;

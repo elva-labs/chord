@@ -166,6 +166,7 @@ pub struct Core {
     pub(crate) phone_choices: Mutex<crate::conduct_questions::Receipts>,
     pub(crate) clones: crate::cloning::Jobs,
     pub(crate) clone_keys: crate::cloning::Offers,
+    pub(crate) presentations: crate::presentations::Transfers,
     pub(crate) pictures: crate::history_picture::Transfers,
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
@@ -799,6 +800,7 @@ impl Core {
             move_gate: Default::default(),
             clones: crate::cloning::Jobs::recover(home.as_deref()),
             clone_keys: Default::default(),
+            presentations: Default::default(),
             pictures: Default::default(),
             phone_starts: phone::Starts::new(daemon),
             phone_choices: Mutex::default(),
@@ -5531,6 +5533,9 @@ impl Core {
     pub fn sessions_held_here(&self, rows: Vec<crate::sessions_held::HeldRow>) {
         self.notifications_hear(&rows);
         let first = !self.sessions_held.window_tells();
+        if first {
+            crate::presentations::sweep(self, &rows);
+        }
         self.sessions_held.window(rows);
         self.tell_sessions_held();
         if let Some(mailbox) = self.mailbox.get().filter(|_| first) {
@@ -6413,7 +6418,9 @@ impl Core {
 
     /// Lets go of the notes of these sessions.
     pub fn notes_forget(&self, tokens: &[String]) -> Result<(), String> {
-        crate::notes::forget(self.notes_home()?, tokens)
+        let home = self.notes_home()?;
+        crate::presentations::forget(home, tokens);
+        crate::notes::forget(home, tokens)
     }
 
     pub fn usage_tokens(&self) -> Result<std::collections::BTreeMap<String, String>, String> {
@@ -6471,7 +6478,9 @@ impl Core {
         project: &Path,
     ) -> Result<Vec<Option<String>>, String> {
         let home = self.home.as_deref().ok_or("no home directory")?;
-        crate::media_copies::keep(home, files, project, home_directory().as_deref())
+        let copies = crate::media_copies::keep(home, files, project, home_directory().as_deref())?;
+        crate::presentations::kept(self, home, project, files, &copies);
+        Ok(copies)
     }
 
     /// Removes kept copies whose rows are gone.
@@ -7928,6 +7937,7 @@ pub(crate) mod tests {
             reviewer_keys: crate::reviewer::services::Keys::new(None),
             clones: Default::default(),
             clone_keys: Default::default(),
+            presentations: Default::default(),
             pictures: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),

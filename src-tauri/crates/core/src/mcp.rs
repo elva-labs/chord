@@ -2321,15 +2321,13 @@ fn present_call(
         .filter(|caption| !caption.is_empty())
         .map(str::to_string);
     let count = files.len();
-    show::append(
-        home,
-        &Request::Present(PresentRequest {
-            files,
-            caption,
-            cwd: cwd.to_string_lossy().to_string(),
-            session: session.map(str::to_string),
-        }),
-    )?;
+    let request = PresentRequest {
+        files,
+        caption,
+        cwd: cwd.to_string_lossy().to_string(),
+        session: session.map(str::to_string),
+    };
+    crate::presentations::present(home, &request)?;
     let noun = if count == 1 { "file" } else { "files" };
     Ok(json!({ "content": [{ "type": "text", "text": format!("Presented {count} {noun}.") }] }))
 }

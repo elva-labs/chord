@@ -232,7 +232,9 @@ fn rotation_replacement_rolls_back_together_and_survives_restart_before_send() {
     configure(&host);
     let account = host.account.lock().unwrap().clone().unwrap();
     let keys = account.keys.next();
-    host.wait(ask("one")).unwrap();
+    let mut wait = ask("one");
+    wait.presentation = Some(serde_json::json!({"id":"drawing","about":"an image"}));
+    host.wait(wait.clone()).unwrap();
     let take = |host: &Host, at, keys: &EpochKeys| {
         host.transaction(|tx| reserve(tx, account.account, account.host, at, Some(keys)))
     };
@@ -260,6 +262,20 @@ fn rotation_replacement_rolls_back_together_and_survives_restart_before_send() {
         panic!()
     };
     assert_ne!(first.id, new.id);
+    let reopened = crate::account_crypto::envelope::open_named(
+        &keys,
+        &account.account,
+        &new.id,
+        &account.host,
+        new.sealed.as_slice(),
+    )
+    .unwrap();
+    assert_eq!(reopened.project_name.as_deref(), Some("project"));
+    assert_eq!(
+        reopened.harness.as_deref(),
+        Some(wait.session.harness.as_str())
+    );
+    assert_eq!(reopened.presentation, wait.presentation);
     let created: i64 = host
         .db
         .lock()

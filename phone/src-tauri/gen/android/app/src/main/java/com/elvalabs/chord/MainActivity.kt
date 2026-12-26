@@ -12,6 +12,11 @@ import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.util.UUID
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -147,7 +152,48 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     page = webView
-    webView.addJavascriptInterface(ChordSystem(), "ChordSystem")
+    val proxySupported = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+    val ready = java.util.concurrent.atomic.AtomicBoolean(BuildConfig.DEBUG && BuildConfig.LIVE_DEV_SERVER)
+    if (!ready.get()) {
+      webView.settings.blockNetworkLoads = true
+      // Speculative connects can bypass blockNetworkLoads. A proxy keeps
+      // those local, though explicit DNS prefetch can still reach a resolver.
+      if (proxySupported) {
+        val proxy = ProxyConfig.Builder().addProxyRule("127.0.0.1:1").removeImplicitRules().build()
+        ProxyController.getInstance().setProxyOverride(proxy, mainExecutor) {
+          ready.set(true)
+          webView.evaluateJavascript("window.dispatchEvent(new Event('chord-page-ready'))", null)
+        }
+      }
+    }
+    // Java interfaces are visible in every frame. Only the main
+    // document receives the capability to call this WebView's interface.
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+      val key = UUID.randomUUID().toString()
+      webView.addJavascriptInterface(Device(key, ready), "ChordDevice")
+      WebViewCompat.addDocumentStartJavaScript(webView, """
+        if (window === window.top) (() => {
+          const key = "$key";
+          const call = (method, arg = "") => window.ChordDevice.call(key, method, String(arg));
+          window.ChordSystem = {
+            pageScripts: $proxySupported,
+            get proxyReady() { return call("proxyReady") === "true"; },
+            pendingNotice: () => call("pendingNotice"),
+            consumedNotice: id => call("consumedNotice", id),
+            noticeState: () => call("noticeState"),
+            retryNotices: () => call("retryNotices"),
+            allowNotices: () => call("allowNotices"),
+            noticeSettings: kind => call("noticeSettings", kind),
+            insets: () => call("insets"),
+            bars: dark => call("bars", dark)
+          };
+        })();
+      """.trimIndent(), setOf("*"))
+    } else {
+      // The viewer uses an empty sandbox on these WebViews.
+      webView.addJavascriptInterface(ChordSystem(), "ChordSystem")
+    }
     ViewCompat.setOnApplyWindowInsetsListener(webView) { view, windowInsets ->
       val covered = windowInsets.getInsets(
         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -163,6 +209,27 @@ class MainActivity : TauriActivity() {
       windowInsets
     }
     ViewCompat.requestApplyInsets(webView)
+  }
+
+  private inner class Device(private val key: String, private val ready: java.util.concurrent.atomic.AtomicBoolean) {
+    private val system = ChordSystem()
+
+    @JavascriptInterface
+    fun call(proof: String?, method: String?, argument: String?): String? {
+      if (proof != key || argument == null) return null
+      when (method) {
+        "proxyReady" -> return ready.get().toString()
+        "pendingNotice" -> return system.pendingNotice()
+        "consumedNotice" -> system.consumedNotice(argument)
+        "noticeState" -> return system.noticeState()
+        "retryNotices" -> system.retryNotices()
+        "allowNotices" -> system.allowNotices()
+        "noticeSettings" -> system.noticeSettings(argument)
+        "insets" -> return system.insets()
+        "bars" -> system.bars(argument == "true")
+      }
+      return null
+    }
   }
 
   private inner class ChordSystem {

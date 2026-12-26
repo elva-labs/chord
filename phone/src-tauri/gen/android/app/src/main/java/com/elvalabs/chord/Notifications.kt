@@ -33,13 +33,17 @@ internal fun noticeChannel(kind: String?) = kind?.takeIf { it in channels } ?: "
 internal fun importance(id: String) =
     if (id == "checking") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT
 
-internal fun noticeTitle(kind: String, harness: String?, place: String): String {
+internal fun noticeTitle(kind: String, harness: String?, place: String, about: String? = null, hidden: Boolean = false): String {
     val agent = when (harness) {
         "claude-code", "claude" -> "Claude"
         "codex" -> "Codex"
         null, "" -> "An agent"
         else -> harness
     }
+    if (kind == "finished" && hidden) return "Finished"
+    if (kind == "question" && hidden) return "$agent asks"
+    if (about != null && kind == "question") return "$agent asks about $about"
+    if (about != null && kind == "finished") return "$agent showed $about"
     return when (kind) {
         "question" -> if (place.isBlank()) "$agent asks a question" else "$agent asks in $place"
         "permission" -> "$agent wants to run a command"
@@ -331,15 +335,18 @@ internal class Notices(private val app: Context) {
         fun base() = notice(kind).setContentIntent(tap).setAutoCancel(true).setTimeoutAfter(timeout).addExtras(until)
             .setAllowSystemGeneratedContextualActions(false)
             .addAction(Notification.Action.Builder(null, "Open", tap).build())
-        val hidden = base().setContentText("A session needs you").build()
-        val builder = base().setPublicVersion(hidden)
+        val publicNotice = base().setContentText("A session needs you").build()
+        val builder = base().setPublicVersion(publicNotice)
         if (details != null && Notifications.unlocked && !app.getSystemService(KeyguardManager::class.java).isDeviceLocked) {
-            val text = listOf("title", "text").mapNotNull { if (details.isNull(it)) null else details.getString(it) }
-                .filter { it.isNotBlank() }.joinToString(": ")
+            val hidden = details.optBoolean("hidden") && (kind == "question" || kind == "finished")
+            val about = if (details.isNull("about")) null else details.getString("about")
+            val fields = if (about == null) listOf("title", "text") else listOf("text", "title")
+            val text = if (hidden) "" else fields.mapNotNull { if (details.isNull(it)) null else details.getString(it) }
+                .filter { it.isNotBlank() }.joinToString(if (about == null) ": " else "\n")
             val place = listOf("project", "name").mapNotNull { if (details.isNull(it)) null else details.getString(it) }.joinToString(" on ")
             val harness = if (details.isNull("harness")) null else details.getString("harness")
-            builder.setSubText(place)
-                .setContentTitle(noticeTitle(kind, harness, place))
+            builder.setSubText(if (hidden) null else place)
+                .setContentTitle(noticeTitle(kind, harness, place, about, hidden))
                 .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
         } else builder.setContentText("A session needs you")
         manager.notify(id, NOTICE, builder.build())

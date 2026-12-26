@@ -446,9 +446,10 @@ A phone can report only the conversation it follows on that machine.
   when it disconnects. An open report expires after 30 seconds.
   With `snapshot: true`, an open can return the unseen ended `turn` and
   `requests` as pairs of session token and request id. Clients match the
-  card on screen to the session that asked. The desktop can also match
-  a terminal whose request id only the host knows. An older host can
-  answer null.
+  card on screen to the session that asked. A phone can also match
+  a question visible under [presented files](reference/phone.md#presented-files).
+  The desktop can also match a terminal whose request id only the host
+  knows. An older host can answer null.
 * `sessions_held_seen` carries `token`, optionally `turn` and a list of
   `requests`. The turn is the host's `eventTurn` in milliseconds. It covers
   that turn and earlier ones. The host accepts a request id from the

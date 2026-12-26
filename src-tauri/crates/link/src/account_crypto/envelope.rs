@@ -790,6 +790,8 @@ pub struct NamedNotification {
     pub project_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<serde_json::Value>,
 }
 pub fn seal_named(
     keys: &EpochKeys,
@@ -815,6 +817,7 @@ fn seal_notification_with(
             body: body.clone(),
             project_name: None,
             harness: None,
+            presentation: None,
         },
     )
 }

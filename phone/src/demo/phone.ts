@@ -1,6 +1,6 @@
 import type { IntegratedEventBody as Event, IntegratedImage, PermissionChoice } from "../core";
 import type { ConversationItem, ConversationMethod, Phone, SessionsList } from "../phone";
-import { end, finish, firstReply, machine, nextReply, outcome, sample, session as fresh, text, tool } from "./sample";
+import { backgrounds, end, finish, firstReply, machine, nextReply, outcome, sample, session as fresh, text, tool } from "./sample";
 
 const noop = () => {};
 const silent = async () => noop;
@@ -19,7 +19,7 @@ export function demoPhone(): Phone & { dispose(): void } {
   function list(): SessionsList {
     return {
       inAccount: true, relay: { state: "connected" },
-      machines: [{ phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
+      machines: [{ phonePresentations: true, phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
         lastSeen: Math.floor(Date.now() / 1000), follows: "held" }],
       sessions: sessions.map(({ row }) => ({ ...row })),
     };
@@ -47,6 +47,10 @@ export function demoPhone(): Phone & { dispose(): void } {
     const session = sessions.find(s => s.row.token === token);
     if (!session || closed) return null;
     const { row, snapshot, history } = session;
+    const presentations = token === "theme" ? [{
+      id: "looks", caption: backgrounds.caption, at: history.items[3].at,
+      files: backgrounds.files.map((name, index) => ({ index, name, size: 900, kind: "page" })),
+    }] : [];
     function emit(event: Event) {
       history.items.push({ event, at: Date.now(), model: snapshot.settings.model ?? undefined });
       if (followed !== token) return;
@@ -85,7 +89,21 @@ export function demoPhone(): Phone & { dispose(): void } {
       case "integrated_snapshot":
         return structuredClone({ ...snapshot, phoneComposer: true, phoneHarness: { modes: [], compact: false } });
       case "integrated_history":
-        return { ...history, items: history.items.slice() };
+        return { ...history, presentations, items: history.items.slice() };
+      case "phone_presentations":
+        return presentations;
+      case "phone_presented_file": {
+        const dark = params.index === 1;
+        const drawing = `<style>
+          body{margin:0;background:${dark ? "#000" : "#302c2a"};color:white;font:18px Georgia;padding:24px}
+          small{color:#ffcb91;font:14px sans-serif}
+          button{display:block;width:100%;padding:24px 0;color:inherit;background:none;border:0;border-top:1px solid #84776e;text-align:left;font:inherit}
+          button[aria-pressed=true]{color:#ffcb91}
+        </style><small>${dark ? "BLACK" : "WARM GREY"}</small><h1>Recipes</h1>
+        ${["Sourdough bread", "Lemon tart", "Berry crumble"].map(name =>
+          `<button onclick="this.setAttribute('aria-pressed',this.getAttribute('aria-pressed')!=='true')">${name}</button>`).join("")}`;
+        return { mime: "text/html", data: btoa(drawing), total: drawing.length, start: 0, changed: false, digest: String(params.index) };
+      }
       case "integrated_configure":
         for (const key of ["mode", "model", "effort"] as const) {
           if (typeof params[key] === "string") snapshot.settings[key] = params[key];

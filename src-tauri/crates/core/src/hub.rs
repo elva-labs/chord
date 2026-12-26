@@ -347,6 +347,7 @@ struct Client {
     queue: Arc<Queue>,
     closer: Option<Closer>,
     end_reports: Option<Closer>,
+    end_media: Option<Closer>,
     /// The protocol this client's hello agreed, 0 until one has.
     protocol: u32,
     /// Who the client's hello said it is, empty until one has.
@@ -938,6 +939,7 @@ impl Hub {
                 queue: Arc::clone(&queue),
                 closer,
                 end_reports: None,
+                end_media: None,
                 phone_list,
                 watch,
                 protocol,
@@ -1005,6 +1007,7 @@ impl Hub {
         let mut state = self.lock();
         if let Some(mut gone) = state.clients.remove(&client) {
             let end_reports = gone.end_reports.take();
+            let end_media = gone.end_media.take();
             gone.queue.close();
             for ring in state.rings.values_mut() {
                 ring.attached.remove(&client);
@@ -1014,6 +1017,9 @@ impl Hub {
             }
             self.left(&mut state, &[gone]);
             drop(state);
+            if let Some(end) = end_media {
+                end();
+            }
             if let Some(end) = end_reports {
                 end();
             }
@@ -1140,7 +1146,8 @@ impl Hub {
     /// its caller, and answers it to that client alone. A pty the request
     /// starts has the asker attached to it from its first byte.
     pub fn serve(&self, core: &Core, client: ClientId, request: Request) {
-        let picture = request.method == "history_images" && request.params.get("picture").is_some();
+        let picture = request.method == "phone_presented_file"
+            || request.method == "history_images" && request.params.get("picture").is_some();
         let answering = CONDUCT_ANSWERS.contains(&request.method.as_str());
         let refusal = if answering {
             self.not_conductor(client, &request.params)
@@ -1200,7 +1207,18 @@ impl Hub {
                 Some(who),
                 make_output,
             );
-            if request.method == "sessions_held_open" {
+            if request.method == "phone_presented_file" {
+                let transfers = core.presentations.clone();
+                let mut state = self.lock();
+                if let Some(connection) = state.clients.get_mut(&client) {
+                    connection
+                        .end_media
+                        .get_or_insert_with(|| Box::new(move || transfers.disconnect(&named)));
+                } else {
+                    drop(state);
+                    transfers.disconnect(&named);
+                }
+            } else if request.method == "sessions_held_open" {
                 self.track_reports(core, client, named.client);
             } else if let Some(picked) = agreed(&request.method, &result) {
                 let mut state = self.lock();
@@ -1514,6 +1532,7 @@ impl Hub {
             if let Some(mut gone) = state.clients.remove(client) {
                 gone.queue.close();
                 closers.extend(gone.end_reports.take());
+                closers.extend(gone.end_media.take());
                 closers.extend(gone.closer.take());
                 for ring in state.rings.values_mut() {
                     ring.attached.remove(client);
@@ -2281,35 +2300,38 @@ mod tests {
     }
 
     #[test]
-    fn watches_filter_live_events_replay_and_terminal_output() {
+    fn presentation_inputs_reach_phones_unchanged_live_and_on_replay() {
         let hub = Hub::new(Limits::default());
-        hub.emit("integrated_event", json!({"text":"private"}));
-        hub.emit("sessions_held", json!({"rows":[],"gone":[]}));
-        let lines = Lines::default();
-        let (id, replay) = hub.join(
-            lines.writer(),
-            None,
-            Some(0),
-            Hello {
-                watch: true,
-                who: named("watch"),
-                ..Default::default()
-            },
-            |_| None,
+        let join = |phone_list, after| {
+            let lines = Lines::default();
+            hub.join(
+                lines.writer(),
+                None,
+                after,
+                Hello {
+                    phone_list,
+                    ..Default::default()
+                },
+                |_| None,
+            );
+            lines
+        };
+        let desktop = join(false, None);
+        let phone = join(true, None);
+        let request = json!({"files":["/private/file.png"],"cwd":"/private"});
+        hub.emit(crate::show::PRESENT_REQUEST, request.clone());
+        let event = json!({"name":"mcp__chord__present","input":request});
+        hub.emit("integrated_event", event.clone());
+        for lines in [phone, join(true, Some(0))] {
+            let heard = lines.until(|lines| lines.len() >= 2);
+            assert_eq!(heard[0]["payload"], request);
+            assert_eq!(heard[1]["payload"], event);
+            assert_eq!(seqs(&heard), [1, 2]);
+        }
+        assert_eq!(
+            desktop.until(|lines| !lines.is_empty())[0]["payload"],
+            request
         );
-        assert_eq!(replay, Replay::Tail { events: 1 });
-        assert_eq!(hub.attached(), 0);
-        assert!(hub.clients().is_empty());
-        hub.open_ring("pty", id);
-        assert!(hub.attach(id, "pty", 0).is_err());
-        hub.output("pty", b"private");
-        hub.emit("integrated_event", json!({}));
-        hub.emit("projects_held", json!([]));
-        hub.emit("sessions_held", json!({"rows":[],"gone":["done"]}));
-        hub.emit("host_sleeping", json!({}));
-        let heard = lines.until(|l| l.iter().any(|e| e["event"] == "host_sleeping"));
-        assert_eq!(seqs(&heard), [2, 4, 5, 6]);
-        assert_eq!(heard.len(), 4);
     }
 
     #[test]

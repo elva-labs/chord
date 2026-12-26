@@ -1,4 +1,4 @@
-//! The window's capability lets the page open web links and nothing else.
+//! The window's capability lets the page open web and email links only.
 //! The opener refuses a URL that no scope of `allow-open-url` allows, so
 //! the permission without a scope opens nothing.
 
@@ -11,7 +11,7 @@ fn capability() -> Value {
 }
 
 #[test]
-fn open_url_is_scoped_to_web_links() {
+fn open_url_is_scoped_to_web_and_email_links() {
     let capability = capability();
     let permissions = capability["permissions"]
         .as_array()
@@ -33,7 +33,7 @@ fn open_url_is_scoped_to_web_links() {
         .map(|scope| scope["url"].as_str().expect("each scope names a url"))
         .collect();
     urls.sort_unstable();
-    assert_eq!(urls, ["http://*", "https://*"]);
+    assert_eq!(urls, ["http://*", "https://*", "mailto:*"]);
     assert!(open_url.get("deny").is_none());
 }
 

@@ -164,6 +164,66 @@ The terminal component itself is not unit tested: it needs real layout to
 measure a character cell, and jsdom has none. It is covered in the browser,
 and the logic behind it is unit tested on its own.
 
+### Presented pages on a phone
+
+Use packaged release builds on Android and iOS. Any unmet check fails.
+Browser tests cannot exercise Tauri’s injected scripts, the app’s URL
+scheme or the operating system’s handling of memory pressure.
+
+1. Open both recipe pages in the demo in airplane mode. Tap a recipe,
+   swipe between pages, pinch and pan, rotate and close. Check that the
+   recipe responds, the page follows the finger and rotation fits it
+   again. Verify that app commands still work after closing.
+2. Present a wide page with a local stylesheet, font and image. Add a
+   second image from a timer. Let them load, put the computer to sleep
+   and reopen from Media. Both images, the font and styles must remain.
+3. Check both frames have null origins and the inner URL is
+   `about:srcdoc`. Use a packet capture and a TCP listener you control.
+   Confirm that control connections and DNS queries are visible. Use
+   distinct fresh hostnames for preconnect and DNS prefetch, both in
+   markup and added by script. Include a localhost subdomain, 127.0.0.1
+   and a link-local address. Check the listener and packet capture for
+   each. Repeat with scripts disabled. Try remote
+   CSS, images, forms, workers, refresh and location assignment. Test
+   WebRTC at the start of the page, after `<!-->` and `<!--->`, inside
+   nested `srcdoc` frames and in a frame with a JavaScript URL. Listen
+   for a message sent by the URL itself. Any execution fails, even
+   without a working connection constructor. Repeat with frames added
+   by script and innerHTML. Any page traffic, including DNS or UDP,
+   fails. Scripted Android pages still fail explicit DNS prefetch.
+   Static pages must make no such requests.
+   Storage reads must fail and Close must work after blocked navigation.
+4. In both frames try an app command, a plugin command and a channel
+   fetch against a test reply. Verify in native logs that no command
+   runs and the main window still receives its reply. On Android check
+   the opaque sender maps to `about:blank`, there is no Tauri invoke
+   transport with a credential, and a call to ChordDevice with an
+   invalid credential returns null. On iPhone check the sender’s frame
+   request URL and verify that the notice and screen handlers reject
+   subframes even with a local URL. Post to the WebKit IPC handler
+   from a newly created empty frame. The app must stay responsive and
+   the message must not invoke a command.
+5. On an Android WebView lacking web message listeners, document
+   start scripts or proxy support, verify that inline code never runs,
+   the viewer says scripts are off and there is no button to enable
+   them. Delay the proxy callback and verify the frame remains empty
+   until it arrives. On iPhone force rule compilation to fail twice.
+   Check for two logged failures, an empty frame and a visible error.
+6. On a disposable simulator or emulator, open a page that loops and
+   force quit. Reopen the page and check that it stays static. Repeat
+   with a page that retains large arrays. Test **Run scripts** with a
+   harmless page after force quitting while it is open. Close normally
+   and check that it runs on the next opening. Background the app with
+   this page open, end the background process and reopen. Scripts must
+   run without a prompt.
+7. Tap links to the top, a section, a file and a website. The first
+   two must scroll and the others must explain why they stay put.
+   Call pushState repeatedly in the page. One Back must close the
+   viewer. Change the hash 60 times and close with the X. The
+   next Back must leave the underlying screen.
+8. With TalkBack and VoiceOver, read the page heading, operate a button
+   and return to Close. Each must be reachable and announced.
+
 ## Running one thing
 
 ```
