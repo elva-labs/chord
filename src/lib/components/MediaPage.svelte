@@ -466,8 +466,10 @@
       <img src={opened.url} alt={opened.name} onerror={failed} />
     {:else if opened.kind === "video"}
       <!-- svelte-ignore a11y_media_has_caption -->
+      <!-- svelte-ignore a11y_autoplay (the press that opened it asked for it) -->
       <video bind:this={played} src={opened.url} controls autoplay onerror={failed}></video>
     {:else}
+      <!-- svelte-ignore a11y_autoplay (the press that opened it asked for it) -->
       <audio bind:this={played} src={opened.url} controls autoplay onerror={failed}></audio>
     {/if}
     <p class="caption"><code>{opened.name}</code><kbd>Esc</kbd></p>
