@@ -248,6 +248,10 @@ this computer are left out. A computer can be connecting, online, asleep,
 offline with a last sighting, closed to others, or waiting for an update
 on either computer.
 
+Each snapshot and change says whether the account's list of computers
+is known. A confirmed sign-out counts as a known empty list. A cached
+list alone cannot confirm that a computer has left the account.
+
 An open host advertises list watching in its signed discovery message and
 confirms `watchHeld` in the greeting. A computer without support needs
 an update. The desktop never opens a regular client to get its list.

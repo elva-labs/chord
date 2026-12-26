@@ -24,12 +24,12 @@ it("merges changes during a read by device, replaces stale rows and forgets remo
   const stop = followMachineLists();
   await vi.waitFor(() => expect(answer).toBeDefined());
   const a = machine("a"), b = machine("b");
-  send({ seq: 1, machines: [], removed: ["a"] });
-  send({ seq: 2, machines: [{ ...a, gone: ["same"], rows: [] }], removed: [] });
-  answer({ seq: 1, machines: [a, b] });
+  send({ known: true, seq: 1, machines: [], removed: ["a"] });
+  send({ known: true, seq: 2, machines: [{ ...a, gone: ["same"], rows: [] }], removed: [] });
+  answer({ known: true, seq: 1, machines: [a, b] });
   await vi.waitFor(() => expect(machineLists.machines.map(m => m.rows.length)).toEqual([0, 1]));
   expect(machineLists.machines[0].projects[0].path).toBe("/empty");
-  send({ seq: 3, machines: [{ ...b, state: "closed", projects: [], rows: [] }], removed: ["a"] });
+  send({ known: true, seq: 3, machines: [{ ...b, state: "closed", projects: [], rows: [] }], removed: ["a"] });
   expect(machineLists.machines).toMatchObject([{ device: "b", state: "closed", rows: [] }]);
   stop();
   expect(off).toHaveBeenCalledOnce();
@@ -41,11 +41,11 @@ it("joins project names and git identities to unchanged rows", async () => {
   const stop = followMachineLists();
   await vi.waitFor(() => expect(answer).not.toBe(prior));
   const a = machine("a");
-  answer({ seq: 1, machines: [a] });
+  answer({ known: true, seq: 1, machines: [a] });
   await vi.waitFor(() => expect(machineLists.machines[0]?.rows[0].projectName).toBe("work"));
   const identity = { remote: "example.org/team/project", subpath: null };
   send({
-    seq: 2, removed: [],
+    known: true, seq: 2, removed: [],
     machines: [{
       ...a, rows: [], gone: [],
       projects: [{ path: "/work", name: "shared", identity, inactive: false }],

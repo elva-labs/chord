@@ -2376,12 +2376,16 @@ export interface MachineList extends Pick<RelayMachine, "device" | "machine" | "
 }
 
 export interface MachineLists {
+  /** Membership is authoritative, including a confirmed sign-out. */
+  known: boolean;
   seq: number;
   machines: MachineList[];
 }
 
 /** A missing gone array means a whole list for a new machine. */
 export interface MachineChanges {
+  /** Membership is authoritative, including a confirmed sign-out. */
+  known: boolean;
   seq: number;
   machines: (MachineList & { gone?: string[] })[];
   removed: string[];

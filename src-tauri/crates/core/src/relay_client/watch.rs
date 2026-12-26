@@ -239,13 +239,14 @@ impl Watch {
 
 #[derive(Default)]
 struct Published {
+    known: bool,
     seq: u64,
     machines: Machines,
 }
 
 impl Published {
-    fn replace(&mut self, machines: Machines) -> Option<Value> {
-        if self.machines == machines {
+    fn replace(&mut self, machines: Machines, known: bool) -> Option<Value> {
+        if self.known == known && self.machines == machines {
             return None;
         }
         let mut changed = Vec::new();
@@ -268,9 +269,10 @@ impl Published {
             .filter(|d| !machines.contains_key(*d))
             .cloned()
             .collect();
+        self.known = known;
         self.machines = machines;
         self.seq += 1;
-        Some(json!({"seq":self.seq,"machines":changed,"removed":removed}))
+        Some(json!({"seq":self.seq,"known":known,"machines":changed,"removed":removed}))
     }
 }
 
@@ -328,10 +330,10 @@ fn reconcile(
     watches: &mut HashMap<Id, Watch>,
     wake: &Wake,
     active: bool,
-) {
+) -> bool {
     let Some(listed) = client.computers(owner) else {
         watches.clear();
-        return;
+        return false;
     };
     let heard = client.heard();
     let connected = active && client.standing() == Standing::Connected;
@@ -384,6 +386,7 @@ fn reconcile(
             },
         );
     }
+    true
 }
 
 /// One publisher for the main window. Relay callbacks only wake its thread.
@@ -403,7 +406,7 @@ impl Drop for Lists {
 impl Lists {
     pub fn snapshot(&self) -> Value {
         let published = lock(&self.published);
-        json!({"seq":published.seq,"machines":published.machines.values().collect::<Vec<_>>()})
+        json!({"seq":published.seq,"known":published.known,"machines":published.machines.values().collect::<Vec<_>>()})
     }
     pub fn changed(&self) {
         if let Some(tx) = self.wake.get() {
@@ -438,20 +441,23 @@ impl Lists {
                     let Some(lists) = this.upgrade() else { return };
                     let Ok(account) = core.account() else { return };
                     let active = lists.active.load(std::sync::atomic::Ordering::Acquire);
-                    if let Some(id) = account.signed_in_id() {
+                    let known = if let Some(id) = account.signed_in_id() {
                         if owner != Some(id) {
                             watches.clear();
                             machines = read(&path, id);
                             owner = Some(id);
                         }
-                        reconcile(&client, id, &mut machines, &mut watches, &tx, active);
+                        reconcile(&client, id, &mut machines, &mut watches, &tx, active)
                     } else if matches!(account.standing(), Account::SignedOut) {
                         watches.clear();
                         machines.clear();
                         owner = None;
                         let _ = std::fs::remove_file(&path);
-                    }
-                    let change = lock(&lists.published).replace(machines.clone());
+                        true
+                    } else {
+                        false
+                    };
+                    let change = lock(&lists.published).replace(machines.clone(), known);
                     if let Some(change) = change {
                         if let Some(id) = owner {
                             if save(&path, id, &machines).is_err() {
@@ -485,6 +491,20 @@ pub(super) fn observing(client: &RelayClient, owner: Id) -> impl Fn() -> Value +
 mod tests {
     use super::*;
     use crate::relay_host::test_support::id;
+    #[test]
+    fn an_authoritative_empty_list_is_published_even_without_row_changes() {
+        let lists = Lists::default();
+        assert_eq!(lists.snapshot()["known"], false);
+        let change = lock(&lists.published)
+            .replace(Machines::new(), true)
+            .unwrap();
+        assert_eq!(change["known"], true);
+        assert_eq!(lists.snapshot()["known"], true);
+        assert!(lock(&lists.published)
+            .replace(Machines::new(), true)
+            .is_none());
+    }
+
     #[test]
     fn old_hosts_never_receive_a_watch_hello() {
         assert_eq!(state("online", false), "update");
