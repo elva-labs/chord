@@ -188,10 +188,11 @@ fn parts_are_sequential_and_bound_to_the_connection_and_held_session() {
 }
 
 #[test]
-fn page_requests_are_plain_relative_and_limited_to_phone_types() {
+fn pages_and_documents_allow_only_plain_relative_paths_and_their_own_types() {
     let desk = Desk::new();
     for name in [
         "index.html",
+        "photo.jpg",
         "sub/x.css",
         "sub/x.png",
         "font.woff2",
@@ -205,7 +206,7 @@ fn page_requests_are_plain_relative_and_limited_to_phone_types() {
     ] {
         desk.put(name, "abc");
     }
-    let mut p = desk.present(&["index.html", "x.md", ".secret.png"], "page");
+    let mut p = desk.present(&["index.html", "x.md", ".secret.png", "photo.jpg"], "page");
     for name in ["sub/x.css", "sub/x.png", "font.woff2"] {
         p["path"] = json!(name);
         assert_eq!(desk.read(&p).unwrap()["data"], "YWJj");
@@ -234,10 +235,22 @@ fn page_requests_are_plain_relative_and_limited_to_phone_types() {
         "x\0.png",
     ] {
         p["path"] = json!(name);
-        assert!(desk.read(&p).is_err(), "{name}");
+        for index in [0, 1] {
+            p["index"] = json!(index);
+            assert!(desk.read(&p).is_err(), "{index}: {name}");
+        }
+    }
+    p["index"] = json!(1);
+    for name in ["photo.jpg", "sub/x.png"] {
+        p["path"] = json!(name);
+        assert_eq!(desk.read(&p).unwrap()["data"], "YWJj");
+    }
+    for name in ["sub/x.css", "font.woff2"] {
+        p["path"] = json!(name);
+        assert_eq!(desk.read(&p).unwrap_err(), INVALID);
     }
     p["path"] = json!("sub/x.png");
-    p["index"] = json!(1);
+    p["index"] = json!(3);
     assert!(desk.read(&p).is_err());
     p["index"] = json!(2);
     p["path"] = Value::Null;
@@ -287,7 +300,8 @@ fn links_special_files_and_replacements_cannot_redirect_a_read() {
         .status()
         .unwrap()
         .success());
-    let mut p = desk.present(&["page.html"], "page");
+    desk.put("notes.md", "doc");
+    let mut p = desk.present(&["page.html", "notes.md"], "page");
     for name in [
         "link.png",
         "inside.png",
@@ -296,8 +310,12 @@ fn links_special_files_and_replacements_cannot_redirect_a_read() {
         "pipe.png",
     ] {
         p["path"] = json!(name);
-        assert!(desk.read(&p).is_err());
+        for index in [0, 1] {
+            p["index"] = json!(index);
+            assert!(desk.read(&p).is_err(), "{index}: {name}");
+        }
     }
+    p["index"] = json!(0);
     let path = resource(&desk.folder.join("page.html"), "sub/x.png").unwrap();
     let pinned = open(&path).unwrap();
     fs::rename(&path, desk.folder.join("old.png")).unwrap();
@@ -369,13 +387,19 @@ fn held_history_names_each_call_without_exposing_its_location() {
 }
 
 #[test]
-fn page_budget_recounts_live_files_across_connections_and_cache_hits() {
+fn page_and_document_budgets_recount_live_files_across_connections_and_cache_hits() {
+    for name in ["page.html", "notes.markdown"] {
+        check_resource_budget(name);
+    }
+}
+
+fn check_resource_budget(document: &str) {
     let desk = Desk::new();
-    desk.put("page.html", "test");
+    desk.put(document, "test");
     desk.put("first.png", "123");
     desk.put("second.png", "1234");
     desk.put("third.png", "x");
-    let mut p = desk.present(&["page.html"], "resources");
+    let mut p = desk.present(&[document], "resources");
     for name in ["first.png", "second.png", "third.png"] {
         p["path"] = json!(name);
         desk.read(&p).unwrap();
@@ -410,6 +434,10 @@ fn page_budget_recounts_live_files_across_connections_and_cache_hits() {
         load(&path).unwrap()[0].files[0].resources.len(),
         media_copies::PAGE_FILES
     );
+    p["path"] = Value::Null;
+    p["knownDigest"] = json!(digest(b"test"));
+    assert_eq!(desk.read(&p).unwrap()["unchanged"], true);
+    assert!(load(&path).unwrap()[0].files[0].resources.is_empty());
 }
 
 #[test]

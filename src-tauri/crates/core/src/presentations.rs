@@ -561,8 +561,14 @@ fn check(file: &File, path: &Path) -> Result<fs::Metadata, String> {
 }
 
 fn resource(page: &Path, name: &str) -> Result<PathBuf, String> {
-    if kind(page) != "page" || name.contains('%') || name.len() > 1024 {
+    if name.contains('%') || name.len() > 1024 {
         return Err(INVALID.into());
+    }
+    let mime = page_files::page_file_type(Path::new(name)).ok_or(INVALID)?;
+    match kind(page) {
+        "page" | "document" if mime.starts_with("image/") => {}
+        "page" if mime.starts_with("font/") || mime == "text/css" => {}
+        _ => return Err(INVALID.into()),
     }
     let target = page_files::resolve(page, name, crate::api::home_directory().as_deref()).map_err(
         |why| {
@@ -647,10 +653,6 @@ impl Presented {
                 check(&primary, page)?;
                 let target = resource(page, name)?;
                 let mime = page_files::page_file_type(&target).ok_or(INVALID)?;
-                if !(mime.starts_with("image/") || mime.starts_with("font/") || mime == "text/css")
-                {
-                    return Err(INVALID.into());
-                }
                 let handle = open(&target)?;
                 if resource(page, name)? != target {
                     return Err(RETRY.into());
@@ -664,7 +666,7 @@ impl Presented {
             if let Some(name) = path {
                 let page = page.to_path_buf();
                 save_budget = reserve(&page, &mut self.resources, name, meta.len())?;
-            } else if mime == "text/html" && !self.resources.is_empty() {
+            } else if matches!(mime, "text/html" | "text/markdown") && !self.resources.is_empty() {
                 self.resources.clear();
                 save_budget = true;
             }

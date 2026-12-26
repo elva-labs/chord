@@ -1263,15 +1263,19 @@ gone with no kept copy drop out, leaving the other indices unchanged.
 Empty rows drop out too.
 
 `phone_presented_file` takes `token`, `id`, `index` and a byte `offset`
-starting at zero. For an image, stylesheet or font under an HTML page's
-folder, include its decoded relative `path`. The computer applies the
-desktop page rules without **Load anyhow**. It refuses percent escapes,
-hidden names, absolute paths, parent steps, symlinks anywhere on the
-path and anything other than a regular file. It checks the paired phone,
-the held conversation and its presentation on every part. A terminal or
-a chat cannot supply files. Windows name restrictions apply only on
-Windows. Alternate spellings work when the file system resolves them
-to the same file in that folder without following links.
+starting at zero. To load an image for a Markdown document or HTML page,
+use the same `index` and include the image's decoded relative `path`.
+The image must be in the same folder or a subfolder. Only HTML pages
+can also load stylesheets and fonts this way.
+
+The computer applies the desktop page rules without **Load anyhow**.
+It refuses percent escapes, hidden names, absolute paths, parent steps,
+symlinks anywhere on the path and anything other than a regular file.
+It checks the paired phone, the held conversation and its presentation
+on every part. A terminal or a chat cannot supply files. Windows name
+restrictions apply only on Windows. Alternate spellings work when the
+file system resolves them to the same file in that folder without
+following links.
 
 Opening an earlier presentation reads the file as it is now. When the
 original is gone, all cards for that path use its newest kept copy.
@@ -1279,9 +1283,9 @@ Each reply gives `mime`, the starting byte `start`, the current version's
 byte count `total` and `changed`. For a presented file, `changed` compares
 the contents with the version presented. A matching kept copy counts
 as unchanged. When the original digest is unavailable, the computer
-compares size and modification time. For a page resource, the computer
-checks whether its modification time is later than the presentation
-or the time the copy was kept.
+compares size and modification time. For a resource loaded by a document or
+page, the computer checks whether its modification time is later than
+the presentation or the time the copy was kept.
 Rebuilding identical contents can mark a resource as changed, and a
 build that preserves timestamps can hide an edit from this flag.
 
@@ -1303,11 +1307,12 @@ first. Closing a connection or leaving a transfer idle for 30 seconds
 releases its buffered bytes.
 
 The desktop limits apply to keep memory and disk reads bounded. Each file
-can hold up to 8 MiB and a page can load up to 64 additional files totalling
-16 MiB. The page allowance follows the presentation across connections
-and starts over on each read of the HTML file at offset zero, including
-a cache hit. The computer counts each resource name once at its current
-size, including on a cache check. Removing a resource frees its space and slot.
+can hold up to 8 MiB. Each Markdown document or HTML page can load up
+to 64 additional files totalling 16 MiB. The allowance follows the
+presentation across connections and starts over on each read of the
+document or page at offset zero, including a cache hit.
+The computer counts each resource name once at its current size,
+including on a cache check. Removing a resource frees its space and slot.
 
 ## Composer controls
 
