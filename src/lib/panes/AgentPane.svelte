@@ -73,8 +73,12 @@
   import AwayView from "$lib/components/AwayView.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
   import { hostOf } from "$lib/remotePath";
-  import { chordAccount } from "$lib/chordAccount.svelte";
-  import { continuing } from "$lib/continuing.svelte";
+  import { canPick } from "$lib/startMachine.svelte";
+  import { machineLists } from "$lib/machineLists.svelte";
+  import { hostFor } from "$lib/machineGroups";
+  import { machineLabel } from "$lib/machineView.svelte";
+  import { thisKind } from "$lib/hosting.svelte";
+  import { continuing, thereOf } from "$lib/continuing.svelte";
   import MoveTag from "$lib/components/MoveTag.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { apart } from "$lib/relay.svelte";
@@ -106,9 +110,11 @@
   let moved = $derived(current === null || hostOf(current.project) !== null ? null : movedAwayOf(current.token));
   /** The session in front is another machine's, open live on it, as the
       account lists it. */
+  let picking = $derived(current && machineLists.machines.length && canPick(current) ? current : null);
+  let pickedMachine = $derived(machineLists.machines.find(m => current && hostFor(m) === hostOf(current.project)));
   let live = $derived.by(() => {
     if (current === null || hostOf(current.project) === null) return null;
-    return (chordAccount.overview.elsewhere ?? []).find((one) => one.token === current.token) ?? null;
+    return thereOf(current.token);
   });
   /** Whether the row `session` takes nothing here while another machine has
       it. One being sent stays on screen with its line until it is there. */
@@ -418,7 +424,9 @@
 {/snippet}
 
 {#snippet head()}
-  {#if live !== null && live.machine !== null}<MoveTag name={apart(live.machine)} token={live.token} testid="elsewhere-machine" />{/if}
+  {#if picking}
+    <MoveTag name={pickedMachine ? machineLabel(pickedMachine) : "This " + thisKind()} start={picking} token={picking.token} testid="start-machine" />
+  {:else if live !== null && live.machine !== null}<MoveTag name={apart(live.machine)} token={live.token} testid="elsewhere-machine" />{/if}
   {#if chat && current?.kind === "integrated"}<button class="float-chat" onclick={() => current && floatChat(current.key)} data-testid="float-chat"><Icon name="float" size={13}/>Float</button>{/if}
   {#if run !== null && tag !== null}
     <RunChip {run} rules={tag.rules} />
@@ -474,7 +482,7 @@
       ? movedTag
       : subThread !== null
         ? subTag
-        : chat || live !== null || tag !== null || off !== null
+        : picking || chat || live !== null || tag !== null || off !== null
           ? head
           : undefined}
 >
