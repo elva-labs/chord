@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { end, finish, text } from "../../src/demo/sample";
 import type { Presentation } from "../../src/presentations";
@@ -11,6 +12,7 @@ function list(online = true, supported = true): SessionsList {
       follows: online ? "held" : "synced", state: online ? "online" : "asleep" })],
     sessions: [session("ferry", "Ferry timetable", { projectName: "harbor-map", held: online })] };
 }
+const font = readFileSync(new URL("../../../node_modules/@fontsource/archivo/files/archivo-latin-400-normal.woff2",import.meta.url));
 const times = ["07:15", "08:40", "10:05", "11:30", "13:10", "15:00", "16:45", "18:20", "19:50"];
 function drawing(below: boolean) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="500">
@@ -27,6 +29,8 @@ function drawing(below: boolean) {
         <text>${time}</text><text x="${below ? 235 : 94}">Pier ${i%3 ? 2 : 4}</text></g>`).join("")}
     </g></svg>`;
 }
+const timetable = `<style>body{margin:0;background:#f4f3ef;color:#23302f}main{width:800px;height:500px;display:grid;grid-template-columns:62% 1fr;background:#fbfaf7}aside{background:radial-gradient(circle at 60% 32%,#c2502f 1%,transparent 1.2%),radial-gradient(ellipse at 10% 85%,#e4dfc8 36%,transparent 36.2%),#cfe2e8}section{padding:18px}p{border-top:1px solid #e2dccb;padding-top:10px}span{float:right}</style>
+<main><aside></aside><section><h2>Ferries to Vinga</h2>${times.map((t,i)=>`<p>${t}<span>Pier ${i%3 ? 2 : 4}</span></p>`).join("")}</section></main>`;
 const code = "flowchart TD\nA(Harbour office) --> B(Nightly import) --> C(Timetable)";
 const markdown = `# Where the times come from
 
@@ -53,10 +57,12 @@ const rows: Presentation[] = [
   { id: "video", caption: "Scrolling the timetable", at: NOW-180000, files: [{ index: 0, name: "demo.mov", size: 100, kind: "unsupported" }] },
   { id: "page", caption: "The timetable on a computer", at: NOW-240000, files: [{ index: 0, name: "demo.html", size: 100, kind: "page" }] },
 ];
-async function open(page: Page, look = "modern", appearance = "light", supported = true, doc = markdown, wide = false) {
+async function open(page: Page, look = "modern", appearance = "light", supported = true, doc = markdown, wide = false, html = timetable) {
   await installFakePhone(page, { sessions: list(true, supported), appearance: { look: { look, appearance }, themes: [] },
     conversations: { ferry: { snapshot: null, media: rows, presented: {
-      "two/0": copy(wide ? drawing(false).replace('height="500"', 'height="188" viewBox="0 0 300 188"') : drawing(false)), "two/1": copy(drawing(true)), "doc/0": copy(doc, "text/markdown"),
+      "page/0": copy(html,"text/html"), "page/0/face.woff2": {mime:"font/woff2",data:font.toString("base64"),digest:"face",changed:false},
+      "page/0/css/site.css": copy("@font-face{font-family:Ferry;src:url(../face.woff2)} p { font-family:Ferry; color: rgb(17, 34, 51); background-image:url('../map.svg') }","text/css"),
+      "page/0/map.svg": copy(drawing(true)), "two/0": copy(wide ? drawing(false).replace('height="500"', 'height="188" viewBox="0 0 300 188"') : drawing(false)), "two/1": copy(drawing(true)), "doc/0": copy(doc, "text/markdown"),
       "flow/0": { ...copy(code, "text/vnd.mermaid"), changed: true }, "doc/0/map.svg": copy(drawing(true)),
     }, history: { cut: false, presentations: rows.slice(0,1), items: [
       { at: NOW-2000, event: { type: "turnStarted", messages: [] } },
@@ -139,7 +145,7 @@ for (const width of folder ? [320,412] : [320]) for (const look of folder ? ["mo
       await expect(viewer.getByTestId("presented-diagram")).toBeVisible();
       await viewer.getByTestId("media-close").click();
       await items.last().click();
-      await expect(viewer.getByText(/can’t be shown yet/)).toBeVisible();
+      await expect(page.frameLocator("iframe[data-testid=presented-page]").getByText("Ferries to Vinga")).toBeVisible();
     });
   }
 
@@ -203,11 +209,25 @@ test("the demo has two previews and keeps Leave accessible in the viewer", async
   await page.getByTestId("try-demo").click();
   await page.locator('[data-testid="session-row"][data-token="theme"]').click();
   const card = page.getByTestId("presentation-card");
-  await expect(card.locator("img")).toHaveCount(2);
+  await expect(card.getByTestId("page-preview")).toHaveCount(2);
+  await expect(card.locator("iframe")).toHaveCount(0);
   await card.click();
+  const recipe = page.frameLocator("iframe[data-testid=presented-page]").getByText("Lemon tart");
+  await recipe.click();
+  await expect(recipe).toHaveAttribute("aria-pressed","true");
   const viewer = page.getByTestId("presentation-viewer");
   await expect(viewer.getByTestId("leave-demo")).toBeInViewport();
   await expect(viewer.getByText("1 of 2")).toBeVisible();
+  await page.frameLocator("iframe[data-testid=presented-page]").locator("h1").evaluate(el => {
+    const start = new Event("touchstart",{bubbles:true});
+    Object.defineProperty(start,"touches",{value:[{clientX:240,clientY:100}]});
+    el.dispatchEvent(start);
+    const end = new Event("touchend",{bubbles:true});
+    Object.defineProperty(end,"changedTouches",{value:[{clientX:30,clientY:100}]});
+    el.dispatchEvent(end);
+  });
+  await expect(viewer.getByText("2 of 2")).toBeVisible();
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").getByText("BLACK")).toBeVisible();
   await viewer.getByTestId("leave-demo").click();
   await expect(page.getByTestId("welcome")).toBeVisible();
 });
@@ -312,4 +332,127 @@ test("Markdown shows alt text while waiting, keeps refused text and opens sealed
   await expect.poll(async () => (await requests()).at(-1)?.params.knownDigest).toBe(host.presented["doc/0/" + path].digest);
   const checks = (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && c.params.knownDigest);
   expect(checks.filter(c => c.params.id === "doc").map(c => c.params.path)).toEqual([undefined, path]);
+});
+
+async function showPage(page: Page, html: string, theme="light") {
+  await open(page,"modern",theme,true,markdown,false,html);
+  await page.evaluate(() => {
+    const policy = document.createElement("meta");
+    policy.httpEquiv = "Content-Security-Policy";
+    policy.content = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; frame-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:";
+    document.head.append(policy);
+  });
+  await media(page);
+  await page.getByTestId("media-row").last().click();
+  return page.frameLocator("iframe[data-testid=presented-page]");
+}
+
+test("inline scripts have no browser capabilities and markup cannot navigate", async ({page}) => {
+  const requests: string[] = [];
+  page.on("request", r => { if (r.url().includes("invalid.example")) requests.push(r.url()); });
+  const url = "https://invalid.example/x";
+  const frame = await showPage(page,`
+    <meta http-equiv="refresh" content="0;url=${url}">
+    <link rel=prefetch href="${url}"><link rel=preconnect href="${url}">
+    <iframe src="${url}"></iframe><iframe srcdoc="<script>parent.postMessage('bad','*')</script>"></iframe>
+    <iframe src="data:text/html,bad"></iframe><iframe src="blob:null/bad"></iframe>
+    <script src="${url}"></script><object data="${url}"></object>
+    <style>body{background:url(${url})}</style>
+    <img src="${url}" onerror="location.href='${url}'">
+    <form action="${url}"><button>Test</button></form>
+    <a target=_top href="${url}">Top</a><p>waiting</p>
+    <script>
+      const escaped = [];
+      for(const name of ["parent","top","opener","frames","location","open","navigator","localStorage","sessionStorage","indexedDB","caches","fetch","XMLHttpRequest","WebSocket","EventSource","RTCPeerConnection","Worker","SharedWorker","Blob","DeviceMotionEvent","__TAURI_INTERNALS__","ipc","webkit","postMessage"]) {
+        if(Function("return typeof "+name)() !== "undefined") escaped.push(name);
+      }
+      for(const attempt of [
+        ()=>fetch("${url}"),()=>new WebSocket("wss://invalid.example"),()=>new Worker("${url}"),
+        ()=>new RTCPeerConnection({iceServers:[{urls:"stun:invalid.example"}]}),
+        ()=>open("${url}"),()=>top.location.href="${url}",()=>location.replace("${url}"),
+        ()=>navigator.clipboard.readText(),()=>navigator.geolocation.getCurrentPosition(()=>{}),
+        ()=>localStorage.getItem("test"),()=>indexedDB.open("test"),()=>parent.document.body,
+        ()=>window.__TAURI_INTERNALS__.invoke("history_cache"),()=>window.ipc.postMessage("bad"),
+        ()=>window.webkit.messageHandlers.ipc.postMessage("bad"),
+      ]) { try { attempt(); escaped.push("call"); } catch {} }
+      if(document.cookie || document.defaultView.navigator.clipboard || document.defaultView.navigator.geolocation) escaped.push("document");
+      document.querySelector("p").textContent=escaped.join(",") || "locked";
+      document.querySelector("button").onclick=()=>document.querySelector("p").textContent="pressed";
+    </script>`);
+  await expect(frame.locator("p")).toHaveText("locked");
+  await frame.getByText("Top").click();
+  await frame.getByText("Test").click();
+  await expect(frame.locator("p")).toHaveText("pressed");
+  await expect(frame.locator("iframe,object,form,a[href],link,meta[http-equiv=refresh]")).toHaveCount(0);
+  expect(await frame.locator("p").evaluate(() => window.origin)).toBe("null");
+  expect(requests).toEqual([]);
+});
+
+test("page assets arrive from a sheet and from a later script", async ({page}) => {
+  const frame = await showPage(page,`<link rel="stylesheet" href="css/site.css"><p>Map</p><img><img src="../private">
+    <script>setTimeout(()=>document.querySelector("img").src="map.svg",10)</script>`);
+  await expect(frame.locator("p")).toHaveCSS("color","rgb(17, 34, 51)");
+  await expect(frame.locator("p")).toHaveCSS("background-image",/data:image/);
+  await expect(frame.locator("img").first()).toHaveJSProperty("naturalWidth",300);
+  await expect.poll(() => frame.locator("p").evaluate(() =>
+    [...document.fonts].some(font => font.family === "Ferry" && font.status === "loaded"))).toBe(true);
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+  await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  await setSessions(page,list(false));
+  await page.getByTestId("media-row").last().click();
+  await expect(frame.locator("img").first()).toHaveJSProperty("naturalWidth",300);
+  await expect(frame.locator("p")).toHaveCSS("background-image",/data:image/);
+});
+
+test("a looping page can be closed",async ({page})=>{
+  await showPage(page,"<p>First</p><script>while(true){}</script>");
+  await expect(page.getByText("Page scripts stopped.")).toBeVisible();
+  await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  await expect(page.getByTestId("presented-page")).toHaveCount(0);
+});
+
+for (const width of [320,412]) for(const theme of folder ? ["light","dark"] : ["light"]) {
+  test(`wide page fits on rotation ${width} ${theme}`,async ({page})=>{
+    await page.setViewportSize({width,height:width===320?690:890});
+    const frame = await showPage(page,timetable,theme);
+    const main = frame.locator("main");
+    await expect(main).toBeVisible();
+    await expect.poll(async()=> Math.round((await main.boundingBox())!.width)).toBe(width);
+    if(folder) await page.screenshot({path:`${folder}/${width}-${theme}-wide.png`,scale:"css"});
+    await page.setViewportSize({width:650,height:width});
+    await expect.poll(async()=>Math.round((await main.boundingBox())!.width)).toBe(650);
+  });
+}
+
+for (const width of [320,412]) for(const theme of folder ? ["light","dark"] : ["light"]) {
+  test(`phone page keeps native scrolling and pinches at ${width} ${theme}`,async({page})=>{
+    await page.setViewportSize({width,height:width===320?690:890});
+    const frame = await showPage(page,timetable.replace("width:800px;height:500px;display:grid;grid-template-columns:62% 1fr","width:100%;display:block")
+      .replace("aside{","aside{height:65vw;").replace("padding-top:10px","padding-top:28px"),theme);
+    const main = frame.locator("main");
+    await expect(main).toBeVisible();
+    await expect.poll(async()=> Math.round((await main.boundingBox())!.width)).toBe(width);
+    if(folder) await page.screenshot({path:`${folder}/${width}-${theme}-phone.png`,scale:"css"});
+    const result = await main.evaluate(el=>{
+      scrollTo(0,40);
+      const scrolled = scrollY;
+      function pinch(type:string,x:number) {
+        const event = new Event(type,{bubbles:true,cancelable:true});
+        Object.defineProperty(event,"touches",{value:[{clientX:40,clientY:120},{clientX:x,clientY:120}]});
+        el.dispatchEvent(event);
+      }
+      pinch("touchstart",100);
+      pinch("touchmove",160);
+      return {scrolled,width:el.getBoundingClientRect().width};
+    });
+    expect(result.scrolled).toBeGreaterThan(0);
+    expect(result.width).toBeCloseTo(width*2,0);
+  });
+}
+
+test("a memory-hungry script leaves Close reachable",async({page})=>{
+  const frame = await showPage(page,`<p>Ready</p><script>const buffers=[];while(true)buffers.push(new ArrayBuffer(1048576))</script>`);
+  await expect(frame.getByText("Ready")).toBeVisible();
+  await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  await expect(page.getByTestId("presented-page")).toHaveCount(0);
 });

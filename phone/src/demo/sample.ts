@@ -2,7 +2,7 @@ import type { IntegratedEventBody as Event, IntegratedHistory, IntegratedSnapsho
 import type { ListedSession } from "../phone";
 
 export const backgrounds = {
-  files: ["Warm grey.svg", "Black.svg"], caption: "Two backgrounds for the recipe book",
+  files: ["Warm grey.html", "Black.html"], caption: "Two backgrounds for the recipe book",
 };
 export const machine = "sample";
 export const firstReply = "This is a prepared reply. Your message stayed on this phone, and no agent read it. With your own computer paired, the agent in this session answers here.";

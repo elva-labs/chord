@@ -49,7 +49,7 @@ export function demoPhone(): Phone & { dispose(): void } {
     const { row, snapshot, history } = session;
     const presentations = token === "theme" ? [{
       id: "looks", caption: backgrounds.caption, at: history.items[3].at,
-      files: backgrounds.files.map((name, index) => ({ index, name, size: 600, kind: "image" })),
+      files: backgrounds.files.map((name, index) => ({ index, name, size: 900, kind: "page" })),
     }] : [];
     function emit(event: Event) {
       history.items.push({ event, at: Date.now(), model: snapshot.settings.model ?? undefined });
@@ -94,13 +94,15 @@ export function demoPhone(): Phone & { dispose(): void } {
         return presentations;
       case "phone_presented_file": {
         const dark = params.index === 1;
-        const drawing = `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="420">
-          <rect width="360" height="420" fill="${dark ? "#000" : "#302c2a"}"/>
-          <text x="24" y="46" font-family="sans-serif" fill="#ffcb91">${dark ? "BLACK" : "WARM GREY"}</text>
-          <g font-family="Georgia" font-size="29" fill="white"><text x="24" y="112">Recipes</text>
-          ${["Sourdough bread", "Lemon tart", "Berry crumble"].map((name, i) =>
-            `<path d="M24 ${146+i*80}h312" stroke="#84776e"/><text x="24" y="${195+i*80}" font-size="21">${name}</text>`).join("")}</g></svg>`;
-        return { mime: "image/svg+xml", data: btoa(drawing), total: drawing.length, start: 0, changed: false, digest: String(params.index) };
+        const drawing = `<style>
+          body{margin:0;background:${dark ? "#000" : "#302c2a"};color:white;font:18px Georgia;padding:24px}
+          small{color:#ffcb91;font:14px sans-serif}
+          button{display:block;width:100%;padding:24px 0;color:inherit;background:none;border:0;border-top:1px solid #84776e;text-align:left;font:inherit}
+          button[aria-pressed=true]{color:#ffcb91}
+        </style><small>${dark ? "BLACK" : "WARM GREY"}</small><h1>Recipes</h1>
+        ${["Sourdough bread", "Lemon tart", "Berry crumble"].map(name =>
+          `<button onclick="this.setAttribute('aria-pressed',this.getAttribute('aria-pressed')!=='true')">${name}</button>`).join("")}`;
+        return { mime: "text/html", data: btoa(drawing), total: drawing.length, start: 0, changed: false, digest: String(params.index) };
       }
       case "integrated_configure":
         for (const key of ["mode", "model", "effort"] as const) {
