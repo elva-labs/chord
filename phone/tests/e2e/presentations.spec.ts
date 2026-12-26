@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { relaySnapshot } from "../conversations";
 import { end, finish, text } from "../../src/demo/sample";
 import type { Presentation } from "../../src/presentations";
 import type { SessionsList } from "../../src/phone";
@@ -312,4 +313,164 @@ test("Markdown shows alt text while waiting, keeps refused text and opens sealed
   await expect.poll(async () => (await requests()).at(-1)?.params.knownDigest).toBe(host.presented["doc/0/" + path].digest);
   const checks = (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && c.params.knownDigest);
   expect(checks.filter(c => c.params.id === "doc").map(c => c.params.path)).toEqual([undefined, path]);
+});
+
+
+const closing = "Delays are in red, next to the planned time. Is that clear enough, or should the row stand out more?";
+async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "answered" | "long") {
+  const row = rows[0];
+  const question = { question: "Which layout should I build?", header: null, multiple: false, other: true, secret: false,
+    options: ["Beside the map", "Below the map"].map(label => ({ label, description: null })) };
+  const asked = { type: "questionAsked" as const, request: "r", parent: null, call: null, mark: "mark",
+    questions: mode === "long" ? [question, { ...question, question: "Which ferry?", options: times.map(label => ({ label, description: null })) }] : [question] };
+  const plain = mode === "plain";
+  const presentation = { id: row.id, row, ...(plain ? { closing } : { asked, mark: "mark", instance: "boot", run: "run-2" }) };
+  await installFakePhone(page, {
+    sessions: list(mode !== "away"), mail: "waiting", appearance: { look: { look: "modern", appearance: theme }, themes: [] },
+    ...(mode === "ask" ? { gate: "locked", unlocks: ["cancelled"] } : {}),
+    resolutions: [{ machine: STUDIO, token: "ferry", title: "Ferry timetable", project: "harbor-map", name: "Studio", request: plain ? null : "r", presentation }],
+    conversations: { ferry: {
+      snapshot: plain || mode === "answered" ? relaySnapshot(false) : { ...relaySnapshot(), state: "asking", instance: "boot", requests: [asked] },
+      presented: { "two/0": copy(drawing(false)), "two/1": copy(drawing(true)) },
+      history: { cut: false, presentations: [row], items: [
+        { at: NOW-2000, event: { type: "turnStarted", messages: [] } },
+        { at: NOW-1000, model: "opus", event: text("words", "The timetable can sit in two places. Here is how each looks on a phone.") },
+        { at: NOW, event: { type: "toolStarted", call: "tool", parent: null, name: "mcp__chord__present", kind: "mcp" } },
+        { at: NOW, event: { type: "toolInput", call: "tool", parent: null, delta: null, truncated: false,
+          input: { files: ["shots/0.svg", "shots/1.svg"], caption: row.caption } } },
+        { at: NOW, event: finish("tool") },
+      ] },
+    } },
+  });
+  await page.goto("/");
+  if (mode === "ask") {
+    await expect(page.getByTestId("locked")).toBeVisible();
+    await page.getByTestId("unlock").click();
+  }
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer).toBeVisible();
+  if (mode !== "away") await expect(viewer.locator("img")).toBeVisible();
+  return viewer;
+}
+
+const shots = process.env.CHORD_ASK_SHOTS;
+for (const width of shots ? [320, 412] : [320]) for (const theme of shots ? ["light","dark"] : ["light"]) {
+  const height = width === 320 ? 690 : 890;
+  async function capture(page: Page, name: string) {
+    if (shots) await page.screenshot({ scale: "css", path: `${shots}/${width}-${theme}-${name}.png` });
+  }
+  test(`presentation tap through unlock, fold, close, reopen and send ${width} ${theme}`, async ({page}) => {
+    await page.setViewportSize({ width, height });
+    const viewer = await tap(page, theme, "ask");
+    const options = viewer.getByTestId("question-option");
+    await expect(options.first()).toHaveAttribute("aria-checked","false");
+    await expect(options.last()).toHaveAttribute("aria-checked","false");
+    await expect(viewer.getByTestId("question-send")).toBeDisabled();
+    await expect(options.first()).not.toHaveAttribute("aria-disabled","true");
+    await capture(page,"opened");
+    const toggle = viewer.getByTestId("sheet-toggle");
+    await toggle.press("ArrowDown");
+    await expect(options.first()).toBeHidden();
+    await viewer.getByTestId("choose-file").last().click();
+    await expect(viewer.getByText("2 of 2")).toBeVisible();
+    await capture(page,"folded");
+    await toggle.press("Enter");
+    await viewer.getByTestId("media-close").click();
+    await expect(page.getByTestId("conversation-ask")).toBeVisible();
+    await page.getByTestId("presentation-card").click();
+    const words = viewer.getByTestId("question-words");
+    await words.fill("Below the map");
+    await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 300 });
+    const send = viewer.getByTestId("question-send");
+    await expect(send).toBeEnabled();
+    await expect.poll(() => send.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(height-300);
+    expect((await viewer.locator(".stage").boundingBox())!.height).toBeGreaterThan(70);
+    await expect(words).toBeInViewport({ratio: 0.95});
+    await capture(page,"keyboard");
+    await send.click();
+    await expect(viewer).toBeHidden();
+    await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 0 });
+    await expect(page.getByTestId("composer")).toBeInViewport();
+    await capture(page,"answered");
+  });
+  test(`presentation tap with closing words ${width} ${theme}`, async ({page}) => {
+    await page.setViewportSize({ width, height });
+    const viewer = await tap(page, theme, "plain");
+    await expect(viewer.getByText(closing)).toBeVisible();
+    await capture(page,"plain");
+    const field = viewer.getByTestId("composer-field");
+    await field.fill("Make the row stand out");
+    await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 300 });
+    await expect.poll(() => field.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(height-300);
+    await capture(page,"plain-keyboard");
+    await viewer.getByTestId("send").click();
+    await expect(viewer).toBeHidden();
+    await expect(page.getByText("Make the row stand out", { exact: true })).toBeVisible();
+  });
+  test(`presentation tap asleep, unseen then saved ${width} ${theme}`, async ({page}) => {
+    await page.setViewportSize({ width, height });
+    const viewer = await tap(page, theme, "away");
+    await expect(viewer.getByText("Studio is asleep", { exact: true })).toBeVisible();
+    await expect(viewer.getByTestId("question-words")).toBeVisible();
+    await expect(viewer.getByTestId("question-decline")).toBeEnabled();
+    await capture(page,"missing");
+    await setSessions(page,list());
+    await expect(viewer.locator("img")).toBeVisible();
+    await expect(page.getByTestId("presentation-card")).toBeAttached();
+    await setSessions(page,list(false));
+    await viewer.getByTestId("media-close").click();
+    await page.getByTestId("presentation-card").click();
+    await expect(viewer.locator("img")).toBeVisible();
+    await expect(viewer.getByText(/answer is sent when/)).toBeVisible();
+    await viewer.getByTestId("question-option").last().click();
+    await expect(viewer.getByTestId("question-send")).toBeEnabled();
+    await capture(page,"saved");
+    await viewer.getByTestId("question-send").click();
+    await expect(page.getByTestId("answer-standing")).toContainText("waits for Studio");
+  });
+}
+
+test("presentation tap after a remote answer leaves the file alone", async ({page}) => {
+  const viewer = await tap(page, "light", "answered");
+  await expect(page.getByTestId("presentation-card")).toBeAttached();
+  await expect(viewer.getByTestId("presentation-sheet")).toHaveCount(0);
+  await expect(viewer).toBeVisible();
+});
+
+test("presentation tap scrolls a long set of questions inside the sheet", async ({page}) => {
+  await page.setViewportSize({ width: 320, height: 620 });
+  const viewer = await tap(page, "light", "long");
+  const options = viewer.getByTestId("question-option");
+  await options.first().click();
+  await options.last().click();
+  await expect(viewer.getByTestId("question-send")).toBeEnabled();
+  await expect(viewer.locator("img")).toBeInViewport();
+  await viewer.getByTestId("question-decline").click();
+  await expect(viewer).toBeHidden();
+});
+
+test("presentation tap can be answered before the first connection", async ({page}) => {
+  const viewer = await tap(page, "light", "away");
+  await viewer.getByTestId("question-words").fill("Keep both");
+  await viewer.getByTestId("question-send").click();
+  await expect(page.getByTestId("answer-standing")).toContainText("waits for Studio");
+  expect((await heard(page)).mail.filter(m => m.ask === "seal")).toMatchObject([
+    { answer: { request: "r", asked: "mark", instance: "boot" } },
+  ]);
+});
+
+test("presentation tap keeps a draft while pulling the handle down and up", async ({ page }) => {
+  const viewer = await tap(page, "light", "ask");
+  const handle = viewer.getByTestId("sheet-toggle");
+  const words = viewer.getByTestId("question-words");
+  await words.fill("Stack them");
+  for (const distance of [42, -42]) {
+    const box = (await handle.boundingBox())!;
+    await page.mouse.move(box.x + box.width/2, box.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width/2, box.y + 8 + distance);
+    await page.mouse.up();
+    await expect(handle).toHaveAttribute("aria-expanded", String(distance < 0));
+  }
+  await expect(words).toHaveValue("Stack them");
 });

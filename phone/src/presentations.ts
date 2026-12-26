@@ -178,3 +178,19 @@ export class Files {
     if (!preview) void phone.presentedCache?.(machine, token, key, false, copy).catch(() => {});
   }
 }
+
+/** Opening a card directly can use only what the current turn shows. */
+export function questionFor(conversation: Conversation, presented: Map<string, Presentation>, request: string) {
+  let latest: string | undefined;
+  for (const entry of conversation.entries) {
+    if (entry.kind === "user") latest = undefined;
+    if (entry.kind !== "agent" || entry.turn !== conversation.turn?.id) continue;
+    for (const part of entry.parts) {
+      if (part.kind === "tool" && isPresent(part)) latest = presented.get(part.call)?.id;
+      if (part.kind === "question") {
+        if (part.request === request && part.outcome === "open") return latest;
+        if (part.outcome !== "open") latest = undefined;
+      }
+    }
+  }
+}

@@ -27,8 +27,9 @@
   import SessionMenu from "../components/SessionMenu.svelte";
   import PresentationCard from "../components/PresentationCard.svelte";
   import Media from "../components/Media.svelte";
+  import PresentationSheet from "../components/PresentationSheet.svelte";
   import Viewer from "../components/PresentationViewer.svelte";
-  import type { Presentation } from "../presentations";
+  import { questionFor, type Presentation } from "../presentations";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
   import AnswerCard from "../components/AnswerCard.svelte";
@@ -38,7 +39,7 @@
   import { MADE_ROOM } from "../attachments.svelte";
   import { core } from "../core";
   import { phone } from "../phone";
-  import { back } from "../route.svelte";
+  import { back, current } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
   import { display, following, machineName } from "../sessions.svelte";
   import { onlyOnTheMachine, shownTalk, talkFor, type Talk } from "../talk.svelte";
@@ -80,7 +81,8 @@
   const place = $derived(machineName(where ?? display.previous(machine)));
   /** The machine tells this session over its connection. */
   const reachable = $derived(followed && session?.held === true);
-  const opening = $derived(!!notice && !opened);
+  const shown = $derived(notice?.presentation);
+  const opening = $derived(!!notice && !opened && !shown);
   const relay = $derived(following.list?.relay.state);
   const failed = $derived(relay === "unavailable" || relay === "waiting" || relay === "blocked" ||
     (relay === "connected" && (where?.state === "offline" || where?.follows === "update")));
@@ -103,13 +105,51 @@
     "claude-code": { agent: "Claude", product: "Claude Code" },
     codex: { agent: "Codex", product: "Codex" },
   };
-  const harness = $derived(session?.harness == null ? null : (HARNESSES[session.harness] ?? { agent: session.harness, product: session.harness }));
+  const product = $derived(session?.harness ?? notice?.harness);
+  const harness = $derived(product == null ? null : (HARNESSES[product] ?? { agent: product, product }));
   const agent = $derived(harness?.agent ?? "the agent");
 
   let talk = $state<Talk | null>(null);
   let menu = $state(false);
   let media = $state(false);
-  let viewing = $state.raw<Presentation | null>(null);
+  let selected = $state.raw<Presentation | null>(null);
+  let tapped = $state(untrack(() => {
+    const route = current();
+    return !!notice?.presentation && route.screen === "session" && !route.viewerClosed;
+  }));
+  const viewing = $derived(tapped && shown
+    ? shown.row ?? selected ?? talk?.presentations.find(row => row.id === shown.id) ?? talk?.media?.find(row => row.id === shown.id)
+    : selected);
+  function closeViewer() {
+    const route = current();
+    if (tapped && route.screen === "session" && route.notice === notice) route.viewerClosed = true;
+    tapped = false;
+    selected = null;
+  }
+  function sent() {
+    closeViewer();
+    void tick().then(() => thread?.toFoot());
+  }
+
+  $effect(() => {
+    if (!shown || !talk?.cacheRead) return;
+    if (notice?.request && !reachable && !talk.requestsLoaded) {
+      const current = talk;
+      const request = notice.request;
+      untrack(() => current.fromNotice(request, shown));
+    }
+    if (tapped && !viewing && reachable && talk.caughtUp) {
+      const session = talk;
+      let active = true;
+      void session.presentation(shown.id).catch(() => null).then(row => {
+        if (!active) return;
+        if (row) { selected = row; return; }
+        message("This presentation is no longer available.");
+        closeViewer();
+      });
+      return () => { active = false; };
+    }
+  });
   const supported = $derived(followed ? !!where?.phonePresentations : !!(where?.phonePresentations || talk?.presentations.length || talk?.media));
   const subtitle = $derived([session?.title, session?.projectName, place].filter(Boolean).join(" · "));
   const presented = $derived(supported ? talk?.presented : undefined);
@@ -123,7 +163,7 @@
   // through a drop of the connection.
   $effect(() => {
     if (talk === null || talk.machine !== machine || talk.token !== token) talk = shownTalk(machine, token);
-    if ((talk === null || (talk.closed && listed !== undefined) || talk.machine !== machine || talk.token !== token) && !terminal && (session !== undefined || kept !== undefined || outbox.pending || first)) talk = talkFor(phone(), machine, token, first);
+    if ((talk === null || (talk.closed && listed !== undefined) || talk.machine !== machine || talk.token !== token) && !terminal && (shown || session !== undefined || kept !== undefined || outbox.pending || first)) talk = talkFor(phone(), machine, token, first);
   });
 
   $effect(() => {
@@ -368,6 +408,14 @@
   const asked = $derived(target ? toAnswer.find(ask => ask.request === target) ?? null : toAnswer.find((ask) => ask.request === chosen) ?? toAnswer.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? toAnswer[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
 
+  const linked = $derived(tapped || (!!viewing && shown?.id === viewing.id));
+  const plain = $derived(linked && !notice?.request && !asked && !media);
+  const docked = $derived.by(() => {
+    if (media || onlyThere || asked?.asked.type !== "questionAsked") return false;
+    if (linked) return notice?.request === asked.request && (!shown?.mark || shown.mark === asked.asked.mark);
+    return !!viewing && !!conversation && !!talk && questionFor(conversation, talk.presented, asked.request) === viewing.id;
+  });
+
   let card = $state<HTMLElement | null>(null);
   let stepsBox = $state<StepsBox | null>(null);
   // The composer is no place to put the focus here: it raises the keyboard.
@@ -394,7 +442,7 @@
     // The page can retain an old row while the host is reconnecting.
     const live = following.list?.sessions.find(row => row.machine === machine && row.token === token);
     if (!live?.held) return "front";
-    const current = talk.caughtUp && !menu && !media && !viewing;
+    const current = talk.caughtUp && !menu && !media && ((!viewing && !tapped) || docked || plain);
     return {
       finished: current && !conversation.working && !live.running && !asked,
       request: current && !onlyThere ? asked?.request ?? null : null,
@@ -429,10 +477,11 @@
   /** Why nothing can be sent now, where nothing can. */
   const off = $derived(talk?.starting ? "Starting the session again" : null);
   $effect(() => {
-    if (opening && notice && followed && !listed?.held) {
+    if ((opening || tapped) && notice && followed && !listed?.held) {
       message(`This session is no longer on ${notice.name ?? place}.`);
       untrack(leave);
     } else if (target && reachable && talk?.requestsLoaded && asked === null) {
+      if (shown) { focused = true; return; }
       message("This notification has expired. Open a session from the list.");
       untrack(leave);
     }
@@ -443,6 +492,7 @@
     const card = node.querySelector(".ask-card");
     if (!card) return;
     focused = true;
+    if (docked) return;
     card.scrollIntoView({ block: "nearest" });
     card.animate([
       { boxShadow: "inset 0 0 0 2px var(--accent), 0 0 0 4px var(--accent-soft)" },
@@ -453,7 +503,7 @@
 
 <svelte:document bind:visibilityState={visibility} />
 
-<main class="conversation" data-testid="conversation" data-token={token}>
+<main class="conversation" class:pending={tapped && !talk} data-testid="conversation" data-token={token}>
   <header class="top">
     <button class="ib" aria-label="Back" data-testid="back" onclick={leave}><Icon name="up" size={20} /></button>
     <span class="tt">
@@ -507,6 +557,11 @@
           {waiting}
         />
       {/if}
+      {#if shown?.row && !reachable && !talk.presentations.some(row => row.id === shown?.id)}
+        <div class="saved-card">
+          <PresentationCard row={shown.row} files={talk.files} online={false} open={() => selected = shown?.row ?? null} />
+        </div>
+      {/if}
       {#if away && talk.phase === "open" && !(expired && listed === undefined)}
         <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
       {:else if showCatchUp()}
@@ -537,27 +592,9 @@
           </div>
         </div>
       {:else if asked !== null}
-        {#if secretAway}<p class="note" data-testid="secret-away">A secret answer is never left in your account. Answer when {place} is back.</p>{/if}
-        <div class="dock" use:focusRequest data-testid="conversation-ask">
-          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && (reachable || restoring || leaves) && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if toAnswer.length > 1}<span>{toAnswer.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
-
-        </div>
-      {:else if answered.length === 0}
-        <Composer
-          {conversation}
-          {agent}
-          running={talk.running === true}
-          {off}
-          bind:text={outbox.text}
-          attachments={outbox.attachments}
-          harnessModes={talk.harnessControls?.modes ?? []}
-          controlsAvailable={talk.controlsAvailable}
-          compactAvailable={talk.controlsAvailable && talk.harnessControls?.compact === true && !talk.compactUnavailable}
-          onCompact={() => void talk?.compact()}
-          onStop={() => void talk?.stop()}
-          onSend={(said, attached, request) => void talk?.send(said, attached, undefined, outbox.mixedDraft ? undefined : request)}
-          onConfigure={(change) => void talk?.configure(change)}
-        />
+        {#if !docked}{@render question(false)}{/if}
+      {:else if answered.length === 0 && !plain}
+        {@render composer(false)}
       {/if}
       {#if outbox.notice || outgoing.error}<p class="note" role="status">{outbox.notice ?? outgoing.error}</p>{/if}
       {#if talk.compactError}<p class="note error" role="alert">{talk.compactError}</p>{/if}
@@ -570,21 +607,99 @@
   {/if}
 </main>
 
+{#snippet question(inside: boolean)}
+  {#if talk && conversation && asked}
+    {#if secretAway}<p class="note" data-testid="secret-away">A secret answer is never left in your account. Answer when {place} is back.</p>{/if}
+    <div class="dock" class:sheet={inside} use:focusRequest data-testid="conversation-ask">
+      {#key JSON.stringify([talk.instance, talk.run])}
+        <RequestCard touch place={`In chord on ${place}.`}
+          request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked}
+          {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""}
+          armed={settled && (reachable || restoring || leaves) && talk.run !== null}
+          id="phone-ask" answers={unanswered} onAnswered={inside ? sent : undefined}
+          questionNote={inside && away && leaves && !secretAway ? `${place} is asleep. Your answer is sent when it wakes.` : undefined}>
+          {#snippet aside()}{#if toAnswer.length > 1}<span>{toAnswer.length - 1} more waiting</span>{/if}{/snippet}
+        </RequestCard>
+      {/key}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet composer(inside: boolean)}
+  {#if talk && conversation}
+    <Composer answer={inside}
+      {conversation}
+      {agent}
+      running={talk.running === true}
+      {off}
+      bind:text={outbox.text}
+      attachments={outbox.attachments}
+      harnessModes={talk.harnessControls?.modes ?? []}
+      controlsAvailable={talk.controlsAvailable}
+      compactAvailable={talk.controlsAvailable && talk.harnessControls?.compact === true && !talk.compactUnavailable}
+      onCompact={() => void talk?.compact()}
+      onStop={() => void talk?.stop()}
+      onSend={(said, attached, request) => {
+        void talk?.send(said, attached, undefined, outbox.mixedDraft ? undefined : request);
+        if (inside) sent();
+      }}
+      onConfigure={(change) => void talk?.configure(change)}
+    />
+  {/if}
+{/snippet}
+
 {#snippet presentation(call: string)}
   {@const row = presented?.get(call)}
   {#if talk && row}
-    <PresentationCard {row} files={talk.files} online={reachable} open={() => viewing = row} />
+    <PresentationCard {row} files={talk.files} online={reachable} open={() => selected = row} />
   {/if}
 {/snippet}
 {#if talk && media}
-  <Media {talk} {subtitle} online={reachable} close={() => media = false} open={row => viewing = row} />
+  <Media {talk} {subtitle} online={reachable} close={() => media = false} open={row => selected = row} />
 {/if}
-{#if talk && viewing}
-  <Viewer row={viewing} files={talk.files} online={reachable} {place} {subtitle} close={() => viewing = null} />
+{#if talk && (viewing || tapped)}
+  <Viewer row={viewing} files={talk.files} online={reachable && talk.followed}
+    loading={reachable && (!viewing || (!talk.followed && talk.phase === "reading"))}
+    {place} {subtitle} close={closeViewer}>
+    {#snippet dock()}
+      {#if docked && asked?.asked.type === "questionAsked"}
+        {#key asked.asked.mark ?? asked.request}
+          <PresentationSheet line={asked.asked.questions[0]?.question ?? "Answer"}>
+            {@render question(true)}
+          </PresentationSheet>
+        {/key}
+      {:else if plain}
+        <PresentationSheet line={shown?.closing || `Answer ${agent}`}>
+          {#if shown?.closing}<p class="closing" dir="auto">{shown.closing}</p>{/if}
+          <div class="reply">{@render composer(true)}</div>
+        </PresentationSheet>
+      {:else if tapped && notice?.request && !talk?.requestsLoaded}
+        <p class="sleep">{away ? `The question opens when ${place} wakes.` : "Reading the question…"}</p>
+      {/if}
+    {/snippet}
+  </Viewer>
 {/if}
 {#if menu && session}<SessionMenu onMedia={supported && talk ? () => media = true : undefined} session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={leave} />{/if}
 
 <style>
+  .saved-card { margin: 6px 12px; max-height: 28%; overflow-y: auto; }
+  .pending { visibility: hidden; }
+  .sleep, .closing { margin: 0; padding: 0 14px 10px; overflow-wrap: anywhere; }
+  .sleep { font-size: 13px; color: var(--quiet-ink); }
+  .closing { overflow-y: auto; white-space: pre-wrap; }
+  .reply { flex: none; padding: 0 9px 9px; }
+  .dock.sheet { margin: 0; max-height: none; flex: 1 1 auto; }
+  .dock.sheet :global(.ask-card) { min-width: 0; --indent: 0px; padding: 0 14px 12px; box-shadow: none; }
+  .dock.sheet :global(.what) { font-size: 13px; color: var(--quiet-ink); }
+  .dock.sheet :global(.ring) { display: none; }
+  .dock.sheet :global(.question .ask) { font-weight: 600; }
+  .dock.sheet :global(.options) { counter-reset: option; }
+  .dock.sheet :global(.option) { position: relative; counter-increment: option; padding-right: 28px; }
+  .dock.sheet :global(.option::after) {
+    content: counter(option); position: absolute; right: 10px; top: 11px;
+    color: var(--quiet-ink); font-size: 12px;
+  }
+  .dock.sheet :global(input) { font-size: 16px; }
   .undo {
     display: flex;
     flex: none;

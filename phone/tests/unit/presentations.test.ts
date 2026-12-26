@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Files, cards, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
+import { Files, cards, questionFor, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
 import { fakePhone } from "./fakePhone";
 import { Conversation } from "$lib/conversation.svelte";
 import { finish } from "../../src/demo/sample";
@@ -23,6 +23,16 @@ function transcript(...calls: { id: string; at: number; name?: string; input?: u
 }
 
 describe("presentations", () => {
+  it("docks the waiting question on the last card of its turn only", () => {
+    const c = transcript({id:"first",at:1}, {id:"second",at:2});
+    const shown = cards(c,[row,{...row, id:"two", at:2}]);
+    c.apply({type:"questionAsked", request:"r", call:null, parent:null, questions:[]},3);
+    expect(questionFor(c,shown,"r")).toBe("two");
+    expect(questionFor(c,shown,"another")).toBeUndefined();
+    c.apply({type:"withdrawn",request:"r"},4);
+    expect(questionFor(c,shown,"r")).toBeUndefined();
+  });
+
   it("joins repeated descriptions by id across parts", () => {
     const part = { ids: ["a"], before: false, after: false, shortened: false, missing: false };
     const earlier = { items: [], cut: false, part, presentations: [row] };

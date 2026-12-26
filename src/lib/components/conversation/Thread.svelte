@@ -732,7 +732,7 @@
     }
   }
 
-  function toFoot() {
+  export function toFoot() {
     if (scroller === null) return;
     moves += 1;
     pinned = true;

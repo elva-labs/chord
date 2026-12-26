@@ -88,6 +88,7 @@ export class Talk {
   conversation = $state(new Conversation());
   /** A snapshot from the machine has settled the initial request list. */
   requestsLoaded = $state(false);
+  cacheRead = $state(false);
   phase = $state<Phase>("reading");
   /** Why the conversation could not be read. */
   why = $state<string | null>(null);
@@ -124,6 +125,25 @@ export class Talk {
   presented = $state.raw(new Map<string, Presentation>());
   media = $state.raw<Presentation[] | null>(null);
   #revision = 0;
+
+  /** A verified tap can supply a marked request before the first live snapshot. */
+  fromNotice(request: string, shown: import("./notifications.svelte").PresentedNotice) {
+    const { asked, run, instance, mark } = shown;
+    if (this.requestsLoaded || this.#closed || !run || !instance || !mark ||
+        asked?.type !== "questionAsked" || asked.request !== request || asked.mark !== mark ||
+        !asked.questions?.length) return;
+    const known = this.conversation.requests.find(q => q.request === request);
+    if (known && (known.state !== "open" || known.asked.mark !== mark)) return;
+    this.instance = instance;
+    this.run = run;
+    if (!known) this.conversation.apply(asked);
+    this.phase = "open";
+  }
+
+  async presentation(id: string) {
+    const rows = await this.#call<Presentation[]>("phone_presentations", { history: true });
+    return rows.find(row => row.id === id);
+  }
 
   async readMedia() {
     const rows = await this.#call<Presentation[]>("phone_presentations");
@@ -368,6 +388,7 @@ export class Talk {
       }
       this.#putAsked();
     } catch { /* An unavailable cache leaves the live read available. */ }
+    this.cacheRead = true;
     const stop = await this.#phone.onConversation((item) => this.#heard(item));
     if (this.#closed) {
       stop();

@@ -37,7 +37,7 @@
 </dialog>
 
 <style>
-  dialog[open] { display: flex; flex-direction: column; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: var(--inset-top) var(--inset-right) 0 var(--inset-left); overflow: hidden; background: var(--deep); color: var(--ink); font: inherit; }
+  dialog[open] { display: flex; flex-direction: column; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: var(--inset-top) var(--inset-right) max(var(--inset-keyboard), var(--inset-bottom)) var(--inset-left); overflow: hidden; background: var(--deep); color: var(--ink); font: inherit; }
   header { flex: none; display: flex; align-items: center; gap: 6px; min-height: 60px; padding: 4px 14px 4px 2px; }
   button { flex: none; width: 48px; height: 48px; display: grid; place-items: center; background: transparent; color: inherit; border: none; }
   .back :global(svg) { transform: rotate(-90deg); }
