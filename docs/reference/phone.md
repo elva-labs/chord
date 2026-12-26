@@ -1225,6 +1225,57 @@ The phone caches up to 32 thumbnails and full images together, within
 the computer to return. [Privacy](#privacy) describes how the app protects
 and clears these copies.
 
+## Presented files
+
+A computer advertising `phonePresentations` keeps the latest 128 calls to
+`present` and up to 128 distinct Media rows for each session token.
+The computer starts recording calls when it supports this capability.
+Calls kept only in a desktop window are absent. The account stores
+neither these records nor the files. Replies travel over the same
+end-to-end encrypted connection as pictures in messages.
+
+For a paired phone, `integrated_history` with `heldToken` includes
+`presentations` in call order. Each call has a stable `id`, a nullable
+`caption` of up to 512 characters, `at` in Unix milliseconds and `files`
+in presentation order. Each file has its zero-based `index`, base `name`,
+`size` in bytes and `kind`. The kinds are `image`, `document` for Markdown,
+`diagram` for Mermaid, `page` for HTML and `unsupported` for files such as
+PDFs that need the computer. These descriptions contain no file locations.
+
+A history part repeats up to 32 KiB of the latest descriptions so that
+the conversation has room in the reply. Join them by id. When
+`earlierPresentations` is true, `phone_presentations` with `token` and
+`history` set to true returns all retained calls in order. With just
+`token` it returns the [Media list](layout.md) newest first. The latest
+call for each set of files wins regardless of order. Files known to be
+gone with no kept copy drop out, leaving the other indices unchanged.
+Empty rows drop out too.
+
+`phone_presented_file` takes `token`, `id`, `index` and a byte `offset`
+starting at zero. For an image, stylesheet or font under an HTML page's
+folder, include its decoded relative `path`. The computer applies the
+desktop page rules without **Load anyhow**. It refuses percent escapes,
+hidden names, absolute paths, parent steps, links out of the folder and
+anything other than a regular file. It checks the paired phone, the
+held conversation and its presentation on every part. A terminal or a
+chat cannot supply files.
+
+Each reply gives `mime`, the starting byte `start`, the whole byte count
+`total` and base64 `data`. Ask for the next byte after the decoded data
+on the same connection. Parts hold at most 24 KiB before encoding so
+they match the 32 KiB parts used for pictures. Conversation traffic
+goes first. A connection can have two requests in progress and one
+unfinished file.
+The computer keeps up to four unfinished files and expires a continuation
+after 30 seconds without a read.
+
+The desktop limits apply to keep memory and disk reads bounded. Each file
+can hold up to 8 MiB and a page can load up to 64 additional files totalling
+16 MiB. The page allowance follows the presentation across connections.
+A repeat read of the same name costs no more. The computer distinguishes
+a missing file, one over the limit and one changed since presentation.
+A kept copy can supply a missing original only when its contents match.
+
 ## Composer controls
 
 The composer stays inside the conversation card. Its paperclip picks images;
