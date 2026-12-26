@@ -5603,3 +5603,47 @@ fn a_return_keeps_one_question_and_one_message_across_each_write() {
         assert_eq!(queued_in(home), ["next"], "stop {stop}");
     }
 }
+
+#[test]
+fn an_accepted_legacy_claim_survives_a_new_device_id() {
+    for signed_out in [false, true] {
+        let two = Two::new("legacy-sign-in");
+        two.publish(true);
+        assert!(matches!(
+            two.go_with_the_claim_lost(),
+            ContinueOutcome::Unsure { .. }
+        ));
+        two.server.state().offline = false;
+        let from = two.a.this_device().unwrap();
+        assert_eq!(
+            two.engine()
+                .change_home(TOKEN, from, Change::Take(None, None), T0 + 61_000)
+                .unwrap(),
+            Claim::Claimed
+        );
+        two.engine().know_this_device().unwrap();
+        two.reread();
+        let home = two._home._home.path();
+        let here = two.restarted();
+        let engine = if signed_out {
+            let engine = Arc::new(Engine::new(
+                home,
+                id(1),
+                store_for(home, &two.key, &two.keys, 6),
+                Arc::new(api_as(&two.fake, 6)),
+                Arc::new(settings::Store::new(home, Arc::new(Recorder::default()))),
+            ));
+            engine.know_this_device().unwrap();
+            engine
+        } else {
+            two.engine()
+        };
+        here.inner().slot().engine = Some(engine);
+        let outcome = here.continue_claim(TOKEN).unwrap();
+        assert!(
+            matches!(outcome, ContinueOutcome::Continued(_)),
+            "signed_out={signed_out} placed={} {outcome:?}",
+            two.carrier.placed.exists()
+        );
+    }
+}

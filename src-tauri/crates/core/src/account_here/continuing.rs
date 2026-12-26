@@ -1590,7 +1590,7 @@ impl Inner {
                 ),
                 _ => (
                     engine.this_device().map_err(|e| e.to_string())?,
-                    Change::Inspect,
+                    Change::Recover,
                 ),
             };
             engine

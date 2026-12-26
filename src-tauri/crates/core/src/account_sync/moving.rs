@@ -113,6 +113,8 @@ pub(crate) enum Change<'a> {
     Release,
     /// Only reads whether this machine is still the home.
     Inspect,
+    /// A legacy placement may have been accepted under a previous login.
+    Recover,
     Take(Option<Taking<'a>>, Option<&'a Took>),
     /// Makes the machine this one claimed the session from its home again,
     /// for a move that is undone. What it holds is run just before each
@@ -470,7 +472,7 @@ impl Engine {
         let device = self.this_device()?;
         let id = ids.id(&kinds::SESSION, token);
         let kind = &kinds::SESSION;
-        let ours = matches!(change, Change::Release | Change::Inspect);
+        let ours = matches!(change, Change::Release | Change::Inspect | Change::Recover);
         for _ in 0..ATTEMPTS {
             self.go_on()?;
             match self.api().record(kind.kind, &id) {
@@ -550,6 +552,15 @@ impl Engine {
                             return Ok(Claim::Unread);
                         }
                         fields.insert("transfer".into(), serde_json::json!(ticket));
+                    }
+                    Change::Recover => {
+                        return Ok(
+                            if home == device || locked.state.earlier_devices.contains(&home) {
+                                Claim::Claimed
+                            } else {
+                                Claim::Moved(home)
+                            },
+                        );
                     }
                     Change::Release | Change::Inspect => {
                         if home != device && home != from {
