@@ -1278,7 +1278,15 @@ viewer leaves the question open. Tap the card to answer beside the file
 again. A question answered elsewhere disappears when the phone catches
 up. The viewer stays open. For a finished turn the sheet shows the
 agent’s closing words and a message field. The reply goes through the
-same outbox as a message written in the conversation.
+same outbox as a message written in the conversation. The sheet closes
+when someone replies or another turn starts. Opening the card again
+then shows just the file.
+
+While you type, the first line of the question stays above the field.
+A failed read of the card offers **Try again** in the viewer. A session
+missing from the connected computer’s list has five seconds to return.
+After that, the conversation says the session is gone. A session now
+running in a terminal points you to the desktop.
 
 When the computer is unreachable, the viewer opens a saved copy if
 there is one. The sheet says whether the phone is offline, the computer
@@ -1518,7 +1526,8 @@ Chord fetches and decrypts the details
 on the phone. The lock screen shows only “A session needs you”.
 On an unlocked Android phone an alert can say “Claude asks about
 2 mockups” with the question underneath. Turn off **Show details while
-unlocked** to show only who asks.
+unlocked** to show only who asks. Finished turns then say “Finished”.
+Neither alert shows the session title, project or computer with details off.
 
 Open takes you through App lock to the [viewer](#presented-files) for
 a presentation, or to the conversation for other alerts. Phones and
@@ -1648,14 +1657,17 @@ that sent the message shows it. Input at the computer does not hold it back.
 
 For a question in the main conversation the computer checks the latest
 presentation in the session at the time of the request. It must belong
-to the current turn, come after the person’s last message or answer and
-be at most ten minutes old. The same rule applies when an integrated
-turn finishes successfully without a question. Permissions, starts and
+to the current turn and come after the person’s last message or answer.
+There is no time limit within that turn. The same rule applies when an
+integrated turn finishes successfully. A question still waiting for an
+answer keeps its own notice. Permissions, starts and
 review rounds always open the conversation.
 
 The optional presentation in the sealed event names the call by id.
 It includes the kind and count, and room permitting, the card and the
-marked question or closing words. The phone gets the files separately.
+marked question or closing words. A shortened copy starts with an ellipsis
+and keeps the end of the message. The phone shows the full words from
+the conversation when available. It gets the files separately.
 A question too large to fit comes from the live session when connected.
 The phone never offers a partial set of choices.
 

@@ -67,7 +67,8 @@ When the account service offers notifications, open Settings › This phone
 › Notifications to choose which sessions can reach this phone. A request
 alert opens the session that asked, even inside a closed fold. When an
 agent shows files and asks about them, the alert opens the files with
-the question underneath. The
+the question underneath. A finished turn can open the same files with
+the agent’s closing words and a reply field. The
 [phone notification settings](reference/phone.md#phone-notifications)
 cover permissions, delivery and privacy on Android and iPhone.
 
