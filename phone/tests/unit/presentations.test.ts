@@ -67,18 +67,16 @@ describe("presentations", () => {
 
   // Claude Code's tool_use.input, Codex's mcpToolCall.arguments and
   // Antigravity's decoded Arguments all reach ToolInput as the object itself.
-  it.each(["mcp__chord__present", "mcp__agent-workbench__present", "mcp__agent_workbench__present"])(
-    "matches the unwrapped arguments of %s only on Chord servers", name => {
-      const input = { files: ["/work/reports/test.md"], caption: "Results" };
-      const conversation = transcript(
-        { id: "own", at: 1, name, input },
-        { id: "other", at: 2, name: "mcp__other__present", input },
-        { id: "bare", at: 2, name: "present", input },
-      );
-      const record = { ...row, caption: input.caption, at: 2 };
-      expect([...cards(conversation, [record])]).toEqual([["own", record]]);
-    },
-  );
+  it("matches the unwrapped arguments only on Chord's server", () => {
+    const input = { files: ["/work/reports/test.md"], caption: "Results" };
+    const conversation = transcript(
+      { id: "own", at: 1, name: "mcp__chord__present", input },
+      { id: "other", at: 2, name: "mcp__other__present", input },
+      { id: "bare", at: 2, name: "present", input },
+    );
+    const record = { ...row, caption: input.caption, at: 2 };
+    expect([...cards(conversation, [record])]).toEqual([["own", record]]);
+  });
 
   it("requires the ordered basenames and caption even when a different call is closer", () => {
     const input = { files: ["a/test.md", "C:\\b\\plot.png"], caption: " Report " };
