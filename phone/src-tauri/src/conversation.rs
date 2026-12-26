@@ -147,6 +147,15 @@ pub fn shape(
     }
     let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
     match method {
+        "phone_presentations" | "phone_presented_file" => {
+            let mut params = if method == "phone_presentations" {
+                taken(&["history"])
+            } else {
+                taken(&["id", "index", "path", "offset", "knownDigest"])
+            };
+            params.insert("token".into(), json!(row.token));
+            Ok(Value::Object(params))
+        }
         "history_images" if given.get("picture").is_some() => {
             let mut params = taken(&["picture", "offset", "full"]);
             params.insert("token".into(), json!(row.token));
@@ -170,6 +179,9 @@ pub fn shape(
             };
             if method == "integrated_history" {
                 params["imagesApart"] = json!(true);
+                if row.history_by_token {
+                    params["can"] = json!([chord_link::protocol::PHONE_PRESENTATIONS]);
+                }
                 if let Some(part) = given.get("part") {
                     params["part"] = part.clone();
                 }
@@ -246,6 +258,10 @@ pub fn call(
     let instance = machine.instance();
     if OF_THE_RUN_SHOWN.contains(&method) {
         check_instance(instance.as_deref(), given)?;
+    }
+    if matches!(method, "phone_presentations" | "phone_presented_file") && !machine.presentations()
+    {
+        return Err(Failure::new("Update Chord on this computer first."));
     }
     let params = shape(method, given, &followed, row)?;
     if params["account"].is_string() && !machine.reads_by_account() {
@@ -474,6 +490,11 @@ mod tests {
         for method in ["history_images", "integrated_history"] {
             let params = shape(method, &given, &followed(None), Some(&summary)).unwrap();
             assert_eq!(params["heldToken"], "t-1");
+            if method == "integrated_history" {
+                assert_eq!(params["can"], json!(["phonePresentations"]));
+            } else {
+                assert!(params.get("can").is_none());
+            }
             assert!(params.get("project").is_none());
         }
     }
@@ -481,6 +502,27 @@ mod tests {
     #[test]
     fn the_history_is_read_where_the_row_says_it_is_kept() {
         let session = row(None);
+        let request = json!({"token":"other", "path":"one.png", "id":"a", "index":2, "knownDigest":"saved", "offset":0, "project":"other"});
+        assert_eq!(
+            shape(
+                "phone_presented_file",
+                &request,
+                &followed(None),
+                Some(&session)
+            ),
+            Ok(
+                json!({"token":session.token, "path":"one.png", "id":"a", "index":2, "knownDigest":"saved", "offset":0})
+            )
+        );
+        assert_eq!(
+            shape(
+                "phone_presentations",
+                &request,
+                &followed(None),
+                Some(&session)
+            ),
+            Ok(json!({"token":session.token}))
+        );
         let part =
             json!({"picture":"opaque","offset":0,"full":false,"project":"/etc","token":"another"});
         assert_eq!(

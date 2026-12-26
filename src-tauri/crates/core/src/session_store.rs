@@ -1182,7 +1182,7 @@ fn sidecar_path(resolved: &Path, suffix: &str) -> Result<PathBuf, String> {
 }
 
 /// Acquires an exclusive cross-process lock derived from `resolved`.
-fn lock_resolved(resolved: &Path) -> Result<File, String> {
+pub(crate) fn lock_resolved(resolved: &Path) -> Result<File, String> {
     let lock = sidecar_path(resolved, "lock")?;
     if let Some(parent) = lock.parent() {
         std::fs::create_dir_all(parent)
@@ -1205,7 +1205,7 @@ fn lock_resolved(resolved: &Path) -> Result<File, String> {
 
 /// Writes `resolved` atomically under the caller's exclusive lock, using a
 /// staging file beside `resolved`.
-fn write_atomic_resolved(resolved: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_atomic_resolved(resolved: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
 
     let parent = resolved
