@@ -43,9 +43,9 @@ A visit started with a screen lock continues after locking and unlocking.
    choose **Install**. The permission can be turned off afterwards.
 3. Open **Chord** and unlock it with the phone's fingerprint, face or screen
    lock. A phone without a screen lock asks for one first.
-4. On the desktop, open Settings › Chord account › Add a phone and show
+4. On the desktop, open Settings › Your machines › Add a computer, server or phone… and show
    the code. On the phone, scan it or type the eight characters. Check the
-   six digits on both devices and choose **Add** on the desktop.
+   six digits on both devices and choose **Add** in Chord account on the desktop.
 
 Android may display an additional installation check. Follow the phone's
 instructions. A work or school administrator may prevent APK installation.
@@ -103,7 +103,7 @@ signs the device removal and revokes its token. The same account deletion
 path removes cached records and keys.
 
 When removal cannot be delivered, the phone still clears its local account
-and tells the person to remove this phone from Settings › Chord account on
+and tells the person to remove this phone from Settings › Your machines on
 a desktop. It cannot deliver that removal after deleting its credentials.
 
 Private settings, rename and appearance calls carry the account generation.
