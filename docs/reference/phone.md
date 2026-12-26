@@ -186,26 +186,37 @@ through a lock. Signing out, removal or a different account clears it.
 
 ## Privacy
 
-On both Android and iPhone, the phone runs a presented page’s inline
-JavaScript in QuickJS inside a separate worker. The script sees a virtual
-document. It has no browser window, Tauri bridge, network, cookies, device
-storage, clipboard or sensors. The phone passes in the page, the size of
-the viewer and interactions with the page’s controls. The page can use
-those interactions to choose which files to request from its folder.
+Android WebView and iPhone WKWebView run a presented page’s inline
+scripts in a sandboxed frame with an opaque origin. The page can see
+what you type or tap inside it. It can use that input to choose which
+images, stylesheets or fonts to request from its folder on the computer.
 Only enter information you want the page and its computer to know.
 
-The Android WebView and the iPhone’s WKWebView draw the result in a
-sandboxed frame with an opaque origin. Its initial document contains
-only Chord’s own renderer. Page markup and scripts never run in the
-webview’s JavaScript environment, even where the platform injects an app
-bridge into frames. The renderer creates a limited set of elements from
-the virtual document. It omits navigation targets, embedded documents,
-network hints and event attributes. The sandbox disallows popups, form
-submission and top navigation. A separate content security policy in the
-frame permits the bundled renderer by nonce, inline styles and images
-and fonts from data URLs. It blocks other loads, connections and workers.
-The app uses a blob URL for the bundled interpreter worker. The page
-cannot create workers, open WebRTC connections or choose the frame’s URL.
+The phone serves a fixed enclosing document at a private address. Its
+content security policy applies to the page inside it. This lets the page
+run inline code without enabling inline scripts in the app. The policy
+allows inline styles and local data and blob URLs for images, fonts and
+media. It blocks remote resources, connections, workers, embedded content
+and form submissions. The enclosing policy also blocks the page from
+navigating itself to another site. Some browsers show an error in the
+frame after such an attempt. The sandbox blocks popups, navigation of the
+app and access to its document, cookies and storage.
+
+On Android the app installs its command and device credentials only in
+the main window. An opaque frame’s messages have a remote sender address
+and cannot call local commands. Keeping the command credential out of
+frames also protects pending channel replies, which can be fetched
+without the usual command permission check. WebViews without support for
+sender identification or document start scripts show static HTML only.
+On iPhone the command credential is installed only in the main window.
+The system message handlers check the sending frame. Its request address
+alone cannot establish that a message came from the app.
+
+Chord disables DNS prefetching and removes WebRTC connection constructors
+in the page before its scripts run. Browsers vary in how they handle
+speculative connections and WebRTC. The policy cannot guarantee that no
+network traffic occurs, especially from a fresh JavaScript environment
+created by the page.
 
 On Android, Chord encrypts its device secrets in app-private storage with a
 key held by Android Keystore. That key cannot be moved to another phone. Cloud
@@ -1296,13 +1307,15 @@ script. The page stays visible during loading. Reconnecting checks
 these files without restarting an unchanged page. Missing resources stay
 blank and a line below the page says when something could not load.
 
-The page supports basic layout, inline scripts, timers and controls.
-Scripts that depend on a full browser, layout measurements, drawing on
-a canvas or external libraries may give incomplete results. The script
-heap is limited to 32 MiB. The viewer interrupts long script calls and
-limits each drawing to 6,000 elements and two million characters of
-serialized content. Closing the page terminates its worker and removes
-the frame. [Privacy](#privacy) describes what scripts can access.
+Pages use the browser’s own layout, SVG, canvas and event handling.
+External scripts do not load. Closing the viewer removes the frame.
+A loop or excessive memory use can freeze or stop the app. Force quit
+it if necessary. The phone remembers the last running page’s presentation
+identifier and file number until it closes normally. After an interrupted
+opening, the same page opens with scripts off. Choose **Run scripts** to
+try again. With scripts off the page shows only static markup, without
+folder files or the viewer’s zoom gestures. [Privacy](#privacy) describes
+what scripts can access.
 
 For video, sound, PDF and other unsupported files the card says
 **Open on the computer**.

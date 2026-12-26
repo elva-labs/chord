@@ -175,15 +175,28 @@ handling of memory pressure.
 2. Pair a computer. Present a wide page with a local stylesheet, font
    and image. Add a second image from a timer. Let them load, put the
    computer to sleep and open the page again from Media.
-3. With the web inspector attached, present a page that tries a remote
-   image, CSS import, refresh, link, form, WebRTC connection and bridge
-   calls from inline JavaScript. Check the network and device logs for
-   requests, DNS traffic, permissions and native calls. Check that the
-   viewer stays on the page and the script cannot read storage or reach
-   the containing window.
-4. Present a script with an endless loop, then one that retains large
-   arrays. Close each while it runs. Check that the worker disappears,
-   the conversation still responds and another page opens.
+3. Inspect the two frames. Both should report a null origin. The inner
+   document should be `about:srcdoc`. Try remote CSS, an image, a form,
+   a worker, preconnect, WebRTC and storage from the page. Try refresh
+   and assignment to location separately. Watch device traffic including
+   DNS. Record any speculative or WebRTC traffic. A blocked navigation
+   may leave an error in the frame. Close should still work.
+4. In both frames try an app command, a plugin command and a channel
+   fetch against a test reply. Verify in native logs that no command
+   runs and the main window still receives its reply. On Android check
+   the opaque sender maps to `about:blank`, there is no Tauri invoke
+   transport with a credential, and a call to ChordDevice with an
+   invalid credential returns null. On iPhone check the sender’s frame
+   request URL and verify that the notice and screen handlers reject
+   subframes even with a local URL.
+5. On an Android WebView lacking web message listeners or document
+   start scripts, verify that inline code never runs, the viewer says
+   scripts are off and there is no button to enable them.
+6. On a disposable simulator or emulator, open a page that loops and
+   force quit. Reopen the page and check that it stays static. Repeat
+   with a page that retains large arrays. Test **Run scripts** with a
+   harmless page after force quitting while it is open. Close normally
+   and check that it runs on the next opening.
 
 ## Running one thing
 
