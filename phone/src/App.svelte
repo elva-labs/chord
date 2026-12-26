@@ -14,6 +14,7 @@
   import { demo, strip, visit } from "./demo/demo.svelte";
   import DemoSettings from "./demo/DemoSettings.svelte";
   import Strip from "./demo/Strip.svelte";
+  import NewSession from "./pages/NewSession.svelte";
   import PushedBar from "./pairing/PushedBar.svelte";
   import { offers } from "./platform";
   import { followAppearance } from "./appearance.svelte";
@@ -165,9 +166,11 @@
   {:else}
     <Settings />
   {/if}
+{:else if open && top.screen === "new"}
+  <NewSession />
 {:else if open && top.screen === "session"}
   {#key JSON.stringify([top.machine, top.token])}
-    <Conversation notice={top.notice} machine={top.machine} token={top.token} unsent={top.unsent} />
+    <Conversation first={top.first} notice={top.notice} machine={top.machine} token={top.token} unsent={top.unsent} />
   {/key}
 {:else if open}
   <Sessions />
