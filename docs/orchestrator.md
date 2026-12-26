@@ -1068,6 +1068,14 @@ the directory it calls from.
 
 ### A call that waits on the user
 
+A caller whose conversation opens on the phone can be answered
+[there](reference/phone.md#starts-and-review-rounds) or at the computer.
+The window gives each question its own id, including those waiting
+behind another. The host keeps the choices while the question is open.
+It takes the first answer and tells the window, which checks that the
+caller and choice still apply before it acts. Closing the window or
+cancelling the shared question leaves a later answer with nothing to do.
+
 A start the user is asked about, a start or a resume for a round of review
 past its limit, and a line `send` would give a review past its limit wait
 on the user's answer, for as long as the user is away. An agent gives up
@@ -1094,10 +1102,9 @@ While an answer carrying the notice is on its way, other answers leave it
 out. The notice stays available for another call if the answer fails or
 comes too late.
 
-A call the agent gave up on before its answer, as when the user interrupted
-the agent, goes the same way, and so does one the tool server gave up on: it tells the window, and
-says to the agent that the call may still go ahead and that `wait` will
-tell.
+When the tool server gives up on a call it tells the window. A start
+question shared with the phone is cancelled with the call. Work already
+under way can still go ahead, and `wait` tells the caller how it went.
 
 One call is done once, however it is heard of, so it starts one session
 at most. The same start, resume or line asked for again by the caller

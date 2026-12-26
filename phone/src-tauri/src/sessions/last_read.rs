@@ -340,6 +340,7 @@ impl LastRead {
 
 fn as_last_read(mut row: SessionView) -> SessionView {
     row.unread = false;
+    row.conduct.clear();
     row.held = false;
     row.live = false;
     row.running = None;

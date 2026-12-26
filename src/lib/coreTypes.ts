@@ -867,6 +867,7 @@ export type PermissionChoice =
     carries the user's words to the agent. A choice with nothing precise to
     remember is never offered. */
 export interface PermissionOffer {
+  label?: string;
   choice: PermissionChoice;
   remembers: string | null;
   message: boolean;
@@ -1217,6 +1218,7 @@ export type IntegratedEventBody =
   /** Answered with `integratedAnswer` and one of `choices`. */
   | {
       type: "permissionAsked";
+      conduct?: ConductQuestion;
       review?: { mode: Policy; modeLabel: string; rule: PolicyRule; project: string; branch: string | null; harness: string; reason: string; reviewed?: CommandReview };
       request: string;
       call: string | null;
@@ -1782,6 +1784,25 @@ export interface NameRequest {
   session: string | null;
 }
 
+/** A single showing of a question owned by the conducting window. */
+export interface ConductQuestion {
+  request: string;
+  call: string;
+  session: string;
+  from: string;
+  project: string;
+  prompt: string;
+  worktree: boolean;
+  account: string | null;
+  harness: string | null;
+  kind: "start" | "round" | "gate";
+  caller?: string;
+  title: string;
+  fact: string;
+  line: string;
+  choices: (PermissionOffer & { label: string })[];
+}
+
 /** A conductor call the agent gave up on. */
 export interface ConductCancel {
   /** The call, as the request named it. */
@@ -1789,10 +1810,15 @@ export interface ConductCancel {
   cwd: string;
 }
 
+/** A phone answer wins even if its event was lost. */
+export type ConductClaim = boolean | "missing" | { phone: PermissionChoice } | void;
+
 /** A computer carrying out a conductor's call on a machine put a question
     to the user for it, or has it answered: the calling session waits on
     the user there. */
 export interface ConductAsking {
+  request?: string;
+  choice?: PermissionChoice;
   id: string;
   asking: boolean;
   /** The client carrying the call out. */
@@ -5183,8 +5209,8 @@ export interface Core {
   ): Promise<() => void>;
   /** Tells the other computers on the call's machine that a conductor's
       call this window carries out put a question to the user, or has it
-      answered. Nothing for a call on this computer's own core. */
-  conductAsking(id: string, cwd: string, asking: boolean): Promise<void>;
+      answered. Acknowledge a phone answer with received. */
+  conductAsking(id: string, cwd: string, asking: boolean, question?: ConductQuestion, request?: string, received?: boolean): Promise<ConductClaim>;
   /** Another computer carrying out a conductor's call put a question to
       the user for it, or has it answered. */
   onConductAsking(handler: (news: ConductAsking) => void): Promise<() => void>;

@@ -141,6 +141,8 @@ pub fn unknown_method(error: &str) -> bool {
 pub const PHONE_COMPOSER: &str = "phoneComposer";
 /// The host offers open projects and accepts a text-only start.
 pub const PHONE_START: &str = "phoneStart";
+/// A phone and host exchange marked start questions on held sessions.
+pub const CONDUCT_QUESTIONS: &str = "conductQuestions";
 
 pub const CREATE_PROJECT: &str = "createProject";
 pub const WATCH_HELD: &str = "watchHeld";

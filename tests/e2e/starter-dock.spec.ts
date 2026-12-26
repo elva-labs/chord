@@ -457,6 +457,35 @@ test.describe("two asks at once", () => {
   /** A second open project: a start there is asked about. */
   const OTHER = "/home/ada/dev/other";
 
+  test("the phone can settle the second start before the one on screen", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT, OTHER], settings: { integrated: ["claude-code"] } });
+    await page.goto("/");
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await expect(input(page)).toBeEnabled();
+    const card = shown(page).getByTestId("conduct-ask");
+    for (const id of ["first", "second"]) {
+      await conduct(page, {
+        id, tool: "start", arguments: { project: OTHER, prompt: id }, session: "integrated-session-1",
+      });
+      await expect(card).toContainText("first");
+    }
+    await expect.poll(() => page.evaluate("window.__conductAskings.length")).toBe(2);
+    for (const id of ["second", "first"]) {
+      await expect(card).toBeVisible();
+      await page.evaluate((id) => {
+        const w = window as unknown as {
+          __conductAskings: { id: string; question: { request: string; session: string } }[];
+          __conductAsking: (news: unknown) => void;
+        };
+        const { request, session } = w.__conductAskings.find(call => call.id === id)!.question;
+        w.__conductAsking({ id, request, session, choice: "deny", asking: false, conductor: "", host: "" });
+      }, id);
+      await expect.poll(() => answerTo(page, id)).not.toBeNull();
+    }
+    await expect(card).toHaveCount(0);
+  });
+
   test("an ask to change the settings waits while a start is asked in the dock, then stands above it", async ({
     page,
   }) => {

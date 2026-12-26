@@ -67,6 +67,7 @@ struct HelloParams {
 /// from the app's range and this one, and the daemon's build version.
 fn hello(core: &Core, params: Value) -> Result<Value, String> {
     let phone = params["phoneList"] == true;
+    let conduct = can(&params, chord_link::protocol::CONDUCT_QUESTIONS);
     let p: HelloParams = parse(params)?;
     if p.protocol[0] > p.protocol[1] {
         return Err(format!(
@@ -87,6 +88,9 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         chord_link::protocol::NOTIFICATIONS,
         chord_link::protocol::NOTIFICATION_REFRESH,
     ];
+    if conduct {
+        can.push(chord_link::protocol::CONDUCT_QUESTIONS);
+    }
     if !phone {
         can.push("cloneRepository");
     }
@@ -1180,6 +1184,9 @@ fn phone_row(row: &crate::sessions_held::HeldRow) -> Value {
         "waitsFor": row.waits_for,
         "historyByToken": row.conversation.is_some()
     });
+    if !row.conduct.is_empty() {
+        summary["conduct"] = json!(row.conduct);
+    }
     summary
         .as_object_mut()
         .unwrap()
@@ -3412,6 +3419,22 @@ mod tests {
         assert!(
             refusal("1.0.0", [1, 1], [2, 3], Behind::Daemon).ends_with("update chord-remote there")
         );
+    }
+
+    #[test]
+    fn conduct_questions_need_both_greetings() {
+        let core = core();
+        let name = chord_link::protocol::CONDUCT_QUESTIONS;
+        for offered in [vec![], vec![name]] {
+            let answer = dispatch(
+                &core,
+                "hello",
+                json!({"phoneList":true,"can":offered,"protocol":[PROTOCOL,PROTOCOL]}),
+                no_output,
+            )
+            .unwrap();
+            assert_eq!(can(&answer, name), !offered.is_empty());
+        }
     }
 
     #[test]

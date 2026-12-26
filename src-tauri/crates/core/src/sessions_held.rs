@@ -70,6 +70,8 @@ pub struct HeldProject {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldRow {
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub conduct: Vec<crate::conduct_questions::Open>,
     pub token: String,
     /// The project's folder.
     pub project: String,
@@ -229,6 +231,7 @@ pub fn headless(
                 .and_then(|id| store.names.get(id))
                 .cloned();
             Some(HeldRow {
+                conduct: vec![],
                 last_line: None,
                 requests: vec![],
                 seen_requests: vec![],
@@ -277,6 +280,7 @@ pub fn headless(
                 continue;
             }
             rows.push(HeldRow {
+                conduct: vec![],
                 last_line: None,
                 requests: vec![],
                 seen_requests: vec![],
@@ -647,6 +651,7 @@ mod tests {
 
     fn row(token: &str, project: &str) -> HeldRow {
         HeldRow {
+            conduct: vec![],
             last_line: None,
             requests: vec![],
             seen_requests: vec![],

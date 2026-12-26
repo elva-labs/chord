@@ -1,7 +1,7 @@
 import { demo } from "./demo/demo.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { IntegratedEventBody, RelayMachine, RelayStanding } from "./core";
+import type { ConductQuestion, IntegratedEventBody, RelayMachine, RelayStanding } from "./core";
 
 /**
  * What only a phone does, beside the core it shares with the desktop.
@@ -79,6 +79,7 @@ export interface FollowedMachine {
 
 /** One session of the list. */
 export interface ListedSession {
+  conduct?: (ConductQuestion & { mark: string })[];
   /** The token of the session that started this one, when known. */
   starter?: string | null;
   token: string;

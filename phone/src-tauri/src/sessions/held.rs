@@ -26,6 +26,8 @@ pub enum Waits {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldRow {
+    #[serde(default)]
+    pub conduct: Vec<Value>,
     /// The token of the session that started this one, when known.
     #[serde(default)]
     pub starter: Option<String>,
@@ -185,6 +187,7 @@ mod tests {
                 inactive: None,
                 terminal: false,
                 waits: Some(Waits::Permission),
+                conduct: vec![],
                 waits_for: WaitLine::of("Wants to run cargo test"),
             }]
         );

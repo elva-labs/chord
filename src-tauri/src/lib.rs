@@ -3093,28 +3093,24 @@ async fn set_selection(
 /// they can say the calling session waits here. For a call on this
 /// computer's own core, the machines attached to it are told.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn conduct_asking(
-    core: State<'_, Arc<Core>>,
     hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
     cwd: String,
     asking: bool,
+    question: Option<chord_core::conduct_questions::Question>,
+    received: Option<bool>,
+    request: Option<String>,
 ) -> Result<Value, String> {
     let hub = Arc::clone(&hub);
-    let asked = id.clone();
-    routed(
-        Arc::clone(&core),
-        Arc::clone(&remotes),
-        route(&cwd),
-        chord_core::hub::CONDUCT_ASKING,
-        move |_| json!({ "id": id, "asking": asking }),
-        move |_, _| {
-            hub.asking_here(&asked, asking);
-            Ok(Value::Null)
-        },
-    )
-    .await
+    let params =
+        json!({"id":id,"asking":asking,"question":question,"request":request,"received":received});
+    match route(&cwd) {
+        Route::Local(_) => blocking(move || hub.question_here(&id, asking, &params)).await,
+        Route::Remote { host, .. } => blocking(remotes.conduct(host, params)).await,
+    }
 }
 
 /// The window's answer to a call one of its agents made on a conductor's
@@ -5924,8 +5920,12 @@ pub fn run() {
                 if let Some(watch) = view.try_state::<Arc<page_watch::Watch>>() {
                     watch.navigating();
                 }
+                if let Some(remotes) = view.try_state::<Arc<Remotes>>() {
+                    remotes.conduct_window_closed();
+                }
                 // The page that read the copies is gone with them.
                 if let Some(core) = view.try_state::<Arc<Core>>() {
+                    core.conduct_window_closed();
                     if let Ok(account) = core.account() {
                         account.last_copies_done();
                     }
