@@ -35,7 +35,7 @@ use serde_json::{Map, Value};
 
 use super::body::Body;
 use super::clock::Clock;
-use super::kinds::{Kind, KINDS, PROJECT, SCHEMA};
+use super::kinds::{Kind, KINDS, SCHEMA};
 use crate::account_crypto::wire::is_valid_record_id;
 use crate::account_crypto::wire::Id;
 use crate::home;
@@ -104,8 +104,6 @@ pub struct Switches {
     pub look: bool,
     #[serde(default = "on")]
     pub agents_and_preferences: bool,
-    #[serde(default = "on", skip_serializing_if = "is_true")]
-    pub sessions: bool,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -115,7 +113,6 @@ impl Default for Switches {
         Switches {
             look: true,
             agents_and_preferences: true,
-            sessions: true,
             rest: Map::new(),
         }
     }
@@ -123,10 +120,6 @@ impl Default for Switches {
 
 fn on() -> bool {
     true
-}
-
-fn is_true(flag: &bool) -> bool {
-    *flag
 }
 
 fn is_zero(number: &u32) -> bool {
@@ -253,24 +246,13 @@ pub struct State {
     /// were looked at once: those whose things are still here are kept.
     #[serde(default, skip_serializing_if = "is_false")]
     pub deletions_checked: bool,
-    /// Transcript or work-snapshot stream ids reported removed from the account.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub removed_streams: BTreeSet<Id>,
-    /// Superseded or aborted snapshot stream ids waiting to be deleted from
+    /// Temporary transfer stream ids waiting to be deleted from
     /// the account, retried with backoff across restarts.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub pending_delete_streams: BTreeSet<Id>,
     /// Shared cleanup retry deadline and failure count, in milliseconds.
     #[serde(default, skip_serializing_if = "no_delete_retry")]
     pub stream_delete_retry: (Option<u64>, u32),
-    /// When each superseded work snapshot stream among the pending deletes
-    /// may first be deleted, in milliseconds. Until then a machine that
-    /// continued a session from it can still fetch it.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub stream_delete_not_before: BTreeMap<Id, u64>,
-    /// Local upload checkpoints keyed by the encrypted session record's id.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub conversations: BTreeMap<String, super::conversations::Checkpoint>,
     /// The kinds every build that read the feed up to `feed` knew. A
     /// build that does not know this field keeps it as it came while it
     /// moves the feed, so a position other than the one kept here means a
@@ -294,12 +276,6 @@ pub struct State {
 pub struct KindsRead {
     pub kinds: Vec<String>,
     pub feed: u64,
-    /// Whether the `project` records read were taken under any id an
-    /// earlier account key drew. A build that takes them only under the id
-    /// its own key draws leaves this out when it moves the feed, and the
-    /// projects count as unread.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub any_project_id: bool,
 }
 
 fn no_delete_retry(retry: &(Option<u64>, u32)) -> bool {
@@ -341,11 +317,8 @@ impl Default for State {
             met: Vec::new(),
             kept: Vec::new(),
             deletions_checked: false,
-            removed_streams: BTreeSet::new(),
             pending_delete_streams: BTreeSet::new(),
-            conversations: BTreeMap::new(),
             stream_delete_retry: (None, 0),
-            stream_delete_not_before: BTreeMap::new(),
             kinds_read: None,
             this_device: None,
             earlier_devices: BTreeSet::new(),
@@ -355,41 +328,9 @@ impl Default for State {
 }
 
 impl State {
-    /// Journals `id` to be deleted no sooner than `not_before`. A stream
-    /// already journaled keeps the time it was given first.
-    pub fn delete_stream_after(&mut self, id: Id, not_before: u64) {
-        self.pending_delete_streams.insert(id);
-        self.stream_delete_not_before
-            .entry(id)
-            .or_insert(not_before);
-    }
-
     /// Takes `id` out of the pending deletes. Answers whether it was in.
     pub fn keep_stream(&mut self, id: &Id) -> bool {
-        self.stream_delete_not_before.remove(id);
         self.pending_delete_streams.remove(id)
-    }
-
-    /// Whether `id` may be deleted at `now` as far as its grace goes: once
-    /// its not-before time has passed and a feed read that began at or
-    /// after it, at `fed`, had its moves acted on.
-    pub fn stream_deletable(&self, id: &Id, now: u64, fed: Option<u64>) -> bool {
-        self.stream_delete_not_before
-            .get(id)
-            .is_none_or(|at| now >= *at && fed.is_some_and(|fed| fed >= *at))
-    }
-
-    /// Whether a `work` record that is not being deleted names `id` as its
-    /// snapshot's stream.
-    pub fn work_names_stream(&self, id: &Id) -> bool {
-        self.records
-            .get(super::kinds::WORK.kind)
-            .into_iter()
-            .flatten()
-            .filter(|(_, mirror)| !mirror.deleting && !mirror.gone)
-            .filter_map(|(_, mirror)| mirror.body.fields.get("snapshot"))
-            .filter_map(|entry| entry.value.get("stream")?.as_str()?.parse::<Id>().ok())
-            .any(|stream| stream == *id)
     }
 
     /// Moves the feed position to `feed` once this build has read the
@@ -397,23 +338,17 @@ impl State {
     /// read up to the position kept that this build knows as well, none
     /// when what was read up to it is not known.
     pub fn read_feed_to(&mut self, feed: u64) {
-        let (kinds, any_project_id) = match &self.kinds_read {
-            Some(read) if read.feed == self.feed => (
-                read.kinds
-                    .iter()
-                    .filter(|kind| super::kinds::find(kind).is_some())
-                    .cloned()
-                    .collect(),
-                read.any_project_id,
-            ),
-            _ => (Vec::new(), false),
+        let kinds = match &self.kinds_read {
+            Some(read) if read.feed == self.feed => read
+                .kinds
+                .iter()
+                .filter(|kind| super::kinds::find(kind).is_some())
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
         };
         self.feed = feed;
-        self.kinds_read = Some(KindsRead {
-            kinds,
-            feed,
-            any_project_id,
-        });
+        self.kinds_read = Some(KindsRead { kinds, feed });
     }
 
     /// Moves the feed position to `feed` once every kind this build knows
@@ -440,26 +375,21 @@ impl State {
             .map(|kind| kind.kind.to_string())
             .collect();
         self.kinds_read = Some(KindsRead {
-            any_project_id: kinds.iter().any(|kind| kind == PROJECT.kind),
             kinds,
             feed: self.feed,
         });
     }
 
     /// The kinds this build knows that the feed was not read for up to
-    /// the position kept: every kind when what was read is not known, and
-    /// `project` when it was not read under every id.
+    /// the position kept, or every kind when what was read is not known.
     pub fn kinds_unread(&self) -> Vec<&'static Kind> {
-        let (read, any_project_id): (&[String], bool) = match &self.kinds_read {
-            Some(read) if read.feed == self.feed => (&read.kinds, read.any_project_id),
-            _ => (&[], false),
+        let read: &[String] = match &self.kinds_read {
+            Some(read) if read.feed == self.feed => &read.kinds,
+            _ => &[],
         };
         KINDS
             .iter()
-            .filter(|kind| {
-                !read.iter().any(|known| known == kind.kind)
-                    || (kind.kind == PROJECT.kind && !any_project_id)
-            })
+            .filter(|kind| !read.iter().any(|known| known == kind.kind))
             .collect()
     }
 

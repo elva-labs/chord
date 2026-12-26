@@ -102,7 +102,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -111,9 +111,8 @@ use serde_json::{Map, Value};
 use super::approval::{self, Gate};
 use super::body::{Body, Entry, Stamp};
 use super::clock::Clock;
-use super::items::{self, Fields, Harnesses, Here, Ids, Lay, Plugin, ProjectRecord};
+use super::items::{self, Fields, Harnesses, Here, Ids, Lay, Plugin};
 use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN, SCHEMA};
-use super::projects;
 use super::run::stops;
 use super::state::{self, Folder, Mirror, Setup, State};
 use crate::account_api::{self, Api};
@@ -475,7 +474,6 @@ fn read_tombstone(json: &[u8]) -> Option<Stamp> {
 
 /// The record sync of one account on this machine.
 pub struct Engine {
-    pub(super) home: PathBuf,
     account: Id,
     pub(super) folder: Folder,
     store: AccountStore,
@@ -485,9 +483,6 @@ pub struct Engine {
     /// How many `pairing` changes the feed has carried since the engine
     /// was made, for the service to read the pairings when it moves.
     pairing_changes: AtomicU64,
-    /// How many `transcript` or `account` changes the feed has carried
-    /// since the engine was made, so storage usage refreshes when it moves.
-    storage_changes: AtomicU64,
     /// How many `device` changes the feed has carried since the engine was
     /// made, for the service to read the machines' names when it moves.
     device_changes: AtomicU64,
@@ -496,7 +491,6 @@ pub struct Engine {
     /// user's choice alike, so the runner does not finish a setup a
     /// choice is in the middle of.
     pub(super) setting_up: Mutex<()>,
-    pub(super) starter_checks: Mutex<super::sessions::StarterChecks>,
     /// Where the rewrite goes on from in the next pass, once a pass read
     /// its most pages.
     rewriting: Mutex<Option<Rewriting>>,
@@ -514,14 +508,6 @@ pub struct StreamLease {
     file: std::fs::File,
 }
 
-#[cfg(test)]
-impl StreamLease {
-    /// Another descriptor of the lock's open file, as a forked child has.
-    pub(super) fn copied(&self) -> std::fs::File {
-        self.file.try_clone().unwrap()
-    }
-}
-
 impl Drop for StreamLease {
     fn drop(&mut self) {
         let _ = self.file.unlock();
@@ -530,7 +516,6 @@ impl Drop for StreamLease {
 
 /// One read of the persistent stream scheduler state.
 pub struct StreamTasks {
-    pub sessions_on: bool,
     pub delete_retry: (Option<u64>, u32),
     pub pending_deletes: Vec<Id>,
 }
@@ -556,7 +541,7 @@ pub(crate) fn switched_on(state: &State, part: Part) -> bool {
     match part {
         Part::Look => state.switches.look,
         Part::AgentsAndPreferences => state.switches.agents_and_preferences,
-        Part::Sessions => state.switches.sessions,
+        Part::Moves => true,
     }
 }
 
@@ -592,7 +577,10 @@ pub(super) fn stamp(
     forget_lost_harnesses(state, here);
     let mut stamped = false;
     for kind in KINDS.iter() {
-        if !switched_on(state, kind.part) || held_newer(state, kind.kind) {
+        if kind.part == Part::Moves
+            || !switched_on(state, kind.part)
+            || held_newer(state, kind.kind)
+        {
             continue;
         }
         let Some(items) = items::items(kind, here, ids) else {
@@ -1103,18 +1091,15 @@ impl Engine {
     ) -> Self {
         Engine {
             account,
-            home: home.to_owned(),
             folder: Folder::new(home, &account),
             store,
             api,
             local,
             halted: AtomicBool::new(false),
             pairing_changes: AtomicU64::new(0),
-            storage_changes: AtomicU64::new(0),
             device_changes: AtomicU64::new(0),
             notification_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
-            starter_checks: Mutex::default(),
             rewriting: Mutex::new(None),
             harnesses_removed: Mutex::new(BTreeMap::new()),
         }
@@ -1143,36 +1128,10 @@ impl Engine {
         self.pairing_changes.load(Ordering::SeqCst)
     }
 
-    /// How many `transcript` or `account` changes the feed has carried
-    /// since the engine was made.
-    pub fn storage_changes(&self) -> u64 {
-        self.storage_changes.load(Ordering::SeqCst)
-    }
-
     /// How many `device` changes the feed has carried since the engine was
     /// made. A machine registered, renamed or removed moves it.
     pub fn device_changes(&self) -> u64 {
         self.device_changes.load(Ordering::SeqCst)
-    }
-
-    /// Records stream ids known to be removed (or restored) on the account
-    /// so `Elsewhere` views reflect evicted snapshots.
-    pub fn set_removed_streams(&self, removed: &[Id], live: &[Id]) -> Result<(), Error> {
-        if removed.is_empty() && live.is_empty() {
-            return Ok(());
-        }
-        let mut locked = self.folder.lock()?;
-        let mut changed = false;
-        for id in removed {
-            changed |= locked.state.removed_streams.insert(*id);
-        }
-        for id in live {
-            changed |= locked.state.removed_streams.remove(id);
-        }
-        if changed {
-            locked.save()?;
-        }
-        Ok(())
     }
 
     /// Pins a stream against orphan cleanup in every engine and process on
@@ -1200,38 +1159,24 @@ impl Engine {
             .map_err(|e| state::Error::Io(e.to_string()).into())
     }
 
-    /// Superseded or aborted streams waiting for deletion, those in their
-    /// grace period among them. Locked stripes wait until their uploads have
-    /// ended, including in another process.
     pub fn pending_delete_streams(&self) -> Result<Vec<Id>, Error> {
-        self.available_delete_streams(self.folder.peek()?.pending_delete_streams.clone())
-    }
-
-    fn available_delete_streams(
-        &self,
-        ids: impl IntoIterator<Item = Id>,
-    ) -> Result<Vec<Id>, Error> {
-        let mut available = Vec::new();
-        for id in ids {
-            if self.try_lease_stream(id)?.is_some() {
-                available.push(id);
-            }
-        }
-        Ok(available)
+        Ok(self
+            .folder
+            .peek()?
+            .pending_delete_streams
+            .iter()
+            .copied()
+            .collect())
     }
 
     /// Claims cleanup ownership before checking the live journal. A candidate
-    /// read before an uploader adopted its stream cannot authorize deletion,
-    /// nor can one still in its grace period, by `now` and `fed` as
-    /// [`State::stream_deletable`] reads them. A stream a `work` record names
-    /// is taken out of the journal instead.
+    /// read before an uploader adopted its stream cannot authorize deletion.
     pub(crate) fn claim_pending_stream_delete(
         &self,
         id: Id,
         now: u64,
-        fed: Option<u64>,
     ) -> Result<Option<StreamLease>, Error> {
-        self.claim_delete(id, now, fed, false)
+        self.claim_delete(id, now, false)
     }
 
     pub(crate) fn claim_delete_on_sign_out(
@@ -1239,31 +1184,28 @@ impl Engine {
         id: Id,
         now: u64,
     ) -> Result<Option<StreamLease>, Error> {
-        self.claim_delete(id, now, None, true)
+        self.claim_delete(id, now, true)
     }
 
     fn claim_delete(
         &self,
         id: Id,
         now: u64,
-        fed: Option<u64>,
         signing_out: bool,
     ) -> Result<Option<StreamLease>, Error> {
-        let Some(lease) = self.try_lease_stream(id)? else {
+        // The sign-out worker gets a single pass. Wait for any concurrent
+        // cleanup to release the stream before checking what remains.
+        let lease = if signing_out {
+            self.lease_stream(id)?
+        } else if let Some(lease) = self.try_lease_stream(id)? {
+            lease
+        } else {
             return Ok(None);
         };
         let state = self.folder.peek()?;
         if !state.pending_delete_streams.contains(&id)
             || (!signing_out && state.stream_delete_retry.0.is_some_and(|at| now < at))
-            || !state.stream_deletable(&id, now, fed)
         {
-            return Ok(None);
-        }
-        if state.work_names_stream(&id) {
-            let mut locked = self.folder.lock()?;
-            if locked.state.work_names_stream(&id) && locked.state.keep_stream(&id) {
-                locked.save()?;
-            }
             return Ok(None);
         }
         Ok(Some(lease))
@@ -1277,15 +1219,6 @@ impl Engine {
         failed_retry: Option<(Option<u64>, u32)>,
     ) -> Result<(Option<u64>, u32), Error> {
         let mut locked = self.folder.lock()?;
-        let state = &mut *locked.state;
-        let held = state.stream_delete_not_before.len();
-        let pending = &state.pending_delete_streams;
-        state
-            .stream_delete_not_before
-            .retain(|id, _| pending.contains(id));
-        if state.stream_delete_not_before.len() != held {
-            locked.save()?;
-        }
         if locked.state.stream_delete_retry == expected {
             let next = if locked.state.pending_delete_streams.is_empty() {
                 (None, 0)
@@ -1300,49 +1233,14 @@ impl Engine {
         Ok(locked.state.stream_delete_retry)
     }
 
-    /// Starts the deletion backoff unless one is already running, so a
-    /// backoff persisted by another cleanup pass is kept.
-    pub(crate) fn start_stream_delete_backoff(
-        &self,
-        retry: (Option<u64>, u32),
-    ) -> Result<(Option<u64>, u32), Error> {
-        let mut locked = self.folder.lock()?;
-        if locked.state.stream_delete_retry.0.is_none() && locked.state.stream_delete_retry != retry
-        {
-            locked.state.stream_delete_retry = retry;
-            locked.save()?;
-        }
-        Ok(locked.state.stream_delete_retry)
-    }
-
-    /// Reads the scheduler state once, without the window's state lock.
-    /// `fed` is when the latest feed read began whose moves were acted on,
-    /// which superseded streams wait for as well as their time.
-    pub fn stream_tasks(&self, now: u64, fed: Option<u64>) -> Result<StreamTasks, Error> {
+    pub fn stream_tasks(&self, now: u64) -> Result<StreamTasks, Error> {
         let state = self.folder.peek()?;
-        let sessions_on = switched_on(&state, kinds::Part::Sessions);
-        let mut pending = state.pending_delete_streams.clone();
-        let missing: Vec<_> = if sessions_on {
-            self.deleting_work_streams_in(&state)?
-                .into_iter()
-                .filter(|id| pending.insert(*id))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if !missing.is_empty() {
-            let mut locked = self.folder.lock()?;
-            locked.state.pending_delete_streams.extend(missing);
-            locked.save()?;
-        }
         let pending_deletes = if state.stream_delete_retry.0.is_none_or(|at| now >= at) {
-            pending.retain(|id| state.stream_deletable(id, now, fed));
-            self.available_delete_streams(pending)?
+            state.pending_delete_streams.iter().copied().collect()
         } else {
             Vec::new()
         };
         Ok(StreamTasks {
-            sessions_on,
             delete_retry: state.stream_delete_retry,
             pending_deletes,
         })
@@ -1352,20 +1250,6 @@ impl Engine {
     pub fn add_pending_delete_stream(&self, id: Id) -> Result<(), Error> {
         let mut locked = self.folder.lock()?;
         if locked.state.pending_delete_streams.insert(id) {
-            locked.save()?;
-        }
-        Ok(())
-    }
-
-    /// The shared deletion backoff, persisted so restarting does not retry early.
-    pub fn stream_delete_retry(&self) -> Result<(Option<u64>, u32), Error> {
-        Ok(self.folder.peek()?.stream_delete_retry)
-    }
-
-    pub fn set_stream_delete_retry(&self, retry: (Option<u64>, u32)) -> Result<(), Error> {
-        let mut locked = self.folder.lock()?;
-        if locked.state.stream_delete_retry != retry {
-            locked.state.stream_delete_retry = retry;
             locked.save()?;
         }
         Ok(())
@@ -1481,184 +1365,9 @@ impl Engine {
         Ok((device, ids))
     }
 
-    /// The `project` record id `identity` goes by: its record's, or the one
-    /// a record made now is given when it has none.
     pub fn project_id(&self, identity: &ProjectIdentity) -> Result<String, Error> {
         let ids = self.ids()?;
-        Ok(projects::id_for(&*self.folder.peek()?, &ids, identity))
-    }
-
-    /// The projects with a live `project` record mirrored on this machine,
-    /// one for each identity, sorted by name then identity. Records whose
-    /// identity cannot have drawn their id are ignored.
-    pub fn projects(&self) -> Result<Vec<ProjectRecord>, Error> {
-        let state = self.folder.peek()?;
-        let ids = self.ids()?;
-        let identities: BTreeSet<ProjectIdentity> = state
-            .records
-            .get(kinds::PROJECT.kind)
-            .into_iter()
-            .flatten()
-            .filter(|(_, mirror)| !mirror.gone && !mirror.deleting)
-            .filter_map(|(id, mirror)| items::project_identity(id, &mirror.body, &ids))
-            .collect();
-        let mut projects: Vec<ProjectRecord> = identities
-            .iter()
-            .filter_map(|identity| project_in(&state, &ids, identity))
-            .collect();
-        projects.sort_by(|a, b| {
-            a.name
-                .to_ascii_lowercase()
-                .cmp(&b.name.to_ascii_lowercase())
-                .then_with(|| a.identity.cmp(&b.identity))
-        });
-        Ok(projects)
-    }
-
-    /// Turns syncing on or off for the project identified by `identity`.
-    /// A record is created only once a project is switched on; turning off a
-    /// project that has no record does nothing and returns `Ok(None)`.
-    pub fn set_project_sync(
-        &self,
-        identity: &ProjectIdentity,
-        name: &str,
-        sync: bool,
-        now: u64,
-    ) -> Result<Option<ProjectRecord>, Error> {
-        if !identity.is_valid() {
-            return Err(Error::Settings("the project has no remote identity".into()));
-        }
-        let device = self.this_device()?;
-        let ids = self.ids()?;
-        let mut locked = self.folder.lock()?;
-        if held_newer(&locked.state, kinds::PROJECT.kind) {
-            return Err(Error::SchemaNewer(kinds::PROJECT.kind));
-        }
-        let mut record_ids = projects::written_to(&locked.state, &ids, identity);
-        if record_ids.is_empty() {
-            if !sync {
-                return Ok(None);
-            }
-            record_ids.push(ids.project_id(identity));
-        }
-        let never =
-            projects::fields_for(&locked.state, &ids, identity).and_then(|mut f| f.remove("never"));
-        let display_name = {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                identity.default_name()
-            } else {
-                trimmed.to_string()
-            }
-        };
-        let identity_value = serde_json::to_value(identity).expect("ProjectIdentity serializes");
-        let mut stamped = false;
-        for id in record_ids {
-            let State { clock, records, .. } = &mut *locked.state;
-            let mirror = records
-                .entry(kinds::PROJECT.kind.to_string())
-                .or_default()
-                .entry(id)
-                .or_default();
-            let need_identity =
-                mirror.body.fields.get("identity").map(|e| &e.value) != Some(&identity_value);
-            let need_name = !mirror.body.fields.contains_key("name");
-            let need_never =
-                !mirror.body.fields.contains_key("never") && (need_identity || never.is_some());
-            let need_sync = mirror.gone
-                || mirror
-                    .body
-                    .fields
-                    .get("sync")
-                    .and_then(|e| e.value.as_bool())
-                    != Some(sync);
-            let mut stamped_here = false;
-            let mut stamp_field = |field: &str, value: Value| {
-                let stamp = clock.stamp_over(mirror.body.fields.get(field), now);
-                mirror.body.set(field, Entry::new(value, stamp, device));
-                mirror.pending.insert(field.to_string());
-                stamped_here = true;
-            };
-            // `projects::never_unset` tells the empty `never` a record is made
-            // with by this order: `never` takes its time after `identity`,
-            // with at most `name` between them.
-            if need_identity {
-                stamp_field("identity", identity_value.clone());
-            }
-            if need_name {
-                stamp_field("name", Value::String(display_name.clone()));
-            }
-            if need_never {
-                stamp_field(
-                    "never",
-                    never.clone().unwrap_or_else(|| Value::Array(Vec::new())),
-                );
-            }
-            if need_sync {
-                stamp_field("sync", Value::Bool(sync));
-            }
-            if stamped_here {
-                stamped = true;
-                mirror.gone = false;
-                mirror.deleting = false;
-                mirror.too_large = false;
-                mirror.changed_at = now;
-            }
-        }
-        let forgot = !sync && self.forget_unsynced(&mut locked.state, &ids, now)?;
-        if stamped || forgot {
-            locked.save()?;
-        }
-        Ok(project_in(&locked.state, &ids, identity))
-    }
-
-    /// Updates the `never` patterns for an existing `project` record.
-    /// Returns `Ok(None)` when the project has no record yet.
-    pub fn set_project_never(
-        &self,
-        identity: &ProjectIdentity,
-        never: &[String],
-        now: u64,
-    ) -> Result<Option<ProjectRecord>, Error> {
-        if !identity.is_valid() {
-            return Ok(None);
-        }
-        let device = self.this_device()?;
-        let ids = self.ids()?;
-        let mut locked = self.folder.lock()?;
-        if held_newer(&locked.state, kinds::PROJECT.kind) {
-            return Err(Error::SchemaNewer(kinds::PROJECT.kind));
-        }
-        if project_in(&locked.state, &ids, identity).is_none() {
-            return Ok(None);
-        }
-        let record_ids = projects::written_to(&locked.state, &ids, identity);
-        let wanted = Value::Array(never.iter().map(|p| Value::String(p.clone())).collect());
-        let mut stamped = false;
-        for id in record_ids {
-            let State { clock, records, .. } = &mut *locked.state;
-            let mirror = records
-                .entry(kinds::PROJECT.kind.to_string())
-                .or_default()
-                .entry(id)
-                .or_default();
-            let held = mirror.body.fields.get("never");
-            if held.map(|entry| &entry.value) == Some(&wanted) {
-                continue;
-            }
-            let stamp = clock.stamp_over(held, now);
-            mirror
-                .body
-                .set("never", Entry::new(wanted.clone(), stamp, device));
-            mirror.pending.insert("never".to_string());
-            mirror.too_large = false;
-            mirror.changed_at = now;
-            stamped = true;
-        }
-        if stamped {
-            locked.save()?;
-        }
-        Ok(project_in(&locked.state, &ids, identity))
+        Ok(ids.project_id(identity))
     }
 
     /// The record id of the thing of `kind` called `name`.
@@ -1721,7 +1430,7 @@ impl Engine {
     fn waiting_writes(state: &State) -> Vec<(&'static Kind, String, u64)> {
         let mut due = Vec::new();
         for kind in KINDS.iter() {
-            if !switched_on(state, kind.part) || held_newer(state, kind.kind) {
+            if kind.mirrored() || !switched_on(state, kind.part) || held_newer(state, kind.kind) {
                 continue;
             }
             for (id, mirror) in state.records.get(kind.kind).into_iter().flatten() {
@@ -1861,6 +1570,9 @@ impl Engine {
     /// Writes `record` again under the newest of `keys` when it is sealed
     /// under an older epoch.
     fn write_again(&self, keys: &EpochKeys, record: &Record) -> Result<Again, Error> {
+        if matches!(record.kind.as_str(), "project" | "work" | "note") {
+            return Ok(Again::Left);
+        }
         let Some(envelope) = record.body.as_ref().filter(|_| !record.deleted) else {
             return Ok(Again::Left);
         };
@@ -1882,6 +1594,19 @@ impl Engine {
         };
         let Ok(json) = open_record(keys, &place(record.version), envelope) else {
             return Ok(Again::Left);
+        };
+        let json = if record.kind == kinds::SESSION.kind {
+            if record.schema != SCHEMA {
+                return Ok(Again::Left);
+            }
+            let Ok(mut body) = Body::read(&json) else {
+                return Ok(Again::Left);
+            };
+            body.fields
+                .retain(|name, _| items::owns(&kinds::SESSION, name));
+            body.to_json()
+        } else {
+            json
         };
         let Ok(sealed) = seal_record(keys, &place(next), &json) else {
             return Ok(Again::Left);
@@ -1943,27 +1668,30 @@ impl Engine {
         Ok(keys)
     }
 
+    #[cfg(test)]
+    pub(crate) fn delete_as_older_beta(&self, now: u64) {
+        let mut locked = self.folder.lock().unwrap();
+        let (id, mirror) = locked
+            .state
+            .records
+            .get_mut("session")
+            .unwrap()
+            .iter_mut()
+            .next()
+            .unwrap();
+        let id = id.clone();
+        mirror.deleting = true;
+        locked.save().unwrap();
+        drop(locked);
+        self.write(&kinds::SESSION, &id, now).unwrap();
+    }
     /// Writes one record, or deletes it, merging and trying again on a
     /// conflict. Answers whether anything was written.
     fn write(&self, kind: &'static Kind, id: &str, now: u64) -> Result<bool, Error> {
-        let session = (kind.kind == kinds::SESSION.kind)
-            .then(|| self.device_and_ids())
-            .transpose()?;
-        // A session's home is read again before each try at deleting it, as
-        // the record holds it by then.
-        let left_alone = |state: &mut State| {
-            session
-                .as_ref()
-                .is_some_and(|(device, ids)| self.leave_to_its_home(state, ids, *device, id))
-        };
         for _ in 0..ATTEMPTS {
             self.go_on()?;
             let (version, body, deleting, gone) = {
                 let mut locked = self.folder.lock()?;
-                if left_alone(&mut locked.state) {
-                    locked.save()?;
-                    return Ok(false);
-                }
                 let state = &mut *locked.state;
                 let blocked = held_newer(state, kind.kind);
                 let State { clock, records, .. } = state;
@@ -2058,13 +1786,6 @@ impl Engine {
                     Err(account_api::Error::Conflict { current }) => {
                         let current = current.map(|current| current.into_record());
                         self.take_current(kind, id, current, now)?;
-                        {
-                            let mut locked = self.folder.lock()?;
-                            if left_alone(&mut locked.state) {
-                                locked.save()?;
-                                return Ok(false);
-                            }
-                        }
                         self.set_aside_before_deleting(kind, id, now)?;
                         continue;
                     }
@@ -2234,6 +1955,11 @@ impl Engine {
             Taken::Skipped(skipped) if skipped.why == Why::NewerSchema => Err(Error::SchemaNewer(
                 kinds::find(&kind).map_or("record", |kind| kind.kind),
             )),
+            Taken::Skipped(skipped) if kind == kinds::SESSION.kind && skipped.why != Why::Older => {
+                Err(Error::Settings(
+                    "Cannot verify the session home. Update Chord on both machines.".into(),
+                ))
+            }
             _ => Ok(()),
         }
     }
@@ -2271,7 +1997,7 @@ impl Engine {
             Some(body) if !record.deleted => body,
             _ if kind.named() => {
                 let deletion = self.deletion(kind, &record)?;
-                let (incoming, why) = self.weigh(kind, &record.id, at, deletion)?;
+                let (incoming, why) = self.weigh(kind, &record.id, deletion)?;
                 let applied = self.apply(kind, &record.id, at, incoming, true, now)?;
                 if kind.shape == Shape::Harness && applied == Some(true) && why.is_none() {
                     self.harnesses_removed
@@ -2323,23 +2049,7 @@ impl Engine {
         };
         if kind.mirrored() {
             let ids = self.ids()?;
-            if !projects::takes(&*self.folder.peek()?, kind, &record.id, &body, &ids) {
-                if current {
-                    // Keep transport-version bookkeeping separate from
-                    // accepted content so a valid local write can advance past
-                    // a rejected server version without observing clocks or
-                    // merging any field.
-                    let mut locked = self.folder.lock()?;
-                    if let Some(mirror) = locked
-                        .state
-                        .records
-                        .get_mut(kind.kind)
-                        .and_then(|mirrors| mirrors.get_mut(&record.id))
-                    {
-                        mirror.version = record.version;
-                        locked.save()?;
-                    }
-                }
+            if !items::valid_mirrored_body(kind, &record.id, &body, &ids) {
                 return skipped(Why::WrongId);
             }
         }
@@ -2386,7 +2096,6 @@ impl Engine {
         &self,
         kind: &Kind,
         id: &str,
-        at: At,
         deletion: Deletion,
     ) -> Result<(Incoming<'static>, Option<Why>), Error> {
         Ok(match deletion {
@@ -2399,11 +2108,6 @@ impl Engine {
                     .get_mut(kind.kind)
                     .and_then(|records| records.get_mut(id))
                 {
-                    if kind.kind == kinds::SESSION.kind
-                        && !matches!(at, At::Read(version) if version <= mirror.version)
-                    {
-                        cancel_starter_repair(mirror);
-                    }
                     held = later_than_held(mirror, t);
                     mirror.deleted_at = Some(mirror.deleted_at.map_or(t, |held| held.max(t)));
                     locked.save()?;
@@ -2612,8 +2316,6 @@ impl Engine {
     pub fn pull(&self, now: u64) -> Result<Pulled, Error> {
         let mut pulled = Pulled::default();
         let (device, keys) = self.keys()?;
-        // Only a `project` record can switch a project's sync off.
-        let mut projects_moved = false;
         for _ in 0..MOST_PAGES {
             self.go_on()?;
             let state = self.folder.peek()?;
@@ -2631,14 +2333,11 @@ impl Engine {
                     self.device_changes.fetch_add(1, Ordering::SeqCst);
                     let parts = parts_on(&state);
                     self.relist(&parts, true, now, &mut pulled)?;
-                    self.forget_switched_off(now)?;
                     return Ok(pulled);
                 }
                 Err(error) => return Err(error.into()),
             };
             self.local.feed_read(page.mail);
-            let mut removed_streams: Vec<Id> = Vec::new();
-            let mut restored_streams: Vec<Id> = Vec::new();
             for change in page.changes {
                 match change {
                     Change::Record { record, .. } => {
@@ -2649,7 +2348,6 @@ impl Engine {
                         let Some(kind) = kinds::find(&record.kind) else {
                             continue;
                         };
-                        projects_moved |= kind.kind == kinds::PROJECT.kind;
                         self.note(self.take_in(record, false, now)?, kind, &mut pulled);
                     }
                     Change::Device {
@@ -2666,32 +2364,11 @@ impl Engine {
                     Change::Pairing { .. } => {
                         self.pairing_changes.fetch_add(1, Ordering::SeqCst);
                     }
-                    Change::Transcript {
-                        session_id,
-                        removed,
-                        ..
-                    } => {
-                        if removed {
-                            removed_streams.push(session_id);
-                        } else {
-                            restored_streams.push(session_id);
-                        }
-                        self.storage_changes.fetch_add(1, Ordering::SeqCst);
-                    }
-                    Change::Account { .. } => {
-                        self.storage_changes.fetch_add(1, Ordering::SeqCst);
-                    }
                     _ => {}
                 }
             }
             let mut locked = self.folder.lock()?;
             let mut save = false;
-            for id in removed_streams {
-                save |= locked.state.removed_streams.insert(id);
-            }
-            for id in restored_streams {
-                save |= locked.state.removed_streams.remove(&id);
-            }
             if page.next_since > locked.state.feed {
                 locked.state.read_feed_to(page.next_since);
                 save = true;
@@ -2702,9 +2379,6 @@ impl Engine {
             if !page.more || page.next_since <= state.feed {
                 break;
             }
-        }
-        if projects_moved {
-            self.forget_switched_off(now)?;
         }
         Ok(pulled)
     }
@@ -2844,7 +2518,7 @@ impl Engine {
         };
         if kind.mirrored() {
             let ids = self.ids()?;
-            if !projects::takes(&*self.folder.peek()?, kind, &record.id, &body, &ids) {
+            if !items::valid_mirrored_body(kind, &record.id, &body, &ids) {
                 return Ok(Opened::Skip(Why::WrongId));
             }
         }
@@ -2904,7 +2578,7 @@ impl Engine {
         }
         for (kind, id, version, deletion) in gone {
             let at = At::Read(version);
-            let (incoming, why) = self.weigh(kind, &id, at, deletion)?;
+            let (incoming, why) = self.weigh(kind, &id, deletion)?;
             if let Some(applied) = self.apply(kind, &id, at, incoming, true, now)? {
                 self.note(Taken::Applied(applied), kind, pulled);
                 if why == Some(Why::OlderTombstone) {
@@ -3263,41 +2937,21 @@ pub fn trusted_location(id: &str, location: &str) -> bool {
 
 /// The parts whose switch is on.
 pub(super) fn parts_on(state: &State) -> Vec<Part> {
-    [Part::Look, Part::AgentsAndPreferences, Part::Sessions]
+    [Part::Look, Part::AgentsAndPreferences, Part::Moves]
         .into_iter()
         .filter(|part| switched_on(state, *part))
         .collect()
 }
 
-/// The project `identity` as its records in `state` hold it together.
-fn project_in(state: &State, ids: &Ids, identity: &ProjectIdentity) -> Option<ProjectRecord> {
-    let item = projects::fields_for(state, ids, identity)?;
-    items::project_record(&projects::id_for(state, ids, identity), &item)
-}
-
-/// What a record listed comes to.
 enum Opened {
     Live(Body),
     Deleted(Deletion),
     Skip(Why),
 }
 
-fn cancel_starter_repair(mirror: &mut Mirror) {
-    let repaired = mirror.body.fields.get("starter").is_some_and(|field| {
-        mirror
-            .rest
-            .get("starterChecked")
-            .is_some_and(|mark| mark == &field.stamp.to_string())
-    });
-    if repaired && mirror.pending.remove("starter") {
-        mirror.body.fields.remove("starter");
-        mirror.rest.remove("starterChecked");
-    }
-}
-
 /// Merges an incoming record of a kind kept in the mirror alone into the
 /// mirror in `state`, without touching `settings.json`. Validates the
-/// incoming body (a project's identity against `id`) before observing any
+/// incoming body before observing any
 /// clocks or merging any fields. Answers `(state_changed, item_changed)`.
 #[allow(clippy::too_many_arguments)]
 fn merge_mirrored(
@@ -3310,34 +2964,9 @@ fn merge_mirrored(
     ids: &Ids,
     now: u64,
 ) -> (bool, bool) {
-    // A repair is evidence about an existing session, never a request
-    // to restore it or to override a claim racing the upload.
-    if kind.kind == kinds::SESSION.kind
-        && match incoming {
-            Incoming::Body(body) => {
-                body.fields
-                    .get("starter")
-                    .is_some_and(|entry| !entry.value.is_null())
-                    || body.fields.contains_key("moved")
-                    || body
-                        .fields
-                        .get("detached")
-                        .is_some_and(|entry| entry.value == true)
-            }
-            _ => true,
-        }
-    {
-        if let Some(mirror) = state
-            .records
-            .get_mut(kind.kind)
-            .and_then(|records| records.get_mut(id))
-        {
-            cancel_starter_repair(mirror);
-        }
-    }
     match incoming {
         Incoming::Body(body) => {
-            if !projects::takes(state, kind, id, body, ids) {
+            if !items::valid_mirrored_body(kind, id, body, ids) {
                 if matches!(at, At::Current(_)) {
                     if let Some(mirror) = state
                         .records
@@ -3356,19 +2985,14 @@ fn merge_mirrored(
             let mirror = state.mirror_mut(kind.kind, id);
             let before = items::winning(kind, id, &mirror.body, ids);
             let was_gone = mirror.gone;
-            mirror.body.merge(body);
+            // The account serializes moves by record version, including removal of an offer.
+            mirror.body = body.clone();
+            mirror.body.fields.retain(|name, _| items::owns(kind, name));
+            mirror.pending.clear();
+            mirror.deleting = false;
             mirror.version = version;
             mirror.gone = false;
             mirror.kept = false;
-            let kept = &mirror.body;
-            mirror.pending.retain(|field| {
-                let sent = body.fields.get(field);
-                !sent.is_some_and(|sent| {
-                    kept.fields
-                        .get(field)
-                        .is_some_and(|kept| kept.same_write(sent))
-                })
-            });
             let after = items::winning(kind, id, &mirror.body, ids);
             (true, after.is_some() && (before != after || was_gone))
         }
@@ -3426,24 +3050,4 @@ pub(super) struct Listing {
     /// The kinds listed to the end.
     pub(super) whole: Vec<&'static Kind>,
     pub(super) feed: u64,
-}
-
-impl Engine {
-    pub(crate) fn notification_project(
-        &self,
-        ids: &Ids,
-        identity: &ProjectIdentity,
-    ) -> Option<Vec<String>> {
-        let state = self.folder.peek().ok()?;
-        if !state.switches.sessions {
-            return None;
-        }
-        let project = project_in(&state, ids, identity)?;
-        if !project.sync {
-            return None;
-        }
-        let mut aliases = projects::written_to(&state, ids, identity);
-        aliases.insert(0, project.id);
-        Some(aliases)
-    }
 }

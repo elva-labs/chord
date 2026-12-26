@@ -53,7 +53,7 @@ fn candidates(
         .collect()
 }
 
-/// Only the requesting desktop needs the account mirror and open folders.
+/// Only the requesting desktop needs the open folders and machine lists.
 pub fn known_projects(
     core: &Core,
     target: &str,
@@ -70,29 +70,6 @@ pub fn known_projects(
                 machine: Some(String::new()),
                 last_used: row.last_turn.or(row.started),
             })
-        }
-    }
-    #[cfg(all(
-        any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        not(target_env = "musl")
-    ))]
-    if let Ok(account) = core.account() {
-        let view = account.overview();
-        for p in view.projects.into_iter().filter(|p| p.sync) {
-            rows.push(Project {
-                identity: p.identity.clone(),
-                name: p.name.clone(),
-                machine: None,
-                last_used: None,
-            });
-            for s in view.elsewhere.iter().filter(|s| s.project == p.id) {
-                rows.push(Project {
-                    identity: p.identity.clone(),
-                    name: p.name.clone(),
-                    machine: Some(crate::remote_path::relay_host(&s.machine_id)),
-                    last_used: s.last_turn.or(s.started),
-                })
-            }
         }
     }
     Ok(serde_json::Value::Array(candidates(rows, target, present)))

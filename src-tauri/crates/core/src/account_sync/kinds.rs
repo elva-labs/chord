@@ -9,8 +9,7 @@
 //! which plugins are on, by plugin id. A named kind has one record per
 //! thing the user names: a saved theme, the style sheet, an agent of the
 //! user's own, a team, a workflow or a harness manifest. How each maps onto the machine is in
-//! [`super::items`]. The `project`, `session`, `note` and `work` kinds are
-//! kept in the mirror alone and read from there; see [`super::sessions`].
+//! [`super::items`]. A `session` holds the home and any active move offer.
 //!
 //! Everything else stays on the machine: the last choices of model and
 //! mode, everything kept for a project by its folder
@@ -32,9 +31,7 @@ pub enum Part {
     /// `prefs`, `key-chords`, `plugins`, `hooks`, `project-hooks`, `agent`,
     /// `team`, `workflow` and `harness`.
     AgentsAndPreferences,
-    /// `project` records and, for projects switched on, sessions, notes and
-    /// work in progress.
-    Sessions,
+    Moves,
 }
 
 /// What a kind's records hold of the machine.
@@ -60,14 +57,8 @@ pub enum Shape {
     Workflow,
     /// A record per harness manifest, by its id.
     Harness,
-    /// A record per synced project, keyed by its normalised remote identity.
-    Project,
-    /// A record per session of a project that syncs, by its token.
+    /// Ownership and temporary offers for a moved session.
     Session,
-    /// A record per session's notes, brief and open items, by its token.
-    Note,
-    /// A record per checkout per machine, by an id drawn from both.
-    Work,
 }
 
 /// A kind of record.
@@ -92,10 +83,7 @@ impl Kind {
                 | Shape::Team
                 | Shape::Workflow
                 | Shape::Harness
-                | Shape::Project
                 | Shape::Session
-                | Shape::Note
-                | Shape::Work
         )
     }
 
@@ -103,10 +91,7 @@ impl Kind {
     /// laid over the machine's settings: what they hold is read from the
     /// mirror where it is shown.
     pub fn mirrored(&self) -> bool {
-        matches!(
-            self.shape,
-            Shape::Project | Shape::Session | Shape::Note | Shape::Work
-        )
+        matches!(self.shape, Shape::Session)
     }
 
     /// The settings fields of a kind of [`Shape::Fields`], none for the
@@ -234,40 +219,18 @@ pub const HARNESS: Kind = Kind {
     approval: false,
 };
 
-pub const PROJECT: Kind = Kind {
-    kind: "project",
-    part: Part::Sessions,
-    shape: Shape::Project,
-    approval: false,
-};
-
 pub const SESSION: Kind = Kind {
     kind: "session",
-    part: Part::Sessions,
+    part: Part::Moves,
     shape: Shape::Session,
-    approval: false,
-};
-
-pub const NOTE: Kind = Kind {
-    kind: "note",
-    part: Part::Sessions,
-    shape: Shape::Note,
-    approval: false,
-};
-
-pub const WORK: Kind = Kind {
-    kind: "work",
-    part: Part::Sessions,
-    shape: Shape::Work,
     approval: false,
 };
 
 /// Every kind this build syncs. Themes come before the look, so a palette
 /// that names a theme finds it, agents before teams and workflows, and
-/// projects before the sessions, notes and work that name them.
-pub const KINDS: [Kind; 16] = [
+pub const KINDS: [Kind; 13] = [
     THEME, STYLE, LOOK, KEY_CHORDS, PREFS, ACCOUNTS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW,
-    HARNESS, PROJECT, SESSION, NOTE, WORK,
+    HARNESS, SESSION,
 ];
 
 /// The kind called `kind`, when this build knows it.

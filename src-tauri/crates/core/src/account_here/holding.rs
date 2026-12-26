@@ -203,7 +203,6 @@ impl AccountHere {
         let lock = inner.moves.session(token);
         let _guard = held(&lock);
         if inner.returns_anyway(token)? {
-            inner.slot().held.due = Some(inner.time.now());
             return Ok(Status::Released);
         }
         let mark = held_moves::read(&inner.home, token)?
@@ -217,7 +216,6 @@ impl AccountHere {
             ),
             Claim::Changed | Claim::Unread => return Err(UNCONFIRMED.into()),
         }
-        inner.slot().held.due = Some(inner.time.now());
         Ok(Status::Released)
     }
 
@@ -461,7 +459,6 @@ impl Inner {
         row.running = false;
         let now = self.time.now();
         let identity = move_identity(&row.project)?;
-        let project = engine.project_id(&identity).map_err(|e| e.to_string())?;
         let dir = PathBuf::from(row.cwd.as_deref().unwrap_or(&row.project));
         let checkout = crate::git::workdir(&dir).unwrap_or(dir);
         let checkout = dunce::canonicalize(&checkout).unwrap_or(checkout);
@@ -491,9 +488,8 @@ impl Inner {
         let asks =
             crate::kept_asks::carried(&crate::kept_asks::path(&self.home), &mark.conversation);
         let work = crate::work_state::read(&checkout).ok_or("Could not read the checkout.")?;
-        let limits = self.slot().snapshots.limits;
-        let snapshot =
-            snapshots::for_move(engine, &checkout, &project, limits, now, files, &active)?;
+        let limits = crate::work_snapshot::SnapshotLimits::default();
+        let snapshot = snapshots::for_move(engine, &checkout, limits, now, files, &active)?;
         let queue = self.still_goes(&mark.queue)?;
         let ticket = Transfer {
             id: mark.claim.clone(),
@@ -618,12 +614,10 @@ impl Inner {
             Claim::Claimed if !release => Ok(Status::Waiting),
             Claim::Claimed => {
                 self.release(mark, carried()?)?;
-                self.forget_what_waited(&engine);
                 Ok(Status::Released)
             }
             Claim::Gone => {
                 self.release(mark, false)?;
-                self.forget_what_waited(&engine);
                 Ok(Status::Released)
             }
             Claim::DeletedBy(to) => {
@@ -719,18 +713,6 @@ impl Inner {
     fn release(&self, mark: &Mark, carried: bool) -> Result<(), String> {
         self.settle_queue(mark, carried.then_some(&mark.target))?;
         self.unmark(&mark.token)
-    }
-
-    /// Deletes the records that stayed only for a held session, or for a
-    /// claim that waited: of one archived, or of a project that stopped
-    /// syncing, meanwhile.
-    pub(super) fn forget_what_waited(&self, engine: &Engine) {
-        let now = self.time.now();
-        let _ = engine.forget_switched_off(now);
-        let mut slot = self.slot();
-        if !slot.held.forget.is_empty() {
-            slot.held.due = Some(now);
-        }
     }
 
     /// Runs `act` on each mark under its session's lock, as it stands then.

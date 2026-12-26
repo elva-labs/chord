@@ -443,12 +443,11 @@ impl Looping {
             self.shared.inbox().last_feed = Some(now);
         }
         flushed?;
-        let more_starters = self.engine.repair_starters(now)?;
         let rewritten = self.engine.rewrite()?;
         self.shared.inbox().status = Status::Running;
         let next_write = self.engine.next_write()?;
         let next = next_write.map_or(self.next_feed, |at| at.min(self.next_feed));
-        Ok(Some(if rewritten && !more_starters {
+        Ok(Some(if rewritten {
             next
         } else {
             next.min(now.saturating_add(FIRST_BACKOFF_MS))
