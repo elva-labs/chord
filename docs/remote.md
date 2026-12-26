@@ -71,8 +71,8 @@ its sessions, removes the service and signs the machine out.
 ## Opening a project there
 
 Pick a computer in the [sessions pane](reference/sessions.md#sessions-on-other-machines)
-and use Open project, New project or Clone a repository in its menu.
-Project on another machine in Settings lists the account's machines. Each shows its name from the device list,
+and use + or the pane's menu to open a project, start one or clone a repository.
+The machine list shows each computer's name from the device list,
 its platform and where it stands: online, needing an update on either side,
 looking for it, asleep or offline with when it was last seen, or not letting others open it. An unheard machine is never listed as refusing. Discovery asks again after 1, 3, 7 and 15 seconds and ends after 31 seconds; unanswered machines then show offline. A host that reads a newly verified device certificate announces itself to that device. A
 machine is asleep once it said so on its way to sleep, until it is there
@@ -180,13 +180,18 @@ key could only run it, when its daemon starts, on `sign-in`, `update` and
 your other machines and phones see sessions, start work and run commands
 here. When this desktop joins an account with another device, or a second
 device joins, Chord asks once. A desktop already signed in with other
-devices gets the same question. Turn on allows access and Not now leaves
-it off. A desktop already open to others skips the question. Adding a phone
+devices gets the same question. It appears above the composer or at the foot
+of the pane after three quiet seconds. It waits for menus, dialogs and other
+questions to close. Turn on allows access and Not now leaves it off. Closing
+the window without answering leaves the question for next time. A desktop already open to others skips the question. Adding a phone
 has its own [question](reference/settings.md#adding-a-phone).
 
-Access starts off. Chord keeps the switch on this computer alone
-in `~/.chord/remote/hosting.json`, outside the settings, so settings sync
-never carries it to another machine. While it is on and the app runs, the
+Access starts off for each account. Chord keeps the answer, access and the
+keep-awake choice for each account on this computer in
+`~/.chord/remote/hosting.json`. These choices do not sync. Signing out closes
+access. Signing back in to the same account restores its choices. Chord
+assigns an existing switch without an account to the account signed in when
+it first reads the switch. With no account signed in it stays closed. While it is on and the app runs, the
 desktop's connection to the relay says it may be opened, and any device of the
 account, a phone included, may open it on the same terms as a machine with no
 window. The relay takes one connection per device, so the desktop hosts on the

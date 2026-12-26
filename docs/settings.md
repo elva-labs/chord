@@ -74,7 +74,7 @@ An optional account, signed in with GitHub, that keeps your look, agents and pre
 
 ## Your machines
 
-[Your machines](reference/settings.md#your-machines) lists the computers, servers and phones on your Chord account. Rename one, remove another, see what is running or [add a phone](reference/settings.md#adding-a-phone). **Use this machine from my others** lets them see sessions and run commands here. It starts off.
+[Your machines](reference/settings.md#your-machines) lists the computers, servers and phones on your Chord account. Rename one, remove another, see what is running or [add a phone](reference/settings.md#adding-a-phone). **Use this machine from my others** lets them see sessions and run commands here. Access starts off for each account. Signing out closes it until you sign back in to that account.
 
 ## Harness accounts
 

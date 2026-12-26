@@ -33,13 +33,19 @@ async function send(page: Page, state: CloneJob["state"]) {
 
 test("walks to a known project, changes place and trusts there by keyboard", async ({ page }) => {
   await boot(page);
+  await page.waitForFunction(() => "__setMachineLists" in window);
+  await page.evaluate(one => (window as unknown as { __setMachineLists(m: unknown): void }).__setMachineLists([
+    { ...one, lastSeen: 0, projects: [], rows: [] },
+  ]), machine);
+  const lab = page.getByTestId("machine-chip").filter({ hasText: "lab" });
+  await expect(lab).toBeVisible();
   await page.keyboard.press("ControlOrMeta+1");
   const press = async (...keys: string[]) => { for (const k of keys) await page.keyboard.press(k); };
+  await press("Home", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowRight", "Enter");
+  await expect(lab).toHaveAttribute("aria-pressed", "true");
   await press("Home", "ArrowDown", "Enter");
   await expect(page.getByTestId("sessions-menu-items")).toBeVisible();
-  await press("ArrowDown", "ArrowDown", "Enter");
-  await expect(page.getByTestId("relay-machine")).toBeFocused();
-  await press("Enter");
+  await press("Home", "Enter");
   await expect(page.getByTestId("remote-dir").first()).toBeFocused();
   await press("Shift+Tab", "ArrowRight", "ArrowRight", "Enter");
   await expect(page.getByTestId("clone-query")).toBeFocused();
@@ -335,7 +341,7 @@ test.describe("clone review", () => {
     await expect(page.locator('[data-testid="terminal-slot"].on')).toBeVisible();
     await page.evaluate(() => localStorage.removeItem("fake.check"));
     await page.getByTestId("sessions-menu").click();
-    await page.getByTestId("new-project").click();
+    await page.getByTestId("clone-project").click();
     await expect(page.getByTestId("clone-name")).toHaveValue("custom");
     await expect(page.getByTestId("clone-place")).toHaveText("/other");
   });

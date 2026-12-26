@@ -10,11 +10,10 @@
 
   let {
     lead = null,
-    brief = false,
     cancelWords = "Cancel",
     cancel,
     done = () => {},
-  }: { lead?: string | null; brief?: boolean; cancelWords?: string; cancel: () => void; done?: () => void } = $props();
+  }: { lead?: string | null; cancelWords?: string; cancel: () => void; done?: () => void } = $props();
 
   let kind = $derived(thisKind());
 
@@ -28,13 +27,9 @@
   <p>
     {#if lead !== null}{lead}{/if}
     <b>Use this machine from my others?</b>
-    {#if brief}
-      Your other machines and phones can see sessions, start work, run commands and change files here.
-    {:else}
-      Any machine signed in to your Chord account can then start sessions here, run commands and read and change files,
-      as you can at this keyboard. It is reached only while Chord runs here and the {kind} is awake. You can close a
-      machine's connection here at any time.
-    {/if}
+    Any machine signed in to your Chord account can then start sessions here, run commands and read and change files,
+    as you can at this keyboard. It is reached only while Chord runs here and the {kind} is awake. You can close a
+    machine's connection here at any time.
   </p>
   {#if hosting.error !== null}<p class="bad" role="alert" data-testid="host-open-error">{hosting.error}</p>{/if}
   <div class="s-line">

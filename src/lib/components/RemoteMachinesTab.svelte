@@ -1,7 +1,8 @@
 <script lang="ts">
   import { machineLists } from "$lib/machineLists.svelte";
   import { activityLine } from "$lib/machineActivity";
-  import { ACCOUNT_SHOWN, countMachines, isPhone, machineLine, newKeyAfterRemoval, phonesToRemoveWith, removeMachine } from "$lib/chordAccount.svelte";
+  import InfoTip from "./InfoTip.svelte";
+  import { agoWords as accountAgo, ACCOUNT_SHOWN, countMachines, isPhone, machineLine, newKeyAfterRemoval, phonesToRemoveWith, removeMachine } from "$lib/chordAccount.svelte";
   import { listWords } from "$lib/accountChanges";
   import AccountAddPhone from "./AccountAddPhone.svelte";
   import { onMount, tick, untrack } from "svelte";
@@ -21,7 +22,7 @@
   } from "$lib/machineRename.svelte";
   import { isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, updateMachine, whatRuns } from "$lib/reconnect.svelte";
-  import { hostOf, openRemote } from "$lib/remote.svelte";
+  import { hostOf } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
   import { isVersion, olderThan } from "$lib/version";
   import { apart, lookAgain, platformWord, readRelay, relay, sameAsThis, standingWords } from "$lib/relay.svelte";
@@ -34,7 +35,7 @@
     setOpen,
     thisKind,
   } from "$lib/hosting.svelte";
-  import { closeSettings, openChordAccount } from "$lib/settings.svelte";
+  import { openChordAccount } from "$lib/settings.svelte";
   import { workspace, projectLabel } from "$lib/workspace.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
   import HostOpenAsk from "./HostOpenAsk.svelte";
@@ -107,6 +108,27 @@
 
   /** The phones ticked to go with the machine being removed. */
   let removingToo = $state<string[]>([]);
+
+  let removeButtons: Record<string, HTMLButtonElement | undefined> = $state({});
+
+  async function cancelRemove() {
+    const id = removing;
+    removing = null;
+    await tick();
+    if (id) removeButtons[id]?.focus();
+  }
+
+  function confirmRemoval(node: HTMLElement) {
+    node.querySelector<HTMLButtonElement>("[data-testid=machine-remove-cancel]")?.focus();
+    function key(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      event.preventDefault();
+      void cancelRemove();
+    }
+    node.addEventListener("keydown", key);
+    return { destroy: () => node.removeEventListener("keydown", key) };
+  }
 
   function askRemove(id: string) {
     removing = id;
@@ -225,16 +247,20 @@
   function through(machine: RelayMachine): Through {
     const host = relayHost(machine);
     const platform = machine.platform === "macos" || machine.platform === "darwin" ? "macOS" : platformWord(machine.platform);
-    const version = machine.chordVersion === "" ? null : `Chord ${machine.chordVersion}`;
     const desktop = isDesktop(machine.device, host);
     const parts = (...all: (string | null)[]) => all.filter((part) => part !== null).join(" · ");
     const list = lists.get(machine.device);
+    if (!connectedRelay) {
+      const last = Math.max(machine.lastSeen, byId.get(machine.device)?.lastSeen ?? 0, list?.lastSeen ?? 0);
+      const seen = last ? `last seen ${accountAgo(last * 1000, now)}` : "Last seen unknown";
+      return { live: false, dim: false, line: parts(platform, seen), word: null, need: null };
+    }
     if (isPhone(machine.platform)) {
       const seen = seenWords(byId.get(machine.device)?.lastSeen ?? machine.lastSeen, now);
       return { live: seen === "Active now", dim: false, line: parts(platform ?? "Phone", seen.replace("Last seen", "seen")), word: null, need: null };
     }
     if (machine.looking || machine.state === "looking") {
-      const status = connectedRelay ? "Looking for this machine…" : seenWords(machine.lastSeen, now);
+      const status = "Looking for this machine…";
       return { live: false, dim: false, line: parts(platform, status), word: null, need: null };
     }
     switch (machine.state) {
@@ -253,7 +279,7 @@
         return {
           live: false,
           dim: true,
-          line: parts(platform, version),
+          line: parts(platform),
           word: { text: "Not open", tone: null },
           need: "closed",
         };
@@ -261,7 +287,7 @@
         return {
           live: true,
           dim: false,
-          line: parts(platform, version),
+          line: parts(platform),
           word: { text: "Too old", tone: "bad" },
           need: desktop ? "desktop" : "update",
         };
@@ -269,7 +295,7 @@
         return {
           live: true,
           dim: false,
-          line: parts(platform, version),
+          line: parts(platform),
           word: { text: "Newer than this app", tone: "bad" },
           need: "newer",
         };
@@ -306,9 +332,12 @@
       machine's, that being why it reads "the other" before its name, and
       that renaming it tells them apart. */
   function lineOf(machine: RelayMachine, told: Through): string {
-    if (machine.name === null || !sameAsThis(machine.name)) return told.line;
     const parts = told.line.split(" · ");
-    parts.splice(1, 0, `same name as this ${kind}, rename it to tell them apart`);
+    if (machine.name !== null && sameAsThis(machine.name)) {
+      parts.splice(1, 0, `same name as this ${kind}, rename it to tell them apart`);
+    }
+    const version = machine.chordVersion || byId.get(machine.device)?.version;
+    if (version && version !== machines.app) parts.push(`Chord ${version}`);
     return parts.join(" · ");
   }
 
@@ -349,6 +378,11 @@
   /** The switch asks first before it lets other machines in, and stays
       off until the ask is answered; pressed again, it closes the ask. */
   let asking = $state(false);
+  $effect(() => {
+    // A confirmation applies only to the account that opened it.
+    void hosting.owner;
+    asking = false;
+  });
 
   function flip(next: boolean) {
     if (next) {
@@ -362,12 +396,6 @@
 
   function revealInstructions(node: HTMLElement) {
     node.scrollIntoView?.({ block: "nearest" });
-  }
-
-  async function addMachine() {
-    closeSettings();
-    await tick();
-    void openRemote();
   }
 
   let kind = $derived(thisKind());
@@ -594,11 +622,28 @@
     {/if}
   {/if}
 
+  {#if !connectedRelay}
+    <div class="s-grp">
+      <div class="s-card">
+        <div class="s-row" data-testid="relay-head" data-state={relay.standing.state}>
+          <span class="s-name">{signedIn ? head.line : "Sign in to see your other machines and use their sessions here."}</span>
+          <div class="s-ctl">
+            {#if ACCOUNT_SHOWN && (!signedIn || relay.standing.state === "signed_out")}
+              <button class="s-btn" onclick={signedIn ? openSetUp : openChordAccount} data-testid="relay-head-account">Chord account…</button>
+            {:else}
+              <span class="s-value {head.tone ?? ''}" data-testid="relay-head-word">{head.word}</span>
+            {/if}
+          </div>
+        </div>
+      </div>
+      {#if !signedIn && listed.length && machines.app}<p class="s-after">This app is Chord {machines.app}.</p>{/if}
+    </div>
+  {/if}
+
   {#if showOthers}
     <div class="s-grp">
       <div class="s-head">
         <h3 class="s-title">Your other machines</h3>
-        <button class="inline-link s-hint" onclick={addMachine} data-testid="machine-add">Project on another machine…</button>
       </div>
       <div class="s-card">
         {#if signedIn && !chordAccount.machines && !others.length && !chordAccount.machinesError}
@@ -608,7 +653,9 @@
           {@const device = byId.get(machine.device)}
           {@const told = through(machine)}
           {@const quiet = told.word?.text === "Up to date" && lists.has(machine.device)}
-          {@const detail = device ? machineLine(device, now) : machine.chordVersion}
+          {@const detail = connectedRelay && device
+            ? machineLine({ ...device, version: machine.chordVersion || device.version }, now)
+            : [told.line, machine.chordVersion && `Chord ${machine.chordVersion}`].filter(Boolean).join(" · ")}
           {@const host = relayHost(machine)}
           {@const name = machine.name === null ? (isPhone(machine.platform) ? "Unnamed phone" : "Unnamed machine") : apart(machine.name)}
           {@const heard = host === null ? undefined : machines.heard[host]}
@@ -622,7 +669,7 @@
             data-host={host}
             data-state={machine.state}
           >
-            <div class="s-row">
+            <div class="s-row" class:device={!renamingOn(machine.device)}>
               {#if renamingOn(machine.device)}
                 <span class="s-name naming"
                   ><span class="nm"
@@ -634,7 +681,8 @@
               {:else}
                 {@const failed = failedOn(machine.device)}
                 <span class="s-name"
-                  ><span class="nm" title={[name, detail, quiet ? told.word?.text : null].filter(Boolean).join(" · ")}><span class="dot" class:live={told.live} aria-hidden="true"></span><span class="label">{name}</span></span
+                  ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span><span class="label">{name}</span>
+                    <InfoTip text={[name, detail, quiet ? told.word?.text : null].filter(Boolean).join(" · ")} label={`Details for ${name}`} tabindex={0} testid="machine-info" /></span
                   >{#if failed !== null}<small class="bad" role="alert" data-testid="machine-row-error">{failed}</small
                     >{:else}<small data-testid="machine-line">{lineOf(machine, told)}</small>{/if}</span
                 >
@@ -650,7 +698,7 @@
                     data-testid="machine-row-rename">Rename</button
                   >
                   {#if device && !device.current}
-                    <button class="s-btn" onclick={() => askRemove(device.id)} disabled={removing === device.id}
+                    <button class="s-btn" bind:this={removeButtons[device.id]} onclick={() => askRemove(device.id)} disabled={removing === device.id}
                       aria-label={`Remove ${name}`} data-testid="machine-remove">Remove</button>
                   {/if}
                 </div>
@@ -658,7 +706,7 @@
             </div>
             {#if device && removing === device.id}
               {@const added = phonesToRemoveWith(device, devices)}
-              <div class="s-inset" data-testid="machine-remove-ask">
+              <div class="s-inset" use:confirmRemoval data-testid="machine-remove-ask">
                 <p>
                   <b>Remove {name}?</b> It is signed out and gets nothing more from your account, and its
                   connections to your other machines through Chord's relay close at once. What it has already downloaded
@@ -683,7 +731,7 @@
                   </fieldset>
                 {/if}
                 <div class="s-line end">
-                  <button class="s-btn" onclick={() => (removing = null)} data-testid="machine-remove-cancel"
+                  <button class="s-btn" onclick={cancelRemove} data-testid="machine-remove-cancel"
                     >Cancel</button
                   >
                   <button class="s-btn danger" onclick={() => void remove(device.id)} data-testid="machine-remove-confirm"
@@ -875,28 +923,6 @@
     </div>
   {/if}
 
-  {#if !connectedRelay || !showOthers}
-    <div class="s-grp">
-      <div class="s-card">
-        {#if !connectedRelay}
-          <div class="s-row" data-testid="relay-head" data-state={relay.standing.state}>
-            <span class="s-name">{signedIn ? head.line : "Sign in to see your other machines and use their sessions here."}</span>
-            <div class="s-ctl">
-              {#if ACCOUNT_SHOWN && (!signedIn || relay.standing.state === "signed_out")}
-                <button class="s-btn" onclick={signedIn ? openSetUp : openChordAccount} data-testid="relay-head-account">Chord account…</button>
-              {:else}
-                <span class="s-value {head.tone ?? ''}" data-testid="relay-head-word">{head.word}</span>
-              {/if}
-            </div>
-          </div>
-        {/if}
-        {#if !showOthers}
-          <button class="s-row s-add" onclick={addMachine} data-testid="machine-add">Project on another machine…</button>
-        {/if}
-      </div>
-      {#if !signedIn && listed.length && machines.app}<p class="s-after">This app is Chord {machines.app}.</p>{/if}
-    </div>
-  {/if}
   {#if connectedRelay}
     <p class="s-after" data-testid="relay-head" data-state="connected" title={head.line}>
       Through your Chord account · Relay <span data-testid="relay-head-word">{head.word}</span> · End-to-end encrypted
@@ -906,7 +932,6 @@
 
 <style>
   .s-add .s-name { color: var(--accent); }
-  .inline-link.s-hint { font-size: 12px; text-decoration: none; }
   .label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .s-line.end { justify-content: flex-end; }
   .s-btn.danger { color: var(--del); }
@@ -968,6 +993,19 @@
     gap: 7px;
   }
 
+  /* At narrow widths the second line has the width of the whole row. */
+  @media (max-width: 930px) {
+    .device {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 0;
+    }
+    .device .s-name { display: contents; }
+    .device .s-ctl { grid-column: 2; grid-row: 1; max-width: none; }
+    .device small { grid-column: 1 / -1; }
+    .dim .device .s-name > * { opacity: 0.55; }
+  }
+
   .dot {
     flex: none;
     width: var(--dot, 7px);
@@ -975,8 +1013,6 @@
     border-radius: 50%;
     background: color-mix(in srgb, var(--ink-3) 70%, transparent);
   }
-
-  .s-wrap .s-name:not(.naming) .nm .dot { transform: translateY(8px); }
 
   .dot.live {
     background: var(--add);

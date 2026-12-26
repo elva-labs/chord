@@ -80,6 +80,8 @@ vi.mock("$lib/core", async (original) => ({
       fake.machines = fake.machines.filter((machine) => machine.id !== id);
       return { machines: fake.machines, signed: fake.removalSigned };
     },
+    hostingSet: async (open: boolean | null) => { fake.calls.push(["host", open]); },
+    hostingState: async () => ({ open: false, answered: true, attached: [], keepAwake: false, heldAwake: false }),
     accountPhoneStart: async () => {
       fake.calls.push(["phoneStart"]);
       if (fake.phoneStartFails) throw new Error("too many codes were made in an hour; try again later");
@@ -534,9 +536,9 @@ describe("the machines", () => {
     expect(here).toHaveTextContent("Studio MacBook");
     expect(here).toHaveTextContent("macOS · Chord 1.0.0 · Active now");
     expect(within(here).queryByTestId("machine-remove")).toBeNull();
-    expect(mini).toHaveTextContent("Last seen 3 days ago");
+    expect(mini).toHaveTextContent("last seen 3 days ago");
     expect(air).toHaveTextContent("Unnamed machine");
-    expect(air.querySelector(".nm")?.getAttribute("title")).toContain("Linux · Chord 0.9.4");
+    expect(air.querySelector("small")?.textContent).toContain("Chord 0.9.4");
   });
 
   it("asks in the row before removing one, and removes it on yes", async () => {
@@ -580,7 +582,7 @@ describe("phones", () => {
     expect(screen.getByTestId("machines-count")).toHaveTextContent("3 machines, 1 phone");
     const last = screen.getAllByTestId("machine-row")[2];
     expect(last).toHaveAttribute("data-phone", "true");
-    expect(last).toHaveTextContent("Android · Active now");
+    expect(last).toHaveTextContent("Android · last seen just now");
     expect(within(last).getByTestId("machine-remove")).toBeEnabled();
   });
 
@@ -658,7 +660,7 @@ describe("phones", () => {
     expect(screen.getByTestId("host-open-ask")).toHaveTextContent("The phone can open this machine once you let it.");
     await fireEvent.click(screen.getByTestId("host-open-cancel"));
     await waitFor(() => expect(screen.queryByTestId("phone-said")).toBeNull());
-    expect(fake.calls).toEqual([["phoneCancel", "pair-1"]]);
+    expect(fake.calls).toEqual([["host", null], ["phoneCancel", "pair-1"]]);
   });
 
   it("cannot be added without the account key here", async () => {

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, remoteCalls } from "./fake";
+import { PROJECT, installFakeCore, remoteCalls, startNew } from "./fake";
 
 /**
  * Settings › Your machines with the account's machines through the
@@ -70,7 +70,7 @@ test.describe("the account's machines in Settings", () => {
     await expect(page.getByTestId("relay-head")).toHaveAttribute("title", /Signed in as/);
     await expect(page.getByTestId("relay-head-word")).toHaveText("On");
 
-    await expect(row(page, "d-lab").getByTestId("machine-line")).toHaveText("Linux · Online");
+    await expect(row(page, "d-lab").getByTestId("machine-line")).toHaveText("Linux · Online · Chord 1.0.0");
     await expect(row(page, "d-lab").getByTestId("machine-state")).toHaveText("Up to date");
 
     const build = row(page, "d-build");
@@ -79,11 +79,11 @@ test.describe("the account's machines in Settings", () => {
     await expect(build.getByTestId("update-command").first()).toHaveText("chord-remote update");
 
     await expect(row(page, "d-studio").getByTestId("machine-line")).toHaveText(
-      "macOS · last seen 40 min ago",
+      "macOS · last seen 40 min ago · Chord 1.0.0",
     );
     await expect(row(page, "d-studio").getByTestId("machine-state")).toHaveText("Asleep");
     await expect(row(page, "d-nuc").getByTestId("machine-line")).toHaveText(
-      "Linux · last seen 3 days ago",
+      "Linux · last seen 3 days ago · Chord 1.0.0",
     );
     await expect(row(page, "d-nuc").getByTestId("machine-state")).toHaveText("Offline");
 
@@ -96,7 +96,7 @@ test.describe("the account's machines in Settings", () => {
     expect(await opacity("d-mbp")).toBeLessThan(0.7);
     expect(await opacity("d-lab")).toBe(1);
 
-    await expect(page.getByTestId("machine-add")).toHaveText("Project on another machine…");
+    await expect(page.getByTestId("machine-add")).toHaveCount(0);
   });
 
   test("updates a machine too old from here once asked, and says how it went", async ({ page }) => {
@@ -192,7 +192,7 @@ test.describe("this machine at the tab's head", () => {
     await expect(page.getByTestId("host-open-line")).toContainText("Your other machines and phones can see its sessions");
     await expect(page.getByTestId("host-awake")).toHaveCount(0);
     // At the head, above the machines.
-    const machines = (await page.getByTestId("machine-add").boundingBox())!;
+    const machines = (await row(page, "d-lab").boundingBox())!;
     const top = (await group.boundingBox())!;
     expect(top.y + top.height).toBeLessThan(machines.y);
 
@@ -336,7 +336,13 @@ test.describe("the machines in Settings › Chord account", () => {
     await expect(machine("d-mbp")).toHaveAttribute("data-state", "closed");
     await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
 
-    await machine("d-lab").getByTestId("machine-remove").click();
+    const remove = machine("d-lab").getByTestId("machine-remove");
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("machine-remove-cancel")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(remove).toBeFocused();
+    await remove.click();
     await expect(page.getByTestId("machine-remove-ask")).toContainText("relay close at once");
     await page.getByTestId("machine-remove-cancel").click();
 
@@ -493,7 +499,7 @@ test("the second computer prompts once and its live activity reaches Settings at
   await expect(offer).toHaveCount(0);
   await openTab(page);
   await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
-  await expect(row(page, "d-lab").getByTestId("machine-line")).toHaveText("Linux · 2 sessions working, 1 needs you");
+  await expect(row(page, "d-lab").getByTestId("machine-line")).toHaveText("Linux · 2 sessions working, 1 needs you · Chord 1.0.0");
   await page.getByTestId("add-device").click();
   await expect(page.getByTestId("add-instructions")).toContainText("chord-remote sign-in");
   await expect(page.getByTestId("phone-start")).toBeVisible();
@@ -501,7 +507,7 @@ test("the second computer prompts once and its live activity reaches Settings at
   expect(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.keyboard.press("Escape");
   await expect(offer).toHaveCount(0);
-  expect(await hostingCalls(page)).toEqual([]);
+  expect(await hostingCalls(page)).toEqual(["open null"]);
 });
 
 test("an existing account can turn on access from the question and turn it off in Settings", async ({ page }) => {
@@ -518,4 +524,161 @@ test("an existing account can turn on access from the question and turn it off i
   await page.getByTestId("settings-close").click();
   await expect(offer).toHaveCount(0);
   expect(await hostingCalls(page)).toEqual(["open true", "open false"]);
+});
+
+test("the relay warning precedes last sightings with and without cached rows", async ({ page }) => {
+  await boot(page, { relay: { relay: { state: "waiting" }, machines: [] } });
+  await page.evaluate(now => {
+    const w = window as unknown as Record<string, (value: unknown) => void>;
+    w.__setAccountMachines(["fresh", "cached"].map(id => ({
+      id, label: id, platform: "linux", version: "1.0.0-test", lastSeen: now, current: false, registered: 0,
+    })));
+    w.__setMachineLists([{ device: "cached", machine: "cached", platform: "linux", state: "offline", projects: [], rows: [], lastSeen: now }]);
+  }, NOW);
+  await openTab(page);
+  for (const id of ["fresh", "cached"]) {
+    const machine = row(page, id);
+    await expect(machine.getByTestId("machine-line")).toHaveText(/^Linux · last seen (just now|\d+ min ago)$/);
+    await expect(machine.getByTestId("machine-state")).toHaveCount(0);
+    expect((await page.getByTestId("relay-head").boundingBox())!.y).toBeLessThan((await machine.boundingBox())!.y);
+    await machine.getByTestId("machine-info").focus();
+    await expect(machine.getByRole("tooltip")).toContainText("Chord 1.0.0-test");
+    await expect(machine.getByRole("tooltip")).not.toContainText("Active now");
+  }
+});
+
+async function accountAs(page: Page, login: string | null) {
+  await page.evaluate(login => {
+    const w = window as unknown as Record<string, (value: unknown) => void>;
+    w.__setAccountOverview(login ? { signedIn: true, login, keys: "held", sync: { state: "running" } } : {});
+  }, login);
+}
+
+test("unanswered offers survive reload and the answer and access follow the account", async ({ page }) => {
+  await boot(page, { relay: LISTED, signedIn: false });
+  await accountAs(page, "first");
+  const offer = page.getByTestId("hosting-offer");
+  await expect(offer).toBeInViewport();
+  await page.reload();
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  await accountAs(page, "first");
+  await expect(offer).toBeInViewport();
+  await page.getByTestId("hosting-yes").click();
+  await expect(offer).toHaveCount(0);
+  await accountAs(page, null);
+  await accountAs(page, "second");
+  await expect(offer).toBeInViewport();
+  await page.getByTestId("hosting-later").click();
+  await expect(offer).toHaveCount(0);
+  await openTab(page);
+  const toggle = page.getByTestId("host-open");
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await accountAs(page, "first");
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await accountAs(page, null);
+  await expect(toggle).toHaveCount(0);
+  await accountAs(page, "second");
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await page.clock.install();
+  await page.getByTestId("settings-close").click();
+  await page.clock.fastForward(5000);
+  await expect(offer).toHaveCount(0);
+});
+
+test("the dock waits for quiet and yields to menus, dialogs and secret requests without moving Send", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 800 });
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  const input = page.getByTestId("composer-input");
+  await input.fill("Check the draft");
+  await page.clock.install();
+  await page.getByTestId("sessions-menu").click();
+  await accountAs(page, "first");
+  await page.evaluate(read => (window as unknown as { __setRelay(r: unknown): void }).__setRelay(read), LISTED);
+  const offer = page.getByTestId("hosting-offer");
+  await page.clock.fastForward(5000);
+  await expect(offer).toHaveCount(0);
+  await page.getByTestId("menu-settings").click();
+  await page.clock.fastForward(5000);
+  await expect(offer).toHaveCount(0);
+  await page.getByTestId("settings-close").click();
+  await input.focus();
+  await page.clock.fastForward(2000);
+  await page.keyboard.type(" please");
+  await page.clock.fastForward(2000);
+  await expect(offer).toHaveCount(0);
+  const send = page.getByTestId("send");
+  const before = (await send.boundingBox())!;
+  await page.clock.fastForward(3500);
+  await expect(offer).toBeInViewport();
+  await expect(input).toBeFocused();
+  const box = (await offer.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
+  expect(await send.boundingBox()).toEqual(before);
+  await page.evaluate(cwd => (window as unknown as { __secretRequest(r: unknown): void }).__secretRequest({
+    id: "request", session: "another", name: "TEST_KEY", why: "Run tests", cwd,
+  }), PROJECT);
+  await expect(page.getByTestId("secret-ask")).toBeVisible();
+  await expect(offer).toHaveCount(0);
+  expect(await hostingCalls(page)).toEqual([]);
+});
+
+test("the offer waits for the other window's lock and releases it unanswered", async ({ page }) => {
+  await boot(page, { relay: LISTED, signedIn: false });
+  await page.clock.install();
+  await page.evaluate(() => new Promise<void>(ready => {
+    void navigator.locks.request("chord.hostingOffer", () => new Promise<void>(release => {
+      Object.assign(window, { releaseOffer: release });
+      ready();
+    }));
+  }));
+  await accountAs(page, "first");
+  await page.clock.fastForward(4000);
+  const claims = () => page.evaluate(async () => {
+    const { pending, held } = await navigator.locks.query();
+    return [pending, held].map(list => list?.filter(lock => lock.name === "chord.hostingOffer").length);
+  });
+  await expect.poll(claims).toEqual([1, 1]);
+  const offer = page.getByTestId("hosting-offer");
+  await expect(offer).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { releaseOffer(): void }).releaseOffer());
+  await expect(offer).toBeInViewport();
+  await page.getByTestId("sessions-menu").click();
+  await expect.poll(claims).toEqual([0, 0]);
+  await page.keyboard.press("Escape");
+  await page.clock.fastForward(4000);
+  await expect(offer).toBeInViewport();
+  await page.getByTestId("hosting-later").click();
+  await expect.poll(claims).toEqual([0, 0]);
+  await page.clock.fastForward(4000);
+  await expect(offer).toHaveCount(0);
+});
+
+test("the dock follows the look and attached and listed dots line up with names", async ({ page }) => {
+  await boot(page, { width: 800, relay: LISTED });
+  await openTab(page);
+  await page.getByTestId("settings-tab-appearance").click();
+  await page.getByTestId("look-modern").click();
+  await page.getByTestId("settings-close").click();
+  const offer = page.getByTestId("hosting-offer");
+  await expect(offer).toBeInViewport({ timeout: 10000 });
+  await expect(offer).toHaveCSS("border-top-left-radius", "10px");
+  const agent = page.locator("section[data-pane=agent]");
+  const pane = (await agent.boundingBox())!;
+  const card = (await offer.boundingBox())!;
+  expect(Math.abs(pane.y + pane.height - card.y - card.height)).toBeLessThan(20);
+  await page.evaluate(state => (window as unknown as { __setHosting(s: unknown): void }).__setHosting(state), ATTACHED);
+  await expect(offer).toHaveCount(0);
+  await openTab(page);
+  for (const machine of [page.getByTestId("attached-row"), row(page, "d-studio")]) {
+    const name = (await machine.locator(".nm").boundingBox())!;
+    const dot = (await machine.locator(".dot").boundingBox())!;
+    expect(Math.abs(name.y + name.height / 2 - dot.y - dot.height / 2)).toBeLessThan(1);
+  }
+  await accountAs(page, null);
+  await expect(page.getByTestId("attached-chip")).toHaveCount(0);
+  await accountAs(page, "different");
+  await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
 });

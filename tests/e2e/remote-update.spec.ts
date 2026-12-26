@@ -90,7 +90,7 @@ test.describe("an update waiting on a machine", () => {
     await page.getByTestId("machine-toast-settings").click();
     await expect(page.getByTestId("settings-heading")).toHaveText("Your machines");
     const row = page.locator(`[data-testid='machine-row'][data-host='${HOST}']`);
-    await expect(row.getByTestId("machine-line")).toHaveText("Linux · 1 session in demo");
+    await expect(row.getByTestId("machine-line")).toHaveText("Linux · 1 session in demo · Chord 0.9.3");
     await expect(row.getByTestId("machine-state")).toHaveText("Update waiting");
     await expect(row.getByTestId("machine-inset")).toContainText("Chord 0.9.4 is there.");
     await expect(row.getByTestId("machine-restart")).toBeVisible();
@@ -260,7 +260,7 @@ test.describe("a machine this app cannot use", () => {
 });
 
 test.describe("the Your machines tab", () => {
-  test("lists a machine a project is on while the relay is away, with what was last seen and a way to open one", async ({
+  test("lists a machine a project is on while the relay is away, with what was last seen", async ({
     page,
   }) => {
     await page.addInitScript(() => {
@@ -280,9 +280,7 @@ test.describe("the Your machines tab", () => {
     await expect(rows).toHaveCount(1);
     await expect(rows.getByTestId("machine-line")).toHaveText("Through your account · last seen with Chord 0.9.4, 3 days ago");
     await expect(rows.getByTestId("machine-state")).toHaveText("Not connected");
-    await page.getByTestId("machine-add").click();
-    await expect(page.getByTestId("settings")).toHaveCount(0);
-    await expect(page.getByTestId("remote")).toBeVisible();
+    await expect(page.getByTestId("machine-add")).toHaveCount(0);
   });
 });
 

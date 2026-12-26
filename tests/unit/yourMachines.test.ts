@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SIGNED_OUT, type AccountOverview, type MachineRow } from "$lib/coreTypes";
 import { activityLine } from "$lib/machineActivity";
-import { claimOffer, hostingOffer } from "$lib/hostingOffer";
+import { hostingOffer } from "$lib/hostingOffer";
 
 const account: AccountOverview = { ...SIGNED_OUT, signedIn: true, keys: "held", sync: { state: "running" } };
 const working = { running: true, waits: null, unread: false } as MachineRow;
@@ -31,11 +31,8 @@ describe("offering to host", () => {
     expect(hostingOffer({ ...account, phone: { status: "added" } as AccountOverview["phone"] }, false, true)).toBe("settled");
   });
 
-  it("reserves the question once across windows, only while eligible", async () => {
-    localStorage.clear();
-    expect(await claimOffer(() => false)).toBe(false);
-    expect(await claimOffer(() => true)).toBe(true);
-    expect(await claimOffer(() => true)).toBe(false);
-    localStorage.clear();
+  it("settles only the account whose answer was kept", () => {
+    expect(hostingOffer(account, false, true, true)).toBe("settled");
+    expect(hostingOffer(account, false, true, false)).toBe("ask");
   });
 });

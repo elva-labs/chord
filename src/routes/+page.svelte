@@ -22,7 +22,6 @@
   import StopSessionsAsk from "$lib/components/StopSessionsAsk.svelte";
   import RestartAsk from "$lib/components/RestartAsk.svelte";
   import MachineToasts from "$lib/components/MachineToasts.svelte";
-  import HostingOffer from "$lib/components/HostingOffer.svelte";
   import JoinAccount from "$lib/components/JoinAccount.svelte";
   import AccountSetUp from "$lib/components/AccountSetUp.svelte";
   import AccountDelete from "$lib/components/AccountDelete.svelte";
@@ -1424,7 +1423,6 @@
 {#if secrets.asks.length > 0}
   <SecretAsk />
 {/if}
-<HostingOffer />
 {#if joiningShown(chordAccount.overview)}
   <JoinAccount />
 {/if}
