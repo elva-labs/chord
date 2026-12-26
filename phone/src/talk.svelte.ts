@@ -124,9 +124,11 @@ export class Talk {
   media = $state.raw<Presentation[] | null>(null);
   #revision = 0;
 
+  #mediaRevision = 0;
   async readMedia() {
+    const revision = ++this.#mediaRevision;
     const rows = await this.#call<Presentation[]>("phone_presentations");
-    if (this.#closed) return;
+    if (this.#closed || revision !== this.#mediaRevision) return;
     this.media = rows;
     this.#keepHistory();
   }
@@ -137,7 +139,11 @@ export class Talk {
     this.presented = cards(this.conversation, rows);
   }
 
-  #descriptions(history: ReadHistory) {
+  #descriptions(history: ReadHistory, revision: number) {
+    if (revision !== this.#revision) {
+      history.presentations = this.presentations;
+      history.earlierPresentations = false;
+    }
     this.#pair(history.presentations ?? []);
     if (history.earlierPresentations) void this.#refreshPresentations();
   }
@@ -146,6 +152,7 @@ export class Talk {
     const revision = ++this.#revision;
     const rows = await this.#call<Presentation[]>("phone_presentations", { history: true }).catch(() => null);
     if (!rows || this.#closed || revision !== this.#revision) return;
+    this.#revision++;
     this.#pair(rows);
     this.#history ??= { items: [], cut: false };
     this.#history.presentations = rows;
@@ -198,6 +205,7 @@ export class Talk {
 
   /** Rebuilds the joined history with its visible entry anchored. */
   async earlier(beforeLay?: () => void) {
+    const revision = this.#revision;
     const kept = this.#history;
     if (Date.now() < this.#earlierRetryAt || !kept?.part || !this.hasEarlier || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
     const provisionalBefore = new Set(this.#provisional);
@@ -218,7 +226,7 @@ export class Talk {
       const unnamed = ["plan", "compacted", "notice", "goal", "reviewStarted", "reviewed"];
       this.conversation.lay({ items: this.#history.items.filter((item) => !known.has(item) || !unnamed.includes(item.event.type)).map((item) => withImagesOf(item, of)), cut: this.#history.cut }, null);
       this.#hideRemoved(this.conversation);
-      this.#descriptions(this.#history);
+      this.#descriptions(this.#history, revision);
       this.hasEarlier = read.part.before;
       this.#keepHistory();
     } catch (error) {
@@ -618,6 +626,7 @@ export class Talk {
       if (words(error) === NOT_RUNNING) return null;
       throw error;
     });
+    const presentationRevision = this.#revision;
     const keptHistory = this.#history;
     const reading = () =>
       this.#call<ReadHistory | null>("integrated_history", { part: keptHistory?.part?.ids.length ? { after: (keptHistory.part.cursor ?? keptHistory.part.ids.at(-1)) } : {} }).then(
@@ -709,7 +718,7 @@ export class Talk {
     this.hasEarlier = this.#history?.part?.before ?? false;
     if (fresh !== this.conversation) carrySteps(this.conversation, fresh);
     this.conversation = fresh;
-    if (earlier.read !== null && !stays) this.#descriptions(earlier.read);
+    if (earlier.read !== null && !stays) this.#descriptions(earlier.read, presentationRevision);
     this.#earlierState();
     this.running = snapshot !== null;
     this.requestsLoaded = true;
