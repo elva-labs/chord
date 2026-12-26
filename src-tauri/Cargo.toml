@@ -1,6 +1,6 @@
 [package]
 name = "chord"
-version = "1.0.0-beta.39"
+version = "1.0.0-beta.40"
 license = "MIT"
 description = "Three-pane desktop workbench for coding agent CLIs"
 authors = ["Elva Labs"]
