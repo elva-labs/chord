@@ -165,8 +165,8 @@ pub fn can(answer: &Value, what: &str) -> bool {
 /// again from its conversation, read a conversation and the images in it,
 /// send to it, send a queued message now or take one back, change its
 /// settings, answer what it asks and stop its turn. The phone app keeps
-/// itself to these methods. The host checks computer-only requests
-/// independently. A machine that answers `sessions_held` with
+/// itself to these methods, and the host refuses a phone any other. A
+/// machine that answers `sessions_held` with
 /// [`NO_SUCH_METHOD`] runs a build from before it.
 pub const PHONE_METHODS: &[&str] = &[
     "hello",
