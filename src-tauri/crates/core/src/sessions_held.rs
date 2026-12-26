@@ -230,8 +230,8 @@ pub fn headless(
                 .and_then(|id| store.names.get(id))
                 .cloned();
             Some(HeldRow {
-                last_line: None,
                 conduct: vec![],
+                last_line: None,
                 requests: vec![],
                 seen_requests: vec![],
                 event_turn: None,
@@ -279,8 +279,8 @@ pub fn headless(
                 continue;
             }
             rows.push(HeldRow {
-                last_line: None,
                 conduct: vec![],
+                last_line: None,
                 requests: vec![],
                 seen_requests: vec![],
                 event_turn: None,
@@ -650,8 +650,8 @@ mod tests {
 
     fn row(token: &str, project: &str) -> HeldRow {
         HeldRow {
-            last_line: None,
             conduct: vec![],
+            last_line: None,
             requests: vec![],
             seen_requests: vec![],
             event_turn: None,

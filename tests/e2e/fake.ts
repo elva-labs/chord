@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
-import type { MachineList, MachineChanges, CloneJob, CloneSource, SessionHereRow, StartAnswer, StartEdit, StoredAccount } from "../../src/lib/core";
+import type { CloneJob, CloneSource, MachineChanges, MachineList, SessionHereRow, StartAnswer, StartEdit, StoredAccount } from "../../src/lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import { installNoopCore } from "./noopCore";
 

@@ -684,3 +684,41 @@ fn a_part_of_the_account_before_is_not_given_after_the_wipe() {
     assert!(phone.iphone.asks().is_empty());
     assert!(put(folder.life()));
 }
+
+#[test]
+fn a_deposit_answer_delivered_during_startup_supplies_the_parts_at_once() {
+    let phone = Closing::new();
+    phone.writer.seals_images(M1);
+    let answers = phone.iphone.makes(phone.fake());
+
+    // A new process has the same files and none of the first one's memory.
+    let home = phone.writer.phone.home.path();
+    let files = folder(&home.join("restart"));
+    std::fs::create_dir_all(home.join("restart")).unwrap();
+    std::fs::rename(folder(home).path(), files.path()).unwrap();
+    let app = ByIphone::new(
+        files,
+        BASE.into(),
+        Arc::new(phone.iphone.clone()),
+        Found {
+            tags: vec![],
+            behind: true,
+        },
+        Arc::new(phone.fake().clone()),
+        || false,
+        || NOW,
+    );
+    // The delegate delivers the old answer while iOS takes the next deposit.
+    let listener = Arc::clone(&app);
+    let pending = Mutex::new(answers);
+    phone.iphone.on_start(move || {
+        for answer in pending.lock().drain(..) {
+            listener.told(answer);
+        }
+    });
+    // Even if the app's first request fails and iOS suspends it at the
+    // end of this run, iOS should have the parts.
+    phone.fake().fail();
+    app.run(true);
+    assert_eq!(phone.iphone.asks(), ["1", "2", "3"]);
+}
