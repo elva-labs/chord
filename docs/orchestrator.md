@@ -1261,8 +1261,7 @@ Browser, headed Sessions it started with how many (see
 [layout](reference/layout.md#under-the-tree)): stop one or all, send one a line, take
 back an answer for the project, and clean up the worktrees
 its starts left behind. It is there while the session on
-screen has sessions it started, its project has a standing answer, or it
-has worktrees its starts left behind. Each row
+screen has sessions it started or worktrees they left behind. Each row
 is a session's name, drawn as the agent gave it with anything unseen
 written out, cut to what the row holds, and under it its step and round
 where it runs for one, in the words of the run's chip and the rail, the

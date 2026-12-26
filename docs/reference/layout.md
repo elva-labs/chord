@@ -699,8 +699,7 @@ project's own checkout once the file is gone. A file gone with no copy leaves
 its row, and a row left with no file leaves the list;
 [present](../hooks.md) says what is copied and when the list looks.
 **Sessions it started** follows it while the session on screen has started sessions
-of its own, its project has a standing answer, or it has worktrees its
-starts left behind: a row for each session,
+of its own or worktrees they left behind. There is a row for each session,
 with the controls to stop
 them, send them a line and clean up after them; the
 [orchestrator](../orchestrator.md#in-the-panes) says what they are. It stands
