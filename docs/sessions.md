@@ -147,9 +147,11 @@ was, with the machine's name, and opens the session live there. Undo brings
 it back until your first message there. See [moving a session to another
 machine](reference/sessions.md#moving-a-session-to-another-machine).
 
-A reachable desktop can [hold the session for the move](reference/sessions.md#holding-a-session-for-a-move).
-Take back on that desktop cancels a pending move. A sleeping or unreachable
-machine can still run the session until it sees the new home.
+Both desktops must be awake and reachable. Open the same git project on
+both computers. The project can have sync off. The source [holds the
+session](reference/sessions.md#holding-a-session-for-a-move) and sends a
+fresh encrypted copy through the account. Take back there cancels a
+pending move. Chord deletes the copies made for a move once it settles.
 
 When the account does not answer, Chord goes on asking until it knows
 where the session is. Such a move with no project in use appears under

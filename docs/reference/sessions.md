@@ -3537,6 +3537,13 @@ bound.
 
 ### Moving a session here
 
+Moving a main session needs both desktops awake and reachable, with
+Sessions on in the account. The project can have sync off. Chord finds
+the project among the open folders by its git remote and the folder
+inside the repository. Without a shared git remote the move stops before
+the session is held. When the project is missing at the destination,
+Chord gives the remote address so you can open or clone it there.
+
 On other machines lists the main sessions of a project switched on for
 sync. A session another started stays off the list even when its starter
 is in another project, has continued on another machine or is gone.
@@ -3608,9 +3615,7 @@ missing here:
 - its account is not on this machine. Sign in opens the agent accounts,
   and a second button uses another account of yours for that agent, when
   there is one;
-- placing the conversation replaces an older copy the agent has here;
-- the machine was cut off mid-turn or has newer work it could not send, so
-  the session would go on from an older copy.
+- placing the conversation replaces an older copy the agent has here.
 
 Once a missing agent or account is there, the move goes on by itself. The
 other machine is let go while a question stands, so the session can still
@@ -3626,8 +3631,8 @@ here no longer finds. Codex will not delete its copy while another
 conversation forks from it, and the move then stops with nothing changed.
 
 A move also stops, with the reason on the line, when the agent says a
-conversation of that version cannot be placed here, when the conversation
-has not reached the account and its machine cannot be reached, when the
+conversation of that version cannot be placed here, when its machine
+cannot be reached, when the
 project is not open here, when there is no commit to go on from, and when
 what Chord keeps of earlier moves cannot be read. Differences that lose
 nothing, such as another system or another version of the agent, are not
@@ -3749,8 +3754,8 @@ to that project.
 
 Move to in the menu of a session's row lists your other machines and sends
 the session to the one you pick. It is there for a session of this machine
-that you started yourself and that has a conversation to go on with, in a
-project whose sessions sync, once your account has another machine. A
+that you started yourself and that has a conversation to go on with,
+once your account has another machine. A
 session in a terminal can be sent as well.
 
 A machine that can take the session is listed first when the menu opens,
@@ -3814,12 +3819,11 @@ session is, not what this machine last read of it, and until the account
 answers the line goes on saying that it moves. A session
 that did come back goes on here. For one that did not, as when the other
 machine cannot be reached, the line says that it is still there. Move here
-then goes on from the copy in the account.
+can bring it back once the other computer is reachable.
 
 ### Holding a session for a move
 
-When both desktops support a hold and can reach each other, the machine a
-session is on stops it before the other takes it. The desktop taking the
+The machine a session is on stops it before the other takes it. The desktop taking the
 session asks for that, and a desktop [sending
 one](#moving-a-session-to-another-machine) does it itself, for the machine
 the session goes to. You can leave
@@ -3827,24 +3831,37 @@ the turn to finish, choose Move now to interrupt it or Cancel. The move
 also waits for running sessions this one started. A question or permission
 ends the wait. Chord saves the request and ends the process without
 answering it. A message the agent has been given and has not started on
-counts as a running turn. A session that does not sync is not stopped.
+counts as a running turn.
 
 The source records the session, the destination, the claim and queued
 messages on disk, those of an earlier move that were not sent yet
 included. Messages from a phone that wait for the session's next run [go
 along](../integrated.md#when-the-session-moves) among them. A held session takes no messages and cannot start again,
 including after a restart or from a phone. A record of a hold that cannot
-be read holds back its own session and no other. Once the process has
-ended, the source uploads the conversation, requests, queue and work while
-the destination waits, and holds up no other session meanwhile. An upload
-that fails releases the session. The source gives the destination the
-exact versions it published, and that claim is good for no other copy and
-no other destination. A machine that continues the session without asking
-the source takes the place of the offer and brings its queue and requests
-along. The destination records where it placed the session before it asks
-the account to make it the home. Only the new home can resume the placed
-session. A request or queue too large to fit in the account record stops
-the move.
+be read holds back its own session and no other.
+
+The source saves fresh stream IDs on disk before uploading the encrypted
+conversation and work. Once both are ready, the source offers the exact
+versions to the destination with the pending requests, queue and details
+needed to place the session. A request or queue too large for the account
+record stops the move. Only the named destination can use the offer. It
+writes the conversation, work and a record of the placement and offer to
+disk before asking the account to make it the home. Only the new home can
+resume the placed session.
+
+The claim or its withdrawal clears the offer. Once the source reads the
+new home or confirms the withdrawal, it records both streams for deletion
+before releasing the hold. It retries interrupted deletions after a
+restart or reconnection. A failed upload, Cancel and Take back use the
+same cleanup. Undo uses the original files and requests kept on the
+source. It needs no copy in the account.
+
+For a project with sync off, the account keeps the session token, project
+identifier, home, machine identifiers, move time and recent claim IDs.
+Machine names come from the account's device list. The session record
+keeps no title, notes, messages, requests or work. A project switched on
+for sync keeps its [regular copies](#conversations-in-the-account)
+separately.
 
 Take back on the source cancels a hold. Cancel and Take back each write
 to the same version of the account record as the claim. Only one write
@@ -3874,8 +3891,7 @@ back.
 
 The destination may lose the answer to its claim. It then keeps the
 placed session and its work until it can read the home. While Sessions is
-off there, or the project does not sync and the home is still the source,
-the move goes on waiting. A claim that did reach the account counts, also
+off there, the move goes on waiting. A claim that did reach the account counts, also
 after the destination signed out and in again. The record stays in the
 account until the claim is answered, even when the project stops syncing.
 
@@ -3894,15 +3910,9 @@ any pending question or permission open. A message that cannot be sent is
 kept for the start after, with a notice in the conversation, and the
 messages behind it are sent.
 
-An older source has no hold. An idle session can move from it. For a
-running or waiting turn Chord asks the source to stop the run and checks
-that it ended. A failure to confirm the stop blocks the move. An older
-source can start another turn before it learns of the move.
-
-A machine asleep or out of reach cannot be held. Continuing from the
-account uses the last uploaded copy, and the line says from when. The old machine may still run the
-session until its next sync, even while the new machine runs it. See
-[what happens to later work](#after-a-session-goes-on-on-another-machine).
+A desktop without support for this transfer needs a newer Chord.
+The move stops before the session is interrupted. A sleeping machine's
+last copy can be read but cannot be used to claim its session.
 
 ### Opening a session on its machine
 
@@ -3970,9 +3980,8 @@ the copy on screen is, with the day when that is not today:
   there after the copy stays there.
 - Opening it failed.
 
-Move here on the line continues the session from the newest copy in the
-account. When the machine was in a turn or has newer work and the line does
-not say so, Move here asks first.
+Move here asks the machine for a fresh transfer. While it cannot be
+reached, the line says that it must be awake and reachable.
 
 When a newer copy reaches the account, it replaces the one shown. What you
 unfolded stays unfolded, and the keyboard and the place you were reading
@@ -4016,8 +4025,10 @@ notes to start from.
 
 ### After a session goes on on another machine
 
-When a session of this machine is continued on another, this machine sees
-it at its next sync or on waking, and acts once for that move, even across
+The source reads the new home and marks its row with the other machine's
+name. Its checkout stays on disk. A later move to a third machine updates
+the tag. When standing copies or an earlier move supply work to compare,
+Chord also checks the checkout and acts once for that move, even across
 a restart:
 
 - a turn still running here finishes; nothing stops it;
