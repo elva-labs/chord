@@ -282,21 +282,23 @@ impl AccountHere {
             .conversation
             .as_ref()
             .ok_or("The session has no conversation yet.")?;
-        if !engine
-            .homed_here()
-            .map_err(|e| e.to_string())?
-            .contains(&req.token)
-        {
-            return Err("The session is no longer on this machine.".into());
-        }
         if held(&inner.moves.uploads).contains(&req.token) {
             return Ok(Status::Waiting);
         }
-        // Nothing is stopped for a session whose copy cannot be uploaded.
+        held_moves::check_claimed(&inner.home, &req.token)?;
+        held_moves::check_returning(&inner.home, Some(&req.token), Some(conversation))?;
+        if self.moved_away(&req.token).is_some() {
+            return Err("The session is no longer on this machine.".into());
+        }
+        if row.starter.is_some() || PathBuf::from(&row.project) == crate::chats::path(&inner.home) {
+            return Err("Only a main session of a project can move.".into());
+        }
+        let identity = move_identity(&row.project)?;
+        let project = engine.project_id(&identity).map_err(|e| e.to_string())?;
         engine
-            .conversation_checkpoint(&req.token)
-            .map_err(|e| e.to_string())?
-            .ok_or("The project or its sessions do not sync, so the session cannot move.")?;
+            .prepare_move(&req.token, &project, inner.time.now())
+            .map_err(|e| e.to_string())?;
+        let streams = [super::streams::random_id(), super::streams::random_id()];
         // Messages kept from an earlier move that was taken back, or that
         // came with the session and were not sent yet, wait in a file.
         let waiting = held_moves::queued(&inner.home, &req.token)?;
@@ -338,7 +340,10 @@ impl AccountHere {
                     queue,
                     left: None,
                     deleted: false,
-                    extra: Default::default(),
+                    extra: serde_json::Map::from_iter([(
+                        "moveStreams".into(),
+                        serde_json::json!(streams),
+                    )]),
                 },
             )
         };
@@ -374,6 +379,35 @@ impl AccountHere {
     }
 }
 
+fn move_identity(project: &str) -> Result<crate::project::ProjectIdentity, String> {
+    crate::project::identify(std::path::Path::new(project))
+        .map_err(|_| "Moving a session needs a project with a shared git remote.".into())
+}
+
+fn move_streams(mark: &Mark) -> Result<Option<[crate::account_crypto::wire::Id; 2]>, String> {
+    mark.extra
+        .get("moveStreams")
+        .map(|value| serde_json::from_value(value.clone()).map_err(|e| e.to_string()))
+        .transpose()
+}
+
+/// The mark remains the journal until both ids are on the durable retry list.
+fn retire(home: &std::path::Path, engine: &Engine, mark: &Mark) -> Result<(), String> {
+    if let Some(streams) = move_streams(mark)? {
+        // Even a partial handoff to the deletion journal must fence an
+        // uploader that has yet to acquire the next stream lease.
+        let mut retired = mark.clone();
+        retired.extra.insert("retiring".into(), Value::Bool(true));
+        held_moves::save(home, &retired)?;
+        for id in streams {
+            engine
+                .add_pending_delete_stream(id)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 impl Inner {
     /// Uploads the last copy of a held session and offers it. Only the
     /// offer is made under the session's lock, on a move that still stands.
@@ -381,62 +415,40 @@ impl Inner {
         let mut row = SessionRow::from(listed);
         row.running = false;
         let now = self.time.now();
-        let (sessions, notes, work) = elsewhere::gather(
-            engine,
-            &self.home,
-            std::slice::from_ref(&row),
-            &mut Default::default(),
-            false,
-            now,
-        );
-        if sessions.is_empty() {
-            return Err("The project is not synced.".into());
-        }
-        engine
-            .sessions_here(&sessions, &notes, &work, now)
-            .map_err(|e| e.to_string())?;
-        let stream = conversations::final_upload(self, engine, &row)?;
-        let asks = crate::kept_asks::carried(
-            &crate::kept_asks::path(&self.home),
-            row.conversation.as_deref().unwrap_or_default(),
-        );
-        if engine
-            .carried_asks(&mark.token)
-            .map_err(|e| e.to_string())?
-            != asks
-        {
-            return Err("Could not carry the pending requests.".into());
-        }
-        let snapshot = if let Some(one) = work.first() {
-            let dir = PathBuf::from(row.cwd.as_deref().unwrap_or(&row.project));
-            let checkout = crate::git::workdir(&dir).unwrap_or(dir);
-            let checkout = dunce::canonicalize(&checkout).unwrap_or(checkout);
-            let job = snapshots::SnapJob {
-                checkout,
-                work_id: one.id.clone(),
-                project_id: one.project.clone(),
-                worktree: one.worktree.clone(),
-                last_key: None,
-            };
-            let limits = self.slot().snapshots.limits;
-            use snapshots::JobDone;
-            match snapshots::run_one_job(engine, &job, limits, self.time.as_ref()) {
-                JobDone::Uploaded { .. }
-                | JobDone::Cleared { .. }
-                | JobDone::HeldBack { .. }
-                | JobDone::TooLarge { .. } => {}
-                _ => return Err("Could not upload the latest work.".into()),
-            }
-            engine
-                .work_snapshot_state(&one.id)
-                .map_err(|e| e.to_string())?
-                .0
-        } else {
-            None
+        let identity = move_identity(&row.project)?;
+        let project = engine.project_id(&identity).map_err(|e| e.to_string())?;
+        let dir = PathBuf::from(row.cwd.as_deref().unwrap_or(&row.project));
+        let checkout = crate::git::workdir(&dir).unwrap_or(dir);
+        let checkout = dunce::canonicalize(&checkout).unwrap_or(checkout);
+        let worktree = elsewhere::worktree_of(std::path::Path::new(&row.project), &checkout);
+        let [conversation, files] = move_streams(mark)?.ok_or("Missing move streams.")?;
+        // Checked under each stream lease so a withdrawal before the
+        // upload cannot delete a stream that is about to be written.
+        let active = || {
+            let lock = self.moves.session(&mark.token);
+            let _guard = held(&lock);
+            held_moves::read(&self.home, &mark.token)
+                .ok()
+                .flatten()
+                .is_some_and(|one| {
+                    one.claim == mark.claim && one.left.is_none() && one.extra == mark.extra
+                })
         };
-        engine
-            .flush(self.time.now(), true)
-            .map_err(|e| e.to_string())?;
+        let (stream, details) = conversations::for_move(
+            self,
+            engine,
+            &row,
+            identity,
+            worktree,
+            conversation,
+            &active,
+        )?;
+        let asks =
+            crate::kept_asks::carried(&crate::kept_asks::path(&self.home), &mark.conversation);
+        let work = crate::work_state::read(&checkout).ok_or("Could not read the checkout.")?;
+        let limits = self.slot().snapshots.limits;
+        let snapshot =
+            snapshots::for_move(engine, &checkout, &project, limits, now, files, &active)?;
         let queue = self.still_goes(&mark.queue)?;
         let ticket = Transfer {
             id: mark.claim.clone(),
@@ -444,16 +456,17 @@ impl Inner {
             target: mark.target.clone(),
             stream,
             snapshot,
-            work: work.first().map(|w| w.state.clone()),
+            work: Some(work),
+            details: Some(details),
             queue,
             asks,
         };
         let from = engine.this_device().map_err(|e| e.to_string())?;
         let lock = self.moves.session(&mark.token);
         let _guard = held(&lock);
-        let stands = held_moves::read(&self.home, &mark.token)?
-            .is_some_and(|now| now.claim == mark.claim && now.left.is_none());
-        if !stands {
+        if held_moves::read(&self.home, &mark.token)?.is_none_or(|one| {
+            one.claim != mark.claim || one.left.is_some() || one.extra != mark.extra
+        }) {
             return Err("The move was taken back.".into());
         }
         if engine
@@ -545,6 +558,11 @@ impl Inner {
             Change::Inspect
         };
         let (engine, claim) = self.home_of(mark, change)?;
+        if matches!(claim, Claim::Moved(_) | Claim::Gone | Claim::DeletedBy(_))
+            || (claim == Claim::Claimed && release)
+        {
+            retire(&self.home, &engine, mark)?;
+        }
         let carried = || {
             engine
                 .queue_carried(&mark.token, &mark.claim)
@@ -771,8 +789,12 @@ impl Inner {
         let Some(mark) = held_moves::read(&self.home, token)? else {
             return Ok(());
         };
-        let carried = self
-            .engine_now()?
+        let engine = self.engine_now()?;
+        if engine.account_id().to_string() != mark.account {
+            return Err(UNCONFIRMED.into());
+        }
+        retire(&self.home, &engine, &mark)?;
+        let carried = engine
             .queue_carried(token, &mark.claim)
             .map_err(|e| e.to_string())?
             || mark.deleted;

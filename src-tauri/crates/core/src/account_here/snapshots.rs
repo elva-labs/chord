@@ -1323,6 +1323,73 @@ fn schedule_delete_backoff(snapshots: &mut Snapshots, err: Option<account_api::E
 /// snapshot. The snapshot is dated when it is taken, and the `work` record
 /// stamped when it is published, which starts the grace of the stream it
 /// replaces.
+/// A move never publishes to the checkout's shared work record.
+pub(super) fn for_move(
+    engine: &Engine,
+    checkout: &Path,
+    project: &str,
+    limits: SnapshotLimits,
+    now: u64,
+    stream: Id,
+    active: &dyn Fn() -> bool,
+) -> Result<Option<WorkSnapshot>, String> {
+    let never = engine.project_never(project).map_err(|e| e.to_string())?;
+    let built = work_snapshot::build(checkout, &never, limits, None)
+        .map_err(|_| "Could not collect the latest work.")?;
+    let (size, too_large, left_out, left_out_more) = match built {
+        SnapshotOutcome::NothingToCarry => return Ok(None),
+        SnapshotOutcome::Unchanged => return Err("Missing work snapshot.".into()),
+        SnapshotOutcome::HeldBack {
+            left_out,
+            left_out_more,
+            ..
+        } => (0, false, left_out, left_out_more),
+        SnapshotOutcome::TooLarge {
+            compressed_size,
+            left_out,
+            left_out_more,
+            ..
+        } => (compressed_size, true, left_out, left_out_more),
+        SnapshotOutcome::Ready(ready) => {
+            let keys = engine.epoch_keys().map_err(|e| e.to_string())?;
+            let _lease = engine.lease_stream(stream).map_err(|e| e.to_string())?;
+            if !active() {
+                return Err("The move was taken back.".into());
+            }
+            let uploaded = upload_base(
+                engine.api(),
+                &keys,
+                &engine.account_id(),
+                &stream,
+                1,
+                &ready.segments,
+            )
+            .map_err(|_| "Could not upload the latest work.")?;
+            engine
+                .set_removed_streams(&uploaded.evicted, &[])
+                .map_err(|e| e.to_string())?;
+            return Ok(Some(WorkSnapshot {
+                stream: Some(stream.to_string()),
+                head: Some(uploaded.head_hex),
+                at: now,
+                size: uploaded.ciphertext_bytes,
+                too_large: false,
+                left_out: ready.left_out,
+                left_out_more: ready.left_out_more,
+            }));
+        }
+    };
+    Ok(Some(WorkSnapshot {
+        stream: None,
+        head: None,
+        at: now,
+        size,
+        too_large,
+        left_out,
+        left_out_more,
+    }))
+}
+
 pub(super) fn run_one_job(
     engine: &Engine,
     job: &SnapJob,

@@ -165,6 +165,9 @@ pub struct PlaceView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContinueChecks {
+    /// Canonical git remote for opening or cloning the missing project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
     pub token: String,
     pub machine_id: String,
     pub machine: Option<String>,
@@ -529,6 +532,9 @@ impl super::AccountHere {
         progress: impl Fn(ContinueProgress),
         cancel: &Cancel,
     ) -> Result<ContinueOutcome, String> {
+        if choice.claim.is_none() {
+            return Err("The other machine must be awake to move this session.".into());
+        }
         self.inner.continue_here(choice, &progress, cancel)
     }
 
@@ -939,7 +945,35 @@ impl Inner {
     ) -> Result<Read, String> {
         let engine = self.engine_now()?;
         let carrying = engine.carrying(token).map_err(|e| e.to_string())?;
-        let view = self.elsewhere().into_iter().find(|one| one.token == token);
+        let view = carrying
+            .as_ref()
+            .and_then(|one| {
+                let offer = one.offer.as_ref()?;
+                let details = offer.details.as_ref()?;
+                Some(ElsewhereView {
+                    token: token.to_string(),
+                    project: one.project.clone(),
+                    title: details.title.clone(),
+                    harness: one.harness.clone(),
+                    harness_account: one.harness_account.clone(),
+                    conversation: None,
+                    started: None,
+                    last_turn: None,
+                    machine_id: one.home.to_string(),
+                    machine: self.label_of(&one.home),
+                    turn: TurnThere::Idle,
+                    turn_at: None,
+                    work: offer.work.clone(),
+                    work_at: None,
+                    worktree: details.worktree.clone(),
+                    snapshot: offer.snapshot.clone(),
+                    snapshot_removed: false,
+                    work_since: None,
+                    notes: Default::default(),
+                    copy: None,
+                })
+            })
+            .or_else(|| self.elsewhere().into_iter().find(|one| one.token == token));
         let (Some(carrying), Some(view)) = (carrying, view) else {
             return Err("That session is not on another machine".into());
         };
@@ -1108,7 +1142,19 @@ impl Inner {
             None => lines.push(line(
                 Check::NoProject,
                 Level::Refuse,
-                "Open the project on this machine to continue it here.",
+                carrying
+                    .offer
+                    .as_ref()
+                    .and_then(|o| o.details.as_ref())
+                    .map_or_else(
+                        || "Open the project on this machine to continue it here.".to_string(),
+                        |d| {
+                            format!(
+                                "Open or clone {} on this machine first.",
+                                d.identity.remote()
+                            )
+                        },
+                    ),
             )),
             Some(folder) => {
                 let machine_name = machine.clone().unwrap_or_else(|| "elsewhere".into());
@@ -1332,6 +1378,11 @@ impl Inner {
         let can_continue = !lines.iter().any(|l| l.level == Level::Refuse);
         let warned = lines.iter().any(|l| l.level == Level::Warn);
         let checks = ContinueChecks {
+            remote: carrying
+                .offer
+                .as_ref()
+                .and_then(|o| o.details.as_ref())
+                .map(|d| d.identity.remote().to_owned()),
             token: token.to_string(),
             machine_id: view.machine_id.clone(),
             machine,
@@ -1467,7 +1518,8 @@ impl Inner {
                 .as_ref()
                 .map(|s| serde_json::json!({"id": s.id, "head": s.head, "seq": s.seq}));
             let stands = offer.as_ref().is_some_and(|offer| {
-                offer.id == *claim
+                offer.details.is_some()
+                    && offer.id == *claim
                     && offer.target == device.to_string()
                     && stream.as_ref() == Some(&offer.stream)
                     && view.snapshot == offer.snapshot
@@ -1529,13 +1581,20 @@ impl Inner {
             self.mark_ending(token, &mut unsure)?;
         }
         let claim = self.engine_now().and_then(|engine| {
-            engine
-                .change_home(
-                    token,
+            // A legacy placement can recover an accepted claim, but must
+            // never initiate a takeover from a stored copy on restart.
+            let (from, change) = match unsure.continued.taking() {
+                Some(taking) if taking.offer.details.is_some() && !taking.found => (
                     unsure.home,
-                    Change::Take(unsure.continued.taking(), unsure.continued.took.as_ref()),
-                    self.time.now(),
-                )
+                    Change::Take(Some(taking), unsure.continued.took.as_ref()),
+                ),
+                _ => (
+                    engine.this_device().map_err(|e| e.to_string())?,
+                    Change::Inspect,
+                ),
+            };
+            engine
+                .change_home(token, from, change, self.time.now())
                 .map_err(|e| e.to_string())
                 .and_then(answered)
         });
@@ -2022,15 +2081,18 @@ impl Inner {
         (harness, placed): &(String, Placed),
     ) -> Result<(), String> {
         self.brought_back(token);
-        // The record as claimed: a request answered on the machine it came
-        // from before the claim is no longer in it.
-        let asks = self
-            .engine_now()
-            .ok()
-            .and_then(|engine| engine.carried_asks(token).ok())
-            .unwrap_or_default();
-        let _ =
-            crate::kept_asks::take_in(&crate::kept_asks::path(&self.home), &placed.session, &asks);
+        if unsure.continued.transfer.is_none() {
+            let asks = self
+                .engine_now()
+                .ok()
+                .and_then(|engine| engine.carried_asks(token).ok())
+                .unwrap_or_default();
+            let _ = crate::kept_asks::take_in(
+                &crate::kept_asks::path(&self.home),
+                &placed.session,
+                &asks,
+            );
+        }
         if let Some(runner) = self.slot().runner.as_ref() {
             runner.wake();
         }
