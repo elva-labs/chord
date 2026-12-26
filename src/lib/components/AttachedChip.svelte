@@ -9,7 +9,7 @@
    * the account is attached to this one: a chip naming it, or saying how
    * many. A press opens a popover listing each machine attached, since
    * when and how many sessions it has open here, with Disconnect each, and
-   * the way to Settings › Remote machines.
+   * the way to Settings › Your machines.
    */
 
   const WIDTH = 300;
@@ -111,7 +111,7 @@
       </div>
     {/each}
     <div class="menu">
-      <button class="mi" onclick={settings} data-testid="attached-popover-settings">Remote machines settings…</button>
+      <button class="mi" onclick={settings} data-testid="attached-popover-settings">Your machines settings…</button>
     </div>
   </div>
 {/if}

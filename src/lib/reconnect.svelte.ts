@@ -430,7 +430,7 @@ function relayReach(host: string, why: RelayWhy, name: string, trying: boolean):
       );
     case "closed":
       return reach(
-        `${atStart(name)} doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
+        `${atStart(name)} doesn't let other machines open it. To open it from here, turn it on there: Settings › Your machines › Use this machine from my others.`,
         null,
       );
   }

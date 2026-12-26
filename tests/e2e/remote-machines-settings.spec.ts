@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { PROJECT, installFakeCore, remoteCalls } from "./fake";
 
 /**
- * Settings › Remote machines with the account's machines through the
- * relay, this machine as a host at the tab's foot, and the chip in the
+ * Settings › Your machines with the account's machines through the
+ * relay, this machine as a host at the tab's head, and the chip in the
  * status bar while another machine is attached. The fake core lists what
  * a test puts in `fake.relay` and hosts as `fake.hosting` says.
  */
@@ -67,10 +67,10 @@ test.describe("the account's machines in Settings", () => {
     await boot(page, { relay: LISTED });
     await openTab(page);
     await expect(page.getByTestId("relay-head")).toContainText("Through your Chord account");
-    await expect(page.getByTestId("relay-head")).toContainText("Signed in as maja-lind");
+    await expect(page.getByTestId("relay-head")).toHaveAttribute("title", /Signed in as/);
     await expect(page.getByTestId("relay-head-word")).toHaveText("On");
 
-    await expect(row(page, "d-lab").getByTestId("machine-line")).toHaveText("Online · through your account · Linux · Chord 1.0.0");
+    await expect(row(page, "d-lab").getByTestId("machine-line")).toHaveText("Linux · Online");
     await expect(row(page, "d-lab").getByTestId("machine-state")).toHaveText("Up to date");
 
     const build = row(page, "d-build");
@@ -79,17 +79,17 @@ test.describe("the account's machines in Settings", () => {
     await expect(build.getByTestId("update-command").first()).toHaveText("chord-remote update");
 
     await expect(row(page, "d-studio").getByTestId("machine-line")).toHaveText(
-      "Asleep · through your account · Mac · last seen 40 min ago",
+      "macOS · last seen 40 min ago",
     );
     await expect(row(page, "d-studio").getByTestId("machine-state")).toHaveText("Asleep");
     await expect(row(page, "d-nuc").getByTestId("machine-line")).toHaveText(
-      "Offline · through your account · Linux · last seen 3 days ago",
+      "Linux · last seen 3 days ago",
     );
     await expect(row(page, "d-nuc").getByTestId("machine-state")).toHaveText("Offline");
 
     const closed = row(page, "d-mbp");
     await expect(closed.getByTestId("machine-state")).toHaveText("Not open");
-    await expect(closed.getByTestId("machine-inset")).toContainText("Let your other machines open this one");
+    await expect(closed.getByTestId("machine-inset")).toContainText("Use this machine from my others");
     // Greyed beside one it can open.
     const opacity = (n: string) =>
       row(page, n).locator(".s-name").first().evaluate((el) => Number(getComputedStyle(el).opacity));
@@ -182,19 +182,19 @@ test.describe("the account's machines in Settings", () => {
   });
 });
 
-test.describe("this machine at the tab's foot", () => {
+test.describe("this machine at the tab's head", () => {
   test("asks in the row before letting other machines open it, then offers keeping it awake", async ({ page }) => {
     await boot(page, { relay: LISTED });
     await openTab(page);
     const group = page.getByTestId("this-machine");
-    await expect(group).toContainText("This machine");
+    await expect(group).toContainText(/This (Mac|PC|computer)/);
     await expect(page.getByTestId("this-machine-name")).toHaveText("MacBook Air");
-    await expect(page.getByTestId("host-open-line")).toContainText("Off. Your other machines can't open this");
+    await expect(page.getByTestId("host-open-line")).toContainText("Your other machines and phones can see its sessions");
     await expect(page.getByTestId("host-awake")).toHaveCount(0);
-    // At the foot, below the machines.
+    // At the head, above the machines.
     const machines = (await page.getByTestId("machine-add").boundingBox())!;
-    const foot = (await group.boundingBox())!;
-    expect(foot.y).toBeGreaterThan(machines.y + machines.height);
+    const top = (await group.boundingBox())!;
+    expect(top.y + top.height).toBeLessThan(machines.y);
 
     await page.getByTestId("host-open").click();
     const ask = page.getByTestId("host-open-ask");
@@ -217,7 +217,7 @@ test.describe("this machine at the tab's foot", () => {
     await page.getByTestId("host-open-confirm").click();
     await expect(ask).toHaveCount(0);
     await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "true");
-    await expect(page.getByTestId("host-open-line")).toContainText("On. Your other machines can start sessions here");
+    await expect(page.getByTestId("host-open-line")).toContainText("start work and run commands here");
     await expect(page.getByTestId("host-awake")).toHaveAttribute("aria-checked", "false");
     await page.getByTestId("host-awake").click();
     await expect(page.getByTestId("host-awake")).toHaveAttribute("aria-checked", "true");
@@ -281,7 +281,7 @@ test.describe("the chip while a machine is attached", () => {
     expect(await hostingCalls(page)).toEqual(["disconnect d-studio"]);
   });
 
-  test("says how many when more than one is attached, and opens Remote machines from its popover", async ({ page }) => {
+  test("says how many when more than one is attached, and opens Your machines from its popover", async ({ page }) => {
     await boot(page, {
       relay: LISTED,
       hosting: { ...ATTACHED, attached: [...ATTACHED.attached, { device: "d-lab", sessions: 2, since: NOW }] },
@@ -316,7 +316,7 @@ test.describe("the chip while a machine is attached", () => {
 });
 
 test.describe("the machines in Settings › Chord account", () => {
-  test("say whether each can be opened, link to Remote machines, and removing one closes its relay connections", async ({
+  test("say whether each can be opened, link to Your machines, and removing one closes its relay connections", async ({
     page,
   }) => {
     await boot(page, { relay: LISTED });
@@ -330,15 +330,16 @@ test.describe("the machines in Settings › Chord account", () => {
     await page.keyboard.press("ControlOrMeta+,");
     await page.getByTestId("settings-tab-chordAccount").click();
     const machine = (id: string) => page.locator(`[data-testid="machine-row"][data-machine="${id}"]`);
-    await expect(machine("d-lab").getByTestId("machine-open")).toHaveText(" · Can be opened from here");
-    await expect(machine("d-mbp").getByTestId("machine-open")).toHaveText(" · Doesn't let other machines open it");
-    await expect(machine("d-here").getByTestId("machine-open")).toHaveText(" · Doesn't let other machines open it");
+    await expect(page.getByTestId("machine-row")).toHaveCount(0);
+    await page.getByTestId("machines-remote-link").click();
+    await expect(machine("d-lab")).toHaveAttribute("data-state", "online");
+    await expect(machine("d-mbp")).toHaveAttribute("data-state", "closed");
+    await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
 
     await machine("d-lab").getByTestId("machine-remove").click();
     await expect(page.getByTestId("machine-remove-ask")).toContainText("relay close at once");
     await page.getByTestId("machine-remove-cancel").click();
 
-    await page.getByTestId("machines-remote-link").click();
     await expect(page.getByTestId("settings-machines")).toBeVisible();
   });
 });
@@ -355,7 +356,7 @@ test.describe("this machine's name", () => {
     await openTab(page);
     const name = page.getByTestId("this-machine-name");
     await expect(name).toHaveText("MacBook Air");
-    await expect(page.getByTestId("machine-name-line")).toContainText("Your other machines know this");
+    await expect(page.getByTestId("machine-name-line")).toContainText("macOS · Chord");
 
     await page.getByTestId("machine-rename").click();
     await expect(field(page)).toBeFocused();
@@ -473,4 +474,48 @@ test.describe("this machine's name", () => {
     await expect(page.getByTestId("machine-name-error")).toHaveCount(0);
     await expect(page.getByTestId("this-machine-name")).toHaveText("MacBook Air");
   });
+});
+
+test("the second computer prompts once and its live activity reaches Settings at 800 wide", async ({ page }) => {
+  await boot(page, { width: 800, relay: { relay: { state: "connected" }, machines: [] } });
+  await expect(page.getByTestId("hosting-offer")).toHaveCount(0);
+  await page.waitForFunction(() => "__setMachineLists" in window);
+  await page.evaluate((machine) => {
+    const w = window as unknown as Record<string, (value: unknown) => void>;
+    w.__setRelay({ relay: { state: "connected" }, machines: [machine] });
+    w.__setMachineLists([{ ...machine, projects: [], rows: ["a", "b", "c"].map(token => ({
+      project: "/demo", token, running: true, waits: token === "c" ? "permission" : null,
+    })) }]);
+  }, LISTED.machines[0]);
+  const offer = page.getByTestId("hosting-offer");
+  await expect(offer).toBeInViewport();
+  await offer.getByRole("button", { name: "Not now" }).click();
+  await expect(offer).toHaveCount(0);
+  await openTab(page);
+  await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
+  await expect(row(page, "d-lab").getByTestId("machine-line")).toHaveText("Linux · 2 sessions working, 1 needs you");
+  await page.getByTestId("add-device").click();
+  await expect(page.getByTestId("add-instructions")).toContainText("chord-remote sign-in");
+  await expect(page.getByTestId("phone-start")).toBeVisible();
+  const scroll = page.getByTestId("settings-scroll");
+  expect(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(offer).toHaveCount(0);
+  expect(await hostingCalls(page)).toEqual([]);
+});
+
+test("an existing account can turn on access from the question and turn it off in Settings", async ({ page }) => {
+  await boot(page, { relay: LISTED });
+  const offer = page.getByTestId("hosting-offer");
+  await expect(offer).toContainText("run commands and change files here");
+  expect(await hostingCalls(page)).toEqual([]);
+  await offer.getByRole("button", { name: "Turn on" }).click();
+  await expect(offer).toHaveCount(0);
+  await openTab(page);
+  await expect(page.getByTestId("host-awake")).toBeVisible();
+  await page.getByTestId("host-open").click();
+  await expect(page.getByTestId("host-awake")).toHaveCount(0);
+  await page.getByTestId("settings-close").click();
+  await expect(offer).toHaveCount(0);
+  expect(await hostingCalls(page)).toEqual(["open true", "open false"]);
 });

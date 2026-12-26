@@ -83,14 +83,14 @@ test.describe("an update waiting on a machine", () => {
     await expect(toast(page)).toHaveCount(0);
   });
 
-  test("In Settings opens the Remote machines tab with the machine's row and Restart", async ({ page }) => {
+  test("In Settings opens the Your machines tab with the machine's row and Restart", async ({ page }) => {
     await conversation(page);
     await listed(page, "0.9.3");
     await tellDaemon(page, { host: HOST, version: "0.9.3", waiting: "0.9.4" });
     await page.getByTestId("machine-toast-settings").click();
-    await expect(page.getByTestId("settings-heading")).toHaveText("Remote machines");
+    await expect(page.getByTestId("settings-heading")).toHaveText("Your machines");
     const row = page.locator(`[data-testid='machine-row'][data-host='${HOST}']`);
-    await expect(row.getByTestId("machine-line")).toHaveText("Online · through your account · Linux · Chord 0.9.3 · 1 session in demo");
+    await expect(row.getByTestId("machine-line")).toHaveText("Linux · 1 session in demo");
     await expect(row.getByTestId("machine-state")).toHaveText("Update waiting");
     await expect(row.getByTestId("machine-inset")).toContainText("Chord 0.9.4 is there.");
     await expect(row.getByTestId("machine-restart")).toBeVisible();
@@ -240,7 +240,7 @@ test.describe("a machine this app cannot use", () => {
     expect(await remoteCalls(page)).toEqual([`retry ${HOST}`]);
     await listed(page, "0.8.2", "update");
     await page.getByTestId("blocked-show").click();
-    await expect(page.getByTestId("settings-heading")).toHaveText("Remote machines");
+    await expect(page.getByTestId("settings-heading")).toHaveText("Your machines");
     const row = page.locator(`[data-testid='machine-row'][data-host='${HOST}']`);
     await expect(row.getByTestId("machine-state")).toHaveText("Too old");
     await expect(row.getByTestId("update-command")).toHaveText("chord-remote update");
@@ -259,7 +259,7 @@ test.describe("a machine this app cannot use", () => {
   });
 });
 
-test.describe("the Remote machines tab", () => {
+test.describe("the Your machines tab", () => {
   test("lists a machine a project is on while the relay is away, with what was last seen and a way to open one", async ({
     page,
   }) => {

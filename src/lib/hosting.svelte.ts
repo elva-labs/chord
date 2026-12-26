@@ -1,7 +1,7 @@
 /**
  * This desktop as a host for the account's other machines: whether they
  * may open it, whether it keeps the machine awake while one is attached,
- * and which are attached now. Settings › Remote machines changes it, and
+ * and which are attached now. Settings › Your machines changes it, and
  * the status bar names the machines attached while any is.
  *
  * The state is read when the window starts and again each time the app
@@ -17,6 +17,7 @@ import { platformWord, relay } from "$lib/relay.svelte";
 export type Attached = HostingState["attached"][number];
 
 export const hosting = $state({
+  ready: false,
   open: false,
   keepAwake: false,
   heldAwake: false,
@@ -45,6 +46,7 @@ export function followHosting(): Promise<void> {
 export async function readHosting() {
   try {
     const read = await core().hostingState();
+    hosting.ready = true;
     hosting.open = read.open;
     hosting.keepAwake = read.keepAwake;
     hosting.heldAwake = read.heldAwake;
@@ -160,6 +162,7 @@ export function attachedWords(): string | null {
 
 /** Test seam. */
 export function resetHosting() {
+  hosting.ready = false;
   hosting.open = false;
   hosting.keepAwake = false;
   hosting.heldAwake = false;

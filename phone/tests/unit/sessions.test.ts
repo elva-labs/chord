@@ -88,7 +88,7 @@ describe("a machine away", () => {
 
   it("says how to open a machine closed to others, and what to update on one too old", () => {
     const closed = awayOf(machine(NUC, "nuc", { state: "closed" }), NOW);
-    expect(closed?.text).toContain("Let your other machines open this one");
+    expect(closed?.text).toContain("Use this machine from my others");
     expect(closed).toMatchObject({ seen: null, closable: false });
     expect(awayOf(machine(NUC, "nuc", { follows: "update" }), NOW)?.text).toMatch(/^Chord on nuc is too old/);
     expect(awayOf(machine(NUC, "nuc", { state: "app_update" }), NOW)?.text).toMatch(/^This app is too old/);

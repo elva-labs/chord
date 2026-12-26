@@ -705,7 +705,7 @@ test.describe("the account key on the Chord account page", () => {
     const group = page.getByTestId("account-key");
     await group.scrollIntoViewIfNeeded();
     // After the machines, at the end of the page.
-    const machines = await box(page.getByTestId("chord-account-machines"));
+    const machines = await box(page.getByTestId("chord-account-everywhere"));
     expect((await box(group)).y).toBeGreaterThan(machines.y + machines.height);
     await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-····-····-····-····-····-····-····");
     await shoot(page, group, "key-hidden");

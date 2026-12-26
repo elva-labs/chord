@@ -36,6 +36,10 @@
 
   let { now }: { now: number } = $props();
 
+  function revealAsk(node: HTMLElement) {
+    node.scrollIntoView?.({ block: "nearest" });
+  }
+
   let flow = $derived(chordAccount.newKey);
   let shown = $derived(chordAccount.shownKey);
   let goesTo = $derived(flow === null ? [] : newKeyGoesTo(flow));
@@ -176,7 +180,7 @@
         </div>
       </div>
       {#if flow?.stage === "ask"}
-        <div class="s-inset" data-testid="new-key-ask">
+        <div class="s-inset" use:revealAsk data-testid="new-key-ask">
           <p>
             <b>Make a new account key?</b> The key you saved stops working at once. Your machines stay signed in and
             nothing needs doing on them. A machine you removed can still read what it had already downloaded.

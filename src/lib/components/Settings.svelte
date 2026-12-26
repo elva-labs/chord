@@ -172,7 +172,7 @@
     { name: "setup", label: "Setup" },
     { name: "harnesses", label: "Harnesses" },
     { name: "accounts", label: "Harness accounts" },
-    { name: "machines", label: "Remote machines" },
+    { name: "machines", label: "Your machines" },
     { name: "plugins", label: "Plugins" },
     { name: "keys", label: "Keys" },
     { name: "notifications", label: "Notifications" },
@@ -322,20 +322,24 @@
     remembered = "accounts";
   });
 
-  /** Opened on the Remote machines tab, from a machine's toast or a
-      session's foot. */
+  /** Machine toasts and session footers open Your machines. */
   onMount(() => {
     if (!settings.machines) return;
     settings.machines = false;
     remembered = "machines";
   });
 
-  /** Asked for the Remote machines tab while open, as from the Chord
-      account tab's machines. */
+  /** The two account pages also link to one another inside Settings. */
   $effect(() => {
     if (!settings.machines) return;
     settings.machines = false;
     untrack(() => show("machines"));
+  });
+
+  $effect(() => {
+    if (!settings.chordAccount) return;
+    settings.chordAccount = false;
+    untrack(() => show("chordAccount"));
   });
 
   /** Opened on the Chord account tab, from the status bar's mark. */

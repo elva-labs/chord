@@ -1,6 +1,7 @@
 import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import RemoteMachinesTab from "$lib/components/RemoteMachinesTab.svelte";
 import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
 import Settings from "$lib/components/Settings.svelte";
 import { SIGNED_OUT, type AccountMachine, type AccountOverview, type AccountPhone, type AccountStorage } from "$lib/core";
@@ -256,7 +257,7 @@ describe("the account card", () => {
     render(ChordAccountTab);
     expect(screen.getByTestId("chord-account-name")).toHaveTextContent("Not signed in");
     expect(screen.queryByTestId("chord-account-syncs")).toBeNull();
-    expect(screen.queryByTestId("chord-account-machines")).toBeNull();
+    expect(screen.queryByTestId("chord-account-everywhere")).toBeNull();
     await fireEvent.click(screen.getByTestId("chord-account-sign-in"));
     expect(fake.calls).toEqual([["signIn"]]);
   });
@@ -298,7 +299,7 @@ describe("the account card", () => {
     await fireEvent.click(screen.getByTestId("chord-account-set-up"));
     expect(chordAccount.setUp).toBe(true);
     expect(screen.queryByTestId("chord-account-syncs")).toBeNull();
-    expect(screen.getByTestId("chord-account-machines")).toBeInTheDocument();
+    expect(screen.getByTestId("chord-account-everywhere")).toBeInTheDocument();
   });
 
   it("says a machine with no keychain cannot hold the account", () => {
@@ -524,36 +525,37 @@ describe("what syncs", () => {
 
 describe("the machines", () => {
   it("lists this machine first, with each one's platform, version and when it was last seen", async () => {
-    adoptOverview(signedIn());
-    render(ChordAccountTab);
-    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+    adoptOverview(signedIn({ machineName: "Studio MacBook" }));
+    render(RemoteMachinesTab);
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(2));
     expect(screen.getByTestId("machines-count")).toHaveTextContent("3 machines");
-    const [here, mini, air] = screen.getAllByTestId("machine-row");
-    expect(here).toHaveTextContent("Studio MacBookThis machine");
+    const here = screen.getByTestId("this-machine-row");
+    const [mini, air] = screen.getAllByTestId("machine-row");
+    expect(here).toHaveTextContent("Studio MacBook");
     expect(here).toHaveTextContent("macOS · Chord 1.0.0 · Active now");
     expect(within(here).queryByTestId("machine-remove")).toBeNull();
     expect(mini).toHaveTextContent("Last seen 3 days ago");
     expect(air).toHaveTextContent("Unnamed machine");
-    expect(air).toHaveTextContent("Linux · Chord 0.9.4");
+    expect(air.querySelector(".nm")?.getAttribute("title")).toContain("Linux · Chord 0.9.4");
   });
 
   it("asks in the row before removing one, and removes it on yes", async () => {
     adoptOverview(signedIn());
-    render(ChordAccountTab);
-    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
-    const mini = screen.getAllByTestId("machine-row")[1];
+    render(RemoteMachinesTab);
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(2));
+    const mini = screen.getAllByTestId("machine-row")[0];
     await fireEvent.click(within(mini).getByTestId("machine-remove"));
     expect(screen.getByTestId("machine-remove-ask")).toHaveTextContent(
       "Remove Mac mini? It is signed out and gets nothing more from your account, and its connections to your other machines through Chord's relay close at once.",
     );
-    expect(mini.nextElementSibling).toBe(screen.getByTestId("machine-remove-ask"));
+    expect(mini.lastElementChild).toBe(screen.getByTestId("machine-remove-ask"));
     await fireEvent.click(screen.getByTestId("machine-remove-cancel"));
     expect(screen.queryByTestId("machine-remove-ask")).toBeNull();
     expect(fake.calls).toEqual([]);
 
     await fireEvent.click(within(mini).getByTestId("machine-remove"));
     await fireEvent.click(screen.getByTestId("machine-remove-confirm"));
-    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(1));
     expect(fake.calls).toEqual([["remove", "mini"]]);
   });
 });
@@ -573,28 +575,28 @@ describe("phones", () => {
   it("are listed after the machines and counted apart", async () => {
     fake.machines = [PIXEL, ...fake.machines];
     adoptOverview(signedIn());
-    render(ChordAccountTab);
-    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(4));
+    render(RemoteMachinesTab);
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
     expect(screen.getByTestId("machines-count")).toHaveTextContent("3 machines, 1 phone");
-    const last = screen.getAllByTestId("machine-row")[3];
+    const last = screen.getAllByTestId("machine-row")[2];
     expect(last).toHaveAttribute("data-phone", "true");
-    expect(last).toHaveTextContent("Android · Chord 1.0.0");
+    expect(last).toHaveTextContent("Android · Active now");
     expect(within(last).getByTestId("machine-remove")).toBeEnabled();
   });
 
   it("go with the machine that added them only when ticked", async () => {
     fake.machines = [...fake.machines, PIXEL];
     adoptOverview(signedIn());
-    render(ChordAccountTab);
-    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(4));
-    await fireEvent.click(within(screen.getAllByTestId("machine-row")[1]).getByTestId("machine-remove"));
+    render(RemoteMachinesTab);
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+    await fireEvent.click(within(screen.getAllByTestId("machine-row")[0]).getByTestId("machine-remove"));
     const offer = screen.getByTestId("machine-remove-phones");
     expect(offer).toHaveTextContent("Pixel 9Added by Mac mini");
     const box = within(offer).getByRole("checkbox");
     expect(box).not.toBeChecked();
     await fireEvent.click(box);
     await fireEvent.click(screen.getByTestId("machine-remove-confirm"));
-    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(1));
     expect(fake.calls).toEqual([
       ["remove", "mini"],
       ["remove", "pixel"],
@@ -606,9 +608,9 @@ describe("phones", () => {
     fake.machines = [...fake.machines, PIXEL];
     fake.removalSigned = false;
     adoptOverview(signedIn());
-    render(ChordAccountTab);
-    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(4));
-    await fireEvent.click(within(screen.getAllByTestId("machine-row")[1]).getByTestId("machine-remove"));
+    render(RemoteMachinesTab);
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+    await fireEvent.click(within(screen.getAllByTestId("machine-row")[0]).getByTestId("machine-remove"));
     await fireEvent.click(within(screen.getByTestId("machine-remove-phones")).getByRole("checkbox"));
     await fireEvent.click(screen.getByTestId("machine-remove-confirm"));
     const line = await screen.findByTestId("machine-removed-unsigned");
@@ -618,7 +620,8 @@ describe("phones", () => {
 
   it("are added with a code shown here, then Add beside the digits", async () => {
     adoptOverview(signedIn());
-    render(ChordAccountTab);
+    render(RemoteMachinesTab);
+    await fireEvent.click(screen.getByTestId("add-device"));
     await fireEvent.click(screen.getByTestId("phone-start"));
     await waitFor(() => expect(screen.getByTestId("phone-short")).toHaveTextContent("HX4F 9KQ2"));
     expect(screen.getByTestId("phone-code")).toHaveTextContent("Install Chord for Android: github.com/elva-labs/chord/releases.");
@@ -629,6 +632,7 @@ describe("phones", () => {
     expect(screen.getByTestId("phone-qr")).toBeInTheDocument();
     expect(screen.getByTestId("phone-after")).toBeInTheDocument();
 
+    render(ChordAccountTab);
     adoptOverview(signedIn({ phone: phone() }));
     await waitFor(() => expect(screen.getByTestId("phone-digits")).toHaveTextContent("482 913"));
     expect(screen.queryByTestId("phone-row")).toBeNull();
@@ -639,8 +643,9 @@ describe("phones", () => {
 
   it("say by the button why no code was made, also under how the last one ended", async () => {
     adoptOverview(signedIn({ phone: phone({ status: "notMe" }) }));
-    render(ChordAccountTab);
+    render(RemoteMachinesTab);
     fake.phoneStartFails = true;
+    await fireEvent.click(screen.getByTestId("add-device"));
     await fireEvent.click(screen.getByTestId("phone-start"));
     const error = await screen.findByTestId("phone-error");
     expect(error).toHaveTextContent("No code was made.");
@@ -656,9 +661,10 @@ describe("phones", () => {
     expect(fake.calls).toEqual([["phoneCancel", "pair-1"]]);
   });
 
-  it("cannot be added without the account key here", () => {
+  it("cannot be added without the account key here", async () => {
     adoptOverview(signedIn({ keys: "notHere" }));
-    render(ChordAccountTab);
+    render(RemoteMachinesTab);
+    await fireEvent.click(screen.getByTestId("add-device"));
     expect(screen.queryByTestId("phone-row")).toBeNull();
   });
 });

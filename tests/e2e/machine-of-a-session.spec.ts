@@ -223,7 +223,7 @@ test.describe("a machine named as this one", () => {
     const row = page.locator("[data-testid='machine-row'][data-device='d-home']");
     await expect(row.locator(".nm")).toHaveText("the other Ada's MacBook Pro");
     await expect(row.getByTestId("machine-line")).toHaveText(
-      /^Online · same name as this (Mac|PC|computer), rename it to tell them apart · /,
+      /^macOS · same name as this (Mac|PC|computer), rename it to tell them apart · /,
     );
   });
 
