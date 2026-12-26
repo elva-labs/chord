@@ -18,7 +18,8 @@ export type ReadHistory = IntegratedHistory & {
 export function joinHistory(kept: ReadHistory | null, read: ReadHistory, direction: "before" | "after"): ReadHistory {
   if (!kept?.part || !read.part || read.part.missing || (direction === "after" && kept.part.ids.length === 0)) return read;
   const descriptions = {
-    presentations: read.presentations === undefined ? undefined :
+    // A complete record supersedes saved ids, including after a reset.
+    presentations: !read.presentations || !read.earlierPresentations ? read.presentations :
       [...new Map([...(kept.presentations ?? []), ...read.presentations].map(row => [row.id, row])).values()].slice(-128),
     earlierPresentations: read.earlierPresentations,
   };

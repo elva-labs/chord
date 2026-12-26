@@ -26,11 +26,19 @@ describe("presentations", () => {
   it("joins repeated descriptions by id across parts", () => {
     const part = { ids: ["a"], before: false, after: false, shortened: false, missing: false };
     const earlier = { items: [], cut: false, part, presentations: [row] };
-    const read = { ...earlier, presentations: [row, { ...row, id: "two" }], part: { ...part, ids: [] } };
+    const read = { ...earlier, earlierPresentations: true, presentations: [row, { ...row, id: "two" }], part: { ...part, ids: [] } };
     expect(joinHistory(earlier, read, "after").presentations?.map(p => p.id)).toEqual(["one", "two"]);
     expect(description(row)).toBe("Document");
     const page = { ...file, kind: "page" as const };
     expect(description({ ...row, files: [page,page] })).toBe("2 mockups");
+  });
+
+  it("drops saved ids when a complete host record starts afresh", () => {
+    const part = { ids: ["a"], before: false, after: false, shortened: false, missing: false };
+    const kept = { items: [], cut: false, part, presentations: [row] };
+    const reset = { ...kept, earlierPresentations: false, presentations: [], part: { ...part, ids: [] } };
+    expect(joinHistory(kept, reset, "after").presentations).toEqual([]);
+    expect(joinHistory(kept, reset, "before").presentations).toEqual([]);
   });
 
   it("requires the ordered basenames and caption even when a different call is closer", () => {
