@@ -247,12 +247,16 @@ fn page_requests_are_plain_relative_and_limited_to_phone_types() {
 }
 
 #[test]
-fn a_missing_edited_or_oversized_file_has_a_distinct_error() {
+fn missing_and_oversized_files_are_refused_even_on_a_cache_check() {
     let desk = Desk::new();
     desk.put("doc.md", "old");
-    let p = desk.present(&["doc.md"], "words");
-    desk.put("doc.md", "new");
-    assert_eq!(desk.read(&p).unwrap_err(), CHANGED);
+    let mut p = desk.present(&["doc.md"], "words");
+    p["knownDigest"] = json!(digest(b"old"));
+    File::create(desk.folder.join("doc.md"))
+        .unwrap()
+        .set_len(show::MEDIA_CAP + 1)
+        .unwrap();
+    assert_eq!(desk.read(&p).unwrap_err(), LARGE);
     fs::remove_file(desk.folder.join("doc.md")).unwrap();
     assert_eq!(desk.read(&p).unwrap_err(), show::GONE);
     File::create(desk.folder.join("large.png"))
@@ -261,6 +265,10 @@ fn a_missing_edited_or_oversized_file_has_a_distinct_error() {
         .unwrap();
     let large = desk.present(&["large.png"], "large");
     assert_eq!(desk.read(&large).unwrap_err(), LARGE);
+    desk.put("large.png", "new");
+    let small = desk.read(&large).unwrap();
+    assert_eq!(small["data"], "bmV3");
+    assert_eq!(small["changed"], true);
 }
 
 #[cfg(unix)]
@@ -272,6 +280,8 @@ fn links_special_files_and_replacements_cannot_redirect_a_read() {
     desk.put("sub/x.png", "inside");
     desk.put(".hidden.png", "hidden");
     desk.put("../outside.png", "outside");
+    symlink("sub/x.png", desk.folder.join("inside.png")).unwrap();
+    symlink("sub", desk.folder.join("alias")).unwrap();
     symlink("../outside.png", desk.folder.join("link.png")).unwrap();
     symlink(".hidden.png", desk.folder.join("hidden.png")).unwrap();
     assert!(std::process::Command::new("mkfifo")
@@ -280,7 +290,13 @@ fn links_special_files_and_replacements_cannot_redirect_a_read() {
         .unwrap()
         .success());
     let mut p = desk.present(&["page.html"], "page");
-    for name in ["link.png", "hidden.png", "pipe.png"] {
+    for name in [
+        "link.png",
+        "inside.png",
+        "alias/x.png",
+        "hidden.png",
+        "pipe.png",
+    ] {
         p["path"] = json!(name);
         assert!(desk.read(&p).is_err());
     }
@@ -288,10 +304,21 @@ fn links_special_files_and_replacements_cannot_redirect_a_read() {
     let pinned = open(&path).unwrap();
     fs::rename(&path, desk.folder.join("old.png")).unwrap();
     desk.put("sub/x.png", "secret");
-    assert!(check(&pinned, &path, SystemTime::now()).is_err());
+    assert!(check(&pinned, &path).is_err());
     fs::rename(desk.folder.join("sub"), desk.folder.join("was")).unwrap();
     symlink("was", desk.folder.join("sub")).unwrap();
     assert!(open(&path).is_err());
+    p["path"] = json!("sub/x.png");
+    assert!(desk.read(&p).is_err());
+    fs::rename(
+        desk.folder.join("page.html"),
+        desk.folder.join("original.html"),
+    )
+    .unwrap();
+    symlink("original.html", desk.folder.join("page.html")).unwrap();
+    p["path"] = Value::Null;
+    p["knownDigest"] = json!(digest(b"page"));
+    assert!(desk.read(&p).is_err());
 }
 
 #[test]
@@ -320,39 +347,47 @@ fn held_history_names_each_call_without_exposing_its_location() {
 }
 
 #[test]
-fn resource_reservations_survive_connections_and_never_charge_a_retry_twice() {
+fn page_budget_recounts_live_files_across_connections_and_cache_hits() {
     let desk = Desk::new();
     desk.put("page.html", "test");
     desk.put("first.png", "123");
     desk.put("second.png", "1234");
+    desk.put("third.png", "x");
     let mut p = desk.present(&["page.html"], "resources");
+    for name in ["first.png", "second.png", "third.png"] {
+        p["path"] = json!(name);
+        desk.read(&p).unwrap();
+    }
+    for name in ["first.png", "second.png"] {
+        File::create(desk.folder.join(name))
+            .unwrap()
+            .set_len(show::MEDIA_CAP)
+            .unwrap();
+    }
+    p["knownDigest"] = json!(digest(b"x"));
+    let other = || desk.ask("phone_presented_file", p.clone(), "two");
+    assert!(other().unwrap_err().contains("page is too large"));
+    desk.put("first.png", "shrunk");
+    assert_eq!(other().unwrap()["unchanged"], true);
     let path = journal(desk.home.path(), "t");
     let mut calls = load(&path).unwrap();
-    calls[0].files[0].assets.push(Asset {
-        name_hash: digest(b"other.png"),
-        size: media_copies::PAGE_BYTES - 3,
-        digest: "existing".into(),
-    });
-    save(&path, &calls).unwrap();
-    p["path"] = json!("first.png");
-    desk.read(&p).unwrap();
-    desk.ask("phone_presented_file", p.clone(), "two").unwrap();
-    p["path"] = json!("second.png");
-    assert!(desk
-        .ask("phone_presented_file", p.clone(), "two")
-        .unwrap_err()
-        .contains("page is too large"));
-    let assets = &mut calls[0].files[0].assets;
-    assets.clear();
-    for n in 0..media_copies::PAGE_FILES {
-        assets.push(Asset {
-            name_hash: digest(format!("{n}.png").as_bytes()),
-            size: 1,
-            digest: "existing".into(),
-        });
+    let names = &mut calls[0].files[0].resources;
+    assert_eq!(names.len(), 3);
+    for n in names.len()..media_copies::PAGE_FILES {
+        let name = format!("{n}.png");
+        desk.put(&name, "x");
+        names.push(name);
     }
     save(&path, &calls).unwrap();
+    desk.put("extra.png", "x");
+    p["path"] = json!("extra.png");
     assert!(desk.read(&p).unwrap_err().contains("page is too large"));
+    fs::remove_file(desk.folder.join("first.png")).unwrap();
+    assert_eq!(desk.read(&p).unwrap()["unchanged"], true);
+    assert_eq!(
+        load(&path).unwrap()[0].files[0].resources.len(),
+        media_copies::PAGE_FILES
+    );
 }
 
 #[test]
@@ -369,13 +404,18 @@ fn the_desktops_kept_copy_survives_removal_but_cannot_replace_an_edit() {
         .keep_media(&[name.to_owned()], &desk.folder)
         .unwrap();
     fs::write(&outside, "xyz").unwrap();
-    assert_eq!(desk.read(&p).unwrap_err(), CHANGED);
+    let current = desk.read(&p).unwrap();
+    assert_eq!(current["changed"], true);
+    assert_eq!(current["data"], "eHl6");
     fs::remove_file(outside).unwrap();
     let rows = desk
         .ask("phone_presentations", json!({"token":"t"}), "one")
         .unwrap();
     assert_eq!(rows[0]["id"], p["id"]);
-    assert_eq!(desk.read(&p).unwrap()["data"], "YWJj");
+    let copy = desk.read(&p).unwrap();
+    assert_eq!(copy["data"], "YWJj");
+    assert_eq!(copy["changed"], false);
+    assert_eq!(copy["digest"], digest(b"abc"));
     fs::remove_file(copies[0].as_ref().unwrap()).unwrap();
     assert_eq!(desk.read(&p).unwrap_err(), show::GONE);
 }
@@ -420,7 +460,8 @@ fn revising_one_file_keeps_other_media_and_bounds_history_parts() {
                     path: desk.folder.join("new.md"),
                     size: 5,
                     digest: Some(digest(b"newer")),
-                    assets: vec![],
+                    assets: [],
+                    resources: vec![],
                     copy: None,
                 }],
             },
@@ -515,4 +556,124 @@ fn a_present_tools_streamed_and_complete_arguments_are_private() {
     };
     redact(&mut history);
     assert!(!json!(history).to_string().contains("/private"));
+}
+
+#[test]
+fn an_edit_and_a_cache_hit_answer_different_questions() {
+    let desk = Desk::new();
+    desk.put("doc.md", "old");
+    let mut p = desk.present(&["doc.md"], "words");
+    let original = desk.read(&p).unwrap();
+    assert_eq!(original["changed"], false);
+    assert_eq!(original["digest"], digest(b"old"));
+    p["knownDigest"] = original["digest"].clone();
+    for text in ["new", "longer version", ""] {
+        desk.put("doc.md", text);
+        let fresh = desk.read(&p).unwrap();
+        assert_eq!(fresh["changed"], true);
+        assert_eq!(fresh["digest"], digest(text.as_bytes()));
+        assert_eq!(fresh["total"], text.len());
+        assert_eq!(fresh["data"], STANDARD.encode(text));
+        p["knownDigest"] = fresh["digest"].clone();
+        let same = desk.read(&p).unwrap();
+        assert_eq!(same["unchanged"], true);
+        assert_eq!(same["changed"], true);
+        assert_eq!(same["digest"], fresh["digest"]);
+        assert!(same.get("data").is_none());
+    }
+    desk.put("doc.md", "old");
+    assert_eq!(desk.read(&p).unwrap()["changed"], false);
+    desk.core.sessions_held_here(vec![]);
+    p["knownDigest"] = original["digest"].clone();
+    assert_eq!(desk.read(&p).unwrap_err(), UNAVAILABLE);
+}
+
+#[test]
+fn edited_pages_and_rebuilt_resources_are_read_live() {
+    let desk = Desk::new();
+    desk.put("page.html", "first");
+    let names = ["sub/x.png", "style.css", "font.woff2"];
+    for name in names {
+        desk.put(name, "abc");
+    }
+    let mut p = desk.present(&["page.html"], "mockup");
+    desk.put("page.html", "second");
+    let page = desk.read(&p).unwrap();
+    assert_eq!(page["changed"], true);
+    assert_eq!(page["data"], STANDARD.encode("second"));
+    let at = load(&journal(desk.home.path(), "t")).unwrap()[0].at;
+    for name in names {
+        p["path"] = json!(name);
+        p["knownDigest"] = json!(digest(b"abc"));
+        let hit = desk.read(&p).unwrap();
+        assert_eq!(hit["unchanged"], true);
+        assert_eq!(hit["changed"], false);
+        desk.put(name, "rebuilt");
+        File::options()
+            .write(true)
+            .open(desk.folder.join(name))
+            .unwrap()
+            .set_modified(at + Duration::from_secs(5))
+            .unwrap();
+        let new = desk.read(&p).unwrap();
+        assert_eq!(new["data"], STANDARD.encode("rebuilt"));
+        assert_eq!(new["changed"], true);
+        assert_eq!(new["digest"], digest(b"rebuilt"));
+        p["knownDigest"] = new["digest"].clone();
+        let hit = desk.read(&p).unwrap();
+        assert_eq!(hit["unchanged"], true);
+        assert!(hit.get("data").is_none());
+        assert_eq!(hit["changed"], true);
+    }
+}
+
+#[test]
+fn a_transfer_finishes_with_its_first_version_and_a_cache_hit_holds_no_slot() {
+    let desk = Desk::new();
+    let data = vec![42; PART + 7];
+    desk.put("one.png", &data);
+    desk.put("two.md", "two");
+    let mut p = desk.present(&["one.png", "two.md"], "parts");
+    p["knownDigest"] = json!(digest(&data));
+    assert_eq!(desk.read(&p).unwrap()["unchanged"], true);
+    p["index"] = json!(1);
+    desk.read(&p).unwrap();
+    p["index"] = json!(0);
+    p["knownDigest"] = Value::Null;
+    let first = desk.read(&p).unwrap();
+    desk.put("one.png", "later");
+    p["offset"] = json!(PART);
+    p["knownDigest"] = first["digest"].clone();
+    assert_eq!(desk.read(&p).unwrap_err(), INVALID);
+    p["knownDigest"] = Value::Null;
+    let last = desk.read(&p).unwrap();
+    assert!(last.get("digest").is_none());
+    assert_eq!(last["total"], data.len());
+    assert_eq!(last["changed"], false);
+    assert_eq!(last["data"], STANDARD.encode(&data[PART..]));
+    assert_eq!(first["digest"], digest(&data));
+    p["offset"] = json!(0);
+    let current = desk.read(&p).unwrap();
+    assert_eq!(current["digest"], digest(b"later"));
+    assert_eq!(current["changed"], true);
+}
+
+#[test]
+fn old_resource_hashes_are_ignored_and_older_readers_still_get_an_array() {
+    let desk = Desk::new();
+    desk.put("page.html", "page");
+    desk.put("x.css", "new");
+    let mut p = desk.present(&["page.html"], "page");
+    let store = journal(desk.home.path(), "t");
+    let mut old: Value = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
+    old[0]["files"][0]["assets"] = json!([{
+        "name_hash":digest(b"x.css"), "size":3, "digest":digest(b"old")
+    }]);
+    fs::write(&store, old.to_string()).unwrap();
+    p["path"] = json!("x.css");
+    let reply = desk.read(&p).unwrap();
+    assert_eq!(reply["digest"], digest(b"new"));
+    let saved: Value = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
+    assert_eq!(saved[0]["files"][0]["assets"], json!([]));
+    assert_eq!(saved[0]["files"][0]["resources"], json!(["x.css"]));
 }

@@ -15,7 +15,7 @@ use std::{
 
 const KEEP: usize = 128;
 const UNAVAILABLE: &str = "This conversation is unavailable.";
-const CHANGED: &str = "This file changed since it was presented.";
+const RETRY: &str = "This file changed while being read. Open it again.";
 const LARGE: &str = "This file is too large for the phone.";
 const INVALID: &str = "This file is not available to the phone.";
 
@@ -32,15 +32,13 @@ struct Presented {
     path: PathBuf,
     size: u64,
     digest: Option<String>,
-    assets: Vec<Asset>,
+    // Older readers require an array here. No resource contents or hashes
+    // are needed to measure the current page.
+    #[serde(skip_deserializing)]
+    assets: [(); 0],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    resources: Vec<String>,
     copy: Option<(PathBuf, SystemTime)>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Asset {
-    name_hash: String,
-    size: u64,
-    digest: String,
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -124,7 +122,7 @@ fn open(path: &Path) -> Result<File, String> {
     let relative = carry::RelativePath::new(relative).map_err(|_| INVALID)?;
     carry::open_regular_under(root, &relative).map_err(|e| match e {
         carry::Error::NotFound(_) => show::GONE.into(),
-        _ => CHANGED.into(),
+        _ => INVALID.into(),
     })
 }
 
@@ -135,9 +133,9 @@ fn bytes(file: &File, size: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(size as usize);
     file.take(size + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| CHANGED)?;
+        .map_err(|_| RETRY)?;
     if bytes.len() as u64 != size {
-        return Err(CHANGED.into());
+        return Err(RETRY.into());
     }
     Ok(bytes)
 }
@@ -162,7 +160,8 @@ pub(crate) fn present(home: &Path, request: &show::PresentRequest) -> Result<(),
                 path,
                 size,
                 digest,
-                assets: vec![],
+                assets: [],
+                resources: vec![],
                 copy: None,
             }
         })
@@ -215,7 +214,7 @@ pub(crate) struct List {
 }
 
 // A window keeps copies outside the checkout. Only a matching presentation
-// can use a copy, and its content must still match the original digest.
+// can use a copy, and only while the original is gone.
 pub(crate) fn kept(
     core: &Core,
     home: &Path,
@@ -347,6 +346,8 @@ pub(crate) struct Request {
     index: usize,
     path: Option<String>,
     offset: usize,
+    #[serde(rename = "knownDigest")]
+    known_digest: Option<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -362,6 +363,7 @@ struct Source {
 struct Transfer {
     source: Source,
     data: Vec<u8>,
+    changed: bool,
     next: usize,
     used: Instant,
 }
@@ -369,27 +371,19 @@ struct Transfer {
 #[derive(Default)]
 pub(crate) struct Transfers(Mutex<Vec<Transfer>>);
 
-fn check(file: &File, path: &Path, at: SystemTime) -> Result<u64, String> {
-    let meta = file.metadata().map_err(|_| CHANGED)?;
-    if !meta.is_file() || meta.modified().map_err(|_| CHANGED)? > at {
-        return Err(CHANGED.into());
+fn check(file: &File, path: &Path) -> Result<fs::Metadata, String> {
+    let meta = file.metadata().map_err(|_| RETRY)?;
+    if !meta.is_file() {
+        return Err(INVALID.into());
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let when = at.duration_since(UNIX_EPOCH).unwrap_or_default();
-        if (meta.ctime(), meta.ctime_nsec()) > (when.as_secs() as i64, when.subsec_nanos() as i64) {
-            return Err(CHANGED.into());
-        }
-    }
-    let identity = |file| same_file::Handle::from_file(file).map_err(|_| CHANGED);
-    if identity(file.try_clone().map_err(|_| CHANGED)?)? != identity(open(path)?)? {
-        return Err(CHANGED.into());
+    let identity = |file| same_file::Handle::from_file(file).map_err(|_| RETRY);
+    if identity(file.try_clone().map_err(|_| RETRY)?)? != identity(open(path)?)? {
+        return Err(RETRY.into());
     }
     if meta.len() > show::MEDIA_CAP {
         return Err(LARGE.into());
     }
-    Ok(meta.len())
+    Ok(meta)
 }
 
 fn resource(page: &Path, name: &str) -> Result<PathBuf, String> {
@@ -405,23 +399,54 @@ fn resource(page: &Path, name: &str) -> Result<PathBuf, String> {
             }
         },
     )?;
-    let target = dunce::simplified(&target).to_path_buf();
-    if !target.starts_with(page.parent().ok_or(INVALID)?) {
+    // Open the spelling the phone supplied. Opening the resolved path
+    // would silently follow a link to another file inside the folder.
+    let requested = page.parent().ok_or(INVALID)?.join(name);
+    if dunce::simplified(&target) != requested {
         return Err(INVALID.into());
     }
-    Ok(target)
+    Ok(requested)
 }
 
 struct Checked {
     mime: &'static str,
-    size: u64,
     data: Option<Vec<u8>>,
+    modified: bool,
+    save_budget: bool,
+}
+
+// Count each live name once at its current size, including cache checks.
+// The session lock covers the reservation across connections.
+fn reserve(page: &Path, names: &mut Vec<String>, name: &str, size: u64) -> Result<bool, String> {
+    let mut total = size;
+    let before = names.len();
+    names.retain(|other| {
+        if other == name {
+            return true;
+        }
+        let Ok(path) = resource(page, other) else {
+            return false;
+        };
+        let Some(meta) = open(&path).ok().and_then(|f| f.metadata().ok()) else {
+            return false;
+        };
+        total = total.saturating_add(meta.len());
+        true
+    });
+    let added = !names.iter().any(|other| other == name);
+    if total > media_copies::PAGE_BYTES || (added && names.len() >= media_copies::PAGE_FILES) {
+        return Err("This page is too large for the phone.".into());
+    }
+    if added {
+        names.push(name.to_owned());
+    }
+    Ok(added || names.len() != before)
 }
 
 impl Presented {
     // Every part checks the live paths. Only the first part fills a buffer.
     fn checked(
-        &self,
+        &mut self,
         presented: SystemTime,
         path: Option<&str>,
         first: bool,
@@ -435,9 +460,6 @@ impl Presented {
             return Err(INVALID.into());
         }
         let primary = open(page)?;
-        if check(&primary, page, at)? != self.size || self.digest.is_none() {
-            return Err(CHANGED.into());
-        }
         let (target, handle, mime) = match path {
             None => (
                 page.to_path_buf(),
@@ -445,9 +467,7 @@ impl Presented {
                 show::media_type(page).ok_or(INVALID)?,
             ),
             Some(name) => {
-                if first && self.digest.as_ref() != Some(&digest(&bytes(&primary, self.size)?)) {
-                    return Err(CHANGED.into());
-                }
+                check(&primary, page)?;
                 let target = resource(page, name)?;
                 let mime = page_files::page_file_type(&target).ok_or(INVALID)?;
                 if !(mime.starts_with("image/") || mime.starts_with("font/") || mime == "text/css")
@@ -456,30 +476,40 @@ impl Presented {
                 }
                 let handle = open(&target)?;
                 if resource(page, name)? != target {
-                    return Err(CHANGED.into());
+                    return Err(RETRY.into());
                 }
                 (target, handle, mime)
             }
         };
-        let size = check(&handle, &target, at)?;
+        let meta = check(&handle, &target)?;
+        let mut save_budget = false;
         let data = if first {
             if let Some(name) = path {
-                let key = digest(name.as_bytes());
-                if !self.assets.iter().any(|a| a.name_hash == key)
-                    && (self.assets.len() >= media_copies::PAGE_FILES
-                        || size + self.assets.iter().map(|a| a.size).sum::<u64>()
-                            > media_copies::PAGE_BYTES)
-                {
-                    return Err("This page is too large for the phone.".into());
+                let page = page.to_path_buf();
+                save_budget = reserve(&page, &mut self.resources, name, meta.len())?;
+            }
+            let data = bytes(&handle, meta.len())?;
+            let after = check(&handle, &target)?;
+            if after.len() != meta.len() || after.modified().ok() != meta.modified().ok() {
+                return Err(RETRY.into());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if (meta.ctime(), meta.ctime_nsec()) != (after.ctime(), after.ctime_nsec()) {
+                    return Err(RETRY.into());
                 }
             }
-            let data = bytes(&handle, size)?;
-            check(&handle, &target, at)?;
             Some(data)
         } else {
             None
         };
-        Ok(Checked { mime, size, data })
+        Ok(Checked {
+            mime,
+            data,
+            modified: meta.modified().is_ok_and(|time| time > at),
+            save_budget,
+        })
     }
 }
 
@@ -491,9 +521,15 @@ impl Transfers {
             index,
             path,
             offset,
+            known_digest,
         } = request;
         let store = authorized(core, &token)?;
-        if !offset.is_multiple_of(PART) || offset as u64 >= show::MEDIA_CAP {
+        if !offset.is_multiple_of(PART)
+            || offset as u64 >= show::MEDIA_CAP
+            || known_digest
+                .as_ref()
+                .is_some_and(|d| offset != 0 || d.len() > 64)
+        {
             return Err(INVALID.into());
         }
         let source = Source {
@@ -530,30 +566,34 @@ impl Transfers {
             .find(|c| c.id == source.id)
             .ok_or(INVALID)?;
         let file = call.files.get_mut(index).ok_or(INVALID)?;
-        let Checked { mime, size, data } =
-            file.checked(call.at, source.path.as_deref(), offset == 0)?;
+        let Checked {
+            mime,
+            data,
+            modified,
+            save_budget,
+        } = file.checked(call.at, source.path.as_deref(), offset == 0)?;
+        let mut answer = json!({"mime":mime,"start":offset});
         let mut transfer = if let Some(data) = data {
             let content = digest(&data);
-            if let Some(name) = &source.path {
-                let name_hash = digest(name.as_bytes());
-                if let Some(asset) = file.assets.iter().find(|a| a.name_hash == name_hash) {
-                    if content != asset.digest {
-                        return Err(CHANGED.into());
-                    }
-                } else {
-                    file.assets.push(Asset {
-                        name_hash,
-                        size,
-                        digest: content,
-                    });
-                    save(&store, &calls)?;
-                }
-            } else if file.digest.as_ref() != Some(&content) {
-                return Err(CHANGED.into());
+            let changed = match (&source.path, &file.digest) {
+                (None, Some(original)) => *original != content,
+                (None, None) => file.size != data.len() as u64 || modified,
+                (Some(_), _) => modified,
+            };
+            if save_budget {
+                save(&store, &calls)?;
+            }
+            answer["digest"] = json!(content);
+            if known_digest.as_ref() == Some(&content) {
+                answer["unchanged"] = json!(true);
+                answer["total"] = json!(data.len());
+                answer["changed"] = json!(changed);
+                return Ok(answer);
             }
             Transfer {
                 source,
                 data,
+                changed,
                 next: 0,
                 used: Instant::now(),
             }
@@ -561,22 +601,17 @@ impl Transfers {
             previous.ok_or(EXPIRED)?
         };
         let total = transfer.data.len();
-        if size != total as u64 {
-            return Err(CHANGED.into());
-        }
         let end = (offset + PART).min(total);
-        let answer = page_files::PageFileWire::from(page_files::PageFile {
-            bytes: transfer.data[offset..end].to_vec(),
-            mime: mime.into(),
-            start: offset as u64,
-            total: size,
-        });
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        answer["data"] = json!(STANDARD.encode(&transfer.data[offset..end]));
+        answer["changed"] = json!(transfer.changed);
+        answer["total"] = json!(total);
         if end < total {
             transfer.next = end;
             transfer.used = Instant::now();
             active.push(transfer);
         }
-        Ok(json!(answer))
+        Ok(answer)
     }
 }
 
