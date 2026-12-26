@@ -105,6 +105,9 @@ pub trait Hosts: Send + 'static {
     fn apply(&mut self, out: Self::Out) -> Hosted;
     /// The devices attached, each with how many sessions.
     fn attached(&mut self) -> Vec<(Id, usize)>;
+    fn session_count(&mut self) -> usize {
+        self.attached().iter().map(|(_, n)| n).sum()
+    }
 }
 
 /// The hosting of a device that never hosts.

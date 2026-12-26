@@ -24,6 +24,7 @@
 mod account;
 pub mod answering;
 pub mod bridge;
+pub mod follow;
 mod hosts;
 mod peers;
 mod run;
@@ -115,6 +116,7 @@ impl Standing {
 pub struct Heard {
     /// It lets itself be opened.
     pub openable: bool,
+    pub watch_held: bool,
     /// It is connected: no `gone` since its last `here`, and this device's
     /// own connection has not dropped since.
     pub online: bool,
@@ -132,6 +134,7 @@ struct Shared {
     /// A quit fences every subsequent write of account files.
     quitting: bool,
     standing: Option<Standing>,
+    roster: Option<(Id, Vec<Listed>)>,
     discovering: bool,
     heard: HashMap<Id, Heard>,
     /// The devices attached to this device while it hosts.
@@ -237,6 +240,15 @@ impl<H: Hosts> RelayClient<H> {
     /// What was heard of each device.
     pub fn heard(&self) -> HashMap<Id, Heard> {
         lock(&self.shared).heard.clone()
+    }
+
+    /// The other verified computers, from the last successful peer read.
+    pub fn computers(&self, account: Id) -> Option<Vec<Listed>> {
+        lock(&self.shared)
+            .roster
+            .as_ref()
+            .filter(|(id, _)| *id == account)
+            .map(|(_, list)| list.clone())
     }
 
     /// Lists machines, showing discovery while the bounded questions run.
@@ -579,6 +591,7 @@ impl From<Row> for Value {
 }
 
 /// A machine of the account as the account lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub device: Id,
     pub name: Option<String>,
