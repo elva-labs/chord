@@ -1,3 +1,4 @@
+import { listCopies } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import { installFakeCore, startNew } from "./fake";
@@ -98,7 +99,7 @@ async function setup(page: Page, turn: "over" | "running" = "over", sync = true,
       elsewhere: [listed("t-tide", "Tide times on the map", "m-willow", "Willow")],
     },
   );
-  if (sync) await page.getByTestId("elsewhere-fold").click();
+  if (sync) await listCopies(page);
   await page.getByTestId("start-agent").click();
   await startNew(page);
   await composer(page).fill(ASKED);
@@ -196,6 +197,7 @@ test("a machine that turns out unable keeps its place, and Enter does not send t
   const juniper = page.getByTestId("session-menu-move-to-d-juniper");
   await expect(juniper).toHaveClass(/\bat\b/);
   await expect(juniper).toBeEnabled();
+  await expect(juniper).toContainText("Clones harbor-map there first");
   const before = await juniper.boundingBox();
   await set(page, { __checksWait: false });
   await expect(juniper).toBeDisabled();
@@ -359,3 +361,41 @@ for (const look of ["modern", "terminal"]) {
     await expect(row(page).getByTestId("session-moved")).toBeVisible();
   });
 }
+
+for (const look of ["modern", "terminal"]) {
+  test(`Move to clones before the hold and passes its folder in ${look}`, async ({ page }) => {
+    await setup(page, "over", false, look);
+    await set(page, { __takeIn: { [HOST]: { lines: [{ kind: "noProject", level: "refuse", id: "p", text: "" }] } } });
+    await openMenu(page);
+    const item = page.getByTestId("session-menu-move-to-d-juniper");
+    await expect(item).toContainText("Clones harbor-map there first");
+    await expect(item).toBeEnabled();
+    await shoot(page, "copy-menu-" + look);
+    await item.click();
+    await expect(says(page)).toContainText("Cloning harbor-map on Juniper");
+    expect(await calls(page, "sessionHold")).toEqual([]);
+    await shoot(page, "copy-progress-" + look);
+    const folder = await page.evaluate(() => {
+      const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
+      (window as unknown as { __clone(job: unknown): void }).__clone({ ...job, state: "complete" });
+      return job.project.replace(/^chord:\/\/[^/]+/, "");
+    });
+    await expect(went(page)).toBeVisible();
+    expect((await calls(page, "takeIn")).find(([, , request]) => (request as {claim?: string}).claim)?.[2]).toMatchObject({ folder });
+  });
+}
+
+test("a move without a standing copy can be cancelled before the hold", async ({page}) => {
+  await setup(page, "over", false);
+  await set(page, {__takeIn: { [HOST]: { unlisted: true } }});
+  await openMenu(page);
+  const target = page.getByTestId("session-menu-move-to-d-juniper");
+  await expect(target).toContainText("Clones harbor-map there first");
+  await shoot(page, "unlisted");
+  await target.click();
+  await expect(says(page)).toContainText("24%");
+  await expect(composer(page)).toBeEditable();
+  await page.getByTestId("prepare-cancel").click();
+  await expect(line(page)).toHaveCount(0);
+  expect(await calls(page, "sessionHold")).toHaveLength(0);
+});

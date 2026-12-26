@@ -25,6 +25,7 @@ import { demo } from "./demo/demo.svelte";
  */
 
 import { projectSummary, type ProjectActivity } from "$lib/projectSummary";
+import { sessionForest, type SessionTree as Tree } from "$lib/sessionForest";
 import { splitEarlier } from "$lib/sessionFold";
 import { Display } from "./recovery.svelte";
 import type { FollowedMachine, ListedSession, Phone, SessionsList } from "./phone";
@@ -244,6 +245,7 @@ export function timeWords(session: ListedSession, now: number): string {
 /** What the second line of a row that needs the person says: what it waits
     for, or on an older machine that does not say, only on what. */
 export function needsWords(session: ListedSession): string | null {
+  if (session.waits === "unknown") return "Needs you";
   if (session.waits !== null && session.waitsFor) return session.waitsFor;
   if (session.waits === "permission") return "Wants your permission";
   if (session.waits === "question") return "Has a question";
@@ -598,41 +600,8 @@ export function summaryOf(group: ProjectGroup, now: number) {
   return { ...summary, dot: "away" as const, lastActive: summary.working > 0, working: 0 };
 }
 
-export interface SessionTree {
-  session: ListedSession;
-  children: SessionTree[];
-  starter?: ListedSession;
-  started: ListedSession[];
-}
-/** Break cyclic edges so every row remains reachable. */
-export function sessionForest(sessions: ListedSession[], all = sessions): SessionTree[] {
-  // Counts include children pinned in Needs you or on another machine.
-  const known = new Map(all.map(session => [session.token, session]));
-  const nodes: SessionTree[] = sessions.map(session => ({
-    session, children: [], started: [], starter: known.get(session.starter ?? ""),
-  }));
-  const tokens = new Map(nodes.map((node) => [node.session.token, node]));
-  for (const child of all) {
-    if (child.starter && child.starter !== child.token) tokens.get(child.starter)?.started.push(child);
-  }
-  const parent = (node: SessionTree) => tokens.get(node.session.starter ?? "");
-  const cyclic = (node: SessionTree) => {
-    const seen = new Set<SessionTree>();
-    let at: SessionTree | undefined = node;
-    while (at) {
-      if (seen.has(at)) return at === node;
-      seen.add(at);
-      at = parent(at);
-    }
-    return false;
-  };
-  return nodes.filter((node) => {
-    const starter = parent(node);
-    if (!starter || cyclic(node)) return true;
-    starter.children.push(node);
-    return false;
-  });
-}
+export type SessionTree = Tree<ListedSession>;
+export { sessionForest };
 export function startedWords(children: ListedSession[]): string {
   const asking = children.filter(needsYou).length;
   const running = children.filter((session) => !needsYou(session) && live(session)).length;

@@ -4349,6 +4349,25 @@ async fn sessions_held_read(
 }
 
 #[tauri::command]
+async fn sessions_held_unread(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+) -> Result<Value, String> {
+    let said = token.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_unread",
+        move |_| json!({ "token": said }),
+        move |core, _| core.sessions_held_unread(&token),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn sessions_held_seen(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -6103,6 +6122,7 @@ pub fn run() {
             session_take_back,
             session_start_here_anyway,
             sessions_held_read,
+            sessions_held_unread,
             sessions_held_seen,
             sessions_held_open,
             account_sessions_gone,

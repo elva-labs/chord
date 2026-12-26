@@ -1,3 +1,4 @@
+import { projectPicker } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import { dropped, installFakeCore, remoteCalls, startNew, tellRemote } from "./fake";
 
@@ -27,8 +28,7 @@ async function open(page: Page, relay: unknown) {
     await page.addInitScript((read) => localStorage.setItem("fake.relay", JSON.stringify(read)), relay);
   }
   await page.goto("/");
-  await page.getByTestId("sessions-menu").click();
-  await page.getByTestId("open-remote").click();
+  await projectPicker(page);
   await expect(page.getByTestId("remote")).toBeVisible();
 }
 

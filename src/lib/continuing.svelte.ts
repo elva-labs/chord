@@ -51,6 +51,9 @@ import { questionOf, toldLine, type Question } from "$lib/moveWords";
 import { openOnOf } from "$lib/openable";
 import { apart, apartAtStart } from "$lib/relay.svelte";
 import { keepSpot } from "$lib/spot";
+import { identityOf, preparations, prepareProject, projectAt, sourceOf } from "$lib/sessionProject.svelte";
+import { machineLists } from "$lib/machineLists.svelte";
+import { hostFor } from "$lib/machineGroups";
 import { hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
 import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
@@ -148,8 +151,17 @@ const folders = () => workspace.open.map((project) => project.path);
 
 /** The old row and the home together identify a session without a standing copy. */
 export function thereOf(token: string): ElsewhereSession | null {
+  if (elsewhere.listed?.session.token === token) return elsewhere.listed.session;
   const listed = chordAccount.overview.elsewhere?.find((row) => row.token === token);
   if (listed) return listed;
+  const live = sessions.all.find(row => row.token === token && hostOf(row.project) !== null);
+  const machine = live && machineLists.machines.find(m => hostFor(m) === hostOf(live.project));
+  if (live && machine && machine.machine !== null) return {
+    token, project: live.project, title: live.title, harness: live.agent, harnessAccount: live.account,
+    machineId: machine.machine, machine: machine.name, started: live.startedAt, lastTurn: null,
+    turn: "idle", turnAt: null, work: null, workAt: null, worktree: null,
+    notes: { brief: null, notes: [], items: [] },
+  };
   const moved = movedAwayOf(token);
   const local = rowHere(token);
   if (!moved || moved.deleted || !local) return null;
@@ -173,7 +185,7 @@ export function onScreen(token: string): boolean {
     its way, and no longer waits for its turn there to end. */
 export function onItsWay(token: string): boolean {
   const move = continuing.moves[token];
-  if (move === undefined || move.phase === "asking" || move.phase === "failed") return false;
+  if (preparations[token]?.cancel || move === undefined || move.phase === "asking" || move.phase === "failed") return false;
   return move.phase !== "moving" || sources[token]?.waiting !== true;
 }
 
@@ -270,8 +282,17 @@ export async function moveHere(token: string): Promise<Session | null> {
       if (cancelled(token)) break;
       const ways = (lines: ContinueChecks["lines"], stage: "sends" | "held") =>
         questionOf(lines, one, accepted, stage, otherAccount);
-      const listed = chordAccount.overview.elsewhere?.some((row) => row.token === token);
+      const listed = chordAccount.overview.elsewhere?.some((row) => row.token === token && row.machineId === one.machineId);
       const access = openOnOf(one);
+      if (access?.kind === "open") {
+        const identity = sourceOf(token, one.machineId) ??
+          chordAccount.overview.projects.find(p => p.id === one.project)?.identity ?? identityOf(one.project);
+        if (identity && !projectAt(identity, null)) {
+          if (!await prepareProject(token, identity)) break;
+        } else if (!identity && !listed && (elsewhere.listed?.session.token === token || hostOf(one.project) !== null)) {
+          throw new Error("This project has no git remote.");
+        }
+      }
       if (listed && (access === null || access.kind === "open")) {
         const before = await core().accountContinueChecks(token, folders(), null, account);
         if (cancelled(token)) break;

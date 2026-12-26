@@ -304,8 +304,9 @@
     void setOpen(false);
   }
 
-  function addMachine() {
+  async function addMachine() {
     closeSettings();
+    await tick();
     void openRemote();
   }
 

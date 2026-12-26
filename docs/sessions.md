@@ -26,7 +26,7 @@ The dot says how recently the session was active and what it waits on:
 
 A row's time is when the session was last active: when you last wrote to it or its agent last worked a turn. Bringing a session back, a quit and a start, and moving it between projects do not change it. A working session breathes and reads `now`, and the other states above win over the colour of the age.
 
-A session running on another machine has a small laptop after its name, and its hover names the machine.
+In All, a tag names the machine a remote session runs on. A child running elsewhere has a laptop icon that names its machine on hover.
 
 When the agent leaves a line for you, it shows under the row's name, with the model the session runs on and the Codex profile it runs under, if any. A session you have not looked at since it changed is marked unread. With the window in the background, a system notification says when a session starts waiting for you ([notifications](settings.md#notifications)). <kbd>Cmd</kbd><kbd>.</kbd> goes to the next session that needs you.
 
@@ -121,12 +121,24 @@ uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,
 alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
 
-Select a session under On other machines to [open its live
+With another computer in the account, [pick a computer](reference/sessions.md#sessions-on-other-machines)
+below search to see its projects and sessions. The number beside it
+counts sessions that ask or are unread. All combines matching projects.
+The + and the pane's project menu work on the chosen computer, or here
+with All selected. Looking at a list needs no project sync.
+
+Before the first message in a new conversation, pick its computer beside
+the title. The draft goes along. Send waits for the chosen computer
+to be ready. Cancel leaves the draft unsent. For a new conversation or a move,
+Chord [opens or clones the project](reference/sessions.md#choosing-a-computer)
+on the chosen computer first. A move works with project sync off.
+
+Select a session to [open its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine)
 where it runs. Both windows can follow and answer the same turn.
-When the machine is asleep or cannot be opened, the session shows [the last
-copy in your account](reference/sessions.md#reading-the-last-copy), read
-only, and opens live once the machine is back. The list shows only main sessions, never one an agent started.
+An asleep or offline machine shows its last list dimmed. A synced
+session can show [the last copy in your account](reference/sessions.md#reading-the-last-copy)
+until its computer is back.
 
 To bring a session to this machine, choose Move here in the menu of the
 tag that names its machine, or in the row's menu. A Claude Code, Codex or

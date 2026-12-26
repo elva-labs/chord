@@ -1,3 +1,4 @@
+import { projectPicker } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import { dropped, installFakeCore, remoteCalls, startNew, tellDaemon, tellRemote } from "./fake";
 
@@ -292,8 +293,7 @@ test.describe("opening a machine whose Chord is too old", () => {
       (window as unknown as { __openTooOld: unknown }).__openTooOld = { version: "0.8.2" };
     });
     await page.goto("/");
-    await page.getByTestId("sessions-menu").click();
-    await page.getByTestId("open-remote").click();
+    await projectPicker(page);
     await expect(page.getByTestId("remote")).toBeVisible();
     await page.getByTestId("relay-machine").click();
     const old = page.getByTestId("remote-too-old");

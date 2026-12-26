@@ -1,3 +1,4 @@
+import { listCopies } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import type { SessionHereRow } from "../../src/lib/core";
@@ -146,7 +147,8 @@ const setOverview = (page: Page, one: Record<string, unknown>) =>
 
 async function setup(
   page: Page,
-  { state = "online", one = tide, held = heldSession, fake = {} }: {
+  { state = "online", one = tide, held = heldSession, fake = {}, missing = false }: {
+    missing?: boolean;
     state?: Standing;
     one?: Record<string, unknown>;
     held?: SessionHereRow | null;
@@ -154,7 +156,7 @@ async function setup(
   } = {},
 ) {
   await installFakeCore(page, {
-    open: [CHORD],
+    open: missing ? [] : [CHORD],
     keepIntegrated: true,
     keepWorkspace: true,
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
@@ -179,8 +181,7 @@ async function setup(
     ]);
   });
   await setOverview(page, one);
-  const fold = page.getByTestId("elsewhere-fold");
-  if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+  await listCopies(page);
   return rowOf(page);
 }
 
@@ -265,12 +266,12 @@ test("the row's menu moves the session, and keeps what an open one can do", asyn
   const row = await setup(page);
   await row.click({ button: "right" });
   const items = page.getByTestId("session-menu").getByRole("menuitem");
-  await expect(items).toHaveText(["Move here"]);
+  await expect(items).toHaveText(["Mark as unread", "Move here"]);
   await page.keyboard.press("Escape");
 
   await openLive(page);
   await row.click({ button: "right" });
-  await expect(items.first()).toHaveText("Move here");
+  await expect(items.nth(1)).toHaveText("Move here");
   await expect(items.filter({ hasText: "Mark as unread" })).toHaveCount(1);
   await shoot(page, "04-row-menu");
   await page.getByTestId("session-menu-unread").click();
@@ -586,4 +587,24 @@ test("a cancel before the core began stops the move, and nothing runs", async ({
   await expect(line(page)).toHaveCount(0);
   await expect(composer(page)).toBeEditable();
   expect(await named(page, "continue")).toHaveLength(0);
+});
+
+test("Move here clones the missing checkout before holding the source", async ({page}) => {
+  const project = "/home/user/chord";
+  await setup(page, { missing: true, fake: {
+    __continueChecks: { [tide.token]: { ...checks(), project } },
+    __continueOutcome: { [tide.token]: { ...continued, project, folder: project } },
+  } });
+  await openLive(page);
+  await page.getByTestId("elsewhere-machine").filter({visible:true}).click();
+  await expect(page.getByTestId("machine-move-here")).toContainText("Clones chord here first");
+  await page.getByTestId("machine-move-here").click();
+  await expect(says(page)).toContainText("Cloning chord");
+  expect(await named(page, "sessionHold")).toHaveLength(0);
+  await page.evaluate(() => {
+    const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
+    (window as unknown as {__clone(job: unknown): void}).__clone({ ...job, state: "complete" });
+  });
+  await expect(page.getByTestId("moved-here").filter({visible: true})).toBeVisible();
+  expect((await named(page, "continue"))[0][1]).toMatchObject({ folders: expect.arrayContaining([project]) });
 });

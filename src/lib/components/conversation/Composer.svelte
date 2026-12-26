@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { holdSend, transfers } from "$lib/draftTransfer.svelte";
   import ImageOf from "./ImageOf.svelte";
   import { runs } from "$lib/runs.svelte";
   import { tick, untrack } from "svelte";
@@ -283,7 +284,7 @@
     sessionKey,
     conversation,
     agent,
-    ready,
+    ready: agentReady,
     active,
     onDock,
     answers = false,
@@ -456,6 +457,7 @@
     return false;
   }
 
+  let ready = $derived(agentReady || !!transfers[sessionKey]);
   let link = $derived(linkFor(sessionKey));
   /** The command the message runs in the shell, when it begins with `!`;
       null for a message to the agent. */
@@ -1217,7 +1219,15 @@
    * goes, whatever the window knows the session holds, since that can be
    * behind the core: a value never goes as it is, typed or pasted.
    */
+  $effect(() => {
+    if (link.sendOnArrival && ready && !checking) {
+      link.sendOnArrival = false;
+      untrack(() => submit());
+    }
+  });
+
   function submit(again = false, after?: (went: boolean) => void): boolean {
+    if (hasWords && holdSend(sessionKey)) return false;
     if (checking) return true;
     if (ready && hasWords && !unlisted && checked !== link.draft) {
       checking = true;
@@ -1249,6 +1259,7 @@
   }
 
   function sendWritten(again: boolean): boolean {
+    if (hasWords && holdSend(sessionKey)) return false;
     const judged = again && heldJudged;
     heldJudged = false;
     if (!ready || !hasWords || unlisted) return false;
