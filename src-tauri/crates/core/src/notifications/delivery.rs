@@ -103,8 +103,6 @@ pub(super) struct SyncState {
     listed: bool,
     changes: u64,
     revision: u64,
-    #[cfg(not(target_env = "musl"))]
-    engine: Option<Arc<crate::account_sync::Engine>>,
 }
 
 impl Host {
@@ -118,11 +116,6 @@ impl Host {
             && state.changes == next.changes
             && state.listed == next.listed
         {
-            #[cfg(not(target_env = "musl"))]
-            if !matches!((&state.engine,&next.engine),(Some(a),Some(b)) if !Arc::ptr_eq(a,b)) {
-                return;
-            }
-            #[cfg(target_env = "musl")]
             return;
         }
         if changed || state.revision == 0 {
@@ -159,7 +152,6 @@ impl Host {
             .map_or(0, |e| e.notification_changes.load(Ordering::Relaxed));
         self.update(SyncState {
             account,
-            engine,
             generation,
             listed,
             phones: phones.clone(),
@@ -243,7 +235,7 @@ impl Login {
         })
     }
 
-    fn refresh(&mut self, state: &SyncState, home: &Path) -> Option<Account> {
+    fn refresh(&mut self, state: &SyncState) -> Option<Account> {
         let account = *self.record.id();
         let api = &self.service.api;
         let keys = self.record.epoch_keys()?.clone();
@@ -256,7 +248,8 @@ impl Login {
             }
             preferences(self.records.as_deref()?, &state.phones, account, &keys)
         };
-        let projects = self.projects(state, home, &keys, phones.iter().any(|phone| phone.on))?;
+        let ids = Ids::new(&keys, &account)?;
+        let projects: Projects = Box::new(move |path| Some(vec![ids.notification_project(path)]));
         Some(Account {
             account,
             host: self.host,
@@ -265,82 +258,6 @@ impl Login {
             projects,
         })
     }
-
-    fn projects(
-        &self,
-        _state: &SyncState,
-        _home: &Path,
-        keys: &EpochKeys,
-        wanted: bool,
-    ) -> Option<Projects> {
-        let account = *self.record.id();
-        #[cfg(not(target_env = "musl"))]
-        if let Some(engine) = &_state.engine {
-            let ids = crate::account_sync::items::Ids::with_account_key(
-                keys,
-                self.record.key()?,
-                &account,
-            )?;
-            let engine = engine.clone();
-            return Some(Box::new(move |path| {
-                let identity = crate::project::identify(Path::new(path)).ok()?;
-                engine.notification_project(&ids, &identity)
-            }));
-        }
-        let ids = Ids::with_account_key(keys, self.record.key()?, &account)?;
-        let projects = if wanted {
-            chord_link::account_records::listed_projects(
-                account,
-                keys,
-                &ids,
-                list(&self.service.api, "project")?,
-            )
-        } else {
-            Vec::new()
-        };
-        #[cfg(not(target_env = "musl"))]
-        let folder = crate::account_sync::state::Folder::new(_home, &account);
-        #[cfg(target_env = "musl")]
-        let switch = crate::home::account_folder(_home, &account).join("sync.json");
-        Some(Box::new(move |path| {
-            #[cfg(target_env = "musl")]
-            if !shares_sessions(&switch) {
-                return None;
-            }
-            #[cfg(not(target_env = "musl"))]
-            if !folder.peek().ok()?.switches.sessions {
-                return None;
-            }
-            let identity = crate::project::identify(Path::new(path)).ok()?;
-            matching(&projects, identity.remote(), identity.subpath())
-        }))
-    }
-}
-
-#[cfg(any(test, target_env = "musl"))]
-fn shares_sessions(path: &Path) -> bool {
-    // Static Linux hosts do not build the desktop sync engine.
-    match std::fs::File::open(path) {
-        Ok(file) => serde_json::from_reader::<_, serde_json::Value>(file).is_ok_and(|value| {
-            value
-                .pointer("/switches/sessions")
-                .is_none_or(|v| v.as_bool() == Some(true))
-        }),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
-fn matching(
-    projects: &[chord_link::account_records::Project],
-    remote: &str,
-    subpath: Option<&str>,
-) -> Option<Vec<String>> {
-    let project = projects
-        .iter()
-        .find(|p| p.sync && p.remote == remote && p.subpath.as_deref() == subpath)?;
-    let mut ids = project.ids.clone();
-    ids.insert(0, project.id.clone());
-    Some(ids)
 }
 
 impl crate::Core {
@@ -519,7 +436,7 @@ impl Host {
         self.worker(client, home, has_display().then_some(desktop_idle));
     }
 
-    fn worker(self: &Arc<Self>, client: Client, home: &Path, display: Option<fn() -> u64>) {
+    fn worker(self: &Arc<Self>, client: Client, _home: &Path, display: Option<fn() -> u64>) {
         {
             let state = self.sync.lock().unwrap();
             if state.revision == 0 {
@@ -532,13 +449,13 @@ impl Host {
                 quiet.idle = Some(Arc::new(read));
             }
             #[cfg(target_os = "linux")]
-            if let Some(marker) = input_marker(home) {
+            if let Some(marker) = input_marker(_home) {
                 self.watch_window(&mut quiet, marker);
             }
         }
         self.tell_untold();
         self.watch_keys(&client);
-        let home = home.to_owned();
+
         let weak = Arc::downgrade(self);
         self.timer.get_or_init(|| {
             std::thread::spawn(move || {
@@ -557,7 +474,7 @@ impl Host {
                 let mut login = None;
                 let mut revision = 0;
                 while let Some(host) = weak.upgrade() {
-                    let delay = host.deliver(&client, &home, &mut login, &mut revision);
+                    let delay = host.deliver(&client, &mut login, &mut revision);
                     drop(host);
                     park(delay);
                 }
@@ -570,7 +487,6 @@ impl Host {
     fn deliver(
         &self,
         client: &Client,
-        home: &Path,
         slot: &mut Option<Login>,
         revision: &mut u64,
     ) -> Option<Duration> {
@@ -667,7 +583,7 @@ impl Host {
         if state.listed
             && (hinted || *revision != state.revision || self.account.lock().unwrap().is_none())
         {
-            if let Some(snapshot) = login.refresh(&state, home) {
+            if let Some(snapshot) = login.refresh(&state) {
                 let current = self.sync.lock().unwrap();
                 if current.revision != state.revision {
                     return Some(Duration::ZERO);
@@ -949,7 +865,7 @@ mod tests {
         let keys = EpochKeys::first();
         let choices: chord_link::account_inbox::Choices = serde_json::from_value(json!({
             "on":true,"question":false,"permission":true,"finished":false,
-            "machines":[host],"projects":{(host.clone()):["project"]}
+            "machines":[host],"projects":{(host.clone()):["folder:0123456789abcdef0123456789abcdef"]}
         }))
         .unwrap();
         let mut body = chord_link::account_sync::body::Body::default();
@@ -982,7 +898,10 @@ mod tests {
         assert_eq!(read[0].permission, Some(true));
         assert_eq!(read[0].finished, Some(false));
         assert_eq!(read[0].machines, std::slice::from_ref(&host));
-        assert_eq!(read[0].projects[&host], ["project"]);
+        assert_eq!(
+            read[0].projects[&host],
+            ["folder:0123456789abcdef0123456789abcdef"]
+        );
         assert_eq!(read[0].text, None);
     }
 
@@ -1019,31 +938,6 @@ mod tests {
         assert!(preferences(&records, &[phone].into(), account, &keys)[0].on);
         assert!(preferences(&records, &Default::default(), account, &keys).is_empty());
     }
-
-    #[test]
-    fn only_a_shared_project_at_the_same_subpath_matches() {
-        let home = crate::scratch::Scratch::new("remote-switch");
-        let path = home.path().join("sync.json");
-        assert!(shares_sessions(&path));
-        std::fs::write(&path, br#"{"switches":{"sessions":false}}"#).unwrap();
-        assert!(!shares_sessions(&path));
-        let mut projects = [chord_link::account_records::Project {
-            id: "id".into(),
-            ids: vec!["alias".into()],
-            name: "name".into(),
-            remote: "repo".into(),
-            subpath: Some("sub".into()),
-            sync: true,
-        }];
-        assert_eq!(
-            matching(&projects, "repo", Some("sub")).unwrap(),
-            ["id", "alias"]
-        );
-        assert!(matching(&projects, "repo", None).is_none());
-        assert!(matching(&projects, "other", Some("sub")).is_none());
-        projects[0].sync = false;
-        assert!(matching(&projects, "repo", Some("sub")).is_none());
-    }
 }
 
 #[cfg(test)]
@@ -1069,6 +963,7 @@ mod loop_tests {
             let mut host = Host::new(world.home.path(), daemon).unwrap();
             let tick = clock.clone();
             Arc::get_mut(&mut host).unwrap().clock = Box::new(move || tick.load(Ordering::Relaxed));
+            crate::notifications::tests::share(&host, id(1), true);
             host.watch_keys(&world.client);
             host.update(SyncState {
                 account: Some(id(1)),
@@ -1107,12 +1002,8 @@ mod loop_tests {
             );
         }
         fn step(&mut self) -> Option<Duration> {
-            self.host.deliver(
-                &self.world.client,
-                self.world.home.path(),
-                &mut self.login,
-                &mut self.revision,
-            )
+            self.host
+                .deliver(&self.world.client, &mut self.login, &mut self.revision)
         }
         fn advance(&self, seconds: u64) {
             self.clock.fetch_add(seconds * 1000, Ordering::Relaxed);
@@ -1191,12 +1082,12 @@ mod loop_tests {
             run.host.choices_changed();
             assert_eq!(run.step(), Some(Duration::from_secs(3)));
         }
-        assert_eq!(run.world.fake.sent().len(), 4);
+        assert_eq!(run.world.fake.sent().len(), 3);
         run.world.fake.answer(200, &page(vec![]));
         run.advance(3);
         run.step();
         assert!(!run.host.enabled());
-        assert_eq!(run.world.fake.sent().len(), 5);
+        assert_eq!(run.world.fake.sent().len(), 4);
     }
 
     #[test]
@@ -1423,6 +1314,7 @@ mod loop_tests {
     fn two_desktops_then_no_windows_on_a_headless_host() {
         let mut run = Loop::new(true);
         run.ready();
+        std::fs::remove_file(&run.host.hosting).unwrap();
         let host = run.host.clone();
         for client in ["a", "b"] {
             host.report_open("token", client.into(), true).unwrap();

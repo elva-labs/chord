@@ -445,11 +445,6 @@ struct Overheard {
     secrets: Arc<crate::secrets::Secrets>,
     /// The shell commands integrated sessions are running.
     commands: Mutex<Followed>,
-    #[cfg(all(
-        any(target_os = "macos", target_os = "windows", target_os = "linux"),
-        not(target_env = "musl")
-    ))]
-    tree_watcher: Arc<std::sync::OnceLock<crate::account_here::TreeWatcher>>,
 }
 
 /// How many shell commands of integrated sessions are followed at once. A
@@ -523,13 +518,6 @@ impl Sink for Overheard {
             watch::GIT_CHANGED => {
                 if let Some(root) = payload.as_str() {
                     self.plugins.tree_moved(root);
-                    #[cfg(all(
-                        any(target_os = "macos", target_os = "windows", target_os = "linux"),
-                        not(target_env = "musl")
-                    ))]
-                    if let Some(watcher) = self.tree_watcher.get() {
-                        watcher.tree_moved(Path::new(root));
-                    }
                 }
             }
             SESSION_IDENTIFIED => {
@@ -660,12 +648,6 @@ impl Core {
         let plugins = home
             .as_deref()
             .map(|home| crate::plugins::Plugins::new(home, Arc::clone(&sink)));
-        #[cfg(all(
-            any(target_os = "macos", target_os = "windows", target_os = "linux"),
-            not(target_env = "musl")
-        ))]
-        let tree_watcher: Arc<std::sync::OnceLock<crate::account_here::TreeWatcher>> =
-            Arc::new(std::sync::OnceLock::new());
         let secrets = home
             .as_deref()
             .map(|home| Arc::new(crate::secrets::Secrets::new(home, Arc::clone(&sink))));
@@ -679,11 +661,6 @@ impl Core {
                 plugins,
                 secrets,
                 commands: Mutex::new(HashMap::new()),
-                #[cfg(all(
-                    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-                    not(target_env = "musl")
-                ))]
-                tree_watcher: Arc::clone(&tree_watcher),
             }),
             None => sink,
         };
@@ -708,14 +685,12 @@ impl Core {
             .as_deref()
             .zip(settings.clone())
             .map(|(home, settings)| {
-                let account = crate::account_here::AccountHere::new(
+                crate::account_here::AccountHere::new(
                     home,
                     settings,
                     plugins.clone(),
                     Arc::clone(&sink),
-                );
-                let _ = tree_watcher.set(account.tree_watcher());
-                account
+                )
             });
         let mut integrated = crate::integrated::Sessions::default();
         let taken = Arc::new(crate::taken::Taken::new(home.clone()));
@@ -2505,6 +2480,7 @@ impl Core {
                     starter,
                     session_id.as_deref(),
                     true,
+                    agent,
                 );
             }
             let mut window = output(pty_id);
@@ -3637,6 +3613,7 @@ impl Core {
         let (runs, gone) = (Arc::clone(&self.runs), Arc::clone(&self.runs));
         let questions = Arc::clone(&self.questions);
         let notifications = self.integrated.notifications.clone();
+        let harness = agent.to_owned();
         let (binding, unbinding) = (self.secrets.clone(), self.secrets.clone());
         let review_account = run.policy.and_then(|_| {
             let settings = self.settings.as_ref()?.load().settings;
@@ -3663,6 +3640,7 @@ impl Core {
                         starter.as_deref(),
                         started.session_id.as_deref(),
                         false,
+                        &harness,
                     );
                 }
                 runs.lock()

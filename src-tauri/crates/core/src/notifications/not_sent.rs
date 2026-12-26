@@ -115,7 +115,8 @@ impl Host {
             return Ok(());
         };
         while let Some(one) = quiet.not_sent.first() {
-            if !self.chat_tokens.lock().unwrap().contains(&one.session)
+            if self.sharing(account.account)
+                && !self.chat_tokens.lock().unwrap().contains(&one.session)
                 && account.wants_not_sent(one)
             {
                 let not_sent = NotSent {

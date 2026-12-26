@@ -50,7 +50,7 @@ import { askedWhere, endHold, holdOn } from "$lib/sourceHold.svelte";
 import { goTo } from "$lib/workspace.svelte";
 
 /** A session sent from here, as the line says where it went. */
-export interface Sent extends Omit<Arrived, "checkout" | "undo" | "at"> {
+export interface Sent extends Omit<Arrived, "machineId" | "checkout" | "undo" | "at"> {
   /** When it went, as the overview says; null until that lists the move. */
   at: number | null;
   /** Where its work is there; none when that was not heard. */

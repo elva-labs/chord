@@ -109,8 +109,8 @@
     "claude-code": { agent: "Claude", product: "Claude Code" },
     codex: { agent: "Codex", product: "Codex" },
   };
-  const product = $derived(session?.harness ?? notice?.harness);
-  const harness = $derived(product == null ? null : (HARNESSES[product] ?? { agent: product, product }));
+  const harnessId = $derived(session?.harness ?? notice?.harness);
+  const harness = $derived(harnessId == null ? null : (HARNESSES[harnessId] ?? { agent: harnessId, product: harnessId }));
   const agent = $derived(harness?.agent ?? "the agent");
 
   let talk = $state<Talk | null>(null);
@@ -457,7 +457,7 @@
   const answerNote = $derived.by(() => {
     if (reachable) return undefined;
     if (!leaves || secretAway) return reason;
-    if (relay === "connected" && where?.state === "asleep" && where.follows === "synced")
+    if (relay === "connected" && where?.state === "asleep" && where.follows === "away")
       return `${place} is asleep. Your answer is sent when it wakes.`;
     return `${reason} Your answer waits for the connection.`;
   });

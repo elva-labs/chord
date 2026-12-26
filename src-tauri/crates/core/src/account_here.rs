@@ -387,25 +387,12 @@ pub struct OfferedPlugin {
     pub reference: Option<String>,
 }
 
-/// One project known to the account's sync state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncedProjectView {
-    pub id: String,
-    pub identity: crate::project::ProjectIdentity,
-    pub display: String,
-    pub name: String,
-    pub sync: bool,
-    pub never: Vec<String>,
-}
-
 /// The machine's sync switches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Switches {
     pub look: bool,
     pub agents_and_preferences: bool,
-    pub sessions: bool,
 }
 
 impl Default for Switches {
@@ -413,7 +400,6 @@ impl Default for Switches {
         Switches {
             look: true,
             agents_and_preferences: true,
-            sessions: true,
         }
     }
 }
@@ -485,15 +471,10 @@ pub struct Overview {
     /// Things kept here whose records are gone from the account.
     pub kept: Vec<KeptView>,
     pub offered_plugins: Vec<OfferedPlugin>,
-    pub projects: Vec<SyncedProjectView>,
-    /// The sessions of the user's other machines in projects that sync.
-    pub elsewhere: Vec<elsewhere::ElsewhereView>,
     /// This machine's sessions that went on on another machine.
     pub moved_away: Vec<afterwards::MovedAwayView>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moving: Vec<String>,
-    /// The account's Sessions storage usage, once read.
-    pub storage: Option<snapshots::StorageView>,
     pub switches: Switches,
     /// The account was signed out everywhere, and who did it, while the
     /// machine has not signed in since.
@@ -547,11 +528,8 @@ impl Overview {
             met: Vec::new(),
             kept: Vec::new(),
             offered_plugins: Vec::new(),
-            projects: Vec::new(),
-            elsewhere: Vec::new(),
             moved_away: Vec::new(),
             moving: Vec::new(),
-            storage: None,
             switches: Switches::default(),
             signed_out_everywhere: None,
             pages: signin::configured_issuer(),
@@ -622,7 +600,6 @@ pub enum SignOut {
 pub enum SyncPart {
     Look,
     AgentsAndPreferences,
-    Sessions,
 }
 
 impl From<SyncPart> for Part {
@@ -630,7 +607,6 @@ impl From<SyncPart> for Part {
         match part {
             SyncPart::Look => Part::Look,
             SyncPart::AgentsAndPreferences => Part::AgentsAndPreferences,
-            SyncPart::Sessions => Part::Sessions,
         }
     }
 }
@@ -666,29 +642,10 @@ pub struct Kept {
     pub account: Option<Map<String, Value>>,
 }
 
-/// Weak handle for forwarding filesystem-watcher events to the account
-/// service without holding it alive.
-#[derive(Clone)]
-pub(crate) struct TreeWatcher(Weak<Inner>);
-
-impl TreeWatcher {
-    pub(crate) fn tree_moved(&self, root: &Path) {
-        if let Some(inner) = self.0.upgrade() {
-            AccountHere { inner }.tree_moved(root);
-        }
-    }
-}
-
 /// The account on this machine. Clones are the same service.
 #[derive(Clone)]
 pub struct AccountHere {
     inner: Arc<Inner>,
-}
-
-impl AccountHere {
-    pub(crate) fn tree_watcher(&self) -> TreeWatcher {
-        TreeWatcher(Arc::downgrade(&self.inner))
-    }
 }
 
 struct Inner {
@@ -711,9 +668,6 @@ struct Inner {
     /// what its sessions here wait on the user for is withdrawn.
     went_elsewhere: OnceLock<WentElsewhere>,
     feed_read: Arc<FeedRead>,
-    /// Where the copies read here are laid out, when not in the system's
-    /// temporary folder.
-    copies_in: OnceLock<PathBuf>,
     moves: holding::Moves,
     /// The messages of other devices, which go along with their sessions.
     taken: OnceLock<Arc<crate::taken::Taken>>,
@@ -825,13 +779,7 @@ struct Slot {
     version: version::Version,
     /// The sessions the window holds, and when they are written.
     held: elsewhere::Held,
-    /// Work-snapshot scheduling and upload state per checkout.
-    snapshots: snapshots::Snapshots,
-    conversations_working: bool,
-    conversation_rows: Option<Vec<SessionRow>>,
-    conversation_ending: Vec<SessionRow>,
-    /// The account's Sessions storage usage, once read.
-    storage: Option<snapshots::StorageView>,
+    cleaning: bool,
     /// The answers given in this run that can be taken back, by digest.
     answered: HashMap<String, Answered>,
     /// Look again at once.
@@ -860,12 +808,6 @@ struct Slot {
     costs: continuing::Costs,
     /// This machine's sessions that went on elsewhere, as acted on.
     moves: afterwards::Moves,
-    /// The last copies of other machines' sessions the window reads.
-    copies: Vec<copies::Held>,
-    /// Which page of the window may read copies, counted up as each goes.
-    copies_page: u64,
-    /// Chord ends, so no copy is read any more.
-    copies_over: bool,
 }
 
 impl Slot {
@@ -874,8 +816,6 @@ impl Slot {
     fn set_engine(&mut self, engine: Option<Arc<Engine>>) {
         self.engine = engine;
         self.machines.devices = 0;
-        self.conversations_working = false;
-        self.moves.engine_changed();
     }
 }
 
@@ -929,7 +869,6 @@ impl AccountHere {
                 seq: Mutex::new(0),
                 went_elsewhere: OnceLock::new(),
                 taken: OnceLock::new(),
-                copies_in: OnceLock::new(),
                 moves: Default::default(),
                 last_recovery: Default::default(),
                 taking_up: Default::default(),
@@ -984,7 +923,6 @@ impl AccountHere {
         let spawned = thread::Builder::new()
             .name("account-launch".into())
             .spawn(move || {
-                inner.sweep_copies();
                 let wired = inner.wiring().map(|_| ());
                 if let Err(error) = &wired {
                     eprintln!("account: {error}");
@@ -1161,30 +1099,8 @@ impl AccountHere {
 
     /// Turns a part of what syncs on or off.
     pub fn switch(&self, part: SyncPart, on: bool) -> Result<Overview, String> {
-        // With Sessions off the account can no longer be asked who has a
-        // session that is moving.
-        let _moves = if matches!(part, SyncPart::Sessions) && !on {
-            let (guard, settled) = self.inner.settle_moves()?;
-            settled.map_err(|why| {
-                format!("A session is moving to another machine, and the move could not be taken back: {why}")
-            })?;
-            Some(guard)
-        } else {
-            None
-        };
         self.inner
             .with_engine(|engine, now| engine.switch(part.into(), on, now).map(|_| ()))
-    }
-
-    /// Turns syncing on or off for the project identified by `identity`.
-    pub fn set_project_sync(
-        &self,
-        identity: &crate::project::ProjectIdentity,
-        name: &str,
-        on: bool,
-    ) -> Result<Overview, String> {
-        self.inner
-            .with_engine(|engine, now| engine.set_project_sync(identity, name, on, now).map(|_| ()))
     }
 
     /// Answers the joining choice: `side` for the single records, and
@@ -1361,7 +1277,10 @@ impl AccountHere {
     /// holding the store. The sleep may go on either way. Before the store
     /// is first reached there is nothing under way, and nothing is done.
     pub fn sleeping(&self, within: Duration) -> bool {
-        snapshots::finish_with_snapshots(&self.inner, within, true, true)
+        self.inner
+            .wiring
+            .get()
+            .is_none_or(|w| w.store.sleeping(within))
     }
 
     /// The system woke fully, with a user at it: refreshes may start again
@@ -1373,21 +1292,18 @@ impl AccountHere {
         if let Some(runner) = self.inner.runner() {
             runner.wake();
         }
-        self.inner.resume_snapshots_on_wake();
     }
 
     /// The app is ending: a code shown for a phone is cancelled, and pending
-    /// work snapshots and any refresh under way are given what is left of
+    /// any refresh under way are given what is left of
     /// `within` to finish. Answers whether they did.
     pub fn ending(&self, within: Duration) -> bool {
         let started = Instant::now();
-        self.inner.slot().copies_over = true;
-        self.last_copies_done();
         // Before the store stops refreshes, which the cancel may need.
         self.inner
             .leave_phone(phones::PHONE_CANCEL_WAIT.min(within / 4));
         let left = within.saturating_sub(started.elapsed());
-        snapshots::finish_with_snapshots(&self.inner, left, false, false)
+        self.sleeping(left)
     }
 
     #[cfg(test)]
@@ -1763,10 +1679,6 @@ impl Inner {
             slot.labels.clear();
             slot.this_label = None;
             slot.machines = elsewhere::Machines::default();
-            slot.snapshots = snapshots::Snapshots::default();
-            slot.conversation_rows = None;
-            slot.conversation_ending.clear();
-            slot.storage = None;
             slot.answered.clear();
             slot.not_held = None;
             slot.pairs = setup::Pairs::default();
@@ -2042,11 +1954,9 @@ impl Inner {
                     inner.want_machines_if_devices_moved();
                     inner.list_machines_if_wanted();
                     inner.announce_version_if_due();
-                    inner.write_sessions_if_due();
                     inner.act_on_moves_if_due();
                     inner.recover_moves();
-                    inner.run_snapshots_if_due();
-                    inner.refresh_storage_if_moved();
+                    inner.clean_transfers();
                     let slot = inner.slot();
                     if slot.poked {
                         continue;
@@ -2068,7 +1978,7 @@ impl Inner {
             let mut slot = self.slot();
             (slot.runner.clone(), std::mem::take(&mut slot.poked))
         };
-        let mut changed = poked || self.turn_due();
+        let mut changed = poked;
         if let Some(runner) = runner {
             let status = runner.status();
             let passes = runner.passes();
@@ -2231,13 +2141,12 @@ impl Inner {
                 slot.labels.clone(),
             )
         };
-        let (loaded, no_keychain, unreadable, storage, machines_read) = {
+        let (loaded, no_keychain, unreadable, machines_read) = {
             let slot = self.slot();
             (
                 slot.loaded,
                 slot.no_keychain,
                 slot.unreadable,
-                slot.storage.clone(),
                 slot.machines.read,
             )
         };
@@ -2296,7 +2205,6 @@ impl Inner {
             .map_or_else(Switches::default, |state| Switches {
                 look: state.switches.look,
                 agents_and_preferences: state.switches.agents_and_preferences,
-                sessions: state.switches.sessions,
             });
         let style_too_large = state.as_ref().is_some_and(|state| {
             state
@@ -2336,11 +2244,8 @@ impl Inner {
             met: Vec::new(),
             kept: Vec::new(),
             offered_plugins: Vec::new(),
-            projects: Vec::new(),
-            elsewhere: Vec::new(),
             moved_away: Vec::new(),
             moving: self.held_for_move(),
-            storage,
             switches,
             signed_out_everywhere,
             pages: signin::configured_issuer(),
@@ -2401,21 +2306,7 @@ impl Inner {
                     reference: plugin.reference,
                 })
                 .collect();
-            overview.elsewhere = self.elsewhere();
             overview.moved_away = self.moved_away_views();
-            overview.projects = engine
-                .projects()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|project| SyncedProjectView {
-                    id: project.id,
-                    identity: project.identity,
-                    display: project.display,
-                    name: project.name,
-                    sync: project.sync,
-                    never: project.never,
-                })
-                .collect();
         }
         overview
     }
@@ -2546,7 +2437,6 @@ mod afterwards;
 #[path = "account_here/continuing.rs"]
 mod continuing;
 mod conversations;
-mod copies;
 #[path = "account_here/elsewhere.rs"]
 mod elsewhere;
 #[path = "account_here/export.rs"]
@@ -2572,17 +2462,13 @@ pub use continuing::{
     Level, MovedBack, MovedHere, NotCarried, PlaceView, Step, StepState, Undone, Waiting,
     WaitingRun,
 };
-pub use copies::{LastCopy, NoCopy};
-pub use elsewhere::{CopyView, ElsewhereView, SessionRow, TurnThere};
+pub use elsewhere::SessionRow;
 pub use export::{ExportProgress, ExportStage, Exported};
 pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};
 pub use phones::{PhoneStatus, PhoneView, Qr, PHONE_EVERY_MS};
 pub use setup::{
     AnswerState, AnswerView, Code, JoiningStatus, JoiningView, KeyJoin, KeyRefused, LeftOutWhy,
     NewKeyMade, PlanMachineView, RequestView, JOINING_TRIES, PAIRS_EVERY_MS,
-};
-pub use snapshots::{
-    StorageView, StoredStreamView, FILES_QUIET_MS, MIN_INTERVAL_MS, TURN_END_DELAY_MS,
 };
 
 #[cfg(test)]

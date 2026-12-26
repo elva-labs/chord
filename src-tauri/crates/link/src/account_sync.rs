@@ -10,8 +10,7 @@
 //!
 //! A record is sealed under the account's epoch keys at its place, its
 //! account, kind, id, version and schema; [`open_body`] opens one and reads
-//! its body. A `session` record's fields are read in [`session`], and which
-//! project a `project` record is of in [`project`]. A record's id is checked
+//! its body. A record’s id is checked
 //! against what it was drawn from with [`ids`]. What the other kinds of
 //! record hold, and keeping a machine's own records in sync, are the
 //! desktop's.
@@ -20,7 +19,6 @@ pub mod body;
 pub mod clock;
 pub mod ids;
 pub mod project;
-pub mod session;
 
 use std::fmt;
 

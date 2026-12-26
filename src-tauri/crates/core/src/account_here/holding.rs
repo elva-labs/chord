@@ -192,8 +192,8 @@ impl AccountHere {
     /// deleted its record, once the user confirmed that it is not there. An
     /// older version deletes the record of a session that has left it, so
     /// the account cannot tell the two apart. The messages held for the move
-    /// wait for the next start here, and the next pass writes the record
-    /// anew. A record that is there again and names this machine loses any
+    /// wait for the next start here. This machine claims the deleted home
+    /// before releasing the session. A record naming this machine loses any
     /// offer it carries, so that no other machine takes the session by it.
     /// A session that another machine is the home of is not taken this way.
     /// One on its way back to where it came from is started here likewise
@@ -203,7 +203,16 @@ impl AccountHere {
         let lock = inner.moves.session(token);
         let _guard = held(&lock);
         if inner.returns_anyway(token)? {
-            inner.slot().held.due = Some(inner.time.now());
+            return Ok(Status::Released);
+        }
+        if held_moves::read(&inner.home, token)?.is_none()
+            && self.moved_away(token).is_some_and(|v| v.deleted)
+        {
+            let engine = inner.engine_now()?;
+            engine
+                .reclaim_home(token, inner.time.now())
+                .map_err(|e| e.to_string())?;
+            inner.brought_back(token);
             return Ok(Status::Released);
         }
         let mark = held_moves::read(&inner.home, token)?
@@ -217,7 +226,6 @@ impl AccountHere {
             ),
             Claim::Changed | Claim::Unread => return Err(UNCONFIRMED.into()),
         }
-        inner.slot().held.due = Some(inner.time.now());
         Ok(Status::Released)
     }
 
@@ -461,7 +469,6 @@ impl Inner {
         row.running = false;
         let now = self.time.now();
         let identity = move_identity(&row.project)?;
-        let project = engine.project_id(&identity).map_err(|e| e.to_string())?;
         let dir = PathBuf::from(row.cwd.as_deref().unwrap_or(&row.project));
         let checkout = crate::git::workdir(&dir).unwrap_or(dir);
         let checkout = dunce::canonicalize(&checkout).unwrap_or(checkout);
@@ -479,21 +486,27 @@ impl Inner {
                     one.claim == mark.claim && one.left.is_none() && one.extra == mark.extra
                 })
         };
+        let work = crate::work_state::read(&checkout).ok_or("Could not read the checkout.")?;
+        let built = snapshots::collect(&checkout)?;
+        let work_bytes = match &built {
+            crate::work_snapshot::SnapshotOutcome::Ready(snapshot) => snapshot.sealed_size(),
+            _ => 0,
+        };
         let (stream, details) = conversations::for_move(
             self,
             engine,
             &row,
             identity,
             worktree,
-            conversation,
-            &active,
+            conversations::Upload {
+                stream: conversation,
+                work_bytes,
+                active: &active,
+            },
         )?;
         let asks =
             crate::kept_asks::carried(&crate::kept_asks::path(&self.home), &mark.conversation);
-        let work = crate::work_state::read(&checkout).ok_or("Could not read the checkout.")?;
-        let limits = self.slot().snapshots.limits;
-        let snapshot =
-            snapshots::for_move(engine, &checkout, &project, limits, now, files, &active)?;
+        let snapshot = snapshots::for_move(engine, built, now, files, &active)?;
         let queue = self.still_goes(&mark.queue)?;
         let ticket = Transfer {
             id: mark.claim.clone(),
@@ -618,12 +631,10 @@ impl Inner {
             Claim::Claimed if !release => Ok(Status::Waiting),
             Claim::Claimed => {
                 self.release(mark, carried()?)?;
-                self.forget_what_waited(&engine);
                 Ok(Status::Released)
             }
             Claim::Gone => {
                 self.release(mark, false)?;
-                self.forget_what_waited(&engine);
                 Ok(Status::Released)
             }
             Claim::DeletedBy(to) => {
@@ -678,7 +689,12 @@ impl Inner {
         let (engine, claim) = self.home_of(mark, Change::Release)?;
         let carried = match claim {
             Claim::DeletedBy(_) | Claim::Gone if !confirmed => return Ok(claim),
-            Claim::DeletedBy(_) | Claim::Gone => false,
+            Claim::DeletedBy(_) | Claim::Gone => {
+                engine
+                    .reclaim_home(&mark.token, self.time.now())
+                    .map_err(|e| e.to_string())?;
+                false
+            }
             Claim::Claimed => engine
                 .queue_carried(&mark.token, &mark.claim)
                 .map_err(|e| e.to_string())?,
@@ -719,18 +735,6 @@ impl Inner {
     fn release(&self, mark: &Mark, carried: bool) -> Result<(), String> {
         self.settle_queue(mark, carried.then_some(&mark.target))?;
         self.unmark(&mark.token)
-    }
-
-    /// Deletes the records that stayed only for a held session, or for a
-    /// claim that waited: of one archived, or of a project that stopped
-    /// syncing, meanwhile.
-    pub(super) fn forget_what_waited(&self, engine: &Engine) {
-        let now = self.time.now();
-        let _ = engine.forget_switched_off(now);
-        let mut slot = self.slot();
-        if !slot.held.forget.is_empty() {
-            slot.held.due = Some(now);
-        }
     }
 
     /// Runs `act` on each mark under its session's lock, as it stands then.

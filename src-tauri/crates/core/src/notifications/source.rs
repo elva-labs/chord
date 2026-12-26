@@ -79,6 +79,7 @@ impl Host {
         starter: Option<&str>,
         conversation: Option<&str>,
         terminal: bool,
+        harness: &str,
     ) {
         if token.is_empty()
             || !matches!(
@@ -101,6 +102,7 @@ impl Host {
         let session = Session {
             token: token.into(),
             project: project.into(),
+            harness: harness.into(),
             title: title.unwrap_or_default().into(),
             starter,
         };

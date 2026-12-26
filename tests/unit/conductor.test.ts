@@ -9833,10 +9833,7 @@ function goneOn(token: string, stage: MovedAway["stage"] = "done") {
       at: Date.now(),
       stage,
       kept: null,
-      laid: false,
-      laidThere: false,
-      offer: false,
-      why: null,
+
     },
   ];
   onTestFinished(() => {

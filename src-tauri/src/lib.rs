@@ -4144,55 +4144,6 @@ async fn account_switch(
     blocking(move || value(core.account()?.switch(part, on)?)).await
 }
 
-#[tauri::command]
-async fn account_project_sync(
-    core: State<'_, Arc<Core>>,
-    identity: chord_core::project::ProjectIdentity,
-    name: String,
-    on: bool,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.set_project_sync(&identity, &name, on)?)).await
-}
-
-#[tauri::command]
-async fn account_project_never(
-    core: State<'_, Arc<Core>>,
-    identity: chord_core::project::ProjectIdentity,
-    never: Vec<String>,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.set_project_never(&identity, &never)?)).await
-}
-
-#[tauri::command]
-async fn account_storage(
-    core: State<'_, Arc<Core>>,
-    include_streams: Option<bool>,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    let include_streams = include_streams.unwrap_or(false);
-    blocking(move || value(core.account()?.storage_view(include_streams)?)).await
-}
-
-#[tauri::command]
-async fn account_storage_retention(
-    core: State<'_, Arc<Core>>,
-    days: Option<u32>,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.set_storage_retention(days)?)).await
-}
-
-#[tauri::command]
-async fn account_storage_evict(
-    core: State<'_, Arc<Core>>,
-    older_than: u64,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.evict_storage(older_than)?)).await
-}
-
 /// The same rows, paths and run ids as subsequent sessions_held events.
 #[tauri::command]
 async fn sessions_held(
@@ -4441,53 +4392,6 @@ async fn account_sessions_gone(
     blocking(move || core.account()?.sessions_gone(tokens)).await
 }
 
-#[tauri::command]
-async fn account_elsewhere_briefing(
-    core: State<'_, Arc<Core>>,
-    token: String,
-) -> Result<String, String> {
-    let core = Arc::clone(&core);
-    blocking(move || core.account()?.elsewhere_briefing(&token)).await
-}
-
-/// The window's page now, which it hands back with each copy it asks for.
-#[tauri::command]
-async fn account_last_copy_page(core: State<'_, Arc<Core>>) -> Result<u64, String> {
-    let core = Arc::clone(&core);
-    blocking(move || Ok(core.account()?.last_copy_page())).await
-}
-
-/// Reads the last copy the account holds of another machine's session
-/// `token` under `id`, its paths mapped to `project` here, for the window's
-/// `page`. The session stays where it is.
-#[tauri::command]
-async fn account_last_copy(
-    core: State<'_, Arc<Core>>,
-    id: String,
-    token: String,
-    project: Option<PathBuf>,
-    page: u64,
-) -> Result<chord_core::account_here::LastCopy, String> {
-    let core = Arc::clone(&core);
-    blocking(move || {
-        Ok(core
-            .account()?
-            .last_copy(&id, &token, project.as_deref(), page))
-    })
-    .await
-}
-
-/// Lets go of the copy read under `id`.
-#[tauri::command]
-async fn account_last_copy_done(core: State<'_, Arc<Core>>, id: String) -> Result<(), String> {
-    let core = Arc::clone(&core);
-    blocking(move || {
-        core.account()?.last_copy_done(&id);
-        Ok(())
-    })
-    .await
-}
-
 /// The checks of another machine's session `token`, read against the
 /// project `folders` the window has open, with the work going `into` the
 /// place asked for and under the harness `account` named, when given. With
@@ -4714,17 +4618,6 @@ async fn account_stay_here(core: State<'_, Arc<Core>>, token: String) -> Result<
 async fn account_continue_forget(core: State<'_, Arc<Core>>, token: String) -> Result<(), String> {
     let core = Arc::clone(&core);
     blocking(move || core.account()?.continue_forget(&token)).await
-}
-
-/// Takes the newer work of this machine's session `token`, which went on
-/// on another machine, into its checkout, keeping what it holds first.
-#[tauri::command]
-async fn account_take_newer_work(
-    core: State<'_, Arc<Core>>,
-    token: String,
-) -> Result<chord_core::account_here::MovedAwayView, String> {
-    let core = Arc::clone(&core);
-    blocking(move || core.account()?.take_newer_work(&token)).await
 }
 
 /// Every run of continuing that waits on the user.
@@ -5923,12 +5816,8 @@ pub fn run() {
                 if let Some(remotes) = view.try_state::<Arc<Remotes>>() {
                     remotes.conduct_window_closed();
                 }
-                // The page that read the copies is gone with them.
                 if let Some(core) = view.try_state::<Arc<Core>>() {
                     core.conduct_window_closed();
-                    if let Ok(account) = core.account() {
-                        account.last_copies_done();
-                    }
                 }
             }
             // Before the first page's scripts run, so no frame is drawn yet.
@@ -5947,7 +5836,6 @@ pub fn run() {
                     core.sessions_window_closed();
                     if let Ok(account) = core.account() {
                         account.window_closed();
-                        account.last_copies_done();
                     }
                 }
             }
@@ -6112,11 +6000,6 @@ pub fn run() {
             account_machine_remove,
             account_machine_rename,
             account_switch,
-            account_project_sync,
-            account_project_never,
-            account_storage,
-            account_storage_retention,
-            account_storage_evict,
             account_sessions_here,
             sessions_held,
             sessions_held_resume,
@@ -6130,10 +6013,6 @@ pub fn run() {
             sessions_held_seen,
             sessions_held_open,
             account_sessions_gone,
-            account_elsewhere_briefing,
-            account_last_copy_page,
-            account_last_copy,
-            account_last_copy_done,
             account_continue_checks,
             account_continue,
             account_continue_cancel,
@@ -6144,7 +6023,6 @@ pub fn run() {
             account_move_back,
             account_moved_back_told,
             account_stay_here,
-            account_take_newer_work,
             account_continue_waiting,
             account_choose,
             account_approve,

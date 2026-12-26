@@ -1,0 +1,647 @@
+{
+  "format": 1,
+  "setup": "done",
+  "feed": 0,
+  "clock": "0001764316800100-0017",
+  "switches": {
+    "look": true,
+    "agentsAndPreferences": true,
+    "sessions": false
+  },
+  "records": {
+    "harness-accounts": {
+      "main": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "list": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0017",
+              "v": {}
+            }
+          }
+        },
+        "seen": {
+          "list": {}
+        },
+        "pending": [],
+        "changedAt": 1764316800000,
+        "approved": "b44ba05b8ee32bfcd042219b0a5a33fddfd281b63184a8b7c8635a43eea82cc2"
+      }
+    },
+    "hooks": {
+      "main": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "everywhere": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0018",
+              "v": true
+            }
+          }
+        },
+        "seen": {
+          "everywhere": true
+        },
+        "pending": [],
+        "changedAt": 1764316800000,
+        "approved": "bd0bab909827a2aa24c9038a1e885542dca55ccac8e08ab5031ec0dfc484c7a3"
+      }
+    },
+    "key-chords": {
+      "main": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "keys": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0008",
+              "v": {}
+            }
+          }
+        },
+        "seen": {
+          "keys": {}
+        },
+        "pending": [],
+        "changedAt": 1764316800000
+      }
+    },
+    "look": {
+      "main": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "appearance": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0000",
+              "v": "system"
+            },
+            "backgrounds": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0001",
+              "v": {}
+            },
+            "cards": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0002",
+              "v": {}
+            },
+            "interfaceFont": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0003",
+              "v": "system"
+            },
+            "look": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0004",
+              "v": "modern"
+            },
+            "palette": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0005",
+              "v": "teal"
+            },
+            "terminalFont": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0006",
+              "v": "system"
+            },
+            "userStyles": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0007",
+              "v": false
+            }
+          }
+        },
+        "seen": {
+          "appearance": "system",
+          "backgrounds": {},
+          "cards": {},
+          "interfaceFont": "system",
+          "look": "modern",
+          "palette": "teal",
+          "terminalFont": "system",
+          "userStyles": false
+        },
+        "pending": [],
+        "changedAt": 1764316800000
+      }
+    },
+    "note": {
+      "b53160d9d7994499a82f2fb1184a8329": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "brief": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-000b",
+              "v": {
+                "at": 1,
+                "text": "The storage meter"
+              }
+            },
+            "items": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-000c",
+              "v": [
+                {
+                  "at": 3,
+                  "id": 1,
+                  "text": "Full state and text"
+                }
+              ]
+            },
+            "notes": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-000d",
+              "v": [
+                {
+                  "at": 2,
+                  "id": 1,
+                  "summary": "The meter reads the size from the sync status.",
+                  "title": "Meter drawn and tested"
+                }
+              ]
+            },
+            "project": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-000e",
+              "v": "bfab5bc4101335ec332be36d2a802e87"
+            }
+          }
+        },
+        "seen": {},
+        "pending": [],
+        "changedAt": 1764316800100
+      }
+    },
+    "prefs": {
+      "main": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "agentsOn": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0009",
+              "v": true
+            },
+            "askEveryStart": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-000a",
+              "v": false
+            },
+            "autoResume": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-000b",
+              "v": false
+            },
+            "chime": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-000c",
+              "v": false
+            },
+            "compact": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-000d",
+              "v": false
+            },
+            "inactiveAfter": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-000e",
+              "v": "week"
+            },
+            "integrated": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-000f",
+              "v": []
+            },
+            "notesOn": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0010",
+              "v": true
+            },
+            "notifications": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0011",
+              "v": true
+            },
+            "ownCompactAt": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0012",
+              "v": null
+            },
+            "pastSessions": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0013",
+              "v": "forever"
+            },
+            "startedCompactAt": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0014",
+              "v": null
+            },
+            "stepTools": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0015",
+              "v": true
+            },
+            "wordWrap": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0016",
+              "v": false
+            }
+          }
+        },
+        "seen": {
+          "agentsOn": true,
+          "askEveryStart": false,
+          "autoResume": false,
+          "chime": false,
+          "compact": false,
+          "inactiveAfter": "week",
+          "integrated": [],
+          "notesOn": true,
+          "notifications": true,
+          "ownCompactAt": null,
+          "pastSessions": "forever",
+          "startedCompactAt": null,
+          "stepTools": true,
+          "wordWrap": false
+        },
+        "pending": [],
+        "changedAt": 1764316800000
+      }
+    },
+    "project": {
+      "bfab5bc4101335ec332be36d2a802e87": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "identity": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800050-0000",
+              "v": {
+                "remote": "github.com/elva-labs/chord"
+              }
+            },
+            "name": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800050-0001",
+              "v": "chord"
+            },
+            "never": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800050-0002",
+              "v": []
+            },
+            "sync": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800050-0003",
+              "v": true
+            }
+          }
+        },
+        "seen": {},
+        "pending": [],
+        "changedAt": 1764316800050
+      }
+    },
+    "session": {
+      "c4ce0815ea6edc32bf7ea2023a6556a0": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "conversation": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0000",
+              "v": "c0ffee"
+            },
+            "harness": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0001",
+              "v": "claude"
+            },
+            "harness_account": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0002",
+              "v": "personal"
+            },
+            "home": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0003",
+              "v": "AgICAgICAgICAgICAgICAg"
+            },
+            "last_turn": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0004",
+              "v": 1764316800010
+            },
+            "project": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0005",
+              "v": "bfab5bc4101335ec332be36d2a802e87"
+            },
+            "started": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0006",
+              "v": 1764316800000
+            },
+            "state": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0007",
+              "v": {
+                "at": 1764316800100,
+                "device": "AgICAgICAgICAgICAgICAg",
+                "state": "running"
+              }
+            },
+            "stream": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800050-0000",
+              "v": {
+                "head": "0000000000000000000000000000000000000000000000000000000000000000",
+                "id": "EREREREREREREREREREREQ"
+              }
+            },
+            "title": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0008",
+              "v": "Storage meter in Settings"
+            },
+            "token": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0009",
+              "v": "6f1c2a9e-1b7d-4f0e-9a51-0c3d2e4f5a6b"
+            },
+            "work": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-000a",
+              "v": "734290680101ee864bd26202456c8570"
+            }
+          }
+        },
+        "seen": {},
+        "pending": [],
+        "changedAt": 1764316800100
+      }
+    },
+    "work": {
+      "734290680101ee864bd26202456c8570": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "branch": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-000f",
+              "v": "storage-meter"
+            },
+            "changed": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0010",
+              "v": {
+                "count": 3,
+                "files": [
+                  {
+                    "mark": "changed",
+                    "path": "StorageGroup.svelte"
+                  }
+                ]
+              }
+            },
+            "device": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0011",
+              "v": "AgICAgICAgICAgICAgICAg"
+            },
+            "fetched": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0012",
+              "v": true
+            },
+            "head": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0013",
+              "v": "4c1e9a2"
+            },
+            "project": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0014",
+              "v": "bfab5bc4101335ec332be36d2a802e87"
+            },
+            "remote": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0015",
+              "v": true
+            },
+            "snapshot": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800050-0000",
+              "v": {
+                "stream": "EhISEhISEhISEhISEhISEg"
+              }
+            },
+            "unavailable": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0016",
+              "v": false
+            },
+            "unpushed": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800100-0017",
+              "v": 2
+            }
+          }
+        },
+        "seen": {},
+        "pending": [],
+        "changedAt": 1764316800100
+      }
+    },
+    "workflow": {
+      "46d980d775c5b30fb5298517007ae048": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "name": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-0019",
+              "v": "Direct"
+            },
+            "orchestrator": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-001a",
+              "v": {
+                "agent": "claude-code",
+                "model": "fable"
+              }
+            },
+            "steps": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-001b",
+              "v": [
+                {
+                  "kind": "work",
+                  "models": [],
+                  "name": "Work",
+                  "parallel": 8
+                }
+              ]
+            }
+          }
+        },
+        "seen": {
+          "name": "Direct",
+          "orchestrator": {
+            "agent": "claude-code",
+            "model": "fable"
+          },
+          "steps": [
+            {
+              "kind": "work",
+              "models": [],
+              "name": "Work",
+              "parallel": 8
+            }
+          ]
+        },
+        "pending": [],
+        "changedAt": 1764316800000,
+        "approved": "a493ba6d327679a064b352d51976df469e5cf02042d31542d1823c7c9552b54e"
+      },
+      "b5e9ab44789c786b353c1b5afb476db3": {
+        "version": 1,
+        "body": {
+          "fields": {
+            "name": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-001c",
+              "v": "Build and review"
+            },
+            "orchestrator": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-001d",
+              "v": {
+                "agent": "claude-code",
+                "model": "fable"
+              }
+            },
+            "steps": {
+              "d": "AgICAgICAgICAgICAgICAg",
+              "t": "0001764316800000-001e",
+              "v": [
+                {
+                  "kind": "work",
+                  "models": [
+                    {
+                      "agent": "claude-code",
+                      "model": "sonnet"
+                    }
+                  ],
+                  "name": "Work",
+                  "parallel": 1
+                },
+                {
+                  "backTo": "Work",
+                  "kind": "review",
+                  "limit": 3,
+                  "models": [
+                    {
+                      "agent": "claude-code",
+                      "model": "opus"
+                    }
+                  ],
+                  "name": "Review",
+                  "orchestratorAgrees": true,
+                  "reviewerApproves": true
+                }
+              ]
+            }
+          }
+        },
+        "seen": {
+          "name": "Build and review",
+          "orchestrator": {
+            "agent": "claude-code",
+            "model": "fable"
+          },
+          "steps": [
+            {
+              "kind": "work",
+              "models": [
+                {
+                  "agent": "claude-code",
+                  "model": "sonnet"
+                }
+              ],
+              "name": "Work",
+              "parallel": 1
+            },
+            {
+              "backTo": "Work",
+              "kind": "review",
+              "limit": 3,
+              "models": [
+                {
+                  "agent": "claude-code",
+                  "model": "opus"
+                }
+              ],
+              "name": "Review",
+              "orchestratorAgrees": true,
+              "reviewerApproves": true
+            }
+          ]
+        },
+        "pending": [],
+        "changedAt": 1764316800000,
+        "approved": "c83ad91f5afb06a79a7a97c7509c74c5608e1b54ceeb009e87613e077a2342ee"
+      }
+    }
+  },
+  "pendingDeleteStreams": [
+    "DAwMDAwMDAwMDAwMDAwMDA"
+  ],
+  "streamDeleteNotBefore": {
+    "DAwMDAwMDAwMDAwMDAwMDA": 1764316800500
+  },
+  "conversations": {
+    "c4ce0815ea6edc32bf7ea2023a6556a0": {
+      "source": "",
+      "stream": "CwsLCwsLCwsLCwsLCwsLCw",
+      "parts": [],
+      "bytes": 0,
+      "files": {},
+      "interrupted": false,
+      "checked_at": null,
+      "last_turn": null,
+      "was_running": false,
+      "retry_at": 0,
+      "failures": 0,
+      "asks": ""
+    }
+  },
+  "kindsRead": {
+    "kinds": [
+      "theme",
+      "style",
+      "look",
+      "key-chords",
+      "prefs",
+      "harness-accounts",
+      "plugins",
+      "hooks",
+      "agent",
+      "team",
+      "workflow",
+      "harness",
+      "project",
+      "session",
+      "note",
+      "work"
+    ],
+    "feed": 0,
+    "any_project_id": true
+  }
+}

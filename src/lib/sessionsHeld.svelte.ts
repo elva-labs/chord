@@ -1,9 +1,6 @@
 /**
- * What the window tells its core of each session it holds for another
- * device of the account that follows it, such as a phone: the account's
- * sync row, with the session's run, model, mode, whether it is unread, moved
- * into Earlier, under an inactive project, a terminal, what it waits on and for, and the effort, Codex profile and reading
- * only another device starts it again on.
+ * Each session the window holds reports its run, model, status, pending requests
+ * and the choices another device needs to resume it.
  *
  * Read marks are shared. A session another device read is marked read
  * here, unless it had a turn after the one the mark names. A session of a

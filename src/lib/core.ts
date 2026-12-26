@@ -41,7 +41,6 @@ import {
   type AccountOverview,
   type AccountPlanMachine,
   type AccountSignOut,
-  type AccountStorage,
   type AnyhowFile,
   type BrowserConsoleEntry,
   type BrowserRequest,
@@ -80,7 +79,6 @@ import {
   type IntegratedEvent,
   type IntegratedEventBody,
   type IntegratedHistory,
-  type LastCopy,
   type IntegratedImage,
   type IntegratedPoints,
   type IntegratedPreview,
@@ -93,7 +91,6 @@ import {
   type ManifestChecked,
   type ManifestHarness,
   type Media,
-  type MovedAway,
   type MovedBack,
   type MovedHere,
   type NameRequest,
@@ -707,11 +704,6 @@ const tauriCore: Core = {
     return listen<SessionsHeldChanges>("sessions_held", (event) => handler(event.payload));
   },
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
-  accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
-  // The core refuses a copy asked for by a page that has gone since.
-  accountLastCopy: async (id, token, project) =>
-    invoke<LastCopy>("account_last_copy", { id, token, project, page: await invoke<number>("account_last_copy_page") }),
-  accountLastCopyDone: (id) => invoke<void>("account_last_copy_done", { id }),
   accountContinueChecks: (token, folders, into, account, now) =>
     invoke<ContinueChecks>("account_continue_checks", { token, folders, into, account, now: now === true }),
   accountContinue: (choice, attempt) => invoke<ContinueOutcome>("account_continue", { choice, attempt }),
@@ -731,16 +723,7 @@ const tauriCore: Core = {
   sessionMoveBack: (host, token, claim) => invoke("session_move_back", { host, token, claim }),
   sessionTakeBack: (token) => invoke("session_take_back", { token }),
   sessionStartHereAnyway: (token) => invoke("session_start_here_anyway", { token }),
-  accountTakeNewerWork: (token) => invoke<MovedAway>("account_take_newer_work", { token }),
   accountContinueWaiting: () => invoke<ContinueWaitingRun[]>("account_continue_waiting"),
-  accountProjectSync: (identity, name, on) =>
-    invoke<AccountOverview>("account_project_sync", { identity, name, on }),
-  accountProjectNever: (identity, never) =>
-    invoke<AccountOverview>("account_project_never", { identity, never }),
-  accountStorage: (includeStreams = false) =>
-    invoke<AccountStorage>("account_storage", { includeStreams }),
-  accountStorageRetention: (days) => invoke<AccountStorage>("account_storage_retention", { days }),
-  accountStorageEvict: (olderThan) => invoke<AccountStorage>("account_storage_evict", { olderThan }),
   accountChoose: (side, kept) => invoke<AccountOverview>("account_choose", { side, kept }),
   accountApprove: (kind, id, digest) =>
     invoke<AccountApproved>("account_approve", { kind, id, digest }),
@@ -1511,13 +1494,6 @@ const detachedCore: Core = {
   async onSessionsHeld() {
     return () => {};
   },
-  async accountElsewhereBriefing() {
-    throw new Error("no core");
-  },
-  async accountLastCopy() {
-    throw new Error("no core");
-  },
-  async accountLastCopyDone() {},
   async accountContinueChecks() {
     throw new Error("no core");
   },
@@ -1550,26 +1526,8 @@ const detachedCore: Core = {
   async sessionMoveBack() { throw new Error("no core"); },
   async sessionTakeBack() { throw new Error("no core"); },
   async sessionStartHereAnyway() { throw new Error("no core"); },
-  async accountTakeNewerWork() {
-    throw new Error("no core");
-  },
   async accountContinueWaiting() {
     return [];
-  },
-  async accountProjectSync() {
-    throw new Error("no core");
-  },
-  async accountProjectNever() {
-    throw new Error("no core");
-  },
-  async accountStorage() {
-    throw new Error("no core");
-  },
-  async accountStorageRetention() {
-    throw new Error("no core");
-  },
-  async accountStorageEvict() {
-    throw new Error("no core");
   },
   async accountChoose() {
     throw new Error("no core");

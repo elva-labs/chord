@@ -9,7 +9,7 @@ import { drawTextSize, heard, installFakePhone, moveInsets, setConversation, set
 function list(online = true, supported = true): SessionsList {
   return { inAccount: true, relay: { state: "connected" },
     machines: [machine(STUDIO, "Studio", { phonePresentations: supported,
-      follows: online ? "held" : "synced", state: online ? "online" : "asleep" })],
+      follows: online ? "held" : "away", state: online ? "online" : "asleep" })],
     sessions: [session("ferry", "Ferry timetable", { projectName: "harbor-map", held: online })] };
 }
 const times = ["07:15", "08:40", "10:05", "11:30", "13:10", "15:00", "16:45", "18:20", "19:50"];
@@ -593,7 +593,7 @@ test("unreachable presentations distinguish the phone from the computer",async (
   const viewer = page.getByTestId("presentation-viewer");
   await expect(viewer).toContainText("This phone is offline.");
   for (const [state,reason] of [["looking","Looking for Studio"],["offline","Studio is offline"],["closed","doesn't let other machines"]] as const) {
-    await setSessions(page,{...list(false),machines:[machine(STUDIO,"Studio",{state,follows:"synced",phonePresentations:true})]});
+    await setSessions(page,{...list(false),machines:[machine(STUDIO,"Studio",{state,follows:"away",phonePresentations:true})]});
     await expect(viewer).toContainText(reason);
   }
 });
@@ -647,11 +647,11 @@ test("the dock keeps the answer and names what is away", async ({page}) => {
   await setSessions(page,{...list(false),relay:{state:"waiting"}});
   await expect(sheet).toContainText("This phone is offline.");
   for (const [state,follows,reason] of [
-    ["looking","synced","Looking for Studio"],
-    ["offline","synced","Studio is offline."],
-    ["closed","synced","doesn't let other machines"],
+    ["looking","away","Looking for Studio"],
+    ["offline","away","Studio is offline."],
+    ["closed","away","doesn't let other machines"],
     ["online","connecting","is online but isn’t answering"],
-    ["app_update","synced","This app is too old"],
+    ["app_update","away","This app is too old"],
     ["online","update","Chord on Studio is too old"],
   ] as const) {
     await setSessions(page,{...list(false),machines:[machine(STUDIO,"Studio",{state,follows,phonePresentations:true})]});

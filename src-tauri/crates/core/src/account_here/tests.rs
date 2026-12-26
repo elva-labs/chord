@@ -481,9 +481,8 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
             "newKeysWanted": null, "keyUnshown": false, "joining": null,
             "pairingBlockedUntil": null, "requests": [], "answers": [],
             "phone": null,
-            "waiting": [], "met": [], "kept": [], "offeredPlugins": [], "projects": [], "elsewhere": [], "movedAway": [],
-            "storage": null,
-            "switches": {"look": true, "agentsAndPreferences": true, "sessions": true},
+            "waiting": [], "met": [], "kept": [], "offeredPlugins": [], "movedAway": [],
+            "switches": {"look": true, "agentsAndPreferences": true},
             "signedOutEverywhere": null, "pages": "https://chord.elva.land/",
             "machinesRead": 0
         })
@@ -902,26 +901,8 @@ fn a_switch_turned_off_shows_and_a_change_waiting_that_went_answers_the_overview
         Switches {
             look: false,
             agents_and_preferences: true,
-            sessions: true,
         }
     );
-    let project_id =
-        crate::project::ProjectIdentity::new("github.com/elva-labs/chord", None).unwrap();
-    let overview = world
-        .here
-        .set_project_sync(&project_id, "chord", true)
-        .unwrap();
-    assert_eq!(overview.projects.len(), 1);
-    assert_eq!(overview.projects[0].identity, project_id);
-    assert_eq!(overview.projects[0].display, "github.com/elva-labs/chord");
-    assert_eq!(overview.projects[0].name, "chord");
-    assert!(overview.projects[0].sync);
-    let overview = world
-        .here
-        .set_project_sync(&project_id, "chord", false)
-        .unwrap();
-    assert_eq!(overview.projects.len(), 1);
-    assert!(!overview.projects[0].sync);
     let after = world.here.decline("agent", "gone", "digest").unwrap();
     assert!(after.waiting.is_empty());
     let after = world.here.approve("agent", "gone", "digest").unwrap();

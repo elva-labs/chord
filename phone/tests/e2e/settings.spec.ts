@@ -100,7 +100,7 @@ test("settings shares the list's grace during rediscovery", async ({ page }) => 
   const machines = page.getByTestId("settings-machines");
   await expect(machines).toContainText("studio online");
   list.machines[0].state = "looking";
-  list.machines[0].follows = "synced";
+  list.machines[0].follows = "away";
   await setSessions(page, list);
   await expect(machines).toContainText("studio online");
   await page.clock.fastForward(12000);

@@ -335,8 +335,7 @@ identifies a start by an outside agent without sending its folder.
 An absent starter leaves the row visible as a main session.
 
 A desktop answers from what its window holds. The window tells its core of
-every session row it holds whenever one changes, the same report the
-account's [sessions sync](sessions.md) writes from, and the core keeps the
+every session row it holds whenever one changes. The core keeps the
 sessions of the projects on this machine, leaving those of projects on other
 machines to them. With the window closed it holds none. A machine with no
 window, such as one running `chord-remote`, answers from the agents it runs,
@@ -541,9 +540,8 @@ checkout, with its login environment and SSH agent.
 
 The desktop asks for an `inventory` of the remotes of repositories the
 machine holds sessions in. It combines those with open projects and the
-account's project and session records. A project record names the remote
-and any subfolder. A session can place it on a machine and date its last
-use. Projects with no such date come last. A missing entry means Chord
+live project lists of other computers. The latest session time on each
+list dates the project’s last use. Projects with no such date come last. A missing entry means Chord
 has no record of a copy there. It does not search the disk.
 
 - `parse` reads an HTTPS or SSH address, including the scp form, or

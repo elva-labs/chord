@@ -96,11 +96,6 @@ export async function setRead(item: Listed, read: boolean) {
   }
 }
 
-const copies = $derived(new Map((chordAccount.overview.elsewhere ?? []).map(one => [JSON.stringify([one.machineId, one.token]), one])));
-export function copyOf(item: Listed) {
-  return copies.get(JSON.stringify([item.machine.machine, item.row.token]));
-}
-
 export function openListed(item: Listed, move = false) {
   const { machine, row, path } = item;
   cancelOpening();
@@ -114,12 +109,12 @@ export function openListed(item: Listed, move = false) {
       pending = item;
       return;
     }
-    if (!move && !copyOf(item) && unavailable(machine)) return;
-    const one: ElsewhereSession = copyOf(item) ?? {
+    if (!move && unavailable(machine)) return;
+    const one: ElsewhereSession = {
       token: row.token, title: row.title, project: "", harness: row.harness, conversation: row.conversation,
       harnessAccount: row.harnessAccount, started: row.started, lastTurn: row.lastTurn,
       machine: machine.name, machineId: machine.machine ?? "", turn: row.running ? "running" : "idle",
-      turnAt: null, work: null, workAt: null, worktree: null, notes: { brief: null, notes: [], items: [] },
+
     };
     elsewhere.listed = { session: one, project: path };
     showElsewhere(row.token, move ? "still" : "pick");

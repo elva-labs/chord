@@ -11,7 +11,7 @@ import { heard, installFakePhone, onIphone, setMail, setMoved, setSessions, tell
 const RELAY = "relay";
 const WORDS = "Then open a PR for it";
 const HERE = { state: "online", follows: "held" } as const;
-const AWAY = { state: "asleep", follows: "synced" } as const;
+const AWAY = { state: "asleep", follows: "away" } as const;
 
 function list(over: Parameters<typeof machine>[2] = HERE, name = "studio"): SessionsList {
   const held = over?.follows === "held";

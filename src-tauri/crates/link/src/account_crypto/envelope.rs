@@ -771,21 +771,6 @@ pub(crate) fn unpad_label(padded: &[u8]) -> Result<String, Error> {
 
 use super::wire::{NotificationContent, NOTIFICATION_PADDED_BYTES};
 
-/// Optional fields share the existing padded JSON. Older readers ignore them.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct Notice {
-    #[serde(flatten)]
-    pub content: NotificationContent,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub presentation: Option<serde_json::Value>,
-}
-
-impl Notice {
-    pub fn seal(&self, keys: &EpochKeys, account: &Id, event: &Id) -> Result<Vec<u8>, Error> {
-        seal_notification_with(&mut rng::os(), keys, account, event, self)
-    }
-}
-
 /// A fixed-size envelope bound to the creating device and opaque event id.
 pub fn seal_notification(
     keys: &EpochKeys,
@@ -793,19 +778,55 @@ pub fn seal_notification(
     event: &Id,
     body: &NotificationContent,
 ) -> Result<Vec<u8>, Error> {
-    Notice {
-        content: body.clone(),
-        presentation: None,
-    }
-    .seal(keys, account, event)
+    seal_notification_with(&mut rng::os(), keys, account, event, body)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedNotification {
+    #[serde(flatten)]
+    pub body: NotificationContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<serde_json::Value>,
+}
+pub fn seal_named(
+    keys: &EpochKeys,
+    account: &Id,
+    event: &Id,
+    body: &NamedNotification,
+) -> Result<Vec<u8>, Error> {
+    seal_named_with(&mut rng::os(), keys, account, event, body)
+}
 fn seal_notification_with(
     random: &mut impl CryptoRng,
     keys: &EpochKeys,
     account: &Id,
     event: &Id,
-    body: &Notice,
+    body: &NotificationContent,
+) -> Result<Vec<u8>, Error> {
+    seal_named_with(
+        random,
+        keys,
+        account,
+        event,
+        &NamedNotification {
+            body: body.clone(),
+            project_name: None,
+            harness: None,
+            presentation: None,
+        },
+    )
+}
+fn seal_named_with(
+    random: &mut impl CryptoRng,
+    keys: &EpochKeys,
+    account: &Id,
+    event: &Id,
+    body: &NamedNotification,
 ) -> Result<Vec<u8>, Error> {
     let mut bytes =
         Zeroizing::new(serde_json::to_vec(body).map_err(|_| Error::Malformed("notification"))?);
@@ -820,7 +841,7 @@ fn seal_notification_with(
         account,
         &Content::Notification {
             event,
-            host: &body.content.host,
+            host: &body.body.host,
         },
         &bytes,
     )
@@ -857,16 +878,15 @@ pub fn open_notification(
     host: &Id,
     sealed: &[u8],
 ) -> Result<NotificationContent, Error> {
-    Ok(open_notice(keys, account, event, host, sealed)?.content)
+    Ok(open_named(keys, account, event, host, sealed)?.body)
 }
-
-pub fn open_notice(
+pub fn open_named(
     keys: &EpochKeys,
     account: &Id,
     event: &Id,
     host: &Id,
     sealed: &[u8],
-) -> Result<Notice, Error> {
+) -> Result<NamedNotification, Error> {
     let bytes = open_content(
         keys,
         account,

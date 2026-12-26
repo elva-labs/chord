@@ -15,7 +15,7 @@ test("catching up gives way to the away notice", async ({ page }) => {
   await expect(page.getByTestId("conversation-catching-up")).toHaveCount(0);
   await page.clock.fastForward(12000);
   await expect(page.getByTestId("conversation-catching-up")).toBeVisible();
-  await setSessions(page, { ...list, machines: [machine(STUDIO, "Studio", { state: "offline", follows: "synced" })], sessions: list.sessions.map(row => ({ ...row, held: false })) });
+  await setSessions(page, { ...list, machines: [machine(STUDIO, "Studio", { state: "offline", follows: "away" })], sessions: list.sessions.map(row => ({ ...row, held: false })) });
   await expect(page.getByTestId("conversation-catching-up")).toHaveCount(0);
   await expect(page.getByTestId("conversation-stalled")).toHaveCount(0);
   await page.clock.fastForward(12000);
@@ -29,7 +29,7 @@ test("catching up gives way to the away notice", async ({ page }) => {
 
 test("short trouble is silent and prolonged discovery shares one deadline across screens", async ({ page }) => {
   const live = { inAccount: true, relay: { state: "connected" as const }, machines: [machine(STUDIO, "Studio")], sessions: [session("relay", "Relay conversation")] };
-  const lost = { ...live, machines: [machine(STUDIO, "Studio", { state: "looking", follows: "synced" })], sessions: live.sessions.map(row => ({ ...row, held: false, live: false })) };
+  const lost = { ...live, machines: [machine(STUDIO, "Studio", { state: "looking", follows: "away" })], sessions: live.sessions.map(row => ({ ...row, held: false, live: false })) };
   await page.clock.install();
   await installFakePhone(page, { sessions: live, conversations: { relay: { history: relayDone(), snapshot: relaySnapshot(false) } } });
   await page.goto("/");

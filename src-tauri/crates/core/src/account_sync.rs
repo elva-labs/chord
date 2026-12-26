@@ -25,21 +25,19 @@
 
 pub mod approval;
 pub use chord_link::account_sync::{body, clock};
-pub mod conversations;
 pub mod dialog;
 pub mod engine;
 pub mod items;
 pub mod join;
 pub mod kinds;
 pub mod moving;
-mod projects;
+
 pub mod run;
-pub mod sessions;
 pub mod state;
 
 pub use approval::{Answered, Waiting};
 pub use engine::{trusted_location, Engine, Error, Local, Pulled, Skipped, Why};
-pub use items::{Plugin, ProjectRecord};
+pub use items::Plugin;
 pub use join::{Choice, Clash, Differences, Keep, Names, Started};
 pub use run::{Runner, Status, SystemClock, Time};
 pub use state::Met;

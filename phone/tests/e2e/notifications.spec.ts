@@ -80,6 +80,7 @@ const target = {
   token: "relay",
   request: "r1",
   title: "Relay",
+  harness: "codex",
   project: "chord",
   name: "studio",
 };
@@ -119,10 +120,13 @@ for (const away of [true, false])
   test(away ? "away has no approvals" : "deleted goes back to list", async ({ page }) => {
     const sessions = mockupList();
     sessions.sessions = [];
-    if (away) Object.assign(sessions.machines[0], { follows: "synced", state: "offline" });
+    if (away) Object.assign(sessions.machines[0], { follows: "away", state: "offline" });
     await installFakePhone(page, { sessions, resolutions: [target] });
     await page.goto("/");
-    if (away) await expect(page.getByTestId("conversation-away")).toContainText("Opens when studio is back");
+    if (away) {
+      await expect(page.getByTestId("conversation-away")).toContainText("Opens when studio is back");
+      await expect(page.getByText(/^chord · .* · Codex$/)).toBeVisible();
+    }
     else await expect(page.getByTestId("notice-message")).toContainText("no longer on studio");
     await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
   });
@@ -347,7 +351,7 @@ for (const away of [false, true])
     }));
     const sessions = mockupList();
     if (away) {
-      Object.assign(sessions.machines[0], { follows: "synced", state: "asleep" });
+      Object.assign(sessions.machines[0], { follows: "away", state: "asleep" });
       for (const row of sessions.sessions) if (row.machine === STUDIO) row.held = false;
     }
     await installFakePhone(page, {

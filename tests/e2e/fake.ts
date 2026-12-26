@@ -1333,9 +1333,7 @@ export async function installFakeCore(
         met: [],
         kept: [],
         offeredPlugins: [],
-        projects: [],
-        elsewhere: [],
-        switches: { look: true, agentsAndPreferences: true, sessions: true },
+        switches: { look: true, agentsAndPreferences: true },
         signedOutEverywhere: null,
         pages: "https://chord.elva.land/",
       });
@@ -4386,9 +4384,6 @@ export async function installFakeCore(
           held.set({ ...held.overview, switches: { ...(held.overview.switches as object), [part]: on } });
           return held.overview;
         },
-        // The sessions told are kept in `__sessionsHere`; the briefing for
-        // going on from another machine's notes is `__elsewhereBriefing`,
-        // or fails with `__elsewhereBriefingFails`.
         accountSessionsHere: async (rows: unknown[]) => {
           const w = window as unknown as { __sessionsHere?: unknown[][] };
           (w.__sessionsHere ??= []).push(rows);
@@ -4446,29 +4441,6 @@ export async function installFakeCore(
         accountSessionsGone: async (tokens: string[]) => {
           const w = window as unknown as { __sessionsGone?: string[] };
           (w.__sessionsGone ??= []).push(...tokens);
-        },
-        accountElsewhereBriefing: async (token: string) => {
-          accountCalls.push(["elsewhereBriefing", token]);
-          const w = window as unknown as { __elsewhereBriefing?: string; __elsewhereBriefingFails?: string | null };
-          const fail = w.__elsewhereBriefingFails;
-          if (fail !== undefined && fail !== null) throw new Error(fail);
-          return w.__elsewhereBriefing ?? `Going on from ${token}.`;
-        },
-        // The copy the account holds of a session is what `__lastCopy` says
-        // for its token; one held back waits in `__lastCopyHeld` until the
-        // test calls it.
-        accountLastCopy: async (id: string, token: string, project: string | null) => {
-          accountCalls.push(["lastCopy", id, token, project]);
-          const w = window as unknown as {
-            __lastCopy?: Record<string, unknown>;
-            __lastCopyHold?: boolean;
-            __lastCopyHeld?: (() => void)[];
-          };
-          if (w.__lastCopyHold === true) await new Promise<void>((go) => (w.__lastCopyHeld ??= []).push(go));
-          return (w.__lastCopy?.[token] ?? { state: "none", why: "notSynced", reason: null }) as never;
-        },
-        accountLastCopyDone: async (id: string) => {
-          accountCalls.push(["lastCopyDone", id]);
         },
         accountContinueChecks: async (
           token: string,
@@ -4635,8 +4607,7 @@ export async function installFakeCore(
             heldAccount.set({
               ...heldAccount.overview,
               moving,
-              elsewhere: [...((heldAccount.overview.elsewhere ?? []) as object[]), row],
-              movedAway: [{ token: request.token, machineId: row.machineId, machine: row.machine, at: Date.now(), stage: "done", kept: null, laid: true, laidThere: false, offer: false, why: null }],
+              movedAway: [{ token: request.token, machineId: row.machineId, machine: row.machine, at: Date.now(), stage: "done", kept: null, why: null }],
             });
             return { state: "moved" };
           }
@@ -4700,7 +4671,7 @@ export async function installFakeCore(
           if (answer.outcome === "back") {
             const others = (key: string) =>
               ((heldAccount.overview[key] ?? []) as { token: string }[]).filter((one) => one.token !== token);
-            heldAccount.set({ ...heldAccount.overview, elsewhere: others("elsewhere"), movedAway: others("movedAway") });
+            heldAccount.set({ ...heldAccount.overview, movedAway: others("movedAway") });
           }
           return answer;
         },
@@ -4724,189 +4695,9 @@ export async function installFakeCore(
           });
           return { state: "released" };
         },
-        // Taking the newer work of a session that went on elsewhere
-        // answers `__takeNewerWork` for its token, or fails with
-        // `__takeNewerWorkFails`; the overview then lists the answer.
-        accountTakeNewerWork: async (token: string) => {
-          accountCalls.push(["takeNewerWork", token]);
-          const w = window as unknown as {
-            __takeNewerWork?: Record<string, Record<string, unknown>>;
-            __takeNewerWorkFails?: string | null;
-          };
-          if (w.__takeNewerWorkFails) throw new Error(w.__takeNewerWorkFails);
-          const taken = w.__takeNewerWork?.[token];
-          if (!taken) throw new Error("That session did not go on on another machine");
-          const moved = (heldAccount.overview.movedAway ?? []) as Array<{ token: string }>;
-          heldAccount.set({
-            ...heldAccount.overview,
-            movedAway: moved.map((one) => (one.token === token ? taken : one)),
-          });
-          return taken;
-        },
         accountContinueWaiting: async () => {
           return continueWaiting();
         },
-        accountProjectSync: async (
-          identity: { remote: string; subpath?: string | null },
-          name: string,
-          on: boolean,
-        ) => {
-          accountCalls.push(["projectSync", identity, name, on]);
-          const w = window as unknown as {
-            __projectSyncFails?: string | null;
-            __projectSyncDefer?: boolean;
-            __projectSyncPending?: {
-              identity: { remote: string; subpath?: string | null };
-              name: string;
-              on: boolean;
-              resolve: () => void;
-              reject: (reason: string) => void;
-            }[];
-          };
-          const apply = () => {
-            const fail = w.__projectSyncFails;
-            if (fail !== undefined && fail !== null) throw new Error(fail);
-            const held = heldAccount;
-            type SyncedProj = {
-              id: string;
-              identity: { remote: string; subpath?: string | null };
-              display?: string;
-              name: string;
-              sync: boolean;
-              never: string[];
-            };
-            const sameId = (
-              a: { remote: string; subpath?: string | null },
-              b: { remote: string; subpath?: string | null },
-            ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
-            const displayOf = (id: { remote: string; subpath?: string | null }) =>
-              id.subpath ? `${id.remote} · ${id.subpath}` : id.remote;
-            const existing = (held.overview.projects as SyncedProj[]) ?? [];
-            const has = existing.some((project) => sameId(project.identity, identity));
-            const next = has
-              ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
-              : on
-                ? [
-                    ...existing,
-                    {
-                      id: `proj-${identity.remote}-${identity.subpath ?? ""}`,
-                      identity,
-                      display: displayOf(identity),
-                      name,
-                      sync: true,
-                      never: [],
-                    },
-                  ]
-                : existing;
-            held.set({ ...held.overview, projects: next });
-            return held.overview;
-          };
-          if (w.__projectSyncDefer) {
-            return new Promise((resolve, reject) => {
-              (w.__projectSyncPending ??= []).push({
-                identity,
-                name,
-                on,
-                resolve: () => {
-                  try {
-                    resolve(apply());
-                  } catch (error) {
-                    reject(error);
-                  }
-                },
-                reject: (reason: string) => reject(new Error(reason)),
-              });
-            });
-          }
-          return apply();
-        },
-        accountProjectNever: async (
-          identity: { remote: string; subpath?: string | null },
-          never: string[],
-        ) => {
-          accountCalls.push(["projectNever", identity, never]);
-          type SyncedProj = {
-            id: string;
-            identity: { remote: string; subpath?: string | null };
-            display?: string;
-            name: string;
-            sync: boolean;
-            never: string[];
-          };
-          const sameId = (
-            a: { remote: string; subpath?: string | null },
-            b: { remote: string; subpath?: string | null },
-          ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
-          const existing = (heldAccount.overview.projects as SyncedProj[]) ?? [];
-          const next = existing.map((project) =>
-            sameId(project.identity, identity) ? { ...project, never } : project,
-          );
-          heldAccount.set({ ...heldAccount.overview, projects: next });
-          return heldAccount.overview;
-        },
-        accountStorage: async (_includeStreams?: boolean) => {
-          const current = heldAccount.overview.storage as
-            | {
-                usedBytes: number;
-                limitBytes: number;
-                retentionDays: number | null;
-                streams: { id: string; bytes: number; lastUpload: number; removedAt: number | null }[];
-              }
-            | null
-            | undefined;
-          const view = current ?? {
-            usedBytes: 0,
-            limitBytes: 1024 * 1024 * 1024,
-            retentionDays: null,
-            streams: [],
-          };
-          heldAccount.set({ ...heldAccount.overview, storage: view });
-          return view;
-        },
-        accountStorageRetention: async (days: number | null) => {
-          accountCalls.push(["storageRetention", days]);
-          const current = (heldAccount.overview.storage as {
-            usedBytes: number;
-            limitBytes: number;
-            retentionDays: number | null;
-            streams: { id: string; bytes: number; lastUpload: number; removedAt: number | null }[];
-          } | null) ?? {
-            usedBytes: 0,
-            limitBytes: 1024 * 1024 * 1024,
-            retentionDays: null,
-            streams: [],
-          };
-          const view = { ...current, retentionDays: days };
-          heldAccount.set({ ...heldAccount.overview, storage: view });
-          return view;
-        },
-        accountStorageEvict: async (olderThan: number) => {
-          accountCalls.push(["storageEvict", olderThan]);
-          const current = (heldAccount.overview.storage as {
-            usedBytes: number;
-            limitBytes: number;
-            retentionDays: number | null;
-            streams: { id: string; bytes: number; lastUpload: number; removedAt: number | null }[];
-          } | null) ?? {
-            usedBytes: 0,
-            limitBytes: 1024 * 1024 * 1024,
-            retentionDays: null,
-            streams: [],
-          };
-          const nowSec = Math.floor(Date.now() / 1000);
-          let usedBytes = 0;
-          const streams = current.streams.map((stream) => {
-            if (stream.removedAt === null && stream.lastUpload < olderThan) {
-              return { ...stream, bytes: 0, removedAt: nowSec };
-            }
-            if (stream.removedAt === null) usedBytes += stream.bytes;
-            return stream;
-          });
-          const view = { ...current, usedBytes, streams };
-          heldAccount.set({ ...heldAccount.overview, storage: view });
-          return view;
-        },
-        // The joining choice starts the sync, as the core does.
         accountChoose: async (side: string, kept: unknown[]) => {
           accountCalls.push(["choose", side, kept]);
           heldAccount.set({ ...heldAccount.overview, sync: { state: "running" } });

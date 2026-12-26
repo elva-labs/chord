@@ -11,7 +11,7 @@ use chord_link::account_api::CHORD_VERSION;
 use chord_link::account_crypto::phone_pairing;
 use chord_link::account_crypto::wire::{Id, Platform};
 use chord_link::account_devices;
-use chord_link::account_records::{Reader, Synced};
+use chord_link::account_records::Reader;
 use chord_link::account_signin::Client;
 use chord_link::connection::Carried;
 use chord_link::relay::mqtt::Carrier;
@@ -320,11 +320,6 @@ impl Records for AccountRecords {
                 false
             }
         }
-    }
-
-    /// Nothing while the records do not read.
-    fn read(&self) -> Option<Synced> {
-        self.reader.read_cached().ok().flatten()
     }
 }
 

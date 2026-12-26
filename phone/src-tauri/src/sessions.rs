@@ -1,19 +1,8 @@
 //! The sessions list: every session of the account's machines the phone can
 //! show, and where each machine stands.
 //!
-//! The account's synced records, read by
-//! [`chord_link::account_records::Reader`], name the sessions of projects
-//! that sync and the machine each lives on, and work with no network. The
-//! relay reaches each machine that is online and lets others open it: the
-//! phone opens one connection to each, asks `sessions_held`, and hears the
-//! `sessions_held` event as they change. Those rows say more: the sessions
-//! of projects that do not sync, whether a turn runs, what a session waits
-//! on, and whether it is unread there.
-//!
-//! A machine whose rows the phone holds is listed by them alone. Any other
-//! machine uses synced sessions. Saved rows supplement disconnected machines
-//! where their projects have no synced rows. Refusal and update states never
-//! restore private rows.
+//! The relay reaches each machine that is online and lets others open it: the
+//! phone follows its held sessions and remembers the last list locally.
 //!
 //! The page is given the [`List`] whole each time it changes. It holds no
 //! key and no token: the relay's standing, the machines' names and states,
@@ -28,12 +17,12 @@ mod presence;
 pub mod recovery;
 pub mod watch;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use chord_link::account_records::{Reader, Synced};
+use chord_link::account_records::Reader;
 use chord_link::account_signin::Client;
 use chord_link::relay::journal::{Event as Recorded, Journal};
 use chord_link::relay_client::{Row, Standing};
@@ -56,11 +45,8 @@ pub enum Follows {
     /// It is online, and the phone is opening a connection to it.
     Connecting,
     /// Its Chord is from before `sessions_held`, or speaks no protocol the
-    /// phone does: only synced sessions are shown.
     Update,
-    /// It is away or closed to others: synced sessions are shown, supplemented
-    /// with last-read rows only while disconnected.
-    Synced,
+    Away,
 }
 
 /// One of the account's machines, as the list shows it.
@@ -98,8 +84,6 @@ pub struct SessionView {
     pub token: String,
     /// The device of the machine it lives on.
     pub machine: String,
-    /// What the list groups it under: its folder there for a session the
-    /// machine told, its project's record for a synced one.
     pub project: String,
     pub project_name: String,
     pub title: Option<String>,
@@ -126,7 +110,7 @@ pub struct SessionView {
     /// What it waits for, in one line, where its machine says.
     #[serde(default, deserialize_with = "chord_link::wait_line::read")]
     pub waits_for: Option<WaitLine>,
-    /// The machine tells it live; false for synced and last-read rows.
+    /// The machine tells it live; false for last-read rows.
     pub held: bool,
 }
 
@@ -293,7 +277,6 @@ impl Sessions {
         label: String,
         emit: follow::Emit,
     ) {
-        let synced = follow::LastSynced::default();
         let mut remembering = recovery::Recovery::default();
         if let Some(cache) = self
             .cache
@@ -310,7 +293,6 @@ impl Sessions {
             follow::Following::start_recovering(
                 &relay,
                 Arc::clone(&records),
-                Arc::clone(&synced),
                 label.clone(),
                 Arc::clone(&emit),
                 Arc::clone(&tell),
@@ -628,97 +610,18 @@ pub enum Link {
     Update,
 }
 
-/// The list from where the relay stands, the machines it lists, what each
-/// machine's connection told, and the synced records. While no machine is
-/// listed, as offline before the account was ever listed, each machine
-/// the synced sessions name as their home is listed as offline, unnamed.
-pub fn list(
-    standing: &Standing,
-    rows: &[Row],
-    links: &HashMap<String, Link>,
-    synced: &Synced,
-) -> List {
-    let projects: BTreeMap<&str, &str> = synced
-        .projects
-        .iter()
-        .flat_map(|project| {
-            project
-                .ids
-                .iter()
-                .map(move |id| (id.as_str(), project.name.as_str()))
-        })
-        .collect();
-    let synced_of = |device: &str| -> Vec<SessionView> {
-        synced
-            .sessions
-            .iter()
-            .filter(|session| session.home.to_string() == device)
-            .filter_map(|session| {
-                let name = projects.get(session.project.as_str())?;
-                Some(SessionView {
-                    token: session.token.clone(),
-                    starter: session.starter.clone(),
-                    machine: device.to_string(),
-                    project: format!("#{}", session.project),
-                    project_name: name.to_string(),
-                    title: session.title.clone(),
-                    harness: session.harness.clone(),
-                    started: session.started,
-                    last_turn: session.last_turn,
-                    running: Some(session.running),
-                    live: false,
-                    run: None,
-                    instance: None,
-                    unread: false,
-                    earlier: false,
-                    inactive: None,
-                    terminal: false,
-                    conduct: vec![],
-                    waits: None,
-                    waits_for: None,
-                    held: false,
-                })
-            })
-            .collect()
-    };
+pub fn list(standing: &Standing, rows: &[Row], links: &HashMap<String, Link>) -> List {
     let mut machines = Vec::new();
     let mut sessions = Vec::new();
-    if rows.is_empty() {
-        let mut homes: Vec<String> = synced
-            .sessions
-            .iter()
-            .map(|session| session.home.to_string())
-            .collect();
-        homes.sort();
-        homes.dedup();
-        for home in homes {
-            sessions.extend(synced_of(&home));
-            machines.push(MachineView {
-                phone_start: false,
-                phone_presentations: false,
-                device: home,
-                name: None,
-                platform: "unknown".into(),
-                state: "offline",
-                last_seen: 0,
-                notifications: None,
-                removed: Vec::new(),
-                follows: Follows::Synced,
-            });
-        }
-    }
     for row in rows {
         let follows = match (row.state, links.get(&row.device)) {
             ("update" | "app_update", _) | ("online", Some(Link::Update)) => Follows::Update,
             ("online", Some(Link::Held(_))) => Follows::Held,
             ("online", _) => Follows::Connecting,
-            _ => Follows::Synced,
+            _ => Follows::Away,
         };
-        match (follows, links.get(&row.device)) {
-            (Follows::Held, Some(Link::Held(held))) => {
-                sessions.extend(held.iter().map(|session| told(&row.device, session)));
-            }
-            _ => sessions.extend(synced_of(&row.device)),
+        if let (Follows::Held, Some(Link::Held(held))) = (follows, links.get(&row.device)) {
+            sessions.extend(held.iter().map(|session| told(&row.device, session)));
         }
         machines.push(MachineView {
             phone_start: false,
@@ -784,8 +687,6 @@ pub fn folder_name(folder: &str) -> String {
 mod tests {
     use super::*;
     use chord_link::account_crypto::wire::Id;
-    use chord_link::account_records::Project;
-    use chord_link::account_sync::session::Session;
     use serde_json::json;
 
     fn device(n: u8) -> Id {
@@ -805,40 +706,6 @@ mod tests {
         }
     }
 
-    fn synced() -> Synced {
-        let session = |token: &str, project: &str, home: u8| Session {
-            token: token.into(),
-            project: project.into(),
-            title: Some(format!("{token} title")),
-            harness: Some("claude-code".into()),
-            harness_account: None,
-            conversation: None,
-            started: Some(1),
-            last_turn: Some(5),
-            home: device(home),
-            running: false,
-            state_at: None,
-            work: None,
-            starter: None,
-        };
-        Synced {
-            projects: vec![Project {
-                id: "p-new".into(),
-                ids: vec!["p-new".into(), "p-old".into()],
-                name: "garden".into(),
-                remote: "github.com/x/garden".into(),
-                subpath: None,
-                sync: true,
-            }],
-            sessions: vec![
-                session("s-1", "p-old", 1),
-                session("s-2", "p-new", 2),
-                session("s-3", "unknown", 2),
-            ],
-            ..Synced::default()
-        }
-    }
-
     fn held(token: &str) -> HeldRow {
         serde_json::from_value(json!({
             "token": token, "project": "/Users/me/work/chord/", "harness": "claude-code",
@@ -849,18 +716,10 @@ mod tests {
     }
 
     #[test]
-    fn starter_reaches_the_page_from_held_and_synced_rows() {
+    fn starter_reaches_the_page_from_held_rows() {
         let mut row = held("child");
         row.starter = Some("parent".into());
         assert_eq!(told("device", &row).starter.as_deref(), Some("parent"));
-        let mut records = synced();
-        records.sessions[0].starter = Some("synced-parent".into());
-        let rows = [machine(1, "studio", "offline")];
-        let listed = list(&Standing::Connected, &rows, &HashMap::new(), &records);
-        assert!(listed
-            .sessions
-            .iter()
-            .any(|s| s.starter.as_deref() == Some("synced-parent")));
         assert_eq!(
             serde_json::to_value(told("device", &row)).unwrap()["starter"],
             "parent"
@@ -871,7 +730,7 @@ mod tests {
     fn a_machine_that_told_its_sessions_is_listed_by_them_alone() {
         let rows = [machine(1, "studio", "online")];
         let links = HashMap::from([(device(1).to_string(), Link::Held(vec![held("h-1")]))]);
-        let list = list(&Standing::Connected, &rows, &links, &synced());
+        let list = list(&Standing::Connected, &rows, &links);
         assert_eq!(list.machines[0].follows, Follows::Held);
         assert_eq!(list.sessions.len(), 1);
         let session = &list.sessions[0];
@@ -883,52 +742,6 @@ mod tests {
         assert_eq!(session.waits_for, WaitLine::of("Go on?"));
         assert_eq!(list.relay, json!({ "state": "connected" }));
         assert!(list.in_account && !List::signed_out().in_account);
-    }
-
-    #[test]
-    fn a_machine_away_is_listed_by_its_synced_sessions_of_known_projects() {
-        let rows = [machine(1, "studio", "asleep"), machine(2, "nuc", "closed")];
-        let list = list(&Standing::Connected, &rows, &HashMap::new(), &synced());
-        let follows: Vec<_> = list.machines.iter().map(|m| m.follows).collect();
-        assert_eq!(follows, [Follows::Synced, Follows::Synced]);
-        let tokens: Vec<_> = list.sessions.iter().map(|s| s.token.as_str()).collect();
-        assert_eq!(tokens, ["s-1", "s-2"]);
-        assert_eq!(list.sessions[0].project, "#p-old");
-        assert_eq!(list.sessions[0].project_name, "garden");
-        assert!(!list.sessions[0].held && !list.sessions[0].live);
-    }
-
-    #[test]
-    fn a_machine_online_shows_its_synced_sessions_until_it_tells_its_own() {
-        let rows = [machine(1, "studio", "online"), machine(2, "nuc", "online")];
-        let links = HashMap::from([
-            (device(1).to_string(), Link::Connecting),
-            (device(2).to_string(), Link::Update),
-        ]);
-        let list = list(&Standing::Connected, &rows, &links, &synced());
-        let follows: Vec<_> = list.machines.iter().map(|m| m.follows).collect();
-        assert_eq!(follows, [Follows::Connecting, Follows::Update]);
-        assert_eq!(list.sessions.len(), 2);
-    }
-
-    #[test]
-    fn with_no_machine_listed_the_homes_of_the_synced_sessions_are_listed_offline() {
-        let waiting = Standing::Waiting("offline".into());
-        let list = list(&waiting, &[], &HashMap::new(), &synced());
-        let machines: Vec<_> = list
-            .machines
-            .iter()
-            .map(|m| (m.device.clone(), m.name.clone(), m.state, m.follows))
-            .collect();
-        assert_eq!(
-            machines,
-            [
-                (device(1).to_string(), None, "offline", Follows::Synced),
-                (device(2).to_string(), None, "offline", Follows::Synced),
-            ]
-        );
-        let tokens: Vec<_> = list.sessions.iter().map(|s| s.token.as_str()).collect();
-        assert_eq!(tokens, ["s-1", "s-2"]);
     }
 
     #[test]
@@ -992,7 +805,7 @@ mod tests {
     #[test]
     fn a_machine_too_old_for_the_relay_needs_an_update() {
         let rows = [machine(1, "studio", "update")];
-        let list = list(&Standing::Connected, &rows, &HashMap::new(), &synced());
+        let list = list(&Standing::Connected, &rows, &HashMap::new());
         assert_eq!(list.machines[0].follows, Follows::Update);
     }
 
@@ -1000,8 +813,7 @@ mod tests {
     fn the_page_is_told_no_key_or_token() {
         let rows = [machine(1, "studio", "online")];
         let links = HashMap::from([(device(1).to_string(), Link::Held(vec![held("h-1")]))]);
-        let told =
-            serde_json::to_value(list(&Standing::Connected, &rows, &links, &synced())).unwrap();
+        let told = serde_json::to_value(list(&Standing::Connected, &rows, &links)).unwrap();
         assert_eq!(
             told["machines"][0],
             json!({
@@ -1054,7 +866,7 @@ mod tests {
         use super::*;
         use crate::sessions::follow::tests::{following, machine, serving, FakeRelay, NoRecords};
         use crate::sessions::machine::tests::until;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         /// Following over a new fake relay each start, with the relays
         /// started so far.
@@ -1148,92 +960,6 @@ mod tests {
             sessions.foreground();
             until("it follows anew", || threads.lock().unwrap().len() == 2);
             assert_ne!(threads.lock().unwrap()[1], std::thread::current().id());
-        }
-
-        /// The records of [`synced`], which take a while to read once
-        /// `slow` is set.
-        #[derive(Default)]
-        struct SlowRecords {
-            slow: AtomicBool,
-            refreshed: AtomicUsize,
-        }
-
-        impl follow::Records for SlowRecords {
-            fn refresh(&self) -> bool {
-                self.refreshed.fetch_add(1, Ordering::SeqCst);
-                false
-            }
-            fn read(&self) -> Option<Synced> {
-                if self.slow.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                Some(synced())
-            }
-        }
-
-        type Lists = Arc<Mutex<Vec<List>>>;
-
-        /// Follows an account with one machine, asleep, and `records`.
-        fn follow_asleep(sessions: &Sessions, records: Arc<dyn follow::Records>) -> Lists {
-            let lists = Lists::default();
-            let told = Arc::clone(&lists);
-            sessions.follow_account(
-                |changed| {
-                    let relay = FakeRelay::new();
-                    *relay.changed.lock().unwrap() = Some(changed);
-                    relay.set(vec![machine(&device(1).to_string(), "asleep")]);
-                    relay
-                },
-                records,
-                "Pixel 9".into(),
-                Arc::new(move |list| told.lock().unwrap().push(list.clone())),
-            );
-            lists
-        }
-
-        #[test]
-        fn no_list_after_coming_back_drops_the_synced_sessions() {
-            let sessions = Sessions::closing_after(Duration::from_millis(1));
-            let records = Arc::new(SlowRecords::default());
-            let lists = follow_asleep(&sessions, Arc::clone(&records) as _);
-            until("the synced sessions are listed", || {
-                !sessions.list().sessions.is_empty()
-            });
-            let before = sessions.list();
-            until("the records were refreshed", || {
-                records.refreshed.load(Ordering::SeqCst) == 1
-            });
-
-            records.slow.store(true, Ordering::SeqCst);
-            sessions.background();
-            until("following closed", || sessions.following().is_none());
-            lists.lock().unwrap().clear();
-            sessions.foreground();
-            until("the records were refreshed again", || {
-                assert_eq!(sessions.list(), before);
-                records.refreshed.load(Ordering::SeqCst) == 2
-            });
-            until("the list was told", || !lists.lock().unwrap().is_empty());
-            for list in lists.lock().unwrap().iter() {
-                assert_eq!(*list, before);
-            }
-        }
-
-        #[test]
-        fn another_account_lists_nothing_of_the_one_before() {
-            let sessions = Sessions::default();
-            follow_asleep(&sessions, Arc::new(SlowRecords::default()));
-            until("the synced sessions are listed", || {
-                !sessions.list().sessions.is_empty()
-            });
-            let lists = follow_asleep(&sessions, Arc::new(NoRecords));
-            assert!(sessions.list().sessions.is_empty());
-            until("the list was told", || !lists.lock().unwrap().is_empty());
-            assert!(lists.lock().unwrap().iter().all(|l| l.sessions.is_empty()));
-
-            follow_asleep(&sessions, Arc::new(SlowRecords::default()));
-            sessions.stop();
-            assert_eq!(sessions.list(), List::signed_out());
         }
 
         #[test]

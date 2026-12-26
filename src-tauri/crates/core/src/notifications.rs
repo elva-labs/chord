@@ -1,6 +1,10 @@
 //! Host-owned waits. A wait exists even when no phone wants an event.
 //! The durable transition and its outgoing work share a transaction.
-use crate::account_crypto::{envelope::Notice, keyring::EpochKeys, wire::*};
+use crate::account_crypto::{
+    envelope::{seal_named, NamedNotification},
+    keyring::EpochKeys,
+    wire::*,
+};
 use rusqlite::{params, Connection, Result, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -30,6 +34,7 @@ struct Choices {
     finished: Option<bool>,
     text: Option<bool>,
     machines: Vec<String>,
+    #[serde(deserialize_with = "chord_link::account_inbox::folder_choices")]
     projects: BTreeMap<String, Vec<String>>,
 }
 
@@ -77,6 +82,7 @@ impl Account {
 struct Session {
     token: String,
     project: String,
+    harness: String,
     title: String,
     starter: Option<String>,
 }
@@ -127,6 +133,7 @@ impl Quiet {
 pub(crate) struct Host {
     home: std::path::PathBuf,
     pub(crate) instance: std::sync::OnceLock<String>,
+    hosting: std::path::PathBuf,
     chats: std::path::PathBuf,
     chat_tokens: Mutex<std::collections::HashSet<String>>,
     pub(crate) daemon: bool,
@@ -178,6 +185,7 @@ impl Host {
         let host = Arc::new(Self {
             home: home.to_owned(),
             instance: Default::default(),
+            hosting: crate::desktop_host::settings_path(&dir),
             chats: crate::chats::path(home),
             chat_tokens: Mutex::new(chat_tokens),
             daemon,
@@ -317,6 +325,13 @@ impl Host {
         })
     }
 
+    fn sharing(&self, account: Id) -> bool {
+        match std::fs::read(&self.hosting) {
+            Ok(bytes) => serde_json::from_slice::<crate::desktop_host::Accounts>(&bytes)
+                .is_ok_and(|book| book.get(Some(&account.to_string())).open),
+            Err(error) => self.daemon && error.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
     fn create(
         &self,
         tx: &Transaction,
@@ -325,7 +340,7 @@ impl Host {
         turn: Option<i64>,
         now: u64,
     ) -> Result<()> {
-        if Path::new(&wait.session.project) == self.chats {
+        if !self.sharing(account.account) || Path::new(&wait.session.project) == self.chats {
             return Ok(());
         }
         let Some((project, text)) = account.wants(
@@ -369,7 +384,7 @@ impl Host {
         }
         content.created = now / 1000;
         content.expires = content.created + NOTIFICATION_SECONDS;
-        self.enqueue(tx, account, id, &content, wait.presentation.clone(), now)
+        self.enqueue(tx, account, id, &content, Some(wait), now)
     }
 
     /// Seals the event `id` under the newest key and queues it.
@@ -379,7 +394,7 @@ impl Host {
         account: &Account,
         id: Id,
         content: &NotificationContent,
-        presentation: Option<serde_json::Value>,
+        wait: Option<&Wait>,
         now: u64,
     ) -> Result<()> {
         let held = self.held.lock().unwrap();
@@ -388,15 +403,25 @@ impl Host {
             None => &account.keys,
             _ => return Err(rusqlite::Error::InvalidQuery),
         };
-        let mut notice = Notice {
-            content: content.clone(),
-            presentation,
+        let session = wait.map(|w| &w.session);
+        let mut named = NamedNotification {
+            body: content.clone(),
+            presentation: wait.and_then(|w| w.presentation.clone()),
+            project_name: session.and_then(|s| {
+                Path::new(&s.project)
+                    .file_name()?
+                    .to_str()
+                    .map(|name| clean(name, 128))
+            }),
+            harness: session
+                .map(|s| clean(&s.harness, 64))
+                .filter(|s| !s.is_empty()),
         };
         // A long question needs a live read. Never truncate its choices or
         // let optional context crowd out the route to the conversation.
         for field in ["asked", "closing", "row", "presentation"] {
-            if notice.presentation.is_none()
-                || serde_json::to_vec(&notice)
+            if named.presentation.is_none()
+                || serde_json::to_vec(&named)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?
                     .len()
                     < NOTIFICATION_PADDED_BYTES
@@ -404,8 +429,8 @@ impl Host {
                 break;
             }
             if field == "presentation" {
-                notice.presentation = None;
-            } else if let Some(fields) = notice
+                named.presentation = None;
+            } else if let Some(fields) = named
                 .presentation
                 .as_mut()
                 .and_then(serde_json::Value::as_object_mut)
@@ -423,8 +448,7 @@ impl Host {
                 fields.remove(field);
             }
         }
-        let sealed = notice
-            .seal(keys, &account.account, &id)
+        let sealed = seal_named(keys, &account.account, &id, &named)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         outbox::enqueue(
             tx,

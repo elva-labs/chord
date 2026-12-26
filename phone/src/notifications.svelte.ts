@@ -25,13 +25,13 @@ export type PresentedNotice = {
 };
 export type Destination = {
   presentation?: PresentedNotice;
-  harness?: string | null;
   machine: string;
   token: string;
   request: string | null;
   name: string | null;
   title: string;
   project: string | null;
+  harness?: string | null;
 };
 export type Resolution = Destination | "expired" | "unavailable";
 

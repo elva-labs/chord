@@ -47,7 +47,7 @@ function kept(state: "waiting" | "held") {
 test("a message says when it was written, however late it goes", async () => {
   const { fake, sent } = await computer({});
   const written = Date.now();
-  fake.setSessions({ ...UP, machines: [{ ...UP.machines[0], state: "asleep", follows: "synced" }] } as SessionsList);
+  fake.setSessions({ ...UP, machines: [{ ...UP.machines[0], state: "asleep", follows: "away" }] } as SessionsList);
   void box().send(fake.phone, ID, "Open a PR", [], 0);
   await vi.advanceTimersByTimeAsync(3_600_000);
   expect(sent).toEqual([]);
@@ -240,7 +240,7 @@ test("a message removed while the history lags keeps its id through Undo and Try
     the message once it is up. */
 async function moved(there: { up: boolean; states: TakenStates; moved?: Record<string, string> }) {
   const { fake, sent } = await computer({});
-  const list = () => ({ ...UP, machines: [UP.machines[0], { ...UP.machines[0], device: "n", name: "Juniper", ...(there.up ? {} : { state: "asleep", follows: "synced" }) }] }) as SessionsList;
+  const list = () => ({ ...UP, machines: [UP.machines[0], { ...UP.machines[0], device: "n", name: "Juniper", ...(there.up ? {} : { state: "asleep", follows: "away" }) }] }) as SessionsList;
   const tell = () => fake.setSessions(list());
   tell();
   await fake.phone.conversationFollow("n", "s");

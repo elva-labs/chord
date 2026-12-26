@@ -35,7 +35,15 @@ use serde::{Deserialize, Serialize};
 
 use super::conversations::{fetch_carried, Unfetched};
 use super::streams::{fetch_stream, FetchError};
-use super::{ElsewhereView, Inner, TurnThere};
+use super::Inner;
+struct OfferView {
+    title: Option<String>,
+    machine_id: String,
+    machine: Option<String>,
+    work: Option<crate::work_state::WorkState>,
+    worktree: Option<String>,
+    snapshot: Option<crate::work_snapshot::WorkSnapshot>,
+}
 use crate::account_crypto::wire::Id;
 use crate::account_signin::Cancel;
 use crate::account_sync::moving::{Carrying, Change, Claim, Taking, Took, Transfer};
@@ -64,8 +72,6 @@ pub enum NotCarried {
     TooLarge,
     /// A commit not pushed holds a file never carried.
     HeldBack,
-    /// The account removed it for space.
-    Removed,
     /// No snapshot was taken there.
     None,
 }
@@ -78,15 +84,6 @@ pub enum NotCarried {
     tag = "kind"
 )]
 pub enum Check {
-    /// A turn runs there now: continuing runs it in two places.
-    RunningThere { since: Option<u64> },
-    /// Its machine went quiet inside a turn.
-    CutOff {
-        at: Option<u64>,
-        work_at: Option<u64>,
-    },
-    /// Files changed there after the work in the account was taken.
-    NewerThere { since: u64, work_at: Option<u64> },
     /// This machine does not have the project open.
     NoProject,
     /// The harness is not installed here, or this build has none of that
@@ -878,7 +875,7 @@ pub(super) type Costs = std::collections::HashMap<String, (String, PathBuf, Chec
 struct Read {
     checks: ContinueChecks,
     carrying: Option<Carrying>,
-    view: Option<ElsewhereView>,
+    view: Option<OfferView>,
     project: Option<PathBuf>,
     plan: Option<Plan>,
     account_dir: Option<PathBuf>,
@@ -945,35 +942,18 @@ impl Inner {
     ) -> Result<Read, String> {
         let engine = self.engine_now()?;
         let carrying = engine.carrying(token).map_err(|e| e.to_string())?;
-        let view = carrying
-            .as_ref()
-            .and_then(|one| {
-                let offer = one.offer.as_ref()?;
-                let details = offer.details.as_ref()?;
-                Some(ElsewhereView {
-                    token: token.to_string(),
-                    project: one.project.clone(),
-                    title: details.title.clone(),
-                    harness: one.harness.clone(),
-                    harness_account: one.harness_account.clone(),
-                    conversation: None,
-                    started: None,
-                    last_turn: None,
-                    machine_id: one.home.to_string(),
-                    machine: self.label_of(&one.home),
-                    turn: TurnThere::Idle,
-                    turn_at: None,
-                    work: offer.work.clone(),
-                    work_at: None,
-                    worktree: details.worktree.clone(),
-                    snapshot: offer.snapshot.clone(),
-                    snapshot_removed: false,
-                    work_since: None,
-                    notes: Default::default(),
-                    copy: None,
-                })
+        let view = carrying.as_ref().and_then(|one| {
+            let offer = one.offer.as_ref()?;
+            let details = offer.details.as_ref()?;
+            Some(OfferView {
+                machine_id: one.home.to_string(),
+                title: details.title.clone(),
+                machine: self.label_of(&one.home),
+                work: offer.work.clone(),
+                worktree: details.worktree.clone(),
+                snapshot: offer.snapshot.clone(),
             })
-            .or_else(|| self.elsewhere().into_iter().find(|one| one.token == token));
+        });
         let (Some(carrying), Some(view)) = (carrying, view) else {
             return Err("That session is not on another machine".into());
         };
@@ -982,39 +962,6 @@ impl Inner {
             .clone()
             .unwrap_or_else(|| "the other machine".into());
         let mut lines = Vec::new();
-
-        match view.turn {
-            TurnThere::Running => lines.push(line(
-                Check::RunningThere { since: view.turn_at },
-                Level::Warn,
-                format!(
-                    "Running on {there} now. Continuing here runs it in two places; what {there} does after this stays there."
-                ),
-            )),
-            TurnThere::CutOff => lines.push(line(
-                Check::CutOff {
-                    at: view.turn_at,
-                    work_at: view.snapshot.as_ref().map(|s| s.at),
-                },
-                Level::Warn,
-                format!(
-                    "{there} went to sleep or quit during a turn. What it did after the work here was taken is still there."
-                ),
-            )),
-            TurnThere::Idle => {}
-        }
-        if let Some(since) = view.work_since {
-            lines.push(line(
-                Check::NewerThere {
-                    since,
-                    work_at: view.snapshot.as_ref().map(|s| s.at),
-                },
-                Level::Warn,
-                format!(
-                    "{there} changed files after the work here was taken; those changes have not reached the account."
-                ),
-            ));
-        }
 
         let settings = self.settings.load().settings;
         let registry = self.settings.registry();
@@ -1308,7 +1255,6 @@ impl Inner {
         }
 
         let not_carried = match &view.snapshot {
-            _ if view.snapshot_removed => Some(NotCarried::Removed),
             None => Some(NotCarried::None),
             Some(snap) if snap.too_large => Some(NotCarried::TooLarge),
             Some(snap) if snap.stream.is_none() || snap.head.is_none() => {
@@ -1322,7 +1268,6 @@ impl Inner {
                 let text = match why {
                     NotCarried::TooLarge => format!("Its work is too large to carry. It goes on from the branch as the remote has it; push from {there} to bring the rest."),
                     NotCarried::HeldBack => format!("Its work holds a file never carried, so it stayed on {there}. It goes on from the branch as the remote has it."),
-                    NotCarried::Removed => "Its work is no longer in the account. It goes on from the branch as the remote has it.".to_string(),
                     NotCarried::None => "Its work has not reached the account. It goes on from the branch as the remote has it.".to_string(),
                 };
                 lines.push(line(Check::WorkNotCarried { why }, Level::Warn, text));
@@ -1524,7 +1469,6 @@ impl Inner {
                     && stream.as_ref() == Some(&offer.stream)
                     && view.snapshot == offer.snapshot
                     && view.work == offer.work
-                    && !view.snapshot_removed
             });
             if !stands {
                 return Err(CHANGED.into());
@@ -1962,11 +1906,6 @@ impl Inner {
         match self.write_waits(&slot.waits) {
             Ok(()) => {
                 drop(slot);
-                // Its record stayed while the run waited, also where the
-                // session was archived or its project stopped syncing.
-                if let Ok(engine) = self.engine_now() {
-                    self.forget_what_waited(&engine);
-                }
                 Ok(())
             }
             Err(error) => {
@@ -2081,18 +2020,6 @@ impl Inner {
         (harness, placed): &(String, Placed),
     ) -> Result<(), String> {
         self.brought_back(token);
-        if unsure.continued.transfer.is_none() {
-            let asks = self
-                .engine_now()
-                .ok()
-                .and_then(|engine| engine.carried_asks(token).ok())
-                .unwrap_or_default();
-            let _ = crate::kept_asks::take_in(
-                &crate::kept_asks::path(&self.home),
-                &placed.session,
-                &asks,
-            );
-        }
         if let Some(runner) = self.slot().runner.as_ref() {
             runner.wake();
         }
@@ -2729,11 +2656,11 @@ fn read_waits(path: &Path) -> Waits {
 /// Why a claim that no longer matches the record was not made.
 const CHANGED: &str = "The session changed during the move. Try again.";
 
-/// Why a claim waits whose session does not sync here.
-const UNREAD: &str = "Whether this machine is the session’s home cannot be read while its sessions or its project do not sync here. Turn syncing on again, then claim it again.";
+/// Why a claim waits for the account.
+const UNREAD: &str = "Chord could not confirm which machine holds this session. Try again.";
 
-/// Why a session going back waits that does not sync here.
-const UNREAD_BACK: &str = "Where the session is cannot be read while its sessions or its project do not sync here. Turn syncing on again.";
+/// Why a return waits for the account.
+const UNREAD_BACK: &str = "Chord could not confirm which machine holds this session.";
 
 /// A claim's answer, as an error when it says nothing of who the home is:
 /// an earlier claim may have reached the account, so nothing is undone.
@@ -2862,7 +2789,7 @@ impl Run<'_> {
     fn go(
         mut self,
         carrying: Carrying,
-        view: ElsewhereView,
+        view: OfferView,
         project: PathBuf,
         plan: Plan,
     ) -> Result<ContinueOutcome, String> {
@@ -2968,7 +2895,7 @@ impl Run<'_> {
     fn steps(
         &mut self,
         carrying: &Carrying,
-        view: &ElsewhereView,
+        view: &OfferView,
         project: &Path,
         plan: &Plan,
         step: &mut Step,
@@ -3033,16 +2960,12 @@ impl Run<'_> {
         self.tell(Step::Commits, StepState::Started, None, None);
         let work_state = view.work.clone().unwrap_or_default();
         let repo = crate::git::workdir(project).map_err(Stop::Failed)?;
-        let snapshot = view
-            .snapshot
-            .as_ref()
-            .filter(|_| !view.snapshot_removed)
-            .and_then(|snap| {
-                Some((
-                    snap.stream.as_deref()?.parse::<Id>().ok()?,
-                    snap.head.clone()?,
-                ))
-            });
+        let snapshot = view.snapshot.as_ref().and_then(|snap| {
+            Some((
+                snap.stream.as_deref()?.parse::<Id>().ok()?,
+                snap.head.clone()?,
+            ))
+        });
         let (work, not_carried) = match snapshot {
             Some((snap_stream, head)) => {
                 let archives = self.fetch(
@@ -3092,14 +3015,10 @@ impl Run<'_> {
                     ),
                     other => Stop::Failed(other.to_string()),
                 })?;
-                let why = if view.snapshot_removed {
-                    NotCarried::Removed
-                } else {
-                    match &view.snapshot {
-                        None => NotCarried::None,
-                        Some(snap) if snap.too_large => NotCarried::TooLarge,
-                        Some(_) => NotCarried::HeldBack,
-                    }
+                let why = match &view.snapshot {
+                    None => NotCarried::None,
+                    Some(snap) if snap.too_large => NotCarried::TooLarge,
+                    Some(_) => NotCarried::HeldBack,
                 };
                 (work, Some(why))
             }
@@ -3183,8 +3102,6 @@ impl Run<'_> {
                 head: work.head.clone(),
                 tree,
                 staged,
-                stream: snapshot.and_then(|s| s.stream.clone()),
-                stream_head: snapshot.and_then(|s| s.head.clone()),
                 at: snapshot.map(|s| s.at),
             });
         let continued = Continued {

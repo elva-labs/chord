@@ -244,9 +244,9 @@ test("a machine closed to others says how to open it, and one too old what to up
     inAccount: true,
     relay: { state: "connected" },
     machines: [
-      machine(STUDIO, "studio", { state: "closed", follows: "synced" }),
-      machine(LAB, "lab", { follows: "update" }),
-      machine(NUC, "nuc", { state: "offline", follows: "synced" }),
+      machine(STUDIO, "studio", { state: "closed", follows: "away" }),
+      machine(LAB, "lab", { state: "update", follows: "update" }),
+      machine(NUC, "nuc", { state: "offline", follows: "away" }),
     ],
     sessions: [
       session("a", "Synced work", { held: false, live: false, project: "#p1" }),
@@ -264,11 +264,20 @@ test("a machine closed to others says how to open it, and one too old what to up
   await expect(project(page, "demo").getByTestId("away-card")).toContainText(
     "Chord on lab is too old to tell its sessions to this phone.",
   );
-  // A machine away with no synced session of its own has its card under
+  // A machine away with no saved rows has its card under
   // its name.
   const offline = page.getByTestId("away-card").filter({ hasText: "nuc is offline" });
   await expect(offline).toBeVisible();
   await expect(rowNamed(page, "Synced work")).toHaveCSS("opacity", "0.62");
+});
+
+test("a phone needing an update shows the last rows with the reason", async ({ page }) => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "studio", { state: "app_update", follows: "update" })];
+  list.sessions = [session("a", "Saved work", { held: false, live: false })];
+  await open(page, list);
+  await expect(rowNamed(page, "Saved work")).toHaveCSS("opacity", "0.62");
+  await expect(page.getByTestId("away-card")).toContainText("This app is too old for Chord on studio.");
 });
 
 test("with the relay out of reach one line says so in place of each machine's", { tag: "@state" }, async ({ page }) => {
@@ -441,7 +450,7 @@ test("a row says its status to a screen reader, which can open its menu without 
 
 test("an unheard computer is looking and then offline", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
-  list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "synced" })];
+  list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "away" })];
   list.sessions = [];
   await open(page, list);
   await expect(page.getByTestId("away-card")).toHaveCount(0);
@@ -466,7 +475,7 @@ for (const resume of ["visibility", "unlock"]) {
       document.dispatchEvent(new Event("visibilitychange"));
     }, value);
     if (resume === "visibility") await visibility("hidden");
-    await setSessions(page, { ...list, machines: [machine(STUDIO, "studio", { state: "offline", follows: "synced" })], relay: { state: "waiting" }, sessions: [] });
+    await setSessions(page, { ...list, machines: [machine(STUDIO, "studio", { state: "offline", follows: "away" })], relay: { state: "waiting" }, sessions: [] });
     if (resume === "unlock") await tellGate(page, { state: "locked", ask: false });
     await page.clock.fastForward(60000);
     if (resume === "visibility") await visibility("visible");
@@ -482,7 +491,7 @@ for (const resume of ["visibility", "unlock"]) {
 
 test("cold discovery keeps nested rows and chips quiet", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
-  list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "synced" })];
+  list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "away" })];
   list.sessions = [session("one", "Parent", { held: false }), session("two", "Nested", { starter: "one", held: false })];
   await open(page, list);
   await page.getByTestId("sub-sessions-fold").click();
@@ -515,7 +524,7 @@ test("an empty list and an empty search stay put through a drop", { tag: "@state
   await setSessions(page, { ...list, machines: [], relay: { state: "waiting" } });
   await expect(empty).toContainText("No sessions yet");
   await page.getByTestId("sessions-search").fill("missing");
-  await setSessions(page, { ...list, machines: [machine(STUDIO, "studio", { state: "looking", follows: "synced" })] });
+  await setSessions(page, { ...list, machines: [machine(STUDIO, "studio", { state: "looking", follows: "away" })] });
   await expect(empty).toHaveText("No session or project holds that.");
   await expect(page.getByTestId("sessions-loading")).toHaveCount(0);
 });
@@ -523,7 +532,7 @@ test("an empty list and an empty search stay put through a drop", { tag: "@state
 test("a search during first discovery shows its empty result", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   list.sessions = [];
-  list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "synced" })];
+  list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "away" })];
   await open(page, list);
   await expect(page.getByTestId("sessions-loading")).toBeVisible();
   await page.getByTestId("sessions-search").fill("missing");
@@ -535,7 +544,7 @@ test("an offline card and dimmed row survive unlock", { tag: "@state" }, async (
   list.machines = [machine(STUDIO, "studio")];
   list.sessions = [session("one", "Saved")];
   await open(page, list);
-  await setSessions(page, { ...list, machines: [machine(STUDIO, "studio", { state: "offline", follows: "synced" })], sessions: [session("one", "Saved", { held: false })] });
+  await setSessions(page, { ...list, machines: [machine(STUDIO, "studio", { state: "offline", follows: "away" })], sessions: [session("one", "Saved", { held: false })] });
   await page.clock.fastForward(12000);
   const card = page.getByTestId("away-card");
   await expect(card).toContainText("studio is offline");
@@ -572,7 +581,7 @@ test("an online computer with two projects gets one quiet retry line after grace
 
 test("project folds survive news, search and restart and keep the away card reachable", async ({ page }) => {
   const list = mockupList();
-  list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "synced" })];
+  list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "away" })];
   list.sessions = ["recipes", "website"].map(name => session(name, name + " work", {
     project: "/" + name, projectName: name, held: false, live: false,
   }));
@@ -661,7 +670,7 @@ for (const scheme of ["light", "dark"] as const) {
 for (const scheme of ["light", "dark"] as const) {
   test("sleeping card has a small visible retry and a full target " + scheme, async ({page}) => {
     const list = mockupList();
-    list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "synced" })];
+    list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "away" })];
     list.sessions = ["recent", "older", "oldest"].map((name, i) => session(name, name, {
       project: "/" + name, projectName: name, held: false, live: false,
       lastTurn: NOW - i * 10 * 86400000, started: NOW - i * 10 * 86400000,

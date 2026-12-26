@@ -3,9 +3,7 @@
    * A session of this machine that went on on another machine, in its
    * conversation's place: its conversation as it was read when it left,
    * under a strip that says where and when it went on and offers to move
-   * it here, and taking the newer work when the core did not take it
-   * by itself. One whose record was deleted there cannot be moved: it is
-   * started here once the user confirms it. Nothing runs behind it, and its
+   * it here. A deleted session can be reclaimed after confirmation. Its
    * composer is off.
    */
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
@@ -24,10 +22,9 @@
     startHereAnyway,
     stripTip,
     stripTitle,
-    takeNewerWork,
   } from "$lib/movedAway.svelte";
   import { machineName } from "$lib/elsewhere.svelte";
-  import { canMoveHere } from "$lib/lastCopy.svelte";
+  import { canMoveHere } from "$lib/elsewhere.svelte";
   import { thereOf } from "$lib/sending.svelte";
   import { leftToStart, wake, type Session } from "$lib/sessions.svelte";
 
@@ -41,7 +38,6 @@
   /** The account's row of it on the other machine, which a move needs. */
   let there = $derived(thereOf(moved.token));
   let bringable = $derived(there !== null && canMoveHere(there));
-  let taking = $derived(movedAway.taking === moved.token);
   let failed = $derived(movedAway.failed[moved.token] ?? null);
   let starting = $derived(movedAway.starting === moved.token);
   let confirming = $state(false);
@@ -84,11 +80,6 @@
         /></span
       >
       <span class="sp"></span>
-      {#if moved.offer}
-        <button class="btn" onclick={() => void takeNewerWork(moved.token)} disabled={taking} data-testid="moved-take"
-          >{taking ? "Taking the newer work…" : "Take the newer work"}</button
-        >
-      {/if}
       {#if moved.deleted}
         <button
           class="btn"
@@ -104,8 +95,8 @@
           title={bringable
             ? undefined
             : there === null
-              ? "The account does not list it on another machine just now."
-              : `Your account has no copy that reads here. It can move once ${machineName(there)} is back.`}
+              ? "The session’s machine is unavailable."
+              : `It can move once ${machineName(there)} is back.`}
           data-testid="moved-bring-back">Move here</button
         >
       {/if}

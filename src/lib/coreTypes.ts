@@ -3443,35 +3443,6 @@ export interface AccountOfferedPlugin {
     commit. */
 export type WorkMark = "added" | "changed" | "removed" | "staged";
 
-/** How the work in a checkout of another machine stands, as its `work`
-    record says. */
-export interface WorkState {
-  branch: string | null;
-  head: string | null;
-  /** The last commit of the branch's upstream as that machine knows it;
-      null when the branch has none. */
-  upstream: string | null;
-  /** The repository there has a remote. */
-  remote: boolean;
-  /** It has a remote-tracking branch: some remote was fetched from. */
-  fetched: boolean;
-  /** Git failed to say how the files or the commits stand there. */
-  unavailable: boolean;
-  /** How many commits no remote branch has, at most 999; none are
-      counted without a remote. */
-  unpushed: number;
-  /** How many files differ from the commit, and the first of them. */
-  changed: { count: number; files: { path: string; mark: WorkMark }[] };
-}
-
-/** A session's brief, listed notes and open items, as they reached the
-    account; times in seconds. */
-export interface ElsewhereNotes {
-  brief: { text: string; at: number } | null;
-  notes: { id: number; title: string; summary: string; at: number }[];
-  items: { id: number; text: string; at: number }[];
-}
-
 /** Why a file was held back from a work snapshot. */
 export type LeftOutReason =
   | "neverCarry"
@@ -3524,45 +3495,9 @@ export interface TakenWork {
   leftOutMore: number;
 }
 
-/** What the account holds for a checkout's work snapshot. */
-export interface WorkSnapshot {
-  stream?: string | null;
-  head?: string | null;
-  /** When the snapshot was taken, in milliseconds. */
-  at: number;
-  /** Ciphertext size in bytes, or compressed bundle size when `tooLarge`. */
-  size: number;
-  /** True when unpushed commits and changed tracked files alone exceeded 64 MiB. */
-  tooLarge: boolean;
-  /** Named files held back from the snapshot. */
-  leftOut: LeftOutFile[];
-  /** Count of additional held-back files beyond `leftOut`. */
-  leftOutMore: number;
-}
-
-/** One cloud copy (conversation or work snapshot) counted toward storage. */
-export interface StoredStream {
-  id: string;
-  bytes: number;
-  /** Seconds since the Unix epoch when it was last uploaded. */
-  lastUpload: number;
-  /** Seconds since the Unix epoch when it was removed, or null while held. */
-  removedAt: number | null;
-}
-
-/** The account's Sessions storage usage, limits, retention and stream list. */
-export interface AccountStorage {
-  usedBytes: number;
-  limitBytes: number;
-  retentionDays: number | null;
-  streams: StoredStream[];
-}
-
-/** A session of another of the user's machines, in a project that syncs. */
 export interface ElsewhereSession {
   conversation?: string | null;
   token: string;
-  /** The `project` record id, which `AccountSyncedProject.id` matches. */
   project: string;
   title: string | null;
   /** The harness, by its id. */
@@ -3574,61 +3509,9 @@ export interface ElsewhereSession {
   machineId: string;
   /** The machine's name, once the machines were listed. */
   machine: string | null;
-  /** How its turn stands there: running now, cut off mid-turn when the
-      machine went quiet inside a turn, or idle. */
   turn: "running" | "cutOff" | "idle";
-  /** When the turn was said to start or end, and for a turn cut off
-      when its machine was last seen, in milliseconds. */
-  turnAt: number | null;
-  work: WorkState | null;
-  /** When the work was read there, in milliseconds. */
-  workAt: number | null;
-  /** The worktree's path from the project root; null for the project
-      folder. */
-  worktree: string | null;
-  /** What the account holds for this checkout's work snapshot, if any. */
-  snapshot?: WorkSnapshot | null;
-  /** True when the snapshot's stream was removed from the account. */
-  snapshotRemoved?: boolean;
-  /** When the home machine first saw file changes after the snapshot was
-      taken, in milliseconds. */
-  workSince?: number | null;
-  notes: ElsewhereNotes;
-  /** The copy of its conversation the account holds, none where it never
-      reached the account. */
-  copy?: ConversationCopy | null;
 }
 
-/** The copy the account holds of a conversation. */
-export interface ConversationCopy {
-  /** Changes with each newer copy. */
-  head: string;
-  /** When its machine published it, in milliseconds. */
-  at: number;
-}
-
-/** Why a session has no copy to read: its conversation never reached the
-    account, the account no longer holds it, what it holds is not whole, a
-    newer Chord or agent wrote it, its agent cannot read it here, the
-    account could not be asked, reading it was given up, or it could not be
-    laid out here. */
-export type NoCopy = "notSynced" | "removed" | "damaged" | "newer" | "changing" | "agent" | "unreached" | "cancelled" | "failed";
-
-/** The last copy of another machine's session: whose history it reads as,
-    the head it is and when it was published where that is known, or why
-    there is none to read. */
-export type LastCopy =
-  | {
-      state: "here";
-      agent: HarnessId;
-      project: string;
-      cwd: string;
-      session: string;
-      configDir: string;
-      head: string;
-      at: number | null;
-    }
-  | { state: "none"; why: NoCopy; reason: string | null };
 
 /** Where continued work goes: this checkout, or a new worktree named for
     the branch. */
@@ -3675,7 +3558,7 @@ export type ContinueCheck =
   | { kind: "recordUnreadable"; path: string };
 
 /** Why the session's work is not in the account to carry. */
-export type ContinueNotCarried = "tooLarge" | "heldBack" | "removed" | "none";
+export type ContinueNotCarried = "tooLarge" | "heldBack" | "none";
 
 /** A check, how much it weighs and what the card says of it: `info`
     says what continuing does, `warn` lets it go ahead ("Continue
@@ -3920,9 +3803,7 @@ export type ContinueOutcome =
       `accountContinueClaim` or `accountContinueUndo`. */
   | ({ outcome: "unsure" } & ContinueWaiting);
 
-/** One session this window holds, as the core is told of it so it can
-    write the sessions of projects that sync to the account. */
-export interface SessionSyncRow {
+export interface HeldSessionFields {
   token: string;
   project: string;
   title: string | null;
@@ -3937,9 +3818,7 @@ export interface SessionSyncRow {
   starter?: string | null;
 }
 
-/** A session the window holds, as it tells the core: what the account's
-    sync writes, and what another device that follows it is told. */
-export interface SessionHereRow extends SessionSyncRow {
+export interface SessionHereRow extends HeldSessionFields {
   lastLine?: string | null;
   detached?: boolean;
   seenTurn?: number;
@@ -3989,18 +3868,8 @@ export interface SessionsHeldChanges {
   host?: string;
 }
 
-/** A project known to the account's sync state. */
-export interface AccountSyncedProject {
-  id: string;
-  identity: ProjectIdentity;
-  display?: string;
-  name: string;
-  sync: boolean;
-  never: string[];
-}
-
 /** The parts of what syncs, each with its switch. */
-export type AccountSyncPart = "look" | "agentsAndPreferences" | "sessions";
+export type AccountSyncPart = "look" | "agentsAndPreferences";
 
 /** Where a pairing this machine started stands. `joining` took the code
     and opened the sealed key, and this machine is registering; `failed`
@@ -4168,15 +4037,10 @@ export interface AccountOverview {
   met: AccountMet[];
   kept: AccountKeptCopy[];
   offeredPlugins: AccountOfferedPlugin[];
-  projects: AccountSyncedProject[];
-  /** The sessions of the user's other machines in projects that sync. */
-  elsewhere: ElsewhereSession[];
   /** This machine's sessions that went on on another machine. */
   moving?: string[];
   movedAway?: MovedAway[];
-  /** The account's Sessions storage usage, once read. */
-  storage?: AccountStorage | null;
-  switches: { look: boolean; agentsAndPreferences: boolean; sessions: boolean };
+  switches: { look: boolean; agentsAndPreferences: boolean };
   /** The account was signed out everywhere, and from where, while this
       machine has not signed in since. */
   signedOutEverywhere: "thisMachine" | "anotherMachine" | null;
@@ -4190,9 +4054,8 @@ export interface AccountOverview {
 }
 
 /** How far the core has gone acting on a session that went on on another
-    machine: a turn of it still runs here, its checkout is being kept, the
-    newer work is being laid in, or it is done. */
-export type MoveStage = "turn" | "keeping" | "laying" | "done";
+    machine: a turn of it still runs here, its checkout is being kept, or it is done. */
+export type MoveStage = "turn" | "keeping" | "done";
 
 /** A session of this machine that went on on another machine. */
 export interface MovedAway {
@@ -4205,14 +4068,7 @@ export interface MovedAway {
   stage: MoveStage;
   /** The branch this checkout's own work was kept on. */
   kept: string | null;
-  /** The newer work was laid into this checkout. */
-  laid: boolean;
-  /** What was laid is work the new home published after the move; else it
-      is what that machine took from here. */
-  laidThere: boolean;
-  /** Taking the newer work is offered, and why in plain words. */
-  offer: boolean;
-  why: string | null;
+  why?: string | null;
   /** That machine deleted the session's record, so it can only be started
       here again on the user's word. An older core leaves it out. */
   deleted?: boolean;
@@ -4248,10 +4104,7 @@ export const SIGNED_OUT: AccountOverview = {
   met: [],
   kept: [],
   offeredPlugins: [],
-  projects: [],
-  elsewhere: [],
-  storage: null,
-  switches: { look: true, agentsAndPreferences: true, sessions: true },
+  switches: { look: true, agentsAndPreferences: true },
   signedOutEverywhere: null,
   pages: ACCOUNT_PAGES,
 };
@@ -5407,20 +5260,8 @@ export interface Core {
       control character, and a machine no longer in the account. */
   accountMachineRename(name: string, id?: string): Promise<AccountMachine[] | null>;
   accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
-  accountProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<AccountOverview>;
-  accountProjectNever?(identity: ProjectIdentity, never: string[]): Promise<AccountOverview>;
-  /** Reads the account's Sessions storage usage, limits, retention and (when
-      `includeStreams` is true) the full stream list. */
-  accountStorage?(includeStreams?: boolean): Promise<AccountStorage>;
-  /** Sets how many days cloud copies are kept, or null for until space runs out. */
-  accountStorageRetention?(days: number | null): Promise<AccountStorage>;
-  /** Removes cloud copies last uploaded before `olderThan` (seconds since epoch). */
-  accountStorageEvict?(olderThan: number): Promise<AccountStorage>;
-  /** Tells the core the sessions this window holds; it writes those of
-      projects that sync, with their notes and work, to the account. */
   accountSessionsHere(rows: SessionHereRow[], projects: HeldProject[]): Promise<void>;
-  /** Tells the core the sessions `tokens` were archived or pruned off the
-      list; their records leave the account. */
+  /** Tells the core the sessions `tokens` were archived or pruned off the list. */
   accountSessionsGone(tokens: string[]): Promise<void>;
   /** The rows held by the machine, including the run each window follows. */
   sessionsHeld(host: string): Promise<{ rows: SessionHereRow[] }>;
@@ -5435,16 +5276,6 @@ export interface Core {
   onSessionsHeldRead(handler: (event: SessionsHeldRead) => void): Promise<() => void>;
   /** Hears the sessions a machine holds change, this one or another. */
   onSessionsHeld(handler: (event: SessionsHeldChanges) => void): Promise<() => void>;
-  /** The briefing a fresh session goes on from for another machine's
-      session, from its notes as they reached the account. */
-  accountElsewhereBriefing(token: string): Promise<string>;
-  /** Reads the last copy the account holds of another machine's session
-      `token`, its paths mapped to `project` here, and keeps it to be read
-      as any history under `id` until `accountLastCopyDone`. The session
-      stays where it is. */
-  accountLastCopy(id: string, token: string, project: string | null): Promise<LastCopy>;
-  /** Lets go of the copy read under `id`, or stops reading it. */
-  accountLastCopyDone(id: string): Promise<void>;
   /** The checks of another machine's session, read against the project
       `folders` the window has open, with the work going `into` the
       place asked for and under the harness `account` named, when given;
@@ -5500,10 +5331,6 @@ export interface Core {
       deleted its record, or was going back to one when this machine was
       signed out, once the user confirmed that it is not there. */
   sessionStartHereAnyway(token: string): Promise<{ state: "released" }>;
-  /** Takes the newer work of this machine's session `token`, which went
-      on on another machine, into its checkout, keeping what it holds
-      first. */
-  accountTakeNewerWork(token: string): Promise<MovedAway>;
   /** Every run of continuing that waits on the user, whatever the account
       says of its session now. */
   accountContinueWaiting(): Promise<ContinueWaitingRun[]>;
