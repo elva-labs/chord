@@ -182,6 +182,11 @@ describe("a message the user typed", () => {
     expect(drawn("    indented prose here")).toBeNull();
   });
 
+  it("keeps an indented line under a quoted item, with its spaces", () => {
+    const html = drawn("> - a\n>     b\n> - c");
+    expect(found(html, "li .item").map((item) => item.innerHTML.replace(/<br>/g, "\n").replace(/<[^>]+>/g, ""))).toEqual(["a\n  b", "c"]);
+  });
+
   it("keeps every blank line the user typed", () => {
     expect(found(drawn("**a**\n\n\n\nb"), "p + .gap + .gap + .gap + p")).toHaveLength(1);
     expect(found(drawn("**a**\n\nb"), ".gap")).toHaveLength(1);
