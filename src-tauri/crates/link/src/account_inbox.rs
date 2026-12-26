@@ -456,11 +456,16 @@ impl Cache {
                             && p["id"].is_string()
                     });
                     let hidden = choices.text == Some(false);
+                    let private = hidden
+                        && matches!(
+                            b.kind,
+                            NotificationKind::Question | NotificationKind::Finished
+                        );
                     out.details = Some(serde_json::json!({
-                        "kind": b.kind, "title": b.title, "text": b.text.filter(|_| !hidden),
+                        "kind": b.kind, "title": (!private).then_some(&b.title), "text": b.text.filter(|_| !hidden),
                         "about": presentation.as_ref().filter(|_| !hidden).map(|p| &p["about"]),
                         "hidden": hidden,
-                        "harness": harness, "name": name, "project": project, "remaining": expires-now
+                        "harness": harness, "name": (!private).then_some(&name), "project": (!private).then_some(&project), "remaining": expires-now
                     }));
                     // The desktop can also show the request in its starter's
                     // dock. The phone answers it in the asking session.

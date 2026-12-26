@@ -836,3 +836,17 @@ fn hiding_details_keeps_the_verified_presentation_destination() {
         );
     }
 }
+
+#[test]
+fn a_hidden_finished_alert_omits_session_and_location() {
+    let b = ready();
+    choices(&b, json!({"on": true, "text": false}));
+    let event = event_with(&b, 17, |c| {
+        c.kind = NotificationKind::Finished;
+        c.request = None;
+    });
+    let details = receive(&b.client, Some(event.id)).details.unwrap();
+    for field in ["title", "project", "name", "about", "text"] {
+        assert!(details[field].is_null(), "{field}");
+    }
+}

@@ -40,6 +40,7 @@ internal fun noticeTitle(kind: String, harness: String?, place: String, about: S
         null, "" -> "An agent"
         else -> harness
     }
+    if (kind == "finished" && hidden) return "Finished"
     if (kind == "question" && hidden) return "$agent asks"
     if (about != null && kind == "question") return "$agent asks about $about"
     if (about != null && kind == "finished") return "$agent showed $about"
@@ -337,7 +338,7 @@ internal class Notices(private val app: Context) {
         val publicNotice = base().setContentText("A session needs you").build()
         val builder = base().setPublicVersion(publicNotice)
         if (details != null && Notifications.unlocked && !app.getSystemService(KeyguardManager::class.java).isDeviceLocked) {
-            val hidden = details.optBoolean("hidden") && kind == "question"
+            val hidden = details.optBoolean("hidden") && (kind == "question" || kind == "finished")
             val about = if (details.isNull("about")) null else details.getString("about")
             val fields = if (about == null) listOf("title", "text") else listOf("text", "title")
             val text = if (hidden) "" else fields.mapNotNull { if (details.isNull(it)) null else details.getString(it) }
