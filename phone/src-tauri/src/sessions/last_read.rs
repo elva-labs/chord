@@ -166,6 +166,8 @@ impl LastRead {
             let saved = self.kept.machines.get(device);
             if !list.machines.iter().any(|m| m.device == *device) {
                 list.machines.push(MachineView {
+                    phone_start: false,
+                    phone_presentations: false,
                     device: device.clone(),
                     name: saved.and_then(|m| m.name.clone()),
                     platform: saved

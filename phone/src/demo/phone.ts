@@ -1,6 +1,6 @@
 import type { IntegratedEventBody as Event, IntegratedImage, PermissionChoice } from "../core";
 import type { ConversationItem, ConversationMethod, Phone, SessionsList } from "../phone";
-import { end, finish, firstReply, machine, nextReply, outcome, sample, text, tool } from "./sample";
+import { backgrounds, end, finish, firstReply, machine, nextReply, outcome, sample, session as fresh, text, tool } from "./sample";
 
 const noop = () => {};
 const silent = async () => noop;
@@ -19,16 +19,38 @@ export function demoPhone(): Phone & { dispose(): void } {
   function list(): SessionsList {
     return {
       inAccount: true, relay: { state: "connected" },
-      machines: [{ device: machine, name: "Sample computer", platform: "macos", state: "online",
+      machines: [{ phonePresentations: true, phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
         lastSeen: Math.floor(Date.now() / 1000), follows: "held" }],
       sessions: sessions.map(({ row }) => ({ ...row })),
     };
   }
 
   function call(token: string, method: ConversationMethod | "sessions_held_unread", params: Record<string, unknown> = {}) {
+    if (method === "phone_projects") {
+      return ["recipes", "website"].map(value => ({
+        value, name: value, agents: [{ value: "claude-code", name: "Claude Code" }],
+      }));
+    }
+    if (method === "phone_start") {
+      const id = String(params.id);
+      if (!sessions.some(s => s.row.token === id)) {
+        const created = fresh(id, String(params.text).slice(0, 60), 0, "", 0, []);
+        if (params.agent !== "claude-code") throw new Error("Choose an available agent.");
+        created.row.harness = params.agent;
+        created.row.project = created.row.projectName = String(params.project);
+        created.history.items = [];
+        sessions.unshift(created);
+        call(id, "integrated_send", { message: id, text: params.text });
+      }
+      return { token: id };
+    }
     const session = sessions.find(s => s.row.token === token);
     if (!session || closed) return null;
     const { row, snapshot, history } = session;
+    const presentations = token === "theme" ? [{
+      id: "looks", caption: backgrounds.caption, at: history.items[3].at,
+      files: backgrounds.files.map((name, index) => ({ index, name, size: 600, kind: "image" })),
+    }] : [];
     function emit(event: Event) {
       history.items.push({ event, at: Date.now(), model: snapshot.settings.model ?? undefined });
       if (followed !== token) return;
@@ -67,7 +89,19 @@ export function demoPhone(): Phone & { dispose(): void } {
       case "integrated_snapshot":
         return structuredClone({ ...snapshot, phoneComposer: true, phoneHarness: { modes: [], compact: false } });
       case "integrated_history":
-        return { ...history, items: history.items.slice() };
+        return { ...history, presentations, items: history.items.slice() };
+      case "phone_presentations":
+        return presentations;
+      case "phone_presented_file": {
+        const dark = params.index === 1;
+        const drawing = `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="420">
+          <rect width="360" height="420" fill="${dark ? "#000" : "#302c2a"}"/>
+          <text x="24" y="46" font-family="sans-serif" fill="#ffcb91">${dark ? "BLACK" : "WARM GREY"}</text>
+          <g font-family="Georgia" font-size="29" fill="white"><text x="24" y="112">Recipes</text>
+          ${["Sourdough bread", "Lemon tart", "Berry crumble"].map((name, i) =>
+            `<path d="M24 ${146+i*80}h312" stroke="#84776e"/><text x="24" y="${195+i*80}" font-size="21">${name}</text>`).join("")}</g></svg>`;
+        return { mime: "image/svg+xml", data: btoa(drawing), total: drawing.length, start: 0, changed: false, digest: String(params.index) };
+      }
       case "integrated_configure":
         for (const key of ["mode", "model", "effort"] as const) {
           if (typeof params[key] === "string") snapshot.settings[key] = params[key];

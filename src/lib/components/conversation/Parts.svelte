@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { getContext } from "svelte";
+  import { getContext, type Snippet } from "svelte";
   import { shownSteps, type Steps } from "$lib/steps.svelte";
   import { openFolds, toggle } from "$lib/folds";
   import StepList from "./StepList.svelte";
   import Plain from "./Plain.svelte";
   import type { Part } from "$lib/conversation.svelte";
   import McpApp from "$lib/components/conversation/McpApp.svelte";
-  import { segments, stepOutput } from "$lib/thread";
+  import { segments, stepOutput, foldKey, type Segment } from "$lib/thread";
   import { elsewhere } from "$lib/computers.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
@@ -36,7 +36,32 @@
 
   let { parts, row = "", root, nested = false, onrun, review = false, over = false }: Props = $props();
 
-  let drawn = $derived(segments(parts, over));
+  // A host can show a tool's result in place, outside the work fold.
+  const result = getContext<((call: string) => Snippet<[string]> | undefined) | undefined>("thread-tool-result");
+  type Inline = { kind: "inline"; call: string; render: Snippet<[string]> };
+  const drawn = $derived.by(() => {
+    const all = segments(parts, over);
+    if (!result || nested) return all;
+    const rows: (Segment | Inline)[] = [];
+    for (const segment of all) {
+      if (segment.kind !== "work") { rows.push(segment); continue; }
+      let start = 0;
+      const flush = (end: number) => {
+        if (end > start) rows.push({ kind: "work", parts: segment.parts.slice(start, end),
+          key: start ? foldKey("work", segment.parts[start]) : segment.key });
+      };
+      segment.parts.forEach((part, i) => {
+        if (part.kind !== "tool") return;
+        const render = result(part.call);
+        if (!render) return;
+        flush(i);
+        rows.push({ kind: "inline", call: part.call, render });
+        start = i + 1;
+      });
+      flush(segment.parts.length);
+    }
+    return rows;
+  });
 
   const steps = getContext<Steps | undefined>(shownSteps);
   const folds = openFolds();
@@ -44,8 +69,10 @@
 </script>
 
 <div class="parts" class:nested>
-  {#each drawn as segment (segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.key : segment.kind === "app" ? segment.app : segment.part.listKey ?? `plan-${segment.part.at}`)}
-    {#if segment.kind === "text"}
+  {#each drawn as segment (segment.kind === "inline" ? `inline-${segment.call}` : segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.key : segment.kind === "app" ? segment.app : segment.part.listKey ?? `plan-${segment.part.at}`)}
+    {#if segment.kind === "inline"}
+      {@render segment.render(segment.call)}
+    {:else if segment.kind === "text"}
       <div class="text" data-testid="agent-text" data-find={segment.part.block}>
         <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested ? undefined : onrun} />
         {#if segment.part.gap && segment.part.done}

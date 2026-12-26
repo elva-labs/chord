@@ -3,7 +3,7 @@
   import { covered, current } from "../route.svelte";
   import { pairing } from "../pairing.svelte";
   import { phone, accountPhone, completed, unsure, words, type ListedSession } from "../phone";
-  let { session, onClose, onOpen, top = false, onUnread }: { session: ListedSession; onClose: () => void; onOpen?: () => void; top?: boolean; onUnread?: () => void } = $props();
+  let { session, onMedia, onClose, onOpen, top = false, onUnread }: { session: ListedSession; onMedia?: () => void; onClose: () => void; onOpen?: () => void; top?: boolean; onUnread?: () => void } = $props();
   const shown = untrack(() => ({ ...session }));
   const account = accountPhone(phone());
   const generation = untrack(() => pairing.view.account);
@@ -56,6 +56,11 @@
 <div class="menu" bind:this={element} role="dialog" aria-modal="true" aria-label="Session menu" tabindex="-1" data-testid="session-menu">
   {#if !top}<button onclick={() => { onClose(); onOpen?.(); }}>Open</button>{/if}
   <button disabled={busy} data-testid="mark-unread" onclick={() => void act(top || !shown.unread ? "sessions_held_unread" : "sessions_held_read")}>Mark as {top || !shown.unread ? "unread" : "read"}</button>
+  {#if top && !shown.terminal}
+    <button data-testid="menu-media" disabled={busy || !onMedia} onclick={() => { onClose(); onMedia?.(); }}>
+      Media{#if !onMedia}<small>Update Chord on this computer first.</small>{/if}
+    </button>
+  {/if}
   {#if shown.running}<hr /><button class="danger" disabled={busy} data-testid="menu-stop" onclick={() => void act("integrated_interrupt")}>Stop</button>{/if}
   {#if !top}<button disabled>Fork <small>On the desktop</small></button>{/if}
   {#if error}<p role="alert">{error}</p>{/if}

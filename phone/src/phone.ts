@@ -64,6 +64,8 @@ export type Follows = "held" | "connecting" | "update" | "synced";
 
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
+  phonePresentations?: boolean;
+  phoneStart?: boolean;
   removed?: string[];
   notifications?: boolean|null;
   device: string;
@@ -148,14 +150,19 @@ export interface ConversationItem {
 /** The event the conversation's items come in. */
 export const CONVERSATION_CHANGED = "chord-conversation";
 
-/** What the page may ask of a session, with what is the page's own to
+/** The two start calls address the machine with an empty token.
+    What the page may ask of a session, with what is the page's own to
     give; the app fills in the run and where its history is kept. The
     session it follows takes every method, one it followed before only a
     message, the start it needs and reads that check its delivery. Any
     other is refused. */
 export type ConversationMethod =
+  | "phone_projects"
+  | "phone_start"
   | "integrated_snapshot"
   | "integrated_history"
+  | "phone_presentations"
+  | "phone_presented_file"
   | "history_images"
   | "integrated_send"
   | "integrated_send_now"
@@ -352,6 +359,7 @@ export interface Phone {
   mail?(ask: MailAsk): Promise<unknown>;
   notifications?(save?:import("./notifications.svelte").Choices):Promise<import("./notifications.svelte").Preferences|null>;
   destination?(event:string):Promise<import("./notifications.svelte").Resolution>;
+  presentedCache?(machine: string, token: string, id: string, preview: boolean, copy?: import("./presentations").Copy): Promise<import("./presentations").Copy | null>;
   pictureCache?(machine: string, token: string, id: string, full: boolean, image?: import("./core").IntegratedImage): Promise<import("./core").IntegratedImage | null>;
   historyCache?(machine: string, token: string, history?: import("./historyParts").ReadHistory): Promise<import("./historyParts").ReadHistory | null>;
   /** Sealed outgoing words, scoped to the current account. */
@@ -500,6 +508,7 @@ function scopedPhone(account: number | null): Phone {
   };
   return {
     ...tauriPhone,
+    presentedCache: (machine, token, id, preview, image) => ask("history_cache", { machine, token, history: null, picture: { id, full: true, presented: true, preview, image } }),
     pictureCache: (machine, token, id, full, image) => ask("history_cache", { machine, token, history: null, picture: { id, full, image } }),
     historyCache: (machine, token, history) => ask("history_cache", { machine, token, history: history ?? null }),
     outgoing: (words) => ask<string | null>("outgoing", { words: words ?? null }),

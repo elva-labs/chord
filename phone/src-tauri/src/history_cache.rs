@@ -26,12 +26,19 @@ pub const TOTAL: usize = 8 * 1024 * 1024;
 const PICTURES: &str = "pictures.sealed";
 const PICTURES_PARTIAL: &str = "pictures.partial";
 const PICTURE_BYTES: usize = 6 * 1024 * 1024;
+const PRESENTED: &str = "presented.sealed";
+const PRESENTED_PARTIAL: &str = "presented.partial";
+const PRESENTED_BYTES: usize = 24 * 1024 * 1024;
 const PICTURE_COUNT: usize = 32;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Picture {
     id: String,
     full: bool,
+    #[serde(default)]
+    presented: bool,
+    #[serde(default)]
+    preview: bool,
     image: Option<Value>,
 }
 
@@ -49,18 +56,36 @@ fn picture_cache(
     entries: &mut Option<Vec<CachedPicture>>,
     request: CachedPicture,
 ) -> Option<Value> {
+    let presented = request.picture.presented;
+    let (file, partial, budget, kind, id) = if presented {
+        (
+            PRESENTED,
+            PRESENTED_PARTIAL,
+            PRESENTED_BYTES,
+            "phone-presented",
+            "presented",
+        )
+    } else {
+        (
+            PICTURES,
+            PICTURES_PARTIAL,
+            PICTURE_BYTES,
+            "phone-pictures",
+            "pictures",
+        )
+    };
     let place = RecordPlace {
         account,
-        kind: "phone-pictures",
-        id: "pictures",
+        kind,
+        id,
         version: 1,
         schema: 1,
     };
     let entries = entries.get_or_insert_with(|| {
-        fs::metadata(folder.join(PICTURES))
+        fs::metadata(folder.join(file))
             .ok()
-            .filter(|m| m.len() <= (PICTURE_BYTES + 4096) as u64)
-            .and_then(|_| fs::read(folder.join(PICTURES)).ok())
+            .filter(|m| m.len() <= (budget + 4096) as u64)
+            .and_then(|_| fs::read(folder.join(file)).ok())
             .and_then(|data| open_record(keys, &place, &data).ok())
             .and_then(|plain| serde_json::from_slice(&plain).ok())
             .unwrap_or_default()
@@ -72,36 +97,61 @@ fn picture_cache(
             && entry.picture.id == key.id
             && entry.picture.full == key.full
     });
-    let Some(image) = &key.image else {
-        let entry = entries.remove(found?);
-        let value = entry.picture.image.clone();
+    let result = if let Some(image) = &key.image {
+        let data = image["data"].as_str()?;
+        if presented {
+            if data.len() > (8 * 1024 * 1024_usize).div_ceil(3) * 4
+                || image["digest"].as_str()?.len() > 64
+                || key.preview
+            {
+                return None;
+            }
+        } else {
+            let limit = if key.full { 4 * 1024 * 1024 } else { 32 * 1024 };
+            if data.len() > limit
+                || !matches!(
+                    image["mediaType"].as_str()?,
+                    "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+                )
+            {
+                return None;
+            }
+        }
+        let size =
+            |entry: &CachedPicture| serde_json::to_vec(entry).map_or(budget, |v| v.len() + 1);
+        let mut bytes = size(&request) + 2;
+        if bytes > budget {
+            return None;
+        }
+        if let Some(at) = found {
+            entries.remove(at);
+        }
+        bytes += entries.iter().map(size).sum::<usize>();
+        while entries.len() >= PICTURE_COUNT || bytes > budget {
+            bytes -= size(&entries.remove(0));
+        }
+        entries.push(request);
+        None
+    } else {
+        let at = found?;
+        let value = entries[at].picture.image.clone();
+        if key.preview || at + 1 == entries.len() {
+            return value;
+        }
+        let entry = entries.remove(at);
         entries.push(entry);
-        return value;
+        if !presented {
+            return value;
+        }
+        value
     };
-    let limit = if key.full { 4 * 1024 * 1024 } else { 32 * 1024 };
-    if image["data"].as_str()?.len() > limit
-        || !matches!(
-            image["mediaType"].as_str()?,
-            "image/jpeg" | "image/png" | "image/webp" | "image/gif"
-        )
+    if let Some(bytes) = serde_json::to_vec(entries)
+        .ok()
+        .and_then(|plain| seal_record(keys, &place, &plain).ok())
     {
-        return None;
+        let _ = replace(folder, file, partial, &bytes);
     }
-    if let Some(at) = found {
-        entries.remove(at);
-    }
-    entries.push(request);
-    let mut size = entries
-        .iter()
-        .map(|entry| serde_json::to_vec(entry).map_or(PICTURE_BYTES, |v| v.len() + 1))
-        .sum::<usize>()
-        + 2;
-    while entries.len() > PICTURE_COUNT || size > PICTURE_BYTES {
-        size -= serde_json::to_vec(&entries.remove(0)).ok()?.len() + 1;
-    }
-    let bytes = seal_record(keys, &place, &serde_json::to_vec(entries).ok()?).ok()?;
-    replace(folder, PICTURES, PICTURES_PARTIAL, &bytes).ok()?;
-    None
+    result
 }
 
 pub struct Cache {
@@ -174,6 +224,7 @@ impl Cache {
                 schema: 1,
             };
             let mut pictures = None;
+            let mut presented = None;
             let mut keys = load();
             let guard = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if !running.load(Ordering::SeqCst) {
@@ -245,7 +296,11 @@ impl Cache {
                             &folder,
                             &account,
                             keys,
-                            &mut pictures,
+                            if request.picture.presented {
+                                &mut presented
+                            } else {
+                                &mut pictures
+                            },
                             request,
                         ));
                         if !changed {
@@ -502,7 +557,14 @@ fn replace(folder: &Path, name: &str, partial: &str, bytes: &[u8]) -> std::io::R
     Ok(())
 }
 pub fn clear_files(folder: &Path) -> Result<(), String> {
-    for name in [FILE, PARTIAL, PICTURES, PICTURES_PARTIAL] {
+    for name in [
+        FILE,
+        PARTIAL,
+        PICTURES,
+        PICTURES_PARTIAL,
+        PRESENTED,
+        PRESENTED_PARTIAL,
+    ] {
         match fs::remove_file(folder.join(name)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -580,6 +642,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn presented_copies_are_sealed_and_only_opening_refreshes_recency() {
+        let home = Scratch::new("presented");
+        let store = cache(&home, 1);
+        let file = json!({"digest":"known","data":"private-document"});
+        let access = |cache: &Cache, id: usize, preview, image| {
+            cache.picture(
+                "host".into(),
+                "session".into(),
+                Picture {
+                    id: id.to_string(),
+                    full: true,
+                    presented: true,
+                    preview,
+                    image,
+                },
+            )
+        };
+        for id in 0..PICTURE_COUNT {
+            access(&store, id, false, Some(file.clone()));
+        }
+        assert_eq!(access(&store, 0, false, None), Some(file.clone()));
+        store.revoke();
+        let data = fs::read(home.path().join(PRESENTED)).unwrap();
+        assert!(!data.windows(16).any(|w| w == b"private-document"));
+        let reopened = cache(&home, 1);
+        assert_eq!(access(&reopened, 1, true, None), Some(file.clone()));
+        access(&reopened, PICTURE_COUNT, false, Some(file.clone()));
+        assert_eq!(access(&reopened, 1, false, None), None);
+        assert_eq!(access(&reopened, 0, false, None), Some(file));
+        assert_eq!(access(&cache(&home, 2), 0, false, None), None);
+        reopened.revoke();
+        clear_files(home.path()).unwrap();
+        assert!(!home.path().join(PRESENTED).exists());
+    }
+
+    #[test]
     fn pictures_restart_sealed_and_evict_independently_of_history() {
         let home = Scratch::new("cached-pictures");
         let store = cache(&home, 1);
@@ -591,6 +689,8 @@ pub(crate) mod tests {
                 Picture {
                     id: id.to_string(),
                     full: false,
+                    presented: false,
+                    preview: false,
                     image,
                 },
             )

@@ -1,3 +1,4 @@
+import { draft as startDraft, forgetStart, type SavedStart } from "./newSession.svelte";
 /**
  * What the user wrote to a session and its agent has not taken yet, per
  * session: the draft in its composer, the messages on their way, waiting
@@ -2463,6 +2464,7 @@ export function outboxOf(machine: string, token: string): Outbox {
 
 /** Forgets what was written to every session. */
 export function clearOutboxes() {
+  forgetStart();
   for (const box of boxes.values()) box.clear();
   boxes.clear();
   loaded = false;
@@ -2480,9 +2482,15 @@ let loadingWords: Promise<void> | null = null;
 let finishLoading: (() => void) | null = null;
 let persistNow: (() => Promise<void>) | null = null;
 
+/** A start must survive losing the reply before it goes over the connection. */
+export async function saveStart() {
+  if (!loaded || !persistNow) throw new Error("Saved words are unavailable.");
+  await persistNow();
+}
+
 export function savedOutboxes() {
   void revision;
-  return JSON.stringify({ version: 1, boxes: [...boxes.values()].map((box) => box.saved()) });
+  return JSON.stringify({ version: 1, start: startDraft.current.saved(), boxes: [...boxes.values()].map((box) => box.saved()) });
 }
 
 type Saved = ReturnType<Outbox["saved"]>;
@@ -2620,12 +2628,13 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
       if (!loaded && scoped.outgoing) {
         const words = await scoped.outgoing();
         if (stopped) return;
-        const saved = words === null ? { version: 1, boxes: [] } : JSON.parse(words) as { version: number; boxes: Saved[] };
+        const saved = words === null ? { version: 1, boxes: [] } : JSON.parse(words) as { version: number; boxes: Saved[]; start?: SavedStart };
         if (saved.version !== 1 || !Array.isArray(saved.boxes)) throw new Error("Unknown saved words");
         // Nothing is sealed until this is answered or fails.
         const all = await withOrphans(scoped, saved.boxes);
         const said = await saidOf(scoped, all.flatMap((box) => box.unsent.filter(({ mail }) => mail?.reached === "phone")));
         if (stopped) return;
+        startDraft.current.restore(saved.start);
         for (const box of all) outboxOf(box.machine, box.token).restore(scoped, box, said);
       }
     } catch {
@@ -2658,6 +2667,7 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
       });
       $effect(() => {
         void revision;
+        startDraft.current.saved();
         for (const box of boxes.values()) box.edited();
         tracked = true;
         const images = [...boxes.values()].flatMap(box => box.imageState());

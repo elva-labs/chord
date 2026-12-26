@@ -5,10 +5,8 @@
    * desktop's sessions pane lies on the window's ground. Its top bar holds
    * the title and the view menu; under it the search field and a chip for
    * each machine. A row opens its conversation over the list.
-   *
-   * Starting a session is not on the phone, so there is no + on the list or
-   * on the projects.
    */
+  import { draft } from "../newSession.svelte";
   import { outgoing, pendingOutboxes } from "../outbox.svelte";
   import { onMount } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
@@ -99,6 +97,10 @@
       data-testid="view-button"
       onclick={() => (menuOpen = !menuOpen)}><Icon name="sort" size={20} /></button
     >
+    <button class="add" aria-label="New session" data-testid="new-session-button" onclick={() => {
+      if (list) draft.current.open(list, view.machine);
+      push({ screen: "new" });
+    }}><span><Icon name="plus" size={22} /></span></button>
   </header>
   {#if menuOpen}
     <ViewMenu projects={shown ? [...shown.projects, ...shown.inactive] : []} onClose={() => (menuOpen = false)} />
@@ -236,7 +238,7 @@
           <p class="empty" data-testid="sessions-loading">Loading sessions…</p>
         {:else if shown.relay === null}
           <p class="empty" data-testid="sessions-empty">
-            {view.query.trim() !== "" ? "No session or project holds that." : "No sessions yet. Sessions you start on your machines show here."}
+            {view.query.trim() !== "" ? "No session or project holds that." : "No sessions yet. Tap + to start one on a computer."}
           </p>
         {/if}
       {/if}
@@ -273,6 +275,11 @@
     font-weight: 600;
   }
 
+  @media (max-width: 350px) {
+    .top { gap: 0; padding: 0 4px 0 12px; }
+    h1 { font-size: 15px; }
+  }
+
   .ib {
     flex: none;
     width: 40px;
@@ -284,6 +291,26 @@
     border-radius: 50%;
     background: none;
     color: var(--ink-2);
+  }
+
+  .add {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 48px;
+    height: 48px;
+    border: 0;
+    background: transparent;
+  }
+
+  .add span {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius);
+    background: var(--accent);
+    color: var(--surface);
   }
 
   .me {

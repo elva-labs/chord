@@ -88,7 +88,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
         const listed = sessions.inAccount && sessions.sessions.some((row) => row.machine === machine && row.token === token);
         const delivery = ["integrated_send", "sessions_held_resume", "integrated_snapshot", "integrated_history", "integrated_taken"].includes(method)
           && (listed || opened.has(JSON.stringify([machine, token])));
-        if (!delivery && (followed?.machine !== machine || followed.token !== token))
+        if (method !== "phone_projects" && method !== "phone_start" && !delivery && (followed?.machine !== machine || followed.token !== token))
           throw { message: "That conversation is not open." };
         const answer = callAnswers[method];
         if (answer === undefined) return null;
