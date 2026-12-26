@@ -2979,9 +2979,15 @@ mod standing_tests {
         drop_connection(&remotes);
         // Nothing nudges the tries here: retrying is what would find the
         // dead connection otherwise.
-        until(|| remotes.live_connection("chord://lab").is_some());
+        // The connection is live before the window hears about it.
+        until(|| {
+            told.lock()
+                .unwrap()
+                .last()
+                .is_some_and(|state| state["state"] == "connected")
+        });
         assert_eq!(opens.load(Ordering::SeqCst), 3);
-        assert_eq!(told.lock().unwrap().last().unwrap()["state"], "connected");
+        assert!(remotes.live_connection("chord://lab").is_some());
         assert!(remotes.connection("chord://lab").is_ok());
         remotes.forget("chord://lab");
     }
