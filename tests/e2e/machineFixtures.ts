@@ -35,8 +35,10 @@ export async function listCopies(page: Page) {
 }
 
 export async function projectPicker(page: Page) {
-  await page.getByTestId("sessions-menu").click();
-  await page.getByTestId("menu-settings").click();
-  await page.getByTestId("settings-tab-machines").click();
-  await page.getByTestId("machine-add").click();
+  // Exercise the picker directly, including states where no machine can be selected.
+  await page.getByTestId("status-bar").waitFor();
+  await page.evaluate(async () => {
+    const { openRemote } = await import("/src/lib/remote.svelte.ts" as string);
+    openRemote();
+  });
 }

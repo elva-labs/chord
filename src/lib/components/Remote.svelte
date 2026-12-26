@@ -282,7 +282,7 @@
         {:else if relay.standing.state === "connected"}
           <p class="s-say" data-testid="remote-none">
             No other machine is signed in to your Chord account. On a server, run <code>chord-remote sign-in</code> there. On
-            a computer with Chord, sign in, then turn on Let your other machines open this one in Settings › Remote machines.
+            a computer with Chord, sign in, then turn on Use this machine from my others in Settings › Your machines.
           </p>
         {:else}
           <p class="s-say" data-testid="remote-none">{standingWords(chordAccount.overview.login).line}</p>

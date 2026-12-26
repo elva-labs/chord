@@ -1386,8 +1386,12 @@ export async function installFakeCore(
         answered: new Map(),
         handlers: new Set(),
         set(overview) {
+          const before = heldAccount.overview;
           heldAccount.seq += 1;
           heldAccount.overview = { ...overview, seq: heldAccount.seq };
+          if (before.login !== overview.login || before.signedIn !== overview.signedIn || before.signedOutEverywhere !== overview.signedOutEverywhere) {
+            (window as unknown as { __hostingHeard?: () => void }).__hostingHeard?.();
+          }
           for (const handler of heldAccount.handlers) handler(heldAccount.overview);
         },
         key: {
@@ -3338,22 +3342,35 @@ export async function installFakeCore(
         // unless it says otherwise. Each change the window asks for is
         // counted in `__hostingCalls`, and told back as the app tells it.
         ...(() => {
-          const read = () =>
-            JSON.parse(
-              localStorage.getItem("fake.hosting") ?? '{"open":false,"keepAwake":false,"heldAwake":false,"attached":[]}',
-            );
+          const owner = () => heldAccount.overview.signedIn && !heldAccount.overview.signedOutEverywhere
+            ? heldAccount.overview.login ?? "account" : null;
+          const key = () => "fake.hosting." + owner();
+          const read = () => {
+            const seed = localStorage.getItem("fake.hosting");
+            if (owner() && seed) {
+              localStorage.setItem(key(), seed);
+              localStorage.removeItem("fake.hosting");
+            }
+            return {
+              open: false, keepAwake: false, heldAwake: false, attached: [], answered: false,
+              ...JSON.parse(localStorage.getItem(key()) ?? "{}"),
+              owner: owner(),
+            };
+          };
           const w = window as unknown as { __hostingCalls?: string[]; __hostingHeard?: () => void };
           const change = (call: string, edit: (state: Record<string, unknown>) => void) => {
             (w.__hostingCalls ??= []).push(call);
             const state = read();
             edit(state);
-            localStorage.setItem("fake.hosting", JSON.stringify(state));
+            localStorage.setItem(key(), JSON.stringify(state));
             w.__hostingHeard?.();
           };
           return {
             hostingState: async () => read(),
-            hostingSet: async (open: boolean) =>
+            hostingSet: async (open: boolean | null) =>
               change(`open ${open}`, (state) => {
+                state.answered = true;
+                if (open === null) return;
                 state.open = open;
                 if (!open) state.attached = [];
               }),
@@ -3365,7 +3382,7 @@ export async function installFakeCore(
             onHostingChanged: async (handler: () => void) => {
               w.__hostingHeard = handler;
               (window as unknown as Record<string, unknown>).__setHosting = (state: unknown) => {
-                localStorage.setItem("fake.hosting", JSON.stringify(state));
+                localStorage.setItem(key(), JSON.stringify(state));
                 handler();
               };
               return () => {};

@@ -1025,6 +1025,32 @@ impl AccountHere {
         (seen.tokens && !store.without_tokens(&seen.account)).then_some(seen.account)
     }
 
+    /// The account allowed to host, excluding a revoked sign-in still shown in Settings.
+    pub fn hosting_id(&self) -> Option<Id> {
+        let (id, runner, ended) = {
+            let slot = self.inner.slot();
+            if slot.everywhere_here {
+                return None;
+            }
+            (
+                slot.seen.as_ref()?.account,
+                slot.runner.clone(),
+                slot.ended.clone(),
+            )
+        };
+        let stopped = ended.or_else(|| {
+            runner.and_then(|r| match r.status() {
+                Status::Stopped(error) => error,
+                _ => None,
+            })
+        });
+        (!matches!(
+            stopped,
+            Some(sync::Error::Api(account_api::Error::SignedOutEverywhere))
+        ))
+        .then_some(id)
+    }
+
     /// Where the machine stands with the account, as last read from the
     /// keychain. Asks nothing of the network.
     pub fn standing(&self) -> Standing {

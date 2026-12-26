@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HostingOffer from "$lib/components/HostingOffer.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
   import { continuing, onItsWay, undoMove } from "$lib/continuing.svelte";
   import { hearUndo, sentOf, undoSent, wentOnThere } from "$lib/sending.svelte";
@@ -834,6 +835,9 @@
       />
     {/if}
     <div class="foot" data-foot style:--conv-width={width > 0 ? `${width}px` : null}>
+      {#if active && !covered && !floating}
+        <HostingOffer />
+      {/if}
       <MoveLine token={session.token} />
       {#if over && !onWay}
         <div class="ended" data-testid="session-ended">

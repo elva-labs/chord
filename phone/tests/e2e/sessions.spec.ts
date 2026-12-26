@@ -258,7 +258,7 @@ test("a machine closed to others says how to open it, and one too old what to up
   await shoot(page, "sessions-closed-update-offline");
   const closed = project(page, "chord").getByTestId("away-card");
   await expect(closed).toContainText(
-    "studio doesn't let other machines open it. To see all its sessions here, turn it on there: Settings › Remote machines › Let your other machines open this one.",
+    "studio doesn't let other machines open it. To see all its sessions here, turn it on there: Settings › Your machines › Use this machine from my others.",
   );
   await expect(closed.getByTestId("away-close")).toHaveCount(0);
   await expect(project(page, "demo").getByTestId("away-card")).toContainText(

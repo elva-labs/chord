@@ -63,6 +63,7 @@ impl Sink for TauriSink {
         if event == chord_core::account_here::ACCOUNT_CHANGED {
             if let Some(relay) = self.0.try_state::<Arc<relay::Relay>>() {
                 relay.lists.changed();
+                relay.account_changed(&self.0);
             }
         }
         let _ = self.0.emit(event, payload);
@@ -5394,10 +5395,11 @@ async fn hosting_set(
     app: AppHandle,
     core: State<'_, Arc<Core>>,
     relay: State<'_, Arc<relay::Relay>>,
-    open: bool,
+    owner: String,
+    open: Option<bool>,
 ) -> Result<(), String> {
     let (core, relay) = (Arc::clone(&core), Arc::clone(&relay));
-    blocking(move || relay.set_open(&app, &core, open)).await
+    blocking(move || relay.set_open(&app, &core, owner, open)).await
 }
 
 /// Whether to keep the machine awake while another machine is attached.
@@ -5405,9 +5407,10 @@ async fn hosting_set(
 fn hosting_keep_awake(
     app: AppHandle,
     relay: State<'_, Arc<relay::Relay>>,
+    owner: String,
     on: bool,
 ) -> Result<(), String> {
-    relay.set_keep_awake(&app, on)
+    relay.set_keep_awake(&app, owner, on)
 }
 
 /// Closes every session the machine `device` has open to this desktop. It
@@ -5882,6 +5885,7 @@ pub fn run() {
                 }
             });
             app.manage(Arc::clone(&relay));
+            relay.account_changed(app.handle());
             app.manage(core);
             app.manage(hub);
             let remotes = Remotes::new(app.handle().clone());

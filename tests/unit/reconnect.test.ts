@@ -325,7 +325,7 @@ describe("one of the account's machines out of reach", () => {
     listed({ state: "closed", choosable: false });
     droppedStudio();
     expect(reachOf(ON_STUDIO)).toMatchObject({
-      text: "studio doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.",
+      text: "studio doesn't let other machines open it. To open it from here, turn it on there: Settings › Your machines › Use this machine from my others.",
       status: null,
       action: "try",
     });

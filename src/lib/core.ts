@@ -932,8 +932,8 @@ const tauriCore: Core = {
     return listen("relay_changed", () => handler());
   },
   hostingState: () => invoke<HostingState>("hosting_state"),
-  hostingSet: (open) => invoke<void>("hosting_set", { open }),
-  hostingKeepAwake: (on) => invoke<void>("hosting_keep_awake", { on }),
+  hostingSet: (open, owner) => invoke<void>("hosting_set", { open, owner }),
+  hostingKeepAwake: (on, owner) => invoke<void>("hosting_keep_awake", { on, owner }),
   hostingDisconnect: (device) => invoke<void>("hosting_disconnect", { device }),
   async onHostingChanged(handler) {
     return listen("hosting_changed", () => handler());
