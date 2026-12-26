@@ -1019,7 +1019,10 @@ impl AccountHere {
     }
 
     pub fn signed_in_id(&self) -> Option<Id> {
-        self.inner.slot().seen.as_ref().map(|seen| seen.account)
+        let slot = self.inner.slot();
+        let seen = slot.seen.as_ref()?;
+        let store = &self.inner.wiring.get()?.store;
+        (seen.tokens && !store.without_tokens(&seen.account)).then_some(seen.account)
     }
 
     /// Where the machine stands with the account, as last read from the
