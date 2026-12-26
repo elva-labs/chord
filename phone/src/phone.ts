@@ -632,6 +632,7 @@ const detachedPhone: Phone = {
 
 declare global {
   interface Window {
+    __CHORD_PAGE_READY__?: boolean;
     ChordSystem?: ChordSystem;
     /** Set by the browser tests before the app loads. One that leaves the
         screen out has it from the bridge, as the app does. */

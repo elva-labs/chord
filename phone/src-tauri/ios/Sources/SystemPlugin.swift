@@ -134,6 +134,26 @@ class SystemPlugin: Plugin {
 
   override func load(webview: WKWebView) {
     page = webview
+    // A presented document can issue speculative requests even without
+    // JavaScript. Keep the viewer empty until WebKit has the rule list.
+    func ready(_ view: WKWebView) {
+      let source = "window.__CHORD_PAGE_READY__ = true; window.dispatchEvent(new Event('chord-page-ready'))"
+      view.configuration.userContentController.addUserScript(
+        WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+      view.evaluateJavaScript(source)
+    }
+    #if DEBUG
+    ready(webview)
+    #else
+    let rules = #"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#
+    WKContentRuleListStore.default().compileContentRuleList(
+      forIdentifier: "ChordOffline", encodedContentRuleList: rules
+    ) { [weak webview] list, _ in
+      guard let webview, let list else { return }
+      webview.configuration.userContentController.add(list)
+      ready(webview)
+    }
+    #endif
     screen = PageScreen(webview)
     notices.load(webview)
   }

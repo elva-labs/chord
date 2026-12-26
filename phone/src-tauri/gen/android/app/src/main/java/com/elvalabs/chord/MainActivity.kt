@@ -12,6 +12,8 @@ import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.UUID
@@ -150,6 +152,15 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     page = webView
+    if (!BuildConfig.DEBUG || !BuildConfig.LIVE_DEV_SERVER) {
+      webView.settings.blockNetworkLoads = true
+      // Speculative connects can bypass blockNetworkLoads. A proxy keeps
+      // those local, though explicit DNS prefetch can still reach a resolver.
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+        val proxy = ProxyConfig.Builder().addProxyRule("127.0.0.1:1").build()
+        ProxyController.getInstance().setProxyOverride(proxy, mainExecutor) {}
+      }
+    }
     // Java interfaces are visible in every frame. Only the main
     // document receives the capability to call this WebView's interface.
     if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&

@@ -21,6 +21,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.elvalabs.chord"
+        // Only a live development server needs network access in the WebView.
+        buildConfigField("boolean", "LIVE_DEV_SERVER", (System.getenv("TAURI_DEV_HOST") != null).toString())
         minSdk = 30
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
