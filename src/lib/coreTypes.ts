@@ -2396,6 +2396,8 @@ export interface RelayMachines {
 /** Whether the account's other machines may open this desktop, and which
     are attached to it now. */
 export interface HostingState {
+  owner?: string | null;
+  answered?: boolean;
   open: boolean;
   /** The machine is kept awake while another is attached. */
   keepAwake: boolean;
@@ -5775,9 +5777,9 @@ export interface Core {
   hostingState(): Promise<HostingState>;
   /** Lets the account's other machines open this one, or closes it to
       them, ending what they have open here. */
-  hostingSet(open: boolean): Promise<void>;
+  hostingSet(open: boolean | null, owner: string | null): Promise<void>;
   /** Whether to keep the machine awake while another is attached. */
-  hostingKeepAwake(on: boolean): Promise<void>;
+  hostingKeepAwake(on: boolean, owner: string | null): Promise<void>;
   /** Closes what a machine attached has open here now. */
   hostingDisconnect(device: string): Promise<void>;
   /** Whether other machines may open this one, or who is attached,

@@ -18,6 +18,8 @@ export type Attached = HostingState["attached"][number];
 
 export const hosting = $state({
   ready: false,
+  owner: null as string | null,
+  answered: false,
   open: false,
   keepAwake: false,
   heldAwake: false,
@@ -43,9 +45,16 @@ export function followHosting(): Promise<void> {
   return following;
 }
 
+let generation = 0;
+
 export async function readHosting() {
+  const request = ++generation;
   try {
     const read = await core().hostingState();
+    if (request !== generation) return;
+    if (hosting.owner !== (read.owner ?? null)) hosting.error = null;
+    hosting.owner = read.owner ?? null;
+    hosting.answered = !!read.answered;
     hosting.ready = true;
     hosting.open = read.open;
     hosting.keepAwake = read.keepAwake;
@@ -61,13 +70,12 @@ function failed(error: unknown): string {
 }
 
 /** Lets the account's other machines open this one, or closes it to
-    them. */
-export async function setOpen(open: boolean) {
+    them. A null answer declines the offer without changing access. */
+export async function setOpen(open: boolean | null) {
   hosting.changing = true;
   hosting.error = null;
   try {
-    await core().hostingSet(open);
-    hosting.open = open;
+    await core().hostingSet(open, hosting.owner);
   } catch (error) {
     hosting.error = failed(error);
   } finally {
@@ -80,7 +88,7 @@ export async function setKeepAwake(on: boolean) {
   hosting.error = null;
   hosting.keepAwake = on;
   try {
-    await core().hostingKeepAwake(on);
+    await core().hostingKeepAwake(on, hosting.owner);
   } catch (error) {
     hosting.error = failed(error);
   }
@@ -162,6 +170,9 @@ export function attachedWords(): string | null {
 
 /** Test seam. */
 export function resetHosting() {
+  generation++;
+  hosting.owner = null;
+  hosting.answered = false;
   hosting.ready = false;
   hosting.open = false;
   hosting.keepAwake = false;

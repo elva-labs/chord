@@ -1521,6 +1521,7 @@ mod through_the_broker {
     impl Desktops {
         fn host(&self) {
             self.hosting.host(Some(Hosting {
+                account: account(),
                 served: Arc::clone(&self.served),
                 machine: HERE_MACHINE.into(),
             }));

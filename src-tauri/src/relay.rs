@@ -51,6 +51,13 @@ const SLEEP_TELL: Duration = Duration::from_secs(2);
 /// new build in place.
 const UPDATE_WAIT: Duration = Duration::from_secs(300);
 
+#[derive(Default)]
+struct Access {
+    book: Option<desktop_host::Accounts>,
+    owner: Option<Id>,
+    current: HostingSettings,
+}
+
 /// The desktop's client of the relay, started the first time it is needed.
 pub struct Relay {
     pub lists: Arc<chord_core::relay_client::watch::Lists>,
@@ -62,7 +69,7 @@ pub struct Relay {
     served: Arc<Served>,
     /// Where the hosting settings are kept, where the app has a folder.
     settings_path: Option<PathBuf>,
-    settings: Arc<Mutex<HostingSettings>>,
+    settings: Arc<Mutex<Access>>,
     keep_awake: Arc<Mutex<KeepAwake>>,
     /// When each device attached now was first seen attached, in seconds.
     since: Arc<Mutex<HashMap<String, u64>>>,
@@ -74,18 +81,14 @@ impl Relay {
     pub fn new(served: Arc<Served>, power: Box<dyn PowerHold>) -> Self {
         let settings_path = chord_core::api::home_directory()
             .map(|home| desktop_host::settings_path(&chord_core::home::dir(&home)));
-        let settings = settings_path
-            .as_deref()
-            .map(HostingSettings::read)
-            .unwrap_or_default();
         Relay {
             lists: Arc::default(),
             client: Arc::default(),
             names: Mutex::default(),
             served,
             settings_path,
-            keep_awake: Arc::new(Mutex::new(KeepAwake::new(power, settings.keep_awake))),
-            settings: Arc::new(Mutex::new(settings)),
+            keep_awake: Arc::new(Mutex::new(KeepAwake::new(power, false))),
+            settings: Arc::default(),
             since: Arc::default(),
         }
     }
@@ -113,12 +116,18 @@ impl Relay {
         // Phones leave messages for this desktop only while it lets the
         // account's devices open it.
         let settings = Arc::clone(&self.settings);
-        let mailbox = self
-            .served
-            .core
-            .collect_mail(sign_in.clone(), move || lock(&settings).open);
+        let core = Arc::downgrade(&self.served.core);
+        let mailbox = self.served.core.collect_mail(sign_in.clone(), move || {
+            let access = lock(&settings);
+            access.current.open
+                && access.owner
+                    == core
+                        .upgrade()
+                        .and_then(|core| core.account().ok()?.hosting_id())
+        });
         let lists = self.lists.clone();
         let window = app.clone();
+        let window_for_host = app.clone();
         let client = RelayClient::start(
             Arc::new(ClientAccount::telling(
                 sign_in,
@@ -155,16 +164,17 @@ impl Relay {
                 },
             );
         }
-        if kept_this && lock(&self.settings).open {
-            client.host(Some(self.hosting()));
+        if kept_this {
+            self.apply(&window_for_host, &lock(&self.settings));
         }
         Ok(client)
     }
 
     /// What this desktop hosts with: its core and hub, named by the id
     /// its window gives every machine it opens, which is its machine id.
-    fn hosting(&self) -> Hosting {
+    fn hosting(&self, account: Id) -> Hosting {
         Hosting {
+            account,
             served: Arc::clone(&self.served),
             machine: crate::remote::client_by().client,
         }
@@ -176,7 +186,8 @@ impl Relay {
     /// `{ open, keepAwake, heldAwake, attached: [{ device, sessions, since
     /// }] }`.
     pub fn hosting_state(&self) -> Value {
-        let settings = *lock(&self.settings);
+        let access = lock(&self.settings);
+        let settings = access.current;
         let attached = self
             .client
             .get()
@@ -197,6 +208,8 @@ impl Relay {
                 .collect()
         };
         json!({
+            "owner": access.owner.map(|id| id.to_string()),
+            "answered": settings.answered,
             "open": settings.open,
             "keepAwake": settings.keep_awake,
             "heldAwake": lock(&self.keep_awake).held(),
@@ -204,47 +217,96 @@ impl Relay {
         })
     }
 
-    /// Lets the account's other machines open this desktop, or closes it
-    /// to them, ending every session they have open here. Kept for this
-    /// machine. Opening it needs the relay's client, so a machine that is
-    /// not signed in keeps it closed.
-    pub fn set_open(&self, app: &AppHandle, core: &Core, open: bool) -> Result<(), String> {
-        if open {
-            let client = self.client(app, core)?;
-            self.keep(|settings| settings.open = true)?;
-            client.host(Some(self.hosting()));
-        } else {
-            self.keep(|settings| settings.open = false)?;
-            if let Some(client) = self.client.get() {
-                client.host(None);
+    pub fn account_changed(&self, app: &AppHandle) {
+        use chord_core::account_here::Standing;
+        let Ok(account) = self.served.core.account() else {
+            return;
+        };
+        let mut access = lock(&self.settings);
+        let owner = account.hosting_id();
+        if access.book.is_none() {
+            if matches!(account.standing(), Standing::Unread | Standing::Unreadable) {
+                return;
             }
+            let Some(path) = self.settings_path.as_deref() else {
+                return;
+            };
+            let id = owner.map(|id| id.to_string());
+            access.book =
+                Some(desktop_host::Accounts::load(path, id.as_deref()).unwrap_or_default());
         }
-        // The account is told whether messages are collected here.
+        if access.owner == owner {
+            return;
+        }
+        if let Some(client) = self.client.get() {
+            client.host(None);
+        }
+        access.owner = owner;
+        access.current = access
+            .book
+            .as_ref()
+            .unwrap()
+            .get(owner.map(|id| id.to_string()).as_deref());
+        self.apply(app, &access);
+    }
+
+    fn apply(&self, app: &AppHandle, access: &Access) {
+        if let Some(client) = self.client.get() {
+            client.host(
+                access
+                    .owner
+                    .filter(|_| access.current.open)
+                    .map(|id| self.hosting(id)),
+            );
+        }
+        lock(&self.keep_awake).want(access.current.keep_awake);
         self.served.core.mail_may_wait();
         let _ = app.emit(HOSTING_CHANGED, Value::Null);
-        Ok(())
     }
 
-    /// Whether to keep the machine awake while another is attached. Kept
-    /// for this machine.
-    pub fn set_keep_awake(&self, app: &AppHandle, on: bool) -> Result<(), String> {
-        self.keep(|settings| settings.keep_awake = on)?;
-        lock(&self.keep_awake).want(on);
-        let _ = app.emit(HOSTING_CHANGED, Value::Null);
-        Ok(())
-    }
-
-    /// Changes the hosting settings and keeps them.
-    fn keep(&self, change: impl FnOnce(&mut HostingSettings)) -> Result<(), String> {
-        let mut settings = lock(&self.settings);
-        let mut changed = *settings;
-        change(&mut changed);
-        if let Some(path) = &self.settings_path {
-            changed
-                .write(path)
-                .map_err(|error| format!("keeping the hosting settings: {error}"))?;
+    pub fn set_open(
+        &self,
+        app: &AppHandle,
+        core: &Core,
+        owner: String,
+        open: Option<bool>,
+    ) -> Result<(), String> {
+        if open == Some(true) {
+            self.client(app, core)?;
         }
-        *settings = changed;
+        self.keep(app, owner, |settings| {
+            if let Some(open) = open {
+                settings.open = open;
+            }
+            settings.answered = true;
+        })
+    }
+
+    pub fn set_keep_awake(&self, app: &AppHandle, owner: String, on: bool) -> Result<(), String> {
+        self.keep(app, owner, |settings| settings.keep_awake = on)
+    }
+
+    fn keep(
+        &self,
+        app: &AppHandle,
+        owner: String,
+        change: impl FnOnce(&mut HostingSettings),
+    ) -> Result<(), String> {
+        let mut access = lock(&self.settings);
+        if access.owner.is_none_or(|id| id.to_string() != owner)
+            || self.served.core.account()?.hosting_id() != access.owner
+        {
+            return Err("The account changed. Try again.".into());
+        }
+        let mut next = access.current;
+        change(&mut next);
+        access.book.as_mut().ok_or("No hosting settings")?.set(
+            self.settings_path.as_deref().ok_or("No home directory")?,
+            &owner,
+            next,
+        )?;
+        access.current = next;
+        self.apply(app, &access);
         Ok(())
     }
 

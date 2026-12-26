@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", default)]
 pub struct HostingSettings {
     pub open: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
     pub keep_awake: bool,
 }
 
@@ -39,6 +41,70 @@ impl HostingSettings {
         let kept = crate::newer_keys::kept(path, &[&[]], self)?;
         crate::hook::write_whole(path, &serde_json::to_string_pretty(&kept)?)
             .map_err(std::io::Error::other)
+    }
+}
+
+/// The top-level switches stay off for readers without account isolation.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Accounts {
+    open: bool,
+    keep_awake: bool,
+    #[serde(deserialize_with = "crate::newer_keys::table")]
+    accounts: std::collections::BTreeMap<String, HostingSettings>,
+}
+
+impl Accounts {
+    /// Bind an unscoped file only at the first known sign-in state.
+    pub fn load(path: &Path, owner: Option<&str>) -> Result<Self, String> {
+        let Ok(raw) = std::fs::read(path) else {
+            return Ok(Self::default());
+        };
+        let Ok(mut book) = serde_json::from_slice::<Self>(&raw) else {
+            return Ok(Self::default());
+        };
+        if book.open || book.keep_awake {
+            if let Some(id) = owner {
+                book.accounts.entry(id.into()).or_insert(HostingSettings {
+                    open: book.open,
+                    answered: book.open,
+                    keep_awake: book.keep_awake,
+                });
+            }
+            book.open = false;
+            book.keep_awake = false;
+            book.save(path)?;
+        }
+        Ok(book)
+    }
+
+    pub fn get(&self, owner: Option<&str>) -> HostingSettings {
+        owner
+            .and_then(|id| self.accounts.get(id))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set(
+        &mut self,
+        path: &Path,
+        owner: &str,
+        settings: HostingSettings,
+    ) -> Result<(), String> {
+        let previous = self.get(Some(owner));
+        self.accounts.insert(owner.into(), settings);
+        if let Err(error) = self.save(path) {
+            self.accounts.insert(owner.into(), previous);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn save(&self, path: &Path) -> Result<(), String> {
+        let kept =
+            crate::newer_keys::kept(path, &[&[], &["accounts", crate::newer_keys::EACH]], self)
+                .map_err(|error| error.to_string())?;
+        crate::hook::write_whole(path, &kept.to_string())
     }
 }
 
@@ -198,6 +264,51 @@ mod tests {
     }
 
     #[test]
+    fn legacy_access_and_answers_belong_only_to_their_account() {
+        let dir = crate::scratch::Scratch::new("hosting-accounts");
+        let path = settings_path(dir.path());
+        HostingSettings {
+            open: true,
+            keep_awake: true,
+            ..Default::default()
+        }
+        .write(&path)
+        .unwrap();
+        let mut book = Accounts::load(&path, Some("first")).unwrap();
+        assert!(book.get(Some("first")).open);
+        assert!(!book.get(None).open);
+        assert_eq!(book.get(Some("second")), HostingSettings::default());
+        book.set(
+            &path,
+            "second",
+            HostingSettings {
+                answered: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let book = Accounts::load(&path, Some("second")).unwrap();
+        assert!(book.get(Some("second")).answered);
+        assert!(!book.get(Some("second")).open);
+        assert!(book.get(Some("first")).keep_awake);
+        assert!(book.get(Some("first")).open);
+        assert!(!HostingSettings::read(&path).open);
+        HostingSettings {
+            open: true,
+            ..Default::default()
+        }
+        .write(&path)
+        .unwrap();
+        Accounts::load(&path, None).unwrap();
+        assert!(
+            !Accounts::load(&path, Some("third"))
+                .unwrap()
+                .get(Some("third"))
+                .open
+        );
+    }
+
+    #[test]
     fn settings_are_off_until_kept_and_read_back_as_kept() {
         let dir = crate::scratch::Scratch::new("hosting-settings");
         let path = settings_path(dir.path());
@@ -205,6 +316,7 @@ mod tests {
 
         let kept = HostingSettings {
             open: true,
+            answered: false,
             keep_awake: true,
         };
         kept.write(&path).unwrap();
