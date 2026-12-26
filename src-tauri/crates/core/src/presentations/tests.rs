@@ -328,7 +328,11 @@ fn held_history_names_each_call_without_exposing_its_location() {
     let folder = crate::claude_records::directory_for(&work, &desk.folder);
     fs::create_dir_all(&folder).unwrap();
     let entry = json!({"type":"user","uuid":"u-1","parentUuid":null,"message":{"role":"user","content":"read"}});
-    fs::write(folder.join("t.jsonl"), format!("{entry}\n")).unwrap();
+    let tools = json!({"type":"assistant","uuid":"a-1","parentUuid":"u-1","message":{"role":"assistant","id":"a","content":[
+        {"type":"tool_use","id":"a","name":"mcp__chord__present","input":{"files":["/private/file.png"]}},
+        {"type":"tool_use","id":"b","name":"present","input":{"note":"other tool"}}
+    ]}});
+    fs::write(folder.join("t.jsonl"), format!("{entry}\n{tools}\n")).unwrap();
     desk.core
         .settings_set(&json!({"accounts":{"list":{"Work":{"directories":{"claude-code":work}}}}}))
         .unwrap();
@@ -339,11 +343,31 @@ fn held_history_names_each_call_without_exposing_its_location() {
     let first = desk.present(&["page.html"], "first");
     let last = desk.present(&["page.html"], "last");
     for params in [json!({"heldToken":"t"}), json!({"heldToken":"t","part":{}})] {
+        let legacy = desk
+            .ask("integrated_history", params.clone(), "one")
+            .unwrap();
+        assert!(legacy.get("presentations").is_none());
+        let mut params = params;
+        params["can"] = json!(["phonePresentations"]);
         let reply = desk.ask("integrated_history", params, "one").unwrap();
+        assert!(reply["items"].to_string().contains("/private/file.png"));
+        assert!(reply["items"].to_string().contains("other tool"));
         assert_eq!(reply["presentations"][0]["id"], first["id"]);
         assert_eq!(reply["presentations"][1]["id"], last["id"]);
-        assert!(!reply.to_string().contains("project/"));
+        assert!(!reply["presentations"].to_string().contains("project/"));
     }
+    let path = journal(desk.home.path(), "t");
+    fs::write(&path, "[").unwrap();
+    let reply = desk
+        .ask(
+            "integrated_history",
+            json!({"heldToken":"t","can":["phonePresentations"]}),
+            "one",
+        )
+        .unwrap();
+    assert!(!reply["items"].as_array().unwrap().is_empty());
+    assert!(desk.present(&["page.html"], "again")["id"].is_string());
+    assert_eq!(load(&path).unwrap().len(), 1);
 }
 
 #[test]
@@ -519,46 +543,6 @@ fn a_failed_desktop_request_grants_no_file_access() {
 }
 
 #[test]
-fn a_present_tools_streamed_and_complete_arguments_are_private() {
-    use crate::integrated::{Event, History, Said, ToolKind};
-    let mut history = History {
-        cut: false,
-        items: vec![
-            Event::ToolStarted {
-                call: "c".into(),
-                parent: None,
-                name: "mcp__chord__present".into(),
-                kind: ToolKind::Mcp,
-            },
-            Event::ToolInput {
-                call: "c".into(),
-                parent: None,
-                input: Some(json!({"files":["/private/file.png"]})),
-                delta: Some("/private".into()),
-                truncated: false,
-            },
-            Event::ToolFinished {
-                call: "c".into(),
-                parent: None,
-                output: "/private/file.png".into(),
-                error: true,
-                truncated: false,
-                changes: vec![],
-            },
-        ]
-        .into_iter()
-        .map(|event| Said {
-            at: 0,
-            model: None,
-            event,
-        })
-        .collect(),
-    };
-    redact(&mut history);
-    assert!(!json!(history).to_string().contains("/private"));
-}
-
-#[test]
 fn an_edit_and_a_cache_hit_answer_different_questions() {
     let desk = Desk::new();
     desk.put("doc.md", "old");
@@ -676,4 +660,42 @@ fn old_resource_hashes_are_ignored_and_older_readers_still_get_an_array() {
     let saved: Value = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
     assert_eq!(saved[0]["files"][0]["assets"], json!([]));
     assert_eq!(saved[0]["files"][0]["resources"], json!(["x.css"]));
+}
+
+#[test]
+fn new_sessions_keep_the_empty_conversation_error() {
+    let desk = Desk::new();
+    desk.core.sessions_held_here(vec![serde_json::from_value(
+        json!({"token":"t","project":desk.folder,"harness":"claude-code"}),
+    )
+    .unwrap()]);
+    for mut params in [json!({}), json!({"part":{}})] {
+        params["heldToken"] = json!("t");
+        params["can"] = json!(["phonePresentations"]);
+        assert_eq!(
+            desk.ask("integrated_history", params, "one").unwrap_err(),
+            "The session has no conversation to read."
+        );
+    }
+}
+
+#[test]
+fn desktop_presentation_survives_unwritable_journal() {
+    let desk = Desk::new();
+    let path = journal(desk.home.path(), "t");
+    fs::create_dir_all(&path).unwrap();
+    let request = show::PresentRequest {
+        session: Some("t".into()),
+        cwd: desk.folder.display().to_string(),
+        caption: None,
+        files: vec![desk.folder.join("a.png").display().to_string()],
+    };
+    present(desk.home.path(), &request).unwrap();
+    assert_eq!(
+        fs::read_to_string(show::requests_path(desk.home.path()))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
 }

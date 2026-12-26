@@ -46,35 +46,6 @@ fn digest(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
 }
 
-// Tool inputs in a transcript can also contain the absolute arguments
-// the agent supplied to present. The phone has the public call description.
-pub(crate) fn redact(history: &mut crate::integrated::History) {
-    use crate::integrated::Event;
-    let mut calls = HashSet::new();
-    for item in &mut history.items {
-        match &mut item.event {
-            Event::ToolStarted { call, name, .. }
-                if matches!(
-                    name.as_str(),
-                    "mcp__chord__present" | "chord.present" | "present"
-                ) =>
-            {
-                calls.insert(call.clone());
-            }
-            Event::ToolInput {
-                call, input, delta, ..
-            } if calls.contains(call) => {
-                *input = None;
-                *delta = None;
-            }
-            Event::ToolFinished { call, output, .. } if calls.remove(call) => {
-                output.clear();
-            }
-            _ => {}
-        }
-    }
-}
-
 fn journal(home: &Path, token: &str) -> PathBuf {
     crate::home::dir(home)
         .join("presentations")
@@ -83,7 +54,7 @@ fn journal(home: &Path, token: &str) -> PathBuf {
 
 fn load(path: &Path) -> Result<Vec<Call>, String> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE.into()),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(_) => Err(UNAVAILABLE.into()),
     }
@@ -141,8 +112,14 @@ fn bytes(file: &File, size: u64) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn present(home: &Path, request: &show::PresentRequest) -> Result<(), String> {
+    show::append(home, &show::Request::Present(request.clone()))?;
+    let _ = record(home, request);
+    Ok(())
+}
+
+fn record(home: &Path, request: &show::PresentRequest) -> Result<(), String> {
     let Some(token) = request.session.as_deref().filter(|s| !s.is_empty()) else {
-        return show::append(home, &show::Request::Present(request.clone()));
+        return Ok(());
     };
     let path = journal(home, token);
     let at = SystemTime::now();
@@ -186,7 +163,6 @@ pub(crate) fn present(home: &Path, request: &show::PresentRequest) -> Result<(),
         let latest = seen.len() < KEEP && seen.insert(call.key());
         index <= KEEP || latest
     });
-    show::append(home, &show::Request::Present(request.clone()))?;
     save(&path, &calls)
 }
 
