@@ -1,20 +1,24 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { opaqueFrame } from "../opaqueFrame";
   import { pageAssets } from "../pageAssets";
-  import type { Files, Presented } from "../presentations";
+  import type { Files, Presented, Swipe } from "../presentations";
   import paint from "../pagePaint.js?url&no-inline";
 
-  let { html, files, id, file, online, step }: {
-    html: string; files: Files; id: string; file: Presented; online: boolean; step: (by: number) => void;
+  let { html, files, id, file, online, swipe }: {
+    html: string; files: Files; id: string; file: Presented; online: boolean; swipe: Swipe;
   } = $props();
   let frame: HTMLIFrameElement;
   let missed = $state(false);
+  let unavailable = $state(false);
   let stopped = $state(false);
   $effect(() => {
     const source = html;
     const send = (data: object) => frame.contentWindow?.postMessage(data, "*");
-    const assets = pageAssets(files,id,file,online,send,() => missed = true);
-    missed = stopped = false;
+    const assets = pageAssets(files, id, untrack(() => file), false, send, any => unavailable = any);
+    // Recheck the drawing's files without restarting the interpreter.
+    $effect(() => assets.connect(online));
+    unavailable = missed = stopped = false;
     let worker: Worker | undefined;
     let disposed = false;
     let watchdog: ReturnType<typeof setTimeout>;
@@ -27,7 +31,7 @@
     function receive(event: MessageEvent) {
       if (!frame.contentWindow || event.source !== frame.contentWindow) return;
       const data = event.data;
-      if (data.step === 1 || data.step === -1) step(data.step);
+      if (Number.isFinite(data.dx) && Number.isFinite(data.dy)) swipe(data.dx, data.dy, data.end === true);
       else if (data.event) worker?.postMessage(data.event);
       else if (data.miss) missed = true;
       else if (typeof data.url === "string") assets.ask(data.url,data.sheet);
@@ -63,7 +67,7 @@
 </script>
 
 <iframe bind:this={frame} title={file.name ?? "Mockup"} data-testid="presented-page" sandbox="allow-scripts"></iframe>
-{#if stopped || missed}
+{#if stopped || missed || unavailable}
   <small role="status">{stopped ? "Page scripts stopped." : "Some files couldn’t be loaded."}</small>
 {/if}
 

@@ -1286,12 +1286,14 @@ HTML pages open at the phone’s width. Wider pages shrink to fit and
 short, wide pages sit near the middle of the viewer. Pinch around the
 part you want to see, then drag to pan. At the fitted size a sideways
 swipe outside controls and horizontally scrolling areas changes files.
-Turning the phone fits the page again. Cards and Media show a short
-excerpt without running the page.
+Turning the phone fits the page again. A swipe moves the page with
+your finger. Cards, Media and the next page visible during a swipe
+use a short excerpt when available, without running another page.
 
 The phone asks the computer for local images, stylesheets and fonts as
 they are needed, including those named by a stylesheet or added by a
-script. The page stays visible during loading. Missing resources stay
+script. The page stays visible during loading. Reconnecting checks
+these files without restarting an unchanged page. Missing resources stay
 blank and a line below the page says when something could not load.
 
 The page supports basic layout, inline scripts, timers and controls.

@@ -612,3 +612,63 @@ test("opening a row pauses pending previews and takes the next read", async ({pa
   expect(calls[1].params.id).toBe("large2");
   expect(calls[1].params.preview).toBeUndefined();
 });
+
+test("HTML keeps its controls and reading position while files are rechecked", async ({page}) => {
+  const frame = await showPage(page, `<button onclick="this.textContent='Selected'">Select</button>
+    <img src="map.svg"><main style="height:3000px">Ferries</main>`);
+  const image = frame.locator("img");
+  await expect(image).toHaveJSProperty("naturalWidth", 300);
+  await frame.getByText("Select").click();
+  await expect(frame.getByText("Selected")).toBeVisible();
+  const original = await image.elementHandle();
+  await image.evaluate(() => scrollTo(0, 1234));
+  const reads = async () => (await heard(page)).calls.filter(c => c.params.path === "map.svg").length;
+  const before = await reads();
+  await setSessions(page, list(false));
+  await setSessions(page, list());
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(frame.getByText("Selected")).toHaveCount(1);
+  expect(await original!.evaluate(el => el.isConnected && scrollY)).toBe(1234);
+});
+
+test("touch drags an HTML page with the viewer and reveals a still preview", async ({page,browserName}) => {
+  test.skip(browserName !== "chromium");
+  await open(page);
+  const pages = {...rows[4], files:[rows[4].files[0], {...rows[4].files[0],index:1,name:"other.html"}]};
+  await setConversation(page,"ferry",{snapshot:null,history:null,media:[pages,...rows.slice(0,4)],
+    presented:{"page/0":copy("<main>First timetable</main>","text/html"),
+      "page/1":copy("<main>Second timetable</main>","text/html")}});
+  await media(page);
+  const row = page.getByTestId("media-row").first();
+  await expect(row.getByTestId("page-preview")).toHaveText("First timetable");
+  await row.click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const frame = viewer.frameLocator("iframe");
+  await expect(frame.getByText("First timetable")).toBeVisible();
+  await viewer.getByTestId("choose-file").last().click();
+  await expect(frame.getByText("Second timetable")).toBeVisible();
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type:"touchStart"|"touchMove"|"touchEnd", ...xs:number[]) =>
+    cdp.send("Input.dispatchTouchEvent",{type,touchPoints:xs.map(x=>({x,y:310}))});
+  await touch("touchStart",60);
+  await touch("touchMove",170);
+  await expect.poll(async () => Math.round((await viewer.locator(".page").boundingBox())!.x)).toBe(110);
+  await expect(viewer.locator(".adjacent")).toHaveText("First timetable");
+  await expect(viewer.locator("iframe")).toHaveCount(1);
+  await touch("touchMove",260);
+  await expect.poll(async () => Math.round((await viewer.locator(".page").boundingBox())!.x)).toBe(200);
+  await touch("touchEnd");
+  await expect(frame.getByText("First timetable")).toBeVisible();
+  await expect(viewer.getByText("1 of 2")).toBeVisible();
+  await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBe(0);
+  await touch("touchStart",175,235);
+  await touch("touchMove",90,320);
+  await touch("touchEnd");
+  const main = frame.locator("main");
+  await expect.poll(async () => (await main.boundingBox())!.width).toBeGreaterThan(600);
+  await touch("touchStart",300);
+  await touch("touchMove",100);
+  await touch("touchEnd");
+  await expect(viewer.getByText("1 of 2")).toBeVisible();
+  expect((await viewer.locator(".page").boundingBox())!.x).toBe(0);
+});

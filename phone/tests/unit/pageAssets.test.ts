@@ -27,3 +27,23 @@ it("shows page words in lists without scripts or CSS",()=>{
   const data = btoa("<style>p{}</style><p>Harbour</p><script>doSomething()</script><p>Ferry</p>");
   expect(pageExcerpt({data,mime:"text/html",digest:"one",changed:false})).toBe("Harbour\nFerry");
 });
+
+it("retries missing files on reconnect without replacing unchanged assets", async () => {
+  const missing = vi.fn();
+  const send = vi.fn();
+  const file = { index:0, kind:"page" as const, size:12, name:"a.html" };
+  const open = vi.fn<Files["open"]>(async (_id, _file, online, _signal, show, _preview, path) => {
+    if (online || path === "kept.png") show({mime:"image/png", data:btoa("data"), digest:"one", changed:false});
+  });
+  const assets = pageAssets({open} as unknown as Files, "id", file, false, send, missing);
+  assets.ask("kept.png","");
+  assets.ask("late.png","");
+  await Promise.all(open.mock.results.map(result => result.value));
+  expect(missing).toHaveBeenLastCalledWith(true);
+  send.mockClear();
+  assets.connect(true);
+  await Promise.all(open.mock.results.map(result => result.value));
+  expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({path:"late.png"}));
+  expect(missing).toHaveBeenLastCalledWith(false);
+  assets.stop();
+});

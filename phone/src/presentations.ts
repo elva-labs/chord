@@ -3,6 +3,8 @@ import { writable } from "svelte/store";
 import type { Conversation, ToolCall } from "$lib/conversation.svelte";
 import type { Phone } from "./phone";
 
+export type Swipe = (dx: number, dy: number, end: boolean) => void;
+
 export type Presented = {
   index: number;
   name: string | null;
@@ -180,7 +182,7 @@ export class Files {
     const known = saved ?? (still ? undefined : memory);
     signal.throwIfAborted();
     if (saved) {
-      if (preview) this.remember(key, saved);
+      if (preview || (!path && file.kind === "page")) this.remember(key, saved);
       show(saved);
     }
     if (!online || (preview && (saved || !still && file.size > 1024 * 1024))) return;
@@ -213,7 +215,7 @@ export class Files {
     signal.throwIfAborted();
     if (saved?.digest === copy.digest && saved.changed === copy.changed) return;
     if (preview) this.remember(key, copy);
-    else if (!path && !still && memory) this.remember(key, copy);
+    else if (!path && !still && (memory || file.kind === "page")) this.remember(key, copy);
     show(copy);
     if (!preview) void phone.presentedCache?.(machine, token, key, false, copy).catch(() => {});
   }

@@ -20,25 +20,33 @@ export function pagePath(url: string, sheet = "") {
 }
 
 export function pageAssets(files: Files, id: string, file: Presented, online: boolean,
-  send: (value: object) => void, miss: () => void) {
-  const controller = new AbortController();
-  const { signal } = controller;
-  const paths = new Map<string, number>();
+  send: (value: object) => void, missing: (any: boolean) => void) {
+  let controller = new AbortController();
+  const paths = new Map<string, { bytes: number; digest?: string }>();
   const queue: string[] = [];
+  const unavailable = new Set<string>();
+  function miss(path = "") {
+    unavailable.add(path);
+    missing(true);
+  }
   let active = 0, bytes = 0;
   function pump() {
+    const { signal } = controller;
     while (!signal.aborted && active < 3 && queue.length) {
       const path = queue.shift()!;
       active++;
       void files.open(id, file, online, signal, copy => {
+        const current = paths.get(path)!;
+        if (signal.aborted || current.digest === copy.digest) return;
         const size = atob(copy.data).length;
-        const total = bytes - paths.get(path)! + size;
-        if (total > 16 * 1024 * 1024) return miss();
+        const total = bytes - current.bytes + size;
+        if (total > 16 * 1024 * 1024) return miss(path);
+        if (unavailable.delete(path)) missing(unavailable.size > 0);
         bytes = total;
-        paths.set(path, size);
+        paths.set(path, { bytes: size, digest: copy.digest });
         send({ path, mime: copy.mime, value: copy.mime === "text/css" ? contents(copy) : dataUrl(copy) });
       }, false, path).finally(() => {
-        if (!signal.aborted && !paths.get(path)) miss();
+        if (!signal.aborted && !paths.get(path)?.digest) miss(path);
         active--;
         pump();
       }).catch(() => {});
@@ -51,8 +59,19 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
       if (!path || (!paths.has(path) && paths.size >= 64)) return miss();
       send({ url, sheet, resolved: path });
       if (paths.has(path)) return;
-      paths.set(path, 0);
+      paths.set(path, { bytes: 0 });
       queue.push(path);
+      pump();
+    },
+    connect(connected: boolean) {
+      if (online === connected) return;
+      online = connected;
+      controller.abort();
+      controller = new AbortController();
+      queue.length = 0;
+      for (const [path, current] of paths) {
+        if (online || !current.digest) queue.push(path);
+      }
       pump();
     },
     stop: () => controller.abort(),

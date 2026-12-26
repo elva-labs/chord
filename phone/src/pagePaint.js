@@ -147,10 +147,22 @@
   addEventListener("load", e => { if (e.target instanceof HTMLImageElement) remeasure(); },true);
   addEventListener("resize", () => { zoom = 1; measure(); });
   let swipe, pinch;
+  // The frame itself moves during a drag, so client coordinates would
+  // count its movement a second time.
+  function drag(touch, end) {
+    const dx = (touch.screenX ?? touch.clientX) - (swipe.screenX ?? swipe.clientX);
+    const dy = (touch.screenY ?? touch.clientY) - (swipe.screenY ?? swipe.clientY);
+    send({dx,dy,end});
+  }
+  function cancel() {
+    if (swipe) send({dx:0,dy:0,end:true});
+    swipe = pinch = null;
+  }
   function pair([a,b]) {
     return {x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2,d:Math.max(1,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY))};
   }
   addEventListener("touchstart", e => {
+    cancel();
     const el = e.target;
     swipe = zoom === 1 && e.touches.length === 1 && !el.closest("button,input,textarea,select,a") ? e.touches[0] : null;
     for (let p = el; swipe && p && p !== document.body; p = p.parentElement)
@@ -158,6 +170,7 @@
     pinch = e.touches.length === 2 ? pair(e.touches) : null;
   },{passive:true});
   addEventListener("touchmove", e => {
+    if (swipe && e.touches.length === 1) return drag(e.touches[0],false);
     if (!pinch || e.touches.length !== 2) return;
     e.preventDefault();
     const next = pair(e.touches);
@@ -172,12 +185,9 @@
     scrollTo(x,y);
     pinch = next;
   },{passive:false});
-  addEventListener("touchcancel", () => { swipe = pinch = null; });
+  addEventListener("touchcancel", cancel);
   addEventListener("touchend", e => {
-    if (swipe) {
-      const end = e.changedTouches[0], dx = end.clientX-swipe.clientX;
-      if (Math.abs(dx) > Math.max(48,1.5*Math.abs(end.clientY-swipe.clientY))) send({step:dx < 0 ? 1 : -1});
-    }
+    if (swipe) drag(e.changedTouches[0],true);
     if (pinch && zoom === 1) measure();
     swipe = pinch = null;
   });

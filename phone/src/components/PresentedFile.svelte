@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { contents, dataUrl, description, kind, title, type Copy, type Files, type Presentation, type Presented } from "../presentations";
+  import { contents, dataUrl, description, kind, title, type Swipe, type Copy, type Files, type Presentation, type Presented } from "../presentations";
   import ZoomImage from "./ZoomImage.svelte";
   import Page from "./PresentedPage.svelte";
   import Document from "./PresentedDocument.svelte";
 
-  let { reason, row, file, files, online, place, step }: {
-    reason?: string; row: Presentation; file: Presented; files: Files; online: boolean; place: string; step: (by: number) => void;
+  let { swipe, reason, row, file, files, online, place, step }: {
+    swipe: Swipe; reason?: string; row: Presentation; file: Presented; files: Files; online: boolean; place: string; step: (by: number) => void;
   } = $props();
   let copy = $state.raw<Copy | null>(null);
   let checked = $state(false);
@@ -39,7 +39,7 @@
       <ZoomImage src={dataUrl(copy)} alt={file.name ?? title(row)} {step} failed={() => { copy = null; failed = true; }} />
     </div>
   {:else if file.kind === "page"}
-    <Page html={contents(copy)} {files} id={row.id} {file} online={online && checked} {step} />
+    <Page html={contents(copy)} {files} id={row.id} {file} online={online && checked} {swipe} />
   {:else}
     <Document text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
   {/if}
