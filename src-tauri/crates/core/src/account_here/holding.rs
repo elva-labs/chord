@@ -290,7 +290,9 @@ impl AccountHere {
         if self.moved_away(&req.token).is_some() {
             return Err("The session is no longer on this machine.".into());
         }
-        if row.starter.is_some() || PathBuf::from(&row.project) == crate::chats::path(&inner.home) {
+        if row.starter.is_some()
+            || std::path::Path::new(&row.project) == crate::chats::path(&inner.home)
+        {
             return Err("Only a main session of a project can move.".into());
         }
         let identity = move_identity(&row.project)?;
