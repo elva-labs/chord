@@ -3722,7 +3722,8 @@
   {@const at = activeAt(row)}
   {@const name = row.title || "New session"}
   {@const copy = copyOf(item)}
-  {@const line = machineView.pending?.id === id ? "Opening…" : row.waitsFor || row.lastLine || (copy && !live ? rowParts(copy, null).map(part => part.text).join(" · ") : "")}
+  {@const request = row.waits === "unknown" ? "Needs you" : row.waitsFor || row.lastLine || (row.waits ? "Needs you" : "")}
+  {@const line = machineView.pending?.id === id ? "Opening…" : request || (copy && !live ? rowParts(copy, null).map(part => part.text).join(" · ") : "")}
   {@const movingNow = continuing.moves[row.token]}
   {@const second = picked === ALL || !!line || !!movingNow}
   <div class="session away-row" class:on={isShown(item)} class:off={!live && picked === ALL}

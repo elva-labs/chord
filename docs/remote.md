@@ -294,7 +294,9 @@ run while one is up, its model, the mode it runs in where that is known,
 whether it is unread, whether the user moved it into Earlier, whether
 its project stands under Inactive where a window knows, whether it runs in a
 terminal, and whether it waits on
-a question, a permission or nothing. One that waits also comes with a line of
+a question, a permission or nothing. A request of an unfamiliar kind
+counts like a question and its row says “Needs you” on desktop and phone.
+A request can also come with a line of
 at most 160 characters saying for what: the question, or what its agent wants
 to do with the command or file it names, worded as the ask card words it. As
 that line may hold a command or a path, it goes only over the encrypted

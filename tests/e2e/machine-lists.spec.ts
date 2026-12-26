@@ -455,3 +455,35 @@ test("in terminal look a three-digit mark keeps the same overflow and button pos
   await expect(chip(page, "Juniper")).toHaveText("Juniper100");
   expect(await positions()).toEqual(before);
 });
+
+test("an unknown request counts once and has the same marks as a question", async ({ page }) => {
+  const pending = row("Verify", { waits: "unknown", earlier: true, lastLine: "Working" });
+  await boot(page, [computer("Juniper", [pending, row("Confirm", { waits: "question" })])]);
+  await expect(chip(page, "Juniper")).toHaveText("Juniper2");
+  await chip(page, "Juniper").click();
+  const request = rows(page).filter({ hasText: "Verify" });
+  await expect(request.getByTestId("elsewhere-row-state")).toHaveText("Needs you");
+  await expect(rows(page).locator(".dot.permission")).toHaveCount(2);
+  await expect(rows(page).locator(".note.asking")).toHaveCount(2);
+  await update(page, [computer("Juniper", [{ ...pending, unread: true }])]);
+  await expect(chip(page, "Juniper")).toHaveText("Juniper1");
+});
+
+test("the folded Mac column shows its machine button above the folds", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
+  await boot(page, [juniper, attic]);
+  await chip(page, "Juniper").click();
+  await page.keyboard.press("Meta+b");
+  const button = page.getByTestId("machine-more");
+  await expect(button).toContainText("Juniper");
+  const column = (await pane(page).boundingBox())!;
+  const pick = (await button.boundingBox())!;
+  for (const id of ["earlier-fold", "inactive-fold"]) {
+    const fold = page.getByTestId(id);
+    await expect(fold).toBeVisible();
+    const box = (await fold.boundingBox())!;
+    expect(box.y).toBeGreaterThan(pick.y + pick.height);
+    expect(box.x).toBeLessThan(column.x + column.width - 15);
+  }
+  await shot(page, "machine-and-folds");
+});
