@@ -8,7 +8,7 @@ for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     const history = relayDone();
     const written = NOW - 60_000;
-    await page.clock.install();
+    await page.clock.install({ time: NOW });
     await installFakePhone(page, {
       sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", { state: "offline", follows: "synced" })], sessions: [session("relay", "Bound the relay's frame queue", { held: false, live: false, running: null, run: null, waits: null })] },
       histories: { [`${STUDIO}/relay`]: { ...history, models: [{ value: "opus", name: "Opus 5.5", description: "", efforts: [] }] } },
