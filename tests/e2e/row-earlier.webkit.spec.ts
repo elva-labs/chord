@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { NO_WORKFLOW, PROJECT, installFakeCore } from "./fake";
+import { NO_WORKFLOW, PROJECT, SESSION_STORE_FILE, installFakeCore } from "./fake";
 
 /**
  * A session row's × moves the session into Earlier under its project. It
@@ -88,5 +88,19 @@ test("the × moves a running session into Earlier without stopping it", async ({
   await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
   expect(await underEarlier(page, live)).toBe(true);
   await expect(live.locator(".dot.live")).toHaveCount(1);
+  expect(await killed(page)).toEqual([]);
+});
+
+test("the × moves a running session whose starter is gone into Earlier", async ({ page }) => {
+  await page.addInitScript(({ file }) => {
+    if (localStorage.getItem(file) !== null) return;
+    localStorage.setItem(file, JSON.stringify({ desktop: { waiting: {}, starters: { "on-screen": "gone" } } }));
+  }, { file: SESSION_STORE_FILE });
+  await open(page);
+  const live = row(page, false);
+  await live.hover();
+  await live.getByTestId("close-session").click();
+  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
+  expect(await underEarlier(page, live)).toBe(true);
   expect(await killed(page)).toEqual([]);
 });

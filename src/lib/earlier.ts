@@ -1,4 +1,4 @@
-import { dirFor } from "$lib/accounts.svelte";
+import { loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { harnessLabel } from "$lib/harness.svelte";
 import { core, type HarnessId, type HistoryOf, type IntegratedSnapshot, type SessionFork } from "$lib/core";
 import { withImagesOf } from "$lib/historyImages";
@@ -72,6 +72,8 @@ export function layEarlier(
       // them too; read before then, the agent's own directory would stand
       // in for the account's, and the session is not kept there.
       await workflowsKnown();
+      if (loginUnread(session)) await readLoginStore(session.project);
+      const configDir = sessionDir(session);
       // Each item is laid with the conversation it was read from, and its
       // images, which come apart from it, are read from there when drawn.
       const read = (one: string): Promise<Earlier | null> => {
@@ -80,7 +82,7 @@ export function layEarlier(
           project: session.project,
           cwd: session.startIn ?? undefined,
           session: one,
-          configDir: dirFor(session.account, session.agent),
+          configDir,
         };
         return core()
           .integratedHistory({ ...of, imagesApart: true })

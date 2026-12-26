@@ -1,12 +1,14 @@
 import { withLoginCore } from "../fakeLogins";
 import { beforeEach, expect, it, vi } from "vitest";
 import { accounts, adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
-import { captureLogin, loginForChoice, loginLabel, resetLogins, resolveChoices, savedLogin, sessionDir } from "$lib/logins.svelte";
+import { captureLogin, loginForChoice, loginLabel, loginUnread, readLoginStore, resetLogins, resolveChoices, savedLogin, sessionDir } from "$lib/logins.svelte";
 import { heardLimits, limitsOf, resetLimits } from "$lib/limits.svelte";
 import type { HarnessId, SessionLogin, SessionLoginRequest } from "$lib/core";
 
 const held = vi.hoisted(() => new Map<string, SessionLogin>());
+const stores = vi.hoisted(() => ({ logins: {} as Record<string, SessionLogin> }));
 vi.mock("$lib/core", () => ({ core: () => withLoginCore({
+  sessionStoreGet: async () => ({ unreadable: false, data: { sessionLogins: stores.logins } }),
   sessionLogin: async (_project: string, request: SessionLoginRequest) => {
     const directory = request.directory ?? null;
     if (!request.id && !request.token && held.has("resolved")) return held.get("resolved")!;
@@ -19,6 +21,20 @@ vi.mock("$lib/core", () => ({ core: () => withLoginCore({
 }) }));
 
 beforeEach(() => { held.clear(); resetLogins(); resetAccounts(); resetLimits(); });
+
+it("reads a conversation elsewhere from the folder that machine keeps for it", async () => {
+  // Work is an account of the other machine alone.
+  stores.logins = {
+    "claude-code:there": { harness: "claude-code", directory: "/home/lab/.claude-work", folder: "/home/lab/.claude-work", defaultFolder: "/home/lab/.claude", account: "Work" },
+  };
+  const row = { project: "chord://lab/scratch/project", agent: "claude-code" as HarnessId, account: "Work", id: "there" };
+  expect(sessionDir(row)).toBeUndefined();
+  expect(loginUnread(row)).toBe(true);
+  await readLoginStore(row.project);
+  expect(loginUnread(row)).toBe(false);
+  expect(sessionDir(row)).toBe("/home/lab/.claude-work");
+  expect(loginUnread({ ...row, project: "/scratch/project" })).toBe(false);
+});
 
 it("retains the first login when the account is edited or removed", async () => {
   adoptAccounts({ list: { Work: { directories: { codex: "/scratch/first" } } }, everywhere: null, overrides: {} });
