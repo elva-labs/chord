@@ -436,6 +436,22 @@ fn open_error(path: impl fmt::Display, error: std::io::Error) -> Error {
 }
 
 fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<Opened, Error> {
+    open_components(root, path.as_str(), directory)
+}
+
+/// Native Unix names may contain characters a portable carry path cannot.
+#[cfg(unix)]
+pub(crate) fn open_native_under(root: &Path, relative: &str) -> Result<std::fs::File, Error> {
+    if relative
+        .split('/')
+        .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(Error::Failed("Expected a relative file name".into()));
+    }
+    Ok(open_components(root, relative, false)?.file)
+}
+
+fn open_components(root: &Path, path: &str, directory: bool) -> Result<Opened, Error> {
     let invalid = || Error::InvalidPath {
         path: path.to_string(),
         reason: "carried path must be a regular file or directory without links".into(),
@@ -449,7 +465,7 @@ fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<Opene
             .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
             .open(root)
             .map_err(|e| open_error("carry root", e))?;
-        let mut parts = path.as_str().split('/').peekable();
+        let mut parts = path.split('/').peekable();
         while let Some(part) = parts.next() {
             let is_dir = parts.peek().is_some() || directory;
             let name = std::ffi::CString::new(part).map_err(|_| invalid())?;
@@ -484,7 +500,7 @@ fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<Opene
         // including junctions, are opened themselves and refused.
         let mut parents = Vec::new();
         let mut current = dunce::canonicalize(root).map_err(|e| open_error(path, e))?;
-        let parts: Vec<_> = path.as_str().split('/').collect();
+        let parts: Vec<_> = path.split('/').collect();
         for idx in 0..=parts.len() {
             let is_dir = idx < parts.len() || directory;
             let file = std::fs::OpenOptions::new()

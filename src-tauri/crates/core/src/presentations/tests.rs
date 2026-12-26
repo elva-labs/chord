@@ -165,9 +165,7 @@ fn parts_are_sequential_and_bound_to_the_connection_and_held_session() {
     let first = desk.read(&p).unwrap();
     assert_eq!(first["total"], data.len());
     assert_eq!(first["data"].as_str().unwrap().len(), 32768);
-    bad = p.clone();
-    bad["index"] = json!(1);
-    assert_eq!(desk.read(&bad).unwrap_err(), BUSY);
+
     p["offset"] = json!(PART);
     assert_eq!(
         desk.ask("phone_presented_file", p.clone(), "two")
@@ -190,10 +188,11 @@ fn parts_are_sequential_and_bound_to_the_connection_and_held_session() {
 }
 
 #[test]
-fn page_requests_are_plain_relative_and_limited_to_phone_types() {
+fn pages_and_documents_allow_only_plain_relative_paths_and_their_own_types() {
     let desk = Desk::new();
     for name in [
         "index.html",
+        "photo.jpg",
         "sub/x.css",
         "sub/x.png",
         "font.woff2",
@@ -207,7 +206,7 @@ fn page_requests_are_plain_relative_and_limited_to_phone_types() {
     ] {
         desk.put(name, "abc");
     }
-    let mut p = desk.present(&["index.html", "x.md", ".secret.png"], "page");
+    let mut p = desk.present(&["index.html", "x.md", ".secret.png", "photo.jpg"], "page");
     for name in ["sub/x.css", "sub/x.png", "font.woff2"] {
         p["path"] = json!(name);
         assert_eq!(desk.read(&p).unwrap()["data"], "YWJj");
@@ -236,10 +235,22 @@ fn page_requests_are_plain_relative_and_limited_to_phone_types() {
         "x\0.png",
     ] {
         p["path"] = json!(name);
-        assert!(desk.read(&p).is_err(), "{name}");
+        for index in [0, 1] {
+            p["index"] = json!(index);
+            assert!(desk.read(&p).is_err(), "{index}: {name}");
+        }
+    }
+    p["index"] = json!(1);
+    for name in ["photo.jpg", "sub/x.png"] {
+        p["path"] = json!(name);
+        assert_eq!(desk.read(&p).unwrap()["data"], "YWJj");
+    }
+    for name in ["sub/x.css", "font.woff2"] {
+        p["path"] = json!(name);
+        assert_eq!(desk.read(&p).unwrap_err(), INVALID);
     }
     p["path"] = json!("sub/x.png");
-    p["index"] = json!(1);
+    p["index"] = json!(3);
     assert!(desk.read(&p).is_err());
     p["index"] = json!(2);
     p["path"] = Value::Null;
@@ -289,7 +300,8 @@ fn links_special_files_and_replacements_cannot_redirect_a_read() {
         .status()
         .unwrap()
         .success());
-    let mut p = desk.present(&["page.html"], "page");
+    desk.put("notes.md", "doc");
+    let mut p = desk.present(&["page.html", "notes.md"], "page");
     for name in [
         "link.png",
         "inside.png",
@@ -298,8 +310,12 @@ fn links_special_files_and_replacements_cannot_redirect_a_read() {
         "pipe.png",
     ] {
         p["path"] = json!(name);
-        assert!(desk.read(&p).is_err());
+        for index in [0, 1] {
+            p["index"] = json!(index);
+            assert!(desk.read(&p).is_err(), "{index}: {name}");
+        }
     }
+    p["index"] = json!(0);
     let path = resource(&desk.folder.join("page.html"), "sub/x.png").unwrap();
     let pinned = open(&path).unwrap();
     fs::rename(&path, desk.folder.join("old.png")).unwrap();
@@ -328,7 +344,11 @@ fn held_history_names_each_call_without_exposing_its_location() {
     let folder = crate::claude_records::directory_for(&work, &desk.folder);
     fs::create_dir_all(&folder).unwrap();
     let entry = json!({"type":"user","uuid":"u-1","parentUuid":null,"message":{"role":"user","content":"read"}});
-    fs::write(folder.join("t.jsonl"), format!("{entry}\n")).unwrap();
+    let tools = json!({"type":"assistant","uuid":"a-1","parentUuid":"u-1","message":{"role":"assistant","id":"a","content":[
+        {"type":"tool_use","id":"a","name":"mcp__chord__present","input":{"files":["/private/file.png"]}},
+        {"type":"tool_use","id":"b","name":"present","input":{"note":"other tool"}}
+    ]}});
+    fs::write(folder.join("t.jsonl"), format!("{entry}\n{tools}\n")).unwrap();
     desk.core
         .settings_set(&json!({"accounts":{"list":{"Work":{"directories":{"claude-code":work}}}}}))
         .unwrap();
@@ -339,21 +359,47 @@ fn held_history_names_each_call_without_exposing_its_location() {
     let first = desk.present(&["page.html"], "first");
     let last = desk.present(&["page.html"], "last");
     for params in [json!({"heldToken":"t"}), json!({"heldToken":"t","part":{}})] {
+        let legacy = desk
+            .ask("integrated_history", params.clone(), "one")
+            .unwrap();
+        assert!(legacy.get("presentations").is_none());
+        let mut params = params;
+        params["can"] = json!(["phonePresentations"]);
         let reply = desk.ask("integrated_history", params, "one").unwrap();
+        assert!(reply["items"].to_string().contains("/private/file.png"));
+        assert!(reply["items"].to_string().contains("other tool"));
         assert_eq!(reply["presentations"][0]["id"], first["id"]);
         assert_eq!(reply["presentations"][1]["id"], last["id"]);
-        assert!(!reply.to_string().contains("project/"));
+        assert!(!reply["presentations"].to_string().contains("project/"));
     }
+    let path = journal(desk.home.path(), "t");
+    fs::write(&path, "[").unwrap();
+    let reply = desk
+        .ask(
+            "integrated_history",
+            json!({"heldToken":"t","can":["phonePresentations"]}),
+            "one",
+        )
+        .unwrap();
+    assert!(!reply["items"].as_array().unwrap().is_empty());
+    assert!(desk.present(&["page.html"], "again")["id"].is_string());
+    assert_eq!(load(&path).unwrap().len(), 1);
 }
 
 #[test]
-fn page_budget_recounts_live_files_across_connections_and_cache_hits() {
+fn page_and_document_budgets_recount_live_files_across_connections_and_cache_hits() {
+    for name in ["page.html", "notes.markdown"] {
+        check_resource_budget(name);
+    }
+}
+
+fn check_resource_budget(document: &str) {
     let desk = Desk::new();
-    desk.put("page.html", "test");
+    desk.put(document, "test");
     desk.put("first.png", "123");
     desk.put("second.png", "1234");
     desk.put("third.png", "x");
-    let mut p = desk.present(&["page.html"], "resources");
+    let mut p = desk.present(&[document], "resources");
     for name in ["first.png", "second.png", "third.png"] {
         p["path"] = json!(name);
         desk.read(&p).unwrap();
@@ -388,6 +434,10 @@ fn page_budget_recounts_live_files_across_connections_and_cache_hits() {
         load(&path).unwrap()[0].files[0].resources.len(),
         media_copies::PAGE_FILES
     );
+    p["path"] = Value::Null;
+    p["knownDigest"] = json!(digest(b"test"));
+    assert_eq!(desk.read(&p).unwrap()["unchanged"], true);
+    assert!(load(&path).unwrap()[0].files[0].resources.is_empty());
 }
 
 #[test]
@@ -428,8 +478,23 @@ fn an_abandoned_transfer_expires_and_another_connection_has_its_own_budget() {
     for client in ["a", "b", "c", "d"] {
         desk.ask("phone_presented_file", p.clone(), client).unwrap();
     }
-    assert_eq!(desk.read(&p).unwrap_err(), BUSY);
-    desk.core.presentations.0.lock().unwrap()[0].used -= Duration::from_secs(31);
+    caller::from_device(
+        Some(RelayDevice {
+            id: [8; 16].into(),
+            platform: Some(Platform::Ios),
+        }),
+        || {
+            dispatch_by(
+                &desk.core,
+                "phone_presented_file",
+                p.clone(),
+                Some(caller::By::default()),
+                |_| Box::new(|_| true),
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(desk.core.presentations.0.lock().unwrap().slots.len(), 5);
     desk.read(&p).unwrap();
     p["offset"] = json!(PART);
     assert_eq!(
@@ -516,46 +581,6 @@ fn a_failed_desktop_request_grants_no_file_access() {
             .unwrap(),
         json!([])
     );
-}
-
-#[test]
-fn a_present_tools_streamed_and_complete_arguments_are_private() {
-    use crate::integrated::{Event, History, Said, ToolKind};
-    let mut history = History {
-        cut: false,
-        items: vec![
-            Event::ToolStarted {
-                call: "c".into(),
-                parent: None,
-                name: "mcp__chord__present".into(),
-                kind: ToolKind::Mcp,
-            },
-            Event::ToolInput {
-                call: "c".into(),
-                parent: None,
-                input: Some(json!({"files":["/private/file.png"]})),
-                delta: Some("/private".into()),
-                truncated: false,
-            },
-            Event::ToolFinished {
-                call: "c".into(),
-                parent: None,
-                output: "/private/file.png".into(),
-                error: true,
-                truncated: false,
-                changes: vec![],
-            },
-        ]
-        .into_iter()
-        .map(|event| Said {
-            at: 0,
-            model: None,
-            event,
-        })
-        .collect(),
-    };
-    redact(&mut history);
-    assert!(!json!(history).to_string().contains("/private"));
 }
 
 #[test]
@@ -676,4 +701,261 @@ fn old_resource_hashes_are_ignored_and_older_readers_still_get_an_array() {
     let saved: Value = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
     assert_eq!(saved[0]["files"][0]["assets"], json!([]));
     assert_eq!(saved[0]["files"][0]["resources"], json!(["x.css"]));
+}
+
+#[test]
+fn new_sessions_keep_the_empty_conversation_error() {
+    let desk = Desk::new();
+    desk.core.sessions_held_here(vec![serde_json::from_value(
+        json!({"token":"t","project":desk.folder,"harness":"claude-code"}),
+    )
+    .unwrap()]);
+    for mut params in [json!({}), json!({"part":{}})] {
+        params["heldToken"] = json!("t");
+        params["can"] = json!(["phonePresentations"]);
+        assert_eq!(
+            desk.ask("integrated_history", params, "one").unwrap_err(),
+            "The session has no conversation to read."
+        );
+    }
+}
+
+#[test]
+fn desktop_presentation_survives_unwritable_journal() {
+    let desk = Desk::new();
+    let path = journal(desk.home.path(), "t");
+    fs::create_dir_all(&path).unwrap();
+    let request = show::PresentRequest {
+        session: Some("t".into()),
+        cwd: desk.folder.display().to_string(),
+        caption: None,
+        files: vec![desk.folder.join("a.png").display().to_string()],
+    };
+    present(desk.home.path(), &request).unwrap();
+    fs::remove_dir(&path).unwrap();
+    fs::remove_file(path.with_extension("lock")).unwrap();
+    for extension in ["lock", "tmp"] {
+        let blocked = path.with_extension(extension);
+        fs::create_dir(&blocked).unwrap();
+        present(desk.home.path(), &request).unwrap();
+        fs::remove_dir(blocked).unwrap();
+    }
+    assert_eq!(
+        fs::read_to_string(show::requests_path(desk.home.path()))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn native_presentations_keep_unix_names() {
+    let desk = Desk::new();
+    fs::create_dir(desk.folder.join("Notes: v1")).unwrap();
+    for name in ["a:b.png", "what?.png", "con.png", "Notes: v1/file.md"] {
+        desk.put(name, "abc");
+        let p = desk.present(&[name], "native");
+        assert_eq!(desk.read(&p).unwrap()["data"], "YWJj");
+    }
+}
+
+#[test]
+fn page_names_obey_the_volumes_case_and_unicode_rules() {
+    let desk = Desk::new();
+    desk.put("page.html", "test");
+    let mut p = desk.present(&["page.html"], "page");
+    for (name, alias) in [("Logo.png", "logo.png"), ("é.png", "é.png")] {
+        desk.put(name, "abc");
+        p["path"] = json!(alias);
+        let answer = desk.read(&p);
+        if desk.folder.join(alias).is_file() {
+            assert_eq!(answer.unwrap()["data"], "YWJj");
+        } else {
+            assert!(answer.is_err());
+        }
+    }
+}
+
+#[test]
+fn earlier_cards_share_the_latest_copy_by_path() {
+    let desk = Desk::new();
+    let outside = dunce::canonicalize(desk.home.path())
+        .unwrap()
+        .join("outside.md");
+    let name = outside.to_str().unwrap();
+    desk.put("other.md", "abc");
+    desk.put(name, "old");
+    let first = desk.present(&[name, "other.md"], "first");
+    let keep = || {
+        desk.core
+            .keep_media(&[name.to_owned()], &desk.folder)
+            .unwrap()[0]
+            .clone()
+            .unwrap()
+    };
+    let old = keep();
+    desk.put(name, "new");
+    desk.present(&[name], "again");
+    keep();
+    fs::remove_file(old).unwrap();
+    fs::remove_file(&outside).unwrap();
+    let answer = desk.read(&first).unwrap();
+    assert_eq!(answer["data"], "bmV3");
+    assert_eq!(answer["changed"], true);
+}
+
+#[test]
+fn starting_a_different_file_replaces_the_pending_one() {
+    let desk = Desk::new();
+    desk.put("a.png", vec![0; PART + 1]);
+    desk.put("b.md", "second");
+    let mut p = desk.present(&["a.png", "b.md"], "both");
+    desk.read(&p).unwrap();
+    p["index"] = json!(1);
+    assert_eq!(desk.read(&p).unwrap()["data"], STANDARD.encode("second"));
+    p["index"] = json!(0);
+    p["offset"] = json!(PART);
+    assert_eq!(desk.read(&p).unwrap_err(), EXPIRED);
+}
+
+#[test]
+fn parked_bytes_leave_with_the_connection_or_expire_without_a_request() {
+    use crate::hub::{Hub, Limits};
+    let desk = Desk::new();
+    desk.put("a.png", vec![0; PART + 1]);
+    let p = desk.present(&["a.png"], "large");
+    let hub = Hub::new(Limits::default());
+    let (client, _) = hub.connect(Box::new(std::io::sink()), None, None);
+    caller::from_device(
+        Some(RelayDevice {
+            id: [7; 16].into(),
+            platform: Some(Platform::Ios),
+        }),
+        || {
+            hub.serve(
+                &desk.core,
+                client,
+                crate::protocol::Request {
+                    id: 1,
+                    method: "phone_presented_file".into(),
+                    params: p.clone(),
+                },
+            )
+        },
+    );
+    let state = &desk.core.presentations.0;
+    assert_eq!(state.lock().unwrap().slots.len(), 1);
+    hub.leave(client);
+    assert!(state.lock().unwrap().slots.is_empty());
+    desk.read(&p).unwrap();
+    state.lock().unwrap().slots[0].parked.as_mut().unwrap().used -= IDLE;
+    let start = Instant::now();
+    while !state.lock().unwrap().slots.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(15));
+        std::thread::park_timeout(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn opening_the_page_again_resets_even_a_cached_pages_allowance() {
+    let desk = Desk::new();
+    desk.put("a.html", "page");
+    desk.put("x.css", "styles");
+    let mut p = desk.present(&["a.html"], "page");
+    p["path"] = json!("x.css");
+    desk.read(&p).unwrap();
+    let names = || {
+        load(&journal(desk.home.path(), "t")).unwrap()[0].files[0]
+            .resources
+            .clone()
+    };
+    assert_eq!(names(), ["x.css"]);
+    p["path"] = Value::Null;
+    p["knownDigest"] = json!(digest(b"page"));
+    assert_eq!(desk.read(&p).unwrap()["unchanged"], true);
+    assert!(names().is_empty());
+}
+
+thread_local! {
+    pub(super) static AT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[test]
+fn media_io_holds_neither_transfer_nor_journal_lock() {
+    let desk = Desk::new();
+    desk.put("a.png", "photo");
+    let request = desk.present(&["a.png"], "");
+    let active = desk.core.presentations.0.clone();
+    let path = journal(desk.home.path(), "t");
+    AT_READ.with(|hook| {
+        hook.replace(Some(Box::new(move || {
+            assert!(active.try_lock().is_ok());
+            let lock = File::options()
+                .write(true)
+                .open(path.with_extension("lock"))
+                .unwrap();
+            lock.try_lock().unwrap();
+        })))
+    });
+    desk.read(&request).unwrap();
+    AT_READ.with(|hook| assert!(hook.take().is_none()));
+}
+
+#[test]
+fn journals_follow_permanent_removal_and_orphans_age_out() {
+    let desk = Desk::new();
+    desk.put("a.png", "photo");
+    desk.present(&["a.png"], "");
+    let home = desk.home.path();
+    let held = journal(home, "t");
+    let stale = journal(home, "stale");
+    let recent = journal(home, "recent");
+    fs::write(&recent, "[]").unwrap();
+    for path in [&held, &stale] {
+        for file in [path.clone(), path.with_extension("lock")] {
+            File::create(file)
+                .unwrap()
+                .set_modified(SystemTime::now() - crate::usage::KEPT - Duration::from_secs(60))
+                .unwrap();
+        }
+    }
+    desk.core.sessions_window_closed();
+    desk.hold();
+    assert!(!stale.exists() && !stale.with_extension("lock").exists());
+    assert!(recent.exists());
+    desk.core.sessions_held_here(Vec::new());
+    assert!(held.exists() && held.with_extension("lock").exists());
+    desk.core.notes_forget(&["t".to_owned()]).unwrap();
+    assert!(!held.exists() && !held.with_extension("lock").exists());
+}
+
+#[test]
+fn overlapping_resource_reads_share_the_allowance_without_losing_names() {
+    let desk = Desk::new();
+    desk.put("page.html", "page");
+    desk.put("first.css", "a");
+    desk.put("second.css", "b");
+    let mut request = desk.present(&["page.html"], "");
+    request["path"] = json!("first.css");
+    let path = journal(desk.home.path(), "t");
+    let concurrent = path.clone();
+    AT_READ.with(|hook| {
+        hook.replace(Some(Box::new(move || {
+            let lock = File::options()
+                .write(true)
+                .open(concurrent.with_extension("lock"))
+                .unwrap();
+            lock.try_lock().unwrap();
+            let mut calls = load(&concurrent).unwrap();
+            calls[0].files[0].resources.push("second.css".into());
+            save(&concurrent, &calls).unwrap();
+        })))
+    });
+    desk.read(&request).unwrap();
+    assert_eq!(
+        load(&path).unwrap()[0].files[0].resources,
+        ["second.css", "first.css"]
+    );
 }

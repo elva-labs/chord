@@ -345,6 +345,7 @@ struct Client {
     queue: Arc<Queue>,
     closer: Option<Closer>,
     end_reports: Option<Closer>,
+    end_media: Option<Closer>,
     /// The protocol this client's hello agreed, 0 until one has.
     protocol: u32,
     /// Who the client's hello said it is, empty until one has.
@@ -867,6 +868,7 @@ impl Hub {
                 queue: Arc::clone(&queue),
                 closer,
                 end_reports: None,
+                end_media: None,
                 phone_list,
                 protocol,
                 who,
@@ -933,6 +935,7 @@ impl Hub {
         let mut state = self.lock();
         if let Some(mut gone) = state.clients.remove(&client) {
             let end_reports = gone.end_reports.take();
+            let end_media = gone.end_media.take();
             gone.queue.close();
             for ring in state.rings.values_mut() {
                 ring.attached.remove(&client);
@@ -942,6 +945,9 @@ impl Hub {
             }
             self.left(&mut state, &[gone]);
             drop(state);
+            if let Some(end) = end_media {
+                end();
+            }
             if let Some(end) = end_reports {
                 end();
             }
@@ -1124,7 +1130,18 @@ impl Hub {
                 Some(who),
                 make_output,
             );
-            if request.method == "sessions_held_open" {
+            if request.method == "phone_presented_file" {
+                let transfers = core.presentations.clone();
+                let mut state = self.lock();
+                if let Some(connection) = state.clients.get_mut(&client) {
+                    connection
+                        .end_media
+                        .get_or_insert_with(|| Box::new(move || transfers.disconnect(&named)));
+                } else {
+                    drop(state);
+                    transfers.disconnect(&named);
+                }
+            } else if request.method == "sessions_held_open" {
                 self.track_reports(core, client, named.client);
             } else if let Some(picked) = agreed(&request.method, &result) {
                 let mut state = self.lock();
@@ -1433,6 +1450,7 @@ impl Hub {
             if let Some(mut gone) = state.clients.remove(client) {
                 gone.queue.close();
                 closers.extend(gone.end_reports.take());
+                closers.extend(gone.end_media.take());
                 closers.extend(gone.closer.take());
                 for ring in state.rings.values_mut() {
                     ring.attached.remove(client);
@@ -1620,10 +1638,7 @@ impl Sink for Hub {
 impl Hub {
     /// Numbers an event, logs it and sends it to every client.
     fn publish(&self, event: &str, payload: Value) {
-        // The desktop request includes absolute paths. Phones resolve the
-        // presentation through the held session, including after replay.
-        let phone = (event == crate::show::PRESENT_REQUEST).then(|| "null".to_owned());
-        self.publish_with_phone(event, payload, phone);
+        self.publish_with_phone(event, payload, None);
     }
 
     /// Both views have the same sequence, including an empty phone delta.
@@ -2185,7 +2200,7 @@ mod tests {
     }
 
     #[test]
-    fn presentation_paths_stay_off_phones_live_and_on_replay() {
+    fn presentation_inputs_reach_phones_unchanged_live_and_on_replay() {
         let hub = Hub::new(Limits::default());
         let join = |phone_list, after| {
             let lines = Lines::default();
@@ -2205,10 +2220,13 @@ mod tests {
         let phone = join(true, None);
         let request = json!({"files":["/private/file.png"],"cwd":"/private"});
         hub.emit(crate::show::PRESENT_REQUEST, request.clone());
+        let event = json!({"name":"mcp__chord__present","input":request});
+        hub.emit("integrated_event", event.clone());
         for lines in [phone, join(true, Some(0))] {
-            let heard = lines.until(|lines| !lines.is_empty());
-            assert_eq!(heard[0]["payload"], Value::Null);
-            assert_eq!(seqs(&heard), [1]);
+            let heard = lines.until(|lines| lines.len() >= 2);
+            assert_eq!(heard[0]["payload"], request);
+            assert_eq!(heard[1]["payload"], event);
+            assert_eq!(seqs(&heard), [1, 2]);
         }
         assert_eq!(
             desktop.until(|lines| !lines.is_empty())[0]["payload"],

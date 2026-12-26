@@ -1589,12 +1589,14 @@ fn run(
             )?)
         }
         "integrated_history" => {
-            let presentations = params
+            let token = params
                 .get("heldToken")
                 .and_then(Value::as_str)
-                .filter(|_| crate::caller::phone())
-                .map(|token| crate::presentations::history(core, token))
-                .transpose()?;
+                .filter(|_| {
+                    crate::caller::phone()
+                        && can(&params, chord_link::protocol::PHONE_PRESENTATIONS)
+                })
+                .map(str::to_owned);
             let p: IntegratedHistoryParams = parse(history_params(core, params)?)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             let read = if p.images_apart || p.part.is_some() {
@@ -1602,7 +1604,7 @@ fn run(
             } else {
                 Core::integrated_history
             };
-            let mut history = read(
+            let history = read(
                 core,
                 &p.agent,
                 &p.project,
@@ -1610,11 +1612,9 @@ fn run(
                 &p.session,
                 config_dir.as_deref(),
             )?;
-            if crate::caller::phone() {
-                if let Some(history) = &mut history {
-                    crate::presentations::redact(history);
-                }
-            }
+            let presentations = token
+                .filter(|_| history.is_some())
+                .and_then(|token| crate::presentations::history(core, &token).ok());
             match (history, p.part) {
                 (Some(history), Some(part)) => {
                     crate::history_part::with_presentations(history, part, presentations)

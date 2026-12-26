@@ -9,7 +9,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -46,44 +46,82 @@ fn digest(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
 }
 
-// Tool inputs in a transcript can also contain the absolute arguments
-// the agent supplied to present. The phone has the public call description.
-pub(crate) fn redact(history: &mut crate::integrated::History) {
-    use crate::integrated::Event;
-    let mut calls = HashSet::new();
-    for item in &mut history.items {
-        match &mut item.event {
-            Event::ToolStarted { call, name, .. }
-                if matches!(
-                    name.as_str(),
-                    "mcp__chord__present" | "chord.present" | "present"
-                ) =>
-            {
-                calls.insert(call.clone());
-            }
-            Event::ToolInput {
-                call, input, delta, ..
-            } if calls.contains(call) => {
-                *input = None;
-                *delta = None;
-            }
-            Event::ToolFinished { call, output, .. } if calls.remove(call) => {
-                output.clear();
-            }
-            _ => {}
-        }
-    }
-}
-
 fn journal(home: &Path, token: &str) -> PathBuf {
     crate::home::dir(home)
         .join("presentations")
         .join(digest(token.as_bytes()))
 }
 
+fn remove_journal(path: &Path) {
+    for file in [
+        path.to_owned(),
+        path.with_extension("tmp"),
+        path.with_extension("lock"),
+    ] {
+        let _ = fs::remove_file(file);
+    }
+}
+
+pub(crate) fn forget(home: &Path, tokens: &[String]) {
+    for token in tokens {
+        remove_journal(&journal(home, token));
+    }
+}
+
+// A window may omit sessions that are still kept on disk.
+pub(crate) fn sweep(core: &Core, rows: &[crate::sessions_held::HeldRow]) {
+    let Some(home) = core.home() else { return };
+    let Ok(entries) = fs::read_dir(crate::home::dir(home).join("presentations")) else {
+        return;
+    };
+    let Ok(store) = core.session_store_get() else {
+        return;
+    };
+    if store.unreadable {
+        return;
+    }
+    let kept: HashSet<_> = rows
+        .iter()
+        .map(|r| &r.token)
+        .chain(store.data.tokens.values().map(|t| &t.token))
+        .map(|t| journal(home, t))
+        .collect();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let base = match path.extension().and_then(|s| s.to_str()) {
+            Some("tmp" | "lock") => path.with_extension(""),
+            None => path.clone(),
+            _ => continue,
+        };
+        if kept.contains(&base)
+            || !base.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
+                s.len() == 43
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+        {
+            continue;
+        }
+        let newest = [
+            &base,
+            &base.with_extension("tmp"),
+            &base.with_extension("lock"),
+        ]
+        .into_iter()
+        .filter_map(|p| fs::symlink_metadata(p).ok()?.modified().ok())
+        .max();
+        if newest
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > crate::usage::KEPT)
+        {
+            remove_journal(&base);
+        }
+    }
+}
+
 fn load(path: &Path) -> Result<Vec<Call>, String> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE.into()),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(_) => Err(UNAVAILABLE.into()),
     }
@@ -119,8 +157,14 @@ fn open(path: &Path) -> Result<File, String> {
         .ok_or(INVALID)?;
     #[cfg(windows)]
     let relative = relative.replace(std::path::MAIN_SEPARATOR, "/");
-    let relative = carry::RelativePath::new(relative).map_err(|_| INVALID)?;
-    carry::open_regular_under(root, &relative).map_err(|e| match e {
+    #[cfg(not(unix))]
+    let opened = carry::open_regular_under(
+        root,
+        &carry::RelativePath::new(relative).map_err(|_| INVALID)?,
+    );
+    #[cfg(unix)]
+    let opened = carry::open_native_under(root, relative);
+    opened.map_err(|e| match e {
         carry::Error::NotFound(_) => show::GONE.into(),
         _ => INVALID.into(),
     })
@@ -141,8 +185,14 @@ fn bytes(file: &File, size: u64) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn present(home: &Path, request: &show::PresentRequest) -> Result<(), String> {
+    show::append(home, &show::Request::Present(request.clone()))?;
+    let _ = record(home, request);
+    Ok(())
+}
+
+fn record(home: &Path, request: &show::PresentRequest) -> Result<(), String> {
     let Some(token) = request.session.as_deref().filter(|s| !s.is_empty()) else {
-        return show::append(home, &show::Request::Present(request.clone()));
+        return Ok(());
     };
     let path = journal(home, token);
     let at = SystemTime::now();
@@ -186,7 +236,6 @@ pub(crate) fn present(home: &Path, request: &show::PresentRequest) -> Result<(),
         let latest = seen.len() < KEEP && seen.insert(call.key());
         index <= KEEP || latest
     });
-    show::append(home, &show::Request::Present(request.clone()))?;
     save(&path, &calls)
 }
 
@@ -243,21 +292,25 @@ pub(crate) fn kept(
             continue;
         };
         let Ok(mut calls) = load(&path) else { continue };
-        let Some(call) = calls.iter_mut().find(|call| {
-            call.files
-                .iter()
-                .map(|f| f.path.as_path())
-                .eq(files.iter().map(Path::new))
-        }) else {
-            continue;
-        };
-        for (file, copy) in call.files.iter_mut().zip(copies) {
-            if let Some(slot) = copy
+        let mut updated = false;
+        for (original, copy) in files.iter().zip(copies) {
+            let Some(slot) = copy
                 .as_deref()
                 .and_then(|path| Path::new(path).strip_prefix(&folder).ok())
-            {
-                file.copy = Some((root.join(slot), at));
+            else {
+                continue;
+            };
+            for file in calls.iter_mut().flat_map(|call| &mut call.files) {
+                if file.path == Path::new(original)
+                    && file.copy.as_ref().is_none_or(|(_, when)| *when <= at)
+                {
+                    file.copy = Some((root.join(slot), at));
+                    updated = true;
+                }
             }
+        }
+        if !updated {
+            continue;
         }
         let _ = save(&path, &calls);
     }
@@ -369,7 +422,128 @@ struct Transfer {
 }
 
 #[derive(Default)]
-pub(crate) struct Transfers(Mutex<Vec<Transfer>>);
+struct Active {
+    slots: Vec<Slot>,
+    sweeping: bool,
+}
+
+struct Slot {
+    owner: Option<caller::By>,
+    device: Option<String>,
+    key: uuid::Uuid,
+    parked: Option<Transfer>,
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Transfers(Arc<Mutex<Active>>);
+
+struct Reservation<'a> {
+    transfers: &'a Transfers,
+    key: uuid::Uuid,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.transfers
+            .0
+            .lock()
+            .unwrap()
+            .slots
+            .retain(|s| s.key != self.key || s.parked.is_some());
+    }
+}
+
+const IDLE: Duration = Duration::from_secs(30);
+
+impl Active {
+    fn expire(&mut self) {
+        self.slots
+            .retain(|s| s.parked.as_ref().is_none_or(|t| t.used.elapsed() < IDLE));
+    }
+}
+
+impl Transfers {
+    pub(crate) fn disconnect(&self, owner: &caller::By) {
+        self.0
+            .lock()
+            .unwrap()
+            .slots
+            .retain(|s| s.owner.as_ref() != Some(owner));
+    }
+
+    fn begin(
+        &self,
+        source: &Source,
+        offset: usize,
+    ) -> Result<(Reservation<'_>, Option<Transfer>), String> {
+        let mut active = self.0.lock().unwrap();
+        active.expire();
+        let slots = &mut active.slots;
+        let current = slots
+            .iter()
+            .position(|s| s.owner == source.connection && s.device == source.device);
+        if offset != 0
+            && !current
+                .and_then(|i| slots[i].parked.as_ref())
+                .is_some_and(|t| t.source == *source && t.next == offset)
+        {
+            return Err(EXPIRED.into());
+        }
+        let mut previous = None;
+        if let Some(i) = current {
+            if slots[i].parked.is_none() {
+                return Err(BUSY.into());
+            }
+            previous = slots.swap_remove(i).parked.filter(|_| offset != 0);
+        } else if slots.iter().filter(|s| s.device == source.device).count() >= 4 {
+            let oldest = slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.device == source.device)
+                .filter_map(|(i, s)| Some((s.parked.as_ref()?.used, i)))
+                .min()
+                .ok_or(BUSY)?;
+            slots.swap_remove(oldest.1);
+        }
+        let key = uuid::Uuid::new_v4();
+        slots.push(Slot {
+            owner: source.connection.clone(),
+            device: source.device.clone(),
+            key,
+            parked: None,
+        });
+        Ok((
+            Reservation {
+                transfers: self,
+                key,
+            },
+            previous,
+        ))
+    }
+
+    fn park(&self, key: uuid::Uuid, transfer: Transfer) {
+        let mut active = self.0.lock().unwrap();
+        let Some(slot) = active.slots.iter_mut().find(|s| s.key == key) else {
+            return;
+        };
+        slot.parked = Some(transfer);
+        if active.sweeping {
+            return;
+        }
+        active.sweeping = true;
+        let weak = Arc::downgrade(&self.0);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let Some(state) = weak.upgrade() else { return };
+            let mut active = state.lock().unwrap();
+            active.expire();
+            if !active.slots.iter().any(|s| s.parked.is_some()) {
+                active.sweeping = false;
+                return;
+            }
+        });
+    }
+}
 
 fn check(file: &File, path: &Path) -> Result<fs::Metadata, String> {
     let meta = file.metadata().map_err(|_| RETRY)?;
@@ -387,8 +561,14 @@ fn check(file: &File, path: &Path) -> Result<fs::Metadata, String> {
 }
 
 fn resource(page: &Path, name: &str) -> Result<PathBuf, String> {
-    if kind(page) != "page" || name.contains('%') || name.len() > 1024 {
+    if name.contains('%') || name.len() > 1024 {
         return Err(INVALID.into());
+    }
+    let mime = page_files::page_file_type(Path::new(name)).ok_or(INVALID)?;
+    match kind(page) {
+        "page" | "document" if mime.starts_with("image/") => {}
+        "page" if mime.starts_with("font/") || mime == "text/css" => {}
+        _ => return Err(INVALID.into()),
     }
     let target = page_files::resolve(page, name, crate::api::home_directory().as_deref()).map_err(
         |why| {
@@ -402,8 +582,11 @@ fn resource(page: &Path, name: &str) -> Result<PathBuf, String> {
     // Open the spelling the phone supplied. Opening the resolved path
     // would silently follow a link to another file inside the folder.
     let requested = page.parent().ok_or(INVALID)?.join(name);
-    if dunce::simplified(&target) != requested {
-        return Err(INVALID.into());
+    let resolved = dunce::simplified(&target);
+    if resolved != requested {
+        // Only the filesystem can decide whether two spellings are aliases.
+        // Both walks must reach the same file without following links.
+        check(&open(&requested)?, resolved)?;
     }
     Ok(requested)
 }
@@ -416,7 +599,7 @@ struct Checked {
 }
 
 // Count each live name once at its current size, including cache checks.
-// The session lock covers the reservation across connections.
+// The caller verifies the names again under the journal lock before saving.
 fn reserve(page: &Path, names: &mut Vec<String>, name: &str, size: u64) -> Result<bool, String> {
     let mut total = size;
     let before = names.len();
@@ -470,10 +653,6 @@ impl Presented {
                 check(&primary, page)?;
                 let target = resource(page, name)?;
                 let mime = page_files::page_file_type(&target).ok_or(INVALID)?;
-                if !(mime.starts_with("image/") || mime.starts_with("font/") || mime == "text/css")
-                {
-                    return Err(INVALID.into());
-                }
                 let handle = open(&target)?;
                 if resource(page, name)? != target {
                     return Err(RETRY.into());
@@ -487,7 +666,16 @@ impl Presented {
             if let Some(name) = path {
                 let page = page.to_path_buf();
                 save_budget = reserve(&page, &mut self.resources, name, meta.len())?;
+            } else if matches!(mime, "text/html" | "text/markdown") && !self.resources.is_empty() {
+                self.resources.clear();
+                save_budget = true;
             }
+            #[cfg(test)]
+            tests::AT_READ.with(|hook| {
+                if let Some(check) = hook.take() {
+                    check();
+                }
+            });
             let data = bytes(&handle, meta.len())?;
             let after = check(&handle, &target)?;
             if after.len() != meta.len() || after.modified().ok() != meta.modified().ok() {
@@ -540,32 +728,15 @@ impl Transfers {
             index,
             path,
         };
-        let mut active = self.0.lock().unwrap();
-        active.retain(|t| t.used.elapsed() < Duration::from_secs(30));
-        let current = active.iter().position(|t| {
-            t.source.connection == source.connection && t.source.device == source.device
-        });
-        if offset != 0
-            && !current.is_some_and(|i| active[i].source == source && active[i].next == offset)
-        {
-            return Err(EXPIRED.into());
-        }
-        if offset == 0
-            && (current.is_some_and(|i| active[i].source != source)
-                || current.is_none() && active.len() >= 4)
-        {
-            return Err(BUSY.into());
-        }
-        let previous = current
-            .map(|i| active.swap_remove(i))
-            .filter(|_| offset != 0);
-        let _lock = session_store::lock_resolved(&store).map_err(|_| UNAVAILABLE)?;
+        let (reservation, previous) = self.begin(&source, offset)?;
+        // Journal writes use atomic replacement. No lock spans a media read.
         let mut calls = load(&store)?;
         let call = calls
             .iter_mut()
             .find(|c| c.id == source.id)
             .ok_or(INVALID)?;
         let file = call.files.get_mut(index).ok_or(INVALID)?;
+        let mut before = file.resources.clone();
         let Checked {
             mime,
             data,
@@ -581,7 +752,38 @@ impl Transfers {
                 (Some(_), _) => modified,
             };
             if save_budget {
-                save(&store, &calls)?;
+                // Another connection can add a resource during the read.
+                // Recount outside the lock, bounding work under contention.
+                let mut retries = 4;
+                loop {
+                    let lock = session_store::lock_resolved(&store).map_err(|_| UNAVAILABLE)?;
+                    let mut latest = load(&store)?;
+                    let current = latest
+                        .iter_mut()
+                        .find(|c| c.id == source.id)
+                        .and_then(|c| c.files.get_mut(index))
+                        .ok_or(INVALID)?;
+                    if current.copy != file.copy {
+                        return Err(RETRY.into());
+                    }
+                    if current.resources == before || source.path.is_none() {
+                        current.resources = std::mem::take(&mut file.resources);
+                        save(&store, &latest)?;
+                        break;
+                    }
+                    drop(lock);
+                    if retries == 0 {
+                        return Err(RETRY.into());
+                    }
+                    retries -= 1;
+                    before = std::mem::take(&mut current.resources);
+                    file.resources.clone_from(&before);
+                    let page = file.location(call.at).0.to_owned();
+                    let name = source.path.as_deref().ok_or(INVALID)?;
+                    if !reserve(&page, &mut file.resources, name, data.len() as u64)? {
+                        break;
+                    }
+                }
             }
             answer["digest"] = json!(content);
             if known_digest.as_ref() == Some(&content) {
@@ -609,7 +811,7 @@ impl Transfers {
         if end < total {
             transfer.next = end;
             transfer.used = Instant::now();
-            active.push(transfer);
+            self.park(reservation.key, transfer);
         }
         Ok(answer)
     }
