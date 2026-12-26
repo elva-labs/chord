@@ -1,3 +1,4 @@
+import { forgetStart } from "./newSession.svelte";
 import { demo, enter, leave } from "./demo/demo.svelte";
 import { lock } from "./gate.svelte";
 import { switchList } from "./sessions.svelte";
@@ -53,6 +54,7 @@ function told(view: PairingView, source: number) {
   const held = pairing.view.number;
   if (view.number !== undefined && held !== undefined && view.number < held) return;
   if (pairing.view.state === "paired" && (view.state !== "paired" || view.account !== pairing.view.account)) {
+    forgetStart();
     closeTalk();
     clearOutboxes();
     clearAppearance();

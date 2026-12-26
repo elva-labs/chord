@@ -476,6 +476,19 @@ async fn conversation_call(
     guarded_blocking(&phone, "conversation_call", move || {
         app.state::<Pairing>()
             .conversation_operation(account, |account| {
+                if matches!(method.as_str(), "phone_projects" | "phone_start") {
+                    let host = app
+                        .state::<sessions::Sessions>()
+                        .machine(&machine)
+                        .ok_or_else(|| Failure::new(conversation::AWAY))?;
+                    let (opening, _) = host
+                        .told()
+                        .ok_or_else(|| Failure::new(conversation::AWAY))?;
+                    if !host.starts() {
+                        return Err(Failure::new("Update Chord on this computer first."));
+                    }
+                    return host.call_for_phone(opening, &method, params);
+                }
                 let params =
                     conversation::by_the_accounts_clock(params, account.client.clock_correction());
                 let sessions = app.state::<sessions::Sessions>();

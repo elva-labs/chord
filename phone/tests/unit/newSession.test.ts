@@ -1,0 +1,39 @@
+import { expect, test } from "vitest";
+import { NewSession, unavailable } from "../../src/newSession.svelte";
+import { fakePhone } from "./fakePhone";
+import { LAB, machine, session, STUDIO } from "../lists";
+
+test("the chip wins, then recent projects and their last available agent", async () => {
+  const draft = new NewSession();
+  const fake = fakePhone();
+  const machines = [machine(STUDIO, "Studio", { phoneStart: true }), machine(LAB, "Lab")];
+  const sessions = [session("a", "One", { project: "/one", harness: "codex" })];
+  const list = { machines, sessions, inAccount: true, relay: { state: "connected" as const } };
+  draft.open(list, LAB);
+  expect(draft.machine).toBe(LAB);
+  expect(unavailable(machines[1])).toContain("Update");
+  draft.open(list, null);
+  expect(draft.machine).toBe(STUDIO);
+  fake.answerCall("phone_projects", () => [
+    { value: "/empty", agents: [] },
+    { value: "/one", agents: [{ value: "other" }, { value: "codex" }] },
+  ]);
+  await draft.load(fake.phone, sessions, null);
+  expect(draft.projects.map(p => p.value)).toEqual(["/one", "/empty"]);
+  expect(draft.agent).toBe("codex");
+  draft.text = "Hello";
+  fake.answerCall("phone_start", () => { throw { message: "Lost reply", unsure: true }; });
+  await draft.start(fake.phone);
+  expect(draft.error).toBe("Lost reply");
+  expect(draft.text).toBe("Hello");
+  await draft.load(fake.phone, [], "Away");
+  await draft.load(fake.phone, [], null);
+  expect(draft.project).toBe("/one");
+  expect(draft.agent).toBe("codex");
+  fake.answerCall("phone_start", () => ({ token: "new" }));
+  const result = await draft.start(fake.phone);
+  expect(result?.token).toBe("new");
+  expect(fake.calls[1].params).toEqual(fake.calls[3].params);
+  expect(fake.calls[3].params).toEqual({ project: "/one", agent: "codex", text: "Hello", id: expect.any(String) });
+  expect(draft.text).toBe("");
+});
