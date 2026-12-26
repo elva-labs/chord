@@ -66,7 +66,7 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-pro
 # with ALPN or over WebSockets; its TLS is this crate's own configuration,
 # checked against the operating system's trust store.
 tokio = { version = "1.54.1", default-features = false, features = ["io-util", "net"] }
-rumqttc = { package = "rumqttc-v5-next", version = "0.34.0", default-features = false, features = ["use-rustls-ring", "websocket"] }
+rumqttc = { package = "rumqttc-v5-next", version = "0.35.0", default-features = false, features = ["use-rustls-ring", "websocket"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 # The operating system's keychain, which holds the account's keys in the app
@@ -93,8 +93,8 @@ android-native-keyring-store = "2.0.0"
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-secret-service = "5.2.0"
-zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
+secret-service = "6.0.0"
+zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rust"] }
 
 [dev-dependencies]
 chord-link = { path = ".", features = ["test-support"] }
