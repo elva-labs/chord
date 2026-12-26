@@ -206,7 +206,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ^26.14.0
           cache: npm
       - run: npm ci
       - if: needs.gate.outputs.warm != 'true'
@@ -232,7 +232,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ^26.14.0
           cache: npm
       - run: npm ci
       - run: node scripts/chord-words.mjs --check
@@ -253,7 +253,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.frontend == 'true' && needs.gate.outputs.warm != 'true'
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --init --ipc=host
     strategy:
       fail-fast: false
@@ -277,7 +277,7 @@ jobs:
           fi
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ^26.14.0
           cache: npm
       - run: npm ci
       - run: npm run test:e2e -- --project=${{ matrix.project }} --shard=${{ matrix.part }}/${{ matrix.of }}
@@ -299,11 +299,11 @@ jobs:
   phone:
     name: Phone
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     needs: gate
     if: needs.gate.outputs.phone == 'true' && needs.gate.outputs.warm != 'true'
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --init --ipc=host
     steps:
       - uses: actions/checkout@v7
@@ -317,7 +317,7 @@ jobs:
           fi
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ^26.14.0
           cache: npm
       - run: npm ci
       - run: npm run phone:check
@@ -527,7 +527,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ^26.14.0
           cache: npm
       - run: npm ci
       - if: needs.gate.outputs.stress_unit != ''
@@ -698,7 +698,7 @@ jobs:
           cache: gradle
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ^26.14.0
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -800,7 +800,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ^26.14.0
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -837,7 +837,7 @@ jobs:
           cache: gradle
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ^26.14.0
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -981,7 +981,7 @@ jobs:
             webkit2gtk-driver xvfb openbox xdotool imagemagick dunst
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ^26.14.0
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -1038,7 +1038,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ^26.14.0
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

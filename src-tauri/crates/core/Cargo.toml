@@ -1,6 +1,6 @@
 [package]
 name = "chord-core"
-version = "1.0.0-beta.40"
+version = "1.0.0-beta.41"
 license = "MIT"
 description = "Chord core: ptys, git, watching, transcripts and hooks, with no window attached"
 edition = "2021"
@@ -20,7 +20,7 @@ test-support = ["chord-link/test-support"]
 [dependencies]
 # Reviewer and ACP schemas are local. Disable default features so validation
 # cannot fetch references over HTTP or read them from the filesystem.
-jsonschema = { version = "0.64.0", default-features = false }
+jsonschema = { version = "0.67.0", default-features = false }
 tempfile = "3"
 same-file = "1"
 chord-link = { path = "../link" }
@@ -34,10 +34,10 @@ glob = "0.3.4"
 ignore = "0.4.35"
 notify = "8"
 uuid = { version = "1", features = ["v4"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-if-addrs = "0.15"
+if-addrs = "0.16"
 toml_edit = "0.25"
 regex = "1"
 # Compare file names that differ only in their Unicode form or in characters

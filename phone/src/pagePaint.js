@@ -1,8 +1,10 @@
 // Runs before the presented document. The port carries only requests
 // for files and swipe distances. The phone validates both independently.
 (() => {
+  // A browser can ask this policy about a javascript: navigation too, by
+  // the sink "Location href". Refused, none runs in a frame's empty document.
   if (window.trustedTypes && !trustedTypes.defaultPolicy) {
-    trustedTypes.createPolicy("default", {createHTML:s=>s, createScript:s=>s, createScriptURL:s=>s});
+    trustedTypes.createPolicy("default", {createHTML:s=>s, createScript:(s,_,sink)=>sink === "Location href" ? null : s, createScriptURL:s=>s});
   }
   document.currentScript.previousElementSibling.remove();
   document.currentScript.remove();

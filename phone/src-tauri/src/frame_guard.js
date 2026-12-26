@@ -9,8 +9,9 @@ if (window !== window.top) {
     Object.defineProperty(History.prototype, name, {value() {}, writable:false, configurable:false});
   }
   // Only actual srcdoc documents get a default policy. Initial empty
-  // documents must reject javascript: navigations.
+  // documents must reject javascript: navigations, which a browser can
+  // ask this policy about by the sink "Location href".
   if (location.protocol === "about:" && location.pathname === "srcdoc" && !window.trustedTypes?.defaultPolicy) {
-    window.trustedTypes?.createPolicy("default", {createHTML:s=>s, createScript:s=>s, createScriptURL:s=>s});
+    window.trustedTypes?.createPolicy("default", {createHTML:s=>s, createScript:(s,_,sink)=>sink === "Location href" ? null : s, createScriptURL:s=>s});
   }
 }
