@@ -3585,8 +3585,8 @@ device updates the count. The button at the end counts computers that
 did not fit, with their requests counted together. Pick one from its
 menu to put it in the last place in the row. At the narrowest widths
 one button opens the whole list and counts requests on the other
-computers. Each button keeps space for its number so a new request
-leaves the buttons in place.
+computers. The number sits on the button's corner and takes no room, so
+a new request leaves the buttons in place.
 
 Each computer [reports its projects and sessions](../remote.md#watching-another-computer)
 even when the project has no Git remote, is closed here or has sync off.
