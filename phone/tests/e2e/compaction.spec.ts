@@ -11,7 +11,7 @@ for (const mode of ["live", "parts", "copy"] as const) {
     const away = mode === "copy";
     await page.clock.install();
     await installFakePhone(page, {
-      sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", away ? { state: "offline", follows: "synced" } : {})], sessions: [session("relay", "Compacted conversation", away ? { held: false, live: false } : {})] },
+      sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", away ? { state: "offline", follows: "away" } : {})], sessions: [session("relay", "Compacted conversation", away ? { held: false, live: false } : {})] },
       conversations: { relay: { history: mode === "live" ? relayDone() : history(), snapshot: relaySnapshot(false), partItems: mode === "parts" ? 8 : undefined } },
       histories: away ? { [`${STUDIO}/relay`]: history() } : undefined,
     });

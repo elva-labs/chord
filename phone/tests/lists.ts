@@ -66,7 +66,7 @@ export function mockupList(): SessionsList {
       machine(NUC, "nuc", {
         platform: "linux",
         state: "asleep",
-        follows: "synced",
+        follows: "away",
         lastSeen: Math.floor((NOW - 30 * MINUTE) / 1000),
       }),
     ],

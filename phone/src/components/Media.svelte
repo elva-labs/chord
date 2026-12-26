@@ -34,7 +34,7 @@
 </MediaScreen>
 
 <style>
-  section { flex: 1; min-height: 0; overflow-y: auto; margin: 0 6px calc(var(--inset-bottom) + 6px); padding-top: 4px; background: var(--card-bg); border-radius: var(--card-radius); box-shadow: var(--card-cast), inset 0 2px 0 var(--accent); }
+  section { flex: 1; min-height: 0; overflow-y: auto; margin: 0 6px 6px; padding-top: 4px; background: var(--card-bg); border-radius: var(--card-radius); box-shadow: var(--card-cast), inset 0 2px 0 var(--accent); }
   p { text-align: center; padding: 24px; color: var(--quiet-ink); }
   button { min-height: 48px; font: inherit; border: none; color: var(--accent); background: transparent; }
 </style>

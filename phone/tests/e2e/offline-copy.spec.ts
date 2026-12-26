@@ -10,7 +10,7 @@ for (const scheme of ["light", "dark"] as const) {
     const written = NOW - 60_000;
     await page.clock.install({ time: NOW });
     await installFakePhone(page, {
-      sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", { state: "offline", follows: "synced" })], sessions: [session("relay", "Bound the relay's frame queue", { held: false, live: false, running: null, run: null, waits: null })] },
+      sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", { state: "offline", follows: "away" })], sessions: [session("relay", "Bound the relay's frame queue", { held: false, live: false, running: null, run: null, waits: null })] },
       histories: { [`${STUDIO}/relay`]: { ...history, models: [{ value: "opus", name: "Opus 5.5", description: "", efforts: [] }] } },
       outgoing: JSON.stringify({ version: 1, boxes: [{ machine: STUDIO, token: "relay", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: "waiting", at: written, text: "Send when the computer returns", images: [], state: "waiting", error: null, alike: 0, doubtful: false, asked: false }] }] }),
     });

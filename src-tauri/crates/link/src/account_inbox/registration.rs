@@ -25,11 +25,14 @@ impl Choices {
         for entry in body.fields.values() {
             clock.observe(entry.stamp, now_ms);
         }
-        let fields = serde_json::json!({
+        let mut fields = serde_json::json!({
             "on":self.on, "question":self.question.unwrap_or(true),
             "permission":self.permission.unwrap_or(true),"finished":self.finished.unwrap_or(true),
             "machines":self.machines,"projects":self.projects
         });
+        if let Some(text) = self.text {
+            fields["text"] = text.into();
+        }
         for (field, value) in fields.as_object().expect("preference fields") {
             let current = body.fields.get(field);
             if current.is_some_and(|e| e.value == *value) {
@@ -259,6 +262,15 @@ pub fn maintain_for(
             device,
             client.phone_now().saturating_mul(1000),
         );
+    }
+    // A sleeping phone advertises its cards with its push preferences.
+    let capability = crate::protocol::CONDUCT_QUESTIONS;
+    if !saved.body.fields.contains_key(capability) {
+        let now = client.phone_now().saturating_mul(1000);
+        let stamp = Clock::default().stamp_over(None, now);
+        saved
+            .body
+            .set(capability, Entry::new(true.into(), stamp, device));
     }
     let remove = !allowed || !saved.choices.on;
     let deletion = if remove {

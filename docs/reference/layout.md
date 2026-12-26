@@ -289,7 +289,12 @@ lie on, with no rule under it in the modern look, and on Windows and Linux
 the menu button stands in it. Between the column and the pane beside it is
 the plain gap: there is nothing to drag.
 
-The folded column is one button, and a stop for Tab. A click on what shows
+With several computers, the folded column on macOS shows the start of
+the chosen computer's name under the field. Its button opens the machine
+menu. Its number counts requests on the other computers. The arrows
+walk the menu and Enter selects a computer. The narrower Windows and Linux columns leave it out.
+
+The folded column is one stop for Tab. A click on what shows
 of the field opens go to and leaves the pane folded. A click anywhere else,
 or <kbd>Enter</kbd> on it, opens the pane and gives it the keyboard, and so
 does focusing the pane by its key or pressing <kbd>Cmd</kbd><kbd>B</kbd>. In a window too narrow for the pane, the fold is
@@ -703,8 +708,7 @@ its row, and a row left with no file leaves the list;
 The [phone reference](phone.md#presented-files) describes which calls
 the computer can serve to a paired phone.
 **Sessions it started** follows it while the session on screen has started sessions
-of its own, has been allowed to start more in a project without being
-asked, or has worktrees its starts left behind: a row for each session,
+of its own or worktrees they left behind. There is a row for each session,
 with the controls to stop
 them, send them a line and clean up after them; the
 [orchestrator](../orchestrator.md#in-the-panes) says what they are. It stands

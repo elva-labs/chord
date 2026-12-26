@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { question } from "../conduct";
+import { session } from "../lists";
 import { labelOf } from "../../src/answers.svelte";
 import { clearOutboxes, followOutgoing, outboxOf } from "../../src/outbox.svelte";
 import { lock } from "../../src/gate.svelte";
@@ -7,7 +9,7 @@ import { AWAY, type MailAsk, type MailOrphan, type MailStand, type MailState, ty
 import { fakePhone } from "./fakePhone";
 
 const HERE: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
-const GONE: SessionsList = { ...HERE, machines: [{ ...HERE.machines[0], state: "asleep", follows: "synced" }] };
+const GONE: SessionsList = { ...HERE, machines: [{ ...HERE.machines[0], state: "asleep", follows: "away" }] };
 const ASK = { type: "permissionAsked", request: "r1", mark: "mark-1", call: null, parent: null, tool: "Bash", description: null, input: { command: "cargo test" }, path: null, truncated: false, readsOnly: false,
   choices: [{ choice: "allow", remembers: null, message: false }, { choice: "deny", remembers: null, message: true }] };
 const QUESTION = { type: "questionAsked", request: "q1", mark: "mark-q", call: null, parent: null, questions: [{ question: "Which?", header: null, multiple: true, secret: false, other: true, options: [{ label: "Host" }, { label: "Relay" }] }] };
@@ -943,4 +945,25 @@ test("an answer that did not go straight after all is asked of the computer wher
   expect(withdrawn()).toHaveLength(1);
   expect(box().answers.list).toEqual([]);
   expect(talk.conversation.open[0].answering).toBe(false);
+});
+
+test("a start answer left in the account survives a phone restart and loses to the desktop", async () => {
+  const it = await world([]);
+  const talk = await it.open();
+  const start = question("s", "conduct-start");
+  talk.syncConduct(session("s", "Planner", { machine: "m", run: "r", instance: "i", conduct: [start] }));
+  await it.away();
+  void talk.answer(start.request, "allowAlways");
+  await settle();
+  const [answer] = box().answers.list;
+  expect(it.seals()).toMatchObject([{ message: answer.id, answer: {
+    request: start.request, run: "r", instance: "i", asked: start.mark, choice: "allowAlways",
+  } }]);
+  expect(it.straight()).toEqual([]);
+  await it.reopen();
+  expect(box().answers.list[0].id).toBe(answer.id);
+  it.held[answer.id] = { state: "refused", requestOver: true, sessionGone: false };
+  await box().answers.look();
+  expect(box().answers.list).toHaveLength(0);
+  expect(box().answers.unused).toMatchObject([{ label: "Always allow in this project", why: "late" }]);
 });

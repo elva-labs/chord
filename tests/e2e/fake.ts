@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
-import type { CloneJob, CloneSource, SessionHereRow } from "../../src/lib/core";
+import type { CloneJob, CloneSource, MachineChanges, MachineList, SessionHereRow, StartAnswer, StartEdit, StoredAccount } from "../../src/lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import { installNoopCore } from "./noopCore";
 
@@ -529,6 +529,16 @@ export async function installFakeCore(
         const put = localStorage.getItem("fake.relay");
         return put === null ? relayOfOpen() : JSON.parse(put);
       };
+      let listSeq = 0;
+      function changeMark(project: string, token: string, unread: boolean, turn: number | null = null) {
+        const machines = machineLists();
+        const host = hostFromProject(project);
+        const row = machines.find(m => host === 'chord://' + m.machine)?.rows.find(r => r.token === token);
+        if (!row || (turn !== null && (row.lastTurn ?? 0) > turn)) return;
+        row.unread = unread;
+        (window as unknown as { __setMachineLists?: (next: MachineList[]) => void }).__setMachineLists?.(machines);
+      }
+      const machineLists = (): MachineList[] => JSON.parse(localStorage.getItem("fake.machineLists") ?? "[]");
       const remoteState = () =>
         (window as unknown as { __remoteState?: (state: unknown) => void }).__remoteState;
       // The machines away, as `fake.remoteStates` holds them across a
@@ -1323,9 +1333,7 @@ export async function installFakeCore(
         met: [],
         kept: [],
         offeredPlugins: [],
-        projects: [],
-        elsewhere: [],
-        switches: { look: true, agentsAndPreferences: true, sessions: true },
+        switches: { look: true, agentsAndPreferences: true },
         signedOutEverywhere: null,
         pages: "https://chord.elva.land/",
       });
@@ -1376,8 +1384,12 @@ export async function installFakeCore(
         answered: new Map(),
         handlers: new Set(),
         set(overview) {
+          const before = heldAccount.overview;
           heldAccount.seq += 1;
           heldAccount.overview = { ...overview, seq: heldAccount.seq };
+          if (before.login !== overview.login || before.signedIn !== overview.signedIn || before.signedOutEverywhere !== overview.signedOutEverywhere) {
+            (window as unknown as { __hostingHeard?: () => void }).__hostingHeard?.();
+          }
           for (const handler of heldAccount.handlers) handler(heldAccount.overview);
         },
         key: {
@@ -2569,9 +2581,10 @@ export async function installFakeCore(
         // A question this window puts up for a call it carries out, told
         // to the other computers, kept for the test; and theirs, pushed by
         // the test through `__conductAsking`.
-        conductAsking: async (id: string, cwd: string, asking: boolean) => {
+        conductAsking: async (id: string, cwd: string, asking: boolean, question?: unknown) => {
           const w = window as unknown as { __conductAskings?: unknown[] };
-          (w.__conductAskings ??= []).push({ id, cwd, asking });
+          (w.__conductAskings ??= []).push({ id, cwd, asking, question });
+          return true;
         },
         onConductAsking: async (handler: (news: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__conductAsking = handler;
@@ -3269,6 +3282,16 @@ export async function installFakeCore(
         // on another machine, unless a test puts `{ relay, machines }` in `fake.relay` before the window
         // loads, or changes it later with `__setRelay`. Each look is
         // counted in `__relayLooks`, and each opening in `__remoteCalls`.
+        machineLists: async () => ({ seq: listSeq, known: localStorage.getItem("fake.machineLists") !== null && localStorage.getItem("fake.machinesUnknown") !== "true", machines: machineLists() }),
+        onMachineListsChanged: async (handler: (change: MachineChanges) => void) => {
+          const fake = window as unknown as { __setMachineLists?: (next: MachineList[]) => void };
+          fake.__setMachineLists = (machines) => {
+            const removed = machineLists().map(m => m.device).filter(id => !machines.some(m => m.device === id));
+            localStorage.setItem("fake.machineLists", JSON.stringify(machines));
+            handler({ seq: ++listSeq, known: true, machines, removed });
+          };
+          return () => { delete fake.__setMachineLists; };
+        },
         relayMachines: async () => relayRead(),
         relayLook: async () => {
           const w = window as unknown as { __relayLooks?: number };
@@ -3318,22 +3341,35 @@ export async function installFakeCore(
         // unless it says otherwise. Each change the window asks for is
         // counted in `__hostingCalls`, and told back as the app tells it.
         ...(() => {
-          const read = () =>
-            JSON.parse(
-              localStorage.getItem("fake.hosting") ?? '{"open":false,"keepAwake":false,"heldAwake":false,"attached":[]}',
-            );
+          const owner = () => heldAccount.overview.signedIn && !heldAccount.overview.signedOutEverywhere
+            ? heldAccount.overview.login ?? "account" : null;
+          const key = () => "fake.hosting." + owner();
+          const read = () => {
+            const seed = localStorage.getItem("fake.hosting");
+            if (owner() && seed) {
+              localStorage.setItem(key(), seed);
+              localStorage.removeItem("fake.hosting");
+            }
+            return {
+              open: false, keepAwake: false, heldAwake: false, attached: [], answered: false,
+              ...JSON.parse(localStorage.getItem(key()) ?? "{}"),
+              owner: owner(),
+            };
+          };
           const w = window as unknown as { __hostingCalls?: string[]; __hostingHeard?: () => void };
           const change = (call: string, edit: (state: Record<string, unknown>) => void) => {
             (w.__hostingCalls ??= []).push(call);
             const state = read();
             edit(state);
-            localStorage.setItem("fake.hosting", JSON.stringify(state));
+            localStorage.setItem(key(), JSON.stringify(state));
             w.__hostingHeard?.();
           };
           return {
             hostingState: async () => read(),
-            hostingSet: async (open: boolean) =>
+            hostingSet: async (open: boolean | null) =>
               change(`open ${open}`, (state) => {
+                state.answered = true;
+                if (open === null) return;
                 state.open = open;
                 if (!open) state.attached = [];
               }),
@@ -3345,7 +3381,7 @@ export async function installFakeCore(
             onHostingChanged: async (handler: () => void) => {
               w.__hostingHeard = handler;
               (window as unknown as Record<string, unknown>).__setHosting = (state: unknown) => {
-                localStorage.setItem("fake.hosting", JSON.stringify(state));
+                localStorage.setItem(key(), JSON.stringify(state));
                 handler();
               };
               return () => {};
@@ -3371,9 +3407,14 @@ export async function installFakeCore(
           remoteCalls().push("trust " + parent);
           localStorage.removeItem("fake.check");
         },
-        cloneTarget: async (_: string, name: string) => name === "existing" ? "same" : name === "taken" ? "other" : "absent",
+        cloneTarget: async (_: string, name: string) => {
+          if (localStorage.getItem("fake.existing") === name || name === "existing") return "same";
+          return localStorage.getItem("fake.occupied") === name || name === "taken" ? "other" : "absent";
+        },
         cloneStart: async (parent: string, name: string, url: string, subpath: string | null) => {
           const path = parent + "/" + name;
+          const destination = subpath ? path + "/" + subpath : path;
+          projectIdentities[destination] = { identity: { remote: addressOf(url).remote, subpath } };
           return sendClone({ id: crypto.randomUUID(), path, project: subpath ? path + "/" + subpath : path,
             remote: addressOf(url).remote, percent: 24, state: "running", message: null });
         },
@@ -4138,11 +4179,31 @@ export async function installFakeCore(
                 Object.values(value).some((share) => typeof share !== "number" || share < 0 || share > 0.25)
               )
                 throw new Error("cards is a table of shares by palette or theme, each from 0 to 0.25");
-            } else if (!["keys", "hooks", "accounts", "workflows", "agents", "teams", "themes"].includes(field)) {
+            } else if (!["startEdit", "keys", "hooks", "accounts", "workflows", "agents", "teams", "themes"].includes(field)) {
               throw new Error(`there is no setting called ${field}`);
             }
           }
           const next: Record<string, unknown> = { ...before, ...change };
+          const edit = change.startEdit as StartEdit | undefined;
+          const list = (next.accounts as { list: Record<string, StoredAccount> }).list;
+          if (edit) {
+            delete next.startEdit;
+            const answers = (next.startAnswers ?? []) as StartAnswer[];
+            if ("allow" in edit) {
+              const { name, answer } = edit.allow;
+              if (name && answer.account) list[name].startId = answer.account;
+              next.startAnswers = [...answers, answer];
+            } else {
+              next.startAnswers = answers.filter(a => {
+                if ("remove" in edit) return JSON.stringify(a) !== JSON.stringify(edit.remove);
+                if ("forget" in edit) return a.from !== edit.forget && a.to !== edit.forget;
+                return a.from !== edit.revoke.from || a.to !== edit.revoke.to;
+              });
+            }
+          }
+          if (change.accounts && next.startAnswers)
+            next.startAnswers = (next.startAnswers as StartAnswer[]).filter(a =>
+              a.account === null || Object.values(list).some(account => account.startId === a.account));
           if (!allowed.palette.includes(next.palette as string) && !((next.palette as string) in themes))
             next.palette = "teal";
           localStorage.setItem(settingsFile, JSON.stringify(next));
@@ -4323,9 +4384,6 @@ export async function installFakeCore(
           held.set({ ...held.overview, switches: { ...(held.overview.switches as object), [part]: on } });
           return held.overview;
         },
-        // The sessions told are kept in `__sessionsHere`; the briefing for
-        // going on from another machine's notes is `__elsewhereBriefing`,
-        // or fails with `__elsewhereBriefingFails`.
         accountSessionsHere: async (rows: unknown[]) => {
           const w = window as unknown as { __sessionsHere?: unknown[][] };
           (w.__sessionsHere ??= []).push(rows);
@@ -4360,8 +4418,10 @@ export async function installFakeCore(
         },
         // The read marks sent to the machine a session runs on are kept in
         // `__readMarksSent`.
+        sessionsHeldUnread: async (project: string, token: string) => changeMark(project, token, true),
         sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
           const w = window as unknown as { __readMarksSent?: unknown[] };
+          changeMark(project, token, false, turn);
           (w.__readMarksSent ??= []).push({ project, token, turn });
         },
         // Another device's read mark is heard through `__sessionsHeldRead`.
@@ -4381,29 +4441,6 @@ export async function installFakeCore(
         accountSessionsGone: async (tokens: string[]) => {
           const w = window as unknown as { __sessionsGone?: string[] };
           (w.__sessionsGone ??= []).push(...tokens);
-        },
-        accountElsewhereBriefing: async (token: string) => {
-          accountCalls.push(["elsewhereBriefing", token]);
-          const w = window as unknown as { __elsewhereBriefing?: string; __elsewhereBriefingFails?: string | null };
-          const fail = w.__elsewhereBriefingFails;
-          if (fail !== undefined && fail !== null) throw new Error(fail);
-          return w.__elsewhereBriefing ?? `Going on from ${token}.`;
-        },
-        // The copy the account holds of a session is what `__lastCopy` says
-        // for its token; one held back waits in `__lastCopyHeld` until the
-        // test calls it.
-        accountLastCopy: async (id: string, token: string, project: string | null) => {
-          accountCalls.push(["lastCopy", id, token, project]);
-          const w = window as unknown as {
-            __lastCopy?: Record<string, unknown>;
-            __lastCopyHold?: boolean;
-            __lastCopyHeld?: (() => void)[];
-          };
-          if (w.__lastCopyHold === true) await new Promise<void>((go) => (w.__lastCopyHeld ??= []).push(go));
-          return (w.__lastCopy?.[token] ?? { state: "none", why: "notSynced", reason: null }) as never;
-        },
-        accountLastCopyDone: async (id: string) => {
-          accountCalls.push(["lastCopyDone", id]);
         },
         accountContinueChecks: async (
           token: string,
@@ -4570,14 +4607,18 @@ export async function installFakeCore(
             heldAccount.set({
               ...heldAccount.overview,
               moving,
-              elsewhere: [...((heldAccount.overview.elsewhere ?? []) as object[]), row],
-              movedAway: [{ token: request.token, machineId: row.machineId, machine: row.machine, at: Date.now(), stage: "done", kept: null, laid: true, laidThere: false, offer: false, why: null }],
+              movedAway: [{ token: request.token, machineId: row.machineId, machine: row.machine, at: Date.now(), stage: "done", kept: null, why: null }],
             });
             return { state: "moved" };
           }
           if (request.cancel) return { state: "released" };
           // `__holdLegacy` answers as a Chord that knows no hold does.
           if ((window as unknown as { __holdLegacy?: boolean }).__holdLegacy) return { state: "legacy" };
+          const polling = window as unknown as { __loseMoveNow?: boolean };
+          if (request.now && polling.__loseMoveNow) {
+            polling.__loseMoveNow = false;
+            throw new Error("Lost hold reply");
+          }
           if ((window as unknown as { __waitForMove?: boolean }).__waitForMove && !request.now)
             return { state: "waiting" };
           // A held session's run there has ended.
@@ -4593,10 +4634,10 @@ export async function installFakeCore(
         // `__takeIn`, by its host, or the `state` there; and under a claim with
         // `__taking` while that is set, then `__takenIn`, or that it took it.
         // It answers no checks while `__checksWait` is set.
-        sessionTakeIn: async (host: string, request: { token: string; claim?: string; cancel?: boolean; arrival?: boolean }) => {
+        sessionTakeIn: async (host: string, request: { token: string; folder?: string; claim?: string; cancel?: boolean; arrival?: boolean }) => {
           accountCalls.push(["takeIn", host, request]);
           const w = window as unknown as {
-            __takeIn?: Record<string, { state?: string; lines?: unknown[] }>;
+            __takeIn?: Record<string, { state?: string; lines?: unknown[]; unlisted?: boolean }>;
             __taking?: unknown;
             __checksWait?: boolean;
             __takenIn?: { outcome: { outcome: string } };
@@ -4607,7 +4648,10 @@ export async function installFakeCore(
           const there = w.__takeIn?.[host];
           if (there?.state !== undefined) return { state: there.state };
           if (request.claim === undefined)
-            return { state: "checks", device: `id-${host}`, checks: { token: request.token, lines: there?.lines ?? [] } };
+            return { state: "checks", device: `id-${host}`, checks: there?.unlisted ? null : {
+              token: request.token, project: request.folder,
+              lines: request.folder ? there?.lines?.filter(line => (line as {kind: string}).kind !== "noProject") ?? [] : there?.lines ?? [],
+            } };
           if (request.cancel) return { state: "ended", outcome: { outcome: "cancelled", step: "files", left: null } };
           if (w.__taking) return w.__taking;
           const ended = w.__takenIn ?? {
@@ -4627,7 +4671,7 @@ export async function installFakeCore(
           if (answer.outcome === "back") {
             const others = (key: string) =>
               ((heldAccount.overview[key] ?? []) as { token: string }[]).filter((one) => one.token !== token);
-            heldAccount.set({ ...heldAccount.overview, elsewhere: others("elsewhere"), movedAway: others("movedAway") });
+            heldAccount.set({ ...heldAccount.overview, movedAway: others("movedAway") });
           }
           return answer;
         },
@@ -4651,189 +4695,9 @@ export async function installFakeCore(
           });
           return { state: "released" };
         },
-        // Taking the newer work of a session that went on elsewhere
-        // answers `__takeNewerWork` for its token, or fails with
-        // `__takeNewerWorkFails`; the overview then lists the answer.
-        accountTakeNewerWork: async (token: string) => {
-          accountCalls.push(["takeNewerWork", token]);
-          const w = window as unknown as {
-            __takeNewerWork?: Record<string, Record<string, unknown>>;
-            __takeNewerWorkFails?: string | null;
-          };
-          if (w.__takeNewerWorkFails) throw new Error(w.__takeNewerWorkFails);
-          const taken = w.__takeNewerWork?.[token];
-          if (!taken) throw new Error("That session did not go on on another machine");
-          const moved = (heldAccount.overview.movedAway ?? []) as Array<{ token: string }>;
-          heldAccount.set({
-            ...heldAccount.overview,
-            movedAway: moved.map((one) => (one.token === token ? taken : one)),
-          });
-          return taken;
-        },
         accountContinueWaiting: async () => {
           return continueWaiting();
         },
-        accountProjectSync: async (
-          identity: { remote: string; subpath?: string | null },
-          name: string,
-          on: boolean,
-        ) => {
-          accountCalls.push(["projectSync", identity, name, on]);
-          const w = window as unknown as {
-            __projectSyncFails?: string | null;
-            __projectSyncDefer?: boolean;
-            __projectSyncPending?: {
-              identity: { remote: string; subpath?: string | null };
-              name: string;
-              on: boolean;
-              resolve: () => void;
-              reject: (reason: string) => void;
-            }[];
-          };
-          const apply = () => {
-            const fail = w.__projectSyncFails;
-            if (fail !== undefined && fail !== null) throw new Error(fail);
-            const held = heldAccount;
-            type SyncedProj = {
-              id: string;
-              identity: { remote: string; subpath?: string | null };
-              display?: string;
-              name: string;
-              sync: boolean;
-              never: string[];
-            };
-            const sameId = (
-              a: { remote: string; subpath?: string | null },
-              b: { remote: string; subpath?: string | null },
-            ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
-            const displayOf = (id: { remote: string; subpath?: string | null }) =>
-              id.subpath ? `${id.remote} · ${id.subpath}` : id.remote;
-            const existing = (held.overview.projects as SyncedProj[]) ?? [];
-            const has = existing.some((project) => sameId(project.identity, identity));
-            const next = has
-              ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
-              : on
-                ? [
-                    ...existing,
-                    {
-                      id: `proj-${identity.remote}-${identity.subpath ?? ""}`,
-                      identity,
-                      display: displayOf(identity),
-                      name,
-                      sync: true,
-                      never: [],
-                    },
-                  ]
-                : existing;
-            held.set({ ...held.overview, projects: next });
-            return held.overview;
-          };
-          if (w.__projectSyncDefer) {
-            return new Promise((resolve, reject) => {
-              (w.__projectSyncPending ??= []).push({
-                identity,
-                name,
-                on,
-                resolve: () => {
-                  try {
-                    resolve(apply());
-                  } catch (error) {
-                    reject(error);
-                  }
-                },
-                reject: (reason: string) => reject(new Error(reason)),
-              });
-            });
-          }
-          return apply();
-        },
-        accountProjectNever: async (
-          identity: { remote: string; subpath?: string | null },
-          never: string[],
-        ) => {
-          accountCalls.push(["projectNever", identity, never]);
-          type SyncedProj = {
-            id: string;
-            identity: { remote: string; subpath?: string | null };
-            display?: string;
-            name: string;
-            sync: boolean;
-            never: string[];
-          };
-          const sameId = (
-            a: { remote: string; subpath?: string | null },
-            b: { remote: string; subpath?: string | null },
-          ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
-          const existing = (heldAccount.overview.projects as SyncedProj[]) ?? [];
-          const next = existing.map((project) =>
-            sameId(project.identity, identity) ? { ...project, never } : project,
-          );
-          heldAccount.set({ ...heldAccount.overview, projects: next });
-          return heldAccount.overview;
-        },
-        accountStorage: async (_includeStreams?: boolean) => {
-          const current = heldAccount.overview.storage as
-            | {
-                usedBytes: number;
-                limitBytes: number;
-                retentionDays: number | null;
-                streams: { id: string; bytes: number; lastUpload: number; removedAt: number | null }[];
-              }
-            | null
-            | undefined;
-          const view = current ?? {
-            usedBytes: 0,
-            limitBytes: 1024 * 1024 * 1024,
-            retentionDays: null,
-            streams: [],
-          };
-          heldAccount.set({ ...heldAccount.overview, storage: view });
-          return view;
-        },
-        accountStorageRetention: async (days: number | null) => {
-          accountCalls.push(["storageRetention", days]);
-          const current = (heldAccount.overview.storage as {
-            usedBytes: number;
-            limitBytes: number;
-            retentionDays: number | null;
-            streams: { id: string; bytes: number; lastUpload: number; removedAt: number | null }[];
-          } | null) ?? {
-            usedBytes: 0,
-            limitBytes: 1024 * 1024 * 1024,
-            retentionDays: null,
-            streams: [],
-          };
-          const view = { ...current, retentionDays: days };
-          heldAccount.set({ ...heldAccount.overview, storage: view });
-          return view;
-        },
-        accountStorageEvict: async (olderThan: number) => {
-          accountCalls.push(["storageEvict", olderThan]);
-          const current = (heldAccount.overview.storage as {
-            usedBytes: number;
-            limitBytes: number;
-            retentionDays: number | null;
-            streams: { id: string; bytes: number; lastUpload: number; removedAt: number | null }[];
-          } | null) ?? {
-            usedBytes: 0,
-            limitBytes: 1024 * 1024 * 1024,
-            retentionDays: null,
-            streams: [],
-          };
-          const nowSec = Math.floor(Date.now() / 1000);
-          let usedBytes = 0;
-          const streams = current.streams.map((stream) => {
-            if (stream.removedAt === null && stream.lastUpload < olderThan) {
-              return { ...stream, bytes: 0, removedAt: nowSec };
-            }
-            if (stream.removedAt === null) usedBytes += stream.bytes;
-            return stream;
-          });
-          const view = { ...current, usedBytes, streams };
-          heldAccount.set({ ...heldAccount.overview, storage: view });
-          return view;
-        },
-        // The joining choice starts the sync, as the core does.
         accountChoose: async (side: string, kept: unknown[]) => {
           accountCalls.push(["choose", side, kept]);
           heldAccount.set({ ...heldAccount.overview, sync: { state: "running" } });

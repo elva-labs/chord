@@ -7,7 +7,7 @@ import { STUDIO, machine, session } from "../lists";
 const image = { mediaType: "image/png", data: "", ref: "photo/0", from: { agent: "claude-code", project: STUDIO, session: "one" } };
 const found = { mediaType: "image/png", data: "cGhvdG8=" };
 function connected(held: boolean) {
-  following.list = { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", { follows: held ? "held" : "synced" })], sessions: [session("one", "First")] };
+  following.list = { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", { follows: held ? "held" : "away" })], sessions: [session("one", "First")] };
 }
 function show() {
   return render(ImageOf, {

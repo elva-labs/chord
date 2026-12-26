@@ -61,11 +61,35 @@ pub(crate) enum Stands {
 }
 
 impl Core {
+    fn check_answer(
+        &self,
+        run: &str,
+        request: &str,
+        given: &Given,
+        put: &Put,
+    ) -> Result<(), Unused> {
+        if request.starts_with("conduct-") {
+            self.conduct_choice(run, request, given, put, false)
+        } else {
+            still_put(&self.integrated, run, request, given, put)
+        }
+    }
+    fn give_answer(&self, run: &str, request: &str, given: Given, put: &Put) -> Result<(), Unused> {
+        if request.starts_with("conduct-") {
+            self.conduct_choice(run, request, &given, put, true)
+        } else {
+            give(&self.integrated, run, request, given, Some(put))
+        }
+    }
+
     /// Keeps the id of one time this process is served by, which phones
     /// name in their answers.
     pub(crate) fn serves_as(&self, instance: &str) {
         let mut instances = self.instances.lock().unwrap_or_else(|e| e.into_inner());
         instances.insert(instance.to_string());
+        if let Some(host) = &self.integrated.notifications {
+            let _ = host.instance.set(instance.to_owned());
+        }
     }
 
     /// Gives the run `id` an answer that names the one time its request was
@@ -78,13 +102,7 @@ impl Core {
             opens: sent.signed.is_none(),
         };
         let (Some((answer, signed)), Some(taken)) = (sent.signed, &self.integrated.taken) else {
-            return Ok(give(
-                &self.integrated,
-                id,
-                sent.request,
-                sent.given,
-                Some(&put),
-            )?);
+            return Ok(self.give_answer(id, sent.request, sent.given, &put)?);
         };
         if crate::caller::device().as_ref() != Some(&signed.from) || !names(answer, signed) {
             return Err(NOT_ITS_OWN.into());
@@ -107,7 +125,7 @@ impl Core {
             return Err(ANOTHER_TIME.into());
         }
         let session = crate::integrated::token(&self.integrated, id).ok_or(OVER)?;
-        still_put(&self.integrated, id, sent.request, &sent.given, &put)?;
+        self.check_answer(id, sent.request, &sent.given, &put)?;
         taken.answer_came(answer, &session, sent.request, signed)?;
         if !self.claims_answer(answer, signed) {
             taken.answer_goes(answer, State::Held, State::Passed)?;
@@ -143,7 +161,7 @@ impl Core {
         if taken.dead() {
             return Err(Unused::Refused("the process ended".into()));
         }
-        let used = give(&self.integrated, run, request, given, Some(put));
+        let used = self.give_answer(run, request, given, put);
         let state = match &used {
             Ok(()) => State::Given,
             Err(Unused::Over) => State::Passed,
@@ -172,13 +190,7 @@ impl Core {
             mailed: true,
             opens: false,
         };
-        still_put(
-            &self.integrated,
-            &answer.run,
-            &answer.request,
-            &given(&answer.given),
-            &put,
-        )
+        self.check_answer(&answer.run, &answer.request, &given(&answer.given), &put)
     }
 
     /// Takes an answer from the mailbox as far as it can go now. It is

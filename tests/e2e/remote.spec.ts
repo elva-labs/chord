@@ -1,3 +1,4 @@
+import { projectPicker } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import { dropped, installFakeCore, remoteCalls, startNew, tellRemote } from "./fake";
 
@@ -28,8 +29,7 @@ async function open(page: Page) {
   await installFakeCore(page, { open: [] });
   await page.addInitScript((read) => localStorage.setItem("fake.relay", JSON.stringify(read)), LAB);
   await page.goto("/");
-  await page.getByTestId("sessions-menu").click();
-  await page.getByTestId("open-remote").click();
+  await projectPicker(page);
   await expect(page.getByTestId("remote")).toBeVisible();
 }
 
@@ -55,8 +55,7 @@ test.describe("a remote project", () => {
     await expect(page.getByTestId("remote-error")).toContainText("d-lab is not there to open");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("remote")).toHaveCount(0);
-    await page.getByTestId("sessions-menu").click();
-    await page.getByTestId("open-remote").click();
+    await projectPicker(page);
     await page.getByTestId("remote-scrim").click({ position: { x: 5, y: 5 } });
     await expect(page.getByTestId("remote")).toHaveCount(0);
   });
@@ -79,7 +78,7 @@ test.describe("a remote project", () => {
     await page.keyboard.press("ArrowDown");
     await expect(page.getByTestId("new-project")).toHaveClass(/at/);
     await page.keyboard.press("ArrowDown");
-    await expect(page.getByTestId("open-remote")).toHaveClass(/at/);
+    await expect(page.getByTestId("clone-project")).toHaveClass(/at/);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("sessions-menu-items")).toHaveCount(0);
     await expect(page.getByTestId("remote")).toBeVisible();

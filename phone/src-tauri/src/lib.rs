@@ -896,7 +896,12 @@ async fn phone_notifications(
     guarded_blocking(&phone, "phone_notifications", move || {
         #[cfg(target_os = "ios")]
         let changed = save.is_some();
-        let result = app.state::<Pairing>().notifications(account, save, event);
+        let result = app.state::<Pairing>().notifications(
+            account,
+            save,
+            event,
+            app.state::<sessions::Sessions>().list(),
+        );
         #[cfg(target_os = "ios")]
         if changed {
             if let Some(on) = result
@@ -921,7 +926,9 @@ async fn account_settings(
 ) -> Result<serde_json::Value, Failure> {
     let gate = Arc::clone(&phone.gate);
     guarded_blocking(&phone, "account_settings", move || {
-        let fresh = app.state::<Pairing>().settings(account)?;
+        let fresh = app
+            .state::<Pairing>()
+            .settings_with_projects(account, app.state::<sessions::Sessions>().list().sessions)?;
         let kept = gate.kept_settings(account).ok().flatten();
         let http = chord_link::account_signin::http::Ureq::new();
         let settings = account_copy::merged(&http, fresh, kept);

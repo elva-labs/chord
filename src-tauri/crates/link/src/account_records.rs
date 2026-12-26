@@ -1,4 +1,4 @@
-//! The account's projects, sessions, look and themes on a device that only
+//! The account's look and themes on a device that only
 //! reads them, which a phone does.
 //!
 //! [`Reader::refresh`] asks the account what changed and keeps the records
@@ -24,17 +24,6 @@
 //!
 //! # Reading
 //!
-//! Sessions are shown only of projects whose record has `sync` on. An
-//! account that has had a new key can hold several `project` records of one
-//! project, as the key takes part in the ids of those made under it. They
-//! are read as one project, each field from the record that wrote it last,
-//! and a session may name it by any of their ids.
-//!
-//! A project's identity, and the id each record is under, are held to the
-//! same rules as on a computer, with the code of
-//! [`account_sync`](crate::account_sync): a record is read only under an id
-//! drawn from what it says it is.
-//!
 //! A record that cannot be used is left out and named in
 //! [`Synced::skipped`]. The values of the look and the themes are given as
 //! they are, and it is for the app to check what it draws with.
@@ -55,19 +44,15 @@ use crate::account_crypto::keyring::EpochKeys;
 use crate::account_crypto::wire::{Change, Id, Record};
 use crate::account_phone::keys;
 use crate::account_signin::{self, Client, SignedOut, UnkeptKey};
-use crate::account_sync::body::{Body, Stamp};
+use crate::account_sync::body::Body;
 use crate::account_sync::ids::Ids;
-use crate::account_sync::project::ProjectIdentity;
-use crate::account_sync::session::Session;
 use crate::account_sync::{open_body, Unopened};
 
-const PROJECT: &str = "project";
-const SESSION: &str = "session";
 const LOOK: &str = "look";
 const THEME: &str = "theme";
 
 /// The kinds of record a reader keeps.
-pub const KINDS: [&str; 4] = [PROJECT, SESSION, LOOK, THEME];
+pub const KINDS: [&str; 2] = [LOOK, THEME];
 
 /// The id of the one `look` record.
 const MAIN: &str = "main";
@@ -134,25 +119,6 @@ pub struct Refreshed {
     pub devices: bool,
 }
 
-/// A project of the account.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Project {
-    /// The id of its record, of the first made when it has several.
-    pub id: String,
-    /// The id of every record of it, `id` among them, and of a deleted one
-    /// known to have been of it. Another device may name the project by any
-    /// of these.
-    pub ids: Vec<String>,
-    pub name: String,
-    /// The git remote that says which project it is, and the folder in the
-    /// repository when it is not the whole of it.
-    pub remote: String,
-    pub subpath: Option<String>,
-    /// Whether its sessions sync.
-    pub sync: bool,
-}
-
 /// A theme made in the account's settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,11 +132,6 @@ pub struct Theme {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Synced {
-    /// By name.
-    pub projects: Vec<Project>,
-    /// Of the projects that sync, the last used first. `project` is the
-    /// [`Project::id`] of one of `projects`.
-    pub sessions: Vec<Session>,
     /// Every field of the `look` record that holds a value, as written.
     pub look: Option<Map<String, Value>>,
     /// By name.
@@ -307,45 +268,6 @@ impl Reader {
 
     pub fn inbox_enabled(&self) -> bool {
         crate::account_inbox::enabled(&self.client)
-    }
-
-    /// Merge fresh project aliases in memory. Only the foreground reader
-    /// advances the feed or writes the shared snapshot.
-    pub(crate) fn fresh_projects(
-        &self,
-        api: &Api,
-        account: &crate::account_store::Account,
-    ) -> Result<Vec<Project>, account_api::Error> {
-        use account_api::Error as ApiError;
-        let mut listing = Kept::load(&self.path, account.id()).unwrap_or_else(|| Kept {
-            format: FORMAT,
-            account: *account.id(),
-            feed: 0,
-            records: BTreeMap::new(),
-        });
-        listing.records.retain(|(kind, _), _| kind == PROJECT);
-        let mut after = None;
-        for _ in 0..MOST_PAGES {
-            let page = api.records(Some(PROJECT), after.as_deref())?;
-            for record in page.records.into_iter().filter(|r| r.kind == PROJECT) {
-                listing.take(record);
-            }
-            after = page.next;
-            if after.is_none() {
-                let keys = account
-                    .epoch_keys()
-                    .ok_or(ApiError::Invalid("project keys"))?;
-                let key = account.key().ok_or(ApiError::Invalid("account key"))?;
-                let ids = Ids::with_account_key(keys, key, account.id())
-                    .ok_or(ApiError::Invalid("project ids"))?;
-                let synced = opened(&listing, keys, Some(&ids));
-                if !synced.skipped.is_empty() {
-                    return Err(ApiError::Invalid("project aliases"));
-                }
-                return Ok(synced.projects);
-            }
-        }
-        Err(ApiError::TooLarge)
     }
 
     /// Asks the account what changed since the last refresh and keeps it.
@@ -624,55 +546,21 @@ pub(crate) fn values(body: &Body) -> Map<String, Value> {
         .collect()
 }
 
-/// The records of one project, read as one.
-struct Group {
-    /// When the record its id is from was made, and the id.
-    first: (Stamp, String),
-    ids: Vec<String>,
-    body: Body,
-}
-
 /// Opens the live records of `kept` and reads them. With no `ids`, which is
 /// with no key of epoch 1, only the look is read: no other record's id can
 /// be checked.
 fn opened(kept: &Kept, keys: &EpochKeys, ids: Option<&Ids>) -> Synced {
     let mut synced = Synced::default();
-    let mut groups: BTreeMap<ProjectIdentity, Group> = BTreeMap::new();
-    let mut of_record: BTreeMap<String, ProjectIdentity> = BTreeMap::new();
     let drawn = |kind: &str, name: &str, id: &str| ids.is_some_and(|ids| ids.id(kind, name) == id);
-    let mut sessions = Vec::new();
-    for record in kept.records.values().filter(|record| !record.deleted) {
+    for record in kept
+        .records
+        .values()
+        .filter(|record| !record.deleted && KINDS.contains(&record.kind.as_str()))
+    {
         let mut take = || -> Result<(), Why> {
             let body = open(kept, keys, record)?;
             let item = values(&body);
             match record.kind.as_str() {
-                PROJECT => {
-                    let entry = body.fields.get("identity").ok_or(Why::Malformed)?;
-                    let identity = ProjectIdentity::from_value(&entry.value)
-                        .filter(|of| ids.is_some_and(|ids| ids.draws(&record.id, of)))
-                        .ok_or(Why::Malformed)?;
-                    let made = (entry.stamp, record.id.clone());
-                    of_record.insert(record.id.clone(), identity.clone());
-                    match groups.get_mut(&identity) {
-                        Some(group) => {
-                            group.body.merge(&body);
-                            group.ids.push(record.id.clone());
-                            if made < group.first {
-                                group.first = made;
-                            }
-                        }
-                        None => {
-                            let ids = vec![record.id.clone()];
-                            let first = made;
-                            groups.insert(identity, Group { first, ids, body });
-                        }
-                    }
-                }
-                SESSION => sessions.push(
-                    Session::read(&item)
-                        .filter(|session| drawn(SESSION, &session.token, &record.id))
-                        .ok_or(Why::Malformed)?,
-                ),
                 LOOK if record.id == MAIN => synced.look = Some(item),
                 THEME => {
                     let name = item
@@ -698,38 +586,6 @@ fn opened(kept: &Kept, keys: &EpochKeys, ids: Option<&Ids>) -> Synced {
             });
         }
     }
-    // A deleted record no longer says what it was of. One under the id the
-    // account key draws for a project held here was of that project.
-    for (identity, group) in &mut groups {
-        let Some(id) = ids.map(|ids| ids.project_id(identity)) else {
-            continue;
-        };
-        let deleted = kept
-            .records
-            .get(&(PROJECT.to_string(), id.clone()))
-            .is_some_and(|record| record.deleted);
-        if deleted {
-            of_record.insert(id.clone(), identity.clone());
-            group.ids.push(id);
-        }
-    }
-    let projects: BTreeMap<ProjectIdentity, Project> = groups
-        .into_iter()
-        .map(|(identity, group)| (identity.clone(), project(identity, group)))
-        .collect();
-    synced.sessions = sessions
-        .into_iter()
-        .filter_map(|mut session| {
-            let project = projects.get(of_record.get(session.project.as_str())?)?;
-            session.project = project.id.clone();
-            project.sync.then_some(session)
-        })
-        .collect();
-    synced
-        .sessions
-        .sort_by(|a, b| (b.used(), &a.token).cmp(&(a.used(), &b.token)));
-    synced.projects = projects.into_values().collect();
-    synced.projects.sort_by(|a, b| a.name.cmp(&b.name));
     synced.themes.sort_by(|a, b| a.name.cmp(&b.name));
     synced
 }
@@ -752,42 +608,6 @@ fn open(kept: &Kept, keys: &EpochKeys, record: &Record) -> Result<Body, Why> {
     })
 }
 
-fn project(identity: ProjectIdentity, group: Group) -> Project {
-    let value = |field: &str| group.body.fields.get(field).map(|entry| &entry.value);
-    Project {
-        name: value("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map_or_else(|| identity.default_name(), str::to_string),
-        sync: value("sync").and_then(Value::as_bool).unwrap_or(false),
-        id: group.first.1,
-        ids: group.ids,
-        remote: identity.remote().to_string(),
-        subpath: identity.subpath().map(str::to_string),
-    }
-}
-
 #[cfg(test)]
 #[path = "account_records/tests.rs"]
 pub(crate) mod tests;
-
-/// Opens a host's project listing with the same identity checks and merge
-/// rules as a follower. No record or opened field is cached here.
-pub fn listed_projects(
-    account: Id,
-    keys: &EpochKeys,
-    ids: &Ids,
-    records: Vec<Record>,
-) -> Vec<Project> {
-    let mut listing = Kept {
-        format: FORMAT,
-        account,
-        feed: 0,
-        records: BTreeMap::new(),
-    };
-    for record in records.into_iter().filter(|r| r.kind == PROJECT) {
-        listing.take(record);
-    }
-    opened(&listing, keys, Some(ids)).projects
-}

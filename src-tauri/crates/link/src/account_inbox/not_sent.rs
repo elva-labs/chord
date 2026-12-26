@@ -1,7 +1,6 @@
 //! That a message a phone left will reach no agent, as a computer tells the
 //! account's phones. It travels as an event of a kind the wire does not
-//! name, about no project: a phone that does not know it ends it unsaid,
-//! since no synced project has that id. Every phone hears of it, and only
+//! name. Every phone hears of it, and only
 //! the one that keeps the message has anything to say.
 use crate::account_crypto::wire::*;
 use serde::{Deserialize, Serialize};

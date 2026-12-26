@@ -104,6 +104,11 @@
         {/each}
       </section>
       <small>Quiet for 3 minutes after input on the session’s computer.</small>
+      {#if says.notificationDetails}
+        <section>
+          {@render choice(says.notificationDetails,says.notificationDetails,"Include the question and what the agent showed.",choices.text!==false,false,()=>store.change(c=>c.text=c.text===false))}
+        </section>
+      {/if}
       <h3>Machines <small>Off for all its projects</small></h3>
       <section>
         {#each machines as machine}

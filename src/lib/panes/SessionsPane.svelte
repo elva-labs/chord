@@ -9,14 +9,7 @@
   import InfoTip from "$lib/components/InfoTip.svelte";
   import {
     ACCOUNT_SHOWN,
-    PROJECT_SYNC_TIP,
     chordAccount,
-    clearProjectSyncError,
-    isProjectSynced,
-    newerParts,
-    projectIdentityKey,
-    projectIdentityWhyCopy,
-    setProjectSync,
   } from "$lib/chordAccount.svelte";
   import { hasOpenInfoTip } from "$lib/infoTip";
   import { stopsIn } from "$lib/tabStops";
@@ -93,11 +86,12 @@
     goTo,
     onScreen,
     openPath,
+    openProject,
     makeInactive,
     removeLeftover,
     pick,
     projectLabel,
-    refreshProject,
+    projectLabelIn,
     startSession,
     workspace,
   } from "$lib/workspace.svelte";
@@ -105,7 +99,8 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, stateWord } from "$lib/orchestrator.svelte";
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor,
+    parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
@@ -125,7 +120,7 @@
   import { isInstalled } from "$lib/hook.svelte";
   import { thisKind } from "$lib/hosting.svelte";
   import { clones, cancelClone, diagnostic, dismissClone, type CloneRow } from "$lib/cloneJobs.svelte";
-  import { hostOf, openNewProject, openRemote, pathOn, retryClone } from "$lib/remote.svelte";
+  import { hostOf, openNewProject, openMachine, openRemote, remote, switchChoice, type Choice, pathOn, retryClone } from "$lib/remote.svelte";
   import { apart, relay } from "$lib/relay.svelte";
   import {
     actOnReach,
@@ -166,10 +161,13 @@
     type ProjectSort,
   } from "$lib/layout.svelte";
   import { projectSummary, type ProjectActivity } from "$lib/projectSummary";
-  import { foldProjects, projectFolded, holdings, lastUsed, sortProjects, splitProjects, steady } from "$lib/projects.svelte";
+  import { foldProjects as fold, projectFolded as foldedProject, holdings, lastUsed, projects as projectState, sortProjects, splitProjects, steady } from "$lib/projects.svelte";
   import { unfoldSessions, viewerSettled } from "$lib/viewers.svelte";
   import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
-  import { keptElsewhereFold, setElsewhereFold } from "$lib/elsewhereFolds.svelte";
+  import MachinePicker from "$lib/components/MachinePicker.svelte";
+  import { machineLists } from "$lib/machineLists.svelte";
+  import { ALL, HERE, activeAt, hostFor, machineGroups, machineStatus, needs, running as runsThere, type Listed } from "$lib/machineGroups";
+  import { cancelOpening, finishOpening, connect, machineLabel, machineView, openListed, pickMachine, revealMachine, setRead, unavailable } from "$lib/machineView.svelte";
   import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
@@ -196,16 +194,15 @@
     leaveHosted,
     projectShowing,
     lastThere,
-    opensByItself,
     rowParts,
     movePart,
     showElsewhere,
-    showsElsewhere,
     waitingAlone,
   } from "$lib/elsewhere.svelte";
   import { movedAwayOf, movedMachine, movedNote, movingHere } from "$lib/movedAway.svelte";
-  import { canMoveHere } from "$lib/lastCopy.svelte";
+  import { canMoveHere } from "$lib/elsewhere.svelte";
   import { openOnOf } from "$lib/openable";
+  import { startingThere } from "$lib/draftTransfer.svelte";
   import { askTargets, moveTo as sendTo, targetsFor, thereOf } from "$lib/sending.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
@@ -214,13 +211,84 @@
 
   /** New session from a project's own button or menu: the palette's new
       session, on the line of the defaults Enter starts. */
-  function offer(path: string) {
-    openNew(path);
+  async function offer(path: string) {
+    if (!owner(path) || await ensureProject(path)) openNew(path);
   }
 
-  /** The folds standing open, by the row id of the fold. A fold is where
-      the eye is right now, so nothing about it is remembered. */
+  const machines = $derived(machineLists.machines);
+  const picked = $derived(machineView.pick);
+  const machine = $derived(machineView.selected);
+  $effect(() => {
+    const item = machineView.pending;
+    if (!item) return;
+    const list = machines;
+    untrack(() => finishOpening(item, list));
+  });
+  $effect(() => {
+    if (!machineView.pending) return;
+    window.addEventListener("pointerdown", cancelOpening, true);
+    return () => window.removeEventListener("pointerdown", cancelOpening, true);
+  });
+  const connecting = $derived(machines.filter(m => m.state === "connecting").map(m => m.device));
+  let delayed = $state<string[]>([]);
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  $effect(() => {
+    const ids = connecting;
+    for (const [id, timer] of timers) {
+      if (ids.includes(id)) continue;
+      clearTimeout(timer);
+      timers.delete(id);
+      delayed = untrack(() => delayed.filter(d => d !== id));
+    }
+    for (const id of ids) {
+      if (!timers.has(id)) timers.set(id, setTimeout(() => delayed.push(id), 3000));
+    }
+  });
+  $effect(() => () => { for (const timer of timers.values()) clearTimeout(timer); });
+  const showStatus = (target: Listed["machine"]) => target.state === "connecting"
+    ? delayed.includes(target.device) : target.state !== "online";
+  let picker = $state<MachinePicker>();
+  const hereCount = $derived(sessions.all.filter(s => !hostOf(s.project) && !isChat(s) && !movedAwayOf(s.token)
+    && (s.unread || isAsking(s) || asksForTrust(s.token) || waitsOn(s) !== null)).length);
+
+  $effect(() => {
+    if (machineView.removed) pickMachine(HERE);
+  });
+
+  const folds = $state<Record<string, Record<string, boolean>>>({});
   let opened = $state<Record<string, boolean>>({});
+  $effect.pre(() => {
+    const id = picked;
+    untrack(() => { folds[id] ??= {}; opened = folds[id]; });
+  });
+  const foldKey = (path: string) => picked === ALL ? "all:" + path : path;
+  const projectFolded = (path: string) => foldedProject(foldKey(path));
+  const foldProjects = (paths: string[], closed: boolean) => fold(paths.map(foldKey), closed);
+  const owner = (path: string) => machines.find(m => hostFor(m) === hostOf(path));
+  const isOpenHere = (path: string) => workspace.open.some(p => p.path === path);
+
+  const closableProject = (path: string) => folder?.path === path || isOpenHere(path);
+  async function ensureProject(path: string) {
+    const target = owner(path);
+    if (!target) return true;
+    if (unavailable(target)) return false;
+    if (isOpenHere(path)) return true;
+    return await connect(target) && await openProject(path, "background") !== null;
+  }
+
+  async function projectDialog(choice: Choice) {
+    const target = machine;
+    if (!target) {
+      if (choice === "open") return pick();
+      openNewProject();
+    } else {
+      if (unavailable(target)) return;
+      openRemote();
+      await openMachine(target.device);
+      if (remote.device !== target.device) return;
+    }
+    if (remote.choice !== "clone") switchChoice(choice);
+  }
 
   /** The minute the times on the rows are read against, and the split
       into active and inactive with them. */
@@ -276,7 +344,7 @@
   /** The order to draw: the one wanted, or while the order holds, the one
       drawn with the new ids put in. */
   function held(shown: string[], wanted: string[]): string[] {
-    return holding ? steady(shown, wanted) : wanted;
+    return holding && shown.length ? steady(shown, wanted) : wanted;
   }
 
   /** The split last drawn, and its projects in order, to hand back while
@@ -293,7 +361,7 @@
       is not drawn as on screen while its starter's is. */
   let screenProject = $derived.by(() => {
     const path = onScreen();
-    if (path === null || !isHosted(path)) return path;
+    if (path === null || owner(path) || !isHosted(path)) return path;
     const token = sessions.active === null ? undefined : byKey(sessions.active)?.token;
     return token === undefined ? path : (projectShowing(token) ?? path);
   });
@@ -311,13 +379,44 @@
       in the order the sort menu says. The project on screen is in use, and
       while the session on screen hangs under its starter in another
       project, that is the starter's. */
+  const view = $derived.by(() => {
+    const open = workspace.open.filter(p => owner(p.path) || !isHosted(p.path));
+    if (folder && !open.some(p => p.path === folder?.path)) open.push(folder);
+    const { active, inactive } = splitProjects(open.map(p => p.path), screenProject, layout.projectSort, now);
+    const known = new Set([...active, ...inactive]);
+    return machineGroups(picked, machines, open.filter(p => known.has(p.path) || owner(p.path))
+      .sort((a,b) => Number(!!hostOf(a.path)) - Number(!!hostOf(b.path))), new Set(active), lastUsed, projectState.filed);
+  });
+  const visibleProjects = $derived(view.groups.map(group => group.project));
+  const heldByPath = $derived(new Map(sessions.all.map(s => [JSON.stringify([s.project, s.token]), s])));
+  const heldSession = (item: Listed) => heldByPath.get(JSON.stringify([item.path, item.row.token]));
+  // A run started in this window keeps its own controls. In All a child
+  // already drawn under a starter here has no second row on its host.
+  function useWindowRow(item: Listed) {
+    const session = heldSession(item);
+    if (!session) return false;
+    const starter = parentOf(session);
+    return starter ? view.byPath.has(starter.project) : isLive(session) && !session.fromMachineList && !session.following;
+  }
+  const listedKeys = $derived(new Set([...view.listed.values()].filter(item => !useWindowRow(item)).map(item => heldSession(item)?.key)));
+  const pathsOf = (path: string) => view.byPath.get(path)?.paths ?? [path];
+  const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s => !listedKeys.has(s.key) && !startingThere[s.token]);
+  const machineRows = (path: string) => view.byPath.get(path)?.rows.filter(item => !useWindowRow(item)) ?? [];
+  const localTokens = $derived(new Set(sessions.all.filter(s => !hostOf(s.project) && !movedAwayOf(s.token)).map(s => s.token)));
+  const listedTokens = $derived(new Set([...view.listed.values()].map(item => item.row.token)));
+  const waitingHere = (path: string) => continuing.waiting.length
+    ? elsewhereFor(path).filter(one => !listedTokens.has(one.token) && continuing.waiting.some(run => run.token === one.token)) : [];
+
+  let shownPick = "";
   let split = $derived.by(() => {
-    const byPath = new Map(
-      workspace.open.filter((project) => !isHosted(project.path)).map((project) => [project.path, project]),
-    );
-    if (folder !== null && !byPath.has(folder.path)) byPath.set(folder.path, folder);
-    const { active, inactive } = splitProjects([...byPath.keys()], screenProject, layout.projectSort, now);
-    const resorted = shownSort !== layout.projectSort;
+    const byPath = new Map(view.groups.map(g => [g.project.path, g.project]));
+    const dates = new Map(view.groups.map(g => [g.project.path, g.used]));
+    const order = sortProjects([...byPath.keys()], layout.projectSort, dates);
+    const active = order.filter(path => view.byPath.get(path)!.active);
+    const inactive = order.filter(path => !view.byPath.get(path)!.active);
+    const resorted = shownSort !== layout.projectSort || shownPick !== picked;
+    if (shownPick !== picked) shownRows.clear();
+    shownPick = picked;
     shownSort = layout.projectSort;
     const nextActive = resorted ? active : held(shownActive, active);
     const nextInactive = resorted ? inactive : held(shownInactive, inactive);
@@ -404,6 +503,8 @@
       and the pane scrolls to where it lands among the active ones, with
       the cursor on its header. */
   async function wake(path: string) {
+    if (owner(path) && !await ensureProject(path)) return;
+    foldProjects([path], false);
     bringForward(path);
     cursor = `project:${path}`;
     await reveal(path);
@@ -433,8 +534,6 @@
     /** It stops or removes something: set apart below a separator, and in
         the colour that says so. */
     destructive?: boolean;
-    /** The project sync switch row, rendered with an inline toggle and tip. */
-    syncRow?: boolean;
     /** What it does, in a quiet line under its name. */
     detail?: string;
     /** Set apart from the items above it by a separator. */
@@ -448,15 +547,9 @@
   }
 
   let menuItems = $derived<MenuItem[]>([
-    { id: "open-project", label: "Open project…", disabled: workspace.opening, run: () => void pick() },
-    { id: "new-project", label: "New project…", disabled: workspace.opening, run: openNewProject },
-    {
-      id: "open-remote",
-      label: "Project on another machine…",
-      title: "A project on one of your account's machines",
-      disabled: workspace.opening,
-      run: openRemote,
-    },
+    { id: "open-project", label: "Open project…", disabled: workspace.opening, run: () => projectDialog("open") },
+    { id: "new-project", label: "New project…", disabled: workspace.opening, run: () => projectDialog("new") },
+    { id: "clone-project", label: "Clone a repository…", disabled: workspace.opening, run: () => projectDialog("clone") },
     {
       id: "menu-settings",
       apart: true,
@@ -477,80 +570,15 @@
   let projectMenuAt = $state(0);
 
   /** Whether the account sync controls are shown for open projects. */
-  function accountSyncAvailable(): boolean {
+  function accountAvailable(): boolean {
     return ACCOUNT_SHOWN && chordAccount.overview.signedIn && chordAccount.overview.keys === "held";
   }
 
-  function projectInfoOf(path: string): ProjectInfo | null {
-    return workspace.open.find((project) => project.path === path) ?? null;
-  }
-
-  /** Whether the project at `path` is switched on for sync on this account. */
-  function projectSynced(path: string): boolean {
-    if (!accountSyncAvailable() || !chordAccount.overview.switches.sessions) return false;
-    return isProjectSynced(chordAccount.overview, projectInfoOf(path)?.identity);
-  }
-
-  /** State for the "Sync to my other machines" row in a project's menu. */
-  function projectSyncMenuState(path: string) {
-    const info = projectInfoOf(path);
-    const identity = info?.identity ?? null;
-    const overview = chordAccount.overview;
-    const on = isProjectSynced(overview, identity);
-    const sessionsReadOnly = newerParts(overview).includes("sessions");
-    const key = identity !== null ? projectIdentityKey(identity) : null;
-    const error =
-      key !== null && chordAccount.projectSyncError !== null && chordAccount.projectSyncError.key === key
-        ? chordAccount.projectSyncError
-        : null;
-    const pending = key !== null && chordAccount.projectSyncPendingKey === key;
-    if (identity === null) {
-      return {
-        info,
-        identity: null,
-        on: false,
-        disabled: true,
-        why: projectIdentityWhyCopy(info?.identityWhy),
-        error: null,
-        pending: false,
-      };
-    }
-    if (sessionsReadOnly) {
-      return {
-        info,
-        identity,
-        on,
-        disabled: true,
-        why: {
-          line: "Update Chord to change sync settings.",
-          tip: "Project sync settings were saved by a newer version of Chord on another machine.",
-        },
-        error,
-        pending,
-      };
-    }
-    if (!overview.switches.sessions) {
-      return {
-        info,
-        identity,
-        on,
-        disabled: true,
-        why: {
-          line: "Sessions sync is off on this machine.",
-          tip: "Turn Sessions on in Settings to sync projects on this machine.",
-        },
-        error,
-        pending,
-      };
-    }
-    return { info, identity, on, disabled: false, why: null, error, pending };
-  }
 
   let projectItems = $derived.by((): MenuItem[] => {
     if (projectMenu === null) return [];
     const { path, other, fileable } = projectMenu;
     const agent = defaultAgent(path);
-    const syncState = accountSyncAvailable() && startsIn(path) ? projectSyncMenuState(path) : null;
     const heldBy = fileable ? holdingWords(path) : null;
     const searchOnly = !outsideFor(path).length && outsideFor(path, null, true).length > 0;
     return [
@@ -606,31 +634,17 @@
             },
           ]
         : []),
-      ...(syncState !== null
-        ? [
-            {
-              id: "project-menu-sync",
-              label: "Sync to my other machines",
-              syncRow: true,
-              disabled: syncState.disabled,
-              run: () => {
-                if (syncState.identity !== null && syncState.info !== null) {
-                  void setProjectSync(syncState.identity, syncState.info.name, !syncState.on);
-                }
-              },
-            },
-          ]
-        : []),
       // A project on another machine lets go of the machine, or stops
       // what runs there.
-      ...remoteItems(path),
-      {
+      ...pathsOf(path).filter(p => hostOf(p) && isOpenHere(p)).flatMap((one, i) => remoteItems(one).map(item =>
+        i === 0 ? item : { ...item, id: item.id + "-" + i })),
+      ...(closableProject(path) ? [{
         id: "close-project",
         label: "Close project",
         destructive: true,
         disabled: false,
         run: () => void closeProjectAsking(path),
-      },
+      }] : []),
     ];
   });
 
@@ -683,14 +697,20 @@
       project in the list. The orchestrator folder is listed by its own rule
       and is never filed. */
   function canFile(path: string): boolean {
-    return startsIn(path) && split.active.some((project) => project.path === path);
+    return (isOpenHere(path) || !!owner(path)) && startsIn(path) && split.active.some((project) => project.path === path);
   }
 
   /** What keeps the project from being filed, in a line, or null when every
       session under it is at rest: the first of working, waiting for an
       answer, or unread. */
   function holdingWords(path: string): string | null {
-    const held = holdings(path);
+    const watched = machineRows(path);
+    const held = { ...holdings(path) };
+    for (const { row } of watched) {
+      if (row.waits) held.asking++;
+      else if (row.unread) held.unread++;
+      else if (row.running) held.working++;
+    }
     const many = (count: number, one: string, more: string) => (count === 1 ? `A ${one}` : `${count} ${more}`);
     if (held.working > 0) return `${many(held.working, "session is", "sessions are")} working`;
     if (held.asking > 0) return `${many(held.asking, "session waits", "sessions wait")} for your answer`;
@@ -714,7 +734,6 @@
 
   function openProjectMenu(path: string, e: MouseEvent | null) {
     e?.preventDefault();
-    clearProjectSyncError();
     if (projectMenu?.path === path && e?.type === "click") {
       projectMenu = null;
       return;
@@ -735,18 +754,15 @@
     menuOpen = false;
     sortOpen = false;
     sessionMenu = null;
-    projectMenu = { path, up, other: startsIn(path) ? otherWay(path) : null, fileable: canFile(path) };
+    projectMenu = { path, up, other: isOpenHere(path) && startsIn(path) ? otherWay(path) : null, fileable: canFile(path) };
     projectMenuAt = 0;
-    if (accountSyncAvailable() && startsIn(path)) void refreshProject(path);
     if (row?.dataset.row !== undefined) cursor = row.dataset.row;
     nav?.focus();
   }
 
-  /** An item of the project's menu runs and the menu closes behind it, except
-      the inline sync switch, which flips in place. */
   function fromProjectMenu(item: MenuItem) {
     if (item.disabled) return;
-    if (!item.syncRow) projectMenu = null;
+    projectMenu = null;
     item.run();
   }
 
@@ -772,6 +788,7 @@
   /** The session of this window a row's menu is about: the row's own, or
       the one another machine's row stands for while it is open live. */
   const menuSession = (id: string): Session | null =>
+    id.startsWith("machine:") ? (view.listed.has(id) ? heldSession(view.listed.get(id)!) ?? null : null) :
     id.startsWith("away:") ? liveOf(id.slice("away:".length)) : byKey(id.slice("session:".length));
 
   let sessionItems = $derived.by((): MenuItem[] => {
@@ -787,34 +804,44 @@
         : rows.find((row) => row.id === id)?.moveHere;
     const move: MenuItem[] = run ? [{ id: "session-menu-move-here", label: "Move here", disabled: false, run }] : [];
     const session = menuSession(id);
+    const listed = view.listed.get(id);
+    if (listed && (!session || !isLive(session))) {
+      const read = listed.row.unread;
+      return [
+        { id: read ? "session-menu-read" : "session-menu-unread", label: read ? "Mark as read" : "Mark as unread",
+          disabled: listed.machine.state !== "online", run: () => setRead(listed, read) },
+        ...move,
+      ];
+    }
     if (session === null) return move;
     const other = otherWayFor(session);
     const live = isLive(session);
     const host = hostOf(session.project);
     // One open live from its machine's row runs there whoever started it.
-    const following = live && (session.following || (id.startsWith("away:") && host !== null));
+    const following = live && (!!listed || session.following || (id.startsWith("away:") && host !== null));
     // Its move ends the run here or there itself.
     const onMove = moving(session.token);
     const wentOnNow = wholeOf(session);
     const byChat = chatOf(session);
     const held = heldBy(session.token);
     return [
-      ...move,
-      session.unread
+      ...(listed ? [] : move),
+      (listed?.row.unread ?? session.unread)
         ? {
             id: "session-menu-read",
             label: "Mark as read",
             title: "Show it as read without opening it",
-            disabled: false,
-            run: () => markRead(session.key),
+            disabled: !!listed && listed.machine.state !== "online",
+            run: () => listed ? setRead(listed, true) : markRead(session.key),
           }
         : {
             id: "session-menu-unread",
             label: "Mark as unread",
             title: "Show it as waiting for you until you next open it",
-            disabled: false,
-            run: () => markUnread(session.key),
+            disabled: !!listed && listed.machine.state !== "online",
+            run: () => listed ? setRead(listed, false) : markUnread(session.key),
           },
+      ...(listed ? move : []),
       ...(other === null || onMove
         ? []
         : [
@@ -873,7 +900,7 @@
               children: targetsFor(session.token, targetOrder).map((target) => ({
                 id: `session-menu-move-to-${target.device}`,
                 label: target.name,
-                ...(target.why === null ? {} : { detail: target.why }),
+                detail: target.why ?? target.hint,
                 disabled: target.why !== null,
                 run: () => {
                   choose(session.key);
@@ -933,9 +960,9 @@
       }]),
       ...(following && !onMove ? [{
         id: "session-menu-stop",
-        label: host ? `Stop on ${machineName(host)}` : "Stop for everyone",
+        label: host ? `Stop on ${listed ? machineLabel(listed.machine) : machineName(host)}` : "Stop for everyone",
         destructive: true,
-        disabled: false,
+        disabled: !!listed && listed.machine.state !== "online",
         run: () => void closeSessionAsking(session, "stop"),
       }] : []),
     ];
@@ -949,14 +976,12 @@
     return moved?.stage === "done" && !moved.deleted ? thereOf(session.token) : null;
   }
 
-  /** What the row of a session that went from here says of it there. Its
-      work says nothing until that machine has read it. */
+  /** What the row of a session that went from here says of it there. */
   const partsThere = (one: ElsewhereSession, note: string | null) =>
-    note === null && one.work === null && one.turn === "idle" && openOnOf(one)?.kind === "open" ? [] : rowParts(one, note);
+    note === null && one.turn === "idle" && openOnOf(one)?.kind === "open" ? [] : rowParts(one, note);
 
   /** Whether a session can be sent to another machine: one of this machine
-      that nothing started, with a conversation to go on with, in a project
-      whose sessions the account has. */
+      that nothing started, with a conversation to go on with. */
   function sendable(session: Session): boolean {
     return (
       hostOf(session.project) === null &&
@@ -968,7 +993,7 @@
       !movingHere(session.token) &&
       movedAwayOf(session.token) === null &&
       relay.machines.length > 0 &&
-      showsElsewhere(session.project)
+      accountAvailable()
     );
   }
 
@@ -1128,12 +1153,17 @@
     item.run();
   }
 
-  /** The button beside the go-to field: the palette's New session, which
-      asks which project when more than one is open, then shows the
-      defaults Enter starts. */
+  /** The header starts in the current project on the chosen computer,
+      falling back to its first available project. */
+  const startPaths = $derived(machine
+    ? [...split.active, ...split.inactive].map(p => p.path).filter(startsIn)
+    : workspace.open.map(p => p.path).filter(p => (!machines.length || !hostOf(p)) && startsIn(p))
+      .sort((a, b) => (lastUsed(b) ?? 0) - (lastUsed(a) ?? 0)));
   function newFromHead() {
-    if (!isReady() || workspace.open.length === 0) return;
-    openNew(null);
+    if (!isReady() || !startPaths.length) return;
+    if (!machines.length) return openNew(null);
+    if (startPaths.length === 1) void offer(startPaths[0]);
+    else openNew(null, { paths: startPaths, prepare: ensureProject });
   }
 
   /** What the sessions a session started are doing, in words, each counted
@@ -1219,11 +1249,13 @@
       quit, or a past session of the project on screen, with when it
       was last active. */
   type Entry =
+    | { kind: "listed"; id: string; item: Listed; at: number }
     | { kind: "session"; id: string; session: Session; at: number }
     | { kind: "past"; id: string; transcript: HistoryEntry; at: number };
 
   /** Whether an entry has something running behind it, or ran this time. */
   function running(entry: Entry): boolean {
+    if (entry.kind === "listed") return runsThere(entry.item.row);
     return entry.kind === "session" && entry.session.status !== "dormant";
   }
 
@@ -1235,6 +1267,7 @@
   }
 
   function wantsAttention(entry: Entry): boolean {
+    if (entry.kind === "listed") return needs(entry.item.row) || isShown(entry.item);
     return entry.kind === "session" && staysVisible(entry.session);
   }
 
@@ -1242,6 +1275,7 @@
       asking or waiting to be read: its rail stands under it, and goes with
       the row if the row folds. */
   function holdsOne(entry: Entry): boolean {
+    if (entry.kind === "listed") return entry.item.children.some(item => needs(item.row) || runsThere(item.row));
     return entry.kind === "session" && childrenOf(entry.session).some(staysVisible);
   }
 
@@ -1262,10 +1296,17 @@
       left from the last quit with no time yet is drawn once its project's
       history gives it one, so it is never placed by when it was made. */
   function bodyOf(path: string): { entries: Entry[]; tail: Entry[] } {
-    const own = byActivity(ownFor(path)).flatMap((session): Entry[] => {
+    const own = byActivity(localRows(path)).flatMap((session): Entry[] => {
       const entry: Entry = { kind: "session", id: `session:${session.key}`, session, at: lastActive(session) };
       return awaitingTime(session) && !wantsAttention(entry) && !holdsOne(entry) ? [] : [entry];
     });
+    for (const item of machineRows(path)) {
+      if (startingThere[item.row.token]) continue;
+      if (localTokens.has(item.row.token) && continuing.arrived[item.row.token]) continue;
+      if (picked === ALL && movedAwayOf(item.row.token) && own.some(e => e.kind === "session" && e.session.token === item.row.token)) continue;
+      own.push({ kind: "listed", id: item.id, item, at: activeAt(item.row) });
+    }
+    if (machineRows(path).length) own.sort((a,b) => b.at - a.at);
     const past = (screenProject === path ? historyFor(path) : [])
       .map((transcript): Entry => ({ kind: "past", id: `past:${transcript.id}`, transcript, at: turnAt(transcript) }))
       .sort((a, b) => b.at - a.at);
@@ -1289,6 +1330,11 @@
       Earlier, and goes back once that is over unless it was active since
       the move. */
   function movedAway(entry: Entry): boolean {
+    if (entry.kind === "listed") {
+      const session = heldSession(entry.item);
+      const tucked = entry.item.row.earlier || (session && inEarlier(session, activeAt(entry.item.row)));
+      return !!tucked && !needs(entry.item.row) && !holdsOne(entry);
+    }
     if (entry.kind !== "session") return false;
     const { session } = entry;
     if (!inEarlier(session, knownActive(session) ?? 0)) return false;
@@ -1330,7 +1376,7 @@
         recent: recency(lastThere(one) ?? 0, now) === "recent",
       });
     }
-    for (const session of ownFor(path)) {
+    for (const session of localRows(path)) {
       const went = wentThere(session);
       if (went) addAway(went);
       else add(session);
@@ -1345,7 +1391,13 @@
     if (latest !== null) {
       activity.push({ asking: false, unread: false, working: false, recent: recency(latest, now) === "recent" });
     }
-    for (const one of elsewhereFor(path)) addAway(one);
+    for (const one of waitingHere(path)) addAway(one);
+    function addListed(item: Listed) {
+      const row = item.row;
+      activity.push({ asking: !!row.waits, unread: row.unread, working: !!row.running, recent: recency(activeAt(row), now) === "recent" });
+      item.children.forEach(addListed);
+    }
+    machineRows(path).forEach(addListed);
     const summary = projectSummary(activity);
     const { asking, unread, working } = summary;
     const state = activity.length === 0 ? "No sessions" : [
@@ -1354,7 +1406,8 @@
       working && `${working} working`,
     ].filter(Boolean).join(", ") || "At rest";
     const host = hostOf(path);
-    const offline = host !== null && offFor(path) !== null;
+    const target = owner(path);
+    const offline = host !== null && (target ? target.state !== "online" : offFor(path) !== null);
     const title = offline ? `Can't reach ${machineName(host)}, ${state} when last seen` : state;
     return { ...summary, dot: activity.length ? summary.dot : null, title, offline };
   }
@@ -1394,7 +1447,7 @@
         prev.at === entry.at &&
         (prev.kind === "session"
           ? entry.kind === "session" && prev.session === entry.session
-          : entry.kind === "past" && prev.transcript === entry.transcript);
+          : prev.kind === "past" && entry.kind === "past" && prev.transcript === entry.transcript);
       const kept = same ? prev : entry;
       shownEntries.set(kept.id, kept);
       return kept;
@@ -1426,7 +1479,7 @@
   const projectSlots = $derived.by(() => {
     const projects = split.active.map(project => ({ path: project.path, project, clone: null }));
     if (!clones.rows.length) return projects;
-    const pending = clones.rows.filter(({ job }) => job.state !== "complete" || !workspace.open.some(p => p.path === job.project));
+    const pending = clones.rows.filter(({ job }) => view.includes(hostOf(job.project)) && (job.state !== "complete" || !workspace.open.some(p => p.path === job.project)));
     const dates = new Map(pending.map(row => [row.job.project, row.at]));
     const paths = projects.map(item => item.path);
     const wanted = sortProjects([...new Set([...paths, ...dates.keys()])], layout.projectSort, dates);
@@ -1457,6 +1510,7 @@
       { id: "go", run: openGoTo },
       { id: "new", run: newFromHead },
     ];
+    if (machines.length) out.push({ id: "machines", run: () => picker?.activate() });
     for (const { path, clone } of projectSlots) {
       if (clone) {
         const action = cloneAction(clone);
@@ -1497,7 +1551,7 @@
 
   /** The runs of continuing that wait on the user with no project in use
       to be shown under, in the fold of their own at the foot. */
-  let alone = $derived(waitingAlone());
+  let alone = $derived(waitingAlone().filter(one => !listedTokens.has(one.session.token)));
   /** That fold stands open until the user closes it, and once it empties
       it opens again for the next run that waits. */
   let waitsOpen = $derived(opened.waits ?? true);
@@ -1682,6 +1736,7 @@
   }
 
   function finishedUnder(entry: Entry) {
+    if (entry.kind === "listed") return [];
     return finishedBy(entry.kind === "session" ? entry.session : entry.transcript);
   }
 
@@ -1698,7 +1753,17 @@
     const out: Row[] = [];
     const { entries, tail } = bodies.get(path) ?? NO_BODY;
     const project = `project:${path}`;
+    function walkListed(item: Listed, parent: string) {
+      const expanded = item.children.length ? !opened[item.id] : undefined;
+      out.push({ id: item.id, parent, run: () => openListed(item), expanded, toggle: () => toggle(item.id),
+        moveHere: !item.row.starter && !moving(item.row.token) && item.machine.state === "online" ? () => {
+          openListed(item, true);
+          void moveHere(item.row.token);
+        } : undefined });
+      if (expanded) for (const child of item.children) walkListed(child, item.id);
+    }
     const walkEntry = (entry: Entry, parent: string) => {
+      if (entry.kind === "listed") return walkListed(entry.item, parent);
       if (entry.kind === "past") {
         out.push({ id: entry.id, parent, run: () => resume(path, entry.transcript) });
       } else {
@@ -1728,42 +1793,29 @@
         if (outside > 0) out.push({ id: `earlier:${path}`, parent: more, run: () => openResume(path) });
       }
     } else if (outside > 0) out.push({ id: more, parent: project, run: () => openResume(path) });
-    const there = elsewhereFor(path);
-    if (there.length > 0) {
-      const fold = `elsewhere:${path}`;
-      out.push({ id: fold, parent: project, expanded: elsewhereOpen(path, there), run: () => toggleElsewhere(path, there) });
-      if (elsewhereOpen(path, there))
-        for (const one of there) out.push({
-          id: `away:${one.token}`,
-          parent: fold,
-          run: () => pickAway(path, one),
-          moveHere: moving(one.token) || !canMoveHere(one) ? undefined : () => moveAway(path, one),
-        });
-    }
+    for (const one of waitingHere(path))
+      out.push({ id: `away:${one.token}`, parent: project, run: () => pickAway(path, one) });
     return out;
   }
 
-  /** Whether a project's fold of its other machines' sessions is open:
-      as the user left it, or by itself while one runs there or has work
-      not pushed. */
-  function elsewhereOpen(path: string, there: ElsewhereSession[]): boolean {
-    return keptElsewhereFold(path) ?? opensByItself(there);
+  $effect(() => {
+    const request = workspace.reveal;
+    if (!request) return;
+    untrack(() => {
+      if (machines.length) revealMachine(request.path);
+      const group = view.byPath.get(request.path);
+      if (group) foldProjects([group.project.path], false);
+    });
+  });
+  const activeSession = $derived(sessions.active ? byKey(sessions.active) : null);
+  function isShown(item: Listed) {
+    return away.open !== null ? away.open === item.row.token && away.listed?.project === item.path
+      : activeSession?.token === item.row.token && activeSession.project === item.path;
   }
 
-  function toggleElsewhere(path: string, there: ElsewhereSession[]) {
-    setElsewhereFold(path, !elsewhereOpen(path, there));
-  }
-
-  /** The session of another machine open live in this window, which has no
-      row of its own. */
+  /** The live attachment for a pending move. */
   const liveOf = (token: string) =>
     sessions.all.find((session) => session.token === token && hostOf(session.project) !== null && isLive(session)) ?? null;
-
-  /** Moves the session here, with its line on screen to say how it goes. */
-  function moveAway(path: string, one: ElsewhereSession) {
-    pickAway(path, one, "still");
-    void moveHere(one.token);
-  }
 
   /** A pick opens the session on its machine, or shows it where it is
       open already. */
@@ -1785,6 +1837,8 @@
   /** The cursor, or where it starts: the session you are in, else the top. */
   let current = $derived.by(() => {
     if (cursor !== null && rows.some((row) => row.id === cursor)) return cursor;
+    const listed = view.listed.size && [...view.listed.values()].find(isShown);
+    if (listed && rows.some(row => row.id === listed.id)) return listed.id;
     const active = sessions.active === null ? null : `session:${sessions.active}`;
     if (active !== null && rows.some((row) => row.id === active)) return active;
     const project = screenProject === null ? null : `project:${screenProject}`;
@@ -1802,6 +1856,12 @@
       on a session the move into Earlier, or its close for a chat, and
       archive on a past one. */
   function remove(id: string) {
+    if ((id.startsWith("idle:") || id.startsWith("project:")) && !closableProject(id.slice(id.indexOf(":")+1))) return;
+    if (id.startsWith("machine:")) {
+      const session = menuSession(id);
+      if (session && isLive(session) && !parentOf(session) && !tuckedRow(id)) moveToEarlier(session);
+      return;
+    }
     if (id.startsWith("idle:")) {
       void closeProjectAsking(id.slice("idle:".length));
     } else if (id.startsWith("project:")) {
@@ -1939,6 +1999,7 @@
   /** Picking a session is wanting to type into it, and to see its project:
       one under another project brings that project forward first. */
   function choose(key: string) {
+    cancelOpening();
     const session = byKey(key);
     if (session !== null) takeFromEarlier(session);
     closeSubagentThread();
@@ -1978,7 +2039,7 @@
   }
 
   /** Whether a key event originated on an interactive control embedded inside
-      the project menu (such as the sync switch, an info tip button, or retry)
+      the project menu (such as an info tip button or retry)
       that owns its own Enter/Space activation. */
   function isEmbeddedProjectMenuControl(target: EventTarget | null): boolean {
     return (
@@ -2024,6 +2085,10 @@
 
   function onKeydown(e: KeyboardEvent) {
     walking = true;
+    if (current === "machines" && picker?.keyboard(e)) {
+      e.preventDefault();
+      return;
+    }
     if (/^(Arrow|Home$|End$)/.test(e.key)) keyed = true;
     if (projectMenu !== null) {
       if (e.key === "Escape" && hasOpenInfoTip()) return;
@@ -2044,7 +2109,7 @@
     // The menu key, or Shift+F10 where there is none, opens the menu of
     // the session or project under the cursor, as a right click on it does.
     if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-      if (current && (current.startsWith("session:") || rows[at]?.moveHere || menuSession(current) !== null)) openSessionMenu(current, null);
+      if (current && (current.startsWith("session:") || view.listed.has(current) || rows[at]?.moveHere || menuSession(current) !== null)) openSessionMenu(current, null);
       else if (current?.startsWith("project:")) openProjectMenu(current.slice("project:".length), null);
       e.preventDefault();
       return;
@@ -2157,7 +2222,6 @@
       case "Escape":
         if (hasOpenInfoTip()) return false;
         projectMenu = null;
-        clearProjectSyncError();
         e.stopPropagation();
         return true;
       default:
@@ -2279,7 +2343,13 @@
 
   /** Picking a project brings it forward and leaves the pane and the
       keyboard here, to pick one of its sessions from. */
-  function pickProject(path: string) {
+  async function pickProject(path: string) {
+    cancelOpening();
+    if (owner(path) && !isOpenHere(path)) {
+      foldProjects([path], !projectFolded(path));
+      return;
+    }
+    foldProjects([path], false);
     closeElsewhere();
     bringForward(path);
   }
@@ -2303,7 +2373,6 @@
     sortOpen = false;
     projectMenu = null;
     sessionMenu = null;
-    clearProjectSyncError();
   }
 
   // An open menu goes with a press anywhere in the window outside it and the
@@ -2564,14 +2633,15 @@
        its own line, its dot as it last was. One that ended while the
        window was away says how. -->
   {@const off = offFor(session.project)}
-  {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : updateNote(session.key)}
+  {@const absence = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : updateNote(session.key)}
   <!-- A review running, and what it reviews. -->
   {@const reviewNow = reviewingOf(session.key)}
+  {@const tag = picked === ALL ? owner(session.project) : undefined}
   {@const reviewSaid = reviewNow === null || folded ? null : reviewingSaid(reviewNow)}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
-    class:on={(sessions.active === session.key || (liveThere !== null && sessions.active === liveThere.key)) &&
+    class:on={away.open === null && (sessions.active === session.key || (liveThere !== null && sessions.active === liveThere.key)) &&
       openThreadOf(session.key) === null}
     class:cursor={current === `session:${session.key}`}
     class:starter={kids.length > 0}
@@ -2581,8 +2651,8 @@
   >
     <button
       class="row line"
-      class:two={off !== null ||
-        away !== null ||
+      class:two={!!tag || off !== null ||
+        absence !== null ||
         moved !== null ||
         move !== undefined ||
         step !== null ||
@@ -2622,7 +2692,7 @@
           class:unnamed={rowName(session) === null}
           class:gone={moved !== null && went === null}>{shownName(session)}</span
         >
-        {#if moved === null}{@render onMachine(session)}{/if}
+        {#if moved === null && !owner(session.project)}{@render onMachine(session)}{/if}
         {#if byChat !== null}
           <span class="chat-tag" title="Started by the chat {shownName(byChat)}" data-testid="chat-tag"
             ><Icon name="chat" size={11} /></span
@@ -2635,24 +2705,27 @@
       </span>
       {#if off !== null}
         <span class="second">
+          {#if tag}<MachineTag name={machineLabel(tag)} />{/if}
           <span class="note" data-testid="session-off"
             ><OffWord turning={offTurns(off, session.project)} text={offWord(off, session.project)} /></span
           >
         </span>
-      {:else if away !== null}
+      {:else if absence !== null}
         <span class="second">
-          <span class="note" data-testid="session-away">{away}</span>
+          {#if tag}<MachineTag name={machineLabel(tag)} />{/if}
+          <span class="note" data-testid="session-away">{absence}</span>
         </span>
       {:else if move !== undefined}
         {@const part = movePart(session.token, move)}
         <span class="second">
+          {#if tag}<MachineTag name={machineLabel(tag)} />{/if}
           <span class="note" class:asking={part.tone === "warm"} data-testid="session-move">{part.text}</span>
         </span>
       {:else if moved !== null && went !== null}
         <span class="second">
           {#if moved.machine !== null}<MachineTag name={apart(moved.machine)} testid="session-moved" />{/if}
           <span class="note" data-testid="session-moved-note"
-            >{#if moved.offer || moved.kept !== null}{movedNote(moved)}{:else}{#each partsThere(went, liveThere?.note ?? (went.turn === "idle" ? session.note : null)) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
+            >{#if moved.kept !== null}{movedNote(moved)}{:else}{#each partsThere(went, liveThere?.note ?? (went.turn === "idle" ? session.note : null)) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
                   class:warm={part.tone === "warm"}
                   class:live={part.tone === "live"}>{part.text}</span
                 >{/each}{/if}</span
@@ -2664,9 +2737,10 @@
           <span class="note" data-testid="session-moved-note">{movedNote(moved)}</span>
         </span>
       {:else if trust}
-        <span class="second"><span class="note asking" data-testid="session-trust">{trustPending(session.key) ? "Waiting for folder trust" : "Asks to trust a folder"}</span></span>
-      {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null || reviewSaid !== null}
+        <span class="second">{#if tag}<MachineTag name={machineLabel(tag)} />{/if}<span class="note asking" data-testid="session-trust">{trustPending(session.key) ? "Waiting for folder trust" : "Asks to trust a folder"}</span></span>
+      {:else if tag || step !== null || line !== null || marks.length > 0 || goalSaid !== null || reviewSaid !== null}
         <span class="second">
+          {#if tag}<MachineTag name={machineLabel(tag)} />{/if}
           {#if goalSaid !== null}
             <span class="note goal {goalSaid.tone}" data-testid="session-goal-note">{goalSaid.text}</span>
           {:else if reviewSaid !== null}
@@ -2842,6 +2916,7 @@
           <!-- Beside the item, the items it opens. -->
           <div
             class="menu sub"
+            class:destinations={item.id === "session-menu-move-to"}
             data-card
             class:up={sessionMenu?.up === true}
             use:hangBeside
@@ -3125,7 +3200,7 @@
 <!-- A project's name, with the part of the path that tells it from
      another of the same name dimmed in front of it. -->
 {#snippet projectName(path: string)}
-  {@const full = projectLabel(path)}
+  {@const full = projectLabelIn(path, visibleProjects)}
   {@const cut = full.lastIndexOf("/") + 1}
   {#if cut > 0}<span class="prefix">{full.slice(0, cut)}</span>{/if}{full.slice(cut)}
 {/snippet}
@@ -3150,97 +3225,6 @@
         <div class="separator" role="separator"></div>
       {/if}
       {#each projectItems as item, index (item.id)}
-        {#if item.syncRow}
-          {@const syncState = projectSyncMenuState(path)}
-          {@const syncDescribedBy =
-            syncState.error !== null
-              ? "project-menu-sync-error"
-              : syncState.why !== null
-                ? "project-menu-sync-why"
-                : undefined}
-          {#if index > 0}<div class="separator" role="separator"></div>{/if}
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div
-            class="project-sync-row"
-            class:at={projectMenuAt === index}
-            class:off={syncState.disabled}
-            onfocusin={() => {
-              projectMenuAt = index;
-            }}
-            onclick={(e) => {
-              if ((e.target as HTMLElement).closest("button") !== null) return;
-              if (!syncState.disabled) fromProjectMenu(item);
-            }}
-            data-testid="project-menu-sync"
-          >
-            <span class="project-sync-left">
-              <span id="project-menu-sync-label">{item.label}</span>
-              <InfoTip
-                text={PROJECT_SYNC_TIP}
-                label="About syncing this project"
-                size={13}
-                tabindex={0}
-                testid="project-menu-sync-info"
-              />
-            </span>
-            <Switch
-              on={syncState.on}
-              onchange={(next) => {
-                if (!syncState.disabled && syncState.identity !== null && syncState.info !== null) {
-                  void setProjectSync(syncState.identity, syncState.info.name, next);
-                }
-              }}
-              role="menuitemcheckbox"
-              tabindex={0}
-              disabled={syncState.disabled}
-              busy={syncState.pending}
-              compact
-              labelledby="project-menu-sync-label"
-              describedby={syncDescribedBy}
-              testid="project-menu-sync-switch"
-            />
-          </div>
-          {#if syncState.why !== null}
-            <div class="project-sync-why" id="project-menu-sync-why" data-testid="project-menu-sync-why">
-              <span>{syncState.why.line}</span>
-              <InfoTip
-                text={syncState.why.tip}
-                label="Why this project cannot sync"
-                size={13}
-                tabindex={0}
-                testid="project-menu-sync-why-info"
-              />
-            </div>
-          {/if}
-          {#if syncState.error !== null}
-            <div class="project-sync-error" id="project-menu-sync-error" role="alert" data-testid="project-menu-sync-error">
-              <span class="project-sync-error-text">{syncState.error.text}</span>
-              <button
-                type="button"
-                class="project-sync-retry"
-                tabindex={0}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  if (syncState.error === null) return;
-                  const err = syncState.error;
-                  // Move focus to the stable project switch before clearing the
-                  // error unmounts Retry, so keyboard navigation stays inside the menu.
-                  const menuEl = (e.currentTarget as HTMLElement).closest<HTMLElement>("[data-testid='project-menu']");
-                  const toggleEl = menuEl?.querySelector<HTMLButtonElement>("[data-testid='project-menu-sync-switch']");
-                  projectMenuAt = index;
-                  if (toggleEl !== null && toggleEl !== undefined && !toggleEl.disabled) {
-                    toggleEl.focus();
-                  } else {
-                    nav?.focus();
-                  }
-                  void setProjectSync(err.identity, err.name, err.wanted);
-                }}
-                data-testid="project-menu-sync-retry">Retry</button
-              >
-            </div>
-          {/if}
-        {:else}
           {#if (item.apart || (item.destructive && !item.joined)) && index > 0}<div class="separator" role="separator"></div>{/if}
           <button
             role="menuitem"
@@ -3257,7 +3241,6 @@
             <span>{item.label}</span>
             {#if item.detail !== undefined}<small class="detail" id="{item.id}-detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
           </button>
-        {/if}
       {/each}
     </div>
   {/if}
@@ -3292,7 +3275,7 @@
   {@const summary = closed ? summaryOf(project.path) : null}
   <div
     class="project"
-    class:on={screenProject === project.path}
+    class:on={screenProject !== null && pathsOf(project.path).includes(screenProject)}
     class:cursor={current === `project:${project.path}`}
     data-row="project:{project.path}"
     data-testid="project-head"
@@ -3301,7 +3284,7 @@
       class="project-fold"
       tabindex="-1"
       aria-expanded={!closed}
-      aria-label="{closed ? 'Expand' : 'Collapse'} {projectLabel(project.path)}"
+      aria-label="{closed ? 'Expand' : 'Collapse'} {projectLabelIn(project.path, visibleProjects)}"
       title={closed ? "Expand" : "Collapse"}
       onclick={(event) => foldProjects(event.altKey ? split.active.map(item => item.path) : [project.path], !closed)}
       oncontextmenu={(event) => openProjectMenu(project.path, event)}
@@ -3318,27 +3301,10 @@
     >
       <span class="name">{@render projectName(project.path)}</span>
       <span class="project-marks">
-        {#if projectSynced(project.path)}
-          <svg
-            class="synced-mark"
-            width="11"
-            height="11"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            aria-label="Syncs to your other machines"
-            data-testid="project-synced"
-            ><path d="M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11" /><path
-              d="M3.4 2.6v2.6H6M12.6 13.4v-2.6H10"
-            /></svg
-          >
-        {/if}
         {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account" title={accountHarnesses().map(agent => `${harnessLabel(agent)}: ${loginLabel({project:project.path, agent, account:accountOf(project.path)})} login`).join("; ")}
             >{accountOf(project.path)}</span
           >{/if}
-        {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{machineName(hostOf(project.path)!)}</span>{/if}
+        {#if !owner(project.path) && hostOf(project.path) !== null}<span class="host" data-testid="project-host">{machineName(hostOf(project.path)!)}</span>{/if}
         {#if !project.isGit}<span class="flag" title="Not a git repository">no git</span>{/if}
         {#if summary}
           <span class="project-summary" title={summary.title} aria-label={summary.title} data-testid="project-summary">
@@ -3357,7 +3323,7 @@
         tabindex="-1"
         onclick={() => offer(project.path)}
         disabled={!isReady()}
-        aria-label="New session in {projectLabel(project.path)}"
+        aria-label="New session in {projectLabelIn(project.path, visibleProjects)}"
         title="New session"
         data-testid="project-new-session"><svg class="glyph" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg></button
       >
@@ -3370,7 +3336,9 @@
      sessions run on, when the next try is, and the one thing to press. -->
 {#snippet reachLine(path: string)}
   {@const reach = reachOf(path)}
-  {#if reach !== null}
+  {#if machineLists.ready && hostOf(path) && !owner(path)}
+    <div class="reach" data-testid="machine-left">This machine is no longer in the account.</div>
+  {:else if reach !== null}
     <div
       class="reach"
       class:closable={reach.closable}
@@ -3420,7 +3388,7 @@
     </div>
     <div class="reach" class:cursor={current === `leftover:${path}`} data-row="leftover:{path}">
       <p class="reach-text">
-        Chord no longer uses ssh. Run <code>chord-remote sign-in</code> on {name}, then open the project again with Project on another machine.
+        Chord no longer uses ssh. Run <code>chord-remote sign-in</code> on {name}, then pick its machine and open the project again.
       </p>
       <div class="reach-foot">
         <button
@@ -3490,31 +3458,9 @@
       {/if}
     {/if}
   {/if}
-  <!-- The sessions of the user's other machines, in a fold of their own
-       below Earlier, drawn like it. -->
-  {@const there = elsewhereFor(path)}
-  {#if there.length > 0}
-    {@const thereOpen = elsewhereOpen(path, there)}
-    <button
-      class="fold tail"
-      class:cursor={current === `elsewhere:${path}`}
-      tabindex="-1"
-      onclick={() => toggleElsewhere(path, there)}
-      aria-expanded={thereOpen}
-      data-row="elsewhere:{path}"
-      data-testid="elsewhere-fold"
-    >
-      {@render chevron(thereOpen)}
-      <span class="fold-text">On other machines · {there.length}</span>
-    </button>
-    {#if thereOpen}
-      {#each there as one (one.token)}
-        <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
-          {@render awayRow(path, one)}
-        </div>
-      {/each}
-    {/if}
-  {/if}
+  {#each waitingHere(path) as one (one.token)}
+    {@render awayRow(path, one)}
+  {/each}
 {/snippet}
 
 <!-- A session of another machine: an open circle for its dot, green while
@@ -3563,13 +3509,65 @@
   </div>
 {/snippet}
 
+{#snippet listedRow(item: Listed)}
+  {@const { machine: target, row, id } = item}
+  {@const live = !showStatus(target)}
+  {@const attached = heldSession(item)}
+  {@const at = activeAt(row)}
+  {@const name = row.title || "New session"}
+  {@const request = row.waits === "unknown" ? "Needs you" : row.waitsFor || row.lastLine || (row.waits ? "Needs you" : "")}
+  {@const line = machineView.pending?.id === id ? "Opening…" : request}
+  {@const movingNow = continuing.moves[row.token]}
+  {@const second = picked === ALL || !!line || !!movingNow}
+  <div class="session away-row" class:on={isShown(item)} class:off={!live && picked === ALL}
+    class:cursor={current === id} data-row={id}>
+    <button class="row line" class:two={second} tabindex="-1"
+      onclick={() => openListed(item)} oncontextmenu={e => openSessionMenu(id, e)}
+      title={name} data-testid="elsewhere-row">
+      <span class="dot" class:away={!live}
+        class:recent={live && recency(at, now) === "recent"}
+        class:stale={live && recency(at, now) === "stale"}
+        class:working={live && !!row.running} class:unread={live && needs(row)}
+        class:permission={live && !!row.waits}></span>
+      <span class="first">
+        <span class="label" class:strong={runsThere(row)} class:unread={live && needs(row)}>{name}</span>
+        {#if at}<span class="when">{live && row.running ? "now" : since(at, now)}</span>{/if}
+      </span>
+      {#if second}
+        <span class="second">
+          {#if picked === ALL}<MachineTag name={machineLabel(target)} testid="elsewhere-row-machine" />{/if}
+          <span class="note" class:asking={live && !!row.waits} data-testid="elsewhere-row-state">{movingNow ? movePart(row.token, movingNow).text : line ?? ""}</span>
+        </span>
+      {/if}
+    </button>
+    {#if item.children.length}
+      <button class="child-fold" tabindex="-1" aria-expanded={!opened[id]} aria-label="Started sessions"
+        onclick={() => toggle(id)}>{@render chevron(!opened[id])}</button>
+    {/if}
+    {#if attached && isLive(attached) && !parentOf(attached) && !tuckedRow(id)}
+      <span class="actions">
+        <button class="icon" tabindex="-1" onclick={() => moveToEarlier(attached)}
+          aria-label="Move {name} to Earlier" title="Move to Earlier" data-testid="close-session">×</button>
+      </span>
+    {/if}
+    {@render sessionMenuFor(id)}
+  </div>
+  {#if item.children.length && !opened[id]}
+    <div class="children">
+      {#each item.children as child (child.id)}{@render listedRow(child)}{/each}
+    </div>
+  {/if}
+{/snippet}
+
 <!-- One entry under a project: a session with its subagents and the
      sessions it started, or a past session. -->
 {#snippet entryRows(path: string, entry: Entry, tucked: boolean)}
   {@const done = finishedUnder(entry)}
   {@const kids = entry.kind === "session" && !isCollapsed(entry.session) ? childrenOf(entry.session) : []}
   {@const subs = entry.kind === "session" ? (subGroups.get(entry.session.key) ?? []) : []}
-  {#if entry.kind === "session"}
+  {#if entry.kind === "listed"}
+    {@render listedRow(entry.item)}
+  {:else if entry.kind === "session"}
     {@render sessionRow(entry.session, tucked)}
     {@render subagents(entry.session, false, false, kids.length > 0, done.length > 0)}
     {@render rail(entry.session)}
@@ -3791,6 +3789,10 @@
     </div>
   {/if}
 
+  {#if machines.length && folded && wide}
+    <div class="folded-machine"><MachinePicker folded here={hereCount} {now} /></div>
+  {/if}
+
   <!-- One tab stop with a cursor inside, the tree's pattern. The rows stay
        buttons for the mouse; the keyboard goes through here. -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -3824,14 +3826,31 @@
       class:cursor={current === "new"}
       tabindex="-1"
       onclick={newFromHead}
-      disabled={workspace.open.length === 0 || !isReady()}
+      disabled={!startPaths.length || !isReady()}
       aria-label="New session"
       title="New session"
       data-row="new"
       data-testid="new-session"><svg class="glyph" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg></button
     >
   </div>
+  {#if machines.length}
+    {#if !folded}
+      <MachinePicker bind:this={picker} here={hereCount} cursor={current === "machines"} {now} />
+    {:else}
+      <div class="machine-space"></div>
+    {/if}
+  {/if}
   <div class="tree no-select">
+      {#if machine && showStatus(machine)}
+        <div class="machine-status" role="status" data-testid="machine-status">
+          {#if machine.state === "closed"}
+            {machineLabel(machine)} is not open to your other machines.<br /><br />
+            On {machineLabel(machine)}, turn on <strong>Use this machine from my others</strong> in Settings › Your machines.
+          {:else}
+            {machineStatus(machine, now)}
+          {/if}
+        </div>
+      {/if}
       {#each projectSlots as { project, clone } (clone ? clone.job.id : project!.path)}
         {#if clone}
           {@const job = clone.job}
@@ -3864,7 +3883,7 @@
             </div>
           </section>
         {:else if project}
-        <section class="proj" data-testid="project-section">
+        <section class="proj" class:dimmed={machine && showStatus(machine)} data-testid="project-section">
           {@render projectRow(project)}
           {#if !projectFolded(project.path)}
             {@render reachLine(project.path)}
@@ -3901,7 +3920,7 @@
           </button>
           {#if opened.inactive}
             {#each idle as project (project.path)}
-              {@const used = lastUsed(project.path)}
+              {@const used = view.byPath.get(project.path)?.used || lastUsed(project.path)}
               <div
                 class="idle"
                 class:cursor={current === `idle:${project.path}`}
@@ -3918,25 +3937,8 @@
                   data-testid="inactive-project"
                 >
                   <span class="name">{@render projectName(project.path)}</span>
-      {#if projectSynced(project.path)}
-        <svg
-          class="synced-mark"
-          width="11"
-          height="11"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          aria-label="Syncs to your other machines"
-          data-testid="project-synced"
-          ><path d="M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11" /><path
-            d="M3.4 2.6v2.6H6M12.6 13.4v-2.6H10"
-          /></svg
-        >
-      {/if}
                   {#if accountOf(project.path) !== null}<span class="tag account">{accountOf(project.path)}</span>{/if}
-                  {#if hostOf(project.path) !== null}<span class="host">{machineName(hostOf(project.path)!)}</span>{/if}
+                  {#if !owner(project.path) && hostOf(project.path) !== null}<span class="host">{machineName(hostOf(project.path)!)}</span>{/if}
                   <span class="when" data-testid="inactive-when">{used === null ? "" : since(used, now)}</span>
                 </button>
                 <span class="actions">{@render moreButton(project.path)}</span>
@@ -4092,6 +4094,15 @@
 
   /* The head: a field that opens go to, and beside it the accent button
      that asks for a new session. */
+  .nav:has(.machine-space, :global(.machines)) .head { padding-bottom: 4px; }
+  .machine-space { height: 35px; flex: none; }
+  .folded-machine { position: relative; z-index: 4; height: 0; top: 44px; flex: none; }
+  .machine-status { margin: 8px 12px; padding: 10px 11px; border-radius: var(--radius); background: var(--surface-2); color: var(--ink-2); font: 12px/1.45 var(--chrome); overflow-wrap: anywhere; }
+  .machine-status strong { color: var(--ink); font-weight: 600; }
+  .folded .machine-status { display: none; }
+  .dimmed { opacity: .55; }
+  .children { margin-left: var(--row-pad-x); border-left: 1px solid var(--rule); }
+  .child-fold { padding: 4px; border: 0; background: none; color: var(--ink-3); }
   .head {
     flex: none;
     display: flex;
@@ -4357,88 +4368,6 @@
     opacity: 0.45;
   }
 
-  .project-sync-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    padding: 5px var(--pane-pad);
-    font-size: 12.5px;
-    color: var(--ink-2);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .project-sync-row:hover:not(.off),
-  .project-sync-row.at:not(.off) {
-    background: var(--surface-2);
-    color: var(--ink);
-  }
-
-  .project-sync-row.off {
-    color: var(--ink-3);
-    cursor: default;
-  }
-
-  .project-sync-left {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .project-sync-why {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 0 var(--pane-pad) 5px;
-    font-size: 11.5px;
-    line-height: 1.4;
-    color: var(--ink-3);
-    white-space: nowrap;
-  }
-
-  .project-sync-error {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-    max-width: 280px;
-    padding: 2px var(--pane-pad) 6px;
-    font-size: 11.5px;
-    line-height: 1.4;
-    color: var(--del);
-    white-space: normal;
-  }
-
-  .project-sync-error-text {
-    min-width: 0;
-  }
-
-  .project-sync-retry {
-    flex: none;
-    padding: 0 2px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: none;
-    color: var(--accent);
-    font: 500 11.5px/1.4 var(--chrome);
-    cursor: pointer;
-  }
-
-  .project-sync-retry:hover {
-    text-decoration: underline;
-  }
-
-  .project-sync-retry:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-
-  .synced-mark {
-    flex: none;
-    color: var(--ink-3);
-  }
-
   /* Where a project is, when it is not here. */
   .host {
     flex: none;
@@ -4701,6 +4630,10 @@
 
   .menu.sub {
     min-width: 160px;
+  }
+
+  .menu.sub.destinations {
+    min-width: min(226px, 90vw);
   }
 
   /* The machine a session on another machine runs on, as a quiet laptop
@@ -5296,6 +5229,9 @@
   }
 
   .second :global(.machine-tag) {
+    max-width: 55%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     margin-right: 6px;
   }
 

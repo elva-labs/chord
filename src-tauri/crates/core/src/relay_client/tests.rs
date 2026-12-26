@@ -15,6 +15,7 @@ use crate::relay_host::test_support::id;
 fn heard(openable: bool, online: bool, oldest: u32, newest: u32) -> Heard {
     Heard {
         openable,
+        watch_held: true,
         online,
         protocol: ProtocolRange { oldest, newest },
         chord_version: "1.0.0".into(),
@@ -1520,6 +1521,7 @@ mod through_the_broker {
     impl Desktops {
         fn host(&self) {
             self.hosting.host(Some(Hosting {
+                account: account(),
                 served: Arc::clone(&self.served),
                 machine: HERE_MACHINE.into(),
             }));
@@ -1572,6 +1574,147 @@ mod through_the_broker {
             .find(|(event, _)| event == crate::client::CLOSED)
             .unwrap();
         why.as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn temporary_refusal_keeps_the_list_and_retries_without_another_here() {
+        let world = desktops();
+        world.host();
+        let device = world.here.id;
+        let observe = watch::observing(&world.opening, account());
+        let row = serde_json::from_value(json!({
+            "token":"session", "title":"kept", "project":"/work", "harness":"codex"
+        }))
+        .unwrap();
+        world.served.core.sessions_held_here(vec![row]);
+        let machine = || observe()[device.to_string()].clone();
+        until("the initial list", || {
+            machine()["rows"][0]["title"] == "kept"
+        });
+        world.hosting.withhold_for_test(true);
+        until("access withheld", || machine()["state"] != "online");
+        assert!(world.opening.heard()[&device].openable);
+        assert_eq!(machine()["state"], "connecting");
+        assert_eq!(machine()["rows"][0]["title"], "kept");
+        world.hosting.withhold_for_test(false);
+        until("watch resumed", || machine()["state"] == "online");
+    }
+
+    #[test]
+    fn watching_a_desktop_follows_its_rows_and_forgets_them_when_it_closes() {
+        let world = desktops();
+        world.host();
+        let device = world.here.id.to_string();
+        let observe = watch::observing(&world.opening, account());
+        let report = |title: &str| {
+            let row = serde_json::from_value(json!({
+                "token":"session", "title":title, "project":"/work", "harness":"codex"
+            }))
+            .unwrap();
+            world.served.core.sessions_held_here(vec![row]);
+        };
+        report("first");
+        until("the initial list", || {
+            observe()[&device]["rows"][0]["title"] == "first"
+        });
+        assert!(world.hosting.attached().is_empty());
+        report("second");
+        until("the change", || {
+            observe()[&device]["rows"][0]["title"] == "second"
+        });
+        world.hosting.going_to_sleep(PATIENCE);
+        until("sleep with the last rows", || {
+            let seen = observe();
+            seen[&device]["state"] == "asleep" && seen[&device]["rows"][0]["title"] == "second"
+        });
+        world.hosting.host(None);
+        until("the list is gone", || {
+            let seen = observe();
+            seen[&device]["state"] == "closed" && seen[&device]["rows"] == json!([])
+        });
+    }
+
+    #[test]
+    fn watch_held_replays_changes_beside_an_open_project_and_ends_with_hosting() {
+        let world = desktops();
+        world.host();
+        let device = world.here.id;
+        assert!(world.opening.heard()[&device].watch_held);
+        assert!(world
+            .opening
+            .computers(account())
+            .unwrap()
+            .iter()
+            .any(|m| m.device == device));
+        let report = |token: &str| {
+            world
+                .served
+                .core
+                .sessions_held_here(vec![serde_json::from_value(json!({
+                    "project":"/work","token":token,"harness":"codex","lastLine":"done"
+                }))
+                .unwrap()])
+        };
+        report("a");
+        world
+            .served
+            .core
+            .projects_held_here(vec![crate::sessions_held::HeldProject {
+                path: "/empty".into(),
+                name: "empty".into(),
+                inactive: true,
+                identity: None,
+            }]);
+        let events: Heard = Arc::default();
+        let heard = events.clone();
+        let watch = Connection::unopened(Box::new(move |event, payload| {
+            heard.lock().unwrap().push((event.into(), payload))
+        }));
+        let open = || {
+            watch.reopen_carried(world.opening.open(device).unwrap());
+            watch
+                .hello(
+                    json!({"watchHeld":true,"protocol":[RANGE.oldest,RANGE.newest]}),
+                    PATIENCE,
+                )
+                .unwrap()
+        };
+        let hello = open();
+        assert!(chord_link::protocol::can(&hello, "watchHeld"));
+        assert!(hello.get("running").is_none());
+        let list = watch.call("sessions_held", Value::Null).unwrap();
+        assert_eq!(list["rows"][0]["lastLine"], "done");
+        assert_eq!(list["projects"][0]["path"], "/empty");
+        assert!(world.hosting.attached().is_empty());
+        assert_eq!(world.served.hub.attached(), 0);
+        let (regular, _) = world.open();
+        watch.call("ping", Value::Null).unwrap();
+        watch.close();
+        report("b");
+        assert_eq!(open()["resumed"], true);
+        watch.call("ping", Value::Null).unwrap();
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, data)| name == "sessions_held"
+                && data["gone"] == json!(["a"])
+                && data["rows"][0]["token"] == "b"));
+        regular.call("ping", Value::Null).unwrap();
+        assert_eq!(
+            world.hosting.attached(),
+            [Attached {
+                device: world.there.id.to_string(),
+                sessions: 1
+            }]
+        );
+        let (replacement, _) = world.open();
+        watch.call("ping", Value::Null).unwrap();
+        replacement.call("ping", Value::Null).unwrap();
+        world.hosting.host(None);
+        until("watch closed and hosting off", || {
+            !watch.is_alive() && !world.opening.heard()[&device].openable
+        });
     }
 
     #[test]

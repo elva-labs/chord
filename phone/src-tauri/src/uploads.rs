@@ -263,9 +263,10 @@ impl ByIphone {
     /// of it before the app makes its own, and what is left after.
     pub fn run(&self, give: bool) {
         let until = *self.until.lock();
-        // One that comes from here on is for the run it asks for.
-        let answers = std::mem::take(&mut *self.answers.lock());
         self.hand(!give);
+        // iOS can deliver the previous process's answers while it takes
+        // the next uploads. Use those before spending the wake on a POST.
+        let answers = std::mem::take(&mut *self.answers.lock());
         let ends = Instant::now() + RUN;
         let http = Heard {
             answers: Mutex::new(answers),

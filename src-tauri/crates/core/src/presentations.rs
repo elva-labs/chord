@@ -335,6 +335,41 @@ impl Call {
     }
 }
 
+/// Only the most recent call in the uninterrupted part of this turn.
+pub(crate) fn recent(
+    home: &Path,
+    token: &str,
+    since: SystemTime,
+    now: SystemTime,
+) -> Option<(SystemTime, Value)> {
+    let calls = load(&journal(home, token)).ok()?;
+    let call = calls.first()?;
+    if call.at < since || call.at > now {
+        return None;
+    }
+    let first = kind(&call.files.first()?.path);
+    let noun = if call.files.iter().all(|f| kind(&f.path) == first) {
+        match first {
+            "page" => "mockup",
+            "image" => "image",
+            "diagram" => "diagram",
+            "document" => "document",
+            _ => "file",
+        }
+    } else {
+        "file"
+    };
+    let about = match call.files.len() {
+        1 if noun == "image" => "an image".into(),
+        1 => format!("a {noun}"),
+        n => format!("{n} {noun}s"),
+    };
+    Some((
+        call.at,
+        json!({"id":call.id, "about":about, "row":describe(call, false)}),
+    ))
+}
+
 fn describe(call: &Call, media: bool) -> Value {
     let mut files = Vec::new();
     for (index, file) in call.files.iter().enumerate() {

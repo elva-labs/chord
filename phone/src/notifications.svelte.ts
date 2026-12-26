@@ -1,25 +1,37 @@
 import { accountPhone, type Phone, type FollowedMachine } from "./phone";
 import { writtenTo } from "./outbox.svelte";
-import { current, home, push } from "./route.svelte";
+import { whenHome, push } from "./route.svelte";
 
 export const kinds = { question: "Questions", permission: "Permissions", finished: "Finished turns" };
 export type Kind = keyof typeof kinds;
 /** What Android can turn off by itself. Messages not sent have no switch here. */
 export const channels = { ...kinds, message: "Messages not sent" };
 export type Channel = keyof typeof channels;
-export type Choices = { on: boolean; machines: string[]; projects: Record<string, string[]> } & Partial<
+export type Choices = { on: boolean; text?: boolean; machines: string[]; projects: Record<string, string[]> } & Partial<
   Record<Kind, boolean | null>
 >;
 export type Project = { host: string; name: string; ids: string[] };
 export type Preferences = { unsupported?: boolean; choices: Choices; projects: Project[] };
 export type System = { problem?: "" | "older" | "unsupported" | "noFcm"; services: boolean; enabled: boolean; blocked: Channel[] };
+export type PresentedNotice = {
+  id: string;
+  row?: import("./presentations").Presentation;
+  run?: string;
+  instance?: string | null;
+  mark?: string | null;
+  asked?: Extract<import("./core").IntegratedEventBody, { type: "questionAsked" }>;
+  closing?: string;
+  finishedAt?: number;
+};
 export type Destination = {
+  presentation?: PresentedNotice;
   machine: string;
   token: string;
   request: string | null;
   name: string | null;
   title: string;
   project: string | null;
+  harness?: string | null;
 };
 export type Resolution = Destination | "expired" | "unavailable";
 
@@ -73,7 +85,7 @@ export function notificationStore(source: Phone) {
   };
 }
 
-export const notice = $state<{ message: string; retry?: () => void }>({ message: "" });
+export const notice = $state<{ resolving?: boolean; message: string; retry?: () => void }>({ message: "" });
 export function message(text = "", retry?: () => void) {
   notice.message = text;
   notice.retry = retry;
@@ -95,15 +107,17 @@ export function followNotices(source: Phone) {
   async function open(id: string) {
     if (stopped || active === id) return;
     active = id;
+    notice.resolving = true;
     message();
     const uuid = messageOf(id);
     const written = uuid === null ? null : writtenTo(uuid);
     const result = written ?? await api.destination!(id).catch(() => "unavailable" as const);
     if (stopped || active !== id) return;
-    window.ChordSystem?.consumedNotice?.(id);
     const show = () => {
       if (stopped || active !== id) return;
       active = undefined;
+      notice.resolving = false;
+      window.ChordSystem?.consumedNotice?.(id);
       if (result === "expired") message("This notification has expired. Open a session from the list.");
       else if (result === "unavailable")
         message(
@@ -113,11 +127,7 @@ export function followNotices(source: Phone) {
       else if ("id" in result) push({ screen: "session", machine: result.machine, token: result.token, unsent: result.id });
       else push({ screen: "session", machine: result.machine, token: result.token, notice: result });
     };
-    if (current().screen === "sessions") show();
-    else {
-      window.addEventListener("popstate", show, { once: true });
-      home();
-    }
+    whenHome(show);
   }
   function check() {
     const id = window.ChordSystem?.pendingNotice?.();
@@ -127,6 +137,7 @@ export function followNotices(source: Phone) {
   window.addEventListener("chord-notifications", check);
   return () => {
     stopped = true;
+    notice.resolving = false;
     message();
     window.removeEventListener("chord-notifications", check);
   };

@@ -33,7 +33,28 @@ export const accounts = $state({
   picked: {} as Record<string, string | null>,
 });
 
-let originals: Settings["accounts"]["list"] = {};
+let originals = $state.raw<Settings["accounts"]["list"]>({});
+
+// A pending card can reserve an id, but only the user's answer saves
+// it. Replacing the account also replaces its directory object.
+const pendingIds = new WeakMap<AccountDirs, string>();
+
+export function startId(name: string): string | undefined {
+  if (!Object.hasOwn(accounts.list, name)) return undefined;
+  return originals[name]?.startId ?? pendingIds.get(accounts.list[name]);
+}
+
+export function startIdForCard(name: string): string | undefined {
+  if (!Object.hasOwn(accounts.list, name)) return undefined;
+  const id = startId(name) ?? crypto.randomUUID();
+  pendingIds.set(accounts.list[name], id);
+  return id;
+}
+
+/** Carry the id through an account edit while the core saves the answer. */
+export function keepStartId(name: string, startId: string) {
+  originals = { ...originals, [name]: { ...originals[name], directories: accounts.list[name], startId } };
+}
 
 const PICKED_KEY = "chord.pickedAccounts";
 
@@ -83,11 +104,18 @@ function dirsIn(value: unknown): AccountDirs | null {
 /** Takes the core's word for the accounts, which is the machine's. A name
     the list does not hold is dropped from the choices. */
 export function adoptAccounts(settings: Settings["accounts"] | undefined) {
-  originals = { ...settings?.list };
   const list: Record<string, AccountDirs> = {};
   for (const [name, account] of Object.entries(settings?.list ?? {})) {
     const dirs = dirsIn(account);
-    if (dirs !== null) list[name] = dirs;
+    if (dirs === null) continue;
+    // Keep pending cards attached through unrelated settings news and
+    // the first id assigned by another window. A login edit detaches them.
+    const previous = accounts.list[name];
+    const id = originals[name]?.startId;
+    list[name] = previous && (id === undefined || id === account.startId) &&
+      Object.keys(previous).length === Object.keys(dirs).length &&
+      Object.entries(dirs).every(([agent, dir]) => previous[agent] === dir)
+      ? previous : dirs;
   }
   const everywhere =
     typeof settings?.everywhere === "string" && settings.everywhere in list
@@ -98,6 +126,7 @@ export function adoptAccounts(settings: Settings["accounts"] | undefined) {
     if (choice === null || (typeof choice === "string" && choice in list))
       overrides[project] = choice;
   }
+  originals = { ...settings?.list };
   accounts.list = list;
   accounts.everywhere = everywhere;
   accounts.overrides = overrides;

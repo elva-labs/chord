@@ -1206,9 +1206,10 @@ queue, which does not name its device. The source keeps none of its words
 and answers `unknown` for it.
 
 A destination says that it takes in such entries when it asks for the hold,
-or in its answer to the checks where the source sends the session. An
-earlier version of Chord says nothing of it and is sent none of them, since
-it could lose one or give it twice. The messages stay on the source.
+or in its answer to the checks where the source sends the session. Both
+desktops must support the transfer. The destination saves the queue
+before claiming the home. The claim clears the queue from the account
+record and the source deletes the streams made for the move.
 
 A message that is still `held` on the source once the session is on another
 machine becomes `refused`, so that its phone says that it was not sent. This

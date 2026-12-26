@@ -60,6 +60,12 @@ struct TauriSink(AppHandle);
 
 impl Sink for TauriSink {
     fn emit(&self, event: &str, payload: Value) {
+        if event == chord_core::account_here::ACCOUNT_CHANGED {
+            if let Some(relay) = self.0.try_state::<Arc<relay::Relay>>() {
+                relay.lists.changed();
+                relay.account_changed(&self.0);
+            }
+        }
         let _ = self.0.emit(event, payload);
     }
 }
@@ -3087,28 +3093,24 @@ async fn set_selection(
 /// they can say the calling session waits here. For a call on this
 /// computer's own core, the machines attached to it are told.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn conduct_asking(
-    core: State<'_, Arc<Core>>,
     hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
     cwd: String,
     asking: bool,
+    question: Option<chord_core::conduct_questions::Question>,
+    received: Option<bool>,
+    request: Option<String>,
 ) -> Result<Value, String> {
     let hub = Arc::clone(&hub);
-    let asked = id.clone();
-    routed(
-        Arc::clone(&core),
-        Arc::clone(&remotes),
-        route(&cwd),
-        chord_core::hub::CONDUCT_ASKING,
-        move |_| json!({ "id": id, "asking": asking }),
-        move |_, _| {
-            hub.asking_here(&asked, asking);
-            Ok(Value::Null)
-        },
-    )
-    .await
+    let params =
+        json!({"id":id,"asking":asking,"question":question,"request":request,"received":received});
+    match route(&cwd) {
+        Route::Local(_) => blocking(move || hub.question_here(&id, asking, &params)).await,
+        Route::Remote { host, .. } => blocking(remotes.conduct(host, params)).await,
+    }
 }
 
 /// The window's answer to a call one of its agents made on a conductor's
@@ -4142,55 +4144,6 @@ async fn account_switch(
     blocking(move || value(core.account()?.switch(part, on)?)).await
 }
 
-#[tauri::command]
-async fn account_project_sync(
-    core: State<'_, Arc<Core>>,
-    identity: chord_core::project::ProjectIdentity,
-    name: String,
-    on: bool,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.set_project_sync(&identity, &name, on)?)).await
-}
-
-#[tauri::command]
-async fn account_project_never(
-    core: State<'_, Arc<Core>>,
-    identity: chord_core::project::ProjectIdentity,
-    never: Vec<String>,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.set_project_never(&identity, &never)?)).await
-}
-
-#[tauri::command]
-async fn account_storage(
-    core: State<'_, Arc<Core>>,
-    include_streams: Option<bool>,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    let include_streams = include_streams.unwrap_or(false);
-    blocking(move || value(core.account()?.storage_view(include_streams)?)).await
-}
-
-#[tauri::command]
-async fn account_storage_retention(
-    core: State<'_, Arc<Core>>,
-    days: Option<u32>,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.set_storage_retention(days)?)).await
-}
-
-#[tauri::command]
-async fn account_storage_evict(
-    core: State<'_, Arc<Core>>,
-    older_than: u64,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.evict_storage(older_than)?)).await
-}
-
 /// The same rows, paths and run ids as subsequent sessions_held events.
 #[tauri::command]
 async fn sessions_held(
@@ -4232,14 +4185,9 @@ async fn session_hold(
         let connection = remotes.connection(&host)?;
         let mut params = request;
         if !connection.session_hold() {
-            if params["cancel"] != true {
-                let token = params["token"].as_str().ok_or("Missing session token")?;
-                chord_core::account_here::holding::stop_older(token, |method, args| {
-                    connection.call(method, args)
-                })?;
-            }
-            return Ok(json!({"state":"legacy"}));
+            return Err("That machine needs a newer Chord.".into());
         }
+        params["sessionTransfer"] = Value::Bool(true);
         params["target"] = Value::String(core.account()?.hold_destination()?);
         params["takesMessages"] = Value::Bool(true);
         connection.call("session_hold", params)
@@ -4267,6 +4215,8 @@ async fn session_take_in(
             };
             return Ok(json!({ "state": state }));
         }
+        let mut request = request;
+        request["sessionTransfer"] = Value::Bool(true);
         connection.call("session_take_in", request)
     })
     .await
@@ -4351,6 +4301,25 @@ async fn sessions_held_read(
 }
 
 #[tauri::command]
+async fn sessions_held_unread(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+) -> Result<Value, String> {
+    let said = token.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_unread",
+        move |_| json!({ "token": said }),
+        move |core, _| core.sessions_held_unread(&token),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn sessions_held_seen(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -4402,11 +4371,13 @@ async fn sessions_held_open(
 async fn account_sessions_here(
     core: State<'_, Arc<Core>>,
     rows: Vec<chord_core::sessions_held::HeldRow>,
+    projects: Option<Vec<chord_core::sessions_held::HeldProject>>,
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
     blocking(move || {
         let synced = rows.iter().map(Into::into).collect();
         core.sessions_held_here(rows);
+        core.projects_held_here(projects.unwrap_or_default());
         core.account()?.sessions_here(synced)
     })
     .await
@@ -4419,53 +4390,6 @@ async fn account_sessions_gone(
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
     blocking(move || core.account()?.sessions_gone(tokens)).await
-}
-
-#[tauri::command]
-async fn account_elsewhere_briefing(
-    core: State<'_, Arc<Core>>,
-    token: String,
-) -> Result<String, String> {
-    let core = Arc::clone(&core);
-    blocking(move || core.account()?.elsewhere_briefing(&token)).await
-}
-
-/// The window's page now, which it hands back with each copy it asks for.
-#[tauri::command]
-async fn account_last_copy_page(core: State<'_, Arc<Core>>) -> Result<u64, String> {
-    let core = Arc::clone(&core);
-    blocking(move || Ok(core.account()?.last_copy_page())).await
-}
-
-/// Reads the last copy the account holds of another machine's session
-/// `token` under `id`, its paths mapped to `project` here, for the window's
-/// `page`. The session stays where it is.
-#[tauri::command]
-async fn account_last_copy(
-    core: State<'_, Arc<Core>>,
-    id: String,
-    token: String,
-    project: Option<PathBuf>,
-    page: u64,
-) -> Result<chord_core::account_here::LastCopy, String> {
-    let core = Arc::clone(&core);
-    blocking(move || {
-        Ok(core
-            .account()?
-            .last_copy(&id, &token, project.as_deref(), page))
-    })
-    .await
-}
-
-/// Lets go of the copy read under `id`.
-#[tauri::command]
-async fn account_last_copy_done(core: State<'_, Arc<Core>>, id: String) -> Result<(), String> {
-    let core = Arc::clone(&core);
-    blocking(move || {
-        core.account()?.last_copy_done(&id);
-        Ok(())
-    })
-    .await
 }
 
 /// The checks of another machine's session `token`, read against the
@@ -4694,17 +4618,6 @@ async fn account_stay_here(core: State<'_, Arc<Core>>, token: String) -> Result<
 async fn account_continue_forget(core: State<'_, Arc<Core>>, token: String) -> Result<(), String> {
     let core = Arc::clone(&core);
     blocking(move || core.account()?.continue_forget(&token)).await
-}
-
-/// Takes the newer work of this machine's session `token`, which went on
-/// on another machine, into its checkout, keeping what it holds first.
-#[tauri::command]
-async fn account_take_newer_work(
-    core: State<'_, Arc<Core>>,
-    token: String,
-) -> Result<chord_core::account_here::MovedAwayView, String> {
-    let core = Arc::clone(&core);
-    blocking(move || core.account()?.take_newer_work(&token)).await
 }
 
 /// Every run of continuing that waits on the user.
@@ -5286,6 +5199,13 @@ async fn plugin_start_settled(
     .await
 }
 
+/// The main window's initial lists and the sequence they include.
+#[tauri::command]
+fn machine_lists(relay: State<'_, Arc<relay::Relay>>) -> Value {
+    relay.lists.window(true);
+    relay.lists.snapshot()
+}
+
 /// Where the relay stands for the account this machine is signed in to,
 /// and the account's other machines with whether each can be opened:
 /// `{ relay: { state, detail? }, machines }`. No machine is listed while
@@ -5364,10 +5284,11 @@ async fn hosting_set(
     app: AppHandle,
     core: State<'_, Arc<Core>>,
     relay: State<'_, Arc<relay::Relay>>,
-    open: bool,
+    owner: String,
+    open: Option<bool>,
 ) -> Result<(), String> {
     let (core, relay) = (Arc::clone(&core), Arc::clone(&relay));
-    blocking(move || relay.set_open(&app, &core, open)).await
+    blocking(move || relay.set_open(&app, &core, owner, open)).await
 }
 
 /// Whether to keep the machine awake while another machine is attached.
@@ -5375,9 +5296,10 @@ async fn hosting_set(
 fn hosting_keep_awake(
     app: AppHandle,
     relay: State<'_, Arc<relay::Relay>>,
+    owner: String,
     on: bool,
 ) -> Result<(), String> {
-    relay.set_keep_awake(&app, on)
+    relay.set_keep_awake(&app, owner, on)
 }
 
 /// Closes every session the machine `device` has open to this desktop. It
@@ -5852,6 +5774,7 @@ pub fn run() {
                 }
             });
             app.manage(Arc::clone(&relay));
+            relay.account_changed(app.handle());
             app.manage(core);
             app.manage(hub);
             let remotes = Remotes::new(app.handle().clone());
@@ -5890,11 +5813,11 @@ pub fn run() {
                 if let Some(watch) = view.try_state::<Arc<page_watch::Watch>>() {
                     watch.navigating();
                 }
-                // The page that read the copies is gone with them.
+                if let Some(remotes) = view.try_state::<Arc<Remotes>>() {
+                    remotes.conduct_window_closed();
+                }
                 if let Some(core) = view.try_state::<Arc<Core>>() {
-                    if let Ok(account) = core.account() {
-                        account.last_copies_done();
-                    }
+                    core.conduct_window_closed();
                 }
             }
             // Before the first page's scripts run, so no frame is drawn yet.
@@ -5906,11 +5829,13 @@ pub fn run() {
             welcome::on_window_event(window, event);
             // The main window gone holds no sessions.
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                if let Some(relay) = window.app_handle().try_state::<Arc<relay::Relay>>() {
+                    relay.lists.window(false);
+                }
                 if let Some(core) = window.app_handle().try_state::<Arc<Core>>() {
                     core.sessions_window_closed();
                     if let Ok(account) = core.account() {
                         account.window_closed();
-                        account.last_copies_done();
                     }
                 }
             }
@@ -6075,11 +6000,6 @@ pub fn run() {
             account_machine_remove,
             account_machine_rename,
             account_switch,
-            account_project_sync,
-            account_project_never,
-            account_storage,
-            account_storage_retention,
-            account_storage_evict,
             account_sessions_here,
             sessions_held,
             sessions_held_resume,
@@ -6089,13 +6009,10 @@ pub fn run() {
             session_take_back,
             session_start_here_anyway,
             sessions_held_read,
+            sessions_held_unread,
             sessions_held_seen,
             sessions_held_open,
             account_sessions_gone,
-            account_elsewhere_briefing,
-            account_last_copy_page,
-            account_last_copy,
-            account_last_copy_done,
             account_continue_checks,
             account_continue,
             account_continue_cancel,
@@ -6106,7 +6023,6 @@ pub fn run() {
             account_move_back,
             account_moved_back_told,
             account_stay_here,
-            account_take_newer_work,
             account_continue_waiting,
             account_choose,
             account_approve,
@@ -6180,6 +6096,7 @@ pub fn run() {
             create_project,
             remote_dirs,
             clone_repository,
+            machine_lists,
             relay_machines,
             relay_look,
             relay_open,

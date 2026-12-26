@@ -155,6 +155,42 @@ test.describe("the sessions list", () => {
     await expect(local).toHaveCount(1);
   });
 
+  test("All draws a cross-machine child only under its starter", async ({ page }) => {
+    await open(page);
+    await startIn(page, PROJECT);
+    await page.evaluate(
+      ({ cwd, shell }) =>
+        (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+          id: "o-1",
+          tool: "start",
+          arguments: {
+            project: shell,
+            prompt: "Phone app shell and core seam, with a title long enough to be cut short in the list",
+          },
+          cwd,
+          session: "session-1",
+        }),
+      { cwd: PROJECT, shell: SHELL },
+    );
+    await page.getByTestId("conduct-allow").click();
+    const started = page.getByTestId("started-session");
+    await expect(started).toHaveCount(1);
+    await page.evaluate(async () => {
+      const { sessions } = await import("/src/lib/sessions.svelte.ts" as string);
+      const [starter, child] = sessions.all;
+      const project = child.project.replace(/^chord:\/\/[^/]+/, "");
+      (window as unknown as { __setMachineLists: (machines: unknown[]) => void }).__setMachineLists([{
+        device: "d-home", machine: "m-home", name: "Home MacBook", platform: "macos", state: "online",
+        lastSeen: 1, projects: [{ path: project, name: "shell", identity: null, inactive: false }],
+        rows: [{ token: child.token, starter: starter.token, project, title: "Phone app shell",
+          harness: child.agent, running: true, run: "r", unread: true, lastTurn: Date.now() }],
+      }]);
+    });
+    await page.getByTestId("machine-chip").filter({ hasText: "All" }).click();
+    await expect(started).toHaveCount(1);
+    await expect(page.getByTestId("elsewhere-row")).toHaveCount(0);
+  });
+
   test("marks a started session on another machine, its name cut before the mark", async ({ page }, info) => {
     await open(page);
     await startIn(page, PROJECT);
@@ -223,7 +259,7 @@ test.describe("a machine named as this one", () => {
     const row = page.locator("[data-testid='machine-row'][data-device='d-home']");
     await expect(row.locator(".nm")).toHaveText("the other Ada's MacBook Pro");
     await expect(row.getByTestId("machine-line")).toHaveText(
-      /^Online · same name as this (Mac|PC|computer), rename it to tell them apart · /,
+      /^macOS · same name as this (Mac|PC|computer), rename it to tell them apart · /,
     );
   });
 

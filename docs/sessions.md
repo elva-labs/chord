@@ -26,7 +26,7 @@ The dot says how recently the session was active and what it waits on:
 
 A row's time is when the session was last active: when you last wrote to it or its agent last worked a turn. Bringing a session back, a quit and a start, and moving it between projects do not change it. A working session breathes and reads `now`, and the other states above win over the colour of the age.
 
-A session running on another machine has a small laptop after its name, and its hover names the machine.
+In All, a tag names the machine a remote session runs on. A child running elsewhere has a laptop icon that names its machine on hover.
 
 When the agent leaves a line for you, it shows under the row's name, with the model the session runs on and the Codex profile it runs under, if any. A session you have not looked at since it changed is marked unread. With the window in the background, a system notification says when a session starts waiting for you ([notifications](settings.md#notifications)). <kbd>Cmd</kbd><kbd>.</kbd> goes to the next session that needs you.
 
@@ -116,17 +116,22 @@ A file dropped on a terminal types its path there. Dropped on a session in Chord
 
 ## Sessions on other machines
 
-For projects switched on for sync, the machine's Sessions switch
-uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,
-alongside work snapshots.
-See [conversations in the account](reference/sessions.md#conversations-in-the-account).
+With another computer in the account, [pick a computer](reference/sessions.md#sessions-on-other-machines)
+below search to see its projects and sessions. The number beside it
+counts sessions that ask or are unread. All combines matching projects.
+The + and the pane's project menu work on the chosen computer, or here
+with All selected.
 
-Select a session under On other machines to [open its live
+Before the first message in a new conversation, pick its computer beside
+the title. The draft goes along. Send waits for the chosen computer
+to be ready. Cancel leaves the draft unsent. For a new conversation or a move,
+Chord [opens or clones the project](reference/sessions.md#choosing-a-computer)
+on the chosen computer first.
+
+Select a session to [open its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine)
 where it runs. Both windows can follow and answer the same turn.
-When the machine is asleep or cannot be opened, the session shows [the last
-copy in your account](reference/sessions.md#reading-the-last-copy), read
-only, and opens live once the machine is back. The list shows only main sessions, never one an agent started.
+An asleep or offline machine shows its last list dimmed. You can open the conversation once the machine returns.
 
 To bring a session to this machine, choose Move here in the menu of the
 tag that names its machine, or in the row's menu. A Claude Code, Codex or
@@ -147,9 +152,11 @@ was, with the machine's name, and opens the session live there. Undo brings
 it back until your first message there. See [moving a session to another
 machine](reference/sessions.md#moving-a-session-to-another-machine).
 
-A reachable desktop can [hold the session for the move](reference/sessions.md#holding-a-session-for-a-move).
-Take back on that desktop cancels a pending move. A sleeping or unreachable
-machine can still run the session until it sees the new home.
+Both desktops must be awake and reachable. Open the same git project on
+both computers. The source [holds the
+session](reference/sessions.md#holding-a-session-for-a-move) and sends a
+fresh encrypted copy through the account. Take back there cancels a
+pending move. Chord deletes the copies made for a move once it settles.
 
 When the account does not answer, Chord goes on asking until it knows
 where the session is. Such a move with no project in use appears under

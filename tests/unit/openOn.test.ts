@@ -72,7 +72,7 @@ vi.mock("$lib/sessionStore", async (actual) => ({
 
 import { conversationOf, handleOf, heard, reattach, resetIntegrated } from "$lib/integrated.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
-import { closeElsewhere, elsewhere, elsewhereFor, host, isHosted, showElsewhere, unhost } from "$lib/elsewhere.svelte";
+import { closeElsewhere, elsewhere, host, showElsewhere } from "$lib/elsewhere.svelte";
 import { continuing } from "$lib/continuing.svelte";
 import { actionFor, machineAway, OPEN_WAIT, openingFailed, openingSaid, openOn, openOnMachine, resetOpenOn } from "$lib/openOn.svelte";
 import { openOnFor, openOnOf } from "$lib/openable";
@@ -97,11 +97,7 @@ function one(fields: Partial<ElsewhereSession> = {}): ElsewhereSession {
     machineId: "m-studio",
     machine: "Studio",
     turn: "idle",
-    turnAt: null,
-    work: null,
-    workAt: null,
-    worktree: null,
-    notes: { brief: null, notes: [], items: [] },
+
     ...fields,
   };
 }
@@ -163,7 +159,7 @@ describe("opening a session on its machine", () => {
       kind: "closed",
       name: "Studio",
       line: "Studio is not open to your other machines.",
-      tip: "To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.",
+      tip: "To open it from here, turn it on there: Settings › Your machines › Use this machine from my others.",
     });
   });
 
@@ -586,59 +582,5 @@ describe("opening a session on its machine", () => {
     relay.machines = [machine({ state: "asleep", choosable: false })];
     expect(await openOnMachine(one())).toBeNull();
     expect(fake.calls).toEqual([]);
-  });
-});
-
-describe("the fold once the machine's project is open", () => {
-  const CHORD = "/u/sam/chord";
-  const IDENTITY = { remote: "github.com/elva-labs/chord" };
-
-  afterEach(() => {
-    chordAccount.overview = { ...chordAccount.overview, signedIn: false, projects: [], elsewhere: [] };
-  });
-
-  function synced() {
-    workspace.open = [{ path: CHORD, name: "chord", repository: CHORD, isGit: true, identity: IDENTITY }];
-    chordAccount.overview = {
-      ...chordAccount.overview,
-      signedIn: true,
-      keys: "held",
-      switches: { look: true, agentsAndPreferences: true, sessions: true },
-      projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-      elsewhere: [one(), one({ token: "t-hosting", title: "Hosting switch copy" }), one({ token: "t-think", machineId: "m-think", machine: "ThinkPad" })],
-    } as typeof chordAccount.overview;
-  }
-  const listed = () => elsewhereFor(CHORD).map((session) => session.token);
-
-  function remoteRow(token: string) {
-    return reopened(THERE, `conv-${token}`, "claude-code", null, null, null, "integrated", null, true, token);
-  }
-
-  it("keeps each session in its place while it is open live and once its machine's project closes", () => {
-    synced();
-    host(THERE);
-    expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
-    remoteRow("t-relay").status = "running";
-    remoteRow("t-hosting").status = "exited";
-    expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
-    closeProject(THERE);
-    expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
-  });
-
-  it("does not list the project opened for a session alone, until it is the user's own to see", () => {
-    synced();
-    host(THERE);
-    remoteRow("t-relay").status = "running";
-    expect(isHosted(THERE)).toBe(true);
-    expect(elsewhereFor(THERE)).toEqual([]);
-    // A session with no row under a project of this machine has no other
-    // place to be seen.
-    remoteRow("t-unknown").status = "running";
-    expect(isHosted(THERE)).toBe(false);
-    close(sessions.all.find((session) => session.token === "t-unknown")!.key);
-    expect(isHosted(THERE)).toBe(true);
-    unhost(THERE);
-    expect(isHosted(THERE)).toBe(false);
-    expect(listed()).toEqual(["t-hosting", "t-think"]);
   });
 });

@@ -11,7 +11,7 @@ import { resetSessions } from "../../src/sessions.svelte";
 import { fakePhone } from "./fakePhone";
 
 const UP: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
-const DOWN: SessionsList = { ...UP, machines: [{ ...UP.machines[0], state: "asleep", follows: "synced" }] } as SessionsList;
+const DOWN: SessionsList = { ...UP, machines: [{ ...UP.machines[0], state: "asleep", follows: "away" }] } as SessionsList;
 const ID = "11111111-1111-4111-8111-111111111111";
 const boxes: Outbox[] = [];
 const box = () => { const b = new Outbox("m", "s"); boxes.push(b); return b; };

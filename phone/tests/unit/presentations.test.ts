@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { Files, cards, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
+import { Files, cards, closingFor, questionFor, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
 import { fakePhone } from "./fakePhone";
 import { Conversation } from "$lib/conversation.svelte";
-import { finish } from "../../src/demo/sample";
+import { end, finish, text } from "../../src/demo/sample";
 import { joinHistory } from "../../src/historyParts";
 
 const file: Presented = { index: 3, name: "test.md", size: 2, kind: "document" };
@@ -23,6 +23,30 @@ function transcript(...calls: { id: string; at: number; name?: string; input?: u
 }
 
 describe("presentations", () => {
+  it("limits closing words to the presented turn even after the next turn ends", () => {
+    const c = transcript({id:"first",at:1});
+    const shown = cards(c,[row]);
+    const notice = {id:row.id, row, finishedAt:3, closing:"…end"};
+    c.apply(text("block","The whole end"),2);
+    c.apply(end(),3);
+    expect(closingFor(c,shown,notice)).toBe("The whole end");
+    c.apply({type:"turnStarted",messages:[]},4);
+    expect(closingFor(c,shown,notice)).toBeNull();
+    c.apply(text("next","Later"),5);
+    c.apply(end(),6);
+    expect(closingFor(c,shown,notice)).toBeNull();
+  });
+
+  it("docks the waiting question on the last card of its turn only", () => {
+    const c = transcript({id:"first",at:1}, {id:"second",at:2});
+    const shown = cards(c,[row,{...row, id:"two", at:2}]);
+    c.apply({type:"questionAsked", request:"r", call:null, parent:null, questions:[]},3);
+    expect(questionFor(c,shown,"r")).toBe("two");
+    expect(questionFor(c,shown,"another")).toBeUndefined();
+    c.apply({type:"withdrawn",request:"r"},4);
+    expect(questionFor(c,shown,"r")).toBeUndefined();
+  });
+
   it("joins repeated descriptions by id across parts", () => {
     const part = { ids: ["a"], before: false, after: false, shortened: false, missing: false };
     const earlier = { items: [], cut: false, part, presentations: [row] };

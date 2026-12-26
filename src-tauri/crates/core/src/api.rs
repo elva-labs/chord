@@ -162,6 +162,8 @@ impl Drop for HarnessReservation {
 }
 
 pub struct Core {
+    pub(crate) questions: Arc<Mutex<Vec<crate::conduct_questions::Open>>>,
+    pub(crate) phone_choices: Mutex<crate::conduct_questions::Receipts>,
     pub(crate) clones: crate::cloning::Jobs,
     pub(crate) clone_keys: crate::cloning::Offers,
     pub(crate) presentations: crate::presentations::Transfers,
@@ -443,11 +445,6 @@ struct Overheard {
     secrets: Arc<crate::secrets::Secrets>,
     /// The shell commands integrated sessions are running.
     commands: Mutex<Followed>,
-    #[cfg(all(
-        any(target_os = "macos", target_os = "windows", target_os = "linux"),
-        not(target_env = "musl")
-    ))]
-    tree_watcher: Arc<std::sync::OnceLock<crate::account_here::TreeWatcher>>,
 }
 
 /// How many shell commands of integrated sessions are followed at once. A
@@ -521,13 +518,6 @@ impl Sink for Overheard {
             watch::GIT_CHANGED => {
                 if let Some(root) = payload.as_str() {
                     self.plugins.tree_moved(root);
-                    #[cfg(all(
-                        any(target_os = "macos", target_os = "windows", target_os = "linux"),
-                        not(target_env = "musl")
-                    ))]
-                    if let Some(watcher) = self.tree_watcher.get() {
-                        watcher.tree_moved(Path::new(root));
-                    }
                 }
             }
             SESSION_IDENTIFIED => {
@@ -658,12 +648,6 @@ impl Core {
         let plugins = home
             .as_deref()
             .map(|home| crate::plugins::Plugins::new(home, Arc::clone(&sink)));
-        #[cfg(all(
-            any(target_os = "macos", target_os = "windows", target_os = "linux"),
-            not(target_env = "musl")
-        ))]
-        let tree_watcher: Arc<std::sync::OnceLock<crate::account_here::TreeWatcher>> =
-            Arc::new(std::sync::OnceLock::new());
         let secrets = home
             .as_deref()
             .map(|home| Arc::new(crate::secrets::Secrets::new(home, Arc::clone(&sink))));
@@ -677,11 +661,6 @@ impl Core {
                 plugins,
                 secrets,
                 commands: Mutex::new(HashMap::new()),
-                #[cfg(all(
-                    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-                    not(target_env = "musl")
-                ))]
-                tree_watcher: Arc::clone(&tree_watcher),
             }),
             None => sink,
         };
@@ -706,14 +685,12 @@ impl Core {
             .as_deref()
             .zip(settings.clone())
             .map(|(home, settings)| {
-                let account = crate::account_here::AccountHere::new(
+                crate::account_here::AccountHere::new(
                     home,
                     settings,
                     plugins.clone(),
                     Arc::clone(&sink),
-                );
-                let _ = tree_watcher.set(account.tree_watcher());
-                account
+                )
             });
         let mut integrated = crate::integrated::Sessions::default();
         let taken = Arc::new(crate::taken::Taken::new(home.clone()));
@@ -826,6 +803,8 @@ impl Core {
             presentations: Default::default(),
             pictures: Default::default(),
             phone_starts: phone::Starts::new(daemon),
+            phone_choices: Mutex::default(),
+            questions: Arc::default(),
             sessions_held: Arc::default(),
             reviewer_keys,
             home,
@@ -2501,6 +2480,7 @@ impl Core {
                     starter,
                     session_id.as_deref(),
                     true,
+                    agent,
                 );
             }
             let mut window = output(pty_id);
@@ -3631,7 +3611,9 @@ impl Core {
             ..run.clone()
         };
         let (runs, gone) = (Arc::clone(&self.runs), Arc::clone(&self.runs));
+        let questions = Arc::clone(&self.questions);
         let notifications = self.integrated.notifications.clone();
+        let harness = agent.to_owned();
         let (binding, unbinding) = (self.secrets.clone(), self.secrets.clone());
         let review_account = run.policy.and_then(|_| {
             let settings = self.settings.as_ref()?.load().settings;
@@ -3658,6 +3640,7 @@ impl Core {
                         starter.as_deref(),
                         started.session_id.as_deref(),
                         false,
+                        &harness,
                     );
                 }
                 runs.lock()
@@ -3701,6 +3684,7 @@ impl Core {
                 gone.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .remove(id);
+                questions.lock().unwrap().retain(|q| q.run != id);
                 if let Some(secrets) = &unbinding {
                     secrets.ended(id);
                 }
@@ -5493,6 +5477,57 @@ impl Core {
         self.running.get(id)
     }
 
+    pub fn projects_held_here(&self, mut projects: Vec<crate::sessions_held::HeldProject>) {
+        projects.retain(|p| {
+            matches!(
+                crate::remote_path::route(&p.path),
+                crate::remote_path::Route::Local(_)
+            ) && !self
+                .home()
+                .is_some_and(|home| crate::chats::path(home) == std::path::Path::new(&p.path))
+        });
+        let mut held = self.sessions_held.projects.lock().expect("held projects");
+        if *held != projects {
+            *held = projects;
+            crate::events::emit(&self.sink, crate::sessions_held::PROJECTS_HELD, &*held);
+        }
+    }
+
+    pub(crate) fn projects_held(&self) -> Vec<crate::sessions_held::HeldProject> {
+        self.sessions_held
+            .projects
+            .lock()
+            .expect("held projects")
+            .clone()
+    }
+
+    /// A daemon knows the projects of the rows it holds.
+    fn list_projects_of(&self, rows: &[crate::sessions_held::HeldRow]) {
+        if self.sessions_held.window_tells() {
+            return;
+        }
+        let mut known = self.projects_held();
+        let paths: std::collections::BTreeSet<_> = rows.iter().map(|r| &r.project).collect();
+        known.retain(|p| paths.contains(&p.path));
+        for path in paths {
+            if known.iter().any(|p| &p.path == path) {
+                continue;
+            }
+            let folder = std::path::Path::new(path);
+            known.push(crate::sessions_held::HeldProject {
+                path: path.clone(),
+                name: folder
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path)
+                    .to_owned(),
+                identity: crate::project::identify(folder).ok(),
+                inactive: false,
+            });
+        }
+        self.projects_held_here(known);
+    }
+
     /// Takes every session row the window holds, and tells other devices
     /// of this machine's when they changed.
     pub fn sessions_held_here(&self, rows: Vec<crate::sessions_held::HeldRow>) {
@@ -5511,9 +5546,11 @@ impl Core {
     /// The window that told the sessions went. It holds none any more,
     /// which does not say that they were deleted.
     pub fn sessions_window_closed(&self) {
+        self.conduct_window_closed();
         let _ = self.plugin_projects(Vec::new());
         self.notifications_hear(&[]);
         self.sessions_held.window_closed();
+        self.projects_held_here(Vec::new());
         self.tell_sessions_held();
     }
 
@@ -5538,6 +5575,23 @@ impl Core {
             }
             let _ = host.annotate(&mut rows);
         }
+        let questions = self.questions.lock().unwrap();
+        for row in &mut rows {
+            row.conduct = questions
+                .iter()
+                .filter(|q| {
+                    !row.terminal
+                        && row.token == q.question.session
+                        && row.run.as_ref() == Some(&q.run)
+                })
+                .cloned()
+                .collect();
+            if let Some(q) = row.conduct.first() {
+                row.waits = Some(crate::sessions_held::Waits::Permission);
+                row.waits_for = chord_link::wait_line::WaitLine::of(&q.question.line);
+            }
+        }
+        drop(questions);
         self.sessions_held.with_marks(rows)
     }
 
@@ -5809,6 +5863,7 @@ impl Core {
                 use crate::sessions_held::Changes;
                 let old = self.phone_rows(before);
                 let new = self.phone_rows(now);
+                self.list_projects_of(&new);
                 if matches!(
                     (&old, &new),
                     (std::borrow::Cow::Borrowed(_), std::borrow::Cow::Borrowed(_))
@@ -7877,6 +7932,8 @@ pub(crate) mod tests {
             judging: Arc::clone(&judging),
         }));
         Core {
+            phone_choices: Mutex::default(),
+            questions: Arc::default(),
             reviewer_keys: crate::reviewer::services::Keys::new(None),
             clones: Default::default(),
             clone_keys: Default::default(),

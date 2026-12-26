@@ -1,3 +1,4 @@
+import { listMachines } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import type { SessionHereRow } from "../../src/lib/core";
@@ -42,7 +43,6 @@ const tide = {
   workAt: NOW - 12 * 60_000,
   worktree: null,
   notes: { brief: null, notes: [], items: [] },
-  copy: { head: "h-1", at: NOW - 12 * 60_000 },
 };
 const berth = { ...tide, token: "t-berth", title: "Search by berth", machineId: "m-willow", machine: "Willow" };
 
@@ -108,9 +108,6 @@ const checks = (lines: unknown[] = []) => ({
   unsure: null,
 });
 
-const lastCopy = {
-  state: "here", agent: "claude-code", project: CHORD, cwd: CHORD, session: "copy-tide", configDir: "/tmp/copy", head: "h-1",
-};
 
 type Standing = "online" | "asleep" | "closed";
 
@@ -127,26 +124,25 @@ const relayWith = (state: Standing) => ({
 const set = (page: Page, fields: Record<string, unknown>) =>
   page.evaluate((fields) => Object.assign(window, fields), fields);
 
-const overview = (one: Record<string, unknown>) => ({
+const overview = () => ({
   signedIn: true,
   login: "ada",
   keys: "held",
   sync: { state: "running" },
   lastSynced: Date.now(),
   machineName: "Birch",
-  projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-  elsewhere: [one, berth],
 });
 
-const setOverview = (page: Page, one: Record<string, unknown>) =>
+const setOverview = (page: Page) =>
   page.evaluate(
     (overview) => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview(overview),
-    overview(one),
+    overview(),
   );
 
 async function setup(
   page: Page,
-  { state = "online", one = tide, held = heldSession, fake = {} }: {
+  { state = "online", one = tide, held = heldSession, fake = {}, missing = false }: {
+    missing?: boolean;
     state?: Standing;
     one?: Record<string, unknown>;
     held?: SessionHereRow | null;
@@ -154,7 +150,7 @@ async function setup(
   } = {},
 ) {
   await installFakeCore(page, {
-    open: [CHORD],
+    open: missing ? [] : [CHORD],
     keepIntegrated: true,
     keepWorkspace: true,
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
@@ -167,20 +163,12 @@ async function setup(
   }, {
     relay: relayWith(state),
     held,
-    fake: { __lastCopy: { [tide.token]: lastCopy }, __continueChecks: { [tide.token]: checks() }, __continueOutcome: { [tide.token]: continued }, ...fake },
+    fake: { __continueChecks: { [tide.token]: checks() }, __continueOutcome: { [tide.token]: continued }, ...fake },
   });
   await page.goto("/");
   await expect(page.getByTestId("status-bar")).toBeVisible();
-  await page.evaluate(() => {
-    const at = Date.now() - 720_000;
-    (window as unknown as { __integrated: FakeIntegrated }).__integrated.transcript("copy-tide", [
-      { at, event: { type: "turnStarted", messages: [] } },
-      { at, event: { type: "text", block: "copied", parent: null, text: "Copied.", done: true } },
-    ]);
-  });
-  await setOverview(page, one);
-  const fold = page.getByTestId("elsewhere-fold");
-  if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+  await setOverview(page);
+  await listMachines(page, [one, berth], IDENTITY);
   return rowOf(page);
 }
 
@@ -265,12 +253,12 @@ test("the row's menu moves the session, and keeps what an open one can do", asyn
   const row = await setup(page);
   await row.click({ button: "right" });
   const items = page.getByTestId("session-menu").getByRole("menuitem");
-  await expect(items).toHaveText(["Move here"]);
+  await expect(items).toHaveText(["Mark as unread", "Move here"]);
   await page.keyboard.press("Escape");
 
   await openLive(page);
   await row.click({ button: "right" });
-  await expect(items.first()).toHaveText("Move here");
+  await expect(items.nth(1)).toHaveText("Move here");
   await expect(items.filter({ hasText: "Mark as unread" })).toHaveCount(1);
   await shoot(page, "04-row-menu");
   await page.getByTestId("session-menu-unread").click();
@@ -351,7 +339,7 @@ test("a session going back when this machine signed out starts here once confirm
       const w = window as unknown as { __moveBackAnyway?: string; __setAccountOverview: (o: unknown) => void };
       w.__moveBackAnyway = cannot;
       w.__setAccountOverview(told);
-    }, { cannot, told: { ...overview(tide), ...fields } });
+    }, { cannot, told: { ...overview(), ...fields } });
   await account("otherAccount", { login: "someone-else" });
   await expect(says(page)).toHaveText("It may be back on Juniper. Sign in to the account it moved here in to find out.");
   await shoot(page, "07-anyway-other");
@@ -412,7 +400,7 @@ test("an open session of another machine closes here or stops there, and does ne
 });
 
 test("a move waits for the turn there, can be cancelled, and Move now interrupts it", async ({ page }) => {
-  await setup(page, { one: { ...tide, turn: "running" }, fake: { __waitForMove: true, __movesHere: [movedHere] } });
+  await setup(page, { one: { ...tide, turn: "running" }, fake: { __waitForMove: true, __loseMoveNow: true, __movesHere: [movedHere] } });
   await openLive(page);
   await moveFromTag(page);
   await expect(says(page)).toHaveText("Moves here when this turn ends.");
@@ -428,7 +416,7 @@ test("a move waits for the turn there, can be cancelled, and Move now interrupts
   await page.getByTestId("move-now").click();
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
   const holds = (await named(page, "sessionHold")).map(([, , request]) => request as { now?: boolean });
-  expect(holds.some((request) => request.now === true)).toBe(true);
+  expect(holds.filter((request) => request.now)).toHaveLength(2);
 });
 
 const leftOut = {
@@ -438,7 +426,7 @@ const leftOut = {
 };
 
 test("a file left behind is asked about, and Move without goes on", async ({ page }) => {
-  await setup(page, { fake: { __lastCopy: { [tide.token]: lastCopy }, __continueChecks: { [tide.token]: checks([leftOut]) } } });
+  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([leftOut]) } } });
   await openLive(page);
   await moveFromTag(page);
   await expect(line(page)).toHaveAttribute("data-phase", "asking");
@@ -457,7 +445,7 @@ test("a file left behind is asked about, and Move without goes on", async ({ pag
 
 test("an account missing here offers to sign in or to use another", async ({ page }) => {
   const line10 = { kind: "noAccount", id: "account", level: "refuse", account: "Harbour", text: "The account Harbour is not on this machine." };
-  await setup(page, { fake: { __lastCopy: { [tide.token]: lastCopy }, __continueChecks: { [tide.token]: checks([line10]) } } });
+  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([line10]) } } });
   await openLive(page);
   await moveFromTag(page);
   await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on this machine.");
@@ -484,28 +472,20 @@ test("a move that fails says where the session is, and it can be tried again", a
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
 });
 
-test("a session of a sleeping machine says so on one line, and moves from the account's copy", async ({ page }) => {
+test("a session of a sleeping machine says so on one line, and stays there", async ({ page }) => {
   const row = await setup(page, { state: "asleep" });
   await row.click();
-  await expect(says(page)).toHaveText(/^Juniper is asleep, and this is its copy from .+\.$/);
-  await page.getByTestId("move-here").click();
-  await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
+  await expect(page.getByText("Juniper is asleep.", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("move-here")).toHaveCount(0);
   expect(await named(page, "sessionHold")).toHaveLength(0);
 });
 
-test("a session cut off mid-turn says how far the copy goes", async ({ page }) => {
-  const row = await setup(page, { state: "asleep", one: { ...tide, turn: "cutOff" } });
-  await row.click();
-  await expect(says(page)).toHaveText(/^Juniper fell asleep during a turn, so this goes on from .+\.$/);
-});
-
-test("a machine whose Chord cannot hold a session still lets it move", async ({ page }) => {
-  await setup(page, { fake: { __holdLegacy: true, __movesHere: [movedHere] } });
+test("a machine whose Chord cannot hold a session keeps it", async ({ page }) => {
+  await setup(page, { fake: { __holdLegacy: true } });
   await openLive(page);
   await moveFromTag(page);
-  await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
-  const [, choice] = (await named(page, "continue"))[0] as [string, Record<string, unknown>];
-  expect(choice).not.toHaveProperty("claim");
+  await expect(line(page)).toHaveAttribute("data-phase", "failed");
+  expect(await named(page, "continue")).toHaveLength(0);
 });
 
 test("moving from the row leaves what is in front alone but for its own line", async ({ page }) => {
@@ -556,7 +536,7 @@ const unsure = {
 test("a move the account has not answered goes on asking by itself, also after a restart", async ({ page }) => {
   await page.clock.install();
   await setup(page, {
-    state: "asleep",
+    state: "online",
     fake: {
       __continueOutcome: { [tide.token]: unsure },
       __continueWaitingRun: { [tide.token]: { project: CHORD, title: tide.title, harness: "claude-code", machineId: "m-juniper", machine: "Juniper" } },
@@ -587,4 +567,24 @@ test("a cancel before the core began stops the move, and nothing runs", async ({
   await expect(line(page)).toHaveCount(0);
   await expect(composer(page)).toBeEditable();
   expect(await named(page, "continue")).toHaveLength(0);
+});
+
+test("Move here clones the missing checkout before holding the source", async ({page}) => {
+  const project = "/home/user/chord";
+  await setup(page, { missing: true, fake: {
+    __continueChecks: { [tide.token]: { ...checks(), project } },
+    __continueOutcome: { [tide.token]: { ...continued, project, folder: project } },
+  } });
+  await openLive(page);
+  await page.getByTestId("elsewhere-machine").filter({visible:true}).click();
+  await expect(page.getByTestId("machine-move-here")).toContainText("Clones chord here first");
+  await page.getByTestId("machine-move-here").click();
+  await expect(says(page)).toContainText("Cloning chord");
+  expect(await named(page, "sessionHold")).toHaveLength(0);
+  await page.evaluate(() => {
+    const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
+    (window as unknown as {__clone(job: unknown): void}).__clone({ ...job, state: "complete" });
+  });
+  await expect(page.getByTestId("moved-here").filter({visible: true})).toBeVisible();
+  expect((await named(page, "continue"))[0][1]).toMatchObject({ folders: expect.arrayContaining([project]) });
 });

@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     account_api::fake::{clock::FakeClock, machine::id, BASE},
-    account_crypto::envelope::seal_notification,
     account_phone::tests::rotate,
     account_records::tests::Bench,
 };
@@ -28,7 +27,7 @@ fn event_with(b: &Bench, n: u8, change: impl FnOnce(&mut NotificationContent)) -
         version: 1,
         kind: NotificationKind::Question,
         host: id(2),
-        project: b.put_project(1, 1, "github.com/a/private", true),
+        project: b.ids().notification_project("/private"),
         session: "private session".into(),
         conversation: None,
         turn: None,
@@ -39,11 +38,16 @@ fn event_with(b: &Bench, n: u8, change: impl FnOnce(&mut NotificationContent)) -
         expires: now + 3600,
     };
     change(&mut content);
-    let sealed = seal_notification(
+    let sealed = crate::account_crypto::envelope::seal_named(
         b.desk.world.record().epoch_keys().unwrap(),
         &id(1),
         &id(n),
-        &content,
+        &crate::account_crypto::envelope::NamedNotification {
+            body: content,
+            project_name: Some("private".into()),
+            harness: Some("codex".into()),
+            presentation: None,
+        },
     )
     .unwrap();
     let event = Notification {
@@ -130,6 +134,27 @@ fn newer_epochs_are_taken_up_and_removal_wipes_the_cache() {
 }
 
 #[test]
+fn folder_mutes_use_the_sending_hosts_id_and_path_without_account_projects() {
+    let b = Bench::new();
+    let row = (
+        id(2).to_string(),
+        "/private".to_string(),
+        "private".to_string(),
+    );
+    let rows = folders(
+        &b.client,
+        [row.clone(), row.clone(), (id(4).to_string(), row.1, row.2)].into_iter(),
+    )
+    .unwrap();
+    let list = rows.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_ne!(list[0]["host"], list[1]["host"]);
+    assert!(list
+        .iter()
+        .all(|p| p["ids"][0] == b.ids().notification_project("/private")));
+}
+
+#[test]
 fn service_and_phone_must_opt_in_and_mutes_precede_delivery() {
     let b = Bench::new();
     event(&b, 3);
@@ -142,7 +167,7 @@ fn service_and_phone_must_opt_in_and_mutes_precede_delivery() {
     for (i, p) in [
         json!({"on":true,"question":false}),
         json!({"on":true,"machines":[id(2)]}),
-        json!({"on":true,"projects":{(id(2).to_string()):[b.put_project(1,1,"github.com/a/private",true)]}}),
+        json!({"on":true,"projects":{(id(2).to_string()):[b.ids().notification_project("/private")]}}),
     ]
     .into_iter()
     .enumerate()
@@ -169,39 +194,6 @@ fn unknown_epoch_and_offline_fallback_respect_choices() {
         assert_eq!(offline.show.is_some(), n == 5);
         b.desk.server.state().offline = false;
     }
-}
-
-#[test]
-fn muted_project_keeps_its_identity_across_rotation() {
-    let b = ready();
-    let old = b.put_project(1, 1, "github.com/a/p", true);
-    b.reader.refresh().unwrap();
-    rotate(&b.desk, &[]);
-    let new = b.put_project(1, 2, "github.com/a/p", true);
-    assert_ne!(old, new);
-    choices(
-        &b,
-        json!({"on":true,"projects":{(id(2).to_string()):[old]}}),
-    );
-    let mut e = event(&b, 6);
-    let held = b.desk.world.record();
-    let keys = held.epoch_keys().unwrap();
-    let mut body = open_notification(
-        keys,
-        &id(1),
-        &e.id,
-        &e.host,
-        e.sealed.as_ref().unwrap().as_slice(),
-    )
-    .unwrap();
-    body.project = new;
-    e.sealed = Some(Bytes(
-        seal_notification(keys, &id(1), &e.id, &body).unwrap(),
-    ));
-    b.desk.server.state().events.insert(e.id, e);
-    assert!(receive(&b.client, Some(id(6))).cancel.contains(&id(6)));
-    event(&b, 7);
-    assert!(receive(&b.client, Some(id(7))).show.is_some());
 }
 
 #[test]
@@ -368,15 +360,13 @@ fn a_child_permission_opens_and_is_silenced_only_in_the_child() {
     let tap = destination(&b.client, id(21));
     assert_eq!(tap["token"], "private session");
     assert_eq!(tap["request"], "request");
-    b.put_project(2, 2, "github.com/a/private", false);
-    assert_eq!(destination(&b.client, id(21)), "expired");
 }
 
 #[test]
 fn local_filters_are_sealed_and_do_not_cross_machines() {
     let b = ready();
     let e = event(&b, 23);
-    let project = b.put_project(1, 1, "github.com/a/private", true);
+    let project = b.ids().notification_project("/private");
     choices(
         &b,
         json!({"on":true,"projects":{(id(3).to_string()):[project,"private alias"]}}),
@@ -441,6 +431,7 @@ fn edits_apply_offline_then_merge_on_the_host_without_replacing_unknown_fields()
     assert_eq!(body.fields["question"].value, false);
     assert_eq!(body.fields["text"].value, false);
     assert_eq!(body.fields["extension"].value, 4);
+    assert_eq!(body.fields[crate::protocol::CONDUCT_QUESTIONS].value, true);
     choices(&b, json!({"on":true,"question":false,"permission":false}));
     maintain(&b.client, true, || None).unwrap();
     let (_, new) = registration::remote(&api, &held, device).unwrap();
@@ -619,9 +610,8 @@ fn a_message_that_was_not_sent_is_heard_again_where_it_could_not_be_written_down
 #[test]
 fn a_notice_of_a_message_follows_the_choices_of_its_machine_and_project() {
     let b = ready();
-    let project = b.put_project(1, 1, "github.com/a/private", true);
-    let other = b.put_project(2, 1, "github.com/a/other", true);
-    b.put_session("muted", 2, &project, 1);
+    let project = b.ids().notification_project("/private");
+    let other = b.ids().notification_project("/other");
     b.reader.refresh().unwrap();
     let host = id(2).to_string();
     let off = |id: &str| json!({"on":true,"projects":{(host.clone()):[id]}});
@@ -634,20 +624,21 @@ fn a_notice_of_a_message_follows_the_choices_of_its_machine_and_project() {
         (json!({"on":true,"machines":[host]}), "muted", false),
         (off(&project), "muted", false),
         (off(&other), "muted", true),
-        // Its project may be the one that is off.
-        (off(&other), "deleted", false),
+        (off(&other), "deleted", true),
+        (off(&b.ids().id("project", "old")), "muted", true),
         (json!({"on":true}), "deleted", true),
         (json!({"on":false}), "muted", false),
     ] {
         choices(&b, fields.clone());
-        let says = Sessions::read(&b.client).unwrap().of(&id(2), token);
+        let row = json!({"project":"/private","projectName":"private","harness":"codex"});
+        let says = Sessions::read(&b.client)
+            .unwrap()
+            .of(&id(2), (token == "muted").then_some(&row));
+        if told && token == "muted" {
+            assert_eq!(says.as_ref().unwrap()["project"], "private");
+        }
         assert_eq!(says.is_some(), told, "{fields} {token}");
     }
-    // A session of the same token on another machine is another one.
-    choices(&b, json!({"on":true}));
-    let sessions = Sessions::read(&b.client).unwrap();
-    assert!(sessions.of(&id(2), "muted").unwrap()["project"].is_string());
-    assert!(sessions.of(&id(3), "muted").unwrap()["project"].is_null());
 }
 
 #[test]
@@ -663,8 +654,8 @@ fn the_devices_are_read_once_for_all_notices() {
     };
     let before = listed();
     let sessions = Sessions::read(&b.client).unwrap();
-    for token in ["one", "two", "three"] {
-        assert!(sessions.of(&id(2), token).is_some());
+    for _token in ["one", "two", "three"] {
+        assert!(sessions.of(&id(2), None).is_some());
     }
     assert_eq!(listed(), before + 1);
 }
@@ -795,4 +786,85 @@ fn apple_retry_keeps_known_mutes_and_the_visible_request_silent() {
     assert!(delivery.show.is_none());
     choices(&b, json!({"on":true,"question":false}));
     assert!(apple_delivery(&b.client, Some(e.id), false).show.is_none());
+}
+
+#[test]
+fn hiding_details_keeps_the_verified_presentation_destination() {
+    use crate::account_crypto::envelope::{seal_named, NamedNotification};
+    for text in [false, true] {
+        let b = ready();
+        choices(&b, json!({"on": true, "text": text}));
+        let mut event = event_with(&b, 17, |c| c.text = Some("Which layout?".into()));
+        let held = b.desk.world.record();
+        let keys = held.epoch_keys().unwrap();
+        let content = open_notification(
+            keys,
+            &id(1),
+            &event.id,
+            &event.host,
+            event.sealed.as_ref().unwrap().as_slice(),
+        )
+        .unwrap();
+        let presentation = json!({"id":"two","about":"2 mockups"});
+        let notice = NamedNotification {
+            body: content,
+            project_name: Some("private".into()),
+            harness: Some("codex".into()),
+            presentation: Some(presentation.clone()),
+        };
+        // A phone reading only the original fields can still open the conversation.
+        let original: NotificationContent =
+            serde_json::from_slice(&serde_json::to_vec(&notice).unwrap()).unwrap();
+        assert_eq!(original, notice.body);
+        let sealed = seal_named(keys, &id(1), &event.id, &notice).unwrap();
+        assert_eq!(
+            open_notification(keys, &id(1), &event.id, &event.host, &sealed).unwrap(),
+            notice.body
+        );
+        event.sealed = Some(Bytes(sealed));
+        b.desk.server.state().events.insert(event.id, event.clone());
+        let details = receive(&b.client, Some(event.id)).details.unwrap();
+        assert_eq!(details["project"].as_str(), text.then_some("private"));
+        assert_eq!(details["harness"], "codex");
+        assert_eq!(details["about"].as_str(), text.then_some("2 mockups"));
+        assert_eq!(details["text"].as_str(), text.then_some("Which layout?"));
+        assert_eq!(
+            destination(&b.client, event.id)["presentation"],
+            presentation
+        );
+    }
+}
+
+#[test]
+fn a_hidden_finished_alert_omits_session_and_location() {
+    let b = ready();
+    choices(&b, json!({"on": true, "text": false}));
+    let event = event_with(&b, 17, |c| {
+        c.kind = NotificationKind::Finished;
+        c.request = None;
+    });
+    let details = receive(&b.client, Some(event.id)).details.unwrap();
+    for field in ["title", "project", "name", "about", "text"] {
+        assert!(details[field].is_null(), "{field}");
+    }
+}
+
+#[test]
+fn sealed_names_reach_both_notice_and_destination() {
+    let b = ready();
+    let e = event(&b, 8);
+    let out = receive(&b.client, Some(e.id));
+    for one in [out.details.unwrap(), out.destination.unwrap()] {
+        assert_eq!(one["project"], "private");
+        assert_eq!(one["harness"], "codex");
+    }
+    let old = b.ids().id("project", "old");
+    choices(
+        &b,
+        json!({"on":true,"projects":{(id(2).to_string()):[old]}}),
+    );
+    assert_eq!(
+        settings(&b.client, None).unwrap()["choices"]["projects"],
+        json!({})
+    );
 }

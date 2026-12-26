@@ -28,7 +28,7 @@
   import Page from "./pages/Page.svelte";
   import Scan from "./pages/Scan.svelte";
   import Notifications from "./pages/Notifications.svelte";
-  import { followNotices } from "./notifications.svelte";
+  import { followNotices, notice } from "./notifications.svelte";
   import Settings from "./pages/Settings.svelte";
   import Sessions from "./pages/Sessions.svelte";
   import Stuck from "./pages/Stuck.svelte";
@@ -114,7 +114,7 @@
       return untrack(() => followOutgoing(phone(), () => following.list));
     }
   });
-  $effect(()=>{
+  $effect.pre(()=>{
     if(!sample && open && paired.state==="paired" && follows && !asking)return untrack(()=>followNotices(phone()));
   });
   const top = $derived(current());
@@ -140,7 +140,7 @@
   <Strip leave={endDemo} />
 {/if}
 
-{#if open && asking}
+{#if open && (asking || notice.resolving)}
   <Page testid="starting">{outgoing.error ?? ""}</Page>
 {:else if open && paired.state === "joined"}
   <CheckDigits digits={paired.digits} desktop={paired.desktop} name={paired.phone} trouble={paired.trouble} />

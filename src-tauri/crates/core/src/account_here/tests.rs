@@ -481,9 +481,8 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
             "newKeysWanted": null, "keyUnshown": false, "joining": null,
             "pairingBlockedUntil": null, "requests": [], "answers": [],
             "phone": null,
-            "waiting": [], "met": [], "kept": [], "offeredPlugins": [], "projects": [], "elsewhere": [], "movedAway": [],
-            "storage": null,
-            "switches": {"look": true, "agentsAndPreferences": true, "sessions": true},
+            "waiting": [], "met": [], "kept": [], "offeredPlugins": [], "movedAway": [],
+            "switches": {"look": true, "agentsAndPreferences": true},
             "signedOutEverywhere": null, "pages": "https://chord.elva.land/",
             "machinesRead": 0
         })
@@ -902,26 +901,8 @@ fn a_switch_turned_off_shows_and_a_change_waiting_that_went_answers_the_overview
         Switches {
             look: false,
             agents_and_preferences: true,
-            sessions: true,
         }
     );
-    let project_id =
-        crate::project::ProjectIdentity::new("github.com/elva-labs/chord", None).unwrap();
-    let overview = world
-        .here
-        .set_project_sync(&project_id, "chord", true)
-        .unwrap();
-    assert_eq!(overview.projects.len(), 1);
-    assert_eq!(overview.projects[0].identity, project_id);
-    assert_eq!(overview.projects[0].display, "github.com/elva-labs/chord");
-    assert_eq!(overview.projects[0].name, "chord");
-    assert!(overview.projects[0].sync);
-    let overview = world
-        .here
-        .set_project_sync(&project_id, "chord", false)
-        .unwrap();
-    assert_eq!(overview.projects.len(), 1);
-    assert!(!overview.projects[0].sync);
     let after = world.here.decline("agent", "gone", "digest").unwrap();
     assert!(after.waiting.is_empty());
     let after = world.here.approve("agent", "gone", "digest").unwrap();
@@ -1575,6 +1556,7 @@ fn a_sign_out_everywhere_from_another_machine_is_said_as_such() {
         Some(EverywhereBy::AnotherMachine)
     );
     assert!(overview.sign_in_ran_out);
+    assert_eq!(world.here.signed_in_id(), None);
 }
 
 #[test]
@@ -1702,6 +1684,28 @@ fn the_access_token_is_renewed_before_signing_out_everywhere() {
 }
 
 #[test]
+fn an_offline_refresh_keeps_the_session_until_the_issuer_refuses_it() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    let client = world.here.sign_in_client().unwrap();
+    let (wake, changed) = std::sync::mpsc::channel();
+    client.store().on_session_change(move || {
+        let _ = wake.send(());
+    });
+    token_ran_out(&world);
+    world.offline(true);
+    assert!(client.access_token().is_err());
+    assert_eq!(world.here.signed_in_id(), Some(id(1)));
+    assert!(changed.try_recv().is_err());
+    world.server.state().issuer.refuse_refresh = true;
+    world.offline(false);
+    assert!(client.access_token().is_err());
+    assert!(changed.try_recv().is_ok());
+    assert_eq!(world.here.signed_in_id(), None);
+}
+
+#[test]
 fn a_refresh_refused_before_asking_signs_nobody_out() {
     let world = World::new(true);
     world.register(2);
@@ -1714,6 +1718,7 @@ fn a_refresh_refused_before_asking_signs_nobody_out() {
     assert_eq!(called_at(&world, "account/sign-out-everywhere"), None);
     assert!(!world.server.state().signed_out);
     assert_eq!(world.here.overview().signed_out_everywhere, None);
+    assert_eq!(world.here.signed_in_id(), None);
 }
 
 #[test]
@@ -2154,6 +2159,7 @@ fn a_removal_another_call_heard_first_is_said_as_such() {
             error: Some("this machine was removed from the account".into()),
         }
     );
+    assert_eq!(world.here.signed_in_id(), None);
 }
 
 #[test]

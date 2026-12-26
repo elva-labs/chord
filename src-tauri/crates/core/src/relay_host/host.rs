@@ -55,6 +55,7 @@ const UPDATE_WAIT: Duration = Duration::from_secs(300);
 enum Purpose {
     Pending(Instant),
     Client,
+    Watch,
     Auxiliary(Instant),
 }
 
@@ -72,6 +73,8 @@ impl Purpose {
                 .is_some_and(|p| p.len() == 1 && p.contains_key("protocol"))
         {
             Self::Auxiliary(until)
+        } else if params["watchHeld"] == true {
+            Self::Watch
         } else if params["update"] == true {
             Self::Auxiliary(until + UPDATE_WAIT)
         } else {
@@ -82,7 +85,7 @@ impl Purpose {
     fn deadline(&self) -> Option<Instant> {
         match self {
             Self::Pending(until) | Self::Auxiliary(until) => Some(*until),
-            Self::Client => None,
+            Self::Client | Self::Watch => None,
         }
     }
 
@@ -174,10 +177,17 @@ impl Host {
         self.me.aspks = aspks;
     }
 
-    /// The devices with a session open here, with how many each has.
+    pub fn session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// Wait for the first line so a watcher never appears as attached.
     pub fn attached(&self) -> Vec<(Id, usize)> {
         let mut counts: HashMap<Id, usize> = HashMap::new();
         for held in self.sessions.values() {
+            if matches!(held.purpose, Purpose::Pending(_) | Purpose::Watch) {
+                continue;
+            }
             *counts.entry(held.peer).or_default() += 1;
         }
         let mut attached: Vec<_> = counts.into_iter().collect();
@@ -470,7 +480,7 @@ impl Host {
     }
 
     fn here_frame(&self, unix: u64, ask: bool) -> Vec<u8> {
-        let mut flags = here_flags::OPENABLE;
+        let mut flags = here_flags::OPENABLE | chord_link::protocol::WATCH_HERE;
         if ask {
             flags |= here_flags::ANSWER;
         }
@@ -589,13 +599,18 @@ impl Host {
         }]
     }
 
-    fn replace_client(&mut self, from: Id, current: Id) -> Vec<Out> {
+    fn replace_client(&mut self, from: Id, current: Id, watch: bool) -> Vec<Out> {
         let previous: Vec<_> = self
             .sessions
             .iter()
             .filter_map(|(&id, held)| {
-                (id != current && held.peer == from && matches!(held.purpose, Purpose::Client))
-                    .then_some(id)
+                (id != current
+                    && held.peer == from
+                    && matches!(
+                        (&held.purpose, watch),
+                        (Purpose::Client, false) | (Purpose::Watch, true)
+                    ))
+                .then_some(id)
             })
             .collect();
         let mut out = Vec::new();
@@ -664,8 +679,9 @@ impl Host {
         if let Some(first) = lines.first() {
             if matches!(held.purpose, Purpose::Pending(_)) {
                 held.purpose = Purpose::first_line(first, now);
-                if matches!(held.purpose, Purpose::Client) {
-                    out.extend(self.replace_client(from, header.session));
+                if matches!(held.purpose, Purpose::Client | Purpose::Watch) {
+                    let watch = matches!(held.purpose, Purpose::Watch);
+                    out.extend(self.replace_client(from, header.session, watch));
                 }
             }
             out.push(Out::Lines {

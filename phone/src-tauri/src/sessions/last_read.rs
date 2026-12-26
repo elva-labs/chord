@@ -13,9 +13,7 @@ struct Kept {
     seen: HashMap<String, u64>,
     #[serde(default)]
     machines: HashMap<String, SavedMachine>,
-    #[serde(default)]
-    project_records: HashMap<String, HashMap<String, String>>,
-    /// Only the tokens are needed to recognise chats in older records.
+    /// Only the tokens are needed to recognise chats in saved rows.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     chats: HashMap<String, HashSet<String>>,
 }
@@ -33,8 +31,6 @@ pub struct LastRead {
     checkpoint: u64,
     authorized: Option<HashSet<String>>,
     dirty: bool,
-    project_sessions: Vec<(String, String, String)>,
-    synced_projects: HashSet<String>,
 }
 
 fn take_chats(rows: &mut Vec<SessionView>) -> HashSet<String> {
@@ -70,45 +66,6 @@ impl LastRead {
             checkpoint: 0,
             authorized: None,
             dirty,
-            project_sessions: Vec::new(),
-            synced_projects: HashSet::new(),
-        }
-    }
-
-    pub fn project_sessions(
-        &mut self,
-        sessions: Vec<(String, String, String)>,
-        projects: Vec<String>,
-    ) {
-        self.synced_projects = projects.into_iter().collect();
-        for folders in self.kept.project_records.values_mut() {
-            let before = folders.len();
-            folders.retain(|_, record| self.synced_projects.contains(record));
-            self.dirty |= folders.len() != before;
-        }
-        self.project_sessions = sessions;
-        self.learn_projects();
-    }
-
-    fn learn_projects(&mut self) {
-        for (device, token, record) in &self.project_sessions {
-            if !self.synced_projects.contains(record) {
-                continue;
-            }
-            if let Some(row) = self
-                .kept
-                .rows
-                .get(device)
-                .and_then(|rows| rows.iter().find(|r| r.token == *token))
-            {
-                let previous = self
-                    .kept
-                    .project_records
-                    .entry(device.clone())
-                    .or_default()
-                    .insert(row.project.clone(), record.clone());
-                self.dirty |= previous.as_ref() != Some(record);
-            }
         }
     }
 
@@ -118,14 +75,8 @@ impl LastRead {
         };
         let allowed: HashSet<_> = devices.into_iter().collect();
         let count = self.kept.rows.len() + self.kept.seen.len() + self.kept.machines.len();
-        self.dirty |= self
-            .kept
-            .project_records
-            .keys()
-            .any(|d| !allowed.contains(d));
         self.dirty |= self.kept.chats.keys().any(|d| !allowed.contains(d));
         self.kept.chats.retain(|d, _| allowed.contains(d));
-        self.kept.project_records.retain(|d, _| allowed.contains(d));
         self.kept.machines.retain(|d, _| allowed.contains(d));
         self.kept.rows.retain(|d, _| allowed.contains(d));
         self.kept.seen.retain(|d, _| allowed.contains(d));
@@ -176,7 +127,7 @@ impl LastRead {
                     state: "offline",
                     notifications: None,
                     removed: Vec::new(),
-                    follows: Follows::Synced,
+                    follows: Follows::Away,
                     last_seen: self.kept.seen.get(device).copied().unwrap_or(0),
                 });
             }
@@ -191,11 +142,26 @@ impl LastRead {
         self.online = online;
         // An absent machine may still be being discovered. Only an authoritative
         // live listing removes rows that were last read.
+        let listing: HashSet<_> = list
+            .machines
+            .iter()
+            .filter(|m| m.follows == Follows::Held)
+            .map(|m| m.device.as_str())
+            .collect();
+        let live: HashSet<_> = list
+            .sessions
+            .iter()
+            .filter(|row| row.held && listing.contains(row.machine.as_str()))
+            .map(|row| row.token.clone())
+            .collect();
+        for rows in self.kept.rows.values_mut() {
+            rows.retain(|row| !live.contains(&row.token));
+        }
+        let mut saved = HashMap::<String, usize>::new();
         for machine in &mut list.machines {
             if machine.state == "closed" {
                 self.dirty |= self.kept.chats.remove(&machine.device).is_some();
                 self.dirty |= self.kept.rows.remove(&machine.device).is_some();
-                self.dirty |= self.kept.project_records.remove(&machine.device).is_some();
             }
             if let Some(saved) = self.kept.machines.get(&machine.device) {
                 if machine.name.as_ref().is_none_or(|name| name.is_empty()) {
@@ -235,93 +201,37 @@ impl LastRead {
                     self.dirty |= known.len() != before;
                 }
                 self.kept.rows.insert(machine.device.clone(), rows);
-            } else if matches!(machine.state, "offline" | "asleep" | "looking")
-                || (machine.state == "online" && machine.follows == Follows::Connecting)
+            } else if matches!(
+                machine.state,
+                "offline" | "asleep" | "looking" | "update" | "app_update"
+            ) || (machine.state == "online" && machine.follows == Follows::Connecting)
             {
                 let Some(rows) = self.kept.rows.get(&machine.device) else {
                     continue;
                 };
-                // A held row knows when a project session stands on its own.
-                // The shared record can still name its private chat starter.
-                let roots: HashSet<_> = rows
-                    .iter()
-                    .filter(|row| row.starter.is_none())
-                    .map(|row| &row.token)
-                    .collect();
-                // Nor does the record say what was under Earlier or
-                // Inactive. A turn since then took the session out again.
-                let known: HashMap<_, _> = rows.iter().map(|row| (&row.token, row)).collect();
-                for row in &mut list.sessions {
-                    if row.machine == machine.device {
-                        if roots.contains(&row.token) {
-                            row.starter = None;
-                        }
-                        if let Some(known) = known
-                            .get(&row.token)
-                            .filter(|known| row.last_turn <= known.last_turn)
-                        {
-                            row.earlier = known.earlier;
-                            row.inactive = known.inactive;
-                        }
-                    }
-                }
-                let synced: Vec<_> = list
-                    .sessions
-                    .iter()
-                    .filter(|s| s.machine == machine.device && s.project.starts_with('#'))
-                    .collect();
-                let covered: HashSet<_> = rows
-                    .iter()
-                    .filter(|r| synced.iter().any(|s| s.token == r.token))
-                    .map(|r| r.project.clone())
-                    .collect();
-                // Keep the same fold when a held folder gives way to
-                // its synced record. Several checkouts can share an id.
-                if let Some(records) = self.kept.project_records.get(&machine.device) {
-                    let mut folders = HashMap::new();
-                    for (path, id) in records {
-                        if super::recovery::chat_folder(path) {
-                            continue;
-                        }
-                        folders
-                            .entry(id.as_str())
-                            .and_modify(|folder| *folder = None)
-                            .or_insert(Some(path));
-                    }
-                    for row in list
-                        .sessions
-                        .iter_mut()
-                        .filter(|row| row.machine == machine.device)
-                    {
-                        if let Some(Some(folder)) =
-                            row.project.strip_prefix('#').and_then(|id| folders.get(id))
-                        {
-                            row.project.clone_from(folder);
-                        }
-                    }
-                }
                 for row in rows {
-                    if covered.contains(&row.project)
-                        || self
-                            .kept
-                            .project_records
-                            .get(&machine.device)
-                            .is_some_and(|p| p.contains_key(&row.project))
-                    {
+                    if let Some(&index) = saved.get(&row.token) {
+                        let known = &list.sessions[index];
+                        let rank = |r: &SessionView| {
+                            (
+                                r.last_turn.or(r.started),
+                                self.kept.seen.get(&r.machine).copied(),
+                                r.machine.clone(),
+                            )
+                        };
+                        if rank(row) > rank(known) {
+                            list.sessions[index] = as_last_read(row.clone());
+                        }
                         continue;
                     }
-                    if list
-                        .sessions
-                        .iter()
-                        .any(|known| known.machine == row.machine && known.token == row.token)
-                    {
+                    if list.sessions.iter().any(|known| known.token == row.token) {
                         continue;
                     }
+                    saved.insert(row.token.clone(), list.sessions.len());
                     list.sessions.push(as_last_read(row.clone()));
                 }
             }
         }
-        self.learn_projects();
         let after = serde_json::to_value(&self.kept).ok();
         if self.dirty
             || serde_json::to_value((&self.kept.rows, &self.kept.machines)).ok() != before
@@ -341,6 +251,7 @@ impl LastRead {
 
 fn as_last_read(mut row: SessionView) -> SessionView {
     row.unread = false;
+    row.conduct.clear();
     row.held = false;
     row.live = false;
     row.running = None;
@@ -361,124 +272,6 @@ mod tests {
     use chord_link::scratch::Scratch;
 
     #[test]
-    fn a_project_that_stops_syncing_restores_its_last_live_rows_offline() {
-        let folder = Scratch::new("unsynced-offline");
-        let cache = cache(&folder, 1);
-        let mut saved = LastRead::new(cache.clone());
-        let mut list = live();
-        saved.project_sessions(
-            vec![(
-                list.machines[0].device.clone(),
-                list.sessions[0].token.clone(),
-                "record".into(),
-            )],
-            vec!["record".into()],
-        );
-        saved.apply_at(&mut list, 1000);
-        saved.project_sessions(vec![], vec![]);
-        saved.apply_at(&mut list, 1001);
-        list.sessions.clear();
-        list.machines[0].state = "offline";
-        list.machines[0].follows = Follows::Synced;
-        saved.apply_at(&mut list, 1002);
-        assert_eq!(list.sessions.len(), 1);
-        flush(&cache);
-    }
-
-    #[test]
-    fn deleted_last_synced_session_stays_deleted_after_restart() {
-        let folder = Scratch::new("last-synced-deleted");
-        let cache = cache(&folder, 1);
-        let mut saved = LastRead::new(cache.clone());
-        let mut list = live();
-        saved.project_sessions(
-            vec![(
-                list.machines[0].device.clone(),
-                list.sessions[0].token.clone(),
-                "record".into(),
-            )],
-            vec!["record".into()],
-        );
-        saved.apply_at(&mut list, 1000);
-        flush(&cache);
-        let mut reopened = LastRead::new(cache.clone());
-        reopened.project_sessions(vec![], vec!["record".into()]);
-        list.sessions.clear();
-        list.machines[0].state = "offline";
-        list.machines[0].follows = Follows::Synced;
-        reopened.apply_at(&mut list, 1001);
-        assert!(list.sessions.is_empty());
-        flush(&cache);
-    }
-
-    #[test]
-    fn offline_folds_keep_the_known_folder_of_a_synced_record() {
-        let folder = Scratch::new("synced-fold");
-        let cache = cache(&folder, 1);
-        let mut saved = LastRead::new(cache.clone());
-        let mut list = live();
-        let held = list.sessions[0].clone();
-        saved.project_sessions(
-            vec![(held.machine.clone(), held.token.clone(), "record".into())],
-            vec!["record".into()],
-        );
-        saved.apply_at(&mut list, 1000);
-        list.machines[0].state = "offline";
-        list.machines[0].follows = Follows::Synced;
-        list.sessions[0].project = "#record".into();
-        list.sessions[0].starter = Some("closed-chat".into());
-        list.sessions[0].held = false;
-        saved.apply_at(&mut list, 1001);
-        assert_eq!(list.sessions.len(), 1);
-        assert_eq!(list.sessions[0].project, held.project);
-        assert!(list.sessions[0].starter.is_none());
-        flush(&cache);
-    }
-
-    #[test]
-    fn a_synced_row_stays_in_earlier_and_inactive_offline_until_a_later_turn() {
-        let folder = Scratch::new("synced-earlier");
-        let cache = cache(&folder, 1);
-        let mut saved = LastRead::new(cache.clone());
-        let mut list = live();
-        list.sessions[0].earlier = true;
-        list.sessions[0].inactive = Some(true);
-        list.sessions[0].last_turn = Some(5);
-        saved.apply_at(&mut list, 1000);
-        list.machines[0].state = "offline";
-        list.machines[0].follows = Follows::Synced;
-        list.sessions[0].project = "#record".into();
-        list.sessions[0].held = false;
-        for (turn, earlier) in [(5, true), (6, false)] {
-            list.sessions[0].earlier = false;
-            list.sessions[0].inactive = None;
-            list.sessions[0].last_turn = Some(turn);
-            saved.apply_at(&mut list, 1001);
-            assert_eq!(list.sessions[0].earlier, earlier);
-            assert_eq!(list.sessions[0].inactive, earlier.then_some(true));
-        }
-        flush(&cache);
-    }
-
-    #[test]
-    fn same_named_unsynced_folder_is_not_hidden() {
-        let folder = Scratch::new("same-name");
-        let cache = cache(&folder, 1);
-        let mut saved = LastRead::new(cache.clone());
-        let mut list = live();
-        saved.apply_at(&mut list, 1000);
-        let mut synced = list.sessions[0].clone();
-        synced.token = "other".into();
-        synced.project = "#record".into();
-        list.sessions = vec![synced];
-        list.machines[0].state = "offline";
-        list.machines[0].follows = Follows::Synced;
-        saved.apply_at(&mut list, 1001);
-        assert_eq!(list.sessions.len(), 2);
-        flush(&cache);
-    }
-
-    #[test]
     fn closed_then_restart_then_offline_cannot_restore_private_rows() {
         let folder = Scratch::new("closed-restart");
         let cache = cache(&folder, 1);
@@ -486,7 +279,7 @@ mod tests {
         let mut list = live();
         saved.apply_at(&mut list, 1000);
         list.machines[0].state = "closed";
-        list.machines[0].follows = Follows::Synced;
+        list.machines[0].follows = Follows::Away;
         list.sessions.clear();
         saved.apply_at(&mut list, 1001);
         flush(&cache);
@@ -507,7 +300,7 @@ mod tests {
         list.machines[0].platform = "macos".into();
         saved.apply_at(&mut list, 1000);
         list.machines[0].state = "offline";
-        list.machines[0].follows = Follows::Synced;
+        list.machines[0].follows = Follows::Away;
         list.machines[0].name = None;
         list.machines[0].platform = "unknown".into();
         saved.apply_at(&mut list, 1001);
@@ -545,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn cold_start_without_network_restores_unsynced_computer_and_rows() {
+    fn cold_start_without_network_restores_computer_and_rows() {
         let folder = Scratch::new("last-read-cold-start");
         let cache = cache(&folder, 1);
         let mut remembered = LastRead::new(cache.clone());
@@ -582,36 +375,68 @@ mod tests {
     }
 
     #[test]
-    fn synced_projects_suppress_restored_deleted_sessions() {
-        let folder = Scratch::new("last-read-synced");
-        let cache = cache(&folder, 1);
-        let mut remembered = LastRead::new(cache.clone());
-        let mut live = live();
-        let mut deleted = live.sessions[0].clone();
-        deleted.token = "deleted".into();
-        live.sessions.push(deleted);
-        remembered.apply_at(&mut live.clone(), 1000);
-        live.machines[0].state = "offline";
-        live.machines[0].follows = Follows::Synced;
-        live.sessions.truncate(1);
-        live.sessions[0].project = "#record".into();
-        live.sessions[0].held = false;
-        remembered.apply_at(&mut live, 1001);
-        assert_eq!(live.sessions.len(), 1);
-        flush(&cache);
+    fn live_home_replaces_the_sleeping_home_across_restarts() {
+        let folder = Scratch::new("last-read-move");
+        let store = cache(&folder, 1);
+        let mut list = live();
+        LastRead::new(store.clone()).apply_at(&mut list, 1000);
+        flush(&store);
+        let store = cache(&folder, 1);
+        let mut laptop = list.machines[0].clone();
+        laptop.device = "laptop".into();
+        list.machines[0].state = "asleep";
+        list.machines[0].follows = Follows::Away;
+        list.machines.push(laptop);
+        list.sessions[0].machine = "laptop".into();
+        LastRead::new(store.clone()).apply_at(&mut list, 1001);
+        assert_eq!(list.sessions.len(), 1);
+        assert!(list.sessions[0].held);
+        flush(&store);
+        let store = cache(&folder, 1);
+        let mut saved = LastRead::new(store.clone());
+        assert!(saved.kept.rows["studio"].is_empty());
+        list.sessions.clear();
+        list.machines[1].state = "offline";
+        list.machines[1].follows = Follows::Away;
+        saved.apply_at(&mut list, 1002);
+        assert_eq!(list.sessions.len(), 1);
+        assert_eq!(list.sessions[0].machine, "laptop");
+        let mut older = list.sessions[0].clone();
+        older.machine = "studio".into();
+        older.last_turn = Some(1);
+        saved.kept.rows.insert("studio".into(), vec![older]);
+        saved.kept.rows.get_mut("laptop").unwrap()[0].last_turn = Some(2);
+        for _ in 0..2 {
+            list.sessions.clear();
+            list.machines.reverse();
+            saved.apply_at(&mut list, 1003);
+            assert_eq!(list.sessions.len(), 1);
+            assert_eq!(list.sessions[0].machine, "laptop");
+        }
+        flush(&store);
     }
 
     #[test]
-    fn refusing_machines_do_not_restore_private_rows() {
+    fn updates_keep_last_read_rows_until_access_is_closed() {
         let folder = Scratch::new("last-read-refusal");
         let cache = cache(&folder, 1);
         let mut remembered = LastRead::new(cache.clone());
         let live = live();
         remembered.apply_at(&mut live.clone(), 1000);
+        for state in ["app_update", "update"] {
+            let mut list = live.clone();
+            list.machines[0].state = state;
+            list.machines[0].follows = Follows::Update;
+            list.sessions.clear();
+            remembered.apply_at(&mut list, 1001);
+            assert_eq!(list.sessions.len(), 1);
+            assert!(!list.sessions[0].held);
+            assert_eq!(list.machines[0].state, state);
+        }
         for state in ["closed", "app_update", "update"] {
             let mut list = live.clone();
             list.machines[0].state = state;
-            list.machines[0].follows = Follows::Synced;
+            list.machines[0].follows = Follows::Away;
             list.sessions.clear();
             remembered.apply_at(&mut list, 1001);
             assert!(list.sessions.is_empty(), "{state}");
@@ -636,7 +461,7 @@ mod tests {
         }
         let mut away = original.clone();
         away.machines[0].state = "offline";
-        away.machines[0].follows = Follows::Synced;
+        away.machines[0].follows = Follows::Away;
         remembered.apply_at(&mut away, 1011);
         assert_eq!(away.machines[0].last_seen, 1010);
         assert_ne!(cache.read(String::new(), String::new()).unwrap(), saved);
@@ -661,7 +486,7 @@ mod tests {
         remembered.apply_at(&mut list, 2000);
         let device = list.machines[0].device.clone();
         list.machines[0].state = "offline";
-        list.machines[0].follows = Follows::Synced;
+        list.machines[0].follows = Follows::Away;
         list.machines[0].last_seen = 100;
         remembered.apply_at(&mut list, 2100);
         assert_eq!(list.machines[0].last_seen, 2000);

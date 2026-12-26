@@ -101,9 +101,9 @@ A visit started with a screen lock continues after locking and unlocking.
    choose **Install**. The permission can be turned off afterwards.
 3. Open **Chord** and unlock it with the phone's fingerprint, face or screen
    lock. A phone without a screen lock asks for one first.
-4. On the desktop, open Settings › Chord account › Add a phone and show
+4. On the desktop, open Settings › Your machines › Add a computer, server or phone… and show
    the code. On the phone, scan it or type the eight characters. Check the
-   six digits on both devices and choose **Add** on the desktop.
+   six digits on both devices and choose **Add** in Chord account on the desktop.
 
 Android may display an additional installation check. Follow the phone's
 instructions. A work or school administrator may prevent APK installation.
@@ -161,7 +161,7 @@ signs the device removal and revokes its token. The same account deletion
 path removes cached records and keys.
 
 When removal cannot be delivered, the phone still clears its local account
-and tells the person to remove this phone from Settings › Chord account on
+and tells the person to remove this phone from Settings › Your machines on
 a desktop. It cannot deliver that removal after deleting its credentials.
 
 Private settings, rename and appearance calls carry the account generation.
@@ -500,30 +500,19 @@ It reads only the bounded connection journal. There is no diagnostics screen.
 
 ## Last listed sessions
 
-The phone keeps the last rows listed by each connected computer, including
-sessions in projects that do not sync. Computer labels are kept too, so
+The phone keeps the last rows listed by each connected computer.
+Computer labels are kept too, so
 those computers and rows remain available after an offline restart.
 
-When an older computer includes a chat, the phone keeps only its token
-in the sealed list to recognise it in synced records. Older phones ignore
-the separate set of tokens and read the other rows as usual.
-
-Synced projects supply their own session rows. Session identity establishes
-which full folder belongs to a synced record; display names do not. That
-relationship remains known when the last synced session is deleted, but is
-removed when the project stops syncing. When a record belongs to just one
-known folder, its offline rows share that folder's project fold.
-Saved rows supplement only
-projects without synced rows, while a computer is offline, asleep, being
-looked for or connecting. Refusing computers and computers requiring an
-update show only synced rows. Closing access discards saved private rows. Restored rows are dimmed, with no unread
+Closing access discards saved private rows. Restored rows are dimmed, with no unread
 attention, running turn or pending requests. Opening one reads the phone's
 conversation copy when available. A live list replaces its saved rows,
-including an empty list.
+including an empty list. A session listed live also replaces its saved
+row on another computer. When either end needs an update, the phone
+shows the last rows it read and says which end to update.
 
 A successful account listing removes saved data for computers no longer in
-that account. A failed listing keeps the previous copy. A failed synced-record read also
-keeps the last successful record view and its project mappings. Online observations
+that account. A failed listing keeps the previous copy. Online observations
 are checkpointed at most every three minutes, with immediate saves for row
 changes and when a computer goes away. Online rows keep the account's
 last-seen value; an away row also uses the phone's latest observation.
@@ -671,8 +660,7 @@ or alerts. The computer recognises older phone apps by the verified
 platform on the relay. Messages already queued to a chat remain under
 **Waiting messages**. A session a chat starts in a project stays in that
 project after the chat closes.
-With older computers the phone can recognise a chat by its folder, or
-match a synced session to a saved row by its token. Known chat tokens
+With older computers the phone can recognise a chat by its folder. Known chat tokens
 survive an update to the computer. A project name alone
 cannot identify a chat.
 
@@ -706,6 +694,27 @@ Reading a finished child can hide its row while the conversation stays
 open. Its history and reply box remain available. A notification can
 open it directly. A child started by an agent outside Chord has no
 starter row and follows the same rule as one whose starter is missing.
+
+### Starts and review rounds
+
+When a session asks to start another, open the asking session or tap
+its permission notification. The card shows the project, the first line
+of the prompt, any worktree and the account named by the computer.
+**Allow once** permits this start. **Don't allow** refuses it.
+Where offered, **Always allow in this project** shows which sessions,
+project and account it covers. It keeps the same
+[standing answer](../orchestrator.md#what-the-user-is-asked) as the computer.
+A review past its limit or a team gate offers **Allow one more** and
+**Stop here**.
+
+Each question has its own notification, even while another is on the
+computer's screen. The first answer closes the card everywhere. An
+[answer left in the account](#answers-left-in-the-account) names the
+same question and expires like any permission answer. A question
+withdrawn or lost with its window takes no further answer.
+
+Both devices must support these cards. Terminal sessions, folder trust,
+secret requests from Chord tools and opening web pages need the computer.
 
 ## The agent's steps on the phone
 
@@ -1292,6 +1301,35 @@ caption and ordered file names match a presentation. For repeated matches, the
 phone uses the call times and order. Other steps stay in the conversation.
 Media can include presentations outside the conversation the phone has read.
 
+A [notification](#phone-notifications) about a presentation opens the
+viewer directly. The question sits below the file. Nothing is selected
+until you choose an answer. You can also write your own answer where the
+question allows it. Scroll inside the question to see more choices or
+questions. Pull the handle down or press **Collapse answer** to leave one
+line. Pull up or press **Answer** to expand it. The handle also takes the
+up and down arrow keys.
+
+**Send** and **Skip** return to the end of the conversation. Closing the
+viewer leaves the question open. Tap the card to answer beside the file
+again. A question answered elsewhere disappears when the phone catches
+up. The viewer stays open. For a finished turn the sheet shows the
+agent’s closing words and a message field. The reply goes through the
+same outbox as a message written in the conversation. The sheet closes
+when someone replies or another turn starts. Opening the card again
+then shows just the file.
+
+While you type, the first line of the question stays above the field.
+A failed read of the card offers **Try again** in the viewer. A session
+missing from the connected computer’s list has five seconds to return.
+After that, the conversation says the session is gone. A session now
+running in a terminal points you to the desktop.
+
+When the computer is unreachable, the viewer opens a saved copy if
+there is one. The sheet says whether the phone is offline, the computer
+is asleep or the connection needs attention. You can still answer a
+question on screen under the [usual rules for answers](#answers-during-reconnection).
+A secret answer needs a connection to the computer.
+
 Swipe sideways or use the dots to change files. Press a long caption
 to read it in full. Pinch an image or diagram to zoom and drag to move
 around. Tap an image or diagram in a document to open it the same way.
@@ -1517,7 +1555,7 @@ and no switch in Chord. On iPhone, Open Settings leads to one switch for
 Chord. Choose the kinds of alerts in Chord itself.
 
 Switching off a machine silences all its projects and keeps their settings.
-Only projects that share sessions can send notifications. Choices belong
+The phone lists projects by the folders each computer reports. Choices belong
 to this phone. They take effect locally and sync as an encrypted record
 identified by the phone's device id. Each field merges independently.
 The [host](#host-notifications) reads those records to decide which events
@@ -1554,9 +1592,17 @@ the same alerts remain or the account cannot be reached.
 
 Chord fetches and decrypts the details
 on the phone. The lock screen shows only “A session needs you”.
-Open takes you through App lock to the conversation. For a permission
-or question, it opens the session that asked, even when another session
-started it. A tap does not answer a request or mark it read. The machine
+On an unlocked Android phone an alert can say “Claude asks about
+2 mockups” with the question underneath. Turn off **Show details while
+unlocked** to show only who asks. Finished turns then say “Finished”.
+Neither alert shows the session title, project or computer with details off.
+
+Open takes you through App lock to the [viewer](#presented-files) for
+a presentation, or to the conversation for other alerts. Phones and
+computers without this feature open the conversation. A permission or
+question opens the session that asked, even when another session started
+it. A notice already retired by the account opens the list with an
+expiry message. A tap does not answer a request or mark it read. The machine
 must still have the request open to accept an answer.
 
 While App lock is open and the conversation is in front and connected,
@@ -1614,9 +1660,7 @@ computer may have, or one whose conversation is in front. Seeing in the
 conversation that it was not sent takes the notification away, and so does
 putting its words back or removing it. When Android ends Chord at that very
 moment, the notification can stay for its 7 days. A message to a machine or project that
-is switched off is told of only in its conversation. Where the session was
-deleted and its project is no longer known, that holds as soon as any project
-of the machine is switched off. Android's channel Messages not sent turns off
+is switched off is told of only in its conversation. Android's channel Messages not sent turns off
 these alone.
 
 Where a session moved, the phone decides whether the message goes on as it
@@ -1635,14 +1679,25 @@ reaches the account.
 
 ## Host notifications
 
+[Starts and review rounds](#starts-and-review-rounds) use the permission
+settings and open the asking session, including when it has a starter.
+
 The machine that runs a session keeps track of each question or permission
 waiting for a person and each turn the person started or answered. It does
 so with or without a window. An automatic answer or a turn another session
 answers for needs no notification. A session started by an agent outside
 Chord receives notifications in its own conversation.
 
-The host creates an event only when the account service offers notifications,
-the project shares its sessions and a phone wants the event. Computer input
+With **Use this machine from my others** off for the account, this computer
+sends no phone notifications. With it on, every project can notify the
+phone unless muted, including projects without a remote. The computer
+checks the switch when it creates an event and again before sending it.
+A server signed in to be opened sends notifications by default. When it
+shares a home directory with the desktop app, it follows the desktop’s
+saved sharing choice for that account.
+
+The host creates an event only when the account service offers notifications
+and a phone wants the event. Computer input
 in the last three minutes holds it back. The host checks keyboard and
 pointer idle time locally. Where the system gives none, the desktop uses
 input in Chord. On Linux the local daemon can read the last such input
@@ -1673,6 +1728,24 @@ A message from a phone that the host refuses or drops makes an event for the
 account's phones whose choices take the machine and the project. It names the
 message by its id, with the session and why it was not sent. Only the phone
 that sent the message shows it. Input at the computer does not hold it back.
+
+For a question in the main conversation the computer checks the latest
+presentation in the session at the time of the request. It must belong
+to the current turn and come after the person’s last message or answer.
+There is no time limit within that turn. The same rule applies when an
+integrated turn finishes successfully. A question still waiting for an
+answer keeps its own notice. Permissions, starts and
+review rounds always open the conversation.
+
+The sealed event includes the project and agent names. An optional
+presentation in the same event names the call by id. The names take
+priority when space is short.
+It includes the kind and count, and room permitting, the card and the
+marked question or closing words. A shortened copy starts with an ellipsis
+and keeps the end of the message. The phone shows the full words from
+the conversation when available. It gets the files separately.
+A question too large to fit comes from the live session when connected.
+The phone never offers a partial set of choices.
 
 The host seals the session title, the kind of event, the machine and project
 ids and the destination under the account's newest key. A request can include

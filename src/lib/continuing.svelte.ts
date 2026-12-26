@@ -46,12 +46,15 @@ import {
 import { closeElsewhere, elsewhere, leaveHosted, samePath, showElsewhere } from "$lib/elsewhere.svelte";
 import { sayError } from "$lib/flash.svelte";
 import { installed } from "$lib/harness.svelte";
-import { broughtBack } from "$lib/movedAway.svelte";
+import { broughtBack, movedAwayOf } from "$lib/movedAway.svelte";
 import { questionOf, toldLine, type Question } from "$lib/moveWords";
 import { openOnOf } from "$lib/openable";
 import { apart, apartAtStart } from "$lib/relay.svelte";
 import { keepSpot } from "$lib/spot";
-import { hostOf } from "$lib/remotePath";
+import { identityOf, preparations, prepareProject, projectAt, sourceOf } from "$lib/sessionProject.svelte";
+import { machineLists } from "$lib/machineLists.svelte";
+import { hostFor } from "$lib/machineGroups";
+import { besideProject, hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
 import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
 import { cancelHold, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
@@ -77,6 +80,7 @@ export type Move =
 
 /** Where a session that moved here came from, for the line that says so. */
 export interface Arrived {
+  machineId: string;
   machine: string;
   at: number;
   checkout: string;
@@ -146,7 +150,25 @@ export const words = (error: unknown) => String(error).replace(/^Error: /, "");
 
 const folders = () => workspace.open.map((project) => project.path);
 
-const rowOf = (token: string) => (chordAccount.overview.elsewhere ?? []).find((row) => row.token === token) ?? null;
+/** Identify a session by its home as well as its token. */
+export function thereOf(token: string): ElsewhereSession | null {
+  if (elsewhere.listed?.session.token === token) return elsewhere.listed.session;
+  const live = sessions.all.find(row => row.token === token && hostOf(row.project) !== null);
+  const machine = live && machineLists.machines.find(m => hostFor(m) === hostOf(live.project));
+  if (live && machine && machine.machine !== null) return {
+    token, project: live.project, title: live.title, harness: live.agent, harnessAccount: live.account,
+    machineId: machine.machine, machine: machine.name, started: live.startedAt, lastTurn: null,
+    turn: machine.rows.find(row => row.token === token)?.running ? "running" : "idle",
+  };
+  const moved = movedAwayOf(token);
+  const local = rowHere(token);
+  if (!moved || moved.deleted || !local) return null;
+  return {
+    token, project: local.project, title: local.title, harness: local.agent, harnessAccount: null,
+    machineId: moved.machineId, machine: moved.machine, started: null, lastTurn: null,
+    turn: "idle",
+  };
+}
 
 export const nameOf = (machine: string | null) => (machine === null ? "another machine" : apart(machine));
 
@@ -160,7 +182,7 @@ export function onScreen(token: string): boolean {
     its way, and no longer waits for its turn there to end. */
 export function onItsWay(token: string): boolean {
   const move = continuing.moves[token];
-  if (move === undefined || move.phase === "asking" || move.phase === "failed") return false;
+  if (preparations[token]?.cancel || move === undefined || move.phase === "asking" || move.phase === "failed") return false;
   return move.phase !== "moving" || sources[token]?.waiting !== true;
 }
 
@@ -223,17 +245,14 @@ async function found(one: ElsewhereSession): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 250));
 }
 
-/** Moves the session `token` here. `copySeen` says its line already told
-    how far the account's copy goes. Answers the row it goes on in, or null
-    where it did not move. */
-export async function moveHere(token: string, copySeen = false): Promise<Session | null> {
-  const one = rowOf(token);
+/** Moves the session here after its machine offers a fresh copy. */
+export async function moveHere(token: string): Promise<Session | null> {
+  const one = thereOf(token);
   if (one === null || moving(token)) return null;
   const machine = nameOf(one.machine);
   delete continuing.to[token];
   const accepted = new Set<string>();
   let account: string | null = null;
-  let copyTold = copySeen;
   let rounds = 0;
   const begin = () => {
     continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: false };
@@ -258,23 +277,30 @@ export async function moveHere(token: string, copySeen = false): Promise<Session
     try {
       await found(one);
       if (cancelled(token)) break;
-      const sends = openOnOf(one)?.kind === "open";
-      const ways = (lines: ContinueChecks["lines"], stage: "sends" | "held" | "copy") => {
-        if (stage === "copy" && copyTold)
-          for (const line of lines)
-            if (["runningThere", "cutOff", "newerThere"].includes(line.kind)) accepted.add(line.id);
-        return questionOf(lines, one, accepted, stage, otherAccount);
-      };
-      let checks = await core().accountContinueChecks(token, folders(), null, account);
-      if (cancelled(token)) break;
-      question = ways(checks.lines, sends ? "sends" : "copy");
+      const ways = (lines: ContinueChecks["lines"], stage: "sends" | "held") =>
+        questionOf(lines, one, accepted, stage, otherAccount);
+      const access = openOnOf(one);
+      if (access?.kind === "open") {
+        const identity = sourceOf(token, one.machineId) ??
+          identityOf(one.project);
+        if (identity && !projectAt(identity, null)) {
+          if (!await prepareProject(token, identity)) break;
+        } else if (!identity && (elsewhere.listed?.session.token === token || hostOf(one.project) !== null)) {
+          throw new Error("This project has no git remote.");
+        }
+      }
+      if (access?.kind !== "open") {
+        continuing.moves[token] = { phase: "failed", again: true, tip: null,
+          text: access?.kind === "off" && access.line.includes("newer Chord")
+            ? access.line : `${machine} must be awake and reachable to move this session.` };
+        return null;
+      }
       if (question === null) {
         const claim = await holdSource(one, () => cancelled(token));
+        if (cancelled(token) || claim === undefined) break;
+        const checks = await core().accountContinueChecks(token, folders(), null, account, true);
         if (cancelled(token)) break;
-        const stage = claim === undefined ? "copy" : "held";
-        if (sends) checks = await core().accountContinueChecks(token, folders(), null, account, true);
-        if (cancelled(token)) break;
-        question = ways(checks.lines, stage);
+        question = ways(checks.lines, "held");
         if (question === null) {
           stop = await core().onAccountContinueProgress((progress) => {
             const move = continuing.moves[token];
@@ -289,7 +315,7 @@ export async function moveHere(token: string, copySeen = false): Promise<Session
           const outcome = await core().accountContinue(
             {
               token,
-              ...(claim === undefined ? {} : { claim }),
+              claim,
               folders: folders(),
               into: null,
               account,
@@ -299,7 +325,7 @@ export async function moveHere(token: string, copySeen = false): Promise<Session
           );
           release = outcome.outcome !== "continued" && outcome.outcome !== "unsure";
           if (outcome.outcome !== "refused") return settle(token, checks.project ?? "", one.title, machine, outcome);
-          question = ways(outcome.lines, stage);
+          question = ways(outcome.lines, "held");
           // What changed is nothing to ask about: the next round reads it.
           if (question === null) {
             if (++rounds < 3) continue;
@@ -317,7 +343,6 @@ export async function moveHere(token: string, copySeen = false): Promise<Session
       stop();
       await releaseSource(token, release);
     }
-    copyTold = true;
     if (givenUp(token)) break;
     if (!(await settled(question))) {
       void reattach(one);
@@ -400,7 +425,7 @@ function settle(
       return null;
     }
   }
-  const one = rowOf(token);
+  const one = thereOf(token);
   if (one !== null) void reattach(one);
   return null;
 }
@@ -456,6 +481,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
   }
   if (title !== null && title.trim() !== "") named(session.key, title.trim());
   continuing.arrived[token] = {
+    machineId: continued.machineId,
     machine: nameOf(continued.machine),
     at: Date.now(),
     checkout: continued.checkout,
@@ -575,7 +601,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
     const { token, at, checkout, worktree, branch, kept, returning, undo } = one;
     if (stayed.get(token) === claimOf(one.continued) && !returning) continue;
     const queued = !undo && !returning;
-    continuing.arrived[token] = { machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
+    continuing.arrived[token] = { machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
     if (returning && !moving(token)) {
       continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0, anyway: null };
       askBack(token);
@@ -692,7 +718,8 @@ function askNow(token: string) {
 /** Gives the session `token` back, which ends its run here first, and asks
     again later where the account's answer leaves open whether it went. */
 async function giveBack(token: string): Promise<void> {
-  const from = continuing.arrived[token]?.machine ?? "another machine";
+  const arrival = continuing.arrived[token];
+  const from = arrival?.machine ?? "another machine";
   // A listing read before it went, or while it did, does not count.
   arrivals += 1;
   try {
@@ -720,7 +747,19 @@ async function giveBack(token: string): Promise<void> {
         again: false,
       };
     if (row !== undefined) close(row.key);
-    if (shown && back.outcome === "back") showElsewhere(token);
+    if (shown && back.outcome === "back") {
+      const machine = machineLists.machines.find(m => m.machine === arrival?.machineId);
+      const source = machine?.rows.find(r => r.token === token);
+      if (machine && source && machine.machine && back.machine === null) {
+        const project = besideProject(hostFor(machine), source.project);
+        elsewhere.listed = { project, session: {
+          token, project, title: source.title, harness: source.harness, harnessAccount: source.harnessAccount,
+          machineId: machine.machine, machine: machine.name, started: source.started, lastTurn: source.lastTurn,
+          turn: source.running ? "running" : "idle",
+        }};
+      }
+      showElsewhere(token);
+    }
     // Its row is closed first: until the core hears this, it starts the
     // session nowhere here and writes nothing of it.
     void core().accountMovedBackTold(token).catch(() => {});
@@ -812,7 +851,7 @@ export async function settleUnsure(token: string): Promise<void> {
     if (move.waiting.whole) {
       const into = project === "" ? "" : (open ?? (await openProject(project, "background")));
       if (into !== null) {
-        const machine = nameOf(run?.machine ?? rowOf(token)?.machine ?? null);
+        const machine = nameOf(run?.machine ?? thereOf(token)?.machine ?? null);
         const outcome = await core().accountContinueClaim(token);
         if (outcome.outcome !== "refused") settle(token, into, run?.title ?? null, machine, outcome);
       }

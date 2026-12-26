@@ -14,7 +14,34 @@ fn configured(home: &Path, clock: &Arc<AtomicU64>) -> Arc<Host> {
     configure(&host);
     host
 }
+pub(super) fn share(host: &Host, account: Id, open: bool) {
+    let mut book = crate::desktop_host::Accounts::load(&host.hosting, None).unwrap();
+    book.set(
+        &host.hosting,
+        &account.to_string(),
+        crate::desktop_host::HostingSettings {
+            open,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+#[test]
+fn only_a_headless_host_shares_without_desktop_settings() {
+    let home = Scratch::new("sharing-default");
+    let desktop = Host::new(home.path(), false).unwrap();
+    let daemon = Host::new(home.path(), true).unwrap();
+    let account = Id::from([1; 16]);
+    assert!(!desktop.sharing(account));
+    assert!(daemon.sharing(account));
+    share(&desktop, account, false);
+    assert!(!daemon.sharing(account));
+    share(&desktop, account, true);
+    assert!(daemon.sharing(account));
+}
+
 pub(super) fn configure(host: &Host) {
+    share(host, Id::from([1; 16]), true);
     *host.account.lock().unwrap() = Some(Arc::new(Account {
         account: Id::from([1; 16]),
         host: Id::from([2; 16]),
@@ -24,7 +51,12 @@ pub(super) fn configure(host: &Host) {
             ..Default::default()
         }],
         projects: Box::new(|path| {
-            (path == "/project").then(|| vec!["project-id".into(), "alias".into()])
+            (path == "/project").then(|| {
+                vec![
+                    "project-id".into(),
+                    "folder:11111111111111111111111111111111".into(),
+                ]
+            })
         }),
     }));
 }
@@ -39,11 +71,13 @@ pub(super) fn ask(id: &str) -> Wait {
         session: Session {
             token: "token".into(),
             project: "/project".into(),
+            harness: "codex".into(),
             title: "A\nname".into(),
             starter: None,
         },
         kind: NotificationKind::Question,
         request: id.into(),
+        presentation: None,
         text: Some("what?\nprivate".into()),
     }
 }
@@ -140,6 +174,7 @@ fn even_a_shared_chat_folder_sends_no_phone_events() {
         None,
         None,
         false,
+        "codex",
     );
     phones(&host, json!([{"on":true}]));
     host.not_sent(
@@ -171,6 +206,20 @@ fn restart_retries_identical_bytes_and_seen_overtakes_an_uncertain_create() {
     });
     let first = sent.into_inner().unwrap().unwrap();
     let body = open(&host, &first);
+    let named = {
+        let account = host.account.lock().unwrap();
+        let account = account.as_ref().unwrap();
+        crate::account_crypto::envelope::open_named(
+            &account.keys,
+            &account.account,
+            &first.id,
+            &account.host,
+            first.sealed.as_slice(),
+        )
+        .unwrap()
+    };
+    assert_eq!(named.project_name.as_deref(), Some("project"));
+    assert_eq!(named.harness.as_deref(), Some("codex"));
     assert_eq!(body.title, "Aname");
     assert_eq!(body.text.as_deref(), Some("what?"));
     assert_eq!(body.expires - body.created, NOTIFICATION_SECONDS);
@@ -205,7 +254,7 @@ fn only_interested_phones_choose_text_and_muted_projects_stay_silent() {
     let (_home, host, _) = setup();
     let host_id = Id::from([2; 16]).to_string();
     let phones = json!([{"on":true,"text":false},{"on":true,"machines":[host_id]},
-        {"on":true,"projects":{(host_id):["alias"]}},{"on":true,"question":false},{}]);
+        {"on":true,"projects":{(host_id):["folder:11111111111111111111111111111111"]}},{"on":true,"question":false},{}]);
     Arc::get_mut(host.account.lock().unwrap().as_mut().unwrap())
         .unwrap()
         .phones = serde_json::from_value(phones).unwrap();
@@ -570,7 +619,9 @@ fn an_outside_start_notifies_the_phone_in_its_own_conversation() {
         },
     ] {
         let (_home, host, _) = setup();
-        host.start("agent", "work", "/project", None, None, None, false);
+        host.start(
+            "agent", "work", "/project", None, None, None, false, "codex",
+        );
         host.names(&[serde_json::from_value(json!({
             "token":"work", "project":"/project", "harness":"test", "starter":""
         }))
@@ -602,6 +653,7 @@ fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once(
         None,
         Some("agent-id"),
         false,
+        "codex",
     );
     host.start(
         "child",
@@ -611,6 +663,7 @@ fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once(
         Some("agent-id"),
         None,
         false,
+        "codex",
     );
     let emit = |event| host.integrated("child", &event).unwrap();
     emit(Event::QuestionAsked {
@@ -663,6 +716,7 @@ fn terminal_hooks_only_create_for_owned_sessions_and_distinct_turns() {
         None,
         Some("chat"),
         true,
+        "codex",
     );
     hook("prompt");
     hook("permission");
@@ -725,7 +779,11 @@ fn headless_run_records_the_request_before_any_client_receives_it() {
         core.integrated.clone(),
         &Minting,
         &bare(&HashMap::new()),
-        Box::new(move |run| source.start(&run.id, "token", "/project", None, None, None, false)),
+        Box::new(move |run| {
+            source.start(
+                &run.id, "token", "/project", None, None, None, false, "codex",
+            )
+        }),
         Box::new(|_| {}),
     )
     .unwrap();
@@ -752,7 +810,9 @@ fn headless_run_records_the_request_before_any_client_receives_it() {
 fn message_ownership_is_decided_when_taken_and_ends_with_the_turn() {
     use crate::integrated::{MessageSender, MessageState, Outcome};
     let (_home, host, _) = setup();
-    host.start("agent", "local", "/project", None, None, None, false);
+    host.start(
+        "agent", "local", "/project", None, None, None, false, "codex",
+    );
     let emit = |event| host.integrated("agent", &event).unwrap();
     let mut delegated = Event::message("agent", MessageState::Queued, None);
     if let Event::Message { sender, .. } = &mut delegated {
@@ -982,17 +1042,17 @@ fn a_message_not_sent_is_told_by_its_id_and_nothing_of_the_session() {
 fn a_message_not_sent_follows_the_choices_of_the_phone_that_sent_it() {
     let (_home, host, _) = setup();
     let machine = Id::from([2; 16]).to_string();
-    host.start("run", "token", "/project", None, None, None, false);
+    host.start("run", "token", "/project", None, None, None, false, "codex");
     for (choices, told) in [
         // Another phone's choices say nothing of it.
         (json!([{"on":false},{"on":true}]), 0),
         (json!([{"on":true,"machines":[machine]}]), 0),
         (
-            json!([{"on":true,"projects":{(machine.clone()):["alias"]}}]),
+            json!([{"on":true,"projects":{(machine.clone()):["folder:11111111111111111111111111111111"]}}]),
             0,
         ),
         (
-            json!([{"on":true,"projects":{(machine.clone()):["other"]}}]),
+            json!([{"on":true,"projects":{(machine.clone()):["folder:22222222222222222222222222222222"]}}]),
             1,
         ),
         (json!([{"on":true,"question":false}]), 2),
@@ -1018,4 +1078,231 @@ fn a_message_not_sent_is_told_also_while_the_user_is_at_the_machine() {
     *host.account.lock().unwrap() = account;
     host.flush().unwrap();
     assert_eq!(count(&host), 1);
+}
+
+#[test]
+fn conduct_waits_are_permissions_in_the_callers_conversation_until_closed() {
+    let (home, host, clock) = setup();
+    host.start(
+        "agent",
+        "work",
+        "/project",
+        None,
+        Some("lead"),
+        None,
+        false,
+        "codex",
+    );
+    let line = "Claude wants to start a session in chord under Work";
+    let put = |id| host.conduct("agent", "work", id, line).unwrap();
+    put("conduct-old");
+    assert_eq!(count(&host), 0);
+    phones(&host, json!([{"on":true,"conductQuestions":true}]));
+    host.report_open("work", "screen".into(), true).unwrap();
+    put("conduct-seen");
+    host.seen("work", None, &["conduct-seen".into()]).unwrap();
+    put("conduct-gone");
+    host.resolve("work", Some("conduct-gone")).unwrap();
+    put("conduct-open");
+    put("conduct-open");
+    host.integrated(
+        "agent",
+        &Event::TurnEnded {
+            outcome: crate::integrated::Outcome::Done,
+            error: None,
+            total_cost_usd: None,
+            duration_ms: None,
+            usage: None,
+            activity: None,
+        },
+    )
+    .unwrap();
+    clock.fetch_add(5000, Ordering::SeqCst);
+    host.flush().unwrap();
+    assert_eq!(count(&host), 1);
+    drain(&host, |op| {
+        let body = open(&host, &create(op));
+        assert_eq!(body.kind, NotificationKind::Permission);
+        assert_eq!(body.text.as_deref(), Some(line));
+        assert_eq!(body.session, "work");
+        assert_eq!(body.conversation, None);
+        assert_eq!(body.request.as_deref(), Some("conduct-open"));
+        Answer::Ok
+    });
+    drop(host);
+    let host = configured(home.path(), &clock);
+    assert_eq!(host.unseen("work").unwrap()["requests"], json!([]));
+}
+
+#[test]
+fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
+    use crate::integrated::{MessageState, Outcome};
+    for mode in [
+        "ask", "message", "finish", "answered", "wide", "next", "conduct",
+    ] {
+        let (home, host, _) = setup();
+        host.start(
+            "agent", "token", "/project", None, None, None, false, "codex",
+        );
+        let emit = |event| host.integrated("agent", &event).unwrap();
+        emit(Event::message("user", MessageState::Sent, None));
+        emit(Event::TurnStarted {
+            messages: vec!["user".into()],
+        });
+        if mode == "answered" {
+            emit(Event::QuestionAsked {
+                request: "r".into(),
+                parent: None,
+                call: None,
+                questions: vec![],
+                before_restart: false,
+                mark: Some("m".into()),
+            });
+            emit(Event::Answered {
+                request: "r".into(),
+                choice: crate::integrated::Choice::Allow,
+                answers: None,
+                message: None,
+                in_chat: None,
+                by: None,
+            });
+            drain(&host, |_| Answer::Ok);
+        }
+        crate::presentations::present(
+            &home,
+            &crate::show::PresentRequest {
+                session: Some("token".into()),
+                cwd: "/project".into(),
+                caption: None,
+                files: vec!["/private/a.html".into(), "/private/b.html".into()],
+            },
+        )
+        .unwrap();
+        if mode == "message" {
+            emit(Event::message("more", MessageState::Queued, None));
+        }
+        if mode == "next" {
+            emit(Event::TurnStarted { messages: vec![] });
+        }
+        if matches!(mode, "finish" | "answered" | "wide") {
+            emit(Event::Text {
+                parent: None,
+                block: "b".into(),
+                text: if mode == "wide" {
+                    format!("{}Which?", "時".repeat(3000))
+                } else {
+                    "What do you think?".into()
+                },
+                done: true,
+            });
+            emit(Event::TurnEnded {
+                outcome: Outcome::Done,
+                error: None,
+                total_cost_usd: None,
+                duration_ms: None,
+                usage: None,
+                activity: None,
+            });
+        } else if mode == "conduct" {
+            host.conduct("agent", "token", "r", "Start?").unwrap();
+        } else {
+            emit(Event::QuestionAsked {
+                request: "r".into(),
+                parent: None,
+                call: None,
+                questions: vec![],
+                before_restart: false,
+                mark: Some("m".into()),
+            });
+        }
+        assert_eq!(count(&host), 1);
+        drain(&host, |op| {
+            let event = create(op);
+            let guard = host.account.lock().unwrap();
+            let a = guard.as_ref().unwrap();
+            let notice = crate::account_crypto::envelope::open_named(
+                &a.keys,
+                &a.account,
+                &event.id,
+                &a.host,
+                event.sealed.as_slice(),
+            )
+            .unwrap();
+            assert_eq!(
+                notice.presentation.is_some(),
+                matches!(mode, "ask" | "finish" | "answered" | "wide"),
+                "{mode}"
+            );
+            if let Some(p) = notice.presentation {
+                assert_eq!(p["about"], "2 mockups");
+                assert_eq!(p["row"]["files"][0]["name"], "a.html");
+                assert_eq!(p["row"]["id"], p["id"]);
+                if matches!(mode, "finish" | "answered" | "wide") {
+                    if mode == "wide" {
+                        let words = p["closing"].as_str().unwrap();
+                        assert!(words.starts_with('…') && words.ends_with("Which?"));
+                    } else {
+                        assert_eq!(p["closing"], "What do you think?");
+                    }
+                } else {
+                    assert_eq!(p["asked"]["mark"], "m");
+                }
+            }
+            Answer::Ok
+        });
+    }
+}
+
+#[test]
+fn a_large_question_keeps_the_file_and_waits_for_the_full_choices() {
+    let (_home, host, _) = setup();
+    let mut wait = ask("question");
+    wait.presentation = Some(json!({
+        "id":"two",
+        "row":{"id":"two"},
+        "asked":{"questions":[{"question":"x".repeat(NOTIFICATION_PADDED_BYTES)}]}
+    }));
+    host.wait(wait).unwrap();
+    assert_eq!(count(&host), 1);
+    drain(&host, |op| {
+        let event = create(op);
+        let guard = host.account.lock().unwrap();
+        let a = guard.as_ref().unwrap();
+        let notice = crate::account_crypto::envelope::open_named(
+            &a.keys,
+            &a.account,
+            &event.id,
+            &a.host,
+            event.sealed.as_slice(),
+        )
+        .unwrap();
+        assert_eq!(notice.project_name.as_deref(), Some("project"));
+        assert_eq!(notice.harness.as_deref(), Some("codex"));
+        assert_eq!(
+            notice.presentation,
+            Some(json!({"id":"two","row":{"id":"two"}}))
+        );
+        Answer::Ok
+    });
+}
+
+#[test]
+fn closing_one_account_blocks_new_and_queued_alerts() {
+    let (_home, host, _clock) = setup();
+    let account = Id::from([1; 16]);
+    share(&host, Id::from([3; 16]), true);
+    let presented = |id| {
+        let mut wait = ask(id);
+        wait.presentation = Some(json!({"id":"drawing","about":"an image"}));
+        wait
+    };
+    host.wait(presented("before")).unwrap();
+    share(&host, account, false);
+    drain(&host, |_| panic!("closed host sent an alert"));
+    phones(&host, json!([{"on":true}]));
+    unsent(&host, 9);
+    host.wait(presented("closed")).unwrap();
+    assert_eq!(count(&host), 0);
+    share(&host, account, true);
+    drain(&host, |_| panic!("reopened host leaked an alert"));
 }

@@ -1,23 +1,18 @@
-import { wentOn, resetGoingOn } from "$lib/goingOn.svelte";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AccountOverview, ContinueWaitingRun, ElsewhereSession, ProjectInfo, RelayMachine, WorkState } from "$lib/core";
+import type { ContinueWaitingRun, ElsewhereSession, RelayMachine } from "$lib/core";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { continuing, resetContinuing } from "$lib/continuing.svelte";
 import {
   agoWords,
-  awayWords,
-  goOnFromNotes,
   leftOutTip,
   closeElsewhereIfMoved,
   elsewhere,
   elsewhereFor,
   elsewhereName,
   openElsewhere,
-  opensByItself,
   rowOf,
   rowParts,
   showElsewhere,
-  unpushedThere,
   waitingAlone,
 } from "$lib/elsewhere.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
@@ -26,20 +21,6 @@ import { sessions, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 const NOW = Date.UTC(2026, 11, 6, 12, 0, 0);
-
-function work(fields: Partial<WorkState> = {}): WorkState {
-  return {
-    branch: "feat/list",
-    head: "0123456789abcdef",
-    upstream: "fedcba9876543210",
-    remote: true,
-    fetched: true,
-    unavailable: false,
-    unpushed: 0,
-    changed: { count: 0, files: [] },
-    ...fields,
-  };
-}
 
 function one(fields: Partial<ElsewhereSession> = {}): ElsewhereSession {
   return {
@@ -53,11 +34,7 @@ function one(fields: Partial<ElsewhereSession> = {}): ElsewhereSession {
     machineId: "d2",
     machine: "Mac mini",
     turn: "idle",
-    turnAt: null,
-    work: null,
-    workAt: null,
-    worktree: null,
-    notes: { brief: null, notes: [], items: [] },
+
     ...fields,
   };
 }
@@ -179,61 +156,21 @@ describe("where a run that waits on the user is shown", () => {
 });
 
 describe("rows of other machines' sessions", () => {
-  it("say a running turn first and keep at most two parts", () => {
-    const parts = rowParts(
-      one({
-        turn: "running",
-        work: work({ unpushed: 2, changed: files("a.ts") }),
-      }),
-    );
-    expect(parts).toEqual([
-      { text: "Running there", tone: "live" },
-      { text: "1 not committed", tone: null },
-    ]);
-  });
-
-  it("say a cut-off turn and the commits not pushed", () => {
-    expect(
-      rowParts(one({ turn: "cutOff", work: work({ unpushed: 3 }) })),
-    ).toEqual([
-      { text: "Cut off mid-turn", tone: "warm" },
-      { text: "3 not pushed", tone: null },
-    ]);
-  });
-
-  it("say all pushed, or that no work state reached the account yet", () => {
-    expect(rowParts(one({ work: work() }))).toEqual([
-      { text: "All pushed", tone: null },
-    ]);
-    expect(rowParts(one())).toEqual([
-      { text: "No work state yet", tone: null },
-    ]);
-  });
-
   it("say the last thing an open session said in place of how it stands", () => {
-    expect(rowParts(one({ turn: "running", work: work({ unpushed: 2 }) }), "Tests pass")).toEqual([{ text: "Tests pass", tone: null }]);
+    expect(rowParts(one({ turn: "running" }), "Tests pass")).toEqual([{ text: "Tests pass", tone: null }]);
   });
 
-  it("say a sleeping machine in one word, and of its work only what cannot come along", () => {
+  it("say a sleeping machine in one word, when it cannot be reached", () => {
     relay.standing = { state: "connected" };
     relay.machines = [
       { device: "d", machine: "d2", name: "Mac mini", platform: "macos", state: "asleep", choosable: false, chordVersion: null, lastSeen: null } as unknown as RelayMachine,
     ];
-    expect(rowParts(one({ work: work({ unpushed: 2 }) }))).toEqual([{ text: "Asleep", tone: null }]);
+    expect(rowParts(one())).toEqual([{ text: "Asleep", tone: null }]);
     expect(rowParts(one({ turn: "cutOff" }))).toEqual([
       { text: "Cut off mid-turn", tone: "warm" },
       { text: "Asleep", tone: null },
     ]);
     resetRelay();
-  });
-
-  it("open the fold by itself only while one runs or has work not pushed", () => {
-    expect(opensByItself([one(), one({ work: work() })])).toBe(false);
-    expect(opensByItself([one(), one({ turn: "running" })])).toBe(true);
-    expect(opensByItself([one({ work: work({ changed: files("x") }) })])).toBe(
-      true,
-    );
-    expect(unpushedThere(one({ work: work({ unpushed: 1 }) }))).toBe(true);
   });
 
   it("name an untitled session as such", () => {
@@ -262,22 +199,6 @@ describe("what is said of another machine's session", () => {
     expect(elsewhere.at).toBeNull();
   });
 
-  it("says on the row that the work did not reach the account, and never counts work git could not read", () => {
-    const copy = { stream: "st-1", at: NOW - 60_000, size: 1024, head: null, tooLarge: false, leftOut: [], leftOutMore: 0 };
-    const large = one({ work: work({ unpushed: 4 }), snapshot: { ...copy, tooLarge: true } });
-    expect(rowParts(large)[0]).toEqual({ text: "Too large to carry", tone: "warm" });
-    for (const reason of ["inCommit", "scanLimit"] as const) {
-      const none = one({ work: work(), snapshot: { ...copy, stream: null, leftOut: [{ path: ".env", reason }] } });
-      expect(rowParts(none)[0]).toEqual({ text: "Nothing in account", tone: "warm" });
-    }
-    const failed = one({ work: work({ unavailable: true, unpushed: 3 }) });
-    expect(rowParts(failed)).toEqual([{ text: "Work state unavailable", tone: null }]);
-    expect(unpushedThere(failed)).toBe(false);
-    expect(rowParts(one({ work: work({ fetched: false }) }))).toEqual([{ text: "Not fetched", tone: null }]);
-    expect(rowParts(one({ work: work({ remote: false }) }))).toEqual([{ text: "No remote", tone: null }]);
-    expect(rowParts(one({ work: work({ unpushed: 999 }) }))[0].text).toBe("999+ not pushed");
-  });
-
   it("says why a file stayed on its machine", () => {
     expect(leftOutTip({ path: "a", reason: "tooLarge", size: 1 }, "Mac mini")).toContain("10 MB");
     expect(leftOutTip({ path: ".env", reason: "neverCarry", pattern: ".env.*" }, "Mac mini")).toContain(".env.*");
@@ -286,116 +207,22 @@ describe("what is said of another machine's session", () => {
   });
 
   it("says on the row how its move here stands, in place of its work", () => {
-    const row = one({ work: work({ unpushed: 2 }) });
+    const row = one();
     const says = () => rowParts(row);
     const step = { phase: "moving", count: null, total: null, cancelling: false, late: false } as const;
     continuing.moves.t1 = { ...step };
     expect(says()).toEqual([{ text: "Moving here", tone: "live" }]);
-    expect(opensByItself([row])).toBe(true);
     continuing.moves.t1 = { phase: "asking", question: { text: "", tip: null, way: null, other: null, missing: null, ids: [] } };
     expect(says()).toEqual([{ text: "Its move needs an answer", tone: "warm" }]);
     continuing.moves.t1 = { phase: "failed", text: "", tip: null, again: true };
     expect(says()).toEqual([{ text: "Could not move here", tone: "warm" }]);
     continuing.moves.t1 = { phase: "failed", text: "", tip: null, again: false };
-    expect(says()[0].text).toBe("2 not pushed");
+    expect(says()).toEqual([]);
     continuing.moves.t1 = { phase: "returning", reason: null, tries: 0, anyway: null };
     expect(says()).toEqual([{ text: "Moving back", tone: "live" }]);
     resetContinuing();
   });
 
-  it("opens the fold and says there is newer work when workSince is set", () => {
-    const stale = one({
-      turn: "cutOff",
-      work: work(),
-      workAt: NOW - 30 * 60_000,
-      workSince: NOW - 10 * 60_000,
-    });
-    expect(opensByItself([stale])).toBe(true);
-    expect(rowParts(stale)).toEqual([
-      { text: "Cut off mid-turn", tone: "warm" },
-      { text: "Newer work there", tone: "warm" },
-    ]);
-  });
-});
-
-describe("which of another machine's sessions this window holds", () => {
-  const CHORD = "/u/sam/chord";
-  const IDENTITY = { remote: "github.com/elva-labs/chord", subpath: null };
-  /** The same project opened on the other machine through the relay. */
-  const THERE = "chord://d2/u/sam/chord";
-
-  function row(token: string, project: string, status: Session["status"]): Session {
-    return { key: `k-${token}`, token, project, status } as Session;
-  }
-
-  const listed = () => elsewhereFor(CHORD).map((one) => one.token);
-
-  const before = chordAccount.overview;
-
-  afterEach(() => {
-    chordAccount.overview = before;
-    sessions.all = [];
-    workspace.open = [];
-  });
-
-  function signedIn() {
-    chordAccount.overview = {
-      ...before,
-      signedIn: true,
-      keys: "held",
-      switches: { ...before.switches, sessions: true },
-      projects: [{ id: "p1", identity: IDENTITY, sync: true } as AccountOverview["projects"][number]],
-      elsewhere: [one({ token: "a" }), one({ token: "b" }), one({ token: "c" })],
-    };
-    workspace.open = [{ path: CHORD, name: "chord", repository: CHORD, isGit: true, identity: IDENTITY } as ProjectInfo];
-  }
-
-  it("records a notes-only fresh start's source id when the account supplies one", async () => {
-    signedIn();
-    const w = window as unknown as { __CHORD_CORE__?: unknown };
-    const previous = w.__CHORD_CORE__;
-    w.__CHORD_CORE__ = { accountElsewhereBriefing: async () => "Briefing from notes." };
-    chordAccount.overview.elsewhere = [one({ token: "a", conversation: "source-id", notes: { brief: { text: "Continue this work", at: 1 }, notes: [], items: [] } })];
-    try {
-      const fresh = await goOnFromNotes("a", CHORD);
-      expect(fresh).not.toBeNull();
-      expect(wentOn(fresh!.key)).toMatchObject({ from: "source-id", briefing: null, spoken: true });
-    } finally {
-      w.__CHORD_CORE__ = previous;
-      resetGoingOn();
-    }
-  });
-
-  it("keeps listing the other machine's sessions while that machine's project is open here but not live", () => {
-    signedIn();
-    // The other machine lets this one open it: its project reconnects and
-    // brings its sessions back as rows, none of them running here.
-    sessions.all = [row("a", THERE, "dormant"), row("b", THERE, "exited")];
-    expect(listed()).toEqual(["a", "b", "c"]);
-  });
-
-  it("leaves out a session of the other machine only while it is live in this window", () => {
-    signedIn();
-    sessions.all = [row("a", THERE, "running"), row("b", THERE, "dormant")];
-    expect(listed()).toEqual(["b", "c"]);
-  });
-
-  it("leaves the other machine's own rows out of the fold of its project opened here through the relay", () => {
-    signedIn();
-    workspace.open = [
-      ...workspace.open,
-      { path: THERE, name: "chord", repository: THERE, isGit: true, identity: IDENTITY } as ProjectInfo,
-    ];
-    sessions.all = [row("a", THERE, "dormant")];
-    expect(elsewhereFor(THERE).map((one) => one.token)).toEqual(["b", "c"]);
-    expect(listed()).toEqual(["a", "b", "c"]);
-  });
-
-  it("leaves out a session continued here, live or not", () => {
-    signedIn();
-    sessions.all = [row("a", CHORD, "exited"), row("b", CHORD, "running")];
-    expect(listed()).toEqual(["c"]);
-  });
 });
 
 describe("what the core is told of a session this window holds", () => {

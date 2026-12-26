@@ -1,3 +1,4 @@
+import { listMachines } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import { installFakeCore, startNew } from "./fake";
@@ -36,8 +37,7 @@ const RELAY = {
 
 const listed = (token: string, title: string, machineId: string, name: string, fields: Record<string, unknown> = {}) => ({
   token, project: "p-harbor", title, harness: "claude-code", harnessAccount: null, started: NOW - 3 * 3_600_000,
-  lastTurn: NOW, machineId, machine: name, turn: "idle", turnAt: null, work: null, workAt: null, worktree: null,
-  notes: { brief: null, notes: [], items: [] }, ...fields,
+  lastTurn: NOW, machineId, machine: name, turn: "idle",  ...fields,
 });
 
 const set = (page: Page, fields: Record<string, unknown>) => page.evaluate((fields) => Object.assign(window, fields), fields);
@@ -71,15 +71,15 @@ async function shoot(page: Page, name: string) {
   }
 }
 
-/** One session said and answered here, in a project the account syncs, with
+/** One session said and answered here, with
     three other machines. Answers its token. */
-async function setup(page: Page, turn: "over" | "running" = "over"): Promise<string> {
+async function setup(page: Page, turn: "over" | "running" = "over", withList = true, look = "modern"): Promise<string> {
   await installFakeCore(page, {
     open: [HARBOR],
     keepIntegrated: true,
     keepWorkspace: true,
     projectIdentities: { [HARBOR]: { identity: IDENTITY } },
-    settings: { integrated: ["claude-code"] },
+    settings: { integrated: ["claude-code"], look },
   });
   await page.addInitScript((relay) => {
     localStorage.setItem("fake.relay", JSON.stringify(relay));
@@ -94,11 +94,9 @@ async function setup(page: Page, turn: "over" | "running" = "over"): Promise<str
     (overview) => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview(overview),
     {
       signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, lastSynced: NOW, machineName: "Birch",
-      projects: [{ id: "p-harbor", identity: IDENTITY, name: "harbor-map", sync: true, never: [] }],
-      elsewhere: [listed("t-tide", "Tide times on the map", "m-willow", "Willow")],
     },
   );
-  await page.getByTestId("elsewhere-fold").click();
+  if (withList) await listMachines(page, [listed("t-tide", "Tide times on the map", "m-willow", "Willow")], IDENTITY, "harbor-map");
   await page.getByTestId("start-agent").click();
   await startNew(page);
   await composer(page).fill(ASKED);
@@ -196,6 +194,7 @@ test("a machine that turns out unable keeps its place, and Enter does not send t
   const juniper = page.getByTestId("session-menu-move-to-d-juniper");
   await expect(juniper).toHaveClass(/\bat\b/);
   await expect(juniper).toBeEnabled();
+  await expect(juniper).toContainText("Clones harbor-map there first");
   const before = await juniper.boundingBox();
   await set(page, { __checksWait: false });
   await expect(juniper).toBeDisabled();
@@ -346,4 +345,54 @@ test("an older Chord is refused by name, and the session goes on here", async ({
   await openMenu(page);
   await expect(page.getByTestId("session-menu-move-to-d-juniper")).toBeDisabled();
   await expect(page.getByTestId("session-menu-move-to-d-juniper-detail")).toHaveText("Needs a newer Chord");
+});
+
+for (const look of ["modern", "terminal"]) {
+  test(`Move to is available without a machine list in the ${look} look`, async ({ page }) => {
+    await setup(page, "over", false, look);
+    const machines = await openMenu(page);
+    await expect(machines.first()).toBeEnabled();
+    await expect(page.getByTestId("session-submenu")).toBeInViewport({ ratio: 1 });
+    await shoot(page, `no-list-${look}`);
+    await machines.first().click();
+    await expect(row(page).getByTestId("session-moved")).toBeVisible();
+  });
+}
+
+for (const look of ["modern", "terminal"]) {
+  test(`Move to clones before the hold and passes its folder in ${look}`, async ({ page }) => {
+    await setup(page, "over", false, look);
+    await set(page, { __takeIn: { [HOST]: { lines: [{ kind: "noProject", level: "refuse", id: "p", text: "" }] } } });
+    await openMenu(page);
+    const item = page.getByTestId("session-menu-move-to-d-juniper");
+    await expect(item).toContainText("Clones harbor-map there first");
+    await expect(item).toBeEnabled();
+    await shoot(page, "copy-menu-" + look);
+    await item.click();
+    await expect(says(page)).toContainText("Cloning harbor-map on Juniper");
+    expect(await calls(page, "sessionHold")).toEqual([]);
+    await shoot(page, "copy-progress-" + look);
+    const folder = await page.evaluate(() => {
+      const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
+      (window as unknown as { __clone(job: unknown): void }).__clone({ ...job, state: "complete" });
+      return job.project.replace(/^chord:\/\/[^/]+/, "");
+    });
+    await expect(went(page)).toBeVisible();
+    expect((await calls(page, "takeIn")).find(([, , request]) => (request as {claim?: string}).claim)?.[2]).toMatchObject({ folder });
+  });
+}
+
+test("a move without a machine list can be cancelled before the hold", async ({page}) => {
+  await setup(page, "over", false);
+  await set(page, {__takeIn: { [HOST]: { unlisted: true } }});
+  await openMenu(page);
+  const target = page.getByTestId("session-menu-move-to-d-juniper");
+  await expect(target).toContainText("Clones harbor-map there first");
+  await shoot(page, "unlisted");
+  await target.click();
+  await expect(says(page)).toContainText("24%");
+  await expect(composer(page)).toBeEditable();
+  await page.getByTestId("prepare-cancel").click();
+  await expect(line(page)).toHaveCount(0);
+  expect(await calls(page, "sessionHold")).toHaveLength(0);
 });

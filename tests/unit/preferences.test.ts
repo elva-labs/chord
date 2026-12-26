@@ -289,6 +289,17 @@ describe("followSettings", () => {
     expect(theme.palette).toBe("amber");
   });
 
+  it("takes project answers and their removal from another window", async () => {
+    const answer = { from: "/one", to: "chord://host/two", account: null, bare: null };
+    state.stored = { ...DEFAULTS };
+    await followSettings();
+    state.changed?.({ ...DEFAULTS, startAnswers: [answer] });
+    expect(currentSettings().startAnswers).toEqual([answer]);
+    state.changed?.(DEFAULTS);
+    expect(currentSettings().startAnswers).toBeUndefined();
+    expect(state.sets).toEqual([]);
+  });
+
   it("takes news of a change made elsewhere", async () => {
     state.stored = { ...DEFAULTS };
     await followSettings();

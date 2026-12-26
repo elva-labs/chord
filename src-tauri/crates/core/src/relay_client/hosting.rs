@@ -31,6 +31,7 @@ pub struct Desktop {
 
 /// What the desktop hosts with while it lets itself be opened.
 struct Hosting {
+    account: Id,
     /// What a hello is answered with of the account.
     status: Arc<Status>,
     /// The host, once the client knows who it is and is connected.
@@ -74,11 +75,16 @@ impl Hosts for Desktop {
         if self.hosting.is_some() {
             return false;
         }
-        let With { served, machine } = with;
+        let With {
+            account,
+            served,
+            machine,
+        } = with;
         let status = Arc::new(Status::default());
         served.host_over_relay(&machine, Arc::clone(&status));
         let link = Link::new(served, events.clone(), line_event, gone_event);
         self.hosting = Some(Hosting {
+            account,
             status,
             host: None,
             link,
@@ -121,6 +127,12 @@ impl Hosts for Desktop {
         let Some(hosting) = &mut self.hosting else {
             return Vec::new();
         };
+        // A new identity may reach the runner before the desktop closes the old host.
+        if hosting.account != me.account {
+            hosting.link.clear();
+            hosting.host = None;
+            return Vec::new();
+        }
         let mut out = Vec::new();
         if let Some(mut old) = hosting
             .host
@@ -213,11 +225,15 @@ impl Hosts for Desktop {
                 // is served as any other, and its app updates itself, so a
                 // hello asking for that is refused.
                 if let Some(hosting) = &mut self.hosting {
+                    let fresh = hosting.link.fresh(session);
                     if let Some(Asked::Update(id)) = hosting.link.lines(session, lines) {
                         hosting.link.answer(session)(update_answer(
                             &id,
                             Err(DESKTOP_UPDATES.to_string()),
                         ));
+                    }
+                    if fresh {
+                        return Hosted::Attached;
                     }
                 }
                 Hosted::Done
@@ -234,6 +250,9 @@ impl Hosts for Desktop {
     }
 
     /// Which devices are attached, said to what a hello is answered with.
+    fn session_count(&mut self) -> usize {
+        self.host().map_or(0, |h| h.session_count())
+    }
     fn attached(&mut self) -> Vec<(Id, usize)> {
         let attached = self
             .hosting

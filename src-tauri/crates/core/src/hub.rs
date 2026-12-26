@@ -11,7 +11,7 @@
 //! client may ask for many at once, so answers never count towards what
 //! cuts a client off: past the limit, the thread that carried out the
 //! request waits for room, and the client is cut off only once it has taken
-//! nothing for a while. Events go to every client, each with
+//! nothing for a while. Events go to the clients that follow them, each with
 //! the next sequence number, and the latest of them are kept in a bounded
 //! log a client can be replayed from. A pty's bytes go into a ring of its
 //! latest output with their running offset, and from there to the clients
@@ -190,6 +190,7 @@ pub struct Hello {
     /// Whether it carries out only the calls that name it conductor.
     pub conducts: bool,
     pub phone_list: bool,
+    pub watch: bool,
 }
 
 /// A client that is there, by the id its hello gave: the name of its
@@ -342,6 +343,7 @@ struct Open {
 
 struct Client {
     phone_list: bool,
+    watch: bool,
     queue: Arc<Queue>,
     closer: Option<Closer>,
     end_reports: Option<Closer>,
@@ -360,7 +362,23 @@ struct Client {
     id: ClientId,
 }
 
+#[derive(Clone, Copy)]
+enum Audience {
+    All,
+    Lists,
+    Watchers,
+}
+impl Audience {
+    fn takes(self, watch: bool) -> bool {
+        match self {
+            Self::All => !watch,
+            Self::Lists => true,
+            Self::Watchers => watch,
+        }
+    }
+}
 struct Logged {
+    audience: Audience,
     phone: Option<Arc<str>>,
     seq: u64,
     at: Instant,
@@ -641,6 +659,10 @@ impl Hub {
                     payload["conductor"] = json!(open.conductor);
                 }
             }
+            drop(state);
+            if let Some(core) = self.core.get().and_then(Weak::upgrade) {
+                core.close_questions(|q| q.question.call == id);
+            }
             return payload;
         }
         let session = payload
@@ -713,6 +735,9 @@ impl Hub {
             again.push((open.event.clone(), open.payload.clone()));
         }
         drop(state);
+        if let Some(core) = self.core.get().and_then(Weak::upgrade) {
+            core.close_questions(|q| !kept.contains(&q.conductor));
+        }
         for (event, payload) in again {
             self.publish(&event, payload);
         }
@@ -776,14 +801,55 @@ impl Hub {
             .clients
             .get(&client)
             .map(|c| c.who.client.clone());
-        self.tell_asking(asker.as_deref(), id, asking);
-        Ok(Value::Null)
+        self.question(asker.as_deref(), id, asking, params)
+    }
+
+    pub fn question_here(&self, id: &str, asking: bool, params: &Value) -> Result<Value, String> {
+        self.question(self.here_id(), id, asking, params)
+    }
+
+    fn question(
+        &self,
+        asker: Option<&str>,
+        id: &str,
+        asking: bool,
+        params: &Value,
+    ) -> Result<Value, String> {
+        self.tell_asking(asker, id, asking);
+        let (Some(core), Some(owner)) = (self.core.get().and_then(Weak::upgrade), asker) else {
+            return Ok(Value::Null);
+        };
+        if !asking {
+            let request = params["request"].as_str();
+            return Ok(core.claim_question(owner, id, request, params["received"] == true));
+        }
+        if params["question"].is_null() {
+            return Ok(Value::Null);
+        }
+        let question: crate::conduct_questions::Question =
+            serde_json::from_value(params["question"].clone()).map_err(|e| e.to_string())?;
+        let owns = || {
+            self.lock().open.get(id).is_some_and(|call| {
+                call.conductor == owner
+                    && call.payload["session"] == question.session
+                    && call.event == crate::show::CONDUCT_REQUEST
+            })
+        };
+        if question.call != id || !owns() {
+            return Ok(Value::Null);
+        }
+        let answer = core.put_question(owner, question.clone())?;
+        if !owns() {
+            core.close_questions(|q| q.question.request == question.request);
+        }
+        Ok(answer)
     }
 
     /// The desktop's own window put the question of the open call `id` to
     /// the user, or has it settled: every client is told, as when a
     /// conductor among them says so.
-    pub fn asking_here(&self, id: &str, asking: bool) {
+    #[cfg(test)]
+    fn asking_here(&self, id: &str, asking: bool) {
         let here = self.here_id().map(str::to_string);
         self.tell_asking(here.as_deref(), id, asking);
     }
@@ -842,17 +908,22 @@ impl Hub {
             who,
             conducts,
             phone_list,
+            watch,
         } = hello;
+        let who = if watch { By::default() } else { who };
+        let phone_list = phone_list || watch;
         let queue = Arc::new(Queue::default());
         let mut state = self.lock();
         state.away.remove(&who.client);
         let id = state.next_client;
         state.next_client += 1;
-        state.empty_since = None;
+        if !watch {
+            state.empty_since = None;
+        }
         self.trim(&mut state, Instant::now());
         let (replay, lines) = match after {
             None => (Replay::Fresh, Vec::new()),
-            Some(after) => match state.tail(after, conducts, phone_list) {
+            Some(after) => match state.tail(after, conducts, phone_list, watch) {
                 Some(lines) => (
                     Replay::Tail {
                         events: lines.len(),
@@ -870,6 +941,7 @@ impl Hub {
                 end_reports: None,
                 end_media: None,
                 phone_list,
+                watch,
                 protocol,
                 who,
                 conducts,
@@ -940,7 +1012,7 @@ impl Hub {
             for ring in state.rings.values_mut() {
                 ring.attached.remove(&client);
             }
-            if state.clients.is_empty() {
+            if !gone.watch && state.clients.values().all(|c| c.watch) {
                 state.empty_since = Some(Instant::now());
             }
             self.left(&mut state, &[gone]);
@@ -1039,9 +1111,14 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn has_listeners(&self) -> bool {
+        !self.lock().clients.is_empty()
+    }
+
     /// How many clients are attached.
     pub fn attached(&self) -> usize {
-        self.lock().clients.len()
+        self.lock().clients.values().filter(|c| !c.watch).count()
     }
 
     /// Since when nobody has been attached: the moment the last client
@@ -1245,7 +1322,12 @@ impl Hub {
         let mut state = self.lock();
         self.trim(&mut state, Instant::now());
         let State { clients, rings, .. } = &mut *state;
-        let queue = clients.get(&client).ok_or("no such client")?.queue.as_ref();
+        let queue = clients
+            .get(&client)
+            .filter(|c| !c.watch)
+            .ok_or("no such client")?
+            .queue
+            .as_ref();
         let ring = rings.get_mut(pty).ok_or("no such session")?;
         let truncated = from < ring.start || from > ring.end();
         let start = if truncated { ring.start } else { from };
@@ -1397,7 +1479,7 @@ impl Hub {
     /// Makes the ring for a pty just started, with `client` attached.
     fn open_ring(&self, pty: &str, client: ClientId) {
         let mut state = self.lock();
-        let attached = state.clients.contains_key(&client);
+        let attached = state.clients.get(&client).is_some_and(|c| !c.watch);
         let ring = state.rings.entry(pty.to_string()).or_default();
         if attached {
             ring.attached.insert(client, None);
@@ -1461,7 +1543,10 @@ impl Hub {
         if !gone_all.is_empty() {
             self.left(state, &gone_all);
         }
-        if !over.is_empty() && state.clients.is_empty() && state.empty_since.is_none() {
+        if !over.is_empty()
+            && state.clients.values().all(|c| c.watch)
+            && state.empty_since.is_none()
+        {
             state.empty_since = Some(Instant::now());
         }
         closers
@@ -1575,7 +1660,13 @@ impl State {
     /// them; None where it does not or the number is not one given yet.
     /// One that does not conduct is not given the calls that name their
     /// conductor.
-    fn tail(&self, after: u64, conducts: bool, phone_list: bool) -> Option<Vec<Arc<str>>> {
+    fn tail(
+        &self,
+        after: u64,
+        conducts: bool,
+        phone_list: bool,
+        watch: bool,
+    ) -> Option<Vec<Arc<str>>> {
         let next = after.checked_add(1)?;
         if next > self.next_seq {
             return None;
@@ -1593,6 +1684,7 @@ impl State {
             self.log
                 .iter()
                 .skip(skip)
+                .filter(|logged| logged.audience.takes(watch))
                 .filter(|logged| conducts || !logged.withheld)
                 .map(|logged| {
                     Arc::clone(
@@ -1636,7 +1728,7 @@ impl Sink for Hub {
 }
 
 impl Hub {
-    /// Numbers an event, logs it and sends it to every client.
+    /// Numbers an event, logs it and sends it to its audience.
     fn publish(&self, event: &str, payload: Value) {
         self.publish_with_phone(event, payload, None);
     }
@@ -1656,6 +1748,13 @@ impl Hub {
         let encode = |body: &str| -> Arc<str> {
             format!(r#"{{"event":{name},"payload":{body},"seq":{seq}}}"#).into()
         };
+        let audience = match event {
+            crate::sessions_held::SESSIONS_HELD | "host_sleeping" | "host_closing" => {
+                Audience::Lists
+            }
+            crate::sessions_held::PROJECTS_HELD => Audience::Watchers,
+            _ => Audience::All,
+        };
         let line = encode(&body);
         let phone = phone.as_deref().map(encode);
         let withheld = CONDUCTED.contains(&event)
@@ -1673,6 +1772,7 @@ impl Hub {
         if bytes <= self.limits.log_bytes {
             state.log_bytes += bytes;
             state.log.push_back(Logged {
+                audience,
                 phone: phone.clone(),
                 seq,
                 at: now,
@@ -1689,7 +1789,7 @@ impl Hub {
         let over: Vec<ClientId> = state
             .clients
             .iter()
-            .filter(|(_, client)| client.conducts || !withheld)
+            .filter(|(_, client)| audience.takes(client.watch) && (client.conducts || !withheld))
             .filter(|(_, client)| {
                 let sent = phone
                     .as_ref()
@@ -2531,6 +2631,7 @@ mod tests {
             None,
             Hello {
                 phone_list: false,
+                watch: false,
                 protocol: 1,
                 who: named(label),
                 conducts: true,
@@ -2734,6 +2835,7 @@ mod tests {
             None,
             Hello {
                 phone_list: false,
+                watch: false,
                 protocol: 1,
                 who: named("old"),
                 conducts: false,
@@ -2775,6 +2877,7 @@ mod tests {
             Some(0),
             Hello {
                 phone_list: false,
+                watch: false,
                 protocol: 1,
                 who: named("old"),
                 conducts: false,
@@ -2848,6 +2951,7 @@ mod tests {
             Some(0),
             Hello {
                 phone_list: false,
+                watch: false,
                 protocol: 1,
                 who: named("laptop"),
                 conducts: true,
@@ -3715,6 +3819,7 @@ mod tests {
                 None,
                 Hello {
                     phone_list: false,
+                    watch: false,
                     protocol: 1,
                     who,
                     conducts: true,
@@ -3930,5 +4035,51 @@ mod tests {
         hub.output("local-3", b"two");
         assert_eq!(*calls.lock().unwrap(), 1);
         assert!(!hub.followed("local-3"));
+    }
+
+    #[test]
+    fn a_returning_conductor_can_answer_after_grace() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits {
+            handover_grace: Duration::ZERO,
+            ..Limits::default()
+        });
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        let laptop = Lines::default();
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        laptop.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        let question: crate::conduct_questions::Question = serde_json::from_value(json!({
+            "request":"conduct-1","call":"c-1","session":"lead","from":"/p","project":"/q","prompt":"x",
+            "worktree":false,"kind":"start","title":"t","fact":"f","line":"l","choices":[]})).unwrap();
+        core.questions
+            .lock()
+            .unwrap()
+            .push(crate::conduct_questions::Open {
+                question,
+                mark: "m".into(),
+                run: "r".into(),
+                conductor: "client-laptop".into(),
+            });
+        // The computer sleeps past the grace, with nobody else there.
+        hub.leave(on_laptop);
+        // Presence has its own grace even when handover is immediate.
+        hub.lock().leaving.clear();
+        hub.hand_over();
+        assert!(core.questions.lock().unwrap().is_empty());
+        assert_eq!(hub.lock().open["c-1"].conductor, "client-laptop");
+        let back = Lines::default();
+        let (again, _) = join_as(&hub, &back, "laptop");
+        hub.serve(
+            &core,
+            again,
+            ask(
+                CONDUCT_ASKING,
+                5,
+                json!({"id":"c-1","asking":false,"request":"conduct-1"}),
+            ),
+        );
+        assert_eq!(answer_to(&back, 5)["result"], "missing");
     }
 }

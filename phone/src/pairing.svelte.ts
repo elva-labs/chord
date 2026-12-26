@@ -131,7 +131,7 @@ export function whyTyped(end: ScanEnd["ended"]): string | null {
 export function endedWords(ended: PairingEnded | null): string | null {
   switch (ended) {
     case "signed-out": return "You signed out on this phone. Add it again from a desktop to come back.";
-    case "sign-out-offline": return "This phone was wiped. Chord could not tell your account. On a desktop, open Settings › Chord account and remove this phone from your devices.";
+    case "sign-out-offline": return "This phone was wiped. Chord could not tell your account. On a desktop, open Settings › Your machines and remove this phone from your devices.";
     case "removed":
       return "This phone was removed from your account, and everything it kept is gone. You can add it again from a desktop.";
     case "cancelled":

@@ -727,6 +727,8 @@ pub struct Remotes {
     reach: Box<dyn Reach>,
     me: Weak<Remotes>,
     hosts: Mutex<HashMap<String, Host>>,
+    /// Host, call and showing. True once the owning page has gone.
+    questions: Mutex<HashMap<(String, String, String), bool>>,
 }
 
 impl Remotes {
@@ -754,8 +756,97 @@ impl Remotes {
                 reach,
                 me: me.clone(),
                 hosts: Mutex::new(hosts),
+                questions: Mutex::default(),
             }
         })
+    }
+
+    /// Track the showing before dispatch so a reload during registration
+    /// also withdraws it when the host replies.
+    pub fn conduct(
+        self: &Arc<Self>,
+        host: String,
+        params: Value,
+    ) -> impl FnOnce() -> Result<Value, String> {
+        let remotes = Arc::clone(self);
+        let opening = params["asking"] == true;
+        let received = params["received"] == true;
+        let request = if opening {
+            &params["question"]["request"]
+        } else {
+            &params["request"]
+        };
+        let key = request.as_str().map(|r| {
+            (
+                host.clone(),
+                params["id"].as_str().unwrap().to_owned(),
+                r.to_owned(),
+            )
+        });
+        if let Some(key) = &key {
+            if opening {
+                self.questions.lock().unwrap().insert(key.clone(), false);
+            }
+        }
+        move || {
+            let connection = remotes.connection(&host)?;
+            let result = connection.call(chord_core::hub::CONDUCT_ASKING, params);
+            if let Some(key) = key {
+                if !opening
+                    && result
+                        .as_ref()
+                        .is_ok_and(|v| v.get("phone").is_none() || received)
+                {
+                    remotes.questions.lock().unwrap().remove(&key);
+                } else if opening && remotes.questions.lock().unwrap().get(&key) != Some(&false) {
+                    remotes.withdraw(&connection, key);
+                }
+            }
+            result
+        }
+    }
+
+    pub fn conduct_window_closed(self: &Arc<Self>) {
+        let hosts: BTreeSet<_> = self
+            .questions
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .map(|((host, _, _), gone)| {
+                *gone = true;
+                host.clone()
+            })
+            .collect();
+        for host in hosts {
+            if let Some(connection) = self.live_connection(&host) {
+                let remotes = Arc::clone(self);
+                std::thread::spawn(move || remotes.withdraw_from(&host, &connection));
+            }
+        }
+    }
+
+    fn withdraw_from(&self, host: &str, connection: &Connection) {
+        let retired: Vec<_> = self
+            .questions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((machine, _, _), gone)| machine == host && **gone)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in retired {
+            self.withdraw(connection, key);
+        }
+    }
+
+    fn withdraw(&self, connection: &Connection, key: (String, String, String)) {
+        let params = json!({"id":key.1,"asking":false,"request":key.2,"received":true});
+        if connection
+            .call_within(chord_core::hub::CONDUCT_ASKING, params, HELLO)
+            .is_ok()
+        {
+            self.questions.lock().unwrap().remove(&key);
+        }
     }
 
     /// What errors call the machine at `host`.
@@ -870,6 +961,8 @@ impl Remotes {
                 if let Some(known) = hosts.get_mut(host) {
                     known.standing = Standing::Connected;
                 }
+                drop(hosts);
+                self.withdraw_from(host, &connection);
                 Ok(connection)
             }
             // Let go of or forgotten while it opened.
@@ -1456,6 +1549,7 @@ impl Remotes {
                 }
             }
         }
+        self.withdraw_from(host, &connection);
         self.tell(host, back(host, &answer, resumed, same, &ended));
         Ok(connection)
     }
@@ -2973,15 +3067,50 @@ mod standing_tests {
     }
 
     #[test]
+    fn a_reload_withdraws_only_the_old_pages_questions_on_each_host() {
+        let (remotes, _, _) = remotes(vec![Plan::Answers, Plan::Answers]);
+        for host in ["chord://lab", "chord://desk"] {
+            remotes.conduct(
+                host.into(),
+                json!({"id":"c","asking":true,"question":{"request":"old"}}),
+            )()
+            .unwrap();
+        }
+        assert_eq!(remotes.questions.lock().unwrap().len(), 2);
+        remotes.conduct_window_closed();
+        remotes.conduct(
+            "chord://lab".into(),
+            json!({"id":"c","asking":true,"question":{"request":"new"}}),
+        )()
+        .unwrap();
+        until(|| remotes.questions.lock().unwrap().len() == 1);
+        assert!(remotes
+            .questions
+            .lock()
+            .unwrap()
+            .keys()
+            .all(|k| k.2 == "new"));
+        for host in ["chord://lab", "chord://desk"] {
+            remotes.forget(host);
+        }
+    }
+
+    #[test]
     fn a_connection_gone_as_its_try_ends_is_tried_again() {
         let (remotes, told, opens) = remotes(vec![Plan::Answers, Plan::GoneInTry, Plan::Answers]);
         remotes.connection("chord://lab").unwrap();
         drop_connection(&remotes);
         // Nothing nudges the tries here: retrying is what would find the
         // dead connection otherwise.
-        until(|| remotes.live_connection("chord://lab").is_some());
+        // The connection is live before the window hears about it.
+        until(|| {
+            told.lock()
+                .unwrap()
+                .last()
+                .is_some_and(|state| state["state"] == "connected")
+        });
         assert_eq!(opens.load(Ordering::SeqCst), 3);
-        assert_eq!(told.lock().unwrap().last().unwrap()["state"], "connected");
+        assert!(remotes.live_connection("chord://lab").is_some());
         assert!(remotes.connection("chord://lab").is_ok());
         remotes.forget("chord://lab");
     }

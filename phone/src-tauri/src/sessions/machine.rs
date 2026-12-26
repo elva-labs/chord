@@ -42,15 +42,11 @@ pub const INTEGRATED_EVENT: &str = "integrated_event";
 use super::Link;
 
 /// Budget for opening a stream, greeting it, or reading its list.
-pub const STAGE_WAIT: Duration = Duration::from_secs(5);
+pub use chord_link::relay_client::follow::STAGE_WAIT;
 
 /// How long a call waits for a connection that opened to be announced,
 /// which comes as soon as its rows are told.
 const ANNOUNCE_WAIT: Duration = Duration::from_secs(5);
-
-/// How often `sessions_held` is asked before an answer is taken with
-/// events beside it.
-const ASKS: usize = 4;
 
 /// What the phone hears of a machine after it is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +106,7 @@ pub struct Machine {
     resumed: AtomicBool,
     /// The machine reads a history by its account's name.
     by_account: AtomicBool,
+    conduct: AtomicBool,
     starts: AtomicBool,
     presentations: AtomicBool,
     composer: AtomicBool,
@@ -190,6 +187,7 @@ impl Machine {
             said,
             resumed: AtomicBool::new(false),
             by_account: AtomicBool::new(false),
+            conduct: AtomicBool::new(false),
             starts: AtomicBool::new(false),
             presentations: AtomicBool::new(false),
             composer: AtomicBool::new(false),
@@ -327,13 +325,11 @@ impl Machine {
         let previous = self.instance();
         self.connection.reopen_carried(carried);
         let hello = self.connection.hello(
-            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
+            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
             wait,
         );
         let replay = hello.as_ref().is_ok_and(|answer| {
-            answer["resumed"] == true
-                && previous.is_some()
-                && previous.as_deref() == answer["instance"].as_str()
+            chord_link::relay_client::follow::replayed(previous.as_deref(), answer)
         });
         if let Ok(answer) = &hello {
             if !replay {
@@ -342,6 +338,10 @@ impl Machine {
             *lock(&self.composer_harnesses) = answer["composerHarnesses"].clone();
             self.presentations.store(
                 can(answer, chord_link::protocol::PHONE_PRESENTATIONS),
+                Ordering::SeqCst,
+            );
+            self.conduct.store(
+                can(answer, chord_link::protocol::CONDUCT_QUESTIONS),
                 Ordering::SeqCst,
             );
             self.starts.store(
@@ -369,49 +369,42 @@ impl Machine {
                 return Err(why);
             }
         }
-        if replay && matches!(lock(&self.told).told, Told::Held(_)) {
-            // The hub queues the tail after hello and ahead of all later
-            // replies. Only announce the runs once the reader is past it.
-            if let Some(log) = &self.journal {
-                log.record(Recorded::FollowReplay);
+        let resume = replay && matches!(lock(&self.told).told, Told::Held(_));
+        let result = chord_link::relay_client::follow::catch_up(
+            &self.connection,
+            resume,
+            wait,
+            json!({"phoneList":true}),
+            |ping| {
+                if let Some(log) = &self.journal {
+                    log.record(if ping {
+                        Recorded::FollowReplay
+                    } else {
+                        Recorded::FollowList
+                    });
+                }
+                if !ping {
+                    lock(&self.told).told = Told::Asking(0);
+                }
+            },
+            |answer, last| {
+                let mut standing = lock(&self.told);
+                if !matches!(standing.told, Told::Asking(0)) && !last {
+                    return false;
+                }
+                standing.told = Told::Held(answered(&answer));
+                standing.removed =
+                    serde_json::from_value(answer["removed"].clone()).unwrap_or_default();
+                true
+            },
+        );
+        match result {
+            Err(error) if !resume && unknown_method(&error) => {
+                self.needs_update();
+                Ok(())
             }
-            return self
-                .connection
-                .call_within("ping", Value::Null, wait)
-                .map(|_| ())
-                .inspect_err(|_| self.connection.close());
+            other => other.inspect_err(|_| self.connection.close()),
         }
-        let since = std::time::Instant::now();
-        for ask in 1..=ASKS {
-            if let Some(log) = &self.journal {
-                log.record(Recorded::FollowList);
-            }
-            lock(&self.told).told = Told::Asking(0);
-            match self.connection.call_within(
-                SESSIONS_HELD,
-                json!({"phoneList":true}),
-                wait.saturating_sub(since.elapsed()),
-            ) {
-                Ok(answer) => {
-                    let mut standing = lock(&self.told);
-                    if matches!(standing.told, Told::Asking(0)) || ask == ASKS {
-                        standing.told = Told::Held(answered(&answer));
-                        standing.removed =
-                            serde_json::from_value(answer["removed"].clone()).unwrap_or_default();
-                        break;
-                    }
-                }
-                Err(error) if unknown_method(&error) => {
-                    self.needs_update();
-                    break;
-                }
-                Err(error) => {
-                    self.connection.close();
-                    return Err(error);
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Whether the machine needs an update, and so is not opened again.
@@ -445,6 +438,9 @@ impl Machine {
                     .cloned()
                     .map(|mut row| {
                         row.instance = self.instance();
+                        if !self.conduct.load(Ordering::SeqCst) {
+                            row.conduct.clear();
+                        }
                         row
                     })
                     .collect(),
@@ -859,7 +855,7 @@ pub(crate) mod tests {
         assert_eq!(machine.link(), Link::Held(vec![]));
         assert_eq!(
             lock(&far.params)[0],
-            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
+            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
         );
     }
 
@@ -941,7 +937,8 @@ pub(crate) mod tests {
                         answer["can"] = json!([
                             chord_link::protocol::PHONE_COMPOSER,
                             chord_link::protocol::PHONE_START,
-                            chord_link::protocol::PHONE_PRESENTATIONS
+                            chord_link::protocol::PHONE_PRESENTATIONS,
+                            chord_link::protocol::CONDUCT_QUESTIONS
                         ]);
                     }
                     Ok(answer)
@@ -952,6 +949,7 @@ pub(crate) mod tests {
             assert_eq!(machine.composer_controls(), supported);
             assert_eq!(machine.starts(), supported);
             assert_eq!(machine.presentations(), supported);
+            assert_eq!(machine.conduct.load(Ordering::SeqCst), supported);
         }
     }
 

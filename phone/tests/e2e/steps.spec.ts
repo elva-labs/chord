@@ -37,7 +37,7 @@ const ended = (outcome: "done" | "interrupted" = "done"): IntegratedEventBody =>
 
 const list = (away = false): SessionsList => ({
   inAccount: true, relay: { state: "connected" },
-  machines: [machine(STUDIO, "studio", away ? { state: "asleep", follows: "synced" } : {})],
+  machines: [machine(STUDIO, "studio", away ? { state: "asleep", follows: "away" } : {})],
   sessions: [session("relay", "Bound the relay's frame queue", { projectName: "chord", harness: "claude-code", running: true, lastTurn: NOW - 72_000, ...(away ? { held: false, live: false } : {}) })],
 });
 /** The running conversation, its last turn going on with `events`. */

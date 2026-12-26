@@ -55,6 +55,7 @@
     answers: RequestAnswers;
     /** What stands beside the line that says who asks. */
     aside?: Snippet;
+    questionNote?: string;
     /** Drawn for a thumb: the whole command and change stand open and
         scroll in the card, a pick waits for Send, what each answer on
         screen keeps is said, and the words of a deny have a way back. */
@@ -77,6 +78,7 @@
     id,
     answers,
     aside,
+    questionNote,
     touch = false,
     place: runsIn = null,
     onAnswered,
@@ -232,16 +234,17 @@
       after them. */
   function offered(asked: Permission): AskChoice[] {
     const front = asked.choices.filter((offer) => !BEHIND.has(offer.choice));
-    const hide = front.length > 0;
+    const hide = !asked.conduct && front.length > 0;
     const back = hide ? asked.choices.filter((offer) => BEHIND.has(offer.choice)) : [];
     return [...(hide ? front : asked.choices), ...back].map((offer, at) => ({
       id: offer.choice,
-      label: choiceLabel(offer),
+      label: offer.label ?? choiceLabel(offer),
       testid: `choice-${offer.choice}`,
-      key: at < 9 ? at + 1 : null,
+      key: at < 9 && !(touch && asked.conduct) ? at + 1 : null,
       primary: at === 0,
       more: hide && BEHIND.has(offer.choice),
-      title: means(offer),
+      title: asked.conduct ? undefined : means(offer),
+      scope: asked.conduct ? offer.remembers ?? undefined : undefined,
       run: () => choose(offer),
     }));
   }
@@ -613,6 +616,18 @@
       <p class="page-host">{@render leadsTo(page)}</p>
     </div>
   </AskCard>
+{:else if request.asked.type === "permissionAsked" && request.asked.conduct}
+  {@const asked = request.asked}
+  {@const question = request.asked.conduct}
+  {@const caller = question.caller ?? ""}
+  {#snippet prompt()}<Plain text={question.prompt} />{/snippet}
+  <AskCard bind:element role="group" aria-label={question.title}
+    class="conduct" data-testid="conduct-dock" {aside} error={request.error}
+    thing={question.prompt ? prompt : undefined} thingTestid="conduct-prompt">
+    {#snippet what()}{#if caller}<b title={caller}><Plain text={caller} /></b>{/if}<Plain text={question.title.slice(caller.length)} />{/snippet}
+    {#snippet fact()}<Plain text={question.fact} />{/snippet}
+    {#snippet actions()}<AskChoices choices={offered(asked)} armed={takes(request)} label="Answers" />{/snippet}
+  </AskCard>
 {:else if request.asked.type === "permissionAsked"}
   {@const asked = request.asked}
   {@const what = asks(asked, asked.call === null ? null : conversation.call(asked.call))}
@@ -789,7 +804,10 @@
   {@const questions = asked.questions}
   {#snippet questionLine()}{@render asking(asked.parent)} asks{/snippet}
   {#snippet questionRestarted()}<span data-testid="ask-restarted">{restarted(asked)}</span>{/snippet}
-  {#snippet questionAnswers()}<AskChoices choices={replies(questions)} armed={takes(request)} />{/snippet}
+  {#snippet questionAnswers()}
+    {#if questionNote}<p class="question-note">{questionNote}</p>{/if}
+    <AskChoices choices={replies(questions)} armed={takes(request)} />
+  {/snippet}
   <AskCard
     bind:element
     role="group"
@@ -1184,6 +1202,8 @@
     flex: 1;
     min-width: 180px;
   }
+
+  .question-note { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); }
 
   .asked {
     container-type: inline-size;

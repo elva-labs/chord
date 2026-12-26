@@ -44,6 +44,7 @@ import {
   accountWords,
   allow,
   allowedProjects,
+  standingChoice,
   treesMadeBy,
   conductor,
   desktopStarters,
@@ -124,6 +125,9 @@ import {
 import {
   accounts,
   adoptAccounts,
+  accountsSettings,
+  removeAccount,
+  addAccount,
   dirFor,
   lastPicked,
   reset as resetAccounts,
@@ -1897,7 +1901,8 @@ describe("the account a started session runs under", () => {
       await settle();
     });
 
-    it("does not cover an agent the account keeps no directory for", async () => {
+    it.each(["absent", "Default"])("separates Codex when its directory is %s", async (choice) => {
+      if (choice === "Default") accounts.list.Work.codex = "";
       // Work keeps Claude Code only, so Codex under Work runs on the
       // harnesses' own login.
       accounts.overrides[B] = "Home";
@@ -1963,6 +1968,80 @@ describe("the account a started session runs under", () => {
       }
     });
 
+    it("keeps the login across a rename and gives a replacement with the same name no answer", async () => {
+      caller(A, "Work");
+      await start({ project: B, account: "Work" });
+      const work = accountsSettings().list.Work;
+      expect(work.startId).toBeTruthy();
+      expect(startAsk.answers).toEqual([{ from: A, to: B, account: work.startId, bare: null }]);
+      adoptAccounts({ list: { Team: work }, everywhere: null, overrides: {} });
+      const same = handle(call("start", { project: B, prompt: "More", account: "Team" }, { session: "caller-1" }));
+      await settle();
+      expect(conductor.asking).toBeNull();
+      started(forProject(B).at(-1)!.key, "pty-next", "sid-next");
+      flushSync();
+      await same;
+      expect(last().error).toBeNull();
+
+      removeAccount("Team");
+      addAccount("Team", work.directories);
+      await question({ project: B, account: "Team" });
+    });
+
+    it("keeps the pending id through settings news and never moves refusal onto key 2", async () => {
+      caller(A, "Work");
+      const request = handle(call("start", { project: B, prompt: "More" }, { session: "caller-1" }));
+      await settle();
+      const card = render(ConductAsk);
+      const id = standingChoice(conductor.asking!)!.answer.account;
+      adoptAccounts(accountsSettings());
+      flushSync();
+      expect(standingChoice(conductor.asking!)!.answer.account).toBe(id);
+      expect(card.getByTestId("conduct-allow")).toHaveAttribute("aria-keyshortcuts", "2");
+      startAsk.every = true;
+      flushSync();
+      expect(card.queryByTestId("conduct-allow")).toBeNull();
+      expect(card.getByTestId("conduct-no")).toHaveAttribute("aria-keyshortcuts", "3");
+      refuse();
+      await request;
+    });
+
+    it("checks a queued question against the first answer from another window", async () => {
+      caller(A, "Work");
+      const first = handle(call("start", { project: B, prompt: "First" }, { session: "caller-1" }));
+      await settle();
+      const next = handle(call("start", { project: B, prompt: "Next" }, { session: "caller-1" }));
+      await settle();
+      const settings = accountsSettings();
+      const account = crypto.randomUUID();
+      settings.list.Work.startId = account;
+      adoptAccounts(settings);
+      startAsk.answers = [{ from: A, to: B, account, bare: null }];
+      refuse();
+      await first;
+      await settle();
+      expect(conductor.asking).toBeNull();
+      started(forProject(B).at(-1)!.key, "pty-next", "sid-next");
+      flushSync();
+      await next;
+      expect(last().error).toBeNull();
+    });
+
+    it("offers no lasting choice after a card's account is replaced", async () => {
+      caller(A, "Work");
+      const request = handle(call("start", { project: B, prompt: "More" }, { session: "caller-1" }));
+      await settle();
+      const card = conductor.asking!;
+      expect(standingChoice(card)?.hint).toContain("under the Work account");
+      expect(accountsSettings().list.Work.startId).toBeUndefined();
+      removeAccount("Work");
+      addAccount("Work", { "claude-code": "~/.claude-work" });
+      expect(standingChoice(card)).toBeNull();
+      refuse();
+      await request;
+      expect(startAsk.answers).toEqual([]);
+    });
+
     it("lists a project once, whatever accounts it was given under", async () => {
       caller(A, "Work");
       await start({ account: "Home" });
@@ -1973,7 +2052,7 @@ describe("the account a started session runs under", () => {
 });
 
 describe("the question", () => {
-  it("is asked once for a caller and a project, and again for another", async () => {
+  it("is shared by worktrees of the same project and asks again for either project changing", async () => {
     await startAllowed(
       call("start", { project: A, prompt: "One" }, { session: "caller-1" }),
       "pty-1",
@@ -1981,8 +2060,10 @@ describe("the question", () => {
     );
     expect(answers).toHaveLength(1);
 
+    const other = live(C, "pty-worktree", "worktree");
+    other.startIn = `${C}/.worktrees/topic`;
     const second = handle(
-      call("start", { project: A, prompt: "Two" }, { session: "caller-1" }),
+      call("start", { project: A, prompt: "Two" }, { session: other.token }),
     );
     expect(conductor.asking).toBeNull();
     await settle();
@@ -1992,7 +2073,8 @@ describe("the question", () => {
     await second;
     expect(last().content).toContain("sid-2");
 
-    // Another project is another question, and so is another caller.
+    // Either project changing needs another answer.
+    live(B, "pty-other", "caller-2");
     handle(
       call("start", { project: B, prompt: "Three" }, { session: "caller-1" }),
     );
@@ -2049,7 +2131,8 @@ describe("the question", () => {
       "sid-1",
     );
     expect(allowedProjects(tok("caller-1"))).toEqual([A]);
-    // What one caller was allowed is not what another was.
+    // A caller from another project has its own answers.
+    live(B, "pty-other", "caller-2");
     expect(allowedProjects(tok("caller-2"))).toEqual([]);
 
     await startAllowed(
@@ -5188,9 +5271,10 @@ describe("resuming a session", () => {
       { session: "sid-1", prompt: "Go on with\nthe test", model: "opus" },
       { session: "caller-1" },
     );
+    // The consent to resume survives revoking new starts.
+    revoke(tok("caller-1"), A);
     const answering = handle(request);
     await settle();
-    // A fresh run: the caller has no standing answer, and none is needed.
     expect(allowedProjects(tok("caller-1"))).toEqual([]);
     expect(conductor.asking).toBeNull();
 
@@ -6817,13 +6901,13 @@ describe("sessions told apart by their tokens", () => {
     loadRemembered();
   }
 
-  it("keeps two sessions in one folder apart: each with its own sessions, standing answer and cap", async () => {
+  it("shares the project answer while keeping ownership and caps separate", async () => {
     const one = codexIn();
     const two = codexIn();
     const kid = await startAllowed(call("start", { project: B, prompt: "One" }, { session: one.token }), "pty-1", "sid-1");
     expect(startedFor(kid.key)).toBe(tok(one.token));
     expect(allowedProjects(tok(one.token))).toEqual([B]);
-    expect(allowedProjects(tok(two.token))).toEqual([]);
+    expect(allowedProjects(tok(two.token))).toEqual([B]);
     // The other lists none of the first's and reaches none of them.
     await handle(call("sessions", {}, { session: two.token }));
     expect(last().content).toBe("You have started no sessions.");
@@ -6832,19 +6916,17 @@ describe("sessions told apart by their tokens", () => {
       expect(last().error).toContain("Session sid-1 was not started by you.");
     }
     expect(byKey(kid.key)).not.toBeNull();
-    // It is asked about its own start, the first's answer being the first's.
-    const asked = handle(call("start", { project: B, prompt: "Two" }, { session: two.token }));
-    expect(conductor.asking?.caller).toBe(toldName(two));
-    refuse();
-    await asked;
     // The cap is each one's own.
     for (let n = 1; n < CAP; n += 1) own(B, `pty-cap-${n}`, `cap-${n}`, one.token);
     await handle(call("start", { project: B, prompt: "Ninth" }, { session: one.token }));
     expect(last().error).toContain(`${CAP} sessions running already`);
     const room = handle(call("start", { project: B, prompt: "First" }, { session: two.token }));
-    expect(conductor.asking).not.toBeNull();
-    refuse();
+    await settle();
+    expect(conductor.asking).toBeNull();
+    started(forProject(B).at(-1)!.key, "pty-second", "second");
+    flushSync();
     await room;
+    expect(last().content).toContain("Started session second");
   });
 
   it("lets a session resumed after a restart go on owning what it started, and no other session there", async () => {
@@ -7070,9 +7152,9 @@ describe("sessions told apart by their tokens", () => {
     expect([run.token, "orch-old"]).not.toContain(second.token);
     expect(sessions.tokens["orch-old"]).toBeUndefined();
     expect(conductor.started[second.token]).toBeUndefined();
-    expect(allowedProjects(second.token)).toEqual([]);
+    expect(allowedProjects(second.token)).toEqual([B]);
     cameUp(second.key, "pty-second", "orch-old");
-    expect(allowedProjects(second.token)).toEqual([]);
+    expect(allowedProjects(second.token)).toEqual([B]);
     // The run goes on as before: its answer, and the sessions it started.
     expect(allowedProjects("orch-old")).toEqual([B]);
     expect(startedFor(kid.key)).toBe("orch-old");
@@ -7094,7 +7176,7 @@ describe("sessions told apart by their tokens", () => {
     expect(stored("chord.trees")).toEqual({ [back.token]: made });
   });
 
-  it("moves a standing answer to the token, so one taken back there does not come back", async () => {
+  it("keeps the project answer across token changes until revoked", async () => {
     const run = await runUnderItsId();
     run.status = "exited";
     renewToken(run);
@@ -7174,19 +7256,19 @@ describe("sessions told apart by their tokens", () => {
     const token = run.token;
     expect([second.token, "orch-old"]).not.toContain(token);
     expect(allowedProjects(token)).toEqual([B]);
-    expect(allowedProjects(second.token)).toEqual([]);
+    expect(allowedProjects(second.token)).toEqual([B]);
     expect(allowedProjects("orch-old")).toEqual([]);
     expect(startedFor(kid.key)).toBe(token);
     expect(startedFor(old.key)).toBe(token);
     expect(roundsOf(token, "Review", "kid-old")).toBe(2);
     await handle(raw("read", { session: "kid-old" }, { session: second.token }));
     expect(last().error).toContain("Session kid-old was not started by you.");
-    // Resumed once both are closed, it is asked before it starts in B.
+    // Resumed once both are closed, it still has the project’s answer.
     close(second.key);
     close(run.key);
     const later = create(A, "orch-old", "claude-code", null, null, null, null, null);
     cameUp(later.key, "pty-later", "orch-old");
-    expect(allowedProjects(later.token)).toEqual([]);
+    expect(allowedProjects(later.token)).toEqual([B]);
   });
 
   it("lets a session it stopped stay gone when two rows of it ran at once", async () => {
@@ -9751,10 +9833,7 @@ function goneOn(token: string, stage: MovedAway["stage"] = "done") {
       at: Date.now(),
       stage,
       kept: null,
-      laid: false,
-      laidThere: false,
-      offer: false,
-      why: null,
+
     },
   ];
   onTestFinished(() => {

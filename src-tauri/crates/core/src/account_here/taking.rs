@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct TakeIn {
     pub token: String,
+    /// A checkout chosen on this machine, also just after a clone.
+    #[serde(default)]
+    pub folder: Option<String>,
     /// The claim the session is offered under. Without one only the checks
     /// are answered.
     #[serde(default)]
@@ -177,6 +180,11 @@ impl AccountHere {
     /// knows it starts nothing, and under one this machine forgot when it
     /// restarted the account refuses what was claimed already.
     pub fn take_in(&self, asked: &TakeIn, folders: &[String]) -> Result<TakenIn, String> {
+        let folders = asked
+            .folder
+            .as_ref()
+            .map(std::slice::from_ref)
+            .unwrap_or(folders);
         let Some(claim) = &asked.claim else {
             let device = self.hold_destination()?;
             self.inner
@@ -185,9 +193,10 @@ impl AccountHere {
                 .map_err(|e| e.to_string())?;
             let listed = self
                 .inner
-                .elsewhere()
-                .iter()
-                .any(|one| one.token == asked.token);
+                .engine_now()?
+                .carrying(&asked.token)
+                .map_err(|e| e.to_string())?
+                .is_some_and(|one| one.offer.is_some());
             let checks = listed
                 .then(|| {
                     self.continue_checks(&asked.token, folders, None, asked.account.as_deref())

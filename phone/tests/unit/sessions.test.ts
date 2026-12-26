@@ -65,6 +65,12 @@ describe("a row", () => {
     expect(timeWords(session("a", "", { lastTurn: null, started: null }), NOW)).toBe("");
   });
 
+  it("marks an unfamiliar request like a question without naming the kind", () => {
+    const pending = session("a", "", { waits: "unknown", unread: true });
+    expect(dotOf(pending, NOW)).toBe("permission");
+    expect(needsWords(pending)).toBe("Needs you");
+  });
+
   it("says what a session that needs you waits on", () => {
     expect(needsWords(session("a", "", { waits: "permission" }))).toBe("Wants your permission");
     expect(needsWords(session("a", "", { waits: "question", unread: true }))).toBe("Has a question");
@@ -88,7 +94,7 @@ describe("a machine away", () => {
 
   it("says how to open a machine closed to others, and what to update on one too old", () => {
     const closed = awayOf(machine(NUC, "nuc", { state: "closed" }), NOW);
-    expect(closed?.text).toContain("Let your other machines open this one");
+    expect(closed?.text).toContain("Use this machine from my others");
     expect(closed).toMatchObject({ seen: null, closable: false });
     expect(awayOf(machine(NUC, "nuc", { follows: "update" }), NOW)?.text).toMatch(/^Chord on nuc is too old/);
     expect(awayOf(machine(NUC, "nuc", { state: "app_update" }), NOW)?.text).toMatch(/^This app is too old/);
@@ -174,7 +180,7 @@ describe("the list as drawn", () => {
 
   it("puts the card of a machine away with no projects under its name", () => {
     const list = mockupList();
-    list.machines.push(machine("0404040404040404", "attic", { state: "closed", follows: "synced" }));
+    list.machines.push(machine("0404040404040404", "attic", { state: "closed", follows: "away" }));
     const attic = drawn(list, shown(), NOW).projects.find((group) => group.name === "attic");
     expect(attic).toMatchObject({ sessions: [], dim: true, away: { closable: false } });
     expect(drawn(list, shown({ query: "x" }), NOW).projects.some((group) => group.name === "attic")).toBe(false);
@@ -431,7 +437,7 @@ it("remembers folds by computer and project and isolates the demo and search", a
 
 it("keeps the away card with the first open project", () => {
   const list = mockupList();
-  list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "synced" })];
+  list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "away" })];
   list.sessions = [session("a", "One"), session("b", "Two", { project: "/b" })];
   const projects = () => drawn(list, view, NOW).projects;
   const cards = () => projects().map(g => Boolean(g.away));
@@ -444,7 +450,7 @@ it("keeps the away card with the first open project", () => {
 
 it("keeps inactive projects in place as the away card moves", () => {
   const list = mockupList();
-  list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "synced" })];
+  list.machines = [machine(STUDIO, "Studio", { state: "asleep", follows: "away" })];
   list.sessions = [1, 10, 20].map(age => session(String(age), "Row", {
     project: "/" + age, held: false, live: false, lastTurn: NOW - age * DAY, started: NOW - age * DAY,
   }));
@@ -474,7 +480,7 @@ it("bounds stored folds and forgets only departed computers", () => {
 
 it("reports an away project without live activity", () => {
   const list = mockupList();
-  list.machines = [machine(STUDIO, "Studio", { state: "offline", follows: "synced" })];
+  list.machines = [machine(STUDIO, "Studio", { state: "offline", follows: "away" })];
   list.sessions = [session("one", "Build", { held: false, running: true })];
   expect(summaryOf(drawn(list, view, NOW).projects[0], NOW)).toMatchObject({dot:"away", working:0});
 });

@@ -33,11 +33,10 @@ let token = "";
 const there = () =>
   ({
     token, project: "p", title: "Search by berth", harness: "claude-code", harnessAccount: null, started: null,
-    lastTurn: 1, machineId: "m2", machine: "Juniper", turn: "idle", turnAt: null, work: null, workAt: null,
-    worktree: null, notes: { brief: null, notes: [], items: [] },
+    lastTurn: 1, machineId: "m2", machine: "Juniper", turn: "idle",
   }) as ElsewhereSession;
 const away = (fields: Partial<MovedAway> = {}): MovedAway => ({
-  token, machineId: "m2", machine: "Juniper", at: T0, stage: "done", kept: null, laid: false, laidThere: false, offer: false, why: null, ...fields,
+  token, machineId: "m2", machine: "Juniper", at: T0, stage: "done", kept: null,  ...fields,
 });
 const checks = (lines: ContinueCheckLine[] = []) => ({ token, lines }) as unknown as ContinueChecks;
 const asked = (lines: ContinueCheckLine[] = []): TakenIn => ({ state: "checks", device: "d2-id", checks: checks(lines) });
@@ -133,8 +132,7 @@ beforeEach(() => {
   onResumeRun(resumed);
   chordAccount.overview.moving = [];
   chordAccount.overview.movedAway = [];
-  chordAccount.overview.elsewhere = [];
-  workspace.open = [{ path: PROJECT, name: "chord", repository: PROJECT, isGit: true } as never];
+  workspace.open = [{ path: PROJECT, name: "chord", repository: PROJECT, isGit: true, identity: { remote: "github.com/example/chord" } } as never];
   workspace.active = PROJECT;
   relay.standing = { state: "connected" } as never;
   relay.machines = [machine()];
@@ -428,7 +426,6 @@ describe("a session that went", () => {
       request.arrival ? arrival() : request.claim === undefined ? asked() : DONE);
     void moveTo(token, "d2");
     await settled();
-    chordAccount.overview.elsewhere = [there()];
   });
 
   it("opens there from the row it kept, which stands for the one open there", () => {
@@ -595,4 +592,16 @@ describe("a session that went", () => {
     expect(sessions.all.filter((one) => one.token === token)).toEqual([back]);
     close(back!.key);
   });
+});
+
+it("offers a clone before a hold and refuses a project without a remote", async () => {
+  fake.sessionTakeIn.mockResolvedValue(asked([{ kind: "noProject", level: "refuse", text: "", id: "p" }]));
+  askTargets(row);
+  await settled();
+  expect(targetsFor(token)[0]).toMatchObject({ why: null, hint: "Clones chord there first" });
+  workspace.open[0].identity = null;
+  askTargets(row);
+  await settled();
+  expect(targetsFor(token)[0].why).toContain("no git remote");
+  expect(fake.sessionHold).not.toHaveBeenCalled();
 });

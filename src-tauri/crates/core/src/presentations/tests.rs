@@ -961,6 +961,20 @@ fn overlapping_resource_reads_share_the_allowance_without_losing_names() {
 }
 
 #[test]
+fn the_latest_presentation_remains_available_throughout_its_turn() {
+    let desk = Desk::new();
+    for (name, about) in [("a.png", "an image"), ("a.md", "a document")] {
+        desk.put(name, "hello");
+        desk.present(&[name], "example");
+        let at = load(&journal(&desk.home, "t")).unwrap()[0].at;
+        let lookup = |since, age| recent(&desk.home, "t", since, at + Duration::from_secs(age));
+        assert_eq!(lookup(at, 600).unwrap().1["about"], about);
+        assert!(lookup(at, 3600).is_some());
+        assert!(lookup(at + Duration::from_secs(1), 2).is_none());
+    }
+}
+
+#[test]
 fn preview_is_a_single_small_still_and_never_a_document_or_resource() {
     let desk = Desk::new();
     let mut png = std::io::Cursor::new(Vec::new());

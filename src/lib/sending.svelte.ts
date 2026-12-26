@@ -21,6 +21,7 @@ import {
   ASK_AGAIN,
   ask,
   cancelled,
+  cancelMove,
   continuing,
   leftWords,
   moveDrafts,
@@ -29,6 +30,7 @@ import {
   onScreen,
   resumeRow,
   rowHere,
+  thereOf,
   STEP_WORDS,
   words,
   type Arrived,
@@ -39,13 +41,16 @@ import { movedAwayOf } from "$lib/movedAway.svelte";
 import { cannotTake, questionOf, type Question } from "$lib/moveWords";
 import { openOnOf } from "$lib/openable";
 import { apart, atStart, readRelay, relay } from "$lib/relay.svelte";
-import { hostOf } from "$lib/remotePath";
+import { harnessLabel } from "$lib/harness.svelte";
+import { machineLists } from "$lib/machineLists.svelte";
+import { destinationHint, cloneHint, identityOf, prepareProject, projectAt } from "$lib/sessionProject.svelte";
+import { hostOf, pathOn } from "$lib/remotePath";
 import { byKey, close, isLive, leftToStart, sessions, wake, type Session } from "$lib/sessions.svelte";
 import { askedWhere, endHold, holdOn } from "$lib/sourceHold.svelte";
 import { goTo } from "$lib/workspace.svelte";
 
 /** A session sent from here, as the line says where it went. */
-export interface Sent extends Omit<Arrived, "checkout" | "undo" | "at"> {
+export interface Sent extends Omit<Arrived, "machineId" | "checkout" | "undo" | "at"> {
   /** When it went, as the overview says; null until that lists the move. */
   at: number | null;
   /** Where its work is there; none when that was not heard. */
@@ -75,6 +80,7 @@ export const sending = $state({
   sent: readSent(),
   /** Why a machine cannot take a session, by both, as it answered since the
       menu opened; null where it can. */
+  hints: {} as Record<string, string>,
   cannot: {} as Record<string, string | null>,
 });
 
@@ -139,16 +145,14 @@ export function opensThere(session: Session): ElsewhereSession | null {
   return there !== null && openOnOf(there)?.kind === "open" ? there : null;
 }
 
-/** The account's row of the session `token` on another machine. */
-export function thereOf(token: string): ElsewhereSession | null {
-  return (chordAccount.overview.elsewhere ?? []).find((one) => one.token === token) ?? null;
-}
+export { thereOf };
 
 /** A machine the menu offers, with why it cannot take the session. */
 export interface Target {
   device: string;
   name: string;
   why: string | null;
+  hint?: string;
 }
 
 function since(word: string, machine: RelayMachine, now: number): string {
@@ -189,6 +193,7 @@ export function targetsFor(token: string, order: readonly string[] = [], now = D
       device: machine.device,
       name: machine.name === null ? "Another machine" : atStart(apart(machine.name)),
       why: whyNot(machine, token, now),
+      hint: sending.hints[`${machine.device} ${token}`],
     }))
     .sort((a, b) => place(a) - place(b));
 }
@@ -214,19 +219,46 @@ let asked = 0;
 export function askTargets(row: Session) {
   const ask = ++asked;
   sending.cannot = {};
+  sending.hints = {};
   for (const machine of relay.machines) {
     if (machine.state !== "online" || !machine.choosable) continue;
     const key = `${machine.device} ${row.token}`;
+    const hint = destinationHint(identityOf(row.project), "chord://" + machine.machine);
+    if (hint) sending.hints[key] = hint;
     void (async () => {
       const { host } = await core().relayOpen(machine.device);
       const answer = await core().sessionTakeIn(host, { token: row.token });
       if (ask !== asked) return;
       if (answer.state === "older") sending.cannot[key] = "Needs a newer Chord";
       else if (answer.state === "server") sending.cannot[key] = "A server cannot take sessions yet";
-      else if (answer.state === "checks")
-        sending.cannot[key] = answer.checks === null ? null : cannotTake(answer.checks.lines, asListed(row));
+      else if (answer.state === "checks") {
+        const identity = identityOf(row.project);
+        const lines = answer.checks?.lines ?? [];
+        const why = cannotTake(lines.filter(line => line.kind !== "noProject"), asListed(row));
+        if (why) sending.cannot[key] = why;
+        else if (!identity) sending.cannot[key] = "This project has no git remote";
+        else if (!needsCopy(answer.checks)) delete sending.hints[key];
+        else {
+          const missing = !projectAt(identity, host);
+          if (missing) sending.hints[key] = cloneHint(identity);
+          if (!answer.checks) {
+            const reason = await missingHarness(host, row);
+            if (ask === asked && reason) sending.cannot[key] = reason;
+          }
+        }
+      }
     })().catch(() => {});
   }
+}
+
+function needsCopy(checks: ContinueChecks | null) {
+  return checks === null || checks.project === null || checks.lines.some(line => line.kind === "noProject");
+}
+
+async function missingHarness(host: string, row: Session) {
+  const report = await core().setupChecks(false, host + "/");
+  return report.checks.some(c => c.agent && c.id === row.agent && c.path !== null)
+    ? null : `${harnessLabel(row.agent)} is not installed there`;
 }
 
 const POLL = 500;
@@ -248,20 +280,20 @@ async function until(holds: () => boolean, ms: number): Promise<boolean> {
 
 /** The checks of a machine once the account shows it the session as it was
     held, which reaches it a moment later. */
-async function checksThere(host: string, name: string, token: string, account: string | null): Promise<ContinueChecks> {
+async function checksThere(host: string, name: string, token: string, account: string | null, folder?: string): Promise<ContinueChecks> {
   for (let tries = 0; tries < 20 && !cancelled(token); tries++) {
-    const answer = await core().sessionTakeIn(host, { token, account });
+    const answer = await core().sessionTakeIn(host, { token, account, folder });
     if (answer.state === "checks" && answer.checks !== null) return answer.checks;
     await pause(POLL);
   }
-  throw new Error(`Your account does not show the session on ${name} yet. Its project and sessions have to sync there too.`);
+  throw new Error(`${atStart(name)} could not read the offer for this move.`);
 }
 
 /** Has the machine of `host` take the session in under `claim`, and says
     on the line how far it is, until it ended there. */
 async function takenIn(
   host: string,
-  request: { token: string; claim: string; account: string | null; warnings: string[] },
+  request: { token: string; folder?: string; claim: string; account: string | null; warnings: string[] },
 ): Promise<ContinueOutcome> {
   const { token } = request;
   let unheard = 0;
@@ -412,6 +444,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
     questionOf(checks, asListed(row), accepted, stage, other, name);
   // A session at rest here stays at rest when it does not go.
   const ran = isLive(row);
+  let folder: string | undefined;
   for (let rounds = 1; ; rounds++) {
     continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: false };
     let question: Question | null = null;
@@ -421,21 +454,39 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
     let offered = { claim: "", target: "" };
     try {
       const { host } = await core().relayOpen(device);
-      const first = await core().sessionTakeIn(host, { token, account });
+      let first = await core().sessionTakeIn(host, { token, account, folder });
       if (first.state === "older") throw new Error(`${atStart(name)} needs a newer Chord before it can take sessions.`);
       if (first.state === "server") throw new Error(`${atStart(name)} is a server, which cannot take sessions yet.`);
       if (first.state !== "checks") throw new Error(`${atStart(name)} did not say whether it can take it.`);
+      const identity = identityOf(row.project);
+      if (!identity) throw new Error("This project has no git remote.");
+      if (needsCopy(first.checks) && !folder && !cancelled(token)) {
+        const missing = first.checks === null ? await missingHarness(host, row) : null;
+        if (missing) throw new Error(missing);
+        if (cancelled(token)) throw new Error("Cancelled");
+        const target = machineLists.machines.find(m => m.device === device) ??
+          (machine && { ...machine, state: "online" as const, projects: [], rows: [] });
+        if (!target || host !== "chord://" + target.machine) throw new Error("The machine changed. Pick it again.");
+        const path = await prepareProject(token, identity, target);
+        if (!path) {
+          cancelMove(token);
+          throw new Error("Cancelled");
+        }
+        folder = pathOn(path);
+        first = await core().sessionTakeIn(host, { token, account, folder });
+        if (first.state !== "checks") throw new Error("The machine could not check the project.");
+      }
       question = ways(first.checks?.lines ?? [], "sends");
       if (question === null && !cancelled(token)) {
         const claim = await holdOn(token, row.project, first.device, () => cancelled(token), first.takesMessages);
         held = claim !== undefined;
         offered = { claim: claim ?? "", target: first.device };
         if (claim !== undefined && !cancelled(token)) {
-          const checks = await checksThere(host, name, token, account);
+          const checks = await checksThere(host, name, token, account, folder);
           question = ways(checks.lines, "held");
           if (question === null && !cancelled(token)) {
             const warnings = checks.lines.filter((line) => line.level === "warn").map((line) => line.id).concat([...accepted]);
-            outcome = await takenIn(host, { token, claim, account, warnings });
+            outcome = await takenIn(host, { token, claim, account, warnings, folder });
             if (outcome.outcome === "refused") question = ways(outcome.lines, "held");
           }
         }
@@ -585,5 +636,6 @@ function comesBack(token: string) {
 export function resetSending() {
   sending.sent = {};
   sending.cannot = {};
+  sending.hints = {};
   hearing.clear();
 }

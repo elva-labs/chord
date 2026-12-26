@@ -234,6 +234,29 @@ struct Entry {
     history: Value,
 }
 
+#[cfg(any(test, target_os = "android"))]
+pub(crate) fn listed(folder: &Path, account: Id, keys: &EpochKeys) -> Option<Value> {
+    let place = RecordPlace {
+        account: &account,
+        kind: "phone-history",
+        id: "history",
+        version: 1,
+        schema: 1,
+    };
+    let path = folder.join(FILE);
+    if fs::metadata(&path).ok()?.len() > (TOTAL + 4096) as u64 {
+        return None;
+    }
+    let entries: Vec<Entry> =
+        serde_json::from_slice(&open_record(keys, &place, &fs::read(path).ok()?).ok()?).ok()?;
+    let entry = entries
+        .into_iter()
+        .find(|e| e.machine.is_empty() && e.token.is_empty())?;
+    entry.history["listed"]["rows"]
+        .as_object()
+        .cloned()
+        .map(Value::Object)
+}
 impl Cache {
     #[cfg(test)]
     pub fn new(
@@ -693,6 +716,18 @@ pub(crate) mod tests {
                 Err(mpsc::RecvTimeoutError::Disconnected)
             );
         }
+    }
+    #[test]
+    fn background_notices_find_only_the_paired_accounts_listed_folders() {
+        let home = Scratch::new("notices");
+        let cache = cache(&home, 1);
+        cache.save(String::new(),String::new(),json!({"items":[],"listed":{"rows":{"machine":[{"token":"session","project":"private"}]}}}));
+        flush(&cache);
+        assert_eq!(
+            listed(home.path(), Id::from([1; 16]), &keys()).unwrap()["machine"][0]["project"],
+            "private"
+        );
+        assert!(listed(home.path(), Id::from([2; 16]), &keys()).is_none());
     }
     fn history(text: &str) -> Value {
         json!({"items":[{"at":1,"event":{"type":"text","text":text,"images":[{"data":"DO NOT KEEP","ref":"image"}]}},{"at":2,"event":{"type":"turnEnded"}}],"cut":false,"part":{"ids":["1","2"],"before":false,"after":false}})

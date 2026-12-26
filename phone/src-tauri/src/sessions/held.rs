@@ -18,12 +18,16 @@ pub const SESSIONS_HELD: &str = "sessions_held";
 pub enum Waits {
     Question,
     Permission,
+    #[serde(other)]
+    Unknown,
 }
 
 /// One session a machine holds.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldRow {
+    #[serde(default)]
+    pub conduct: Vec<Value>,
     /// The token of the session that started this one, when known.
     #[serde(default)]
     pub starter: Option<String>,
@@ -151,6 +155,14 @@ mod tests {
     }
 
     #[test]
+    fn an_unfamiliar_request_keeps_the_session_in_the_list() {
+        let mut pending = row("t-1", "Check it");
+        pending["waits"] = json!("future");
+        let rows = answered(&json!({"rows": [pending]}));
+        assert_eq!(rows[0].waits, Some(Waits::Unknown));
+    }
+
+    #[test]
     fn reads_the_rows_a_core_answers_and_passes_over_one_that_does_not_read() {
         let rows = answered(&json!({ "rows": [row("t-1", "Fix it"), { "token": 4 }] }));
         assert_eq!(
@@ -175,6 +187,7 @@ mod tests {
                 inactive: None,
                 terminal: false,
                 waits: Some(Waits::Permission),
+                conduct: vec![],
                 waits_for: WaitLine::of("Wants to run cargo test"),
             }]
         );

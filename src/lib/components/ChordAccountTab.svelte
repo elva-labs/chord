@@ -1,46 +1,35 @@
 <script lang="ts">
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy } from "svelte";
   import {
     MOST_STYLE_KIB,
     PART_NAMES,
-    accountProjectRows,
     cancelSignIn,
     cardLine,
     chordAccount,
     loadMachines,
     countMachines,
     isPhone,
-    machineLine,
-    phonesToRemoveWith,
     dismissMet,
     installOffered,
-    newKeyAfterRemoval,
     newerParts,
     openJoining,
     openSetUp,
-    projectIdentityWhyCopy,
-    removeMachine,
     said,
     setPart,
-    setProjectSync,
-    PROJECT_OFF_LINE,
     signIn,
     signOut,
     updateChord,
   } from "$lib/chordAccount.svelte";
-  import { refreshProject, workspace } from "$lib/workspace.svelte";
-  import { core, type AccountMachine, type AccountSyncPart } from "$lib/core";
+  import { core, type AccountSyncPart } from "$lib/core";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import Switch from "./Switch.svelte";
   import InfoTip from "./InfoTip.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
   import AccountPicture from "./AccountPicture.svelte";
   import AccountWaitingList from "./AccountWaitingList.svelte";
-  import AccountAddPhone from "./AccountAddPhone.svelte";
   import AccountPhoneAsks from "./AccountPhoneAsks.svelte";
   import AccountRequests from "./AccountRequests.svelte";
   import AccountKeyGroup from "./AccountKeyGroup.svelte";
-  import AccountStorageGroup from "./AccountStorageGroup.svelte";
   import AccountYourData from "./AccountYourData.svelte";
   import {
     askEverywhere,
@@ -49,22 +38,19 @@
     leaving,
     signOutEverywhere,
   } from "$lib/accountLeaving.svelte";
-  import { KIND_NAMES, listWords, pluginName } from "$lib/accountChanges";
-  import { relay } from "$lib/relay.svelte";
-  import { hosting } from "$lib/hosting.svelte";
+  import { KIND_NAMES, pluginName } from "$lib/accountChanges";
   import { openRemoteMachines } from "$lib/settings.svelte";
 
   /**
    * The Settings page of the Chord account: the account card, the
    * machines asking to join, the changes from other machines waiting for a
-   * yes, what syncs, the names merged from two machines, the account's
-   * machines and phones with adding a phone and signing every one out, the account key, and the
+   * yes, what syncs, the names merged from two machines,
+   * Sign out everywhere, the account key, and the
    * account's data with its export and deletion, then the links to the
    * account's terms and privacy page. Signed out it is the card alone,
    * with the way to sign in, and after a deletion a line saying so. A state with more to it than a
    * line, such as a sign-in that ran out, opens under the card with its
-   * way out, unless a row further down already says it. Sign out and
-   * removing a machine each ask first, in the row they start from. A call
+   * way out, unless a row further down already says it. Sign out and sign out everywhere each ask first, in the row they start from. A call
    * that fails says so beside what started it.
    */
 
@@ -74,10 +60,6 @@
       part: "agentsAndPreferences",
       tip: "Agents, teams, workflows and settings. What changes an agent waits for your yes on each machine.",
     },
-    {
-      part: "sessions",
-      tip: "Sessions, notes, conversations and work in progress for projects that sync. One switch for this machine.",
-    },
   ];
 
   let now = $state(Date.now());
@@ -86,26 +68,14 @@
     return () => clearInterval(timer);
   });
 
+  function revealRequest(node: HTMLElement) {
+    node.scrollIntoView?.({ block: "nearest" });
+  }
+
   let overview = $derived(chordAccount.overview);
   let told = $derived(said(overview, now));
   let newer = $derived(newerParts(overview));
-  /** The machine whose removal is being asked about. */
-  let removing = $state<string | null>(null);
-  /** Whether the "Projects that sync" fold is expanded. */
-  let projectsOpen = $state(false);
-
   let signedIn = $derived(overview.signedIn);
-  let keysHeld = $derived(overview.keys === "held");
-  let projectRows = $derived(accountProjectRows(workspace.open, overview));
-  let syncedProjectCount = $derived(projectRows.filter((row) => row.sync).length);
-  let sessionsReadOnly = $derived(newer.includes("sessions"));
-  let projectsDisabledReason = $derived(
-    sessionsReadOnly
-      ? "Update Chord to change which projects sync."
-      : !overview.switches.sessions
-        ? "Turn Sessions on above to change which projects sync."
-        : null,
-  );
   /** The parts a newer Chord saved are said on their rows, with the
       update, so the card does not say it again. */
   let saidOnRows = $derived(told.state === "update" && newer.length > 0 && overview.keys === "held");
@@ -119,18 +89,11 @@
   $effect(() => {
     if (signedIn) void loadMachines();
   });
-  // Refresh open projects' git remote identities once when viewing sync settings.
-  $effect(() => {
-    if (!signedIn || !keysHeld) return;
-    const paths = untrack(() => workspace.open.map((project) => project.path));
-    for (const path of paths) void refreshProject(path);
-  });
 
   // A question left open goes with the page.
   onDestroy(() => {
     chordAccount.signOutAsked = false;
     chordAccount.keyNotKept = false;
-    chordAccount.removedUnsigned = [];
     cancelEverywhere();
     deletedRead();
   });
@@ -169,47 +132,7 @@
   }
 
 
-  /** Whether a machine can be opened from the others, where that is
-      known: this one by its own switch, another as the relay lists it. */
-  function openWords(machine: AccountMachine): string | null {
-    if (isPhone(machine.platform)) return null;
-    if (machine.current) return hosting.open ? "Lets your other machines open it" : "Doesn't let other machines open it";
-    const listed = relay.machines.find((one) => one.device === machine.id);
-    if (listed === undefined) return null;
-    if (listed.looking || listed.state === "looking") return "Looking for this machine…";
-    if (listed.state === "offline") return "Offline";
-    return listed.state === "closed" ? "Doesn't let other machines open it" : "Can be opened from here";
-  }
-
-  function machineName(machine: AccountMachine): string {
-    return machine.label ?? (isPhone(machine.platform) ? "Unnamed phone" : "Unnamed machine");
-  }
-
-  /** The phones ticked to go with the machine being removed. */
-  let removingToo = $state<string[]>([]);
-
-  function askRemove(id: string) {
-    removing = id;
-    removingToo = [];
-  }
-
-  function tick(id: string, on: boolean) {
-    removingToo = on ? [...removingToo, id] : removingToo.filter((one) => one !== id);
-  }
-
-  async function remove(id: string) {
-    removing = null;
-    await removeMachine(id, removingToo);
-  }
-
-  /** Which machine added a phone, as its line in a removal says. */
-  function addedByWords(phone: AccountMachine): string {
-    const by = devices.find((one) => one.id === phone.addedBy);
-    return by === undefined ? "Added by a machine no longer on your account" : `Added by ${machineName(by)}`;
-  }
-
   let devices = $derived(chordAccount.machines ?? []);
-  let machines = $derived(devices.filter((one) => !isPhone(one.platform)));
   let phones = $derived(devices.filter((one) => isPhone(one.platform)));
   /** Signed out everywhere, the card says to sign in again, and the steps
       that need the account wait until then. */
@@ -390,6 +313,9 @@
 
   {#if overview.signedIn}
     <AccountRequests {now} />
+    {#if live && overview.phone && !["open", "expired", "unsupported"].includes(overview.phone.status)}
+      <div class="s-grp" use:revealRequest><div class="s-card"><AccountPhoneAsks {now} /></div></div>
+    {/if}
     <AccountWaitingList {now} />
   {/if}
 
@@ -448,102 +374,12 @@
             </div>
           </div>
         {/each}
-        <button
-          type="button"
-          class="s-row s-fold"
-          aria-expanded={projectsOpen}
-          onclick={() => (projectsOpen = !projectsOpen)}
-          data-testid="sync-projects-fold"
-        >
-          <span class="s-name">
-            <span class="s-chev" class:rot={projectsOpen} aria-hidden="true"><Icon name="chev" size={12} /></span>
-            <span>Projects that sync</span>
-          </span>
-          <span class="s-ctl">
-            <span class="s-value" data-testid="sync-projects-count"
-              >{projectRows.length === 0 ? "None" : `${syncedProjectCount} of ${projectRows.length}`}</span
-            >
-          </span>
-        </button>
-        {#if projectsOpen}
-          <div class="s-subs" data-testid="sync-projects-list">
-            {#if projectRows.length === 0}
-              <div class="s-row muted-row" data-testid="sync-projects-empty">
-                <span class="s-name"><small>Open a project with a git remote to sync it.</small></span>
-              </div>
-            {:else}
-              {#if projectsDisabledReason !== null}
-                <div class="s-row muted-row" data-testid="sync-projects-disabled-reason">
-                  <span class="s-name"
-                    ><small
-                      id="sync-projects-disabled-reason"
-                      class:warn={sessionsReadOnly}>{projectsDisabledReason}</small
-                    ></span
-                  >
-                </div>
-              {/if}
-              {#each projectRows as row, index (row.key)}
-                {@const hasRemote = row.identity !== null}
-                {@const disabled = !hasRemote || !overview.switches.sessions || sessionsReadOnly}
-                {@const whyCopy = hasRemote ? null : projectIdentityWhyCopy(row.identityWhy)}
-                {@const describedby = !hasRemote
-                  ? `sync-project-why-${index}`
-                  : projectsDisabledReason !== null
-                    ? "sync-projects-disabled-reason"
-                    : undefined}
-                <div
-                  class="s-row"
-                  data-testid="sync-project-row"
-                  data-project={row.display ?? row.name}
-                  data-synced={row.sync ? "true" : "false"}
-                  data-no-remote={hasRemote ? null : "true"}
-                >
-                  <span class="s-name proj" class:muted={!hasRemote}>
-                    <span id="sync-project-{index}">{row.name}</span>
-                    {#if row.sync && row.display !== null}
-                      <small data-testid="sync-project-sub">{row.display}</small>
-                    {:else if hasRemote}
-                      <small data-testid="sync-project-sub">Off</small>
-                    {:else if whyCopy !== null}
-                      <small id="sync-project-why-{index}" class="why-inline" data-testid="sync-project-sub"
-                        ><span>{whyCopy.line.replace(/\.$/, "")}</span><InfoTip
-                          text={whyCopy.tip}
-                          label="Why {row.name} cannot sync"
-                          size={13}
-                          testid="sync-project-why-info"
-                        /></small
-                      >
-                    {/if}
-                  </span>
-                  <div class="s-ctl">
-                    <Switch
-                      on={row.sync}
-                      onchange={(on) => {
-                        if (row.identity !== null) void setProjectSync(row.identity, row.name, on);
-                      }}
-                      {disabled}
-                      labelledby="sync-project-{index}"
-                      {describedby}
-                      testid="sync-project-switch"
-                    />
-                  </div>
-                </div>
-              {/each}
-              {#if syncedProjectCount > 0}
-                <div class="s-row muted-row" data-testid="sync-projects-off-line">
-                  <span class="s-name"><small>{PROJECT_OFF_LINE}</small></span>
-                </div>
-              {/if}
-            {/if}
-          </div>
-        {/if}
       </div>
       {#if switchError !== null}
         <p class="s-after bad" role="alert" data-testid="chord-account-switch-error">{switchError}</p>
       {/if}
     </div>
 
-    <AccountStorageGroup {now} />
   {/if}
 
   {#if overview.signedIn && overview.met.length > 0}
@@ -622,109 +458,8 @@
   {/if}
 
   {#if overview.signedIn}
-    <div class="s-grp" data-testid="chord-account-machines">
-      <div class="s-head">
-        <h3 class="s-title">Your machines</h3>
-        {#if chordAccount.machines !== null}
-          <span class="s-hint" data-testid="machines-count"
-            >{countMachines(devices)}</span
-          >
-        {/if}
-      </div>
+    <div class="s-grp" data-testid="chord-account-everywhere">
       <div class="s-card">
-        {#if live}
-          <AccountPhoneAsks {now} />
-        {/if}
-        {#each [...machines, ...phones] as machine (machine.id)}
-          {@const added = phonesToRemoveWith(machine, devices)}
-          <div
-            class="s-row"
-            data-testid="machine-row"
-            data-machine={machine.id}
-            data-current={machine.current ? "true" : null}
-            data-phone={isPhone(machine.platform) ? "true" : null}
-          >
-            <span class="who">
-              <span class="laptop"><AccountGlyph name={isPhone(machine.platform) ? "phone" : "laptop"} size={14} /></span>
-              <span class="s-name"
-                ><span class="machine-name"
-                  >{machineName(machine)}{#if machine.current}<span class="this" data-testid="machine-this"
-                      >This machine</span
-                    >{/if}</span
-                ><small
-                  >{machineLine(machine, now)}{#if openWords(machine) !== null}<span data-testid="machine-open"
-                      >{` · ${openWords(machine)}`}</span
-                    >{/if}</small
-                ></span
-              >
-            </span>
-            {#if !machine.current}
-              <div class="s-ctl">
-                <button
-                  class="s-btn"
-                  onclick={() => askRemove(machine.id)}
-                  disabled={removing === machine.id}
-                  data-testid="machine-remove">Remove</button
-                >
-              </div>
-            {/if}
-          </div>
-          {#if removing === machine.id}
-            <div class="s-inset" data-testid="machine-remove-ask">
-              <p>
-                <b>Remove {machineName(machine)}?</b> It is signed out and gets nothing more from your account, and its
-                connections to your other machines through Chord's relay close at once. What it has already downloaded
-                stays readable on it. If it was lost or stolen, make a new account key as well.
-              </p>
-              {#if added.length > 0}
-                <fieldset class="added" data-testid="machine-remove-phones">
-                  <legend
-                    >{added.length === 1 ? "This phone stays" : "These phones stay"} on your account unless you remove
-                    {added.length === 1 ? "it" : "them"} too. Remove any you do not know.</legend
-                  >
-                  {#each added as phone (phone.id)}
-                    <label data-testid="machine-remove-phone" data-phone={phone.id}>
-                      <input
-                        type="checkbox"
-                        checked={removingToo.includes(phone.id)}
-                        onchange={(event) => tick(phone.id, event.currentTarget.checked)}
-                      />
-                      <span>{machineName(phone)}<small>{addedByWords(phone)}</small></span>
-                    </label>
-                  {/each}
-                </fieldset>
-              {/if}
-              <div class="s-line end">
-                <button class="s-btn" onclick={() => (removing = null)} data-testid="machine-remove-cancel"
-                  >Cancel</button
-                >
-                <button class="s-btn danger" onclick={() => void remove(machine.id)} data-testid="machine-remove-confirm"
-                  >Remove</button
-                >
-              </div>
-            </div>
-          {/if}
-        {/each}
-        {#if chordAccount.removedUnsigned.length > 0}
-          {@const several = chordAccount.removedUnsigned.length > 1}
-          <div class="s-inset" role="status" data-testid="machine-removed-unsigned">
-            <p class="alone">
-              <b>{listWords(chordAccount.removedUnsigned.map(machineName))}</b>
-              {several ? "were" : "was"} removed without a signed statement: your other machines learn of
-              {several ? "them" : "it"} from the account only.
-              <button class="inline-link" onclick={newKeyAfterRemoval} data-testid="machine-removed-new-key"
-                >Make a new account key</button
-              >
-              to keep {several ? "them" : "it"} out.
-            </p>
-          </div>
-        {/if}
-        {#if chordAccount.machines === null}
-          <div class="s-empty" data-testid="machines-reading">Reading the machines</div>
-        {/if}
-        {#if live && keysHeld}
-          <AccountAddPhone />
-        {/if}
         {#if live}
           <div class="s-row" data-testid="account-everywhere">
             <span class="s-name"
@@ -778,16 +513,11 @@
       {:else if chordAccount.machinesError !== null}
         <p class="s-after bad" data-testid="machines-error">{chordAccount.machinesError}</p>
       {/if}
-      {#if live && overview.phone?.status === "open"}
-        <p class="s-after" data-testid="phone-after">
-          The code only lets a phone ask; nothing gets in until you add it here.
-        </p>
-      {/if}
       <p class="s-after" data-testid="machines-remote">
-        Opening these machines, and letting them open this one, is in <button
+        Manage computers, servers and phones in <button
           class="inline-link"
           onclick={openRemoteMachines}
-          data-testid="machines-remote-link">Remote machines</button
+          data-testid="machines-remote-link">Your machines</button
         >.
       </p>
     </div>
@@ -829,8 +559,7 @@
     white-space: nowrap;
   }
 
-  .person,
-  .laptop {
+  .person {
     display: inline-flex;
     flex: none;
     color: var(--ink-3);
@@ -848,47 +577,6 @@
 
   .push {
     flex: 1;
-  }
-
-  .added {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-width: 0;
-    margin: 0 0 12px;
-    padding: 0;
-    border: 0;
-  }
-
-  .added legend {
-    padding: 0 0 6px;
-  }
-
-  .added label {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    color: var(--ink);
-  }
-
-  .added input {
-    flex: none;
-    margin: 2px 0 0;
-    accent-color: var(--accent);
-  }
-
-  .added label span {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .added small {
-    font-size: 12px;
-    color: var(--ink-3);
-  }
-
-  .s-inset p.alone {
-    margin-bottom: 0;
   }
 
   .inline-link {
@@ -976,8 +664,7 @@
     justify-content: flex-end;
   }
 
-  .part,
-  .machine-name {
+  .part {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -988,21 +675,6 @@
     align-items: center;
     gap: 4px;
   }
-
-  .proj > span:first-child {
-    font-weight: 500;
-  }
-
-  .proj.muted > span:first-child {
-    color: var(--ink-3);
-  }
-
-  .why-inline {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-
   .muted-row {
     min-height: 36px;
   }
@@ -1017,17 +689,6 @@
     background: color-mix(in srgb, var(--dormant) 16%, transparent);
     font-size: 11px;
     color: var(--dormant);
-  }
-
-  .this {
-    display: inline-flex;
-    align-items: center;
-    height: 18px;
-    padding: 0 6px;
-    border-radius: var(--radius-tag, 4px);
-    background: var(--accent-soft);
-    font-size: 11px;
-    color: var(--accent);
   }
 
   small.warn {

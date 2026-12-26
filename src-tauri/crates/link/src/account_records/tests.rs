@@ -5,7 +5,7 @@ use crate::account_api::fake::machine::id;
 use crate::account_crypto::envelope::{seal_record, seal_tombstone};
 use crate::account_crypto::wire::Bytes;
 use crate::account_phone::tests::{paired_phone, rotate, Desk, Phone};
-use crate::account_sync::body::Entry;
+use crate::account_sync::body::{Entry, Stamp};
 
 /// An account with a desktop that writes records and a phone that reads
 /// them.
@@ -99,39 +99,10 @@ impl Bench {
     }
 
     /// The ids the desktop draws.
-    fn ids(&self) -> Ids {
+    pub(crate) fn ids(&self) -> Ids {
         let record = self.desk.world.record();
         let (keys, key) = (record.epoch_keys().unwrap(), record.key().unwrap());
         Ids::with_account_key(keys, key, record.id()).unwrap()
-    }
-
-    fn project_id(&self, remote: &str) -> String {
-        self.ids()
-            .project_id(&ProjectIdentity::new(remote, None).unwrap())
-    }
-
-    /// Puts a project's record under the id the desktop draws now, and
-    /// answers it.
-    pub(crate) fn put_project(&self, version: u64, at: u64, remote: &str, sync: bool) -> String {
-        let id = self.project_id(remote);
-        self.put(self.sealed(
-            PROJECT,
-            &id,
-            version,
-            at,
-            json!({"identity": {"remote": remote}, "sync": sync}),
-        ));
-        id
-    }
-
-    pub(crate) fn put_session(&self, token: &str, version: u64, project: &str, last_turn: u64) {
-        self.put(self.sealed(
-            SESSION,
-            &self.ids().id(SESSION, token),
-            version,
-            last_turn,
-            session(token, project, last_turn),
-        ));
     }
 
     fn put_theme(&self, name: &str) {
@@ -164,21 +135,6 @@ impl Bench {
     }
 }
 
-fn session(token: &str, project: &str, last_turn: u64) -> Value {
-    json!({
-        "token": token, "project": project, "home": id(2).to_string(),
-        "title": format!("About {token}"), "last_turn": last_turn,
-    })
-}
-
-fn tokens(synced: &Synced) -> Vec<&str> {
-    synced
-        .sessions
-        .iter()
-        .map(|one| one.token.as_str())
-        .collect()
-}
-
 fn palette(reader: &Reader) -> Value {
     reader.read().unwrap().look.unwrap()["palette"].clone()
 }
@@ -187,119 +143,30 @@ fn palette(reader: &Reader) -> Value {
 fn the_first_refresh_lists_what_the_account_holds() {
     let bench = Bench::new();
     assert_eq!(bench.reader.read().unwrap(), Synced::default());
-    let web = ProjectIdentity::new("github.com/elva/chord", Some("apps/web".into())).unwrap();
-    let web = bench.ids().project_id(&web);
-    bench.put(bench.sealed(
-        PROJECT,
-        &web,
-        1,
-        1,
-        json!({
-            "identity": {"remote": "github.com/elva/chord", "subpath": "apps/web"},
-            "name": " Web ", "sync": true, "never": ["*.env"],
-        }),
-    ));
-    let api = bench.put_project(1, 1, "github.com/elva/api", false);
-    bench.put_session("older", 1, &web, 10);
-    bench.put_session("newer", 1, &web, 20);
-    bench.put_session("quiet", 1, &api, 30);
-    bench.put_session("lost", 1, &bench.project_id("github.com/elva/lost"), 40);
-    bench.put(bench.sealed(
-        LOOK,
-        MAIN,
-        1,
-        1,
-        json!({"palette": "dusk", "cards": null, "later": 3}),
-    ));
-    bench.put_theme("tide");
-    bench.put_theme("ember");
-    bench.put(bench.sealed("agent", "a1", 1, 1, json!({"title": "Reviewer"})));
-
-    let refreshed = bench.reader.refresh().unwrap();
-    assert_eq!(
-        refreshed,
-        Refreshed {
-            records: true,
-            devices: true
-        }
-    );
-    for reader in [&bench.reader, &bench.restarted()] {
-        let synced = reader.read().unwrap();
-        assert_eq!(
-            synced.projects,
-            [
-                Project {
-                    id: web.clone(),
-                    ids: vec![web.clone()],
-                    name: "Web".into(),
-                    remote: "github.com/elva/chord".into(),
-                    subpath: Some("apps/web".into()),
-                    sync: true,
-                },
-                Project {
-                    id: api.clone(),
-                    ids: vec![api.clone()],
-                    name: "api".into(),
-                    remote: "github.com/elva/api".into(),
-                    subpath: None,
-                    sync: false,
-                },
-            ]
-        );
-        assert_eq!(tokens(&synced), ["newer", "older"]);
-        let look = synced.look.as_ref().unwrap();
-        assert_eq!(
-            Value::from(look.clone()),
-            json!({"palette": "dusk", "later": 3})
-        );
-        let names: Vec<_> = synced
-            .themes
-            .iter()
-            .map(|theme| theme.name.as_str())
-            .collect();
-        assert_eq!(names, ["ember", "tide"]);
-        assert_eq!(synced.themes[1].fields["dark"], json!({"bg": "#000"}));
-        assert_eq!(synced.skipped, []);
-    }
-    let kinds: Vec<_> = bench.desk.server.state().listed.clone();
-    assert_eq!(kinds, KINDS.map(|kind| Some(kind.to_string())));
+    bench.put_look(1, "dusk");
+    bench.put_theme("blue");
+    bench.put(bench.sealed("session", "old", 1, 1, json!({"title":"private"})));
+    bench.reader.refresh().unwrap();
+    assert_eq!(palette(&bench.reader), "dusk");
+    assert_eq!(bench.reader.read().unwrap().themes.len(), 1);
+    assert_eq!(bench.asked().0, 2);
 }
 
 #[test]
 fn later_refreshes_read_only_what_changed() {
     let bench = Bench::new();
     bench.put_look(1, "dusk");
-    let project = bench.put_project(1, 1, "github.com/elva/chord", true);
-    bench.put_session("s", 1, &project, 1);
-    let s_id = bench.ids().id(SESSION, "s");
     bench.reader.refresh().unwrap();
-    assert_eq!(bench.asked(), (4, 0));
+    assert_eq!(bench.asked(), (2, 0));
     assert_eq!(bench.reader.refresh().unwrap(), Refreshed::default());
 
     bench.desk.server.state().page = 1;
     bench.put_look(2, "dawn");
-    bench.put(bench.deleted(SESSION, &s_id, 2));
-    bench.put_session("new", 1, &project, 5);
     // After a restart it goes on from the position in the file.
     let reader = bench.restarted();
     let refreshed = reader.refresh().unwrap();
     assert!(refreshed.records && !refreshed.devices);
-    assert_eq!(bench.asked(), (4, 4));
-    assert_eq!(palette(&reader), "dawn");
-    assert_eq!(tokens(&reader.read().unwrap()), ["new"]);
-    let deleted = Version {
-        version: 2,
-        deleted: true,
-    };
-    let none = Version {
-        version: 0,
-        deleted: false,
-    };
-    let asked = [(SESSION, s_id.as_str()), (SESSION, "never"), ("agent", "a")];
-    assert_eq!(
-        reader.versions(&asked).unwrap(),
-        [Some(deleted), Some(none), None]
-    );
+    assert_eq!(bench.asked(), (2, 2));
 }
 
 #[test]
@@ -361,14 +228,14 @@ fn an_expired_position_lists_again_and_drops_what_is_gone() {
     // An older version than the one held is not taken.
     bench.put_look(2, "noon");
     assert!(bench.reader.refresh().unwrap().records);
-    assert_eq!(bench.asked().0, 8);
+    assert_eq!(bench.asked().0, 4);
     assert_eq!(palette(&bench.reader), "dusk");
     assert_eq!(bench.reader.read().unwrap().themes, []);
     // It goes on from the new position, after a restart too.
     bench.put_look(4, "dawn");
     let reader = bench.restarted();
     reader.refresh().unwrap();
-    assert_eq!(bench.asked().0, 8);
+    assert_eq!(bench.asked().0, 4);
     assert_eq!(palette(&reader), "dawn");
 }
 
@@ -417,11 +284,10 @@ fn a_record_that_cannot_be_used_is_named_and_the_rest_are_read() {
     });
     bench.put(bench.sealed_bytes(THEME, "c-text", 1, b"[]"));
     bench.put(bench.sealed(THEME, "d-unnamed", 1, 1, json!({"dark": {}})));
-    bench.put(bench.sealed(PROJECT, "e", 1, 1, json!({"sync": true})));
     bench.reader.refresh().unwrap();
     let synced = bench.reader.read().unwrap();
     assert_eq!(palette(&bench.reader), "dusk");
-    assert!(synced.themes.is_empty() && synced.projects.is_empty());
+    assert!(synced.themes.is_empty());
     let skipped: Vec<_> = synced
         .skipped
         .iter()
@@ -430,126 +296,12 @@ fn a_record_that_cannot_be_used_is_named_and_the_rest_are_read() {
     assert_eq!(
         skipped,
         [
-            ("e", Why::Malformed),
             ("a-newer", Why::NewerSchema),
             ("b-moved", Why::Sealed),
             ("c-text", Why::Malformed),
             ("d-unnamed", Why::Malformed),
         ]
     );
-}
-
-#[test]
-fn several_records_of_one_project_are_read_as_one() {
-    let bench = Bench::new();
-    let remote = "github.com/elva/chord";
-    // Made under the first account key, and switched on last.
-    let first = bench.put_project(1, 10, remote, false);
-    rotate(&bench.desk, &[]);
-    let second = bench.put_project(1, 20, remote, false);
-    assert_ne!(first, second);
-    let mut body = Body::default();
-    body.set(
-        "identity",
-        Entry::new(json!({"remote": remote}), Stamp::new(10, 0), id(2)),
-    );
-    body.set("sync", Entry::new(json!(true), Stamp::new(30, 0), id(2)));
-    bench.put(bench.sealed_bytes(PROJECT, &first, 2, &body.to_json()));
-    bench.put_session("one", 1, &first, 1);
-    bench.put_session("two", 1, &second, 2);
-    bench.reader.refresh().unwrap();
-    let synced = bench.reader.read().unwrap();
-    assert_eq!(synced.projects.len(), 1);
-    let project = &synced.projects[0];
-    assert_eq!(project.id, first);
-    let mut ids = vec![first.clone(), second.clone()];
-    ids.sort();
-    assert_eq!(project.ids, ids);
-    assert!(project.sync);
-    assert_eq!(tokens(&synced), ["two", "one"]);
-    assert!(synced.sessions.iter().all(|one| one.project == first));
-
-    // One of them deleted: what names it is of the project all the same.
-    bench.put(bench.deleted(PROJECT, &second, 2));
-    bench.put(bench.sealed_bytes(PROJECT, &first, 3, &body.to_json()));
-    bench.reader.refresh().unwrap();
-    let synced = bench.reader.read().unwrap();
-    assert_eq!(synced.projects[0].ids, [first.clone(), second]);
-    assert_eq!(tokens(&synced), ["two", "one"]);
-}
-
-#[test]
-fn a_record_under_an_id_not_drawn_from_what_it_is_of_is_left_out() {
-    let bench = Bench::new();
-    let remote = "github.com/elva/chord";
-    let project = bench.put_project(1, 1, remote, true);
-    bench.put_session("real", 1, &project, 1);
-    bench.put_theme("tide");
-    let other = "0123456789abcdef0123456789abcdef";
-    let identity = json!({"identity": {"remote": remote}});
-    bench.put(bench.sealed(PROJECT, other, 1, 1, identity.clone()));
-    bench.put(bench.sealed(SESSION, "real", 1, 1, session("real", &project, 9)));
-    bench.put(bench.sealed(THEME, other, 1, 1, json!({"name": "tide"})));
-    bench.reader.refresh().unwrap();
-    let skipped = |synced: &Synced| -> Vec<(String, String, Why)> {
-        let one = |one: &Skipped| (one.kind.clone(), one.id.clone(), one.why);
-        synced.skipped.iter().map(one).collect()
-    };
-    let synced = bench.reader.read().unwrap();
-    assert_eq!(synced.projects.len(), 1);
-    assert_eq!(synced.projects[0].ids, [project.as_str()]);
-    assert_eq!((synced.sessions.len(), synced.themes.len()), (1, 1));
-    let left_out = |kind: &str, id: &str| (kind.to_string(), id.to_string(), Why::Malformed);
-    assert_eq!(
-        skipped(&synced),
-        [
-            left_out(PROJECT, other),
-            left_out(SESSION, "real"),
-            left_out(THEME, other),
-        ]
-    );
-
-    // Once the account has had a new key an earlier one may have drawn the
-    // project's id, when it is well formed.
-    rotate(&bench.desk, &[]);
-    bench.put(bench.sealed(PROJECT, "short", 1, 1, identity));
-    bench.reader.refresh().unwrap();
-    let synced = bench.reader.read().unwrap();
-    assert_eq!(synced.projects[0].ids.len(), 2);
-    assert_eq!(
-        skipped(&synced),
-        [
-            left_out(PROJECT, "short"),
-            left_out(SESSION, "real"),
-            left_out(THEME, other),
-        ]
-    );
-}
-
-#[test]
-fn an_identity_is_read_by_the_desktop_s_rule() {
-    let bench = Bench::new();
-    rotate(&bench.desk, &[]);
-    for (n, identity) in [
-        json!({"remote": ""}),
-        json!({"remote": "https://github.com/elva/chord"}),
-        json!({"remote": "github.com/Elva/Chord"}),
-        json!({"remote": "someone:secret@example.com/repo"}),
-        json!({"remote": "github.com/elva/chord", "subpath": "../up"}),
-        json!({"remote": "github.com/elva/chord", "later": 1}),
-        json!("github.com/elva/chord"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let fields = json!({"identity": identity, "sync": true});
-        bench.put(bench.sealed(PROJECT, &format!("{n:032x}"), 1, 1, fields));
-    }
-    bench.reader.refresh().unwrap();
-    let synced = bench.reader.read().unwrap();
-    assert_eq!(synced.projects, []);
-    assert_eq!(synced.skipped.len(), 7);
-    assert!(synced.skipped.iter().all(|one| one.why == Why::Malformed));
 }
 
 #[test]
