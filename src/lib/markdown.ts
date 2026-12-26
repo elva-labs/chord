@@ -1089,6 +1089,17 @@ class Typed extends Lexing {
   override del(): undefined {}
   override code(): undefined {}
   override escape(): undefined {}
+  /** A line's leading spaces and tabs are text. */
+  override paragraph(src: string): Tokens.Paragraph | undefined {
+    const raw = this.rules.block.paragraph.exec(src)?.[0];
+    if (raw === undefined) return undefined;
+    const text = raw.replace(/\n$/, "");
+    return { type: "paragraph", raw, text, tokens: this.lexer.inline(text) };
+  }
+  override text(src: string): Tokens.Text | undefined {
+    const raw = this.rules.block.text.exec(src)?.[0];
+    return raw === undefined ? undefined : { type: "text", raw, text: raw, tokens: this.lexer.inline(raw) };
+  }
   override blockquote(src: string): Tokens.Blockquote | undefined {
     const lines = /^(?: {0,3}>[^\n]*(?:\n|$))+/.exec(src);
     return lines === null ? undefined : super.blockquote(lines[0]);
