@@ -108,6 +108,10 @@ pub fn begin(app: &AppHandle<Wry>) -> Result<(), String> {
         let giving = Arc::clone(&by);
         let mail = Arc::clone(&app.state::<crate::sessions::Sessions>().mail);
         mail.hand_over_by(Box::new(move || giving.hand(false)));
+        // The session can finish tasks while follow is listing them.
+        for one in tells.try_iter() {
+            by.told(one);
+        }
         by.begin();
         for one in tells {
             by.told(one);
