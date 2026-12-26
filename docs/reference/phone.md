@@ -191,10 +191,12 @@ scripts in a sandboxed frame with an opaque origin. The page can see
 what you type or tap inside it. It can use that input to choose which
 images, stylesheets or fonts to request from its folder on the computer.
 
-On Android a page can send information out in DNS lookups, including
-what you type and the contents of files the page can read. Even a
-static page can ask the phone to look up a name. Keep sensitive
-information out of presented pages and their folders.
+On Android scripts run immediately on supported devices. They can
+send information out in DNS lookups, including what you type and
+the contents of files the page can read. Keep sensitive information
+out of presented pages and their folders. With scripts off, Chord
+removes link elements that can request lookups and connections before
+the browser displays the page.
 
 The phone serves a fixed enclosing document at a private address. Its
 content security policy applies to the page inside it. This lets the page
@@ -213,18 +215,24 @@ the main window. An opaque frame’s messages have a remote sender address
 and cannot call local commands. Keeping the command credential out of
 frames also protects pending channel replies, which can be fetched
 without the usual command permission check. WebViews without support for
-sender identification or document start scripts show static HTML only.
+sender identification, document start scripts or proxy overrides show
+static HTML only.
 On iPhone the command credential is installed only in the main window.
 The system message handlers check the sending frame. Its request address
 alone cannot establish that a message came from the app.
 
-Chord removes WebRTC connection constructors at document start in
-subframes, including frames created by a page. On iPhone the release
-app waits for WebKit to install a rule blocking HTTP and HTTPS before
-loading a presented page. On Android the web view blocks network loads
-and uses a local proxy address with no listener where proxy settings
-are available. These measures do not stop explicit DNS prefetch
-requests on Android.
+Chord removes WebRTC connection constructors when subframe documents
+start. Android skips that step for a frame’s initial empty document.
+Chord uses Trusted Types to prevent a JavaScript URL from running
+code there. The page itself can still create HTML and scripts.
+
+On Android the web view blocks network loads. Before running a page,
+Chord waits for a proxy override that directs connections to an unused
+local port, including connections to localhost, loopback and link-local
+addresses. Explicit DNS prefetch requests can still reach the resolver.
+On iPhone the release app waits for WebKit to install a rule blocking
+HTTP and HTTPS. If compilation fails twice the viewer reports that
+it cannot show the page.
 
 On Android, Chord encrypts its device secrets in app-private storage with a
 key held by Android Keystore. That key cannot be moved to another phone. Cloud
@@ -1305,8 +1313,10 @@ HTML pages open at the phone’s width. Wider pages shrink to fit and
 short, wide pages sit near the middle of the viewer. Pinch around the
 part you want to see, then drag to pan. At the fitted size a sideways
 swipe outside controls and horizontally scrolling areas changes files.
-A page can reserve a drag for its own controls. Links to sections scroll
-within the page. Other links show a message and leave the page open.
+A page can reserve a drag for its own controls and handle its own
+links. Section links scroll within the page. A fragment can also
+switch views without adding a Back step. Other unhandled links show
+a message and leave the page open.
 Turning the phone fits the page again. A swipe moves the page with
 your finger. Cards, Media and the next page visible during a swipe
 use a short excerpt when available, without running another page.

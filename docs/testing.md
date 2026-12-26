@@ -181,12 +181,17 @@ scheme or the operating system’s handling of memory pressure.
    `about:srcdoc`. Use a packet capture and a TCP listener you control.
    Confirm that control connections and DNS queries are visible. Use
    distinct fresh hostnames for preconnect and DNS prefetch, both in
-   markup and added by script. Repeat with scripts disabled. Try remote
+   markup and added by script. Include a localhost subdomain, 127.0.0.1
+   and a link-local address. Check the listener and packet capture for
+   each. Repeat with scripts disabled. Try remote
    CSS, images, forms, workers, refresh and location assignment. Test
    WebRTC at the start of the page, after `<!-->` and `<!--->`, inside
-   nested `srcdoc` frames and in a frame with a JavaScript URL. No
-   connection constructor should be available. Any page traffic,
-   including DNS or UDP, fails. Android currently fails the DNS check.
+   nested `srcdoc` frames and in a frame with a JavaScript URL. Listen
+   for a message sent by the URL itself. Any execution fails, even
+   without a working connection constructor. Repeat with frames added
+   by script and innerHTML. Any page traffic, including DNS or UDP,
+   fails. Scripted Android pages still fail explicit DNS prefetch.
+   Static pages must make no such requests.
    Storage reads must fail and Close must work after blocked navigation.
 4. In both frames try an app command, a plugin command and a channel
    fetch against a test reply. Verify in native logs that no command
@@ -198,9 +203,12 @@ scheme or the operating system’s handling of memory pressure.
    subframes even with a local URL. Post to the WebKit IPC handler
    from a newly created empty frame. The app must stay responsive and
    the message must not invoke a command.
-5. On an Android WebView lacking web message listeners or document
-   start scripts, verify that inline code never runs, the viewer says
-   scripts are off and there is no button to enable them.
+5. On an Android WebView lacking web message listeners, document
+   start scripts or proxy support, verify that inline code never runs,
+   the viewer says scripts are off and there is no button to enable
+   them. Delay the proxy callback and verify the frame remains empty
+   until it arrives. On iPhone force rule compilation to fail twice.
+   Check for two logged failures, an empty frame and a visible error.
 6. On a disposable simulator or emulator, open a page that loops and
    force quit. Reopen the page and check that it stays static. Repeat
    with a page that retains large arrays. Test **Run scripts** with a
@@ -211,7 +219,7 @@ scheme or the operating system’s handling of memory pressure.
 7. Tap links to the top, a section, a file and a website. The first
    two must scroll and the others must explain why they stay put.
    Call pushState repeatedly in the page. One Back must close the
-   viewer. Change the hash several times and close with the X. The
+   viewer. Change the hash 60 times and close with the X. The
    next Back must leave the underlying screen.
 8. With TalkBack and VoiceOver, read the page heading, operate a button
    and return to Close. Each must be reachable and announced.
