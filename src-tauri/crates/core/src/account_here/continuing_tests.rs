@@ -3020,7 +3020,7 @@ impl Two {
         let row = self.moving_row();
         let answer = source
             .hold(req, &row, |save| {
-                save(queue, &[])?;
+                save(queue.clone(), &[])?;
                 Ok(true)
             })
             .unwrap();
@@ -5425,4 +5425,300 @@ fn cancellation_retries_deletion_after_a_crash_between_streams() {
         .all(|t| t.removed_at.is_some()));
     assert_eq!(queued_in(two._a_home.path()), ["waiting"]);
     assert_eq!(two.home_now(), two.a.this_device().unwrap());
+}
+
+fn live(two: &Two) -> usize {
+    two.server
+        .state()
+        .transcripts
+        .values()
+        .filter(|t| t.removed_at.is_none())
+        .count()
+}
+
+#[test]
+fn taking_back_a_move_deletes_both_streams() {
+    let two = Two::with_sync("take-back-streams", false);
+    two.local_conversation();
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![]);
+    assert_eq!(live(&two), 2);
+    source.take_back(TOKEN).unwrap();
+    until("move streams deleted", || {
+        source.run_snapshots_now();
+        live(&two) == 0
+    });
+    assert_eq!(live(&two), 0);
+}
+
+#[test]
+fn turning_sessions_off_deletes_the_streams() {
+    let two = Two::with_sync("sessions-off-streams", false);
+    two.local_conversation();
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![]);
+    source
+        .switch(crate::account_here::SyncPart::Sessions, false)
+        .unwrap();
+    assert!(crate::held_moves::check(two._a_home.path(), TOKEN).is_ok());
+    assert_eq!(two.a.pending_delete_streams().unwrap().len(), 2);
+    until("move streams deleted", || {
+        source.run_snapshots_now();
+        live(&two) == 0
+    });
+    assert_eq!(live(&two), 0, "streams left with Sessions off");
+}
+
+#[test]
+fn sign_out_deletes_the_streams() {
+    let two = Two::with_sync("sign-out-streams", false);
+    fs::write(two.repo.join("mine.txt"), "x\n").unwrap();
+    let files = two._home._home.join("conversation");
+    fs::create_dir_all(&files).unwrap();
+    fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n").unwrap();
+    let row: crate::sessions_held::HeldRow = serde_json::from_value(json!({
+        "token":TOKEN,"harness":HARNESS,"project":two.repo,
+        "cwd":two.repo.join("src"),"conversation":"c0ffee","running":false
+    }))
+    .unwrap();
+    let req = two.request(two.a.this_device().unwrap());
+    two.here
+        .hold(&req, &row, |save| {
+            save(vec![], &[])?;
+            Ok(true)
+        })
+        .unwrap();
+    assert!(matches!(
+        offered(&two.here, &req, &row).unwrap(),
+        Status::Held
+    ));
+    assert!(live(&two) >= 1);
+    two.here.sign_out().unwrap();
+    assert_eq!(live(&two), 0, "streams left after signing out");
+}
+
+#[test]
+fn a_failed_delete_at_sign_out_waits_for_the_same_account() {
+    let two = Two::with_sync("sign-out-retry", false);
+    two.local_conversation();
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![]);
+    source.take_back(TOKEN).unwrap();
+    two.server.state().offline = true;
+    source.inner().delete_before_sign_out();
+    drop(source);
+    two.server.state().offline = false;
+    let (again, engine) = two.source_again(6);
+    assert_eq!(engine.pending_delete_streams().unwrap().len(), 2);
+    until("signed-in cleanup", || {
+        again.run_snapshots_now();
+        live(&two) == 0 && engine.pending_delete_streams().unwrap().is_empty()
+    });
+}
+
+#[test]
+fn a_return_keeps_one_question_and_one_message_across_each_write() {
+    for stop in 0..=4 {
+        let two = Two::with_sync("return-writes", false);
+        two.local_conversation();
+        let source = two.source();
+        let a_row = crate::account_here::SessionRow::from(&two.moving_row());
+        source.inner().slot().held.rows = vec![a_row.clone()];
+        let req = two.request(two.engine().this_device().unwrap());
+        two.held(&source, &req, vec![]);
+        let ContinueOutcome::Continued(mut continued) = two.take_here(Some(&req.claim)) else {
+            panic!("not continued")
+        };
+        two.a.pull(T0 + 62_000).unwrap();
+        source.inner().act_on_moves_if_due();
+        assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+        until("seen away", || source.moved_away(TOKEN).is_some());
+
+        let files = two._home._home.join("conversation");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n").unwrap();
+        // Back from B to A, with a question open.
+        let b_row: crate::sessions_held::HeldRow = serde_json::from_value(json!({
+            "token":TOKEN,"harness":HARNESS,"project":two.repo,
+            "cwd":continued.folder,"conversation":"resumed","running":false
+        }))
+        .unwrap();
+        let back = two.request(two.a.this_device().unwrap());
+        two.here
+            .hold(&back, &b_row, |save| {
+                save(vec![message("next")], &[waiting_question("q1", "toolu_1")])?;
+                Ok(true)
+            })
+            .unwrap();
+        assert!(matches!(
+            offered(&two.here, &back, &b_row).unwrap(),
+            Status::Held
+        ));
+        two.a.pull(T0 + 70_000).unwrap();
+        let offer = two.a.carrying(TOKEN).unwrap().unwrap().offer.unwrap();
+        assert_eq!(offer.asks.len(), 1);
+        let from = two.engine().this_device().unwrap();
+        assert_eq!(
+            two.a
+                .change_home(
+                    TOKEN,
+                    from,
+                    Change::Take(Some(made(&offer)), None),
+                    T0 + 71_000
+                )
+                .unwrap(),
+            Claim::Claimed
+        );
+        // The claim is answered: what steps() does next.
+        continued.transfer = Some(offer);
+        continued.placed.session = "c0ffee".into();
+        let home = two._a_home.path();
+        let asks = crate::kept_asks::path(home);
+        let ticket = continued.transfer.as_ref().unwrap();
+        if stop >= 1 {
+            source.inner().came_back(TOKEN).unwrap();
+        }
+        if stop >= 2 {
+            crate::kept_asks::take_in(&asks, "c0ffee", &ticket.asks).unwrap();
+        }
+        if stop >= 3 {
+            source.inner().keep_transfer(&continued).unwrap();
+        }
+        if stop >= 4 {
+            source.inner().brought_back(TOKEN);
+        }
+        drop(source);
+        let source = two.source();
+        source.inner().slot().held.rows = vec![a_row];
+        source.inner().act_on_moves_if_due();
+        until("home here seen", || source.moved_away(TOKEN).is_none());
+        if !source.inner().took_in(&continued) {
+            source.inner().keep_transfer(&continued).unwrap();
+        }
+        assert_eq!(
+            crate::kept_asks::carried(&asks, "c0ffee"),
+            ticket.asks,
+            "stop {stop}"
+        );
+        assert_eq!(queued_in(home), ["next"], "stop {stop}");
+    }
+}
+
+#[test]
+fn an_accepted_legacy_claim_survives_a_new_device_id() {
+    for signed_out in [false, true] {
+        let two = Two::new("legacy-sign-in");
+        two.publish(true);
+        assert!(matches!(
+            two.go_with_the_claim_lost(),
+            ContinueOutcome::Unsure { .. }
+        ));
+        two.server.state().offline = false;
+        let from = two.a.this_device().unwrap();
+        assert_eq!(
+            two.engine()
+                .change_home(TOKEN, from, Change::Take(None, None), T0 + 61_000)
+                .unwrap(),
+            Claim::Claimed
+        );
+        two.engine().know_this_device().unwrap();
+        two.reread();
+        let home = two._home._home.path();
+        let here = two.restarted();
+        let engine = if signed_out {
+            let engine = Arc::new(Engine::new(
+                home,
+                id(1),
+                store_for(home, &two.key, &two.keys, 6),
+                Arc::new(api_as(&two.fake, 6)),
+                Arc::new(settings::Store::new(home, Arc::new(Recorder::default()))),
+            ));
+            engine.know_this_device().unwrap();
+            engine
+        } else {
+            two.engine()
+        };
+        here.inner().slot().engine = Some(engine);
+        let outcome = here.continue_claim(TOKEN).unwrap();
+        assert!(
+            matches!(outcome, ContinueOutcome::Continued(_)),
+            "signed_out={signed_out} placed={} {outcome:?}",
+            two.carrier.placed.exists()
+        );
+    }
+}
+
+#[test]
+fn a_move_with_sync_on_keeps_no_branch_of_work_that_went_along() {
+    let two = Two::new("carried-work");
+    two.publish(true);
+    let source = two.source();
+    let row = crate::account_here::SessionRow::from(&two.moving_row());
+    source.inner().slot().held.rows = vec![row];
+    let req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![]);
+    assert!(matches!(
+        two.take_here(Some(&req.claim)),
+        ContinueOutcome::Continued(_)
+    ));
+    two.a.pull(T0 + 62_000).unwrap();
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+    source.inner().act_on_moves_if_due();
+    until("source finished comparing work", || {
+        source
+            .moved_away(TOKEN)
+            .is_some_and(|view| view.stage == crate::account_here::afterwards::Stage::Done)
+    });
+    let receipt = two.a.moved_away().unwrap().remove(0).took.unwrap();
+    assert!(receipt.stream.is_none() && receipt.stream_head.is_none());
+    assert!(!git(&two.a_repo, &["branch", "-a"]).contains("chord/kept/"));
+}
+
+#[test]
+fn waiting_for_a_turn_checks_once_and_creates_no_record() {
+    let two = Two::with_sync("waiting-polls", false);
+    two.local_conversation();
+    let source = two.source();
+    let req = two.request(two.engine().this_device().unwrap());
+    let row = two.moving_row();
+    let gets = Arc::new(AtomicU64::new(0));
+    {
+        let gets = gets.clone();
+        two.server.hook(move |sent| {
+            if sent.path().contains("records/session/") {
+                gets.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+    }
+    assert!(matches!(
+        source.hold(&req, &row, |_| Ok(false)).unwrap(),
+        Status::Waiting
+    ));
+    let first = gets.load(Ordering::SeqCst);
+    for _ in 0..10 {
+        assert!(matches!(
+            source.hold(&req, &row, |_| Ok(false)).unwrap(),
+            Status::Waiting
+        ));
+    }
+    assert_eq!(first, 1);
+    assert_eq!(gets.load(Ordering::SeqCst), first);
+    two.server.state().offline = true;
+    assert!(matches!(
+        source.hold(&req, &row, |_| Ok(false)),
+        Ok(Status::Waiting)
+    ));
+    two.server.state().offline = false;
+    let mut cancel = req;
+    cancel.cancel = true;
+    source
+        .hold(&cancel, &row, |_| panic!("cancel stopped the session"))
+        .unwrap();
+    assert!(two.a.homed_here().unwrap().is_empty());
+    let next = two.request(id(9));
+    let before = gets.load(Ordering::SeqCst);
+    source.hold(&next, &row, |_| Ok(false)).unwrap();
+    assert_eq!(gets.load(Ordering::SeqCst), before + 1);
+    two.held(&source, &next, vec![]);
+    assert!(gets.load(Ordering::SeqCst) > before + 1);
 }

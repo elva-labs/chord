@@ -61,6 +61,7 @@ pub(super) struct Moves {
     /// One lock for each session, so that no move waits for another's.
     sessions: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     active: Mutex<HashMap<String, Active>>,
+    waiting: Mutex<HashMap<String, Waiting>>,
     /// The sessions whose copy is being uploaded, also after the move it
     /// was for was taken back.
     pub(super) uploads: Mutex<HashSet<String>>,
@@ -71,6 +72,12 @@ pub(super) struct Moves {
     /// The runs another machine began that sends its session here, by
     /// token.
     pub(super) taking: Mutex<HashMap<String, super::taking::Taking>>,
+}
+
+struct Waiting {
+    engine: std::sync::Weak<Engine>,
+    claim: String,
+    target: String,
 }
 
 struct Active {
@@ -230,7 +237,7 @@ impl AccountHere {
         &self,
         req: &Request,
         row: &HeldRow,
-        stop: impl FnOnce(
+        mut stop: impl FnMut(
             &dyn Fn(Vec<Value>, &[crate::integrated::Event]) -> Result<(), String>,
         ) -> Result<bool, String>,
     ) -> Result<Status, String> {
@@ -264,6 +271,7 @@ impl AccountHere {
             return Err("The move was interrupted. Take it back on its machine.".into());
         }
         if req.cancel {
+            held(&inner.moves.waiting).remove(&req.token);
             return settled(&engine, &req.token, inner.time.now());
         }
         if req.renew {
@@ -297,8 +305,42 @@ impl AccountHere {
         }
         let identity = move_identity(&row.project)?;
         let project = engine.project_id(&identity).map_err(|e| e.to_string())?;
+        let checked = held(&inner.moves.waiting)
+            .get(&req.token)
+            .is_some_and(|one| {
+                one.claim == req.claim
+                    && one.target == req.target
+                    && one.engine.ptr_eq(&Arc::downgrade(&engine))
+            });
+        if !checked {
+            engine
+                .prepare_move(&req.token, None, inner.time.now())
+                .map_err(|e| e.to_string())?;
+            held(&inner.moves.waiting).insert(
+                req.token.clone(),
+                Waiting {
+                    engine: Arc::downgrade(&engine),
+                    claim: req.claim.clone(),
+                    target: req.target.clone(),
+                },
+            );
+        }
+        // The save callback runs under the terminal or agent lock. Release
+        // it for the account round trip, then check readiness again while
+        // taking the actual queue. Only a successful save stops the agent.
+        const READY: &str = "Ready to confirm the session’s home.";
+        match stop(&|queue, _| {
+            if let Some(taken) = inner.taken.get() {
+                taken.joins(&req.token, queue)?.ok_or(HANDED_OVER)?;
+            }
+            Err(READY.into())
+        }) {
+            Err(why) if why == READY => (),
+            Err(why) if why != HANDED_OVER => return Err(why),
+            _ => return Ok(Status::Waiting),
+        }
         engine
-            .prepare_move(&req.token, &project, inner.time.now())
+            .prepare_move(&req.token, Some(&project), inner.time.now())
             .map_err(|e| e.to_string())?;
         let streams = [super::streams::random_id(), super::streams::random_id()];
         // Messages kept from an earlier move that was taken back, or that
@@ -355,6 +397,7 @@ impl AccountHere {
             Err(why) if why == HANDED_OVER => return Ok(Status::Waiting),
             Err(why) => return Err(why),
         }
+        held(&inner.moves.waiting).remove(&req.token);
         let mark =
             held_moves::read(&inner.home, &req.token)?.ok_or("The hold could not be saved.")?;
         held(&inner.moves.active).insert(
