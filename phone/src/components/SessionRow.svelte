@@ -28,6 +28,7 @@
 
   const id = $props.id();
   let menu = $state(false);
+  let element = $state<HTMLElement | null>(null);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let suppress = false;
   let start = { x: 0, y: 0 };
@@ -46,7 +47,9 @@
 
 <div class="session-item">
 <button
+  bind:this={element}
   class="row"
+  class:held={menu}
   class:muted={session.terminal}
   class:dim
   data-testid="session-row"
@@ -86,7 +89,7 @@
 <button class="menu-action" aria-label={`Session menu for ${name}`} onclick={() => (menu = true)}>⋯</button>
 </div>
 
-{#if menu}<SessionMenu {session} onClose={() => (menu = false)} onOpen={() => onOpen(session)} />{/if}
+{#if menu}<SessionMenu {session} by={element} onClose={() => (menu = false)} onOpen={() => onOpen(session)} />{/if}
 
 <style>
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -110,7 +113,8 @@
     text-align: left;
   }
 
-  .row:active {
+  .row:active,
+  .row.held {
     background: color-mix(in srgb, var(--ink) 8%, transparent);
   }
 
