@@ -1,4 +1,4 @@
-import { listCopies } from "./machineFixtures";
+import { listMachines } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import type { SessionHereRow } from "../../src/lib/core";
@@ -22,12 +22,7 @@ const relayOn = {
   machineId: "m-studio",
   machine: "Studio",
   turn: "idle",
-  turnAt: null,
-  work: null,
-  workAt: null,
-  worktree: null,
-  notes: { brief: null, notes: [], items: [] },
-  copy: { head: "h-1", at: NOW - 12 * 60_000 },
+
 };
 const think = { ...relayOn, token: "t-think", title: "Linux keyring fallback", machineId: "m-think", machine: "ThinkPad" };
 
@@ -52,7 +47,7 @@ const heldSession: SessionHereRow = {
   terminal: false, waits: null, effort: null, profile: null, readsOnly: false,
 };
 
-async function tellOverview(page: Page, other = think) {
+async function tellOverview(page: Page) {
   await page.evaluate(
     (overview) => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview(overview),
     {
@@ -61,8 +56,6 @@ async function tellOverview(page: Page, other = think) {
       keys: "held",
       sync: { state: "running" },
       lastSynced: Date.now(),
-      projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-      elsewhere: [relayOn, other],
     },
   );
 }
@@ -79,22 +72,11 @@ async function setup(page: Page, relay: unknown, held: string[] = [], other = th
   await page.addInitScript(({ relay, heldSession }) => {
     localStorage.setItem("fake.relay", JSON.stringify(relay));
     (window as unknown as StudioWindow).__heldRows = [heldSession];
-    Object.assign(window, { __lastCopy: { [heldSession.token]: {
-      state: "here", agent: "claude-code", project: "/home/ada/chord", cwd: "/home/ada/chord",
-      session: "copy-relay", configDir: "/tmp/copy", head: "h-1",
-    } } });
   }, { relay, heldSession });
   await page.goto("/");
   await expect(page.getByTestId("status-bar")).toBeVisible();
-  await page.evaluate(() => {
-    const at = Date.now() - 720_000;
-    (window as unknown as StudioWindow).__integrated.transcript("copy-relay", [
-      { at, event: { type: "turnStarted", messages: [] } },
-      { at, event: { type: "text", block: "copied", parent: null, text: "Copied.", done: true } },
-    ]);
-  });
-  await tellOverview(page, other);
-  await listCopies(page);
+  await tellOverview(page);
+  await listMachines(page, [relayOn, other], IDENTITY);
   return page.getByTestId("elsewhere-row").filter({ hasText: relayOn.title });
 }
 
@@ -131,7 +113,7 @@ test("a failed opening says why on its line, and another press tries again", asy
   const row = await setup(page, studio("online", true));
   await page.evaluate(() => localStorage.setItem("fake.relayOpenFails", "it stopped answering"));
   await row.click();
-  await expect(page.getByTestId("move-text")).toContainText("Couldn't open Studio: it stopped answering. This is its copy from");
+  await expect(page.getByTestId("move-text")).toContainText("Couldn't open Studio: it stopped answering");
   await expect(page.getByTestId("move-here")).toBeEnabled();
   await expect(page.getByTestId("project-head")).toHaveCount(1);
   await page.evaluate(() => localStorage.removeItem("fake.relayOpenFails"));
@@ -142,18 +124,13 @@ test("a failed opening says why on its line, and another press tries again", asy
 test("a machine closed to others says so, with where to change it", async ({ page }) => {
   const row = await setup(page, studio("closed", false));
   await row.click();
-  await expect(page.getByTestId("move-text")).toHaveText(/^Studio is not open to your other machines, and this is its copy from .+\.$/);
-  await page.getByTestId("move-info").hover();
-  await expect(page.getByRole("tooltip")).toContainText("Settings › Your machines › Use this machine from my others.");
+  await expect(page.getByText(/On Studio, turn on/)).toBeVisible();
 });
 
-test("a session of a machine that was asleep opens live by itself once it is back", async ({ page }) => {
+test("a sleeping machine leaves the conversation closed", async ({ page }) => {
   const row = await setup(page, studio("asleep", false));
-  await expect(row.getByTestId("elsewhere-row-state")).toHaveText("Asleep");
   await row.click();
-  await expect(page.getByTestId("move-text")).toContainText("Studio is asleep, and this is its copy from");
-  await found(page);
-  await expect(page.getByTestId("composer-input")).toBeFocused();
+  await expect(page.getByText("Studio is asleep.", {exact:true})).toBeVisible();
   await expect(page.getByTestId("away-view")).toHaveCount(0);
 });
 

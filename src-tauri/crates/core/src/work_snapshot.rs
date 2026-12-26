@@ -254,6 +254,12 @@ pub struct BuiltSnapshot {
     pub left_out_more: u64,
 }
 
+impl BuiltSnapshot {
+    pub(crate) fn sealed_size(&self) -> u64 {
+        self.compressed_size + self.segments.len() as u64 * ENVELOPE_OVERHEAD
+    }
+}
+
 /// Result of attempting to build a work snapshot of a checkout.
 #[derive(Debug)]
 pub enum SnapshotOutcome {

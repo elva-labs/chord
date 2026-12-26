@@ -1,4 +1,4 @@
-import { listCopies } from "./machineFixtures";
+import { listMachines } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeCore } from "./fake";
 
@@ -19,7 +19,6 @@ const now = Date.now();
 
 const running = {
   token: "away-1",
-  project: "p-chord",
   title: "Sync the session list",
   harness: "claude",
   harnessAccount: "maja@work",
@@ -28,34 +27,6 @@ const running = {
   machineId: "d2",
   machine: "Mac mini",
   turn: "running",
-  turnAt: now - 60_000,
-  work: {
-    branch: "feat/list",
-    head: "0123456789abcdef",
-    upstream: "fedcba9876543210",
-    remote: true,
-    fetched: true,
-    unavailable: false,
-    unpushed: 2,
-    changed: {
-      count: 1,
-      files: [{ path: "src/lib/list.ts", mark: "changed" }],
-    },
-  },
-  workAt: now - 60_000,
-  worktree: null,
-  notes: {
-    brief: { text: "Sessions on other machines", at: now / 1000 },
-    notes: [
-      {
-        id: 4,
-        title: "Rows settled",
-        summary: "Rows sit below Earlier.",
-        at: now / 1000 - 600,
-      },
-    ],
-    items: [{ id: 9, text: "Write the e2e spec", at: now / 1000 - 300 }],
-  },
 };
 
 const idle = {
@@ -63,27 +34,11 @@ const idle = {
   token: "away-2",
   title: "Tidy the docs",
   turn: "idle",
-  turnAt: null,
   lastTurn: now - 2 * 3_600_000,
-  work: { ...running.work, unpushed: 0, changed: { count: 0, files: [] } },
-  notes: {
-    brief: null,
-    notes: [
-      {
-        id: 1,
-        title: "Docs read through",
-        summary: "Two pages left.",
-        at: now / 1000 - 7200,
-      },
-    ],
-    items: [],
-  },
 };
 
 async function setup(
   page: Page,
-  sync = true,
-  elsewhere: unknown[] = [running, idle],
 ) {
   await installFakeCore(page, {
     open: [CHORD],
@@ -97,15 +52,11 @@ async function setup(
     keys: "held",
     sync: { state: "running" },
     lastSynced: Date.now(),
-    projects: [
-      { id: "p-chord", identity: IDENTITY, name: "chord", sync, never: [] },
-    ],
-    elsewhere,
   });
-  await listCopies(page);
+  await listMachines(page, [running, idle], IDENTITY);
 }
 
-test("a project that syncs lists other machines' sessions, and one that cannot be reached shows its line", async ({
+test("a project lists other machines' sessions, and one that cannot be reached shows its line", async ({
   page,
 }) => {
   await setup(page);
@@ -116,24 +67,16 @@ test("a project that syncs lists other machines' sessions, and one that cannot b
   await expect(rows.first().getByTestId("elsewhere-row-machine")).toHaveText("Mac mini");
 
   await rows.nth(1).click();
-  await expect(page.getByTestId("away-view")).toBeVisible();
-  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Mac mini");
-  await expect(page.getByTestId("move-text")).toHaveText(/^Mac mini cannot be opened from here for now, and its conversation has not reached your account\.$/);
-  await expect(page.getByTestId("away-composer")).toHaveAttribute("aria-disabled", "true");
-  await expect(page.getByTestId("changes-elsewhere")).toHaveText(
-    "This is Mac mini's session. Its changes show here once it is open or moves here.",
-  );
-  await expect(page.getByTestId("file-tree")).toHaveCount(0);
+  await expect(page.getByText("Mac mini is offline.", {exact:true})).toBeVisible();
+  await expect(page.getByTestId("away-view")).toHaveCount(0);
 
-  // Folding the list closes it; the session stays until something else is picked.
   await fold.click();
   await expect(rows).toHaveCount(0);
-  await expect(page.getByTestId("away-view")).toBeVisible();
   await fold.click();
   await expect(rows).toHaveCount(2);
 });
 
-test("a session on a machine named the same as this one reads as the other one in its header", async ({ page }) => {
+test("a session on a machine named the same as this one reads as the other one on its row", async ({ page }) => {
   await setup(page);
   await setOverview(page, {
     signedIn: true,
@@ -142,46 +85,13 @@ test("a session on a machine named the same as this one reads as the other one i
     sync: { state: "running" },
     lastSynced: Date.now(),
     machineName: "Mac mini",
-    projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-    elsewhere: [running, idle],
   });
 
   const rows = page.getByTestId("elsewhere-row");
   await expect(rows.first().getByTestId("elsewhere-row-machine")).toHaveText("the other Mac mini");
-  await rows.first().click();
-  await expect(page.getByTestId("elsewhere-machine")).toHaveText("the other Mac mini");
 });
 
-/** Has the machine the sessions are on awake and reachable. */
-const reachable = (page: Page) =>
-  page.addInitScript(() =>
-    localStorage.setItem("fake.relay", JSON.stringify({
-      relay: { state: "connected" },
-      machines: [{ device: "d-other", machine: "d2", name: "Mac mini", platform: "macos", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: Date.now() }],
-    })),
-  );
-
-test("an agent that cannot bring its conversation along starts from its notes, named as it was", async ({ page }) => {
-  await reachable(page);
-  await setup(page);
-  await page.evaluate(() => {
-    const line = { kind: "cannotCarry", id: "carry", level: "refuse", harness: "gemini", text: "It keeps its conversation there." };
-    Object.assign(window, {
-      __elsewhereBriefing: "Briefing from notes.",
-      __continueChecks: { "away-2": { token: "away-2", project: null, lines: [line], places: [], canContinue: false, warned: false } },
-    });
-  });
-  await page.getByTestId("elsewhere-row").nth(1).click({ button: "right" });
-  await page.getByTestId("session-menu-move-here").click();
-  await expect(page.getByTestId("move-text")).toContainText("cannot bring its conversation along.");
-  await page.getByTestId("move-go").click();
-  await expect(page.getByTestId("away-view")).toHaveCount(0);
-  await expect(page.getByTestId("session-row").filter({ hasText: "Tidy the docs" })).toHaveCount(1);
-  const calls = await page.evaluate(() => (window as unknown as { __accountCalls: unknown[][] }).__accountCalls);
-  expect(calls).toContainEqual(["elsewhereBriefing", "away-2"]);
-});
-
-test("a row of a project not in front brings it forward and keeps the session", async ({
+test("an offline row leaves the current project in front", async ({
   page,
 }) => {
   const OTHER = "/home/ada/scratch";
@@ -199,21 +109,10 @@ test("a row of a project not in front brings it forward and keeps the session", 
     login: "maja-lind",
     keys: "held",
     sync: { state: "running" },
-    projects: [
-      {
-        id: "p-chord",
-        identity: IDENTITY,
-        name: "chord",
-        sync: true,
-        never: [],
-      },
-    ],
-    elsewhere: [running],
   });
-  await listCopies(page);
+  await listMachines(page, [running], IDENTITY);
   await page.locator(`[data-row='project:${OTHER}']`).click();
   await page.getByTestId("elsewhere-row").click();
-  await expect(page.getByTestId("away-view")).toBeVisible();
-  await expect(page.locator(".session.on")).toContainText(running.title);
+  await expect(page.getByText("Mac mini is offline.", {exact:true})).toBeVisible();
+  await expect(page.getByTestId("away-view")).toHaveCount(0);
 });
-

@@ -3947,9 +3947,7 @@ export function disown(project: string, id: string, archived = true) {
   if (archived && token !== undefined && !sessions.all.some((row) => row.token === token)) sessionsGone([token]);
 }
 
-/** Tells the account the sessions `tokens`, archived or pruned off the
-    list, are gone, so their records leave it. A core that cannot be told keeps
-    them until their project stops syncing. */
+/** Releases the homes of sessions archived or pruned on this machine. */
 function sessionsGone(tokens: string[]) {
   core()
     .accountSessionsGone(tokens)

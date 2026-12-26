@@ -1,6 +1,10 @@
 //! Host-owned waits. A wait exists even when no phone wants an event.
 //! The durable transition and its outgoing work share a transaction.
-use crate::account_crypto::{envelope::seal_notification, keyring::EpochKeys, wire::*};
+use crate::account_crypto::{
+    envelope::{seal_named, NamedNotification},
+    keyring::EpochKeys,
+    wire::*,
+};
 use rusqlite::{params, Connection, Result, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -30,6 +34,7 @@ struct Choices {
     finished: Option<bool>,
     text: Option<bool>,
     machines: Vec<String>,
+    #[serde(deserialize_with = "chord_link::account_inbox::folder_choices")]
     projects: BTreeMap<String, Vec<String>>,
 }
 
@@ -77,6 +82,7 @@ impl Account {
 struct Session {
     token: String,
     project: String,
+    harness: String,
     title: String,
     starter: Option<String>,
 }
@@ -124,6 +130,7 @@ impl Quiet {
 }
 
 pub(crate) struct Host {
+    hosting: std::path::PathBuf,
     chats: std::path::PathBuf,
     chat_tokens: Mutex<std::collections::HashSet<String>>,
     pub(crate) daemon: bool,
@@ -173,6 +180,7 @@ impl Host {
             .collect::<rusqlite::Result<_>>()
             .ok()?;
         let host = Arc::new(Self {
+            hosting: crate::desktop_host::settings_path(&dir),
             chats: crate::chats::path(home),
             chat_tokens: Mutex::new(chat_tokens),
             daemon,
@@ -312,6 +320,13 @@ impl Host {
         })
     }
 
+    fn sharing(&self, account: Id) -> bool {
+        match std::fs::read(&self.hosting) {
+            Ok(bytes) => serde_json::from_slice::<crate::desktop_host::Accounts>(&bytes)
+                .is_ok_and(|book| book.get(Some(&account.to_string())).open),
+            Err(error) => self.daemon && error.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
     fn create(
         &self,
         tx: &Transaction,
@@ -320,7 +335,7 @@ impl Host {
         turn: Option<i64>,
         now: u64,
     ) -> Result<()> {
-        if Path::new(&wait.session.project) == self.chats {
+        if !self.sharing(account.account) || Path::new(&wait.session.project) == self.chats {
             return Ok(());
         }
         let Some((project, text)) = account.wants(
@@ -364,7 +379,7 @@ impl Host {
         }
         content.created = now / 1000;
         content.expires = content.created + NOTIFICATION_SECONDS;
-        self.enqueue(tx, account, id, &content, now)
+        self.enqueue(tx, account, id, &content, Some(&wait.session), now)
     }
 
     /// Seals the event `id` under the newest key and queues it.
@@ -374,6 +389,7 @@ impl Host {
         account: &Account,
         id: Id,
         content: &NotificationContent,
+        session: Option<&Session>,
         now: u64,
     ) -> Result<()> {
         let held = self.held.lock().unwrap();
@@ -382,7 +398,19 @@ impl Host {
             None => &account.keys,
             _ => return Err(rusqlite::Error::InvalidQuery),
         };
-        let sealed = seal_notification(keys, &account.account, &id, content)
+        let named = NamedNotification {
+            body: content.clone(),
+            project_name: session.and_then(|s| {
+                Path::new(&s.project)
+                    .file_name()?
+                    .to_str()
+                    .map(|name| clean(name, 128))
+            }),
+            harness: session
+                .map(|s| clean(&s.harness, 64))
+                .filter(|s| !s.is_empty()),
+        };
+        let sealed = seal_named(keys, &account.account, &id, &named)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         outbox::enqueue(
             tx,

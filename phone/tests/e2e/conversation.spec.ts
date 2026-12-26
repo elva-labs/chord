@@ -170,7 +170,7 @@ test("a session with no process starts again when written to, once", async ({ pa
 
 test("a machine that is away says the conversation opens when it is back", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, {
-    sessions: list({ held: false, live: false }, { state: "asleep", follows: "synced" }),
+    sessions: list({ held: false, live: false }, { state: "asleep", follows: "away" }),
   });
   await expect(page.getByTestId("conversation-reading")).toHaveText("Opens when studio is back.");
   await expect(page.getByTestId("composer-field")).toBeVisible();
@@ -819,7 +819,7 @@ test("a failed refresh keeps a draft and recovers when the connection returns", 
   await expect(page.getByTestId("conversation-catching-up")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep while catching up");
-  await setSessions(page, list({}, { follows: "synced" }));
+  await setSessions(page, list({}, { follows: "away" }));
   await page.evaluate(() => { (window as unknown as { __FAIL_HISTORY__: boolean }).__FAIL_HISTORY__ = false; });
   await setSessions(page, list());
   await expect(page.getByTestId("conversation-catching-up")).toHaveCount(0);
@@ -877,7 +877,7 @@ test("locking and remounting offline keeps the visible thread when unlocked", { 
   await page.getByTestId("composer-field").fill("Keep my draft");
   await tellGate(page, { state: "locked", ask: false });
   await expect(page.getByTestId("locked")).toBeVisible();
-  await setSessions(page, list({}, { follows: "synced" }));
+  await setSessions(page, list({}, { follows: "away" }));
   await tellGate(page, { state: "open", ask: false });
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await expect(page.getByTestId("conversation-away")).toBeHidden();
@@ -917,7 +917,7 @@ test("a rebuilt webview starts afresh and reads the conversation from the deskto
 for (const takeBack of [true, false]) {
   test(`offline writing ${takeBack ? "can be taken back" : "goes when following returns"}`, { tag: "@state" }, async ({ page }) => {
     await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() }, {
-      sessions: list({ held: false, live: false }, { state: "asleep", follows: "synced" }),
+      sessions: list({ held: false, live: false }, { state: "asleep", follows: "away" }),
     });
     await page.getByTestId("composer-field").fill("Keep these words");
     await page.getByTestId("send").click();
@@ -947,7 +947,7 @@ async function sendPhoto(page: Page, file: typeof photo, text = "") {
 for (const scheme of ["light", "dark"] as const) {
   test(`two image messages survive a lost reply, process death and lock, ${scheme}`, async ({ page, context }) => {
     const conversation = { snapshot: { ...relaySnapshot(false), instance: "boot" }, history: relayDone() };
-    const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
+    const away = list({ held: false, live: false }, { state: "asleep", follows: "away" });
     await openConversation(page, { ...conversation, loseReply: true }, { scheme });
     await sendPhoto(page, icon, "Here’s the app icon.");
     await expect(page.getByTestId("message-waiting")).toBeVisible();
@@ -1234,7 +1234,7 @@ test("a queued receipt without images keeps the captioned thumbnail after a fres
 
 for (const queued of [false, true]) {
   test(`sealed ${queued ? "waiting messages" : "drafts"} restore in a fresh page`, { tag: "@state" }, async ({ page, context }) => {
-    const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
+    const away = list({ held: false, live: false }, { state: "asleep", follows: "away" });
     const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
     await openConversation(page, conversation, { sessions: away });
     await pick(page, photo);
@@ -1368,7 +1368,7 @@ test("an image read interrupted by the computer going away recovers on its retur
   const conversation = { ...imageConversation(), imageError: "The machine is not reachable." };
   await openConversation(page, conversation);
   await expect(page.getByTestId("image-unread")).toBeVisible();
-  await setSessions(page, list({}, { follows: "synced", state: "offline" }));
+  await setSessions(page, list({}, { follows: "away", state: "offline" }));
   await page.clock.fastForward(12000);
   await expect(page.getByTestId("image-away")).toContainText("not kept on this phone");
   await expect(page.getByTestId("image-away")).toContainText("studio");
@@ -1535,7 +1535,7 @@ test("retained live rows keep a foreground conversation usable through a short r
   await expect(page.getByTestId("composer-field")).toHaveValue("Still writing during the first retry");
   await page.getByTestId("back").click();
   await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /live/);
-  await setSessions(page, list({ held: false, live: false }, { follows: "synced", state: "offline" }));
+  await setSessions(page, list({ held: false, live: false }, { follows: "away", state: "offline" }));
   await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /live/);
   await page.clock.fastForward(12000);
   await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /^away/);
@@ -1555,7 +1555,7 @@ test("a session gone mid-turn stops showing work", { tag: "@state" }, async ({ p
   await expect(page.getByTestId("now")).toHaveCount(0);
 });
 
-const interrupted = () => list({ held: false, live: false }, { state: "looking", follows: "synced" });
+const interrupted = () => list({ held: false, live: false }, { state: "looking", follows: "away" });
 
 test("a message during grace waits without an away label and goes once", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });

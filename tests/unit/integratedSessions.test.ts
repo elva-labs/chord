@@ -1620,10 +1620,7 @@ describe("an integrated session behind its row", () => {
         at: Date.now(),
         stage: "done",
         kept: null,
-        laid: false,
-        laidThere: false,
-        offer: false,
-        why: null,
+
       },
     ];
     onTestFinished(() => {

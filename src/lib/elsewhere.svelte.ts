@@ -1,47 +1,25 @@
-/**
- * Sessions on the user's other machines. The core keeps them: it writes
- * this machine's sessions of projects that sync to the account, deciding
- * which and when, and the account overview carries the other machines'
- * sessions back. The window tells the core of every session it holds,
- * and opens a picked session on its machine when possible.
- *
- * One whose agent cannot bring its conversation along can start a fresh
- * session of the same harness in this project, briefed with its notes.
- */
-import { goOnFromElsewhere } from "$lib/goingOn.svelte";
 import { apart } from "$lib/relay.svelte";
 import {
-  ACCOUNT_SHOWN,
   chordAccount,
-  isProjectSynced,
-  sameProjectIdentity,
 } from "$lib/chordAccount.svelte";
-import { formatBytes } from "$lib/accountStorage.svelte";
+import { formatBytes } from "$lib/formatBytes";
 import {
   core,
-  type ElsewhereNotes,
   type ElsewhereSession,
   type LeftOutFile,
   type ContinueWaitingRun,
-  type ProjectInfo,
   type SessionHereRow,
-  type SessionSyncRow,
-  type WorkState,
+  type HeldSessionFields,
 } from "$lib/core";
 import { continuing, thereOf, type Move } from "$lib/continuing.svelte";
-import { installed } from "$lib/harness.svelte";
-import { GOING_ON_WAIT } from "$lib/instructions";
 import { movedAwayOf } from "$lib/movedAway.svelte";
 import { openOnOf } from "$lib/openable";
 import { hostOf } from "$lib/remotePath";
 import { sources } from "$lib/sourceHold.svelte";
 import { outsideFolder } from "$lib/senders.svelte";
 import {
-  create,
-  isLive,
   lastActive,
   midTurn,
-  named,
   rowName,
   sessions,
   starterTokenOf,
@@ -53,8 +31,6 @@ import { close as closeProject, onScreen, workspace } from "$lib/workspace.svelt
 /** How often the times are said again, in milliseconds. */
 export const TICK_MS = 30_000;
 
-/** The most commits not pushed the core counts; more read as this many. */
-export const UNPUSHED_MOST = 999;
 
 /** A pick waits to know whether its machine can be opened, is opening
     there, or stays here with its line, as it cannot be opened now. */
@@ -125,10 +101,6 @@ export const elsewhere = $state({
       selection gives way once either changes. `over` says that it was
       shown here with its line, which stays while its machine opens. */
   at: null as { session: string | null; project: string | null; mode: Mode; over: boolean } | null,
-  /** The token whose briefing is being fetched to go on from its notes. */
-  going: null as string | null,
-  /** Why going on from its notes failed, by token. */
-  failed: {} as Record<string, string>,
   /** The projects of other machines opened for a session of theirs alone,
       by path. The sessions pane does not list them: the session keeps its
       row under this machine's project. */
@@ -141,49 +113,13 @@ export const elsewhere = $state({
   inUse: [] as string[],
 });
 
-function projectOf(path: string): ProjectInfo | null {
-  return workspace.open.find((project) => project.path === path) ?? null;
-}
+export function canMoveHere(one: ElsewhereSession) { return openOnOf(one)?.kind === "open"; }
 
-/** Whether the other machines' sessions of the project at `path` are
-    shown: the account is signed in and holds its keys, the Sessions
-    switch is on, and the project syncs. */
-export function showsElsewhere(path: string): boolean {
-  const overview = chordAccount.overview;
-  if (!ACCOUNT_SHOWN || !overview.signedIn || overview.keys !== "held" || !overview.switches.sessions) return false;
-  return isProjectSynced(overview, projectOf(path)?.identity);
-}
-
-/** The other machines' sessions of the project at `path`, newest first,
-    but for those this window holds; then each run of continuing one here
-    that waits on the user and the account does not list, whatever the
-    account says of it now or with no account at all, so it stays
-    within reach. */
 export function elsewhereFor(path: string): ElsewhereSession[] {
-  if (elsewhere.hosted.includes(path)) return [];
-  const identity = projectOf(path)?.identity;
-  const overview = chordAccount.overview;
-  const record = overview.projects.find((project) => sameProjectIdentity(project.identity, identity));
-  // A session continued here is this machine's from then on, though the
-  // overview may list it a while longer. A row of a project on another
-  // machine holds that machine's session, which stays listed under other
-  // projects until it is live in this window; under its own project its
-  // row stands for it. A project opened for the session alone has no rows
-  // of its own in the pane, so the session stays listed.
-  const here = new Set(
-    sessions.all
-      .filter((session) => !elsewhere.hosted.includes(session.project))
-      .filter((session) => session.project === path || hostOf(session.project) === null || isLive(session))
-      .map((session) => session.token),
-  );
-  const listed =
-    !showsElsewhere(path) || record === undefined
-      ? []
-      : (overview.elsewhere ?? []).filter((one) => one.project === record.id && !here.has(one.token));
   const waiting = continuing.waiting
-    .filter((run) => waitsUnder(run) === path && !listed.some((one) => one.token === run.token))
-    .map((run) => waitingRow(run, record?.id ?? ""));
-  return [...listed, ...waiting];
+    .filter((run) => waitsUnder(run) === path)
+    .map((run) => waitingRow(run, ""));
+  return waiting;
 }
 
 /** The project in use a run that waits is shown under: its own project,
@@ -247,12 +183,6 @@ export function waitingRow(run: ContinueWaitingRun, project: string): ElsewhereS
     machineId: run.machineId ?? "",
     machine: run.machine,
     turn: "idle",
-    turnAt: null,
-    work: null,
-    workAt: null,
-    worktree: null,
-    snapshot: null,
-    notes: { brief: null, notes: [], items: [] },
   };
 }
 
@@ -273,7 +203,7 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
   if (alone !== undefined) return alone;
   const row = sessions.all.find((session) => session.token === token);
   const there = thereOf(token);
-  if (row !== undefined && there !== null && (showsElsewhere(row.project) || chordAccount.overview.movedAway?.some((one) => one.token === token)))
+  if (row !== undefined && there !== null && (chordAccount.overview.movedAway?.some((one) => one.token === token)))
     return { session: there, project: row.project };
   return null;
 }
@@ -302,25 +232,6 @@ export function closeElsewhereIfMoved() {
   if (at !== null && (sessions.active !== at.session || workspace.active !== at.project)) closeElsewhere();
 }
 
-/** Whether a session of another machine has work there that has not
-    reached a remote: commits not pushed or files not committed. */
-export function unpushedThere(one: ElsewhereSession): boolean {
-  const work = one.work;
-  return work !== null && !work.unavailable && (work.unpushed > 0 || work.changed.count > 0);
-}
-
-/** Whether a session kept notes to go on from: a brief, notes or open
-    items. */
-export function keptNotes(notes: ElsewhereNotes): boolean {
-  return notes.brief !== null || notes.notes.length > 0 || notes.items.length > 0;
-}
-
-/** How many commits are not pushed, as said: the core's cap reads as
-    more. */
-function commitsWord(count: number): string {
-  return count >= UNPUSHED_MOST ? `${UNPUSHED_MOST}+` : String(count);
-}
-
 /** The machine a session is on, by its name, or a stand-in until the
     machines were listed. A tag of the machine is drawn only once it has
     its name. */
@@ -337,7 +248,7 @@ export function elsewhereName(one: ElsewhereSession): string {
 /** When a session of another machine last did something, in
     milliseconds. */
 export function lastThere(one: ElsewhereSession): number | null {
-  return one.lastTurn ?? one.turnAt ?? one.started;
+  return one.lastTurn ?? one.started;
 }
 
 /** One part of a row's second line: its words and whether it is warm,
@@ -374,10 +285,6 @@ export function movePart(token: string, move: Move): RowPart {
   }
 }
 
-/** The row's second line after the machine: how its move here stands, or
-    at most two of how the session stands there. `note` is the last thing
-    it said, known while it is open live. Work not pushed is said quietly,
-    since it comes along; what cannot come along is warm. */
 export function rowParts(one: ElsewhereSession, note: string | null = null): RowPart[] {
   const move = continuing.moves[one.token];
   if (move !== undefined && !(move.phase === "failed" && !move.again)) return [movePart(one.token, move)];
@@ -388,30 +295,7 @@ export function rowParts(one: ElsewhereSession, note: string | null = null): Row
   const there = openOnOf(one);
   const away = there?.kind === "off" ? (there.word ?? null) : null;
   if (away !== null) parts.push({ text: away, tone: null });
-  if (one.snapshot?.tooLarge === true) parts.push({ text: "Too large to carry", tone: "warm" });
-  if (one.snapshot?.leftOut?.some((f) => f.reason === "inCommit" || f.reason === "scanLimit"))
-    parts.push({ text: "Nothing in account", tone: "warm" });
-  if ((one.workSince ?? null) !== null) parts.push({ text: "Newer work there", tone: "warm" });
-  if (away !== null) return parts.slice(0, 2);
-  const work = one.work;
-  if (work !== null && work.unavailable) parts.push({ text: "Work state unavailable", tone: null });
-  else if (work !== null) {
-    if (work.changed.count > 0) parts.push({ text: `${work.changed.count} not committed`, tone: null });
-    if (work.unpushed > 0) parts.push({ text: `${commitsWord(work.unpushed)} not pushed`, tone: null });
-  }
-  if (parts.length === 0)
-    parts.push({
-      text: work === null ? "No work state yet" : !work.remote ? "No remote" : !work.fetched ? "Not fetched" : "All pushed",
-      tone: null,
-    });
   return parts.slice(0, 2);
-}
-
-/** When the work snapshot the account holds for `one` was taken, when it
-    holds one that carries. */
-export function carriedAt(one: ElsewhereSession): number | null {
-  const snap = one.snapshot ?? null;
-  return snap !== null && !snap.tooLarge && snap.stream != null && one.snapshotRemoved !== true ? snap.at : null;
 }
 
 /** Why a file stayed on its machine. */
@@ -464,31 +348,6 @@ export function awayWords(one: ElsewhereSession): string {
   return `This is ${whose} session. Its changes show here once it is open or moves here.`;
 }
 
-/** Starts a fresh session of the same harness in the project, briefed
-    from the notes of the other machine's session `token`, and named as
-    it was. The harness is this project's default when the session's is
-    not installed here. */
-export async function goOnFromNotes(token: string, project: string): Promise<Session | null> {
-  const one = elsewhereFor(project).find((candidate) => candidate.token === token);
-  if (one === undefined || elsewhere.going !== null || !keptNotes(one.notes)) return null;
-  elsewhere.going = token;
-  delete elsewhere.failed[token];
-  try {
-    const briefing = await core().accountElsewhereBriefing(token);
-    const agent = one.harness !== null && installed().includes(one.harness) ? one.harness : undefined;
-    const session = create(project, null, agent, null, `${briefing}\n\n${GOING_ON_WAIT}`);
-    if (one.conversation) goOnFromElsewhere(session, one.conversation, briefing);
-    if (one.title !== null && one.title.trim() !== "") named(session.key, one.title.trim());
-    closeElsewhere();
-    return session;
-  } catch (error) {
-    elsewhere.failed[token] = String(error).replace(/^Error: /, "");
-    return null;
-  } finally {
-    elsewhere.going = null;
-  }
-}
-
 /** The token of the session that started this one, for the core; none for
     an agent the workbench did not start, which no record can stand for. */
 function sessionStarter(session: Session): string | null {
@@ -497,7 +356,7 @@ function sessionStarter(session: Session): string | null {
 }
 
 /** What the core is told of a session this window holds. */
-export function rowOf(session: Session): SessionSyncRow {
+export function rowOf(session: Session): HeldSessionFields {
   return {
     token: session.token,
     project: session.project,

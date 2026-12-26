@@ -470,19 +470,9 @@ impl Engine {
     }
 
     /// Turns a part's switch on or off. Turning it on lists its kinds again
-    /// and merges them in by time. Turning Sessions off first writes an
-    /// ended turn into this machine's sessions that say one is running, as
-    /// far as the account can be reached, since nothing of the part is
-    /// written once it is off.
+    /// and merges them in by time.
     pub fn switch(&self, part: Part, on: bool, now: u64) -> Result<Pulled, Error> {
         let mut pulled = Pulled::default();
-        if part == Part::Sessions
-            && !on
-            && self.switched_on(part)?
-            && self.end_turns_here(None, now)?
-        {
-            let _ = self.flush(now, true);
-        }
         let done = {
             let mut locked = self.folder().lock()?;
             let state = &mut locked.state;
@@ -490,7 +480,7 @@ impl Engine {
             match part {
                 Part::Look => state.switches.look = on,
                 Part::AgentsAndPreferences => state.switches.agents_and_preferences = on,
-                Part::Sessions => state.switches.sessions = on,
+                Part::Moves => return Ok(pulled),
             }
             locked.save()?;
             if was == on || !on {

@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { dayName } from "../../src/lib/thread";
 import type { ContinueCheck, ContinueCheckLine, Continued, ElsewhereSession } from "$lib/core";
 import { arrivedTip, cannotAskWords, partWords, questionOf, toldLine, unansweredWords } from "$lib/moveWords";
-import { clock } from "$lib/elsewhere.svelte";
 import { CONTINUED_HEAD, spoken } from "$lib/instructions";
 
 function continued(fields: Partial<Continued> = {}): Continued {
@@ -87,11 +85,7 @@ function one(fields: Partial<ElsewhereSession> = {}): ElsewhereSession {
     machineId: "d2",
     machine: "Juniper",
     turn: "idle",
-    turnAt: null,
-    work: null,
-    workAt: null,
-    worktree: null,
-    notes: { brief: null, notes: [], items: [] },
+
     ...fields,
   };
 }
@@ -112,7 +106,7 @@ describe("the questions before a move", () => {
       at({ kind: "checkoutBusy" }),
       at({ kind: "keepsChanges", name: "chord/kept/a" }, "info"),
     ];
-    for (const stage of ["sends", "held", "copy"] as const) expect(questionOf(lines, one(), none, stage)).toBeNull();
+    for (const stage of ["sends", "held"] as const) expect(questionOf(lines, one(), none, stage)).toBeNull();
   });
 
   it("leaves what a reachable machine has yet to send to it, and asks once it has let go", () => {
@@ -146,18 +140,6 @@ describe("the questions before a move", () => {
     expect(questionOf(lines, one(), none, "sends")?.way?.kind).toBe("install");
   });
 
-  it("says how far the copy goes for a machine cut off in a turn", () => {
-    const asked = questionOf([at({ kind: "cutOff", at: null, workAt: null })], one({ turn: "cutOff" }), none, "copy")!;
-    expect(asked.text).toBe(`Juniper fell asleep during a turn, so this goes on from ${dayName(one().lastTurn!)} ${clock(one().lastTurn!)}.`);
-    expect(asked.way?.label).toBe("Move here");
-  });
-
-  it("offers its notes only where it kept some", () => {
-    const line = [at({ kind: "cannotCarry", harness: "gemini-cli" }, "refuse")];
-    expect(questionOf(line, one(), none, "sends")?.way).toBeNull();
-    const kept = { brief: "Tides", notes: [], items: [] } as never;
-    expect(questionOf(line, one({ notes: kept }), none, "sends")?.way?.kind).toBe("notes");
-  });
 });
 
 describe("the words of a move", () => {

@@ -162,6 +162,7 @@ impl Runner {
             next_feed: 0,
             backoff: 0,
             retry_at: 0,
+            retirement_wait: (0, 0),
             feed_owed: false,
             caught_up: false,
             reran: false,
@@ -300,6 +301,19 @@ pub fn stops(error: &Error) -> bool {
     }
 }
 
+pub(super) fn retry(now: u64, wait: u64, error: &Error) -> (u64, u64) {
+    let delay = wait
+        .saturating_mul(2)
+        .clamp(FIRST_BACKOFF_MS, MOST_BACKOFF_MS);
+    let delay = match error {
+        Error::Api(account_api::Error::RateLimited {
+            retry_after: Some(after),
+        }) => delay.max(u64::try_from(after.as_millis()).unwrap_or(u64::MAX)),
+        _ => delay,
+    };
+    (now.saturating_add(delay), delay)
+}
+
 /// The thread's side of the runner.
 struct Looping {
     engine: Arc<Engine>,
@@ -312,6 +326,7 @@ struct Looping {
     backoff: u64,
     /// No pass that reaches the account runs before this.
     retry_at: u64,
+    retirement_wait: (u64, u64),
     /// A read of the feed was asked for and has not been made.
     feed_owed: bool,
     /// What an older build left alone was taken in.
@@ -377,18 +392,7 @@ impl Looping {
                         Some(now.saturating_add(ASLEEP_LOOK_MS))
                     }
                     Err(error) => {
-                        let doubled = if self.backoff == 0 {
-                            FIRST_BACKOFF_MS
-                        } else {
-                            self.backoff.saturating_mul(2).min(MOST_BACKOFF_MS)
-                        };
-                        self.backoff = match error {
-                            Error::Api(account_api::Error::RateLimited {
-                                retry_after: Some(after),
-                            }) => doubled.max(u64::try_from(after.as_millis()).unwrap_or(u64::MAX)),
-                            _ => doubled,
-                        };
-                        self.retry_at = now.saturating_add(self.backoff);
+                        (self.retry_at, self.backoff) = retry(now, self.backoff, &error);
                         self.shared.inbox().status = Status::Waiting {
                             until: self.retry_at,
                             error,
@@ -443,16 +447,35 @@ impl Looping {
             self.shared.inbox().last_feed = Some(now);
         }
         flushed?;
-        let more_starters = self.engine.repair_starters(now)?;
+        let retirement = self.retirement(now);
         let rewritten = self.engine.rewrite()?;
         self.shared.inbox().status = Status::Running;
         let next_write = self.engine.next_write()?;
         let next = next_write.map_or(self.next_feed, |at| at.min(self.next_feed));
-        Ok(Some(if rewritten && !more_starters {
+        let next = retirement.map_or(next, |at| next.min(at));
+        Ok(Some(if rewritten {
             next
         } else {
             next.min(now.saturating_add(FIRST_BACKOFF_MS))
         }))
+    }
+
+    /// Listing or connection failures delay cleanup alone. Individual record
+    /// retries survive restarts in the account state.
+    fn retirement(&mut self, now: u64) -> Option<u64> {
+        if self.retirement_wait.0 > now {
+            return Some(self.retirement_wait.0);
+        }
+        match self.engine.retire_copies(now) {
+            Ok(next) => {
+                self.retirement_wait = (0, 0);
+                next
+            }
+            Err(error) => {
+                self.retirement_wait = retry(now, self.retirement_wait.1, &error);
+                Some(self.retirement_wait.0)
+            }
+        }
     }
 
     /// Sleeps until `wake_at`, or until poked.

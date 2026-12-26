@@ -3356,8 +3356,7 @@ makes the first time a chat needs it. The folder is never a project: it is
 not listed among the projects in the sessions pane or the palette, never
 folds under Inactive, takes no place in the projects' order, has no project
 menu, cannot be closed as a project and is not offered on the welcome. A
-chat never moves into a project. The chats folder supplies no synced project
-records. See [Folding projects](phone.md#folding-projects) for what a
+chat never moves into a project. See [Folding projects](phone.md#folding-projects) for what a
 phone sees.
 
 ### The chat bubble
@@ -3535,42 +3534,6 @@ so they never turn up in a diff, and turning them off removes only what was
 added. A worktree Chord makes for a session gets them too, as
 [hooks](../hooks.md) describes.
 
-## Conversations in the account
-
-While the machine's Sessions switch is on, a session in a project switched
-on for sync uploads its conversation when its harness provides an export.
-Claude Code, Codex and Antigravity CLI provide one. An Antigravity CLI
-conversation is its database, sent as a closed copy made from one read of
-it, and the files the CLI keeps beside it, which leave out links and names
-another system cannot hold. Its saved settings, its notes and the
-conversations of any subagent it started are not sent. The upload follows
-each turn and checks again every three minutes during a running turn. A
-partial final JSONL line waits for a later check. Exporting runs in the
-core without asking the agent.
-
-Only the conversation's own files are read. Reads stop at recorded file
-bounds, and symbolic links below the account root are refused. Appends
-send the new bytes. A rewritten or removed file starts a fresh base.
-Segments are compressed and encrypted before upload. The encrypted session
-record publishes the complete stream head only after all segments arrive.
-An interrupted upload leaves the previous published prefix available and
-retries on a fresh stream. Retry deadlines survive restarting Chord.
-
-Conversations count with work snapshots in Sessions storage, under the
-account's storage limit and retention setting. Archiving a session or
-pruning it from the list removes its conversation from the account.
-
-A checkout's work snapshot replaces the one before it. The one it replaces
-stays in the account for at least ten minutes from when the new one is
-published, so that a machine that continued a session from it can still
-fetch it, a restart of Chord in between included. It is removed only once
-this machine has read the account again after that time and acted on any
-session that went on on another, and never while it acts on one or takes
-the newer work. It can stay longer, as it does while the account cannot be
-reached or the Sessions switch is off. Until it is removed it counts toward
-Sessions storage, which the account's storage limit and retention setting
-bound.
-
 ## Sessions on other machines
 
 With another computer in the account, a row under the search field lists
@@ -3589,7 +3552,7 @@ computers. The number sits on the button's corner and takes no room, so
 a new request leaves the buttons in place.
 
 Each computer [reports its projects and sessions](../remote.md#watching-another-computer)
-even when the project has no Git remote, is closed here or has sync off.
+even when the project has no Git remote, or is closed here.
 Chats stay on their computer. Sessions started by another hang under it.
 With the starter missing, a session still working or waiting stays in
 reach. Earlier, Inactive and collapsed projects open separately in each
@@ -3619,8 +3582,7 @@ Pressing elsewhere cancels the wait.
 
 ### Moving a session here
 
-Moving a main session needs both desktops awake and reachable, with
-Sessions on in the account. The project can have sync off. Chord
+Moving a main session needs both desktops awake and reachable. Chord
 [opens or clones the project](#choosing-a-computer) before holding the
 session. Without a shared git remote the session stays where it is.
 
@@ -3909,7 +3871,8 @@ including after a restart or from a phone. A record of a hold that cannot
 be read holds back its own session and no other.
 
 The source saves fresh stream IDs on disk before uploading the encrypted
-conversation and work. Once both are ready, the source offers the exact
+conversation and work. It checks that both fit together within the account’s
+storage limit before uploading either. Once both are ready, the source offers the exact
 versions to the destination with the pending requests, queue and details
 needed to place the session. A request or queue too large for the account
 record stops the move. Only the named destination can use the offer. It
@@ -3926,15 +3889,13 @@ next sign-in to that account. A failed upload, Cancel and Take back use the
 same cleanup. Undo uses the original files and requests kept on the
 source. It needs no copy in the account.
 
-For a project with sync off, the account keeps the session token, project
+The account keeps the session token, project
 identifier, home, machine identifiers, move time and recent claim IDs.
 When the destination can report what it took, it includes the commit,
 working tree and staged tree IDs and the snapshot time. These let the
 source recognise work that went along without keeping a branch for it.
 Machine names come from the account's device list. The session record
-keeps no title, notes, messages, requests or work. A project switched on
-for sync keeps its [regular copies](#conversations-in-the-account)
-separately.
+keeps no title, notes, messages, requests or work.
 
 Take back on the source cancels a hold. Cancel and Take back each write
 to the same version of the account record as the claim. Only one write
@@ -3963,18 +3924,13 @@ that it can't tell what became of it. A question or permission the session waite
 back.
 
 The destination may lose the answer to its claim. It then keeps the
-placed session and its work until it can read the home. While Sessions is
-off there, the move goes on waiting. A claim that did reach the account counts, also
-after the destination signed out and in again. The record stays in the
-account until the claim is answered, even when the project stops syncing.
+placed session and its work until it can read the home, even after signing out and in again.
 
-Chord takes back the moves from this machine before it signs out, deletes
-the account or turns Sessions off. Sessions stays on when a move cannot be
-taken back. A session still held after a sign-out keeps Take back, which
+Chord takes back the moves from this machine before it signs out or deletes
+the account. A session still held after a sign-out keeps Take back, which
 works once the machine is signed in to the same account again. When the
 account is deleted from another machine, the account cannot confirm where
-the session went, so it stays held. The record of a held session stays in
-the account while the session is archived or its project stops syncing,
+the session went, so it stays held. The account keeps its home record
 until its move is settled.
 
 The account record names the claims that carried a queue, so each queued
@@ -3984,8 +3940,7 @@ kept for the start after, with a notice in the conversation, and the
 messages behind it are sent.
 
 A desktop without support for this transfer needs a newer Chord.
-The move stops before the session is interrupted. A sleeping machine's
-last copy can be read but cannot be used to claim its session.
+The move stops before the session is interrupted.
 
 ### Opening a session on its machine
 
@@ -4001,9 +3956,8 @@ switch. A project can finish opening in the background. Once Chord has
 asked the other machine to resume a session, that session still starts
 there even if you cancel here.
 
-When the machine cannot be opened and the session syncs, Chord shows
-[the last copy in your account](#reading-the-last-copy) until it can. The session opens live
-by itself once its machine is back.
+When the machine cannot be opened, Chord says why. Select the session
+again once the machine is back.
 
 Chord finds the session by its token among [the sessions the
 machine holds](../remote.md#the-sessions-a-machine-holds) and opens the
@@ -4029,71 +3983,6 @@ one here.
 
 The open row is highlighted on its computer and in All.
 
-#### Reading the last copy
-
-A synced session whose machine cannot be opened shows its conversation as the
-account last received it, read only. The composer is off. Reading the copy
-does not move the session, stop it on its machine or change anything in
-the account. The copy is decrypted into a private temporary folder, which
-is removed when you leave the session, when the window closes or reloads,
-when this machine signs out and when Chord quits. A folder left behind by a
-Chord that could not quit normally is removed the next time Chord starts.
-Images load when they come into view.
-
-The line above the composer says why the session is not live and from when
-the copy on screen is, with the day when that is not today:
-
-- The machine is asleep or offline.
-- It does not [let other machines open
-  it](../remote.md#letting-other-machines-open-the-desktop). The tip says
-  where to turn that on.
-- It needs an update, or the relay is off for the account.
-- It was cut off in a turn, or has work it could not send. What was done
-  there after the copy stays there.
-- Opening it failed.
-
-Move here asks the machine for a fresh transfer. While it cannot be
-reached, the line says that it must be awake and reachable.
-
-When a newer copy reaches the account, it replaces the one shown. What you
-unfolded stays unfolded, and the keyboard and the place you were reading
-stay where they were. When the newer copy cannot be read, the one shown
-stays, and the line says so and offers Try again.
-
-When the machine is back, the copy stays on screen while the session opens,
-and the live conversation then opens at the place you were reading. If you
-were at the end, it opens at the end. When the machine goes away again
-while the session opens or after opening it failed, the session opens once
-the machine is back. When that happens several times within minutes, each
-new try waits longer, from two seconds up to a minute, and the line says
-what failed meanwhile. It also says so when Chord has been looking for the
-machine for 20 seconds. Selecting the session tries at once.
-
-When the machine is there and opening fails, the line says why, and
-selecting the session tries again. When the copy cannot be read either, the
-line gives both reasons.
-
-When there is no copy to show, the line gives the reason:
-
-| Reason | Offered |
-| --- | --- |
-| The conversation has not reached your account | Nothing until the machine is back |
-| The copy did not match the session's record, as while a newer one is on its way | Try again, Move here |
-| Your account no longer holds it | Nothing until the machine is back |
-| The copy is damaged | Nothing until the machine is back |
-| The copy needs a newer Chord or agent than this machine has | Nothing until this machine is updated or the other is back |
-| Its agent cannot read the copy on this machine, as with Antigravity CLI on Linux and Windows | Move here |
-| The account cannot be reached, or the copy could not be read here | Try again, Move here |
-
-The tip on the line has the details of an error where there are any.
-
-Move here is offered by the same rule on the line, in the menu of the tag
-in the header, in the row's menu and on the strip of a session that [went
-on on another machine](#after-a-session-goes-on-on-another-machine). It is
-there while the session's machine can be opened, and otherwise when the
-account has a copy that is not known to be removed, damaged or too new. A
-session of an agent whose conversations cannot move has it when it kept
-notes to start from.
 
 ### After a session goes on on another machine
 
@@ -4112,39 +4001,13 @@ a restart:
 - when the checkout holds work newer than what the other machine took, or
   commits it did not get, that work goes to a local branch named
   `chord/kept/<branch>-<machine>-<time>`. No file changes and no branch
-  moves. The branch is never pushed and Chord never removes it;
-- when no other session here ran in that checkout since, the newer work
-  from the other machine is laid in, so the two machines agree again.
-  When one has, the checkout stays as it is and the session offers Take
-  the newer work, since the files hold that other session's work too.
-  Taking it waits while a session here is in a turn in that checkout;
-- laying keeps whatever the checkout holds at that moment first, so a
-  file saved while the newer work was being fetched is on the branch too;
-- a session that went on again from the other machine to a third one
-  stays marked here, naming the third. Nothing of it came from here, so
-  its newer work is only offered, never laid by itself.
+  moves. The branch is never pushed and Chord never removes it.
 
-The session's row stays where it was, with the other machine as a tag.
-While that machine can be reached, selecting the row [opens the session
-there](#moving-a-session-to-another-machine), and taking the newer work is
-in the menu of the tag in its header. Otherwise the row shows what was
-left here. Selected, it does not start. Once its turn here is over it takes no keys
-and no messages, whether a plugin, another session or the board sends
-them, and nothing starts or wakes it here; a session that tries is told
-it continues on the other machine. Its conversation reads as it was when
-it left, under a strip that says where and when it went on, with the kept
-branch in its tip, or both when its commits and a file saved after them
-were kept apart. The composer is off. Move here on the strip [moves it
-back](#moving-a-session-here), and the session then takes its old row's
-place.
+The row stays on the source. Open it to see the session on its machine.
+The source takes no messages for it. Choose **Move here** on the strip to
+bring it back.
 
-When the other machine deleted the session from the account, there is
-nothing to move here. The row says that the session is no longer in the
-account, and the strip has Start it here anyway in place of Move here. The
-account cannot tell whether the session is still on the other machine,
-where it could then run as well, so Chord asks before it starts the session
-here on the conversation as it was when it left.
-
-If Chord stops while it lays the newer work in, the session offers
-taking it again, and its tip names the branch the laying kept, when it
-made one.
+Archiving the session or pruning it from the list on its new machine
+releases its home in the account. **Start it here anyway** asks for
+confirmation and checks that no other machine has claimed it. The session
+resumes from the conversation and files still on this computer.

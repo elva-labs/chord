@@ -14,7 +14,34 @@ fn configured(home: &Path, clock: &Arc<AtomicU64>) -> Arc<Host> {
     configure(&host);
     host
 }
+pub(super) fn share(host: &Host, account: Id, open: bool) {
+    let mut book = crate::desktop_host::Accounts::load(&host.hosting, None).unwrap();
+    book.set(
+        &host.hosting,
+        &account.to_string(),
+        crate::desktop_host::HostingSettings {
+            open,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+#[test]
+fn only_a_headless_host_shares_without_desktop_settings() {
+    let home = Scratch::new("sharing-default");
+    let desktop = Host::new(home.path(), false).unwrap();
+    let daemon = Host::new(home.path(), true).unwrap();
+    let account = Id::from([1; 16]);
+    assert!(!desktop.sharing(account));
+    assert!(daemon.sharing(account));
+    share(&desktop, account, false);
+    assert!(!daemon.sharing(account));
+    share(&desktop, account, true);
+    assert!(daemon.sharing(account));
+}
+
 pub(super) fn configure(host: &Host) {
+    share(host, Id::from([1; 16]), true);
     *host.account.lock().unwrap() = Some(Arc::new(Account {
         account: Id::from([1; 16]),
         host: Id::from([2; 16]),
@@ -24,7 +51,12 @@ pub(super) fn configure(host: &Host) {
             ..Default::default()
         }],
         projects: Box::new(|path| {
-            (path == "/project").then(|| vec!["project-id".into(), "alias".into()])
+            (path == "/project").then(|| {
+                vec![
+                    "project-id".into(),
+                    "folder:11111111111111111111111111111111".into(),
+                ]
+            })
         }),
     }));
 }
@@ -39,6 +71,7 @@ pub(super) fn ask(id: &str) -> Wait {
         session: Session {
             token: "token".into(),
             project: "/project".into(),
+            harness: "codex".into(),
             title: "A\nname".into(),
             starter: None,
         },
@@ -140,6 +173,7 @@ fn even_a_shared_chat_folder_sends_no_phone_events() {
         None,
         None,
         false,
+        "codex",
     );
     phones(&host, json!([{"on":true}]));
     host.not_sent(
@@ -171,6 +205,20 @@ fn restart_retries_identical_bytes_and_seen_overtakes_an_uncertain_create() {
     });
     let first = sent.into_inner().unwrap().unwrap();
     let body = open(&host, &first);
+    let named = {
+        let account = host.account.lock().unwrap();
+        let account = account.as_ref().unwrap();
+        crate::account_crypto::envelope::open_named(
+            &account.keys,
+            &account.account,
+            &first.id,
+            &account.host,
+            first.sealed.as_slice(),
+        )
+        .unwrap()
+    };
+    assert_eq!(named.project_name.as_deref(), Some("project"));
+    assert_eq!(named.harness.as_deref(), Some("codex"));
     assert_eq!(body.title, "Aname");
     assert_eq!(body.text.as_deref(), Some("what?"));
     assert_eq!(body.expires - body.created, NOTIFICATION_SECONDS);
@@ -205,7 +253,7 @@ fn only_interested_phones_choose_text_and_muted_projects_stay_silent() {
     let (_home, host, _) = setup();
     let host_id = Id::from([2; 16]).to_string();
     let phones = json!([{"on":true,"text":false},{"on":true,"machines":[host_id]},
-        {"on":true,"projects":{(host_id):["alias"]}},{"on":true,"question":false},{}]);
+        {"on":true,"projects":{(host_id):["folder:11111111111111111111111111111111"]}},{"on":true,"question":false},{}]);
     Arc::get_mut(host.account.lock().unwrap().as_mut().unwrap())
         .unwrap()
         .phones = serde_json::from_value(phones).unwrap();
@@ -570,7 +618,9 @@ fn an_outside_start_notifies_the_phone_in_its_own_conversation() {
         },
     ] {
         let (_home, host, _) = setup();
-        host.start("agent", "work", "/project", None, None, None, false);
+        host.start(
+            "agent", "work", "/project", None, None, None, false, "codex",
+        );
         host.names(&[serde_json::from_value(json!({
             "token":"work", "project":"/project", "harness":"test", "starter":""
         }))
@@ -602,6 +652,7 @@ fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once(
         None,
         Some("agent-id"),
         false,
+        "codex",
     );
     host.start(
         "child",
@@ -611,6 +662,7 @@ fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once(
         Some("agent-id"),
         None,
         false,
+        "codex",
     );
     let emit = |event| host.integrated("child", &event).unwrap();
     emit(Event::QuestionAsked {
@@ -663,6 +715,7 @@ fn terminal_hooks_only_create_for_owned_sessions_and_distinct_turns() {
         None,
         Some("chat"),
         true,
+        "codex",
     );
     hook("prompt");
     hook("permission");
@@ -725,7 +778,11 @@ fn headless_run_records_the_request_before_any_client_receives_it() {
         core.integrated.clone(),
         &Minting,
         &bare(&HashMap::new()),
-        Box::new(move |run| source.start(&run.id, "token", "/project", None, None, None, false)),
+        Box::new(move |run| {
+            source.start(
+                &run.id, "token", "/project", None, None, None, false, "codex",
+            )
+        }),
         Box::new(|_| {}),
     )
     .unwrap();
@@ -752,7 +809,9 @@ fn headless_run_records_the_request_before_any_client_receives_it() {
 fn message_ownership_is_decided_when_taken_and_ends_with_the_turn() {
     use crate::integrated::{MessageSender, MessageState, Outcome};
     let (_home, host, _) = setup();
-    host.start("agent", "local", "/project", None, None, None, false);
+    host.start(
+        "agent", "local", "/project", None, None, None, false, "codex",
+    );
     let emit = |event| host.integrated("agent", &event).unwrap();
     let mut delegated = Event::message("agent", MessageState::Queued, None);
     if let Event::Message { sender, .. } = &mut delegated {
@@ -982,17 +1041,17 @@ fn a_message_not_sent_is_told_by_its_id_and_nothing_of_the_session() {
 fn a_message_not_sent_follows_the_choices_of_the_phone_that_sent_it() {
     let (_home, host, _) = setup();
     let machine = Id::from([2; 16]).to_string();
-    host.start("run", "token", "/project", None, None, None, false);
+    host.start("run", "token", "/project", None, None, None, false, "codex");
     for (choices, told) in [
         // Another phone's choices say nothing of it.
         (json!([{"on":false},{"on":true}]), 0),
         (json!([{"on":true,"machines":[machine]}]), 0),
         (
-            json!([{"on":true,"projects":{(machine.clone()):["alias"]}}]),
+            json!([{"on":true,"projects":{(machine.clone()):["folder:11111111111111111111111111111111"]}}]),
             0,
         ),
         (
-            json!([{"on":true,"projects":{(machine.clone()):["other"]}}]),
+            json!([{"on":true,"projects":{(machine.clone()):["folder:22222222222222222222222222222222"]}}]),
             1,
         ),
         (json!([{"on":true,"question":false}]), 2),
@@ -1023,7 +1082,16 @@ fn a_message_not_sent_is_told_also_while_the_user_is_at_the_machine() {
 #[test]
 fn conduct_waits_are_permissions_in_the_callers_conversation_until_closed() {
     let (home, host, clock) = setup();
-    host.start("agent", "work", "/project", None, Some("lead"), None, false);
+    host.start(
+        "agent",
+        "work",
+        "/project",
+        None,
+        Some("lead"),
+        None,
+        false,
+        "codex",
+    );
     let line = "Claude wants to start a session in chord under Work";
     let put = |id| host.conduct("agent", "work", id, line).unwrap();
     put("conduct-old");
@@ -1063,4 +1131,20 @@ fn conduct_waits_are_permissions_in_the_callers_conversation_until_closed() {
     drop(host);
     let host = configured(home.path(), &clock);
     assert_eq!(host.unseen("work").unwrap()["requests"], json!([]));
+}
+
+#[test]
+fn closing_one_account_blocks_new_and_queued_alerts() {
+    let (_home, host, _clock) = setup();
+    let account = Id::from([1; 16]);
+    share(&host, Id::from([3; 16]), true);
+    host.wait(ask("before")).unwrap();
+    share(&host, account, false);
+    drain(&host, |_| panic!("closed host sent an alert"));
+    phones(&host, json!([{"on":true}]));
+    unsent(&host, 9);
+    host.wait(ask("closed")).unwrap();
+    assert_eq!(count(&host), 0);
+    share(&host, account, true);
+    drain(&host, |_| panic!("reopened host leaked an alert"));
 }

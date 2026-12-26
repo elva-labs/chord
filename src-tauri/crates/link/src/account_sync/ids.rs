@@ -26,10 +26,6 @@ const ID_INFO: &[u8] = b"chord record id v1";
 pub struct Ids {
     key: Zeroizing<[u8; 32]>,
     project: Option<ProjectIdKey>,
-    /// Whether the account has had a new account key since its first, so
-    /// that its `project` records can be under ids this device's key does
-    /// not draw.
-    rekeyed: bool,
 }
 
 impl Ids {
@@ -41,11 +37,7 @@ impl Ids {
         Hkdf::<Sha256>::new(Some(account.as_bytes()), first.as_bytes())
             .expand(ID_INFO, key.as_mut_slice())
             .expect("32 bytes is a valid HKDF-SHA256 length");
-        Some(Ids {
-            key,
-            project: None,
-            rekeyed: keys.latest().epoch() > 1,
-        })
+        Some(Ids { key, project: None })
     }
 
     /// [`new`](Self::new), drawing `project` records' ids too, with
@@ -69,15 +61,9 @@ impl Ids {
             .id_bytes(&identity.hash_input())
     }
 
-    /// Whether `id` can be the id of a `project` record of `identity`: the
-    /// one the account key draws or, once the account has had a new key,
-    /// any well formed one, since an earlier key may have drawn it.
-    pub fn draws(&self, id: &str, identity: &ProjectIdentity) -> bool {
-        if self.rekeyed {
-            is_project_id(id)
-        } else {
-            self.project_id(identity) == id
-        }
+    /// A phone mutes folders per host. The path stays inside the paired devices.
+    pub fn notification_project(&self, path: &str) -> String {
+        format!("folder:{}", self.id("notification-folder", path))
     }
 
     /// The record id of the thing of `kind` called `name`, with `name` as

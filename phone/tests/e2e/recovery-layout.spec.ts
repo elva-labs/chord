@@ -4,7 +4,7 @@ import { NOW, STUDIO, machine, session } from "../lists";
 import { heard, installFakePhone, setSessions } from "./fake";
 import type { SessionsList } from "../../src/phone";
 
-const list = (away = false): SessionsList => ({ inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio", away ? { state: "asleep", follows: "synced" } : {})], sessions: [session("relay", "Bound the relay's frame queue", { projectName: "chord", harness: "claude-code", running: true, lastTurn: NOW - 72000, ...(away ? { held: false, live: false } : {}) })] });
+const list = (away = false): SessionsList => ({ inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio", away ? { state: "asleep", follows: "away" } : {})], sessions: [session("relay", "Bound the relay's frame queue", { projectName: "chord", harness: "claude-code", running: true, lastTurn: NOW - 72000, ...(away ? { held: false, live: false } : {}) })] });
 
 for (const scheme of ["light", "dark"] as const) {
   for (const state of ["away", "reading", "failed", "lost", "gone", "waiting-away", "waiting-two"] as const) {

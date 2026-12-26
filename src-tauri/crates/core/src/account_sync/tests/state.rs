@@ -74,7 +74,6 @@ fn frozen_sessions_off_and_project_mirror_round_trip_through_current_and_previou
 
     // Current reader reads the frozen fixture cleanly and writes it back identically.
     let current = State::read(FROZEN_PROJECTS).unwrap();
-    assert!(!current.switches.sessions);
     let mirror = current
         .mirror("project", "e5d71e283c793e024d82383efb394988")
         .unwrap();

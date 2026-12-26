@@ -1,27 +1,23 @@
 import type { Page } from "@playwright/test";
 import type { MachineList, SessionHereRow } from "../../src/lib/core";
 
-/** The same conversations as the copy and move fixtures, reported by
-    their hosts on the independent list stream. */
-export async function listCopies(page: Page) {
+export async function listMachines(page: Page, rows: Record<string, unknown>[], identity: { remote: string; subpath?: string | null }, name = "chord") {
   await page.waitForFunction(() => "__setMachineLists" in window);
-  await page.evaluate(async () => {
-    const { chordAccount } = await import("/src/lib/chordAccount.svelte.ts" as string);
-    const { relay } = await import("/src/lib/relay.svelte.ts" as string);
+  await page.evaluate(({rows, identity, name}) => {
+    const relay = JSON.parse(localStorage.getItem("fake.relay") ?? '{"machines":[]}');
     const w = window as unknown as { __heldRows?: SessionHereRow[]; __setMachineLists(m: MachineList[]): void };
     const machines = new Map<string, MachineList>();
-    for (const one of chordAccount.overview.elsewhere) {
-      const project = chordAccount.overview.projects.find((p: { id: string }) => p.id === one.project);
-      const host = relay.machines.find((m: MachineList) => m.machine === one.machineId);
+    for (const one of rows as Array<{machineId:string; machine:string; token:string; title:string; harness:string; started:number; lastTurn:number; turn:string}>) {
+      const host = relay.machines?.find((m: MachineList) => m.machine === one.machineId);
       const held = w.__heldRows?.find(row => row.token === one.token);
-      const path = held?.project.replace(/^chord:\/\/[^/]+/, "") ?? "/" + project.name;
+      const path = held?.project.replace(/^chord:\/\/[^/]+/, "") ?? "/" + name;
       const machine: MachineList = machines.get(one.machineId) ?? {
         device: host?.device ?? one.machineId, machine: one.machineId, name: one.machine,
-        state: host?.state ?? "offline", platform: "linux", lastSeen: host?.lastSeen ?? 0,
+        state: host?.looking ? "online" : host?.state ?? "offline", platform: "linux", lastSeen: host?.lastSeen ?? 0,
         projects: [], rows: [],
       };
       if (!machine.projects.some(p => p.path === path))
-        machine.projects.push({ path, name: project.name, identity: { ...project.identity }, inactive: false });
+        machine.projects.push({ path, name, identity: { ...identity }, inactive: false });
       machine.rows.push({
         token: one.token, project: path, title: one.title, harness: one.harness, conversation: held?.conversation ?? null,
         harnessAccount: null, started: one.started, lastTurn: one.lastTurn, running: one.turn === "running",
@@ -30,7 +26,7 @@ export async function listCopies(page: Page) {
       machines.set(one.machineId, machine);
     }
     w.__setMachineLists([...machines.values()]);
-  });
+  }, {rows,identity,name});
   await page.getByTestId("machine-chip").filter({ hasText: "All" }).click();
 }
 

@@ -1,8 +1,7 @@
 //! The sessions a machine holds, as another device of the account is told
 //! of them: a phone that follows them, or another desktop.
 //!
-//! A desktop's window tells its core every session row it holds, for the
-//! account's sync and for this. The core answers `sessions_held` with the
+//! A desktop's window tells its core every session row it holds. The core answers `sessions_held` with the
 //! rows of this machine's own projects, as the window last told them, and
 //! sends [`SESSIONS_HELD`] each time they change, with the rows that
 //! changed and the tokens of those that went. A machine with

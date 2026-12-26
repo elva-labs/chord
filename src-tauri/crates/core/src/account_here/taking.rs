@@ -196,12 +196,7 @@ impl AccountHere {
                 .engine_now()?
                 .carrying(&asked.token)
                 .map_err(|e| e.to_string())?
-                .is_some_and(|one| one.offer.is_some())
-                || self
-                    .inner
-                    .elsewhere()
-                    .iter()
-                    .any(|one| one.token == asked.token);
+                .is_some_and(|one| one.offer.is_some());
             let checks = listed
                 .then(|| {
                     self.continue_checks(&asked.token, folders, None, asked.account.as_deref())

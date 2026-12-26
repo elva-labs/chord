@@ -1,4 +1,4 @@
-import { listCopies } from "./machineFixtures";
+import { listMachines } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import type { SessionHereRow } from "../../src/lib/core";
@@ -43,7 +43,6 @@ const tide = {
   workAt: NOW - 12 * 60_000,
   worktree: null,
   notes: { brief: null, notes: [], items: [] },
-  copy: { head: "h-1", at: NOW - 12 * 60_000 },
 };
 const berth = { ...tide, token: "t-berth", title: "Search by berth", machineId: "m-willow", machine: "Willow" };
 
@@ -109,9 +108,6 @@ const checks = (lines: unknown[] = []) => ({
   unsure: null,
 });
 
-const lastCopy = {
-  state: "here", agent: "claude-code", project: CHORD, cwd: CHORD, session: "copy-tide", configDir: "/tmp/copy", head: "h-1",
-};
 
 type Standing = "online" | "asleep" | "closed";
 
@@ -128,21 +124,19 @@ const relayWith = (state: Standing) => ({
 const set = (page: Page, fields: Record<string, unknown>) =>
   page.evaluate((fields) => Object.assign(window, fields), fields);
 
-const overview = (one: Record<string, unknown>) => ({
+const overview = () => ({
   signedIn: true,
   login: "ada",
   keys: "held",
   sync: { state: "running" },
   lastSynced: Date.now(),
   machineName: "Birch",
-  projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-  elsewhere: [one, berth],
 });
 
-const setOverview = (page: Page, one: Record<string, unknown>) =>
+const setOverview = (page: Page) =>
   page.evaluate(
     (overview) => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview(overview),
-    overview(one),
+    overview(),
   );
 
 async function setup(
@@ -169,19 +163,12 @@ async function setup(
   }, {
     relay: relayWith(state),
     held,
-    fake: { __lastCopy: { [tide.token]: lastCopy }, __continueChecks: { [tide.token]: checks() }, __continueOutcome: { [tide.token]: continued }, ...fake },
+    fake: { __continueChecks: { [tide.token]: checks() }, __continueOutcome: { [tide.token]: continued }, ...fake },
   });
   await page.goto("/");
   await expect(page.getByTestId("status-bar")).toBeVisible();
-  await page.evaluate(() => {
-    const at = Date.now() - 720_000;
-    (window as unknown as { __integrated: FakeIntegrated }).__integrated.transcript("copy-tide", [
-      { at, event: { type: "turnStarted", messages: [] } },
-      { at, event: { type: "text", block: "copied", parent: null, text: "Copied.", done: true } },
-    ]);
-  });
-  await setOverview(page, one);
-  await listCopies(page);
+  await setOverview(page);
+  await listMachines(page, [one, berth], IDENTITY);
   return rowOf(page);
 }
 
@@ -352,7 +339,7 @@ test("a session going back when this machine signed out starts here once confirm
       const w = window as unknown as { __moveBackAnyway?: string; __setAccountOverview: (o: unknown) => void };
       w.__moveBackAnyway = cannot;
       w.__setAccountOverview(told);
-    }, { cannot, told: { ...overview(tide), ...fields } });
+    }, { cannot, told: { ...overview(), ...fields } });
   await account("otherAccount", { login: "someone-else" });
   await expect(says(page)).toHaveText("It may be back on Juniper. Sign in to the account it moved here in to find out.");
   await shoot(page, "07-anyway-other");
@@ -439,7 +426,7 @@ const leftOut = {
 };
 
 test("a file left behind is asked about, and Move without goes on", async ({ page }) => {
-  await setup(page, { fake: { __lastCopy: { [tide.token]: lastCopy }, __continueChecks: { [tide.token]: checks([leftOut]) } } });
+  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([leftOut]) } } });
   await openLive(page);
   await moveFromTag(page);
   await expect(line(page)).toHaveAttribute("data-phase", "asking");
@@ -458,7 +445,7 @@ test("a file left behind is asked about, and Move without goes on", async ({ pag
 
 test("an account missing here offers to sign in or to use another", async ({ page }) => {
   const line10 = { kind: "noAccount", id: "account", level: "refuse", account: "Harbour", text: "The account Harbour is not on this machine." };
-  await setup(page, { fake: { __lastCopy: { [tide.token]: lastCopy }, __continueChecks: { [tide.token]: checks([line10]) } } });
+  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([line10]) } } });
   await openLive(page);
   await moveFromTag(page);
   await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on this machine.");
@@ -488,16 +475,9 @@ test("a move that fails says where the session is, and it can be tried again", a
 test("a session of a sleeping machine says so on one line, and stays there", async ({ page }) => {
   const row = await setup(page, { state: "asleep" });
   await row.click();
-  await expect(says(page)).toHaveText(/^Juniper is asleep, and this is its copy from .+\.$/);
-  await page.getByTestId("move-here").click();
-  await expect(says(page)).toContainText("must be awake");
+  await expect(page.getByText("Juniper is asleep.", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("move-here")).toHaveCount(0);
   expect(await named(page, "sessionHold")).toHaveLength(0);
-});
-
-test("a session cut off mid-turn says how far the copy goes", async ({ page }) => {
-  const row = await setup(page, { state: "asleep", one: { ...tide, turn: "cutOff" } });
-  await row.click();
-  await expect(says(page)).toHaveText(/^Juniper fell asleep during a turn, so this goes on from .+\.$/);
 });
 
 test("a machine whose Chord cannot hold a session keeps it", async ({ page }) => {

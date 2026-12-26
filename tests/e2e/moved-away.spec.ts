@@ -1,12 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeCore, sessionRowOf, startNew } from "./fake";
 
-// A session of this machine that went on on another machine: its row stays
-// with that machine as its tag, and opened while that machine is out of reach it reads as it was under a
-// strip that names the kept branch, offers the newer work when it was not
-// taken by itself and brings it back here through its card. It does not
-// start here.
-
 const CHORD = "/home/ada/chord";
 const IDENTITY = { remote: "github.com/elva-labs/chord" };
 const KEPT = "chord/kept/main-ada-laptop-20261207-1412";
@@ -57,37 +51,10 @@ function moved(token: string, fields: Record<string, unknown> = {}) {
     at: Date.now() - 600_000,
     stage: "done",
     kept: KEPT,
-    laid: true,
-    laidThere: true,
-    offer: false,
-    why: null,
     ...fields,
   };
 }
 
-function there(token: string) {
-  return {
-    token,
-    project: "p-chord",
-    title: "Storage meter in Settings",
-    harness: "claude",
-    harnessAccount: null,
-    started: Date.now() - 3_600_000,
-    lastTurn: Date.now() - 600_000,
-    machineId: "d2",
-    machine: "Studio MacBook",
-    turn: "idle",
-    turnAt: null,
-    work: null,
-    workAt: null,
-    worktree: null,
-    notes: { brief: null, notes: [], items: [] },
-    copy: { head: "h-1", at: Date.now() - 600_000 },
-  };
-}
-
-/** A session started here, then left from a quit, so it waits at rest;
-    the account then says it went on on Studio MacBook. */
 async function setup(page: Page, fields: Record<string, unknown> = {}): Promise<string> {
   await installFakeCore(page, { open: [CHORD], projectIdentities: { [CHORD]: { identity: IDENTITY } } });
   await page.goto("/");
@@ -108,8 +75,6 @@ async function setup(page: Page, fields: Record<string, unknown> = {}): Promise<
     keys: "held",
     sync: { state: "running" },
     lastSynced: Date.now(),
-    projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-    elsewhere: [there(token)],
     movedAway: [moved(token, fields)],
   });
   return token;
@@ -134,7 +99,6 @@ test("its row stays with the machine it went on on, and it reads as it was witho
   await view.getByTestId("moved-info").hover();
   await expect(page.getByTestId("moved-info-tip")).toContainText(`Local work is kept on ${KEPT}.`);
   // Nothing starts behind it here: the one run is the other session's.
-  await page.waitForTimeout(500);
   expect(await spawns()).toBe(1);
 });
 
@@ -158,8 +122,6 @@ test("a session still up here takes no keys once it went on elsewhere", async ({
     keys: "held",
     sync: { state: "running" },
     lastSynced: Date.now(),
-    projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-    elsewhere: [there(token)],
     movedAway: [moved(token)],
   });
   await expect(page.getByTestId("moved-away")).toBeVisible();
@@ -175,53 +137,16 @@ test("a session still up here takes no keys once it went on elsewhere", async ({
   expect(after).not.toMatch(/[helo\r]/);
 });
 
-test("offers the newer work when it was not taken by itself, and says once it is", async ({ page }) => {
-  const why = "Another session here used this checkout since, so its files stay as they are.";
-  const token = await setup(page, { kept: null, laid: false, offer: true, why });
-  await page.evaluate(
-    ({ token, kept }) => {
-      (window as unknown as { __takeNewerWork: unknown }).__takeNewerWork = {
-        [token]: {
-          token,
-          machineId: "d2",
-          machine: "Studio MacBook",
-          at: Date.now() - 600_000,
-          stage: "done",
-          kept,
-          laid: true,
-          offer: false,
-          why: null,
-        },
-      };
-    },
-    { token, kept: KEPT },
-  );
-  const row = sessionRowOf(page, 1);
-  await expect(row.getByTestId("session-moved-note")).toHaveText("Newer work to take");
-  await row.click();
-  const take = page.getByTestId("moved-take");
-  await expect(take).toHaveText("Take the newer work");
-  await take.click();
-  await expect(take).toHaveCount(0);
-  await expect(row.getByTestId("session-moved-note")).toHaveText("Later work kept on a branch");
-  const calls = await page.evaluate(() => (window as unknown as { __accountCalls: unknown[][] }).__accountCalls);
-  expect(calls.filter((call) => call[0] === "takeNewerWork")).toEqual([["takeNewerWork", token]]);
-});
-
-test("Move here from its own view says that its machine must be awake", async ({ page }) => {
+test("Move here waits for the machine to be awake", async ({ page }) => {
   await setup(page);
   await sessionRowOf(page, 1).click();
-  await page.getByTestId("moved-bring-back").click();
-  await expect(page.getByTestId("move-text").filter({ visible: true })).toHaveText(
-    "Studio MacBook must be awake and reachable to move this session.",
-  );
-  await expect(page.getByTestId("moved-bring-back")).toBeEnabled();
+  await expect(page.getByTestId("moved-away")).toBeVisible();
+  await expect(page.getByTestId("moved-bring-back")).toBeDisabled();
+  await expect(page.getByTestId("moved-bring-back")).toHaveAttribute("title", /once Studio MacBook is back/);
 });
 
 test("one deleted on its machine starts here only once the user confirms it", async ({ page }) => {
-  const why =
-    "That machine deleted the session from the account since, so nothing newer can be taken from there.";
-  const token = await setup(page, { kept: null, laid: false, laidThere: false, deleted: true, why });
+  const token = await setup(page, { kept: null, deleted: true });
   const calls = () =>
     page.evaluate(() =>
       (window as unknown as { __accountCalls: unknown[][] }).__accountCalls.filter(([one]) => one === "startHereAnyway"),
@@ -264,9 +189,7 @@ test("one deleted on its machine starts here only once the user confirms it", as
   const list = (fields: Record<string, unknown>) =>
     setOverview(page, {
       signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, lastSynced: Date.now(),
-      projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-      elsewhere: [there(token)],
-      movedAway: [moved(token, { kept: null, laid: false, laidThere: false, why, ...fields })],
+      movedAway: [moved(token, { kept: null, ...fields })],
     });
   await list({ deleted: false });
   await expect(page.getByTestId("moved-bring-back")).toBeVisible();

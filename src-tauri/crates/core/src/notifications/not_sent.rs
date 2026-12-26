@@ -115,7 +115,8 @@ impl Host {
             return Ok(());
         };
         while let Some(one) = quiet.not_sent.first() {
-            if !self.chat_tokens.lock().unwrap().contains(&one.session)
+            if self.sharing(account.account)
+                && !self.chat_tokens.lock().unwrap().contains(&one.session)
                 && account.wants_not_sent(one)
             {
                 let not_sent = NotSent {
@@ -127,7 +128,7 @@ impl Host {
                 let content = not_sent.content(now / 1000);
                 self.write(|tx| {
                     let id = outbox::new_id()?;
-                    self.enqueue(tx, account, id, &content, now)
+                    self.enqueue(tx, account, id, &content, None, now)
                 })?;
             }
             // It waits in the outbox from here on, or its phone wants no such

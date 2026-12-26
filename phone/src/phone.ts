@@ -57,10 +57,7 @@ export const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 /** What a session waits on from the person. */
 export type Waits = "question" | "permission" | "unknown";
 
-/** How the phone follows a machine's sessions: by what the machine told
-    over its connection, while a connection to it opens, or by the synced
-    records while it is away or too old to tell. */
-export type Follows = "held" | "connecting" | "update" | "synced";
+export type Follows = "held" | "connecting" | "update" | "away";
 
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
@@ -109,7 +106,6 @@ export interface ListedSession {
   waits: Waits | null;
   /** What it waits for, in one line; null where its machine does not say. */
   waitsFor: string | null;
-  /** Its machine told it; a synced one comes from the account's records. */
   held: boolean;
 }
 

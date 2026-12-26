@@ -35,13 +35,7 @@
 //! compare them: an agent's title, a team's name and a workflow's name
 //! without ASCII case or the space around them, a theme's name as it is.
 //!
-//! The ids of `session`, `note` and `work` records are drawn the same way,
-//! from the session's token and the checkout. A `project` record's id is
-//! drawn from its identity with the account key, which a new account key
-//! replaces, and stays the record's id from then on. Once the account has
-//! had a new key, an id no longer tells which identity it was drawn from,
-//! so a `project` record is known by the identity in its sealed body; see
-//! [`projects`](super::projects).
+//! A move uses the session token to draw its record id the same way.
 
 use std::collections::BTreeMap;
 
@@ -113,24 +107,6 @@ pub struct Here {
     pub harnesses: Option<Harnesses>,
 }
 
-/// A synced project record, read from its mirror.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectRecord {
-    /// The record id, a keyed hash of `identity` under the account key the
-    /// record was made with.
-    pub id: String,
-    /// The structured normalised remote and optional subfolder path.
-    pub identity: ProjectIdentity,
-    /// The human-readable display form shown in Settings.
-    pub display: String,
-    /// The project name shown when the project was switched on.
-    pub name: String,
-    /// Whether the project syncs across machines.
-    pub sync: bool,
-    /// Name patterns this project never carries in its work snapshot.
-    pub never: Vec<String>,
-}
-
 /// Draws records' ids, as [`ids::Ids`] does for every device.
 pub struct Ids(ids::Ids);
 
@@ -157,7 +133,6 @@ impl Ids {
 
     /// The record id of the thing of `kind` called `name`.
     pub fn id(&self, kind: &Kind, name: &str) -> String {
-        debug_assert!(kind.shape != Shape::Project);
         self.0.id(kind.kind, &same_name(kind, name))
     }
 }
@@ -166,12 +141,7 @@ impl Ids {
 /// settings tell apart draw two ids.
 pub fn same_name(kind: &Kind, name: &str) -> String {
     match kind.shape {
-        Shape::Theme
-        | Shape::Harness
-        | Shape::Project
-        | Shape::Session
-        | Shape::Note
-        | Shape::Work => name.to_string(),
+        Shape::Theme | Shape::Harness | Shape::Session => name.to_string(),
         _ => name.trim().to_ascii_lowercase(),
     }
 }
@@ -183,7 +153,6 @@ pub fn name_field(kind: &Kind) -> Option<&'static str> {
             Some("name")
         }
         Shape::Agent => Some("title"),
-        Shape::Project => Some("identity"),
         _ => None,
     }
 }
@@ -201,10 +170,7 @@ pub fn owns(kind: &Kind, field: &str) -> bool {
         Shape::Team => true,
         Shape::Workflow => matches!(field, "name" | "orchestrator" | "steps" | "startOnly"),
         Shape::Harness => matches!(field, "name" | "toml"),
-        Shape::Project => matches!(field, "identity" | "name" | "sync" | "never"),
         Shape::Session => SESSION_FIELDS.contains(&field),
-        Shape::Note => NOTE_FIELDS.contains(&field),
-        Shape::Work => WORK_FIELDS.contains(&field),
     }
 }
 
@@ -311,7 +277,7 @@ pub fn items(kind: &Kind, here: &Here, ids: &Ids) -> Option<BTreeMap<String, Fie
                 }
             }
         }
-        Shape::Project | Shape::Session | Shape::Note | Shape::Work => return None,
+        Shape::Session => return None,
     }
     Some(items)
 }
@@ -343,115 +309,27 @@ pub fn harness_held_back(here: &Here, ids: &Ids, id: &str) -> bool {
         .is_some_and(|(name, file)| file.text.is_none() || built_in(here, name))
 }
 
-/// The valid structured identity a `project` record body carries.
-pub fn identity_in(body: &Body) -> Option<ProjectIdentity> {
-    ProjectIdentity::from_value(&body.fields.get("identity")?.value)
-}
-
-/// Whether `id` can be the id of a `project` record of `identity`; see
-/// [`ids::Ids::draws`].
-pub fn draws(id: &str, identity: &ProjectIdentity, ids: &Ids) -> bool {
-    ids.0.draws(id, identity)
-}
-
-/// The identity of the `project` record `id` with `body`, when it carries a
-/// valid one that [`draws`] its id.
-pub fn project_identity(id: &str, body: &Body, ids: &Ids) -> Option<ProjectIdentity> {
-    identity_in(body).filter(|identity| draws(id, identity, ids))
-}
-
 /// The fields of a `session` record, as the sessions design names them.
 pub const SESSION_FIELDS: &[&str] = &[
     "token",
     "project",
-    "title",
-    "harness",
-    "harness_version",
-    "conversation",
-    "harness_account",
-    "started",
-    "last_turn",
     "home",
     "state",
-    "origin",
-    "work",
-    "last_exchanges",
-    "stream",
     "transfer",
     "movedSession",
     "carried",
     "moved",
-    "asks",
-    "starter",
-    "detached",
 ];
 
-/// The fields of a `note` record.
-pub const NOTE_FIELDS: &[&str] = &["project", "brief", "notes", "items"];
-
-/// The fields of a `work` record.
-pub const WORK_FIELDS: &[&str] = &[
-    "device",
-    "project",
-    "worktree",
-    "branch",
-    "head",
-    "upstream",
-    "remote",
-    "fetched",
-    "unavailable",
-    "unpushed",
-    "changed",
-    "snapshot",
-    "since",
-    "kept",
-];
-
-/// Whether a record of a kind kept in the mirror alone reads as one: a
-/// `project` record's identity [`draws`] its id, and a `session`, `note` or
-/// `work` record names a project by a well formed id.
-pub fn valid_mirrored_body(kind: &Kind, id: &str, body: &Body, ids: &Ids) -> bool {
+pub fn valid_mirrored_body(kind: &Kind, _id: &str, body: &Body, _ids: &Ids) -> bool {
     match kind.shape {
-        Shape::Project => project_identity(id, body, ids).is_some(),
-        Shape::Session | Shape::Note | Shape::Work => body
+        Shape::Session => body
             .fields
             .get("project")
             .and_then(|entry| entry.value.as_str())
             .is_some_and(is_project_id),
         _ => false,
     }
-}
-
-/// Reads a [`ProjectRecord`] from the winning fields of a `project` record.
-pub fn project_record(id: &str, item: &Fields) -> Option<ProjectRecord> {
-    let identity = ProjectIdentity::from_value(item.get("identity")?)?;
-    let display = identity.display();
-    let name = item
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| identity.default_name());
-    let sync = item.get("sync").and_then(Value::as_bool).unwrap_or(false);
-    let never = item
-        .get("never")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(ProjectRecord {
-        id: id.to_string(),
-        identity,
-        display,
-        name,
-        sync,
-        never,
-    })
 }
 
 /// A plugin's value in the `plugins` record.
@@ -607,7 +485,7 @@ pub fn lay_checked(
         Ok(Some(Lay::Settings(change)))
     };
     match kind.shape {
-        Shape::Fields(_) | Shape::Project | Shape::Session | Shape::Note | Shape::Work => Ok(None),
+        Shape::Fields(_) | Shape::Session => Ok(None),
         Shape::Accounts => {
             let Some(list) = item.and_then(|item| item.get("list")) else {
                 return Ok(None);

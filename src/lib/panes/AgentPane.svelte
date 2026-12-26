@@ -567,7 +567,7 @@
 
     {#if away !== null}
       {#if elsewhere.at?.mode === "still" || elsewhere.at?.over}
-        {#key away.session.token}<AwayView session={away.session} project={away.project} />{/key}
+        {#key away.session.token}<AwayView session={away.session} />{/key}
       {:else}
         <div class="opening" tabindex="-1" use:focusOpening data-testid="elsewhere-opening">
           {#if showOpening}

@@ -12,7 +12,7 @@ import { session } from "../lists";
 import { relaySnapshot } from "../conversations";
 
 const UP: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [session("s", "Conversation", { machine: "m" })], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
-const DOWN: SessionsList = { ...UP, machines: [{ ...UP.machines[0], state: "asleep", follows: "synced" }] } as SessionsList;
+const DOWN: SessionsList = { ...UP, machines: [{ ...UP.machines[0], state: "asleep", follows: "away" }] } as SessionsList;
 beforeEach(() => { vi.useFakeTimers(); clearOutboxes(); });
 afterEach(() => { closeTalk(); clearOutboxes(); resetSessions(); resetPairing(); lock.state = "starting"; vi.useRealTimers(); });
 const empty = { cut: false, items: [] };

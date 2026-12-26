@@ -175,3 +175,18 @@ fn a_record_of_a_kind_this_build_does_not_know_is_written_again_as_it_is() {
     assert!(epochs(&world).iter().all(|epoch| *epoch == 2));
     assert_eq!(marked(&a), None);
 }
+
+#[test]
+fn records_waiting_for_retirement_follow_a_key_change() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    for kind in ["project", "work", "note"] {
+        let r = world.record(kind, "old", 1, 2, &[("name", json!("old"), stamp(T0))]);
+        world.server.state().put_raw(r);
+    }
+    world.rotate();
+    world.learn(&a);
+    mark(&a, Some(2));
+    assert!(a.engine.rewrite().unwrap());
+    assert!(epochs(&world).iter().all(|epoch| *epoch == 2));
+}

@@ -113,9 +113,9 @@ fn reserve(
     let id: Id = serde_json::from_value(id.into()).map_err(|_| rusqlite::Error::InvalidQuery)?;
     // Only an unattempted create can change bytes under its id.
     if let (Some(keys), Some(bytes)) = (keys, sealed.as_ref()) {
-        use crate::account_crypto::envelope::{epoch_of, open_notification};
+        use crate::account_crypto::envelope::{epoch_of, open_named};
         if epoch_of(bytes).ok() != Some(keys.latest().epoch()) {
-            let body = open_notification(keys, &account, &id, &host, bytes).ok();
+            let body = open_named(keys, &account, &id, &host, bytes).ok();
             if tries > 0 || body.is_none() {
                 op = "resolve".into();
                 sealed = None;
@@ -126,7 +126,7 @@ fn reserve(
             }
             if let Some(body) = body {
                 let target = if tries == 0 { id } else { new_id()? };
-                let bytes = seal_notification(keys, &account, &target, &body)
+                let bytes = seal_named(keys, &account, &target, &body)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
                 if tries == 0 {
                     tx.execute(
@@ -195,7 +195,12 @@ impl Host {
             else {
                 break;
             };
-            let reply = sender.send(attempt.message);
+            let reply = if matches!(attempt.message, Operation::Create(_)) && !self.sharing(account)
+            {
+                Answer::Drop
+            } else {
+                sender.send(attempt.message)
+            };
             // A concurrent answer can replace the reserved operation.
             self.transaction(|tx| {
                 let query = match reply {

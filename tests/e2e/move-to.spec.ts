@@ -1,4 +1,4 @@
-import { listCopies } from "./machineFixtures";
+import { listMachines } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
 import { installFakeCore, startNew } from "./fake";
@@ -37,8 +37,7 @@ const RELAY = {
 
 const listed = (token: string, title: string, machineId: string, name: string, fields: Record<string, unknown> = {}) => ({
   token, project: "p-harbor", title, harness: "claude-code", harnessAccount: null, started: NOW - 3 * 3_600_000,
-  lastTurn: NOW, machineId, machine: name, turn: "idle", turnAt: null, work: null, workAt: null, worktree: null,
-  notes: { brief: null, notes: [], items: [] }, ...fields,
+  lastTurn: NOW, machineId, machine: name, turn: "idle",  ...fields,
 });
 
 const set = (page: Page, fields: Record<string, unknown>) => page.evaluate((fields) => Object.assign(window, fields), fields);
@@ -72,9 +71,9 @@ async function shoot(page: Page, name: string) {
   }
 }
 
-/** One session said and answered here, in a project the account syncs, with
+/** One session said and answered here, with
     three other machines. Answers its token. */
-async function setup(page: Page, turn: "over" | "running" = "over", sync = true, look = "modern"): Promise<string> {
+async function setup(page: Page, turn: "over" | "running" = "over", withList = true, look = "modern"): Promise<string> {
   await installFakeCore(page, {
     open: [HARBOR],
     keepIntegrated: true,
@@ -95,11 +94,9 @@ async function setup(page: Page, turn: "over" | "running" = "over", sync = true,
     (overview) => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview(overview),
     {
       signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, lastSynced: NOW, machineName: "Birch",
-      projects: sync ? [{ id: "p-harbor", identity: IDENTITY, name: "harbor-map", sync: true, never: [] }] : [],
-      elsewhere: [listed("t-tide", "Tide times on the map", "m-willow", "Willow")],
     },
   );
-  if (sync) await listCopies(page);
+  if (withList) await listMachines(page, [listed("t-tide", "Tide times on the map", "m-willow", "Willow")], IDENTITY, "harbor-map");
   await page.getByTestId("start-agent").click();
   await startNew(page);
   await composer(page).fill(ASKED);
@@ -351,12 +348,12 @@ test("an older Chord is refused by name, and the session goes on here", async ({
 });
 
 for (const look of ["modern", "terminal"]) {
-  test(`Move to is available without a synced project in the ${look} look`, async ({ page }) => {
+  test(`Move to is available without a machine list in the ${look} look`, async ({ page }) => {
     await setup(page, "over", false, look);
     const machines = await openMenu(page);
     await expect(machines.first()).toBeEnabled();
     await expect(page.getByTestId("session-submenu")).toBeInViewport({ ratio: 1 });
-    await shoot(page, `no-sync-${look}`);
+    await shoot(page, `no-list-${look}`);
     await machines.first().click();
     await expect(row(page).getByTestId("session-moved")).toBeVisible();
   });
@@ -385,7 +382,7 @@ for (const look of ["modern", "terminal"]) {
   });
 }
 
-test("a move without a standing copy can be cancelled before the hold", async ({page}) => {
+test("a move without a machine list can be cancelled before the hold", async ({page}) => {
   await setup(page, "over", false);
   await set(page, {__takeIn: { [HOST]: { unlisted: true } }});
   await openMenu(page);

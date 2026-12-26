@@ -1,17 +1,3 @@
-/**
- * This machine's sessions that went on on another machine. The core sees
- * the move, keeps the checkout's own work on a local branch and takes the
- * newer work in when no other session here used the checkout since; the
- * account overview lists each such session as it stands.
- *
- * Its row stays where it was, marked with the machine it went on on in the
- * quieter hand. Opened, its conversation reads up to where it left, under a
- * strip that says when and where it went on, names the kept branch, offers
- * the newer work when the core did not take it by itself, and offers to
- * move it here, like any other session of another machine. Its composer is
- * off. One whose record that machine deleted can be started here instead,
- * once the user confirms it.
- */
 import { apart } from "$lib/relay.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { core, type MovedAway } from "$lib/core";
@@ -20,12 +6,9 @@ import { hostOf } from "$lib/remotePath";
 import type { Session } from "$lib/sessions.svelte";
 
 export const movedAway = $state({
-  /** The token whose newer work is being taken. */
-  taking: null as string | null,
   reclaiming: null as string | null,
   /** The token being started here on the user's word. */
   starting: null as string | null,
-  /** Why taking the newer work failed, by token. */
   failed: {} as Record<string, string>,
 });
 
@@ -78,9 +61,7 @@ export function movedNote(one: MovedAway): string {
   if (one.stage === "turn") return "Its turn here is finishing";
   if (one.stage !== "done") return "Keeping its work here";
   if (one.deleted) return "No longer in the account";
-  if (one.offer) return "Newer work to take";
   if (one.kept !== null) return "Later work kept on a branch";
-  if (one.laid) return one.laidThere ? "Newer work is here" : `Matches ${movedMachine(one)}`;
   return `Continued on ${movedMachine(one)}`;
 }
 
@@ -94,11 +75,8 @@ export function stripTip(one: MovedAway): string {
   const parts: string[] = [];
   if (one.stage === "turn") parts.push("Its turn here finishes first; its result is kept.");
   else if (one.stage !== "done") parts.push("This checkout's work is being kept.");
-  else if (one.laid && one.laidThere) parts.push("Newer work is here. No other session used this checkout.");
-  else if (one.laid) parts.push(`This checkout matches what ${movedMachine(one)} took.`);
-  else if (one.offer) parts.push(one.why ?? "The newer work was not taken by itself.");
-  else if (one.why !== null) parts.push(one.why);
-  else parts.push("Nothing here was newer than what went there.");
+  else if (one.why) parts.push(one.why);
+  else if (one.kept === null) parts.push("Nothing here was newer than what went there.");
   if (one.kept !== null) parts.push(`Local work is kept on ${one.kept}.`);
   return parts.join(" ");
 }
@@ -109,23 +87,6 @@ export function movedComposer(one: MovedAway): string {
   return `This session continues on ${movedMachine(one)}`;
 }
 
-/** Takes the newer work into the checkout of the session `token`. The
-    overview lists the answer once the core has it; the answer is adopted
-    here at once so the strip says it. */
-export async function takeNewerWork(token: string): Promise<void> {
-  if (movedAway.taking !== null) return;
-  movedAway.taking = token;
-  delete movedAway.failed[token];
-  try {
-    const taken = await core().accountTakeNewerWork(token);
-    const list = chordAccount.overview.movedAway ?? [];
-    chordAccount.overview.movedAway = list.map((one) => (one.token === token ? taken : one));
-  } catch (error) {
-    movedAway.failed[token] = String(error).replace(/^Error: /, "");
-  } finally {
-    movedAway.taking = null;
-  }
-}
 
 /** What starting a session here that its machine deleted may lead to. */
 export function anywayDetail(one: MovedAway): string {

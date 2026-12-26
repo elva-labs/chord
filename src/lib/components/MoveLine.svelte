@@ -6,10 +6,7 @@
    * The one line above the composer that says how a session's move stands,
    * here or from here to another machine: on its way, waiting for its
    * turn, asking, stopped, or put back. `still` is what it says of a
-   * session that cannot be opened on its machine now, with the button that
-   * asks its machine for a move, and the one that reads
-   * the copy again where that failed. Nothing is drawn while there is
-   * nothing to say.
+   * session that cannot be opened on its machine now.
    */
   import { tick } from "svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
@@ -25,7 +22,7 @@
     moveNow,
     startReturning,
   } from "$lib/continuing.svelte";
-  import { elsewhereFor, goOnFromNotes, machineName } from "$lib/elsewhere.svelte";
+  import { machineName } from "$lib/elsewhere.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { bothDetail } from "$lib/movedAway.svelte";
   import { cannotAskWords, partWords, unansweredWords, type Question, type Still } from "$lib/moveWords";
@@ -88,12 +85,6 @@
         return openSetup();
       case "account":
         return openAgentAccounts();
-      case "notes": {
-        answerMove(token, "cancel");
-        const project = workspace.open.find((each) => elsewhereFor(each.path).some((row) => row.token === token));
-        if (project !== undefined)
-          void goOnFromNotes(token, project.path).then((started) => started !== null && focusPane("agent"));
-      }
     }
   }
 </script>
@@ -130,10 +121,9 @@
     {#if move === null && still !== null}
       <div class="say" role="status"><span data-testid="move-text">{still.text}</span>{@render info(still.tip)}</div>
       {@const movable = one !== null && still.move}
-      {#if movable || still.again !== null}
+      {#if movable}
         <div class="acts">
-          {#if still.again !== null}<button onclick={still.again} data-testid="copy-again">Try again</button>{/if}
-          {#if movable}<button class="pri" onclick={() => void moveHere(token)} data-testid="move-here">Move here</button>{/if}
+          <button class="pri" onclick={() => void moveHere(token)} data-testid="move-here">Move here</button>
         </div>
       {/if}
     {:else if waiting}

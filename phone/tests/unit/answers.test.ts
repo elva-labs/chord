@@ -9,7 +9,7 @@ import { AWAY, type MailAsk, type MailOrphan, type MailStand, type MailState, ty
 import { fakePhone } from "./fakePhone";
 
 const HERE: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
-const GONE: SessionsList = { ...HERE, machines: [{ ...HERE.machines[0], state: "asleep", follows: "synced" }] };
+const GONE: SessionsList = { ...HERE, machines: [{ ...HERE.machines[0], state: "asleep", follows: "away" }] };
 const ASK = { type: "permissionAsked", request: "r1", mark: "mark-1", call: null, parent: null, tool: "Bash", description: null, input: { command: "cargo test" }, path: null, truncated: false, readsOnly: false,
   choices: [{ choice: "allow", remembers: null, message: false }, { choice: "deny", remembers: null, message: true }] };
 const QUESTION = { type: "questionAsked", request: "q1", mark: "mark-q", call: null, parent: null, questions: [{ question: "Which?", header: null, multiple: true, secret: false, other: true, options: [{ label: "Host" }, { label: "Relay" }] }] };
