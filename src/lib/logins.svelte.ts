@@ -33,6 +33,12 @@ export function sessionDir(row: Row): string | undefined {
   return login ? login.directory ?? undefined : row.directory ?? dirFor(row.account, row.agent);
 }
 
+/** Whether a session's folder is still to be asked of its machine. A
+    session on another machine can run under an account this one does not
+    have, and that machine keeps the login it ran with: `readLoginStore`
+    reads it, and `sessionDir` then says the folder. */
+export const loginUnread = (row: Row) => hostOf(row.project) !== null && savedLogin(row) === undefined;
+
 /** Optional commands on another machine never hold local work open. */
 async function requestLogin<T>(project: string, request: () => Promise<T>): Promise<T> {
   if (hostOf(project) === null) return request();

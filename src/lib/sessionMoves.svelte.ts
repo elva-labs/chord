@@ -1,6 +1,6 @@
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { dirFor } from "$lib/accounts.svelte";
+import { loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { typingInto, waitedOn, wakeComing } from "$lib/conductor.svelte";
 import { core, type HarnessId, type IntegratedHistoryOptions } from "$lib/core";
 import { hearsTurns } from "$lib/hook.svelte";
@@ -138,7 +138,7 @@ function heldOptions(session: Session): IntegratedHistoryOptions {
     project: session.project,
     cwd: session.startIn ?? undefined,
     session: session.id!,
-    configDir: dirFor(session.account, session.agent),
+    configDir: sessionDir(session),
   };
 }
 
@@ -170,6 +170,7 @@ function askHeld(session: Session, link: Link) {
 export async function heldNow(session: Session): Promise<boolean> {
   if (!holdable(session)) return false;
   try {
+    if (loginUnread(session)) await readLoginStore(session.project);
     return await core().integratedHeld(heldOptions(session));
   } catch {
     return false;

@@ -7,7 +7,7 @@
    * it, which the line in the composer's place leads back to, as Esc does.
    */
   import { tick, untrack } from "svelte";
-  import { dirFor } from "$lib/accounts.svelte";
+  import { loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
   import Thread from "$lib/components/conversation/Thread.svelte";
   import { Conversation } from "$lib/conversation.svelte";
   import { core } from "$lib/core";
@@ -42,14 +42,16 @@
   let parent = $derived(shownName(session));
 
   const reader = threadReader(
-    (thread) =>
-      core().integratedHistory({
+    async (thread) => {
+      if (loginUnread(session)) await readLoginStore(session.project);
+      return core().integratedHistory({
         agent: session.agent,
         project: session.project,
         cwd: session.startIn ?? undefined,
         session: thread,
-        configDir: dirFor(session.account, session.agent),
-      }),
+        configDir: sessionDir(session),
+      });
+    },
     (outcome) => {
       if (outcome.ok) {
         const next = new Conversation();

@@ -19,7 +19,8 @@
  */
 import { SvelteSet } from "svelte/reactivity";
 import { choseDefault } from "$lib/sessionModels";
-import { dirFor, known } from "$lib/accounts.svelte";
+import { known } from "$lib/accounts.svelte";
+import { loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { writeContinuation, onContinuationSnapshot } from "$lib/continuationStore";
 import { hiddenAncestors } from "$lib/continuationVisibility";
 import { hostOf } from "$lib/remotePath";
@@ -464,12 +465,13 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
 }
 
 async function judge(session: Session, id: string, always: boolean): Promise<GoingOn> {
+  if (loginUnread(session)) await readLoginStore(session.project);
   return core().goingOn({
     agent: session.agent,
     project: session.project,
     cwd: session.startIn ?? undefined,
     session: id,
-    configDir: dirFor(session.account, session.agent),
+    configDir: sessionDir(session),
     token: session.token,
     ...(always ? { always: true } : {}),
   });
