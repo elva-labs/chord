@@ -5647,3 +5647,29 @@ fn an_accepted_legacy_claim_survives_a_new_device_id() {
         );
     }
 }
+
+#[test]
+fn a_move_with_sync_on_keeps_no_branch_of_work_that_went_along() {
+    let two = Two::new("carried-work");
+    two.publish(true);
+    let source = two.source();
+    let row = crate::account_here::SessionRow::from(&two.moving_row());
+    source.inner().slot().held.rows = vec![row];
+    let req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![]);
+    assert!(matches!(
+        two.take_here(Some(&req.claim)),
+        ContinueOutcome::Continued(_)
+    ));
+    two.a.pull(T0 + 62_000).unwrap();
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+    source.inner().act_on_moves_if_due();
+    until("source finished comparing work", || {
+        source
+            .moved_away(TOKEN)
+            .is_some_and(|view| view.stage == crate::account_here::afterwards::Stage::Done)
+    });
+    let receipt = two.a.moved_away().unwrap().remove(0).took.unwrap();
+    assert!(receipt.stream.is_none() && receipt.stream_head.is_none());
+    assert!(!git(&two.a_repo, &["branch", "-a"]).contains("chord/kept/"));
+}

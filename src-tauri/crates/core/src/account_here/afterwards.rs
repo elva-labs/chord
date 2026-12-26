@@ -1230,7 +1230,7 @@ fn source(one: &MovedAway, newer_here: bool) -> Option<Source> {
                 from_there: true,
             })
         });
-    if published.is_some() || !newer_here {
+    if published.is_some() || !newer_here || one.temporary {
         return published;
     }
     let took = one.took.as_ref()?;

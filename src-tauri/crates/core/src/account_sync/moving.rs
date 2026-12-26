@@ -199,6 +199,7 @@ pub struct MovedAway {
     /// that went on again from another machine took nothing from here.
     pub ours: bool,
     pub took: Option<Took>,
+    pub temporary: bool,
     /// The work snapshot its new home published, when its `work` record is
     /// that machine's.
     pub there: Option<crate::work_snapshot::WorkSnapshot>,
@@ -655,10 +656,14 @@ impl Engine {
                             }),
                         );
                         let mut moved = serde_json::json!({ "at": now, "from": from.to_string(), "to": device.to_string() });
-                        if let Some(took) =
-                            took.filter(|_| taking.is_none_or(|t| t.offer.details.is_none()))
-                        {
-                            moved["took"] = serde_json::to_value(took).unwrap_or(Value::Null);
+                        if let Some(took) = took {
+                            // A temporary snapshot leaves only the Git comparison keys.
+                            let mut receipt = took.clone();
+                            if taking.is_some_and(|t| t.offer.details.is_some()) {
+                                receipt.stream = None;
+                                receipt.stream_head = None;
+                            }
+                            moved["took"] = serde_json::to_value(receipt).unwrap_or(Value::Null);
                         }
                         fields.insert("moved".into(), moved);
                         // The session that started it stays on the machine it left.
@@ -888,6 +893,7 @@ impl Engine {
                 at,
                 ours,
                 took,
+                temporary: item.contains_key("movedSession"),
                 there,
                 branch,
             });
