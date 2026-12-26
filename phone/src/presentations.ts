@@ -43,7 +43,7 @@ export function isPresent(call: ToolCall | null): call is ToolCall {
   return !!call && !call.parent && !call.error && call.done && !call.withdrawn &&
     call.answer?.choice !== "deny" && call.answer?.choice !== "cancel" &&
     !call.decisions?.some(decision => decision.outcome === "refused") &&
-    ["mcp__chord__present", "mcp__agent-workbench__present", "mcp__agent_workbench__present"].includes(call.name);
+    call.name === "mcp__chord__present";
 }
 
 function callKey(call: ToolCall) {
