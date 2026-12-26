@@ -473,12 +473,22 @@ pub fn folders(
     client: &Client,
     rows: impl Iterator<Item = (String, String, String)>,
 ) -> Result<serde_json::Value, Error> {
-    let held = current(client)?;
+    let held = Cache::keys(client, None)?;
     let ids = held
         .epoch_keys()
         .and_then(|keys| crate::account_sync::ids::Ids::new(keys, held.id()))
         .ok_or(Error::NotSignedIn)?;
-    Ok(rows.collect::<BTreeSet<_>>().into_iter().map(|(host,path,name)| serde_json::json!({"host":host,"ids":[ids.notification_project(&path)],"name":name})).collect())
+    Ok(rows
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|(host, path, name)| {
+            serde_json::json!({
+                "host": host,
+                "ids": [ids.notification_project(&path)],
+                "name": name,
+            })
+        })
+        .collect())
 }
 
 /// Local choices share the inbox lock, account binding and atomic replacement.
