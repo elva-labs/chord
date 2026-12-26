@@ -1427,6 +1427,9 @@ With **Use this machine from my others** off for the account, this computer
 sends no phone notifications. With it on, every project can notify the
 phone unless muted, including projects without a remote. The computer
 checks the switch when it creates an event and again before sending it.
+A server signed in to be opened sends notifications by default. When it
+shares a home directory with the desktop app, it follows the desktop’s
+saved sharing choice for that account.
 Project and agent names travel inside the sealed notification.
 
 The host creates an event only when the account service offers notifications

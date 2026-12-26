@@ -321,10 +321,11 @@ impl Host {
     }
 
     fn sharing(&self, account: Id) -> bool {
-        std::fs::read(&self.hosting)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<crate::desktop_host::Accounts>(&bytes).ok())
-            .is_some_and(|book| book.get(Some(&account.to_string())).open)
+        match std::fs::read(&self.hosting) {
+            Ok(bytes) => serde_json::from_slice::<crate::desktop_host::Accounts>(&bytes)
+                .is_ok_and(|book| book.get(Some(&account.to_string())).open),
+            Err(error) => self.daemon && error.kind() == std::io::ErrorKind::NotFound,
+        }
     }
     fn create(
         &self,

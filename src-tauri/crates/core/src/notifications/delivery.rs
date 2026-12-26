@@ -1314,6 +1314,7 @@ mod loop_tests {
     fn two_desktops_then_no_windows_on_a_headless_host() {
         let mut run = Loop::new(true);
         run.ready();
+        std::fs::remove_file(&run.host.hosting).unwrap();
         let host = run.host.clone();
         for client in ["a", "b"] {
             host.report_open("token", client.into(), true).unwrap();

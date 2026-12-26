@@ -26,6 +26,20 @@ pub(super) fn share(host: &Host, account: Id, open: bool) {
     )
     .unwrap();
 }
+#[test]
+fn only_a_headless_host_shares_without_desktop_settings() {
+    let home = Scratch::new("sharing-default");
+    let desktop = Host::new(home.path(), false).unwrap();
+    let daemon = Host::new(home.path(), true).unwrap();
+    let account = Id::from([1; 16]);
+    assert!(!desktop.sharing(account));
+    assert!(daemon.sharing(account));
+    share(&desktop, account, false);
+    assert!(!daemon.sharing(account));
+    share(&desktop, account, true);
+    assert!(daemon.sharing(account));
+}
+
 pub(super) fn configure(host: &Host) {
     share(host, Id::from([1; 16]), true);
     *host.account.lock().unwrap() = Some(Arc::new(Account {
