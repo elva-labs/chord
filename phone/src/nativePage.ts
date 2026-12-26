@@ -16,9 +16,6 @@ export function canRunPages() {
     (import.meta.env.DEV && !!window.__CHORD_PHONE__ && !window.__TAURI_INTERNALS__);
 }
 
-// Android DNS prefetch remains possible when page scripts run.
-export const androidRunImmediately = true;
-
 export function pageProtection() {
   if (window.ChordSystem?.system === "iphone" && window.__TAURI_INTERNALS__) return window.__CHORD_PAGE_READY__;
   if (window.ChordSystem?.pageScripts && !window.ChordSystem.proxyReady) return undefined;
