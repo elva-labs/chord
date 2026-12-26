@@ -253,7 +253,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.frontend == 'true' && needs.gate.outputs.warm != 'true'
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --init --ipc=host
     strategy:
       fail-fast: false
@@ -303,7 +303,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.phone == 'true' && needs.gate.outputs.warm != 'true'
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --init --ipc=host
     steps:
       - uses: actions/checkout@v7
