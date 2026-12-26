@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, startNew } from "./fake";
+import { PROJECT, asLinux, installFakeCore, startNew } from "./fake";
 
 // The rail into a starter's Done row, and from that row into the finished
 // sessions under it. The first integrated session's token is
@@ -248,10 +248,28 @@ for (const scheme of ["light", "dark"] as const) {
       await start(page, "Typing stays quick", 1);
       await page.keyboard.press("ControlOrMeta+b");
       await still(page);
+      // The start of the count and of the started session's name show, and
+      // the rail leads on to the count.
+      const column = await box(page.locator(SESSIONS));
+      for (const text of [page.getByTestId("finished-fold").locator(".fold-text"), kids(page).first().locator(".label")]) {
+        await expect(text).toBeVisible();
+        expect((await box(text)).x).toBeLessThan(column.x + column.width - 15);
+      }
+      await expect(kids(page).first().locator("..").locator(".rail-on")).toBeVisible();
+      await expect(page.getByTestId("subagent-about")).toBeHidden();
+      await shoot(page, "9-folded-pane");
+    });
+
+    test("finished ones are out of sight in the narrowest folded pane", async ({ page }) => {
+      await asLinux(page);
+      await seed(page, { [LEAD]: ["Contract tests"] });
+      await lead(page);
+      await start(page, "Typing stays quick", 1);
+      await page.keyboard.press("Control+b");
+      await still(page);
       await expect(page.getByTestId("finished-fold")).toBeHidden();
       // Nothing leads on from the last started session to the hidden row.
       await expect(kids(page).first().locator("..").locator(".rail-on")).toBeHidden();
-      await shoot(page, "9-folded-pane");
     });
 
     test("in a narrow window with the terminal look", async ({ page }) => {
