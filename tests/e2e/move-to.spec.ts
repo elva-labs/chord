@@ -74,13 +74,13 @@ async function shoot(page: Page, name: string) {
 
 /** One session said and answered here, in a project the account syncs, with
     three other machines. Answers its token. */
-async function setup(page: Page, turn: "over" | "running" = "over"): Promise<string> {
+async function setup(page: Page, turn: "over" | "running" = "over", sync = true, look = "modern"): Promise<string> {
   await installFakeCore(page, {
     open: [HARBOR],
     keepIntegrated: true,
     keepWorkspace: true,
     projectIdentities: { [HARBOR]: { identity: IDENTITY } },
-    settings: { integrated: ["claude-code"] },
+    settings: { integrated: ["claude-code"], look },
   });
   await page.addInitScript((relay) => {
     localStorage.setItem("fake.relay", JSON.stringify(relay));
@@ -95,11 +95,11 @@ async function setup(page: Page, turn: "over" | "running" = "over"): Promise<str
     (overview) => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview(overview),
     {
       signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, lastSynced: NOW, machineName: "Birch",
-      projects: [{ id: "p-harbor", identity: IDENTITY, name: "harbor-map", sync: true, never: [] }],
+      projects: sync ? [{ id: "p-harbor", identity: IDENTITY, name: "harbor-map", sync: true, never: [] }] : [],
       elsewhere: [listed("t-tide", "Tide times on the map", "m-willow", "Willow")],
     },
   );
-  await listCopies(page);
+  if (sync) await listCopies(page);
   await page.getByTestId("start-agent").click();
   await startNew(page);
   await composer(page).fill(ASKED);
@@ -348,3 +348,15 @@ test("an older Chord is refused by name, and the session goes on here", async ({
   await expect(page.getByTestId("session-menu-move-to-d-juniper")).toBeDisabled();
   await expect(page.getByTestId("session-menu-move-to-d-juniper-detail")).toHaveText("Needs a newer Chord");
 });
+
+for (const look of ["modern", "terminal"]) {
+  test(`Move to is available without a synced project in the ${look} look`, async ({ page }) => {
+    await setup(page, "over", false, look);
+    const machines = await openMenu(page);
+    await expect(machines.first()).toBeEnabled();
+    await expect(page.getByTestId("session-submenu")).toBeInViewport({ ratio: 1 });
+    await shoot(page, `no-sync-${look}`);
+    await machines.first().click();
+    await expect(row(page).getByTestId("session-moved")).toBeVisible();
+  });
+}

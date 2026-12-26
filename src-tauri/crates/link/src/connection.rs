@@ -773,10 +773,11 @@ impl Place {
     /// Takes in a hello's answer: the instance it names, and the number the
     /// events after it follow on from.
     fn settle(&mut self, answer: &Value) {
-        self.session_hold = crate::protocol::can(answer, "sessionHold");
+        let transfers = crate::protocol::can(answer, "sessionTransfer");
+        self.session_hold = transfers && crate::protocol::can(answer, "sessionHold");
         self.create_project = crate::protocol::can(answer, crate::protocol::CREATE_PROJECT);
         self.clone_repository = crate::protocol::can(answer, "cloneRepository");
-        self.session_take_in = crate::protocol::can(answer, "sessionTakeIn");
+        self.session_take_in = transfers && crate::protocol::can(answer, "sessionTakeIn");
         self.notifications = crate::protocol::can(answer, crate::protocol::NOTIFICATIONS);
         self.notification_refresh =
             crate::protocol::can(answer, crate::protocol::NOTIFICATION_REFRESH);
