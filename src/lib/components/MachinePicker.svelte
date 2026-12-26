@@ -43,7 +43,8 @@
   const keys = $derived([...visible.map(item => item.id), ...(hidden.length ? ["more"] : [])]);
   const key = $derived(pointed && keys.includes(pointed) ? pointed : single ? "more" : picked.id);
 
-  // The ruler uses the same font, weight, padding and badges as the buttons.
+  // The ruler uses the same font, weight and padding as the buttons. A
+  // badge sits on a button's corner and takes no room.
   // Reserve the exact overflow counter before shortening the last name.
   $effect(() => {
     const all = items;
@@ -55,8 +56,8 @@
       for (let count = all.length; !small && count >= 2; count--) {
         const shown = order(count);
         if (!shown.includes(choice)) continue;
-        const more = count < all.length ? widths[all.length + count - 2] + 2 : 0;
-        const before = shown.slice(0, -1).reduce((n, item) => n + widths[all.indexOf(item)] + 2, 0);
+        const more = count < all.length ? widths[all.length + count - 2] + 4 : 0;
+        const before = shown.slice(0, -1).reduce((n, item) => n + widths[all.indexOf(item)] + 4, 0);
         const last = shown[count - 1];
         const full = widths[all.indexOf(last)];
         const min = count === 2 ? full : Math.min(full, widths[2 * all.length - 2 + all.indexOf(last)]);
@@ -120,7 +121,7 @@
 </script>
 
 {#snippet badge(n: number)}
-  <span class="num" class:empty={!n} class:many={n >= 100}>{n || ""}</span>
+  {#if n}<span class="num">{n}</span>{/if}
 {/snippet}
 
 <div class="machines" class:folded role="group" aria-label="Machines" data-row="machines" data-testid="machine-chips">
@@ -128,13 +129,13 @@
     <div class="measure" aria-hidden="true">
       <div bind:this={ruler}>
         {#each items as item}
-          <span class="chip" class:on={item === picked}>{item.name}{@render badge(item.count)}</span>
+          <span class="chip" class:on={item === picked}>{item.name}</span>
         {/each}
         {#each items.slice(2) as _, i}
-          <span class="chip">+{items.length - i - 2}{@render badge(0)}</span>
+          <span class="chip">+{items.length - i - 2}</span>
         {/each}
-        {#each items as item}
-          <span class="chip on">Ab…{@render badge(item.count)}</span>
+        {#each items as _}
+          <span class="chip on">Ab…</span>
         {/each}
       </div>
     </div>
@@ -178,11 +179,11 @@
 <style>
   .machines { flex: none; padding: 6px 10px; font: 11.5px/1.5 var(--chrome); color: var(--ink-2); }
   .folded { width: var(--folded); padding-inline: 5px; }
-  .bar, .measure > div { position: relative; display: flex; gap: 2px; }
+  .bar, .measure > div { position: relative; display: flex; gap: 4px; }
   .measure { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; }
   .measure > div { width: max-content; }
   button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
-  .chip { display: inline-flex; align-items: center; flex: none; gap: 2px; height: 23px; padding: 0 3px; border-radius: var(--radius-tag); white-space: nowrap; }
+  .chip { position: relative; display: inline-flex; align-items: center; flex: none; gap: 2px; height: 23px; padding: 0 7px; border-radius: var(--radius-tag); white-space: nowrap; }
   .chip.short, .chip[aria-haspopup].on { min-width: 0; flex-shrink: 1; }
   .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dim, small { color: var(--ink-3); }
@@ -190,10 +191,8 @@
   .on.dim { color: var(--ink-3); }
   .on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   :global(.nav:focus-within) .cursor { outline: 1px solid var(--accent); }
-  .num { flex: none; width: 17px; padding: 0; border-radius: 8px; background: var(--accent); color: var(--surface); font: 600 10px/15px var(--chrome); font-variant-numeric: tabular-nums; text-align: center; }
-  .num.many { font-size: 8px; }
-  .num.empty { visibility: hidden; }
-  .choices .empty { display: none; }
+  .num { flex: none; min-width: 14px; padding: 0 3px; box-sizing: border-box; border-radius: 7px; background: var(--accent); color: var(--surface); font: 600 9.5px/14px var(--chrome); font-variant-numeric: tabular-nums; letter-spacing: 0; text-align: center; }
+  .chip .num { position: absolute; top: -5px; right: -4px; }
   .chip:focus-visible { outline: 1px solid var(--accent); }
   .choices { position: fixed; margin: 0; inset: auto; min-width: 176px; max-width: min(320px, 95vw); max-height: 65vh; overflow-y: auto; padding: 4px 0; border-radius: var(--radius); border: 1px solid var(--rule-strong); background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .2); color: var(--ink-2); font: 12.5px/1.5 var(--chrome); }
   .choices button { width: 100%; padding: 4px 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; text-align: left; }

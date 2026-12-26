@@ -93,6 +93,7 @@ test("the keyboard picks a list without switching conversations, All groups by i
 
 test("overflow fits while dragging, counts hidden requests and promotes a long name", async ({ page }) => {
   const name = "Build server in the cellar with a very long name";
+  await page.addInitScript(() => localStorage.setItem("chord.layout", JSON.stringify({ sessions: 200 })));
   await boot(page, [computer("Juniper"), computer("Attic", [row("Review", { unread: true })]), computer(name), { ...computer("Willow"), state: "asleep" }]);
   const more = page.getByTestId("machine-more");
   await expect(more).toContainText("+");
