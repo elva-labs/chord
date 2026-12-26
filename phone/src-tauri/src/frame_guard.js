@@ -1,5 +1,5 @@
-// The browser creates a new global for each document, including nested
-// srcdoc and initial empty documents. Run before their first script.
+// Android skips the initial empty document. The presented page requires
+// Trusted Types to prevent javascript: code from running there.
 if (window !== window.top) {
   for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel",
     "RTCIceTransport", "RTCDtlsTransport", "RTCSctpTransport", "WebTransport"]) {
@@ -7,5 +7,10 @@ if (window !== window.top) {
   }
   for (const name of ["pushState", "replaceState", "go", "back", "forward"]) {
     Object.defineProperty(History.prototype, name, {value() {}, writable:false, configurable:false});
+  }
+  // Only actual srcdoc documents get a default policy. Initial empty
+  // documents must reject javascript: navigations.
+  if (location.protocol === "about:" && location.pathname === "srcdoc" && !window.trustedTypes?.defaultPolicy) {
+    window.trustedTypes?.createPolicy("default", {createHTML:s=>s, createScript:s=>s, createScriptURL:s=>s});
   }
 }

@@ -101,6 +101,16 @@ export function covered(close: () => void, embedded = false): () => void {
       owed += 1;
       return;
     }
+    // Chromium caps joint history at 50. Once full, length no longer
+    // tells us how many entries the frame displaced. Rebuild the stack
+    // instead of waiting for a popstate that might never arrive.
+    if (embedded && history.length === 50) {
+      history.replaceState({ depth: 0 }, "");
+      for (let depth = 1; depth < route.stack.length; depth++) history.pushState({ depth }, "");
+      for (const cover of covers) cover.pushed = false;
+      pushCovers();
+      return;
+    }
     leaving = true;
     // Fragment changes in an embedded document share the joint history.
     const extra = history.length - mine.length;

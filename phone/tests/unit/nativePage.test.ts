@@ -63,3 +63,12 @@ it("marks only visible pages and stops tracking visibility on close", async () =
     expect(show(true)).toBeNull();
   } finally { close(); hidden.mockRestore(); }
 });
+
+it("drops speculative links and nested documents before parsing a static page in a frame", async () => {
+  const {staticPage} = await import("../../src/nativePage");
+  const html = staticPage(`<LINK REL="dns-prefetch" href="//hint.invalid">
+    <link href="x" rel=preload><link rel=prefetch><link rel=preconnect>
+    <iframe srcdoc="&lt;link rel=preconnect&gt;"></iframe><p>Readable</p>`);
+  expect(html).not.toMatch(/<link|<iframe/i);
+  expect(html).toContain("Readable");
+});

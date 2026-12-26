@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { canRunPages, markPage, pageMessages, startPage, staticPage } from "../nativePage";
+  import { androidRunImmediately, pageProtection, canRunPages, markPage, pageMessages, startPage, staticPage } from "../nativePage";
   import { pageAssets } from "../pageAssets";
   import type { Files, Presented, Swipe } from "../presentations";
 
@@ -14,10 +14,10 @@
   let stopped = $state(false);
   let retry = $state(false);
   const supported = canRunPages();
-  const ready = () => window.ChordSystem?.system !== "iphone" || !window.__TAURI_INTERNALS__ || window.__CHORD_PAGE_READY__ === true;
-  let protectedView = $state(ready());
+  const manual = !androidRunImmediately && window.ChordSystem?.pageScripts === true;
+  let protectedView = $state(pageProtection());
   $effect(() => {
-    const update = () => protectedView = ready();
+    const update = () => protectedView = pageProtection();
     window.addEventListener("chord-page-ready", update);
     update();
     return () => window.removeEventListener("chord-page-ready", update);
@@ -25,7 +25,7 @@
   $effect(() => {
     if (!protectedView) return;
     const source = html;
-    const clear = supported && markPage(JSON.stringify([id,file.index]), retry);
+    const clear = supported && (!manual || retry) && markPage(JSON.stringify([id,file.index]), retry);
     link = unavailable = missed = false;
     stopped = !clear;
     if (!clear) {
@@ -53,12 +53,14 @@
 </script>
 
 <iframe bind:this={frame} title={file.name ?? "Mockup"} data-testid="presented-page" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
-{#if !protectedView}
+{#if protectedView === false}
+  <small role="status">This page can’t be shown because network restrictions failed.</small>
+{:else if protectedView === undefined}
   <small role="status">Waiting for the web view’s network restrictions.</small>
 {:else if stopped}
   <small role="status">
     {#if supported}
-      Page scripts are off after an interrupted opening.
+      {manual ? "Page scripts are off." : "Page scripts are off after an interrupted opening."}
       <button onclick={() => retry = true}>Run scripts</button>
     {:else}
       Page scripts are off on this WebView.

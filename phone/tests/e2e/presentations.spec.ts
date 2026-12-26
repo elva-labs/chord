@@ -461,10 +461,17 @@ test("page assets arrive from a sheet and from a later script", async ({page}) =
   await expect(frame.locator("p")).toHaveCSS("background-image",/data:image/);
 });
 
-test("a WebView without safe messaging gets only static markup", async ({page}) => {
+for (const missing of ["safe messaging","proxy support"]) test(`a WebView without ${missing} gets only static markup`, async ({page}) => {
   await open(page,"modern","light",true,markdown,false,
     "<p>Static</p><script>document.querySelector('p').textContent='Running'</script>");
-  await page.evaluate(() => { delete window.__CHORD_PHONE__; delete window.ChordSystem; });
+  await page.evaluate(missing => {
+    if (missing === "proxy support") {
+      window.ChordSystem={pageScripts:false,proxyReady:false,insets:()=>"{}",bars:()=>{}};
+    } else {
+      delete window.__CHORD_PHONE__;
+      delete window.ChordSystem;
+    }
+  },missing);
   await media(page);
   await page.getByTestId("media-row").last().click();
   await expect(page.getByText("Page scripts are off on this WebView.")).toBeVisible();
@@ -751,15 +758,15 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
   expect((await viewer.locator(".page").boundingBox())!.x).toBe(0);
 });
 
-test("the frame guard precedes abrupt comments, child documents and javascript frames", async ({page,browserName}) => {
+test("the frame guard precedes abrupt comments, child documents and javascript frames", async ({page}) => {
   const frame = await showPage(page,`<!--><script>window.early = typeof RTCPeerConnection</script>--><!doctype html>
     <p>Ready</p><iframe srcdoc="<iframe srcdoc='nested'></iframe>"></iframe>
-    <script>onmessage=e=>document.title=e.data</script>
+    <script>onmessage=e=>document.title="ran";onload=()=>requestAnimationFrame(()=>document.querySelector("p").textContent="Loaded")</script>
     <iframe src="javascript:parent.postMessage(typeof RTCPeerConnection,'*')"></iframe>`);
-  await expect(frame.getByText("Ready")).toBeVisible();
+  await expect(frame.getByText("Loaded")).toBeVisible();
   expect(await frame.locator("p").evaluate(()=>Reflect.get(window,"early"))).toBe("undefined");
   await expect(frame.frameLocator("iframe").first().frameLocator("iframe").getByText("nested")).toBeVisible();
-  if (browserName === "chromium") await expect.poll(()=>frame.locator("p").evaluate(()=>document.title)).toBe("undefined");
+  expect(await frame.locator("p").evaluate(()=>document.title)).not.toBe("ran");
   for (const child of page.frames().filter(f=>f.url()==="about:srcdoc")) {
     expect(await child.evaluate(()=>typeof RTCPeerConnection)).toBe("undefined");
   }
@@ -779,8 +786,8 @@ test("page links scroll locally and explain other destinations without leaving",
   await expect(frame.getByText("Down")).toBeInViewport();
 });
 
-test("frame history methods are inert and closing skips fragment entries", async ({page}) => {
-  const frame = await showPage(page,`<button onclick="for(let i=0;i<5;i++) location.hash=i">Hashes</button>
+for (const count of [5,60]) test(`frame history methods are inert and closing skips ${count} fragment entries`, async ({page}) => {
+  const frame = await showPage(page,`<button onclick="for(let i=0;i<${count};i++) location.hash=i">Hashes</button>
     <script>for(let i=0;i<20;i++) history.pushState(i,''); history.replaceState(1,'');
     history.back(); history.go(-3); history.forward()</script>`);
   await expect(frame.getByText("Hashes")).toBeVisible();
@@ -838,8 +845,55 @@ test("the iPhone viewer waits for its native network policy", async ({page,brows
   await expect(page.getByText("Waiting for the web view’s network restrictions.")).toBeVisible();
   expect(await page.getByTestId("presented-page").getAttribute("src")).toBeNull();
   await page.evaluate(()=>{
+    window.__CHORD_PAGE_READY__ = false;
+    window.dispatchEvent(new Event("chord-page-ready"));
+  });
+  await expect(page.getByText("This page can’t be shown because network restrictions failed.")).toBeVisible();
+  expect(await page.getByTestId("presented-page").getAttribute("src")).toBeNull();
+  await page.evaluate(()=>{
     Reflect.deleteProperty(window,"__TAURI_INTERNALS__");
     window.__CHORD_PAGE_READY__ = true;
+    window.dispatchEvent(new Event("chord-page-ready"));
+  });
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").locator("main")).toBeVisible();
+});
+
+test("Trusted Types preserves page scripting and script-built child DOM", async ({page})=>{
+  const frame = await showPage(page,`<main></main><script>
+    document.querySelector("main").innerHTML = '<button onclick="this.textContent=42">Press</button>';
+    const script = document.createElement('script');
+    script.textContent = 'document.body.dataset.result=eval("6*7")';
+    document.body.append(script);
+  </script><iframe srcdoc="<body><script>document.body.innerHTML='nested'</script>"></iframe>`);
+  await expect(frame.locator("body")).toHaveAttribute("data-result","42");
+  await frame.getByText("Press").click();
+  await expect(frame.getByText("42")).toBeVisible();
+  await expect(frame.frameLocator("iframe").getByText("nested")).toBeVisible();
+});
+
+test("pages can handle links and switch hash routes without growing history", async ({page})=>{
+  const frame = await showPage(page,`<a href="other" onclick="this.textContent='Handled';return false">Own</a>
+    <a href="#/two">Two</a><p>One</p><script>onhashchange=()=>document.querySelector("p").textContent=location.hash</script>`);
+  const length = await page.evaluate(()=>history.length);
+  await frame.getByText("Own").click();
+  await expect(frame.getByText("Handled")).toBeVisible();
+  await frame.getByText("Two").click();
+  await expect(frame.locator("p")).toHaveText("#/two");
+  await expect(page.getByText("This link goes nowhere here.")).toHaveCount(0);
+  expect(await page.evaluate(()=>history.length)).toBe(length);
+});
+
+test("Android waits for proxy readiness before loading HTML", async ({page})=>{
+  await open(page);
+  await media(page);
+  await page.evaluate(()=>{
+    window.ChordSystem={pageScripts:true,proxyReady:false,insets:()=>"{}",bars:()=>{}};
+  });
+  await page.getByTestId("media-row").last().click();
+  await expect(page.getByText("Waiting for the web view’s network restrictions.")).toBeVisible();
+  expect(await page.getByTestId("presented-page").getAttribute("src")).toBeNull();
+  await page.evaluate(()=>{
+    window.ChordSystem!.proxyReady=true;
     window.dispatchEvent(new Event("chord-page-ready"));
   });
   await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").locator("main")).toBeVisible();

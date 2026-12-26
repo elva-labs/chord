@@ -11,8 +11,18 @@ export function shellUrl() {
 }
 
 export function canRunPages() {
+  if (window.ChordSystem?.pageScripts === false) return false;
   return window.ChordSystem?.system === "iphone" || window.ChordSystem?.pageScripts === true ||
     (import.meta.env.DEV && !!window.__CHORD_PHONE__ && !window.__TAURI_INTERNALS__);
+}
+
+// Android DNS prefetch remains possible when page scripts run.
+export const androidRunImmediately = true;
+
+export function pageProtection() {
+  if (window.ChordSystem?.system === "iphone" && window.__TAURI_INTERNALS__) return window.__CHORD_PAGE_READY__;
+  if (window.ChordSystem?.pageScripts && !window.ChordSystem.proxyReady) return undefined;
+  return true;
 }
 
 const ACTIVE = "chord.running-page";
@@ -37,7 +47,12 @@ export function markPage(identity: string, retry: boolean) {
 
 export function staticPage(html: string) {
   const locked = policy.trim().replace(/script-src [^;]+/, "script-src 'none'");
-  return withPagePrelude(html, `<meta http-equiv="Content-Security-Policy" content="${locked}"><meta http-equiv="x-dns-prefetch-control" content="off">`);
+  // Parse in inert template content. Even a scriptless document can issue
+  // hints while parsing, including from nested srcdoc documents.
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  for (const node of template.content.querySelectorAll("link,iframe,frame,noscript,template")) node.remove();
+  return withPagePrelude("<!doctype html>" + template.innerHTML, `<meta http-equiv="Content-Security-Policy" content="${locked}"><meta http-equiv="x-dns-prefetch-control" content="off">`);
 }
 
 type Assets = { ask(url: string, sheet: string): void };
@@ -74,7 +89,10 @@ export function startPage(frame: HTMLIFrameElement, html: string, connect: (port
   window.addEventListener("message",ready);
   frame.onload = () => {
     frame.onload = null;
-    const source = withPagePrelude(html, `<script>${paint}</script>`);
+    // A javascript: navigation runs in a frame's initial empty document,
+    // where Android omits document-start scripts. Require Trusted Types
+    // there too, but keep the shell free to assign srcdoc.
+    const source = withPagePrelude(html, `<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><script>${paint}</script>`);
     frame.contentWindow?.postMessage({html: source, scripts: true},"*");
   };
   frame.sandbox.add("allow-scripts");

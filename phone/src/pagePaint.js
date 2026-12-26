@@ -1,12 +1,17 @@
 // Runs before the presented document. The port carries only requests
 // for files and swipe distances. The phone validates both independently.
 (() => {
+  if (window.trustedTypes && !trustedTypes.defaultPolicy) {
+    trustedTypes.createPolicy("default", {createHTML:s=>s, createScript:s=>s, createScriptURL:s=>s});
+  }
+  document.currentScript.previousElementSibling.remove();
   document.currentScript.remove();
   const readData = Function.call.bind(Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get);
   const {port1,port2} = new MessageChannel();
   const send = port1.postMessage.bind(port1);
   top.postMessage("chord-page", "*", [port2]);
   function link(event) {
+    if (event.defaultPrevented) return;
     const anchor = event.composedPath().find(el => el.matches?.("a[href],area[href],a[*|href]"));
     if (!anchor) return;
     event.preventDefault();
@@ -15,10 +20,12 @@
     if (href === "#") return scrollTo(0,0);
     let id = href.slice(1);
     try { id = decodeURIComponent(id); } catch {}
-    (document.getElementById(id) ?? document.getElementsByName(id)[0])?.scrollIntoView();
+    const target = document.getElementById(id) ?? document.getElementsByName(id)[0];
+    if (target) target.scrollIntoView();
+    else location.replace(location.href.split("#")[0]+href);
   }
-  addEventListener("click", link, true);
-  addEventListener("auxclick", link, true);
+  addEventListener("click", link);
+  addEventListener("auxclick", link);
   const paths = new Map(), files = new Map();
   let expanded = 0, overLimit = false;
   function asset(url, sheet = "") {
