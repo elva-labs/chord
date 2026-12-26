@@ -70,8 +70,9 @@ its sessions, removes the service and signs the machine out.
 
 ## Opening a project there
 
-"Project on another machine", in the menu on the sessions pane's title
-row, lists the account's machines. Each shows its name from the device list,
+Pick a computer in the [sessions pane](reference/sessions.md#sessions-on-other-machines)
+and use Open project, New project or Clone a repository in its menu.
+Project on another machine in Settings lists the account's machines. Each shows its name from the device list,
 its platform and where it stands: online, needing an update on either side,
 looking for it, asleep or offline with when it was last seen, or not letting others open it. An unheard machine is never listed as refusing. Discovery asks again after 1, 3, 7 and 15 seconds and ends after 31 seconds; unanswered machines then show offline. A host that reads a newly verified device certificate announces itself to that device. A
 machine is asleep once it said so on its way to sleep, until it is there
@@ -231,7 +232,7 @@ macOS, the thread's execution state on Windows, and an idle inhibitor lock
 through `systemd-inhibit` on Linux where there is one. It is let go when the
 last machine leaves, and never stops a sleep the person asks for.
 
-Selecting a session under On other machines [opens its live
+Selecting a session on another machine [opens its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine).
 Like the phone, the desktop looks up the session by token in
 `sessions_held`. It follows the run by its id even when the machine's
