@@ -658,6 +658,10 @@ impl Hub {
                     payload["conductor"] = json!(open.conductor);
                 }
             }
+            drop(state);
+            if let Some(core) = self.core.get().and_then(Weak::upgrade) {
+                core.close_questions(|q| q.question.call == id);
+            }
             return payload;
         }
         let session = payload
@@ -730,6 +734,9 @@ impl Hub {
             again.push((open.event.clone(), open.payload.clone()));
         }
         drop(state);
+        if let Some(core) = self.core.get().and_then(Weak::upgrade) {
+            core.close_questions(|q| !kept.contains(&q.conductor));
+        }
         for (event, payload) in again {
             self.publish(&event, payload);
         }
@@ -793,14 +800,55 @@ impl Hub {
             .clients
             .get(&client)
             .map(|c| c.who.client.clone());
-        self.tell_asking(asker.as_deref(), id, asking);
-        Ok(Value::Null)
+        self.question(asker.as_deref(), id, asking, params)
+    }
+
+    pub fn question_here(&self, id: &str, asking: bool, params: &Value) -> Result<Value, String> {
+        self.question(self.here_id(), id, asking, params)
+    }
+
+    fn question(
+        &self,
+        asker: Option<&str>,
+        id: &str,
+        asking: bool,
+        params: &Value,
+    ) -> Result<Value, String> {
+        self.tell_asking(asker, id, asking);
+        let (Some(core), Some(owner)) = (self.core.get().and_then(Weak::upgrade), asker) else {
+            return Ok(Value::Null);
+        };
+        if !asking {
+            let request = params["request"].as_str();
+            return Ok(core.claim_question(owner, id, request, params["received"] == true));
+        }
+        if params["question"].is_null() {
+            return Ok(Value::Null);
+        }
+        let question: crate::conduct_questions::Question =
+            serde_json::from_value(params["question"].clone()).map_err(|e| e.to_string())?;
+        let owns = || {
+            self.lock().open.get(id).is_some_and(|call| {
+                call.conductor == owner
+                    && call.payload["session"] == question.session
+                    && call.event == crate::show::CONDUCT_REQUEST
+            })
+        };
+        if question.call != id || !owns() {
+            return Ok(Value::Null);
+        }
+        let answer = core.put_question(owner, question.clone())?;
+        if !owns() {
+            core.close_questions(|q| q.question.request == question.request);
+        }
+        Ok(answer)
     }
 
     /// The desktop's own window put the question of the open call `id` to
     /// the user, or has it settled: every client is told, as when a
     /// conductor among them says so.
-    pub fn asking_here(&self, id: &str, asking: bool) {
+    #[cfg(test)]
+    fn asking_here(&self, id: &str, asking: bool) {
         let here = self.here_id().map(str::to_string);
         self.tell_asking(here.as_deref(), id, asking);
     }
@@ -3965,5 +4013,51 @@ mod tests {
         hub.output("local-3", b"two");
         assert_eq!(*calls.lock().unwrap(), 1);
         assert!(!hub.followed("local-3"));
+    }
+
+    #[test]
+    fn a_returning_conductor_can_answer_after_grace() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits {
+            handover_grace: Duration::ZERO,
+            ..Limits::default()
+        });
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        let laptop = Lines::default();
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        laptop.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        let question: crate::conduct_questions::Question = serde_json::from_value(json!({
+            "request":"conduct-1","call":"c-1","session":"lead","from":"/p","project":"/q","prompt":"x",
+            "worktree":false,"kind":"start","title":"t","fact":"f","line":"l","choices":[]})).unwrap();
+        core.questions
+            .lock()
+            .unwrap()
+            .push(crate::conduct_questions::Open {
+                question,
+                mark: "m".into(),
+                run: "r".into(),
+                conductor: "client-laptop".into(),
+            });
+        // The computer sleeps past the grace, with nobody else there.
+        hub.leave(on_laptop);
+        // Presence has its own grace even when handover is immediate.
+        hub.lock().leaving.clear();
+        hub.hand_over();
+        assert!(core.questions.lock().unwrap().is_empty());
+        assert_eq!(hub.lock().open["c-1"].conductor, "client-laptop");
+        let back = Lines::default();
+        let (again, _) = join_as(&hub, &back, "laptop");
+        hub.serve(
+            &core,
+            again,
+            ask(
+                CONDUCT_ASKING,
+                5,
+                json!({"id":"c-1","asking":false,"request":"conduct-1"}),
+            ),
+        );
+        assert_eq!(answer_to(&back, 5)["result"], "missing");
     }
 }

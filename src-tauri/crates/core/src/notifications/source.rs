@@ -39,6 +39,24 @@ impl Run {
 }
 
 impl Host {
+    pub(crate) fn conduct(&self, id: &str, token: &str, request: &str, line: &str) -> Result<()> {
+        let runs = self.runs.lock().unwrap();
+        let Some(run) = runs
+            .get(id)
+            .filter(|r| !r.terminal && r.session.token == token)
+        else {
+            return Ok(());
+        };
+        let mut session = run.session.clone();
+        session.starter = None;
+        self.wait(Wait {
+            session,
+            kind: NotificationKind::Permission,
+            request: request.into(),
+            text: Some(line.into()),
+        })
+    }
+
     /// The folder of the project the session `token` runs in here.
     pub(super) fn project_of(&self, token: &str) -> Option<String> {
         let runs = self.runs.lock().unwrap();
@@ -201,7 +219,7 @@ impl Host {
                 text: None,
             })
         } else {
-            self.resolve(&run.session.token, None)
+            self.write(|tx| Self::end_turn(tx, &run.session.token))
         }
     }
 

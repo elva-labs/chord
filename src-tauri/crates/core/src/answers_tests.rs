@@ -687,3 +687,90 @@ fn a_page_is_never_allowed_by_an_answer_left_in_the_account() {
     assert_eq!(asking.open().len(), 1);
     asking.end();
 }
+
+#[test]
+fn conduct_answers_are_bound_to_one_open_question_and_never_reach_the_driver() {
+    let place = Place::new("conduct-answers");
+    let account = Account::new();
+    let asking = asking(&place, &account);
+    let core = &asking.core;
+    let token = crate::integrated::token(&core.integrated, &asking.run).unwrap();
+    let put = |id: &str| {
+        let q=serde_json::from_value(serde_json::json!({
+            "request":id,"call":id,"session":token,"from":"/p","project":"/q",
+            "prompt":"Check","worktree":false,"kind":"round","title":"Review","fact":"One more","line":"Review",
+            "choices":[{"choice":"allow","message":false,"label":"Allow one more"},{"choice":"deny","message":false,"label":"Stop here"}]
+        })).unwrap();
+        assert_eq!(core.put_question("window", q).unwrap(), true);
+        core.questions.lock().unwrap().last().unwrap().mark.clone()
+    };
+    let mut rows = core.sessions_held();
+    rows.iter_mut().find(|r| r.token == token).unwrap().run = Some(asking.run.clone());
+    core.sessions_held_here(rows);
+    let first = put("conduct-a");
+    let second = put("conduct-b");
+    let held = crate::protocol::dispatch(
+        core,
+        "sessions_held",
+        serde_json::json!({"phoneList":true}),
+        |_| Box::new(|_| true),
+    )
+    .unwrap();
+    let row = &held["rows"][0];
+    assert_eq!(row["waits"], "permission");
+    assert_eq!(row["conduct"][0]["mark"], first);
+    assert_eq!(row["conduct"][1]["mark"], second);
+    let give = |id, mark, choice| core.integrated_answer(&asking.run, id, choice, None, Some(mark));
+    assert_eq!(give("conduct-a", &second, Choice::Allow).unwrap_err(), OVER);
+    assert!(give("conduct-a", &first, Choice::AllowAlways)
+        .unwrap_err()
+        .contains("not offered"));
+    let answer = MessageAnswer {
+        request: "conduct-b".into(),
+        run: asking.run.clone(),
+        instance: HERE.into(),
+        asked: second.clone(),
+        given: picks(PermissionChoice::Allow),
+    };
+    leave(&account, M1, answer);
+    visit(core);
+    assert_eq!(said(core, M1), Some(State::Given));
+    assert_eq!(give("conduct-b", &second, Choice::Allow).unwrap_err(), OVER);
+    assert!(core.close_questions(|q| q.question.request == "conduct-a"));
+    assert_eq!(give("conduct-a", &first, Choice::Allow).unwrap_err(), OVER);
+    let third = put("conduct-c");
+    give("conduct-c", &third, Choice::Deny).unwrap();
+    assert_eq!(
+        core.claim_question("other", "conduct-c", Some("conduct-c"), false),
+        "missing"
+    );
+    assert_eq!(
+        core.claim_question("window", "conduct-c", Some("conduct-c"), false),
+        serde_json::json!({"phone":"deny"})
+    );
+    assert_eq!(
+        core.claim_question("window", "conduct-c", Some("conduct-c"), true),
+        serde_json::json!({"phone":"deny"})
+    );
+    assert!(core
+        .phone_choices
+        .lock()
+        .unwrap()
+        .keys()
+        .all(|(_, _, id)| id != "conduct-c"));
+    assert!(!core.close_questions(|_| true));
+    let remote = put("conduct-remote");
+    assert_eq!(
+        core.claim_question("window", "conduct-remote", Some("conduct-remote"), true),
+        true
+    );
+    assert_eq!(
+        give("conduct-remote", &remote, Choice::Allow).unwrap_err(),
+        OVER
+    );
+    let last = put("conduct-d");
+    core.sessions_window_closed();
+    assert_eq!(give("conduct-d", &last, Choice::Allow).unwrap_err(), OVER);
+    assert_eq!(asking.open().len(), 1);
+    asking.end();
+}

@@ -260,6 +260,15 @@ pub fn maintain_for(
             client.phone_now().saturating_mul(1000),
         );
     }
+    // A sleeping phone advertises its cards with its push preferences.
+    let capability = crate::protocol::CONDUCT_QUESTIONS;
+    if !saved.body.fields.contains_key(capability) {
+        let now = client.phone_now().saturating_mul(1000);
+        let stamp = Clock::default().stamp_over(None, now);
+        saved
+            .body
+            .set(capability, Entry::new(true.into(), stamp, device));
+    }
     let remove = !allowed || !saved.choices.on;
     let deletion = if remove {
         api.unregister_push()

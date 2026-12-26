@@ -1,3 +1,4 @@
+import { editStarts } from "$lib/startAsk.svelte";
 import type { InactiveAfter, Settings } from "$lib/core";
 import type { ProjectSort } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
@@ -125,6 +126,7 @@ export function file(path: string, now = Date.now()) {
 /** Drops a closed project from the records, so they hold no more than the
     projects the user keeps open. */
 export function forgetProject(path: string) {
+  editStarts({ forget: path });
   foldProjects([path], false);
   if (path in projects.used) {
     delete projects.used[path];

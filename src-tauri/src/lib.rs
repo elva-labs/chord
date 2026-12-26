@@ -3093,28 +3093,24 @@ async fn set_selection(
 /// they can say the calling session waits here. For a call on this
 /// computer's own core, the machines attached to it are told.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn conduct_asking(
-    core: State<'_, Arc<Core>>,
     hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
     cwd: String,
     asking: bool,
+    question: Option<chord_core::conduct_questions::Question>,
+    received: Option<bool>,
+    request: Option<String>,
 ) -> Result<Value, String> {
     let hub = Arc::clone(&hub);
-    let asked = id.clone();
-    routed(
-        Arc::clone(&core),
-        Arc::clone(&remotes),
-        route(&cwd),
-        chord_core::hub::CONDUCT_ASKING,
-        move |_| json!({ "id": id, "asking": asking }),
-        move |_, _| {
-            hub.asking_here(&asked, asking);
-            Ok(Value::Null)
-        },
-    )
-    .await
+    let params =
+        json!({"id":id,"asking":asking,"question":question,"request":request,"received":received});
+    match route(&cwd) {
+        Route::Local(_) => blocking(move || hub.question_here(&id, asking, &params)).await,
+        Route::Remote { host, .. } => blocking(remotes.conduct(host, params)).await,
+    }
 }
 
 /// The window's answer to a call one of its agents made on a conductor's
@@ -5076,6 +5072,8 @@ async fn plugin_enable(
 /// on without it. A host whose last project closed is told so too.
 #[tauri::command]
 async fn plugin_projects(
+    profiles: Option<std::collections::HashMap<String, std::collections::HashMap<String, String>>>,
+    picked: Option<std::collections::HashMap<String, Option<String>>>,
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     paths: Vec<String>,
@@ -5094,6 +5092,7 @@ async fn plugin_projects(
                 Route::Remote { host, rest } => elsewhere.entry(host).or_default().push(rest),
             }
         }
+        core.phone_picks(picked.unwrap_or_default(), profiles.unwrap_or_default());
         core.plugin_projects(here)?;
         for (host, paths) in elsewhere {
             // Saying which projects are open is news, not a request: a
@@ -5462,12 +5461,24 @@ fn remote_daemons(remotes: State<'_, Arc<Remotes>>) -> Vec<Value> {
 /// Every session and terminal a connected host runs, each with what its
 /// start said of it, for a window that shows what another computer
 /// started there. None for a host this app is not connected to, or whose
-/// daemon cannot say.
+/// daemon cannot say. With no host, only local phone starts need rows.
 #[tauri::command]
 async fn remote_running(
+    core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
-    host: String,
+    host: Option<String>,
 ) -> Result<Vec<Value>, String> {
+    let Some(host) = host else {
+        let core = Arc::clone(&core);
+        return blocking(move || {
+            Ok(core
+                .running()
+                .into_iter()
+                .filter(|entry| entry["about"]["phoneStart"] == true)
+                .collect())
+        })
+        .await;
+    };
     let remotes = Arc::clone(&remotes);
     blocking(move || {
         let Ok(connection) = remotes.connection(&host) else {
@@ -5909,8 +5920,12 @@ pub fn run() {
                 if let Some(watch) = view.try_state::<Arc<page_watch::Watch>>() {
                     watch.navigating();
                 }
+                if let Some(remotes) = view.try_state::<Arc<Remotes>>() {
+                    remotes.conduct_window_closed();
+                }
                 // The page that read the copies is gone with them.
                 if let Some(core) = view.try_state::<Arc<Core>>() {
+                    core.conduct_window_closed();
                     if let Ok(account) = core.account() {
                         account.last_copies_done();
                     }

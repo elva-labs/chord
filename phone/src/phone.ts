@@ -1,7 +1,7 @@
 import { demo } from "./demo/demo.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { IntegratedEventBody, RelayMachine, RelayStanding } from "./core";
+import type { ConductQuestion, IntegratedEventBody, RelayMachine, RelayStanding } from "./core";
 
 /**
  * What only a phone does, beside the core it shares with the desktop.
@@ -64,6 +64,7 @@ export type Follows = "held" | "connecting" | "update" | "synced";
 
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
+  phoneStart?: boolean;
   removed?: string[];
   notifications?: boolean|null;
   device: string;
@@ -78,6 +79,7 @@ export interface FollowedMachine {
 
 /** One session of the list. */
 export interface ListedSession {
+  conduct?: (ConductQuestion & { mark: string })[];
   /** The token of the session that started this one, when known. */
   starter?: string | null;
   token: string;
@@ -148,12 +150,15 @@ export interface ConversationItem {
 /** The event the conversation's items come in. */
 export const CONVERSATION_CHANGED = "chord-conversation";
 
-/** What the page may ask of a session, with what is the page's own to
+/** The two start calls address the machine with an empty token.
+    What the page may ask of a session, with what is the page's own to
     give; the app fills in the run and where its history is kept. The
     session it follows takes every method, one it followed before only a
     message, the start it needs and reads that check its delivery. Any
     other is refused. */
 export type ConversationMethod =
+  | "phone_projects"
+  | "phone_start"
   | "integrated_snapshot"
   | "integrated_history"
   | "history_images"

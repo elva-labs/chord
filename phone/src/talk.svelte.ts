@@ -41,7 +41,7 @@ import type { CurrentPlan, HistoryOf, IntegratedHistory, IntegratedImage, Integr
 import { askKeyOf, holdsSecret, type Given, type Put, type SentAnswer } from "./answers.svelte";
 import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
-import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
+import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ListedSession, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
 
 /** Stream sequence and run id are separate from the request in a snapshot. */
 function content(asked: Request["asked"]) {
@@ -65,6 +65,7 @@ const WINDOW_TOOLS = ["secret_ask", "start"];
     on the machine: a request to open a web page in its browser, or a call
     of Chord's own tools that the window carries out. */
 export function onlyOnTheMachine(conversation: Conversation, shown?: Request): boolean {
+  if (shown?.asked.type === "permissionAsked" && shown.asked.conduct) return false;
   if ((shown ? [shown] : conversation.open).some((request) => request.asked.type === "permissionAsked" && request.asked.page !== undefined))
     return true;
   const waits = (parts: Part[]): boolean =>
@@ -725,12 +726,39 @@ export class Talk {
     const { before, after, marked } = aroundSnapshot(held, snapshot);
     for (const event of before) this.#apply(conversation, event);
     conversation.restore(snapshot, marked ? [] : held);
+    this.syncConduct(this.#listed(), conversation);
     placeSteps(conversation, snapshot.plan);
     placeSteps(conversation, plan);
     this.#hideRemoved(conversation);
     conversation.late = conversation.earlier !== "read";
     this.#laid = snapshotSeq(snapshot);
     for (const event of after) this.#apply(conversation, event);
+  }
+
+  #listed() {
+    return following.list?.sessions.find(row => row.machine === this.machine && row.token === this.token);
+  }
+
+  /** Conduct questions follow the held run, independently of its transcript. */
+  syncConduct(row: ListedSession | undefined, conversation = this.conversation) {
+    if (!row?.held || row.token !== this.token || row.machine !== this.machine ||
+        row.run !== this.run || row.instance !== this.instance) return;
+    const questions = row.conduct ?? [];
+    for (const { asked } of conversation.open) {
+      if (asked.type !== "permissionAsked" || !asked.conduct) continue;
+      if (questions.some(q => q.request === asked.request && q.mark === asked.mark)) continue;
+      conversation.apply({ type: "withdrawn", request: asked.request });
+      this.#answers.delete(this.#keyOf(asked));
+      const sent = this.#outbox.answers.to(asked);
+      if (sent) void this.#outbox.answers.check([sent], () => true);
+    }
+    for (const q of questions) {
+      if (q.session !== this.token || conversation.open.some(r => r.request === q.request && r.asked.mark === q.mark)) continue;
+      conversation.apply({
+        type: "permissionAsked", request: q.request, mark: q.mark, conduct: q, choices: q.choices,
+        tool: "start", call: null, parent: null, description: null, input: null, truncated: false, path: null, readsOnly: false,
+      });
+    }
   }
 
   /** The session starts again: what its new run says is held until it is
@@ -941,6 +969,10 @@ export class Talk {
         answer.state = "unsure";
         this.answerNotice = "Checking whether the answer got there…";
         void this.#settleAnswer(put, answer);
+      } else if (asked.type === "permissionAsked" && asked.conduct && why.includes("is not waiting on that")) {
+        this.#answers.delete(key);
+        this.answerNotice = "This question was already answered or withdrawn.";
+        this.conversation.apply({ type: "withdrawn", request });
       } else if (why === ANOTHER_RUN || why.includes("is not waiting on that")) {
         this.#later(() => void this.#settleAnswer(put, answer), 1000);
       } else {
@@ -958,7 +990,10 @@ export class Talk {
       const snapshot = await this.#snapshot();
       if (this.#closed || this.#answers.get(key) !== answer) return;
       this.#answers.delete(key);
-      const open = snapshot?.run === put.run && snapshot.requests.some((ask) => ask.request === put.request && ask.mark === put.mark);
+      const row = this.#listed();
+      const matches = (ask: { request: string; mark?: string }) => ask.request === put.request && ask.mark === put.mark;
+      const open = snapshot?.run === put.run && (snapshot.requests.some(matches) ||
+        (row?.held && row.run === put.run && row.instance === put.instance && row.conduct?.some(matches)));
       this.answerNotice = open ? "The answer did not get there. Answer again." : "The request is settled, by this answer or another.";
       await this.#readAgain(true);
       if (open && this.#openFor(put)) this.conversation.answering(put.request, false, this.answerNotice);
@@ -1093,7 +1128,7 @@ function stopCurrent(): Promise<void> {
 
 /** The conversation of `token` on `machine`: the one open already, caught
     up, or a new one, which lets the last go. */
-export function talkFor(phone: Phone, machine: string, token: string): Talk {
+export function talkFor(phone: Phone, machine: string, token: string, first?: { id: string; text: string }): Talk {
   if (current !== null && !current.closed && current.machine === machine && current.token === token) {
     void current.catchUp();
     return current;
@@ -1101,6 +1136,9 @@ export function talkFor(phone: Phone, machine: string, token: string): Talk {
   const shown = shownTalk(machine, token);
   const stopped = stopCurrent();
   const talk = new Talk(phone, machine, token);
+  if (first) {
+    talk.conversation.apply({ type: "message", message: first.id, text: first.text, images: [], state: "sent", error: null }, Date.now());
+  }
   if (shown?.phase === "open") {
     talk.conversation = shown.conversation;
     talk.phase = "open";

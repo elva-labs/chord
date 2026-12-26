@@ -67,6 +67,8 @@ pub enum Follows {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineView {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub phone_start: bool,
     pub device: String,
     /// Its name in the account, none when its label does not open.
     pub name: Option<String>,
@@ -87,6 +89,8 @@ pub struct MachineView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conduct: Vec<serde_json::Value>,
     /// The token of the session that started this one, when known.
     pub starter: Option<String>,
     pub token: String,
@@ -667,6 +671,7 @@ pub fn list(
                     earlier: false,
                     inactive: None,
                     terminal: false,
+                    conduct: vec![],
                     waits: None,
                     waits_for: None,
                     held: false,
@@ -687,6 +692,7 @@ pub fn list(
         for home in homes {
             sessions.extend(synced_of(&home));
             machines.push(MachineView {
+                phone_start: false,
                 device: home,
                 name: None,
                 platform: "unknown".into(),
@@ -712,6 +718,7 @@ pub fn list(
             _ => sessions.extend(synced_of(&row.device)),
         }
         machines.push(MachineView {
+            phone_start: false,
             device: row.device.clone(),
             name: row.name.clone(),
             platform: row.platform.clone(),
@@ -750,6 +757,7 @@ fn told(device: &str, session: &HeldRow) -> SessionView {
         earlier: session.earlier,
         inactive: session.inactive,
         terminal: session.terminal,
+        conduct: session.conduct.clone(),
         waits: session.waits,
         waits_for: session.waits_for.clone(),
         held: true,

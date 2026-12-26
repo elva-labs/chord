@@ -445,8 +445,24 @@ export interface Setup {
     the machine the session runs on. */
 export type AccountDirs = Partial<Record<HarnessId, string>>;
 
+export interface StartAnswer {
+  from: string;
+  to: string;
+  account: string | null;
+  bare: HarnessId | null;
+}
+
+export type StartEdit =
+  | { allow: { answer: StartAnswer; name: string | null } }
+  | { remove: StartAnswer }
+  | { revoke: { from: string; to: string } }
+  | { forget: string };
+
+export type SettingsChange = Partial<Settings> & { startEdit?: StartEdit };
+
 /** One account as the settings hold it. */
 export interface StoredAccount {
+  startId?: string;
   directories: AccountDirs;
   own?: HarnessId[];
 }
@@ -851,6 +867,7 @@ export type PermissionChoice =
     carries the user's words to the agent. A choice with nothing precise to
     remember is never offered. */
 export interface PermissionOffer {
+  label?: string;
   choice: PermissionChoice;
   remembers: string | null;
   message: boolean;
@@ -1201,6 +1218,7 @@ export type IntegratedEventBody =
   /** Answered with `integratedAnswer` and one of `choices`. */
   | {
       type: "permissionAsked";
+      conduct?: ConductQuestion;
       review?: { mode: Policy; modeLabel: string; rule: PolicyRule; project: string; branch: string | null; harness: string; reason: string; reviewed?: CommandReview };
       request: string;
       call: string | null;
@@ -1428,6 +1446,7 @@ export interface ClientsNews {
     machine, for a window on another computer that did not start it. The
     app fills in the project. */
 export interface About {
+  phoneStart?: boolean;
   project?: string;
   /** `integrated`, `terminal` for an agent in a terminal, or `shell`. */
   kind: "integrated" | "terminal" | "shell";
@@ -1765,6 +1784,25 @@ export interface NameRequest {
   session: string | null;
 }
 
+/** A single showing of a question owned by the conducting window. */
+export interface ConductQuestion {
+  request: string;
+  call: string;
+  session: string;
+  from: string;
+  project: string;
+  prompt: string;
+  worktree: boolean;
+  account: string | null;
+  harness: string | null;
+  kind: "start" | "round" | "gate";
+  caller?: string;
+  title: string;
+  fact: string;
+  line: string;
+  choices: (PermissionOffer & { label: string })[];
+}
+
 /** A conductor call the agent gave up on. */
 export interface ConductCancel {
   /** The call, as the request named it. */
@@ -1772,10 +1810,15 @@ export interface ConductCancel {
   cwd: string;
 }
 
+/** A phone answer wins even if its event was lost. */
+export type ConductClaim = boolean | "missing" | { phone: PermissionChoice } | void;
+
 /** A computer carrying out a conductor's call on a machine put a question
     to the user for it, or has it answered: the calling session waits on
     the user there. */
 export interface ConductAsking {
+  request?: string;
+  choice?: PermissionChoice;
   id: string;
   asking: boolean;
   /** The client carrying the call out. */
@@ -3240,6 +3283,7 @@ export interface Settings {
       starts, one in the starter's own project included. A file from
       before has none, which reads as off. */
   askEveryStart: boolean;
+  startAnswers?: StartAnswer[];
   /** Whether sessions keep notes and a cold, large conversation goes on
       from them. A file from before has none, which reads as on. */
   notesOn: boolean;
@@ -4953,7 +4997,7 @@ export interface Core {
   pluginEnable(id: string, name: string, on: boolean): Promise<PluginSource>;
   /** The projects open, each machine told the ones on it, so the plugins
       running there know which projects they serve. */
-  pluginProjects(paths: string[]): Promise<void>;
+  pluginProjects(paths: string[], picked?: Record<string, string | null>, profiles?: Record<string, Record<string, string>>): Promise<void>;
   onPluginState(
     handler: (event: PluginStateEvent) => void,
   ): Promise<() => void>;
@@ -5165,8 +5209,8 @@ export interface Core {
   ): Promise<() => void>;
   /** Tells the other computers on the call's machine that a conductor's
       call this window carries out put a question to the user, or has it
-      answered. Nothing for a call on this computer's own core. */
-  conductAsking(id: string, cwd: string, asking: boolean): Promise<void>;
+      answered. Acknowledge a phone answer with received. */
+  conductAsking(id: string, cwd: string, asking: boolean, question?: ConductQuestion, request?: string, received?: boolean): Promise<ConductClaim>;
   /** Another computer carrying out a conductor's call put a question to
       the user for it, or has it answered. */
   onConductAsking(handler: (news: ConductAsking) => void): Promise<() => void>;
@@ -5274,7 +5318,7 @@ export interface Core {
       keys and hooks whole. Rejects with the reason when a value will not
       do, and then nothing changes. Answers with the settings as they now
       are. */
-  settingsSet(change: Partial<Settings>): Promise<Settings>;
+  settingsSet(change: SettingsChange): Promise<Settings>;
   /** Hands over the settings the window holds, for a machine whose file is
       not there. They are written only if it is still not there when the
       core comes to write; a file that is there by then stands, and is what
@@ -5822,9 +5866,9 @@ export interface Core {
   /** A remote terminal's bytes jumped past the earlier ones, which the
       machine no longer keeps: by the pty's id. */
   onPtyTruncated(handler: (id: string) => void): Promise<() => void>;
-  /** Every session and terminal a connected machine runs, with what its
-      start said of it; none for a machine not connected. */
-  remoteRunning(host: string): Promise<RunningEntry[]>;
+  /** Every session and terminal a connected machine runs. A null host
+      asks for local sessions started from a phone. */
+  remoteRunning(host: string | null): Promise<RunningEntry[]>;
   /** This app as a client of the machines it reaches. */
   remoteClient(): Promise<By>;
   /** A session or terminal started on a connected machine, by any

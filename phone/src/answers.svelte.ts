@@ -125,7 +125,7 @@ export function holdsSecret(asked: Asked, given: Given): boolean {
 export function labelOf({ asked, given }: Pick<SentAnswer, "asked" | "given">): string {
   if ("answers" in given) return given.answers === null ? "Skip" : cut(given.answers.map((each) => each.join(", ")).join("; "));
   const offer = asked.type === "permissionAsked" ? asked.choices.find((each) => each.choice === given.choice) : undefined;
-  return choiceLabel(offer ?? { choice: given.choice, remembers: null, message: false });
+  return offer?.label ?? choiceLabel(offer ?? { choice: given.choice, remembers: null, message: false });
 }
 
 /** The draft the answer was given from. */

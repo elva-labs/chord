@@ -166,6 +166,7 @@ impl LastRead {
             let saved = self.kept.machines.get(device);
             if !list.machines.iter().any(|m| m.device == *device) {
                 list.machines.push(MachineView {
+                    phone_start: false,
                     device: device.clone(),
                     name: saved.and_then(|m| m.name.clone()),
                     platform: saved
@@ -339,6 +340,7 @@ impl LastRead {
 
 fn as_last_read(mut row: SessionView) -> SessionView {
     row.unread = false;
+    row.conduct.clear();
     row.held = false;
     row.live = false;
     row.running = None;

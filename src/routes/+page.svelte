@@ -42,6 +42,7 @@
   import { compact } from "$lib/compact.svelte";
   import { toggleWrap } from "$lib/wrap.svelte";
   import {
+    conductChoice,
     cancelled as conductCancelled,
     receipt as conductReceipt,
     handedOver as conductHandedOver,
@@ -337,7 +338,7 @@
       })
       .then((unlisten) => offs.push(unlisten));
     core()
-      .onConductAsking(heardAsking)
+      .onConductAsking(news => { conductChoice(news); heardAsking(news); })
       .then((unlisten) => offs.push(unlisten));
     core()
       .onBrowserFocused(() => {

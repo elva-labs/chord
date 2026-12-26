@@ -209,6 +209,8 @@ const USERS_OWN = new Set([
   "notifications",
   "chime",
   "askEveryStart",
+  "startAnswers",
+  "startEdit",
   "notesOn",
   "agentsOn",
   "stepTools",

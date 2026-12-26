@@ -466,8 +466,7 @@ make carries the token, for every harness, in a terminal or
 in Chord, here or on another machine. A Codex session carries it from its
 first call, before Codex has told Chord its own id. The starter is
 the session whose token the call carries, and two sessions in one directory
-are two starters, each with its own sessions, its own standing answers and
-its own cap.
+are two starters, each with its own sessions and its own cap.
 
 A session resumed has the token it had, kept by its harness's id, between
 runs of the app too, so it is the same starter as before. The harness's own
@@ -870,14 +869,13 @@ not offered back: the stop said it was done with. The record lives with
 the window's other memory, so a wiped local storage forgets it, which
 only means the orchestrator starts afresh.
 
-A session from before there were tokens had all of this kept under its id,
-and the standing answers it was given in this run of the app as well. When
-it is given a token, they move there. What it started is joined to the
+A session from before there were tokens has its list under its id. When it
+is given a token, the list moves there. What it started is joined to the
 token's list by session id, so a move made again adds nothing and puts
 back a list a second window that wrote over the first lost; the id's list
 stays for the version before to read, and a session the starter is done
 with, such as one it stopped, goes from both, so a move never brings it
-back. What its workflow ran, the standing answers and the sessions it
+back. What its workflow ran and the sessions it
 started in this run move whole, and the id keeps none of them, so one the
 starter has since let go of does not come back. A session resumed while a
 run of it named by its id still runs gets a token of its own, and nothing
@@ -1017,12 +1015,16 @@ Don't trust or closing the new row stops it. The caller hears the outcome
 through `wait`. This also applies to a terminal start where the harness
 provides a trust check. An added ACP harness has no trust record in Chord.
 
-The first time a session asks to start another anywhere else, the window
-puts the question to the user and holds the call while it is up, as under
-[a call that waits on the user](#a-call-that-waits-on-the-user): Allow
-once, Allow its starts in this project, which lets the asking session
-start sessions there from now on without asking, or Don't allow.
-It docks over the caller's composer while the conversation of a caller
+For other starts the window holds the call while it asks, as under
+[a call that waits on the user](#a-call-that-waits-on-the-user). Choose
+Allow once, Always allow in this project or Don't allow. Always allow
+lets any session Chord runs in the asking session's project start sessions
+in the project on the card under the same account, even after a restart.
+A worktree belongs to its project. The answer applies only in that direction.
+The [settings](reference/settings.md#sessions) list these answers and let
+you remove one.
+
+The question docks over the caller's composer while the conversation of a caller
 that runs in Chord is on screen. Otherwise it stands over the window,
 centred above the composer and dock of the conversation on screen so that
 it covers neither, or low in the middle of the window while no conversation
@@ -1038,12 +1040,10 @@ screen, with the same two choices taken as the dock takes any request (see
 [sessions](reference/sessions.md#sessions-in-chord)), so it never covers the
 header that says where the run stands; anywhere else it stands over the
 window as above, and it moves into the dock once the caller is on
-screen. An allowed caller is
-remembered for that project and what the session ran on, for as long as the
-app runs: the account, and the harness too where the account keeps no
-directory for it, since that harness then runs on its own. A later start
-there under another account, or under the same account by a harness it keeps
-no directory for, is asked about again. A refusal is an answer the agent
+screen. A team gate that waits for you also asks each time.
+A start under another account needs its own answer. Where the account
+keeps no directory for a harness, an answer for that harness applies
+to it alone. A refusal is an answer the agent
 reads, not an error. Bringing back a session it already started is never
 asked about: the consent was given when the session was, and the resumed
 session is that one going on. A start an agent Chord did not start
@@ -1067,6 +1067,14 @@ its harness. An agent Chord did not start has a cap of its own, by
 the directory it calls from.
 
 ### A call that waits on the user
+
+A caller whose conversation opens on the phone can be answered
+[there](reference/phone.md#starts-and-review-rounds) or at the computer.
+The window gives each question its own id, including those waiting
+behind another. The host keeps the choices while the question is open.
+It takes the first answer and tells the window, which checks that the
+caller and choice still apply before it acts. Closing the window or
+cancelling the shared question leaves a later answer with nothing to do.
 
 A start the user is asked about, a start or a resume for a round of review
 past its limit, and a line `send` would give a review past its limit wait
@@ -1094,10 +1102,9 @@ While an answer carrying the notice is on its way, other answers leave it
 out. The notice stays available for another call if the answer fails or
 comes too late.
 
-A call the agent gave up on before its answer, as when the user interrupted
-the agent, goes the same way, and so does one the tool server gave up on: it tells the window, and
-says to the agent that the call may still go ahead and that `wait` will
-tell.
+When the tool server gives up on a call it tells the window. A start
+question shared with the phone is cancelled with the call. Work already
+under way can still go ahead, and `wait` tells the caller how it went.
 
 One call is done once, however it is heard of, so it starts one session
 at most. The same start, resume or line asked for again by the caller
@@ -1117,7 +1124,7 @@ A call whose question was still in front of the user went with the window,
 and is told as not done; one the user had allowed that was still under way
 is told as perhaps done, with the `sessions` listing to see what runs.
 
-![The question over the window: which session wants to start one, in which project, the prompt it would give, and Allow once, Allow its starts in this project or Don't allow.](orchestrator-ask.png)
+![The question over the window: which session wants to start one, in which project, the prompt it would give, and Allow once, Always allow in this project or Don't allow.](orchestrator-ask.png)
 
 ## In the panes
 
@@ -1259,11 +1266,9 @@ A session that started sessions has the board for them in a section at
 the foot of its changes pane, under the tree and beside Processes and
 Browser, headed Sessions it started with how many (see
 [layout](reference/layout.md#under-the-tree)): stop one or all, send one a line, take
-back a project it may start in without asking, and clean up the worktrees
+back an answer for the project, and clean up the worktrees
 its starts left behind. It is there while the session on
-screen has sessions it started, has been allowed to start more in a project
-without being asked, or has worktrees its starts left behind, so that can
-still be taken back and those cleaned up once they are gone. Each row
+screen has sessions it started or worktrees they left behind. Each row
 is a session's name, drawn as the agent gave it with anything unseen
 written out, cut to what the row holds, and under it its step and round
 where it runs for one, in the words of the run's chip and the rail, the
@@ -1271,9 +1276,9 @@ project when it is not its starter's, its worktree, what it is doing and
 how long since that changed. The row's own buttons send it a line, typed
 into its terminal or sent as your message to an in-Chord session, or
 stop it, and a click or Enter goes to it. Under the rows, each project you
-allowed it to start in has a × to take that back, and the worktrees its
-own starts made and left behind are counted, with Clean up; a worktree another
-session's start made, or one you made, is never counted or taken. Stop all
+allowed starts in has a × to remove all answers from the current project
+to that one, across accounts. Clean up counts the worktrees the session's
+own starts left behind. It skips worktrees you or another session made. Stop all
 and Clean up ask first, the one saying how many of them still run and how
 many of those wait on you or are at work, the other naming each worktree
 that goes with its branch. The section is open until you fold it, and the

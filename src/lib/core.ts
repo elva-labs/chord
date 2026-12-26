@@ -387,7 +387,7 @@ const tauriCore: Core = {
   pluginUpdate: (id) => invoke<PluginSource>("plugin_update", { id }),
   pluginEnable: (id, name, on) =>
     invoke<PluginSource>("plugin_enable", { id, name, on }),
-  pluginProjects: (paths) => invoke<void>("plugin_projects", { paths }),
+  pluginProjects: (paths, picked, profiles) => invoke<void>("plugin_projects", { paths, picked, profiles }),
   async onPluginState(handler) {
     return listen<PluginStateEvent>("plugin_state", (event) =>
       handler(event.payload),
@@ -578,8 +578,8 @@ const tauriCore: Core = {
   },
   conductAnswer: (id, cwd, content, error) =>
     invoke<void>("conduct_answer", { id, cwd, content, error }),
-  conductAsking: (id, cwd, asking) =>
-    invoke<void>("conduct_asking", { id, cwd, asking }),
+  conductAsking: (id, cwd, asking, question, request, received) =>
+    invoke<import("./coreTypes").ConductClaim>("conduct_asking", { id, cwd, asking, question, request, received }),
   async onConductAsking(handler) {
     return listen<ConductAsking>("conduct_asking", (event) =>
       handler(event.payload),

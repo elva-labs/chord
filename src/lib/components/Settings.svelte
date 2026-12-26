@@ -77,6 +77,8 @@
     accountHarnesses,
     ownLoginHarnesses,
     accounts,
+    accountLabel,
+    startId,
     addAccount,
     dirFor,
     names,
@@ -112,7 +114,7 @@
   import { compact, setCompact } from "$lib/compact.svelte";
   import { wrap, setWrap } from "$lib/wrap.svelte";
   import { notify, setChime, setNotifications } from "$lib/notify.svelte";
-  import { setAskEveryStart, startAsk } from "$lib/startAsk.svelte";
+  import { editStarts, setAskEveryStart, startAsk } from "$lib/startAsk.svelte";
   import {
     FEWEST_COMPACT_AT,
     MOST_COMPACT_AT,
@@ -1171,6 +1173,20 @@
                       </div>
                     </div>
                   </div>
+                  {#each startAsk.answers as answer}
+                    {@const name = answer.account === null ? null : Object.keys(accounts.list).find(key => startId(key) === answer.account)}
+                    {#if name !== undefined}
+                      <div class="s-row" data-testid="start-answer">
+                        <span class="s-name" title={answer.from === answer.to ? answer.from : `${answer.from} to ${answer.to}`}>
+                          {#if answer.from === answer.to}Starts in {projectLabel(answer.to)}{:else}Starts from {projectLabel(answer.from)} in {projectLabel(answer.to)}{/if}
+                          <small>Allowed without asking · {accountLabel(name)} account{answer.bare ? `, ${harnessLabel(answer.bare)} only` : ""}</small>
+                        </span>
+                        <div class="s-ctl">
+                          <button class="s-btn" data-testid="start-answer-remove" onclick={() => editStarts({ remove: answer })}>Remove</button>
+                        </div>
+                      </div>
+                    {/if}
+                  {/each}
                 </div>
               </div>
 
