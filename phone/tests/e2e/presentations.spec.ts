@@ -307,10 +307,11 @@ test("Markdown shows alt text while waiting, keeps refused text and opens sealed
   await documentRow.click();
   await expect(map).toBeVisible();
   expect(await requests()).toHaveLength(1);
+  const beforeReconnect = (await heard(page)).calls.length;
   await setConversation(page, "ferry", host);
   await setSessions(page, list());
   await expect.poll(async () => (await requests()).at(-1)?.params.knownDigest).toBe(host.presented["doc/0/" + path].digest);
-  const checks = (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && c.params.knownDigest);
+  const checks = (await heard(page)).calls.slice(beforeReconnect).filter(c => c.method === "phone_presented_file" && c.params.knownDigest);
   expect(checks.filter(c => c.params.id === "doc").map(c => c.params.path)).toEqual([undefined, path]);
 });
 
@@ -358,6 +359,14 @@ test("touch paging follows the finger on Markdown and diagrams, pinch stays on t
   await media(page);
   await page.getByTestId("media-row").first().click();
   const viewer = page.getByTestId("presentation-viewer");
+  const pager = viewer.locator(".page");
+  await pager.evaluate(node => {
+    const animate = node.animate.bind(node);
+    node.animate = (...args) => {
+      node.dataset.settles = String(Number(node.dataset.settles ?? 0) + 1);
+      return animate(...args);
+    };
+  });
   const cdp = await page.context().newCDPSession(page);
   const touch = (type:"touchStart"|"touchMove"|"touchEnd", ...xs:number[]) =>
     cdp.send("Input.dispatchTouchEvent",{type,touchPoints:xs.map(x=>({x,y:310}))});
@@ -372,6 +381,8 @@ test("touch paging follows the finger on Markdown and diagrams, pinch stays on t
     await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBeLessThan(-80);
     await touch("touchEnd");
     await expect(viewer.getByText(n+" of 3")).toBeVisible();
+    // Only the first swipe animates. The second uses reduced motion.
+    await expect(pager).toHaveAttribute("data-settles","1");
     await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBe(0);
   }
   await viewer.getByTestId("choose-file").nth(1).click();
