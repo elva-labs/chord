@@ -125,7 +125,7 @@ for (const width of folder ? [320,412] : [320]) for (const look of folder ? ["mo
       const items = page.getByTestId("media-row");
       await expect(items.first()).toContainText("Two layouts");
       await expect(items.first().locator("small")).toHaveText(/^2 images · /);
-      await expect(items.nth(3).locator("small")).toHaveText("Video · Open on the computer");
+      await expect(items.nth(3).locator("small")).toHaveText(/^Video · Open on the computer · /);
       await expect(items.nth(3)).toBeDisabled();
       await expect(items.first().locator("img")).toBeVisible();
       await expect(items.nth(2).getByTestId("presented-diagram")).toBeVisible();
@@ -308,10 +308,11 @@ test("Markdown shows alt text while waiting, keeps refused text and opens sealed
   await documentRow.click();
   await expect(map).toBeVisible();
   expect(await requests()).toHaveLength(1);
+  const beforeReconnect = (await heard(page)).calls.length;
   await setConversation(page, "ferry", host);
   await setSessions(page, list());
   await expect.poll(async () => (await requests()).at(-1)?.params.knownDigest).toBe(host.presented["doc/0/" + path].digest);
-  const checks = (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && c.params.knownDigest);
+  const checks = (await heard(page)).calls.slice(beforeReconnect).filter(c => c.method === "phone_presented_file" && c.params.knownDigest);
   expect(checks.filter(c => c.params.id === "doc").map(c => c.params.path)).toEqual([undefined, path]);
 });
 
@@ -473,4 +474,159 @@ test("presentation tap keeps a draft while pulling the handle down and up", asyn
     await expect(handle).toHaveAttribute("aria-expanded", String(distance < 0));
   }
   await expect(words).toHaveValue("Stack them");
+});
+
+test("a leading diagram and the reading position survive image delivery, zoom and reconnect", async ({page}) => {
+  await open(page);
+  const doc = "\x60\x60\x60mermaid\n"+code+"\n\x60\x60\x60\n\n# Once\n\n![Map](map.svg)\n\n"+"Paragraph.\n\n".repeat(90);
+  await setConversation(page,"ferry",{ snapshot:null, history:null, media:rows, holdResource:"map.svg",
+    presented:{"doc/0":copy(doc,"text/markdown"),"doc/0/map.svg":copy(drawing(false))} });
+  await media(page);
+  await page.getByTestId("media-row").nth(1).click();
+  const article = page.getByTestId("presented-document");
+  const diagram = article.getByTestId("presented-diagram");
+  await expect(diagram).toBeVisible();
+  await expect.poll(async () => (await heard(page)).calls.some(c => c.params.path === "map.svg")).toBeTruthy();
+  await page.evaluate(() => window.dispatchEvent(new Event("release-resource")));
+  const map = article.getByAltText("Map");
+  await expect(map).toBeVisible();
+  await expect(article.locator("h1")).toHaveCount(1);
+  await expect(diagram).toBeVisible();
+  for (const target of [diagram,map]) {
+    await target.scrollIntoViewIfNeeded();
+    const before = await article.evaluate(node => node.scrollTop);
+    await target.click();
+    await expect(page.getByTestId("presentation-viewer").last().locator("[data-zoom] img")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId("presentation-viewer")).toHaveCount(1);
+    expect(await article.evaluate(node => node.scrollTop)).toBe(before);
+  }
+  const end = await article.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
+  const image = await map.elementHandle();
+  await setSessions(page,list(false));
+  await expect(page.getByTestId("presentation-viewer")).toHaveCount(1);
+  await setSessions(page,list());
+  await expect.poll(async () => (await heard(page)).calls.filter(c => c.params.path === "map.svg").length).toBeGreaterThan(1);
+  expect(await image!.evaluate(node => node.isConnected)).toBeTruthy();
+  expect(await article.evaluate(node => node.scrollTop)).toBe(end);
+});
+
+test("touch paging follows the finger on Markdown and diagrams, pinch stays on the diagram", async ({page,browserName}) => {
+  test.skip(browserName !== "chromium");
+  await open(page);
+  const mixed = { ...rows[1], files:[rows[1].files[0],{...rows[2].files[0],index:1}, {...rows[0].files[0],index:2}] };
+  await setConversation(page,"ferry",{snapshot:null,history:null,media:[mixed,rows[0],...rows.slice(2)],
+    presented:{"doc/0":copy("# Document","text/markdown"),"doc/1":copy(code,"text/vnd.mermaid"),"doc/2":copy(drawing(true))}});
+  await media(page);
+  await page.getByTestId("media-row").first().click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const pager = viewer.locator(".page");
+  await pager.evaluate(node => {
+    const animate = node.animate.bind(node);
+    node.animate = (...args) => {
+      node.dataset.settles = String(Number(node.dataset.settles ?? 0) + 1);
+      return animate(...args);
+    };
+  });
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type:"touchStart"|"touchMove"|"touchEnd", ...xs:number[]) =>
+    cdp.send("Input.dispatchTouchEvent",{type,touchPoints:xs.map(x=>({x,y:310}))});
+  await expect(viewer.getByTestId("presented-document")).toBeVisible();
+  for (const n of [2,3]) {
+    if (n === 3) {
+      await expect(viewer.locator("[data-zoom] img")).toBeVisible();
+      await page.emulateMedia({ reducedMotion:"reduce" });
+    }
+    await touch("touchStart",310);
+    await touch("touchMove",150);
+    await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBeLessThan(-80);
+    await touch("touchEnd");
+    await expect(viewer.getByText(n+" of 3")).toBeVisible();
+    // Only the first swipe animates. The second uses reduced motion.
+    await expect(pager).toHaveAttribute("data-settles","1");
+    await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBe(0);
+  }
+  await viewer.getByTestId("choose-file").nth(1).click();
+  const picture = viewer.locator("[data-zoom] img");
+  await expect(picture).toBeVisible();
+  await touch("touchStart",175,235);
+  await touch("touchMove",90,320);
+  await touch("touchEnd");
+  await expect.poll(async () => (await picture.boundingBox())!.width).toBeGreaterThan(600);
+  await touch("touchStart",300);
+  await touch("touchMove",100);
+  await touch("touchEnd");
+  await expect(viewer.getByText("2 of 3")).toBeVisible();
+});
+
+test("Media dates older rows, expands the caption and returns focus through both screens", async ({page}) => {
+  await open(page);
+  const card = page.getByTestId("presentation-card");
+  await card.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(card).toBeFocused();
+  const day = new Date(2020,1,7);
+  const caption = "Full description ".repeat(18);
+  await setConversation(page,"ferry",{snapshot:null,history:null,media:[{...rows[0],caption,at:+day},...rows.slice(1)]});
+  await media(page);
+  const row = page.getByTestId("media-row").first();
+  await expect(row.locator("small")).toContainText(day.toLocaleString([], {month:"short",day:"numeric"}));
+  await row.press("Enter");
+  const title = page.getByTestId("presentation-viewer").locator("header b");
+  await title.click();
+  expect((await title.boundingBox())!.height).toBeGreaterThan(48);
+  await page.keyboard.press("Escape");
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("top-menu")).toBeFocused();
+});
+
+test("unreachable presentations distinguish the phone from the computer",async ({page})=>{
+  await open(page);
+  await setSessions(page,{...list(false),relay:{state:"waiting"}});
+  await page.getByTestId("presentation-card").click();
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer).toContainText("This phone is offline.");
+  for (const [state,reason] of [["looking","Looking for Studio"],["offline","Studio is offline"],["closed","doesn't let other machines"]] as const) {
+    await setSessions(page,{...list(false),machines:[machine(STUDIO,"Studio",{state,follows:"synced",phonePresentations:true})]});
+    await expect(viewer).toContainText(reason);
+  }
+});
+
+test("deep Markdown opens as plain text",async ({page})=>{
+  await open(page,"modern","light",true,">".repeat(20000)+" bottom");
+  await media(page);
+  await page.getByTestId("media-row").nth(1).click();
+  await expect(page.getByTestId("presented-document").locator("pre")).toContainText("bottom");
+});
+
+test("local headings scroll and email links use the system opener",async ({page})=>{
+  await open(page,"modern","light",true,"[Mail](mailto:a@example.com) [Contents](#the-end)\n\n"+"Words.\n\n".repeat(100)+"# The End");
+  await media(page);
+  await page.getByTestId("media-row").nth(1).click();
+  const article = page.getByTestId("presented-document");
+  await article.getByText("Mail").click();
+  await expect.poll(async () => (await heard(page)).opened).toContain("mailto:a@example.com");
+  await article.getByText("Contents").click();
+  await expect(article.locator("h1")).toBeInViewport();
+});
+
+test("opening a row pauses pending previews and takes the next read", async ({page}) => {
+  await open(page);
+  await expect(page.getByTestId("presentation-card").locator("img")).toHaveCount(2);
+  const pictures = rows.map((row,i) => ({...row,id:"large"+i,files:[{...rows[0].files[0],size:2_000_000}]}));
+  await setConversation(page,"ferry",{snapshot:null,history:null,media:pictures,holdPreview:true,
+    presented:Object.fromEntries(pictures.map(row=>[row.id+"/0",copy(drawing(true))]))});
+  await media(page);
+  const reads = async () => (await heard(page)).calls.filter(c=>String(c.params.id).startsWith("large"));
+  await expect.poll(async () => (await reads()).length).toBe(1);
+  await page.getByTestId("media-row").nth(2).click();
+  await expect(page.getByTestId("presentation-viewer")).toBeVisible();
+  await page.evaluate(()=>window.dispatchEvent(new Event("release-preview")));
+  await expect(page.getByTestId("presentation-viewer").locator("img")).toBeVisible();
+  const calls = await reads();
+  expect(calls).toHaveLength(2);
+  expect(calls[0].params.preview).toBe(true);
+  expect(calls[1].params.id).toBe("large2");
+  expect(calls[1].params.preview).toBeUndefined();
 });

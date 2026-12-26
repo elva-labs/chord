@@ -1,3 +1,4 @@
+import { writable } from "svelte/store";
 import type { Conversation, ToolCall } from "$lib/conversation.svelte";
 import type { Phone } from "./phone";
 
@@ -138,23 +139,57 @@ async function serial<T>(machine: string, read: () => Promise<T>) {
 }
 
 export class Files {
+  readonly viewing = writable(false);
+  private previews = new Map<string, Copy>();
+  previewOf(id: string, index: number) {
+    return this.previews.get(JSON.stringify([id, index, null]));
+  }
+
+  private remember(key: string, value: Copy) {
+    this.previews.delete(key);
+    this.previews.set(key, value);
+    let bytes = 0;
+    let count = 0;
+    for (const [id, copy] of [...this.previews].reverse()) {
+      if (count >= 64 || bytes + copy.data.length > 6 * 1024 * 1024) {
+        this.previews.delete(id);
+      } else {
+        bytes += copy.data.length;
+        count++;
+      }
+    }
+  }
+
   constructor(private phone: Phone, private machine: string, private token: string) {}
 
   async open(id: string, file: Presented, online: boolean, signal: AbortSignal,
     show: (copy: Copy) => void, preview = false, path?: string) {
     const { phone, machine, token } = this;
     const key = JSON.stringify([id, file.index, path]);
-    const saved = await phone.presentedCache?.(machine, token, key, preview).catch(() => null);
+    const memory = this.previews.get(key);
+    const still = file.kind === "image" && !path;
+    if (memory && preview) {
+      this.remember(key, memory);
+      show(memory);
+      return;
+    }
+    if (memory && online) show(memory);
+    const saved = preview && still && online ? null
+      : await phone.presentedCache?.(machine, token, key, preview).catch(() => null);
+    const known = saved ?? (still ? undefined : memory);
     signal.throwIfAborted();
-    if (saved) show(saved);
-    if (!online || (preview && (saved || file.size > 1024 * 1024))) return;
+    if (saved) {
+      if (preview) this.remember(key, saved);
+      show(saved);
+    }
+    if (!online || (preview && (saved || !still && file.size > 1024 * 1024))) return;
     const copy = await serial(machine, async () => {
       let first: Part | undefined;
       let data = "";
       for (let offset = 0; ; offset += PART) {
         signal.throwIfAborted();
         const part: Part = await phone.conversationCall(machine, token, "phone_presented_file", {
-          id, index: file.index, path, offset, knownDigest: offset === 0 ? saved?.digest : undefined,
+          id, index: file.index, path, offset, ...(preview && still ? { preview: true } : {}), knownDigest: offset === 0 ? known?.digest : undefined,
         });
         first ??= part;
         const mime = part.mime;
@@ -165,7 +200,7 @@ export class Files {
             typeof first.digest !== "string" || !first.digest || typeof part.changed !== "boolean") {
           throw new Error("Invalid presented file.");
         }
-        if (part.unchanged && !offset && saved && saved.digest === part.digest) return { ...saved, changed: part.changed };
+        if (part.unchanged && !offset && known && known.digest === part.digest) return { ...known, changed: part.changed };
         if (typeof part.data !== "string" || part.data.length > 32768 ||
             atob(part.data).length !== Math.min(PART, part.total - offset)) throw new Error("Invalid file part.");
         data += part.data;
@@ -174,6 +209,8 @@ export class Files {
     });
     signal.throwIfAborted();
     if (saved?.digest === copy.digest && saved.changed === copy.changed) return;
+    if (preview) this.remember(key, copy);
+    else if (!path && !still && memory) this.remember(key, copy);
     show(copy);
     if (!preview) void phone.presentedCache?.(machine, token, key, false, copy).catch(() => {});
   }

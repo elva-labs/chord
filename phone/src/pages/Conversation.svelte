@@ -41,7 +41,7 @@
   import { phone } from "../phone";
   import { back, current } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
-  import { display, following, machineName } from "../sessions.svelte";
+  import { awayOf, display, following, machineName } from "../sessions.svelte";
   import { onlyOnTheMachine, shownTalk, talkFor, type Talk } from "../talk.svelte";
 
   setContext<HistoryImagePolicy>(HISTORY_IMAGE_POLICY, {
@@ -84,6 +84,8 @@
   const shown = $derived(notice?.presentation);
   const opening = $derived(!!notice && !opened && !shown);
   const relay = $derived(following.list?.relay.state);
+  const reason = $derived(relay === "waiting" || relay === "unavailable" ? "This phone is offline."
+    : relay !== "connected" ? "Connecting…" : where ? awayOf(where, Date.now())?.text ?? `Connecting to ${place}…` : `Looking for ${place}…`);
   const failed = $derived(relay === "unavailable" || relay === "waiting" || relay === "blocked" ||
     (relay === "connected" && (where?.state === "offline" || where?.follows === "update")));
   $effect(() => {
@@ -655,10 +657,10 @@
   {/if}
 {/snippet}
 {#if talk && media}
-  <Media {talk} {subtitle} online={reachable} close={() => media = false} open={row => selected = row} />
+  <Media {reason} {talk} {subtitle} online={reachable} close={() => media = false} open={row => selected = row} />
 {/if}
 {#if talk && (viewing || tapped)}
-  <Viewer row={viewing} files={talk.files} online={reachable && talk.followed}
+  <Viewer {reason} row={viewing} files={talk.files} online={reachable && talk.followed}
     loading={reachable && (!viewing || (!talk.followed && talk.phase === "reading"))}
     {place} {subtitle} close={closeViewer}>
     {#snippet dock()}

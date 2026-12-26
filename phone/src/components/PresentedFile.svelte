@@ -3,8 +3,8 @@
   import ZoomImage from "./ZoomImage.svelte";
   import Document from "./PresentedDocument.svelte";
 
-  let { row, file, files, online, place, step }: {
-    row: Presentation; file: Presented; files: Files; online: boolean; place: string; step: (by: number) => void;
+  let { reason, row, file, files, online, place, step }: {
+    reason?: string; row: Presentation; file: Presented; files: Files; online: boolean; place: string; step: (by: number) => void;
   } = $props();
   let copy = $state.raw<Copy | null>(null);
   let checked = $state(false);
@@ -40,12 +40,13 @@
       <ZoomImage src={dataUrl(copy)} alt={file.name ?? title(row)} {step} failed={() => { copy = null; failed = true; }} />
     </div>
   {:else}
-    <Document text={contents(copy)} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
+    <Document text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
   {/if}
 {:else if !online}
   <div class="notice" role="status">
+    {#if reason && !reason.includes(" is asleep.")}<strong>{reason}</strong>{:else}
     <strong>{place} is asleep</strong>
-    <small>The {what} {many ? "are" : "is"} on {place}, and {many ? "open" : "opens"} here when it wakes.</small>
+    <small>The {what} {many ? "are" : "is"} on {place}, and {many ? "open" : "opens"} here when it wakes.</small>{/if}
   </div>
 {:else if failed}
   <div class="notice" role="alert">Couldn’t open this file.<button onclick={() => attempt++}>Try again</button></div>

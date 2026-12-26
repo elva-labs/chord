@@ -3,6 +3,7 @@
   import { drawFences } from "../drawFences";
   import { contents, dataUrl, kind, type Copy, type Files, type Presented } from "../presentations";
   let { files, id, file, online }: { files: Files; id: string; file: Presented; online: boolean } = $props();
+  const viewing = $derived(files.viewing);
   let target: HTMLSpanElement;
   let visible = $state(false);
   let copy = $state.raw<Copy | null>(null);
@@ -16,6 +17,7 @@
       copy = null;
       return;
     }
+    if ($viewing) return;
     const controller = new AbortController();
     void files.open(id, file, online, controller.signal, value => copy = value, true).catch(() => {});
     return () => controller.abort();

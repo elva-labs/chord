@@ -49,11 +49,17 @@ struct CachedPicture {
     picture: Picture,
 }
 
+// Presented ids are [presentation, index, relative path or null].
+fn document(entry: &CachedPicture) -> Option<(String, usize, Option<String>)> {
+    serde_json::from_str(&entry.picture.id).ok()
+}
+
 fn picture_cache(
     folder: &Path,
     account: &Id,
     keys: &EpochKeys,
     entries: &mut Option<Vec<CachedPicture>>,
+    dirty: &mut bool,
     request: CachedPicture,
 ) -> Option<Value> {
     let presented = request.picture.presented;
@@ -126,11 +132,37 @@ fn picture_cache(
         if let Some(at) = found {
             entries.remove(at);
         }
+        let group = presented.then(|| document(&request)).flatten();
+        let same = |entry: &CachedPicture| {
+            group.as_ref().is_some_and(|(id, index, _)| {
+                entry.machine == request.machine
+                    && entry.token == request.token
+                    && document(entry).is_some_and(|(other, i, _)| other == *id && i == *index)
+            })
+        };
+        let resource = |entry: &CachedPicture| {
+            same(entry) && document(entry).is_some_and(|(_, _, path)| path.is_some())
+        };
+        if group.is_some() {
+            while entries.iter().filter(|e| same(e)).count() >= PICTURE_COUNT / 2 {
+                let at = entries.iter().position(&resource)?;
+                entries.remove(at);
+            }
+        }
         bytes += entries.iter().map(size).sum::<usize>();
         while entries.len() >= PICTURE_COUNT || bytes > budget {
-            bytes -= size(&entries.remove(0));
+            let at = if entries.first().is_some_and(|e| same(e) && !resource(e)) {
+                entries
+                    .iter()
+                    .position(&resource)
+                    .or_else(|| entries.iter().position(|e| !same(e)))?
+            } else {
+                0
+            };
+            bytes -= size(&entries.remove(at));
         }
-        entries.push(request);
+        let parent = entries.iter().position(|e| same(e) && !resource(e));
+        entries.insert(parent.unwrap_or(entries.len()), request);
         None
     } else {
         let at = found?;
@@ -139,19 +171,43 @@ fn picture_cache(
             return value;
         }
         let entry = entries.remove(at);
-        entries.push(entry);
+        let parent = document(&entry).and_then(|(id, index, path)| {
+            path?;
+            entries.iter().position(|other| {
+                other.machine == entry.machine
+                    && other.token == entry.token
+                    && document(other)
+                        .is_some_and(|(key, i, p)| key == id && i == index && p.is_none())
+            })
+        });
+        entries.insert(parent.unwrap_or(entries.len()), entry);
         if !presented {
             return value;
         }
         value
     };
+    if presented {
+        *dirty = true;
+        return result;
+    }
+    write_pictures(folder, file, partial, keys, &place, entries);
+    result
+}
+
+fn write_pictures(
+    folder: &Path,
+    file: &str,
+    partial: &str,
+    keys: &EpochKeys,
+    place: &RecordPlace,
+    entries: &[CachedPicture],
+) {
     if let Some(bytes) = serde_json::to_vec(entries)
         .ok()
-        .and_then(|plain| seal_record(keys, &place, &plain).ok())
+        .and_then(|plain| seal_record(keys, place, &plain).ok())
     {
         let _ = replace(folder, file, partial, &bytes);
     }
-    result
 }
 
 pub struct Cache {
@@ -244,7 +300,20 @@ impl Cache {
             let mut clock = entries.iter().map(|e| e.opened).max().unwrap_or(0);
             let mut opened = std::collections::HashMap::new();
             // Oldest opened first. A read moves the entry to the end.
-            while let Ok(work) = rx.recv() {
+            let mut dirty = false;
+            loop {
+                let work = if dirty {
+                    match rx.recv_timeout(std::time::Duration::from_millis(750)) {
+                        Ok(work) => work,
+                        Err(mpsc::RecvTimeoutError::Timeout) => Work::Save,
+                        Err(_) => break,
+                    }
+                } else if let Ok(work) = rx.recv() {
+                    work
+                } else {
+                    break;
+                };
+
                 let _guard = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if !running.load(Ordering::SeqCst) {
                     break;
@@ -261,6 +330,25 @@ impl Cache {
                     }
                     continue;
                 };
+                // Coalesce resource saves and recency changes during a document read.
+                if dirty && !matches!(work, Work::Picture(..) | Work::Read(..)) {
+                    let place = RecordPlace {
+                        account: &account,
+                        kind: "phone-presented",
+                        id: "presented",
+                        version: 1,
+                        schema: 1,
+                    };
+                    write_pictures(
+                        &folder,
+                        PRESENTED,
+                        PRESENTED_PARTIAL,
+                        keys,
+                        &place,
+                        presented.as_deref().unwrap_or_default(),
+                    );
+                    dirty = false;
+                }
                 let updates = std::mem::take(
                     &mut *queued
                         .lock()
@@ -301,6 +389,7 @@ impl Cache {
                             } else {
                                 &mut pictures
                             },
+                            &mut dirty,
                             request,
                         ));
                         if !changed {
@@ -642,6 +731,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn presented_writes_are_gathered_before_sealing() {
+        let home = Scratch::new("batch-images");
+        let mut entries = None;
+        let mut dirty = false;
+        for n in 0..4 {
+            let item = CachedPicture {
+                machine: "host".into(),
+                token: "session".into(),
+                picture: Picture {
+                    id: json!(["doc", 0, n.to_string()]).to_string(),
+                    full: true,
+                    presented: true,
+                    preview: false,
+                    image: Some(json!({"digest":"known","data":"image"})),
+                },
+            };
+            picture_cache(
+                home.path(),
+                &Id::from([1; 16]),
+                &keys(),
+                &mut entries,
+                &mut dirty,
+                item,
+            );
+            assert!(dirty);
+            assert!(!home.path().join(PRESENTED).exists());
+        }
+    }
+
+    #[test]
+    fn document_images_share_half_the_slots_and_keep_the_document() {
+        let home = Scratch::new("document-images");
+        let store = cache(&home, 1);
+        let access = |id: Value, save: bool| {
+            store.picture(
+                "host".into(),
+                "session".into(),
+                Picture {
+                    id: id.to_string(),
+                    full: true,
+                    presented: true,
+                    preview: false,
+                    image: save.then(|| json!({"digest":"known","data":"image"})),
+                },
+            )
+        };
+        let doc = json!(["doc", 0, null]);
+        let other = json!(["other", 0, null]);
+        access(other.clone(), true);
+        access(doc.clone(), true);
+        for n in 0..40 {
+            access(json!(["doc", 0, n.to_string()]), true);
+        }
+        flush(&store);
+        assert!(access(other, false).is_some());
+        assert!(access(doc, false).is_some());
+        assert!(access(json!(["doc", 0, "24"]), false).is_none());
+        assert!(access(json!(["doc", 0, "25"]), false).is_some());
+    }
+
+    #[test]
     fn presented_copies_are_sealed_and_only_opening_refreshes_recency() {
         let home = Scratch::new("presented");
         let store = cache(&home, 1);
@@ -663,6 +813,7 @@ pub(crate) mod tests {
             access(&store, id, false, Some(file.clone()));
         }
         assert_eq!(access(&store, 0, false, None), Some(file.clone()));
+        flush(&store);
         store.revoke();
         let data = fs::read(home.path().join(PRESENTED)).unwrap();
         assert!(!data.windows(16).any(|w| w == b"private-document"));

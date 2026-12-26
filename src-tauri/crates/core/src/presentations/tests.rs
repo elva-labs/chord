@@ -973,3 +973,25 @@ fn the_latest_presentation_has_ten_minutes_in_its_turn() {
         assert!(lookup(at + Duration::from_secs(1), 2).is_none());
     }
 }
+
+#[test]
+fn preview_is_a_single_small_still_and_never_a_document_or_resource() {
+    let desk = Desk::new();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(700, 400)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    desk.put("map.png", png.into_inner());
+    desk.put("a.md", "hi");
+    let mut p = desk.present(&["map.png", "a.md"], "map");
+    p["preview"] = json!(true);
+    let response = desk.read(&p).unwrap();
+    assert_eq!(response["mime"], "image/jpeg");
+    let bytes = STANDARD.decode(response["data"].as_str().unwrap()).unwrap();
+    assert!(bytes.len() <= PART);
+    assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 320);
+    p["index"] = json!(1);
+    assert!(desk.read(&p).is_err());
+    p["path"] = json!("map.png");
+    assert!(desk.read(&p).is_err());
+}
