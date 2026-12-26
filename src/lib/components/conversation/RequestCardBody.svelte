@@ -232,16 +232,16 @@
       after them. */
   function offered(asked: Permission): AskChoice[] {
     const front = asked.choices.filter((offer) => !BEHIND.has(offer.choice));
-    const hide = front.length > 0;
+    const hide = !asked.conduct && front.length > 0;
     const back = hide ? asked.choices.filter((offer) => BEHIND.has(offer.choice)) : [];
     return [...(hide ? front : asked.choices), ...back].map((offer, at) => ({
       id: offer.choice,
-      label: choiceLabel(offer),
+      label: offer.label ?? choiceLabel(offer),
       testid: `choice-${offer.choice}`,
-      key: at < 9 ? at + 1 : null,
+      key: at < 9 && !(touch && asked.conduct) ? at + 1 : null,
       primary: at === 0,
       more: hide && BEHIND.has(offer.choice),
-      title: means(offer),
+      title: asked.conduct ? offer.remembers ?? undefined : means(offer),
       run: () => choose(offer),
     }));
   }
@@ -612,6 +612,19 @@
       <p class="page-url exact" data-testid="page-url"><Plain text={page} /></p>
       <p class="page-host">{@render leadsTo(page)}</p>
     </div>
+  </AskCard>
+{:else if request.asked.type === "permissionAsked" && request.asked.conduct}
+  {@const asked = request.asked}
+  {@const question = request.asked.conduct}
+  {@const scope = question.choices.find(o => o.choice === "allowAlways")?.remembers}
+  {#snippet prompt()}<Plain text={question.prompt} />{/snippet}
+  <AskCard bind:element role="group" aria-label={question.title} scroll={touch}
+    class="conduct" data-testid="conduct-dock" {aside} error={request.error}
+    thing={question.prompt ? prompt : undefined} thingTestid="conduct-prompt">
+    {#snippet what()}<Plain text={question.title} />{/snippet}
+    {#snippet fact()}<Plain text={question.fact} />{/snippet}
+    {#snippet actions()}<AskChoices choices={offered(asked)} armed={takes(request)} label="Answers" />{/snippet}
+    {#snippet means()}{#if scope}<Plain text={scope} />{/if}{/snippet}
   </AskCard>
 {:else if request.asked.type === "permissionAsked"}
   {@const asked = request.asked}

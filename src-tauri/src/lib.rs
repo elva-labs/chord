@@ -3087,6 +3087,7 @@ async fn set_selection(
 /// they can say the calling session waits here. For a call on this
 /// computer's own core, the machines attached to it are told.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn conduct_asking(
     core: State<'_, Arc<Core>>,
     hub: State<'_, Arc<Hub>>,
@@ -3094,19 +3095,19 @@ async fn conduct_asking(
     id: String,
     cwd: String,
     asking: bool,
+    question: Option<chord_core::conduct_questions::Question>,
+    request: Option<String>,
 ) -> Result<Value, String> {
     let hub = Arc::clone(&hub);
-    let asked = id.clone();
+    let params = json!({"id":id,"asking":asking,"question":question,"request":request});
+    let remote = params.clone();
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&cwd),
         chord_core::hub::CONDUCT_ASKING,
-        move |_| json!({ "id": id, "asking": asking }),
-        move |_, _| {
-            hub.asking_here(&asked, asking);
-            Ok(Value::Null)
-        },
+        move |_| remote,
+        move |_, _| hub.question_here(&id, asking, &params),
     )
     .await
 }
@@ -5892,6 +5893,7 @@ pub fn run() {
                 }
                 // The page that read the copies is gone with them.
                 if let Some(core) = view.try_state::<Arc<Core>>() {
+                    core.conduct_window_closed();
                     if let Ok(account) = core.account() {
                         account.last_copies_done();
                     }

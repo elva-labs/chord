@@ -640,6 +640,10 @@ impl Hub {
                     payload["conductor"] = json!(open.conductor);
                 }
             }
+            drop(state);
+            if let Some(core) = self.core.get().and_then(Weak::upgrade) {
+                core.close_questions(|q| q.question.call == id);
+            }
             return payload;
         }
         let session = payload
@@ -712,6 +716,9 @@ impl Hub {
             again.push((open.event.clone(), open.payload.clone()));
         }
         drop(state);
+        if let Some(core) = self.core.get().and_then(Weak::upgrade) {
+            core.close_questions(|q| !kept.contains(&q.conductor));
+        }
         for (event, payload) in again {
             self.publish(&event, payload);
         }
@@ -775,14 +782,57 @@ impl Hub {
             .clients
             .get(&client)
             .map(|c| c.who.client.clone());
-        self.tell_asking(asker.as_deref(), id, asking);
-        Ok(Value::Null)
+        self.question(asker.as_deref(), id, asking, params)
+    }
+
+    pub fn question_here(&self, id: &str, asking: bool, params: &Value) -> Result<Value, String> {
+        self.question(self.here_id(), id, asking, params)
+    }
+
+    fn question(
+        &self,
+        asker: Option<&str>,
+        id: &str,
+        asking: bool,
+        params: &Value,
+    ) -> Result<Value, String> {
+        self.tell_asking(asker, id, asking);
+        let (Some(core), Some(owner)) = (self.core.get().and_then(Weak::upgrade), asker) else {
+            return Ok(Value::Null);
+        };
+        if !asking {
+            let request = params["request"].as_str();
+            return Ok(json!(core.close_questions(|q| q.conductor == owner
+                && q.question.call == id
+                && request.is_none_or(|r| q.question.request == r))));
+        }
+        if params["question"].is_null() {
+            return Ok(Value::Null);
+        }
+        let question: crate::conduct_questions::Question =
+            serde_json::from_value(params["question"].clone()).map_err(|e| e.to_string())?;
+        let owns = || {
+            self.lock().open.get(id).is_some_and(|call| {
+                call.conductor == owner
+                    && call.payload["session"] == question.session
+                    && call.event == crate::show::CONDUCT_REQUEST
+            })
+        };
+        if question.call != id || !owns() {
+            return Ok(Value::Null);
+        }
+        let answer = core.put_question(owner, question.clone())?;
+        if !owns() {
+            core.close_questions(|q| q.question.request == question.request);
+        }
+        Ok(answer)
     }
 
     /// The desktop's own window put the question of the open call `id` to
     /// the user, or has it settled: every client is told, as when a
     /// conductor among them says so.
-    pub fn asking_here(&self, id: &str, asking: bool) {
+    #[cfg(test)]
+    fn asking_here(&self, id: &str, asking: bool) {
         let here = self.here_id().map(str::to_string);
         self.tell_asking(here.as_deref(), id, asking);
     }

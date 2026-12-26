@@ -577,8 +577,8 @@ const tauriCore: Core = {
   },
   conductAnswer: (id, cwd, content, error) =>
     invoke<void>("conduct_answer", { id, cwd, content, error }),
-  conductAsking: (id, cwd, asking) =>
-    invoke<void>("conduct_asking", { id, cwd, asking }),
+  conductAsking: (id, cwd, asking, question, request) =>
+    invoke<boolean | void>("conduct_asking", { id, cwd, asking, question, request }),
   async onConductAsking(handler) {
     return listen<ConductAsking>("conduct_asking", (event) =>
       handler(event.payload),

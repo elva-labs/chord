@@ -658,6 +658,27 @@ open. Its history and reply box remain available. A notification can
 open it directly. A child started by an agent outside Chord has no
 starter row and follows the same rule as one whose starter is missing.
 
+### Starts and review rounds
+
+When a session asks to start another, open the asking session or tap
+its permission notification. The card shows the project, the first line
+of the prompt, any worktree and the account named by the computer.
+**Allow once** permits this start. **Don't allow** refuses it.
+Where offered, **Always allow in this project** shows which sessions,
+project and account it covers. It keeps the same
+[standing answer](../orchestrator.md#what-the-user-is-asked) as the computer.
+A review past its limit or a team gate offers **Allow one more** and
+**Stop here**.
+
+Each question has its own notification, even while another is on the
+computer's screen. The first answer closes the card everywhere. An
+[answer left in the account](#answers-left-in-the-account) names the
+same question and expires like any permission answer. A question
+withdrawn or lost with its window takes no further answer.
+
+Both devices must support these cards. Terminal sessions, folder trust,
+secret requests from Chord tools and opening web pages need the computer.
+
 ## The agent's steps on the phone
 
 While the agent works through a list of two or more steps, one line above
@@ -1406,6 +1427,9 @@ can still show the fixed “A session needs you” there, which goes once Chord
 reaches the account.
 
 ## Host notifications
+
+[Starts and review rounds](#starts-and-review-rounds) use the permission
+settings and open the asking session, including when it has a starter.
 
 The machine that runs a session keeps track of each question or permission
 waiting for a person and each turn the person started or answered. It does

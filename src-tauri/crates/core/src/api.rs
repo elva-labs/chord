@@ -162,6 +162,7 @@ impl Drop for HarnessReservation {
 }
 
 pub struct Core {
+    pub(crate) questions: Arc<Mutex<Vec<crate::conduct_questions::Open>>>,
     pub(crate) clones: crate::cloning::Jobs,
     pub(crate) clone_keys: crate::cloning::Offers,
     pub(crate) pictures: crate::history_picture::Transfers,
@@ -824,6 +825,7 @@ impl Core {
             clone_keys: Default::default(),
             pictures: Default::default(),
             phone_starts: phone::Starts::new(daemon),
+            questions: Arc::default(),
             sessions_held: Arc::default(),
             reviewer_keys,
             home,
@@ -3629,6 +3631,7 @@ impl Core {
             ..run.clone()
         };
         let (runs, gone) = (Arc::clone(&self.runs), Arc::clone(&self.runs));
+        let questions = Arc::clone(&self.questions);
         let notifications = self.integrated.notifications.clone();
         let (binding, unbinding) = (self.secrets.clone(), self.secrets.clone());
         let review_account = run.policy.and_then(|_| {
@@ -3699,6 +3702,7 @@ impl Core {
                 gone.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .remove(id);
+                questions.lock().unwrap().retain(|q| q.run != id);
                 if let Some(secrets) = &unbinding {
                     secrets.ended(id);
                 }
@@ -5506,6 +5510,7 @@ impl Core {
     /// The window that told the sessions went. It holds none any more,
     /// which does not say that they were deleted.
     pub fn sessions_window_closed(&self) {
+        self.conduct_window_closed();
         let _ = self.plugin_projects(Vec::new());
         self.notifications_hear(&[]);
         self.sessions_held.window_closed();
@@ -5533,6 +5538,23 @@ impl Core {
             }
             let _ = host.annotate(&mut rows);
         }
+        let questions = self.questions.lock().unwrap();
+        for row in &mut rows {
+            row.conduct = questions
+                .iter()
+                .filter(|q| {
+                    !row.terminal
+                        && row.token == q.question.session
+                        && row.run.as_ref() == Some(&q.run)
+                })
+                .cloned()
+                .collect();
+            if let Some(q) = row.conduct.first() {
+                row.waits = Some(crate::sessions_held::Waits::Permission);
+                row.waits_for = chord_link::wait_line::WaitLine::of(&q.question.line);
+            }
+        }
+        drop(questions);
         self.sessions_held.with_marks(rows)
     }
 
@@ -7868,6 +7890,7 @@ pub(crate) mod tests {
             judging: Arc::clone(&judging),
         }));
         Core {
+            questions: Arc::default(),
             reviewer_keys: crate::reviewer::services::Keys::new(None),
             clones: Default::default(),
             clone_keys: Default::default(),

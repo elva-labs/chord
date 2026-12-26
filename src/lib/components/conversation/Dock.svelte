@@ -76,11 +76,12 @@
   });
 
   $effect(() => {
-    if (!active || off || !entry || (entry.kind !== "request" && entry.kind !== "terminal")) return;
+    if (!active || off || !entry || (entry.kind !== "request" && entry.kind !== "terminal" && entry.kind !== "conduct")) return;
+    if (entry.kind === "conduct" && !entry.ask.questionId) return;
     const owner = byKey(entry.key);
     if (!owner) return;
     const key = sessionKey;
-    shownRequest.set(key, { token: owner.token, id: entry.kind === "request" ? entry.request.request : null });
+    shownRequest.set(key, { token: owner.token, id: entry.kind === "request" ? entry.request.request : entry.kind === "conduct" ? entry.ask.questionId! : null });
     return () => { shownRequest.delete(key); };
   });
 

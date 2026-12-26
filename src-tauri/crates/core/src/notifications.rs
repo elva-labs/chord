@@ -25,6 +25,8 @@ struct Choices {
     on: bool,
     question: Option<bool>,
     permission: Option<bool>,
+    #[serde(rename = "conductQuestions")]
+    conduct: bool,
     finished: Option<bool>,
     text: Option<bool>,
     machines: Vec<String>,
@@ -41,7 +43,7 @@ struct Account {
     projects: Projects,
 }
 impl Account {
-    fn wants(&self, path: &str, kind: NotificationKind) -> Option<(String, bool)> {
+    fn wants(&self, path: &str, kind: NotificationKind, conduct: bool) -> Option<(String, bool)> {
         if self.phones.is_empty() {
             return None;
         }
@@ -56,6 +58,7 @@ impl Account {
                 NotificationKind::Unknown => return None,
             };
             if phone.on
+                && (!conduct || phone.conduct)
                 && enabled != Some(false)
                 && !phone.machines.contains(&host)
                 && !phone
@@ -169,7 +172,7 @@ impl Host {
             .ok()?
             .collect::<rusqlite::Result<_>>()
             .ok()?;
-        Some(Arc::new(Self {
+        let host = Arc::new(Self {
             chats: crate::chats::path(home),
             chat_tokens: Mutex::new(chat_tokens),
             daemon,
@@ -192,7 +195,21 @@ impl Host {
             taken: Default::default(),
             account: Mutex::default(),
             runs: Mutex::default(),
-        }))
+        });
+        // A conduct question cannot survive the window that asked it.
+        host.write(|tx| {
+            let mut query =
+                tx.prepare("SELECT session,request FROM waits WHERE request GLOB 'conduct-*'")?;
+            let old = query
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (token, request) in old {
+                Self::end(tx, &token, Some(&request))?;
+            }
+            Ok(())
+        })
+        .ok()?;
+        Some(host)
     }
     pub(crate) fn was_chat(&self, token: &str) -> bool {
         self.chat_tokens.lock().unwrap().contains(token)
@@ -250,7 +267,7 @@ impl Host {
         let delayed = quiet.open_until(&wait) > now;
         self.write(|tx| {
             let turn = if wait.kind == NotificationKind::Finished {
-                Self::end(tx, token, None)?;
+                Self::end_turn(tx, token)?;
                 Some(tx.query_row(
                     "INSERT INTO turns(token,last,seen) VALUES(?,?,0)
                     ON CONFLICT(token) DO UPDATE SET last=max(last+1,excluded.last) RETURNING last",
@@ -306,7 +323,11 @@ impl Host {
         if Path::new(&wait.session.project) == self.chats {
             return Ok(());
         }
-        let Some((project, text)) = account.wants(&wait.session.project, wait.kind) else {
+        let Some((project, text)) = account.wants(
+            &wait.session.project,
+            wait.kind,
+            wait.request.starts_with("conduct-"),
+        ) else {
             return Ok(());
         };
         let token = &wait.session.token;
@@ -432,11 +453,26 @@ impl Host {
         self.flush_not_sent(&mut quiet, now)
     }
 
+    // A window can still be asking after the caller has ended its turn.
+    fn end_turn(tx: &Transaction, token: &str) -> Result<()> {
+        Self::end_matching(tx, token, None, true)
+    }
+
     fn end(tx: &Transaction, token: &str, request: Option<&str>) -> Result<()> {
+        Self::end_matching(tx, token, request, false)
+    }
+
+    fn end_matching(
+        tx: &Transaction,
+        token: &str,
+        request: Option<&str>,
+        turn_only: bool,
+    ) -> Result<()> {
         let mut stmt = tx.prepare(
-            "DELETE FROM waits WHERE session=? AND (? IS NULL OR request=?) RETURNING event",
+            "DELETE FROM waits WHERE session=? AND (? IS NULL OR request=?)
+             AND (NOT ? OR request NOT GLOB 'conduct-*') RETURNING event",
         )?;
-        for event in stmt.query_map(params![token, request, request], |r| {
+        for event in stmt.query_map(params![token, request, request, turn_only], |r| {
             r.get::<_, Option<String>>(0)
         })? {
             if let Some(id) = event? {
@@ -445,7 +481,7 @@ impl Host {
         }
         Ok(())
     }
-    fn resolve(&self, token: &str, request: Option<&str>) -> Result<()> {
+    pub(crate) fn resolve(&self, token: &str, request: Option<&str>) -> Result<()> {
         let mut quiet = self.quiet.lock().unwrap();
         self.write(|tx| Self::end(tx, token, request))?;
         quiet.pending.retain(|p| {

@@ -441,6 +441,7 @@ fn edits_apply_offline_then_merge_on_the_host_without_replacing_unknown_fields()
     assert_eq!(body.fields["question"].value, false);
     assert_eq!(body.fields["text"].value, false);
     assert_eq!(body.fields["extension"].value, 4);
+    assert_eq!(body.fields[crate::protocol::CONDUCT_QUESTIONS].value, true);
     choices(&b, json!({"on":true,"question":false,"permission":false}));
     maintain(&b.client, true, || None).unwrap();
     let (_, new) = registration::remote(&api, &held, device).unwrap();

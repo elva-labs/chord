@@ -2569,9 +2569,10 @@ export async function installFakeCore(
         // A question this window puts up for a call it carries out, told
         // to the other computers, kept for the test; and theirs, pushed by
         // the test through `__conductAsking`.
-        conductAsking: async (id: string, cwd: string, asking: boolean) => {
+        conductAsking: async (id: string, cwd: string, asking: boolean, question?: unknown) => {
           const w = window as unknown as { __conductAskings?: unknown[] };
-          (w.__conductAskings ??= []).push({ id, cwd, asking });
+          (w.__conductAskings ??= []).push({ id, cwd, asking, question });
+          return true;
         },
         onConductAsking: async (handler: (news: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__conductAsking = handler;

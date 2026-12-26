@@ -5,6 +5,9 @@
   import { agentByKey, allAgents, READS_ONLY_ABOUT } from "$lib/agents.svelte";
   import {
     accountWords,
+    conductOffers,
+    conductPlace,
+    conductTitle,
     standingChoice,
     answerConduct,
     pickForPlugin,
@@ -75,18 +78,11 @@
           { id: "trust", label: "Trust", testid: "conduct-trust", key: 1, primary: true, run: () => run("once") },
           { id: "no", label: "Don't trust", testid: "conduct-no", key: 2, run: () => run("no") },
         ]
-      : ask.round !== null
-      ? [
-          { id: "round-allow", label: "Allow one more", testid: "conduct-allow-round", key: 1, primary: true, run: () => run("once") },
-          { id: "round-stop", label: "Stop here", testid: "conduct-no", key: 2, run: () => run("no") },
-        ]
-      : [
-          { id: "once", label: "Allow once", testid: "conduct-once", key: 1, primary: true, run: () => run("once") },
-          ...(!standing
-            ? []
-            : [{ id: "allow", label: standing.label, testid: "conduct-allow", key: 2, run: () => run("allow") }]),
-          { id: "no", label: "Don't allow", testid: "conduct-no", key: standing ? 3 : 2, run: () => run("no") },
-        ],
+      : conductOffers(ask).map(({ choice, label }, index) => {
+          const value = choice === "allowAlways" ? "allow" : choice === "deny" ? "no" : "once";
+          const id = ask.round ? (value === "once" ? "round-allow" : "round-stop") : value;
+          return { id, label, testid: value === "once" && ask.round ? "conduct-allow-round" : `conduct-${value}`, key: index + 1, primary: index === 0, run: () => run(value) };
+        }),
   );
 
   /** What the pointed answer does. */
@@ -160,9 +156,7 @@
 >
   {#snippet what()}
     {#if ask.trust}<b><Plain text={who} /></b> wants to start a session{#if ask.project !== ask.trust.folder}{" in "}<Plain text={ask.project} />{/if}
-    {:else if ask.round !== null}<b><Plain text={who} /></b> wants another round of <Plain
-        text={ask.round.step}
-      />{:else}<b><Plain text={who} /></b> wants to start a session{/if}
+    {:else}<b><Plain text={who} /></b> <Plain text={conductTitle(ask)} />{/if}
   {/snippet}
   {#snippet fact()}
     {#if ask.trust}
@@ -226,8 +220,7 @@
   {#snippet means()}<Plain text={said} />{/snippet}
 </AskCard>
 
-{#snippet where()}{#if saysWhere}In <Plain text={ask.project} />{ask.worktree ? ", in a worktree of its own" : ""}.{:else if ask.worktree}In
-    a worktree of its own.{/if}{#if ask.named !== null}{" "}<span data-testid="conduct-account">{accountWords(ask.named)}</span
+{#snippet where()}<Plain text={conductPlace(ask)} />{#if ask.named !== null}{" "}<span data-testid="conduct-account">{accountWords(ask.named)}</span
     >{/if}{/snippet}
 
 {#snippet prompt()}<Plain text={ask.prompt} />{/snippet}

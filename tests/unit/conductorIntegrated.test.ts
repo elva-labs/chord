@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { flushSync } from "svelte";
-import type { ConductRequest } from "$lib/core";
-import { resetStartAsk } from "$lib/startAsk.svelte";
-import { allow, cancelled, once, conductor, handle, offeredRanAnswer, PUT_AWAY_AFTER, refuse, resetConductor, START_WAIT, STOP_WHEN_DONE, stopStarted, unheard, USER_WROTE, WAKE_AFTER, WAKES_MAX, watchStops } from "$lib/conductor.svelte";
+import type { ConductQuestion, ConductRequest, Core } from "$lib/core";
+import { resetStartAsk, startAsk } from "$lib/startAsk.svelte";
+import { allow, conductChoice, handedOver, cancelled, once, conductor, handle, offeredRanAnswer, PUT_AWAY_AFTER, refuse, resetConductor, START_WAIT, STOP_WHEN_DONE, stopStarted, unheard, USER_WROTE, WAKE_AFTER, WAKES_MAX, watchStops } from "$lib/conductor.svelte";
 import { conversationOf, handleOf, launch, linkFor, listenIntegrated, offeredWaiting, resetIntegrated, resume, run, send, userWaiting } from "$lib/integrated.svelte";
 import { startedState } from "$lib/orchestrator.svelte";
 import { launch as terminalLaunch, byKey, close, create, ended as endedTerminal, failed, forProject, identified as identifiedRow, keepName, label, reopenOtherWay, reset as resetSessions, sessions, started, titled, type Session } from "$lib/sessions.svelte";
@@ -1662,5 +1662,96 @@ describe("a team's run", () => {
     expect(ended).toEqual([]);
     close(goesOn.key);
     await vi.waitFor(() => expect(ended).toEqual([[A, token]]));
+  });
+});
+
+describe("questions shared with the phone", () => {
+  async function asking() {
+    setKind("claude-code", "integrated");
+    caller = create(C, null, "claude-code", null, null, null, null, undefined, "integrated");
+    await launch(caller.key);
+    const questions: ConductQuestion[] = [];
+    const core = (window as unknown as { __CHORD_CORE__: Core }).__CHORD_CORE__;
+    core.conductAsking = async (_id: string, _cwd: string, open: boolean, question?: ConductQuestion) => {
+      if (open && question) questions.push(question);
+      return true;
+    };
+    const ask = (prompt: string) => handle(call("start", { project: A, prompt }));
+    return { questions, ask };
+  }
+
+  function answer(q: ConductQuestion, choice: "allowAlways" | "allow" | "deny" | "cancel") {
+    conductChoice({ id: q.call, session: q.session, request: q.request, choice, asking: false, host: "", conductor: "" });
+  }
+
+  it("checks the offer, answers a queued card once and ignores a withdrawn card", async () => {
+    const { ask, questions } = await asking();
+    const first = ask("First\nprivate second line");
+    const second = ask("Second");
+    await vi.waitFor(() => expect(questions).toHaveLength(2));
+    expect(questions[0].prompt).toBe("First");
+    expect(questions[1].request).not.toBe(questions[0].request);
+    answer(questions[1], "cancel");
+    answer(questions[1], "deny");
+    answer(questions[1], "allow");
+    await second;
+    expect(conductor.asking?.request.id).toBe(questions[0].call);
+    handedOver(questions[0].call);
+    answer(questions[0], "allow");
+    await first;
+    expect(forProject(A)).toHaveLength(0);
+  });
+
+  it("records the same standing answer and ignores a later desktop press", async () => {
+    const { ask, questions } = await asking();
+    const work = ask("Check the queue");
+    await vi.waitFor(() => expect(questions).toHaveLength(1));
+    expect(questions[0].choices.find(o => o.choice === "allowAlways")?.remembers).toContain("without asking again");
+    answer(questions[0], "allowAlways");
+    refuse();
+    await vi.waitFor(() => expect(forProject(A)).toHaveLength(1));
+    await launch(forProject(A)[0].key);
+    await work;
+    expect(startAsk.answers).toMatchObject([{ from: C, to: A }]);
+  });
+
+  it("a standing answer cannot override a refusal already taken for the next question", async () => {
+    const { ask, questions } = await asking();
+    const first = ask("Keep this answer");
+    const second = ask("Already refused");
+    await vi.waitFor(() => expect(questions).toHaveLength(2));
+    const core = (window as unknown as { __CHORD_CORE__: Core }).__CHORD_CORE__;
+    const close = vi.fn(async () => false);
+    core.conductAsking = close;
+    answer(questions[0], "allowAlways");
+    await vi.waitFor(() => expect(close).toHaveBeenCalledWith(questions[1].call, expect.any(String), false, undefined, questions[1].request));
+    answer(questions[1], "deny");
+    await second;
+    await vi.waitFor(() => expect(forProject(A)).toHaveLength(1));
+    await launch(forProject(A)[0].key);
+    await first;
+  });
+
+  it("a cancelled question cannot start work from a late phone answer", async () => {
+    const { ask, questions } = await asking();
+    const work = ask("Cancel this start");
+    await vi.waitFor(() => expect(questions).toHaveLength(1));
+    cancelled(questions[0].call);
+    answer(questions[0], "allowAlways");
+    await work;
+    expect(conductor.asking).toBeNull();
+    expect(startAsk.answers).toEqual([]);
+    expect(forProject(A)).toHaveLength(0);
+  });
+
+  it("a desktop refusal wins over a later phone answer", async () => {
+    const { ask, questions } = await asking();
+    const work = ask("Check the queue");
+    await vi.waitFor(() => expect(questions).toHaveLength(1));
+    refuse();
+    await work;
+    answer(questions[0], "allowAlways");
+    expect(startAsk.answers).toEqual([]);
+    expect(forProject(A)).toHaveLength(0);
   });
 });
