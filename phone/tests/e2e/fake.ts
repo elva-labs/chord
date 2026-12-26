@@ -149,6 +149,7 @@ export const onIphone = (page: Page) => page.context().browser()!.browserType().
  * itself.
  */
 export async function installFakePhone(page: Page, options: FakePhone = {}) {
+  await page.addInitScript({ content: readFileSync(new URL("../../src-tauri/src/frame_guard.js", import.meta.url), "utf8") });
   await page.route("http://chordpage.localhost/frame", route => route.fulfill({
     contentType:"text/html; charset=utf-8",
     headers:{"Content-Security-Policy":readFileSync(new URL("../../src-tauri/src/page-policy.txt",import.meta.url),"utf8").trim()},

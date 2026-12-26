@@ -230,3 +230,10 @@ describe("a page loaded anyhow", () => {
     expect(anyhowWhy("https://cdn.example.com/a.js", "blocked:connect-src", ANYHOW, refused)).toBeNull();
   });
 });
+
+it("puts the prelude before code following an abruptly closed HTML comment", () => {
+  for (const end of [">","->"]) {
+    const page = pageDocument("<!--"+end+"<script>first()</script>--><!doctype html>", BASE);
+    expect(page.indexOf("<script>first()")).toBeGreaterThan(page.indexOf("<script"));
+  }
+});

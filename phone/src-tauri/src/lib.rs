@@ -1213,6 +1213,11 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 pub fn run() {
     edge::log_panics_by_location();
     let builder = tauri::Builder::default()
+        .plugin(
+            tauri::plugin::Builder::<_, ()>::new("frame-guard")
+                .js_init_script_on_all_frames(include_str!("frame_guard.js"))
+                .build(),
+        )
         .register_uri_scheme_protocol("chordpage", |_, request| page_frame::shell(request))
         .plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "android")]
