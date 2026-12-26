@@ -8,9 +8,7 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub(super) struct Starts {
-    // Shared by successive connections to this core. Hold the lock through
-    // admission so simultaneous retries cannot both launch.
-    accepted: Mutex<HashMap<(String, String), String>>,
+    daemon: bool,
     picked: Mutex<HashMap<String, Option<String>>>,
 }
 
@@ -54,20 +52,79 @@ fn available(harness: &dyn crate::adapter::Harness, home: &Path, dirs: &account:
 }
 
 impl Starts {
-    fn once(
-        &self,
-        device: String,
-        id: String,
-        start: impl FnOnce() -> Result<String, String>,
-    ) -> Result<Value, String> {
-        let mut accepted = self.accepted.lock().expect("phone starts");
-        let key = (device, id);
-        if let Some(token) = accepted.get(&key) {
-            return Ok(json!({"token":token}));
+    pub(super) fn new(daemon: bool) -> Self {
+        Self {
+            daemon,
+            ..Default::default()
         }
-        let token = start()?;
-        accepted.insert(key, token.clone());
-        Ok(json!({"token":token}))
+    }
+}
+
+const LIFETIME: u64 = 30 * 86400;
+const LIMIT: usize = 4096;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Receipt {
+    device: String,
+    id: String,
+    token: String,
+    at: u64,
+    sent: bool,
+}
+
+// The lock covers the lookup, durable reservation, launch and acknowledgement.
+// An interrupted launch leaves the reservation in place.
+struct Receipts {
+    _lock: std::fs::File,
+    path: PathBuf,
+    entries: Vec<Receipt>,
+}
+
+impl Receipts {
+    fn open(home: &Path, now: u64) -> Result<Self, String> {
+        let path = crate::session_store::store_path(home).with_file_name("phone-starts.json");
+        let lock = crate::session_store::lock_resolved(&path)?;
+        let mut entries: Vec<Receipt> = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| "Cannot read the record of phone starts.")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+        entries.retain(|entry| now.saturating_sub(entry.at) < LIFETIME);
+        Ok(Self {
+            _lock: lock,
+            path,
+            entries,
+        })
+    }
+
+    fn save(&self) -> Result<(), String> {
+        crate::session_store::write_atomic_resolved(
+            &self.path,
+            &serde_json::to_string(&self.entries).map_err(|e| e.to_string())?,
+        )
+    }
+
+    fn lookup(&self, device: &str, id: &str) -> Result<Option<Value>, String> {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|r| r.device == device && r.id == id)
+        else {
+            return Ok(None);
+        };
+        if !entry.sent {
+            return Err("The computer reserved this session but cannot confirm the first message was sent. Check the session list before starting another.".into());
+        }
+        Ok(Some(json!({"token":entry.token})))
+    }
+
+    fn reserve(&mut self, entry: Receipt) -> Result<(), String> {
+        if self.entries.len() >= LIMIT {
+            return Err("The computer's phone start record is full. Try again later.".into());
+        }
+        self.entries.push(entry);
+        self.save()
     }
 }
 
@@ -80,10 +137,22 @@ impl Core {
     fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
         let home = self.home().ok_or("No home directory.")?;
         let chats = dunce::canonicalize(crate::chats::path(home)).ok();
-        Ok(self
-            .plugins()?
-            .open_projects()
+        let mut folders = self.plugins()?.open_projects();
+        if self.phone_starts.daemon {
+            let data = self.session_store_get()?.data;
+            folders.extend(data.mine.into_keys().map(PathBuf::from));
+            folders.extend(data.tokens.into_values().map(|t| PathBuf::from(t.project)));
+            folders.extend(
+                self.sessions_held()
+                    .into_iter()
+                    .map(|r| PathBuf::from(r.project)),
+            );
+            folders.sort();
+            folders.dedup();
+        }
+        Ok(folders
             .into_iter()
+            .filter(|folder| folder.is_absolute())
             .filter(|folder| {
                 !folder.starts_with(crate::chats::path(home))
                     && folder.is_dir()
@@ -163,52 +232,63 @@ impl Core {
         if uuid::Uuid::parse_str(&id).is_err() || text.trim().is_empty() {
             return Err("Give the session a message and a valid start id.".into());
         }
-        self.phone_starts.once(device, id.clone(), || {
-            let folder = self
-                .phone_folders()?
-                .into_iter()
-                .find(|p| p.to_str() == Some(&project))
-                .ok_or("Open this project on the computer first.")?;
-            let settings = self.phone_defaults()?;
-            let (name, dirs) = self.phone_account(&settings, &project)?;
-            let registry = self.registry.snapshot();
-            let harness = registry
-                .adapter_for(&agent)
-                .filter(|h| self.home().is_some_and(|home| available(*h, home, &dirs)))
-                .ok_or("Install the agent and sign in on this computer first.")?;
-            let config = dirs.of(&agent).map(str::to_owned);
-            if self.integrated_trust_status(&agent, &folder, config.as_deref())?["trusted"] != true
-            {
-                return Err("Review folder trust on this computer first.".into());
-            }
-            let chosen = settings
-                .last_chosen
-                .get(&agent)
-                .cloned()
-                .unwrap_or_default();
-            let description = harness.describe();
-            let policy = description
-                .conversation_policies
-                .as_ref()
-                .map(|_| Default::default());
-            let mode = chosen
-                .mode
-                .as_deref()
-                .filter(|mode| policy.is_none() && description.keeps(mode))
-                .map(|mode| {
-                    description
-                        .startable_modes()
-                        .find(|m| {
-                            m.stored_as.as_ref().is_some_and(|s| {
-                                m.kept
-                                    && s.mode == mode
-                                    && Some(s.reviewer.as_ref()) == chosen.reviewer.as_deref()
-                            })
+        let now = super::now_secs();
+        let mut receipts = Receipts::open(self.home().ok_or("No home directory.")?, now)?;
+        if let Some(answer) = receipts.lookup(&device, &id)? {
+            return Ok(answer);
+        }
+        let folder = self
+            .phone_folders()?
+            .into_iter()
+            .find(|p| p.to_str() == Some(&project))
+            .ok_or("Open this project on the computer first.")?;
+        let settings = self.phone_defaults()?;
+        let (name, dirs) = self.phone_account(&settings, &project)?;
+        let registry = self.registry.snapshot();
+        let harness = registry
+            .adapter_for(&agent)
+            .filter(|h| self.home().is_some_and(|home| available(*h, home, &dirs)))
+            .ok_or("Install the agent and sign in on this computer first.")?;
+        let config = dirs.of(&agent).map(str::to_owned);
+        if self.integrated_trust_status(&agent, &folder, config.as_deref())?["trusted"] != true {
+            return Err("Review folder trust on this computer first.".into());
+        }
+        let chosen = settings
+            .last_chosen
+            .get(&agent)
+            .cloned()
+            .unwrap_or_default();
+        let description = harness.describe();
+        let policy = description
+            .conversation_policies
+            .as_ref()
+            .map(|_| Default::default());
+        let mode = chosen
+            .mode
+            .as_deref()
+            .filter(|mode| policy.is_none() && description.keeps(mode))
+            .map(|mode| {
+                description
+                    .startable_modes()
+                    .find(|m| {
+                        m.stored_as.as_ref().is_some_and(|s| {
+                            m.kept
+                                && s.mode == mode
+                                && Some(s.reviewer.as_ref()) == chosen.reviewer.as_deref()
                         })
-                        .map_or(mode, |m| m.id.as_ref())
-                });
-            let token = super::new_session_id();
-            let started = self.integrated_start(
+                    })
+                    .map_or(mode, |m| m.id.as_ref())
+            });
+        let token = super::new_session_id();
+        receipts.reserve(Receipt {
+            device,
+            id: id.clone(),
+            token: token.clone(),
+            at: now,
+            sent: false,
+        })?;
+        let started = self
+            .integrated_start(
                 &agent,
                 &folder,
                 None,
@@ -241,30 +321,37 @@ impl Core {
                 None,
                 chosen.agent_settings,
                 policy,
-            )?;
-            if let Err(error) = self.integrated_send(&started.id, &id, &text, &[], &[]) {
-                let _ = self.integrated_stop(&started.id);
-                return Err(error);
-            }
-            let by = caller::current()
-                .filter(|by| !by.client.is_empty())
-                .unwrap_or_else(|| caller::By {
-                    client: super::ANOTHER_DEVICE.into(),
-                    label: String::new(),
-                });
-            caller::acting(Some(by), || {
-                self.started(
-                    "integrated",
-                    &started.id,
-                    json!({
-                        "kind":"integrated","phoneStart":true,"agent":agent,"id":started.session_id,
-                        "token":token,"project":project,"model":chosen.model,"account":name
-                    }),
-                )
+            )
+            .inspect_err(|_| {
+                receipts.entries.pop();
+                let _ = receipts.save();
+            })?;
+        if let Err(error) = self.integrated_send(&started.id, &id, &text, &[], &[]) {
+            let _ = self.integrated_stop(&started.id);
+            return Err(error);
+        }
+        let by = caller::current()
+            .filter(|by| !by.client.is_empty())
+            .unwrap_or_else(|| caller::By {
+                client: super::ANOTHER_DEVICE.into(),
+                label: String::new(),
             });
-            self.tell_sessions_held();
-            Ok(token)
-        })
+        caller::acting(Some(by), || {
+            self.started(
+                "integrated",
+                &started.id,
+                json!({
+                    "kind":"integrated","phoneStart":true,"agent":agent,"id":started.session_id,
+                    "token":token,"project":project,"model":chosen.model,"account":name
+                }),
+            )
+        });
+        self.tell_sessions_held();
+        receipts.entries.last_mut().expect("reserved start").sent = true;
+        receipts.save().map_err(|_| {
+            "The message was sent but the computer could not save its receipt. Check the session list."
+        })?;
+        Ok(json!({"token":token}))
     }
 }
 
@@ -272,20 +359,64 @@ impl Core {
 mod tests {
     use super::*;
     #[test]
-    fn phone_start_replays_only_success_for_the_same_device() {
-        let starts = Starts::default();
-        let ask = |device: &str, result: Result<String, String>| {
-            starts.once(device.into(), "id".into(), || result)
-        };
-        assert!(ask("one", Err("away".into())).is_err());
-        let first = ask("one", Ok("token".into())).unwrap();
+    fn phone_start_survives_restart_before_and_after_confirmation() {
+        let home = crate::scratch::Scratch::new("phone-receipts");
+        let open = |now| Receipts::open(&home, now).unwrap();
+        open(10)
+            .reserve(Receipt {
+                device: "one".into(),
+                id: "id".into(),
+                token: "session".into(),
+                at: 10,
+                sent: false,
+            })
+            .unwrap();
+        {
+            let mut next = open(11);
+            assert!(next
+                .lookup("one", "id")
+                .unwrap_err()
+                .contains("cannot confirm"));
+            assert!(next.lookup("other", "id").unwrap().is_none());
+            next.entries[0].sent = true;
+            next.save().unwrap();
+        }
         assert_eq!(
-            starts
-                .once("one".into(), "id".into(), || panic!("duplicate run"))
-                .unwrap(),
-            first
+            open(12).lookup("one", "id").unwrap(),
+            Some(json!({"token":"session"}))
         );
-        assert_ne!(ask("two", Ok("other".into())).unwrap(), first);
+        assert!(open(10 + LIFETIME).entries.is_empty());
+    }
+
+    #[test]
+    fn phone_start_fresh_daemon_offers_a_past_project_without_a_window() {
+        let home = crate::scratch::Scratch::new("phone-past");
+        let project = home.join("past");
+        std::fs::create_dir_all(&project).unwrap();
+        let make = |daemon| {
+            Core::with_store(
+                crate::hub::Hub::new(Default::default()),
+                Some(home.to_path_buf()),
+                crate::adapter::Registry::for_test(vec![]),
+                daemon,
+            )
+        };
+        let mut data = crate::session_store::SessionData::default();
+        data.mine.insert(
+            project.to_string_lossy().into_owned(),
+            vec!["past-session".into()],
+        );
+        let chats = crate::chats::path(&home);
+        std::fs::create_dir_all(&chats).unwrap();
+        for folder in [chats, home.join("missing")] {
+            data.mine.insert(
+                folder.to_string_lossy().into_owned(),
+                vec!["excluded".into()],
+            );
+        }
+        make(true).session_store_hand_over(data).unwrap();
+        assert_eq!(make(true).phone_folders().unwrap(), vec![project]);
+        assert!(make(false).phone_folders().unwrap().is_empty());
     }
     #[test]
     fn phone_start_accepts_no_launch_options_or_unverified_caller() {

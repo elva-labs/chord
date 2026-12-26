@@ -823,7 +823,7 @@ impl Core {
             clones: crate::cloning::Jobs::recover(home.as_deref()),
             clone_keys: Default::default(),
             pictures: Default::default(),
-            phone_starts: Default::default(),
+            phone_starts: phone::Starts::new(daemon),
             sessions_held: Arc::default(),
             reviewer_keys,
             home,
@@ -12250,6 +12250,25 @@ pub(crate) mod tests {
             1
         );
         core.integrated_stop(run).unwrap();
+        drop(core);
+        let reopened = Core::in_home(recorder, home.to_path_buf());
+        let replay = from_device(
+            Some(RelayDevice {
+                id: [4; 16].into(),
+                platform: Some(Platform::Android),
+            }),
+            || {
+                crate::protocol::dispatch(
+                    &reopened,
+                    "phone_start",
+                    json!({"id":id,"project":project,"agent":"reforking","text":"Hello"}),
+                    |_| Box::new(|_| true),
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(replay, first);
+        assert!(reopened.integrated.ids().is_empty());
     }
 
     /// The window's row of `t-held`, with the run it follows.

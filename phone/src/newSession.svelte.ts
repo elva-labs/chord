@@ -15,6 +15,17 @@ function recent(rows: ListedSession[]) {
   return rows.filter(row => row.starter == null).sort((a, b) => time(b) - time(a));
 }
 
+interface Attempt {
+  machine: string;
+  project: string;
+  agent: string;
+  text: string;
+  id: string;
+  at: number;
+}
+
+export interface SavedStart { text: string; attempt?: Attempt }
+
 export class NewSession {
   machine = $state("");
   projects = $state<Project[]>([]);
@@ -26,7 +37,17 @@ export class NewSession {
   sending = $state(false);
   agents = $derived(this.projects.find(p => p.value === this.project)?.agents ?? []);
   #load = 0;
-  #attempt?: { machine: string; project: string; agent: string; text: string; id: string };
+  #attempt = $state.raw<Attempt>();
+
+  saved(): SavedStart | undefined {
+    return this.text || this.#attempt ? { text: this.text, attempt: this.#attempt } : undefined;
+  }
+
+  restore(saved?: SavedStart) {
+    if (!saved || this.#attempt) return;
+    if (!this.text) this.text = saved.text;
+    this.#attempt = saved.attempt;
+  }
 
   open(list: SessionsList, chip: string | null) {
     if (this.sending) return;
@@ -76,21 +97,34 @@ export class NewSession {
     this.agent = last?.harness ?? this.agents[0]?.value ?? "";
   }
 
-  async start(phone: Phone) {
+  async start(phone: Phone, save: () => Promise<void>) {
     if (this.sending || !this.text.trim() || !this.agent || !this.project) return;
     const { machine, project, agent, text } = this;
     const retry = this.#attempt;
     const same = retry && retry.machine === machine && retry.project === project && retry.agent === agent && retry.text === text;
-    const id = same ? retry.id : crypto.randomUUID();
-    this.#attempt = { machine, project, agent, text, id };
+    const now = Date.now();
+    if (same && now - retry.at >= 30 * 86400_000) {
+      this.error = "This start is too old to retry safely. Check the session list before starting another.";
+      return;
+    }
+    const scoped = accountPhone(phone);
+    this.#attempt = same ? retry : { machine, project, agent, text, id: crypto.randomUUID(), at: now };
+    const { id } = this.#attempt;
     this.sending = true;
     this.error = "";
     try {
-      const { token } = await accountPhone(phone).conversationCall<{ token: string }>(
+      try {
+        await save();
+      } catch {
+        this.error = "Could not save this start on the phone. Nothing was sent. Try again.";
+        return;
+      }
+      const { token } = await scoped.conversationCall<{ token: string }>(
         machine, "", "phone_start", { id, project, agent, text },
       );
       this.#attempt = undefined;
       this.text = "";
+      await save().catch(() => {});
       return { machine, token, first: { id, text } };
     } catch (error) {
       this.error = words(error);

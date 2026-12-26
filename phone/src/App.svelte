@@ -15,7 +15,6 @@
   import DemoSettings from "./demo/DemoSettings.svelte";
   import Strip from "./demo/Strip.svelte";
   import NewSession from "./pages/NewSession.svelte";
-  import { forgetStart } from "./newSession.svelte";
   import PushedBar from "./pairing/PushedBar.svelte";
   import { offers } from "./platform";
   import { followAppearance } from "./appearance.svelte";
@@ -132,7 +131,6 @@
     if (sample) return;
     if (lock.state !== "no-screen-lock" && (following.list === null || follows)) return;
     closeTalk();
-    forgetStart();
     clearOutboxes();
     forgetSettings();
   });

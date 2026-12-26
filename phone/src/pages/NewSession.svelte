@@ -4,6 +4,7 @@
   import type { Choice } from "$lib/runChoices";
   import ChoiceSheet from "../components/ChoiceSheet.svelte";
   import PushedBar from "../pairing/PushedBar.svelte";
+  import { saveStart } from "../outbox.svelte";
   import { draft, unavailable } from "../newSession.svelte";
   import { following, machineName } from "../sessions.svelte";
   import { phone } from "../phone";
@@ -38,7 +39,7 @@
   });
 
   async function start() {
-    const result = await form.start(phone());
+    const result = await form.start(phone(), saveStart);
     if (result && draft.current === form && current().screen === "new") replace({ screen: "session", ...result });
   }
 </script>

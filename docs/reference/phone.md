@@ -21,28 +21,44 @@ unavailable computer says why it cannot be chosen. A computer whose
 greeting lacks `phoneStart` needs an update.
 
 **Project** shows the projects open on that computer, most recently
-used first, including projects with no sessions. Chats stay off the
-list. **Agent** offers installed conversation agents whose sign-in the
+used first, including projects with no sessions. A server without a
+window also offers projects named by the sessions it holds or has
+saved, even after a restart with no desktop connected. The folder
+must still exist. Chats stay off the list.
+
+**Agent** offers installed conversation agents whose sign-in the
 computer can confirm for that project. The last one used there is
 selected when available. A single choice is already set.
 
 Write a message and tap **Start on** followed by the computer's name.
 The conversation opens with the message sent. A desktop window adds
 the row and keeps its selection. A server can run the session without a
-window. Going back before sending keeps the words in memory for the
-next press of **+**. A refusal leaves the words in place and says why.
+window. A refusal leaves the words in place and says why.
+
+The phone keeps the words with its sealed composer drafts. Before
+sending, it saves the start id and the chosen computer, project and
+agent with the message. A failed save stops the request. After a lost
+reply or an app restart, tap **+** to return to the draft. Retrying
+the same start uses its saved id. Signing out clears it.
 
 The phone asks for choices with `phone_projects`. It sends `phone_start`
 over the live connection with a fresh id, project, agent and text.
-The computer checks the paired device, open project, agent, sign-in and
+The computer checks the paired device, listed project, agent, sign-in and
 folder trust. A trust question or a missing sign-in must be settled on
 the computer first. The computer supplies the account, model, permission
 mode and effort. The phone cannot name another working folder, change
 the launch settings or attach pictures to the first message.
 
-After a lost reply, retrying the same start uses its original id.
-The running host remembers the session token for that phone and id
-across connections and returns it again without sending the message twice.
+Before launching the agent the computer records the phone, start id,
+session token and time on disk. It marks the record sent when it accepts
+the message. A retry returns the same token even after a restart.
+When only the reservation survived, the computer says it cannot confirm
+delivery and starts nothing. Check the session list before trying a
+different message.
+
+The computer keeps up to 4,096 records for 30 days. When full, it
+refuses new starts until a record expires. The phone stops retrying a
+saved start after 30 days.
 
 ## Try the demo
 
