@@ -82,9 +82,42 @@ fn dimensions(data: &str) -> Option<(u32, u32)> {
     })
 }
 
+/// Only one outstanding preview worker, including a decoder still finishing
+/// after its caller timed out. It shares the history decoder's memory budget.
+pub(crate) fn presented_preview(bytes: Vec<u8>) -> Option<String> {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    if ACTIVE.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    struct Permit;
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            ACTIVE.store(false, Ordering::Release);
+        }
+    }
+    let permit = Permit;
+    let (send, receive) = mpsc::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let result = thumbnail(&STANDARD.encode(bytes));
+            drop(permit);
+            let _ = send.send(result);
+        })
+        .ok()?;
+    receive.recv_timeout(Duration::from_secs(3)).ok()?
+}
+
 fn thumbnail(data: &str) -> Option<String> {
     with_decoder(data, |mut decoder| {
         let mut limits = image::Limits::default();
+        let (width, height) = decoder.dimensions();
+        if u64::from(width) * u64::from(height) > MAX_PIXELS {
+            return None;
+        }
         limits.max_alloc = Some(128 * 1024 * 1024);
         limits.reserve(decoder.total_bytes()).ok()?;
         decoder.set_limits(limits).ok()?;

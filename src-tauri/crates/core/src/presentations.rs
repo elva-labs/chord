@@ -401,6 +401,8 @@ pub(crate) struct Request {
     offset: usize,
     #[serde(rename = "knownDigest")]
     known_digest: Option<String>,
+    #[serde(default)]
+    preview: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -710,9 +712,11 @@ impl Transfers {
             path,
             offset,
             known_digest,
+            preview,
         } = request;
         let store = authorized(core, &token)?;
-        if !offset.is_multiple_of(PART)
+        if (preview && (offset != 0 || path.is_some() || known_digest.is_some()))
+            || !offset.is_multiple_of(PART)
             || offset as u64 >= show::MEDIA_CAP
             || known_digest
                 .as_ref()
@@ -751,6 +755,18 @@ impl Transfers {
                 (None, None) => file.size != data.len() as u64 || modified,
                 (Some(_), _) => modified,
             };
+            if preview {
+                if !mime.starts_with("image/") {
+                    return Err(INVALID.into());
+                }
+                let jpeg = crate::history_picture::presented_preview(data)
+                    .ok_or(crate::history_picture::UNSHOWABLE)?;
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let bytes = STANDARD.decode(&jpeg).map_err(|_| INVALID)?;
+                return Ok(
+                    json!({"mime":"image/jpeg","start":0,"total":bytes.len(),"changed":changed,"digest":digest(&bytes),"data":jpeg}),
+                );
+            }
             if save_budget {
                 // Another connection can add a resource during the read.
                 // Recount outside the lock, bounding work under contention.
