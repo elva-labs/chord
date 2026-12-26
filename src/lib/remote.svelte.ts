@@ -10,7 +10,7 @@
  */
 
 import {
-  core, type Core, type CloneAddress, type CloneCandidate, type CloneCheck,
+  core, type Core, type MachineList, type CloneAddress, type CloneCandidate, type CloneCheck,
   type CloneTarget, type CloneJob, type ProjectIdentity, type RemoteDirs,
 } from "$lib/core";
 import { lookAgain, readRelay, relayMachine, relayName } from "$lib/relay.svelte";
@@ -219,6 +219,11 @@ export function createProject() {
 }
 
 export async function choose(path: string) {
+  if (pendingProject) {
+    pendingProject(path);
+    closeRemote();
+    return;
+  }
   const completed = clone.openFailed === path && clone.jobId;
   closeRemote();
   if (await openPath(path) && completed) dismissClone(completed);
@@ -247,16 +252,47 @@ let attempt = 0;
 let targetRequest = 0;
 let parsing: Promise<void> | undefined;
 
+let pendingProject: ((path: string | null) => void) | undefined;
+
+export function finishCloneInDialog(machine: MachineList | undefined, parent: string, pick: Picked,
+  answer: CloneCheck, target: CloneTarget, signal: AbortSignal) {
+  if (remote.open) throw new Error("Finish the open project dialog first.");
+  reset();
+  Object.assign(remote, { open: true, step: "browse", choice: "clone", target: hostOf(parent),
+    device: machine?.device ?? "", place: parent, canCreate: true });
+  Object.assign(clone, { loading: false, name: pick.name, pick, answer, target });
+  return new Promise<string | null>(resolve => {
+    const key = hostOf(parent) ?? "";
+    const cancel = () => {
+      if (pendingProject === finish) closeRemote();
+      else if (suspended.get(key)?.resume === finish) {
+        suspended.delete(key);
+        finish(null);
+      }
+    };
+    const finish = (path: string | null) => {
+      if (pendingProject === finish) pendingProject = undefined;
+      signal.removeEventListener("abort", cancel);
+      resolve(path);
+    };
+    pendingProject = finish;
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
 function resetClone() {
+  pendingProject?.(null);
   attempt++;
   targetRequest++;
   Object.assign(clone, initialClone());
 }
 
-const suspended = new Map<string, { place: string; form: ReturnType<typeof initialClone> }>();
+const suspended = new Map<string, { place: string; form: ReturnType<typeof initialClone>; resume?: typeof pendingProject }>();
 
 export function suspendClone() {
-  suspended.set(remote.target ?? "", { place: remote.place, form: $state.snapshot(clone) });
+  suspended.get(remote.target ?? "")?.resume?.(null);
+  suspended.set(remote.target ?? "", { place: remote.place, form: $state.snapshot(clone), resume: pendingProject });
+  pendingProject = undefined;
   closeRemote();
 }
 
@@ -266,6 +302,7 @@ function resumeClone() {
   if (!saved) return;
   suspended.delete(host);
   remote.choice = "clone";
+  pendingProject = saved.resume;
   remote.place = saved.place;
   Object.assign(clone, saved.form);
   void checkClone();
@@ -345,6 +382,7 @@ async function parseQuery(value: string) {
 }
 
 export function changeRepository() {
+  if (pendingProject) return closeRemote();
   const { query, known } = clone;
   resetClone();
   clone.loading = false;
@@ -493,7 +531,7 @@ export async function setupClone(make = false) {
   }
 }
 
-function joinFolder(parent: string, name: string) {
+export function joinFolder(parent: string, name: string) {
   const sep = pathOn(parent).includes("\\") ? "\\" : "/";
   return parent.replace(/[\\/]$/, "") + sep + name.replaceAll("/", sep);
 }
@@ -532,8 +570,10 @@ export function cloneFinished(job: CloneJob, openError?: string) {
     clone.openFailed = job.project;
     clone.error = openError;
   } else if (job.state === "complete") {
+    const resume = pendingProject;
+    resume?.(job.project);
     closeRemote();
-    activate(job.project);
+    if (!resume) activate(job.project);
   } else if (job.state === "failed") {
     attempt++;
     clone.destination = clone.jobId = "";

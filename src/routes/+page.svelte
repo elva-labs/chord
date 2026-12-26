@@ -109,7 +109,6 @@
   import { loadNotices } from "$lib/notice.svelte";
   import { loadZoom, zoomed } from "$lib/zoom.svelte";
   import { loadStartedFolds } from "$lib/startedFolds.svelte";
-  import { loadElsewhereFolds } from "$lib/elsewhereFolds.svelte";
   import { loadEarlier } from "$lib/earlier.svelte";
   import { handle as handleDrag } from "$lib/drops.svelte";
   import { stash } from "$lib/exits";
@@ -158,6 +157,8 @@
   } from "$lib/sessions.svelte";
   import { attention, badge, followFocus, tabFocused, windowFocused } from "$lib/attention.svelte";
   import { askForSession, followLimits, lookAtWork } from "$lib/limitsPoll";
+  import { followEmptyStops } from "$lib/draftTransfer.svelte";
+  import { followMachineLists } from "$lib/machineLists.svelte";
   import { followSessionsHere } from "$lib/elsewhere.svelte";
   import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
   import { followContinuing } from "$lib/continuing.svelte";
@@ -238,7 +239,6 @@
   loadZoom();
   loadEditorSize();
   loadStartedFolds();
-  loadElsewhereFolds();
   loadEarlier();
 
   // What is on screen, on record for the agent's tools and for the core
@@ -465,6 +465,7 @@
     offs.push(followFocus());
     offs.push(followLimits());
     offs.push(followSessionsHere(heldRowOf));
+    offs.push(followMachineLists(), followEmptyStops());
     // Another device that read a session here marks it read here too, and
     // a session of another machine read here is marked read there.
     const reads = followReadMarks();

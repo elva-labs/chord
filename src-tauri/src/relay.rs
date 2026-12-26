@@ -53,6 +53,7 @@ const UPDATE_WAIT: Duration = Duration::from_secs(300);
 
 /// The desktop's client of the relay, started the first time it is needed.
 pub struct Relay {
+    pub lists: Arc<chord_core::relay_client::watch::Lists>,
     client: Arc<OnceLock<RelayClient>>,
     /// The name each machine id was last listed with, for what is said of
     /// a machine before the window has a name for it.
@@ -78,6 +79,7 @@ impl Relay {
             .map(HostingSettings::read)
             .unwrap_or_default();
         Relay {
+            lists: Arc::default(),
             client: Arc::default(),
             names: Mutex::default(),
             served,
@@ -115,6 +117,8 @@ impl Relay {
             .served
             .core
             .collect_mail(sign_in.clone(), move || lock(&settings).open);
+        let lists = self.lists.clone();
+        let window = app.clone();
         let client = RelayClient::start(
             Arc::new(ClientAccount::telling(
                 sign_in,
@@ -124,6 +128,7 @@ impl Relay {
             map_path(&chord_core::home::dir(&home)),
             removals_path(&chord_core::home::dir(&home)),
             Arc::new(move || {
+                lists.changed();
                 if let Some(client) = started.get() {
                     let attached = client.attached();
                     lock(&keep_awake).attached(!attached.is_empty());
@@ -139,6 +144,17 @@ impl Relay {
             kept_this = true;
             client
         });
+        if kept_this {
+            let path = chord_core::home::dir(&home).join("remote/held-lists.json");
+            self.lists.start(
+                self.served.core.clone(),
+                client.clone(),
+                path,
+                move |change| {
+                    let _ = window.emit_to("main", "machine_lists_changed", change);
+                },
+            );
+        }
         if kept_this && lock(&self.settings).open {
             client.host(Some(self.hosting()));
         }
@@ -255,6 +271,7 @@ impl Relay {
     /// The app is quitting: each machine attached is told, the client
     /// stops, and the machine is let sleep.
     pub fn quit(&self) {
+        self.lists.quit();
         if let Some(client) = self.client.get() {
             client.quit(QUIT_TELL);
         }

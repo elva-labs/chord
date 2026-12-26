@@ -1,5 +1,6 @@
 /** Whether another machine can be opened from here, by what the relay says
     of it. It knows nothing of the sessions, whose modules import it. */
+import { machineLists } from "$lib/machineLists.svelte";
 import type { ElsewhereSession, RelayMachine, RelayStanding } from "$lib/core";
 import { apart, atStart, lastSeenLine, relay } from "$lib/relay.svelte";
 
@@ -74,5 +75,8 @@ export function openOnFor(
 
 /** Whether to open `one` on its machine now. */
 export function openOnOf(one: ElsewhereSession, now = Date.now()): OpenOn | null {
+  const machine = machineLists.machines.find(m => m.machine === one.machineId);
+  if (machine?.state === "online" && !relay.machines.some(m => m.machine === one.machineId))
+    return { kind: "open", device: machine.device, name: apart(machine.name ?? "another machine") };
   return openOnFor(one, relay.standing, relay.machines, now);
 }

@@ -15,7 +15,7 @@
 //! keys is shared with the records handed out, and zeroized when the last of
 //! them is dropped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use super::account::Account;
@@ -27,6 +27,8 @@ type Watch = Box<dyn Fn(&Account) + Send + Sync>;
 #[derive(Default)]
 pub(super) struct BuiltKeys {
     pub(super) watch: std::sync::OnceLock<Watch>,
+    pub(super) session_changed: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    pub(super) without_tokens: Mutex<HashSet<Id>>,
     kept: Mutex<HashMap<Id, Vec<DeviceKeys>>>,
 }
 
@@ -55,6 +57,24 @@ impl BuiltKeys {
     /// Keeps the device keys of `account` as saved, in place of those kept
     /// for it before.
     pub(super) fn keep(&self, account: &Account) {
+        // A refusal can reach any account caller before the sync runner
+        // next reads the record. A failed network call changes no tokens.
+        let changed = {
+            let mut absent = self
+                .without_tokens
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if account.tokens().is_none() {
+                absent.insert(*account.id())
+            } else {
+                absent.remove(account.id())
+            }
+        };
+        if changed {
+            if let Some(wake) = self.session_changed.get() {
+                wake();
+            }
+        }
         if let Some(watch) = self.watch.get() {
             watch(account)
         }

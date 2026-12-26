@@ -78,6 +78,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
     let ours = [PROTOCOL_OLDEST, PROTOCOL];
     let mut can = vec![
         chord_link::protocol::FRAME_REPAIR,
+        chord_link::protocol::WATCH_HELD,
         chord_link::protocol::CREATE_PROJECT,
         HISTORY_BY_ACCOUNT,
         HISTORY_PARTS,
@@ -1745,6 +1746,9 @@ fn run(
                 not(target_env = "musl")
             ))]
             {
+                if params["sessionTransfer"] != true {
+                    return Err("The other machine needs a newer Chord.".into());
+                }
                 return value(core.session_hold(&parse(params)?)?);
             }
             #[allow(unreachable_code)]
@@ -1768,12 +1772,20 @@ fn run(
                 not(target_env = "musl")
             ))]
             {
+                if params["sessionTransfer"] != true {
+                    return Err("The other machine needs a newer Chord.".into());
+                }
                 return value(core.session_take_in(&parse(params)?)?);
             }
             #[allow(unreachable_code)]
             Err("This machine takes no sessions in.".into())
         }
         "sessions_held" => {
+            if params["watchHeld"] == true {
+                core.tell_sessions_held();
+                let rows = core.sessions_held();
+                return Ok(json!({"rows":core.phone_rows(&rows),"projects":core.projects_held()}));
+            }
             let rows = core.sessions_held();
             let rows = if params["phoneList"] == true {
                 let rows = core.phone_rows(&rows);

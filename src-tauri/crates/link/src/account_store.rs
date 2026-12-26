@@ -225,6 +225,22 @@ struct Held<'a> {
 }
 
 impl AccountStore {
+    /// Wake a reader when a record gains or loses its session. The
+    /// callback runs under the store lock and must only signal.
+    pub fn on_session_change(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.shared.built.session_changed.set(Box::new(wake));
+    }
+
+    /// The last successful read or write found no tokens.
+    pub fn without_tokens(&self, id: &Id) -> bool {
+        self.shared
+            .built
+            .without_tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(id)
+    }
+
     /// Observes the epoch keys actually read or saved by this store. The
     /// observer runs under the store lock and must never call back into it.
     pub fn watch_epochs(

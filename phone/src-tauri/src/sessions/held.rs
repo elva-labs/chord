@@ -18,6 +18,8 @@ pub const SESSIONS_HELD: &str = "sessions_held";
 pub enum Waits {
     Question,
     Permission,
+    #[serde(other)]
+    Unknown,
 }
 
 /// One session a machine holds.
@@ -148,6 +150,14 @@ mod tests {
             "waitsFor": "Wants to run cargo test",
             "effort": null, "profile": null, "readsOnly": null,
         })
+    }
+
+    #[test]
+    fn an_unfamiliar_request_keeps_the_session_in_the_list() {
+        let mut pending = row("t-1", "Check it");
+        pending["waits"] = json!("future");
+        let rows = answered(&json!({"rows": [pending]}));
+        assert_eq!(rows[0].waits, Some(Waits::Unknown));
     }
 
     #[test]

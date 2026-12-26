@@ -37,9 +37,9 @@ it("renews again after a renewal is lost", async () => {
   expect(hold).toHaveBeenCalledTimes(4);
 });
 
-it("polls while the source uploads, over a lost answer", async () => {
+it.each(["waiting", "uploading"])("keeps polling after a lost answer while %s", async (state) => {
   install();
-  hold.mockResolvedValueOnce({ state: "uploading" });
+  hold.mockResolvedValueOnce({ state });
   hold.mockRejectedValueOnce(new Error("lost"));
   hold.mockResolvedValue({ state: "held" });
   expect(await holdSource(one, () => false)).toBe(hold.mock.calls[0][1].claim);

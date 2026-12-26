@@ -34,13 +34,13 @@ terminal wakes it; it is read again as it leaves Inactive.
 
 The pane's title row carries two small buttons at its end: the order the
 projects are listed in, and a menu with Open project, New project,
-Project on another machine and Settings. The [project commands](#opening-and-creating-projects)
-are also in the command palette.
+Clone a repository and Settings. The command palette also offers
+Open project and New project.
 Under it sits a field, `Go to a session or project` with the shortcut of go to (in the
 terminal look the words take the shortcut's room), which opens
 [go to](../focus-model.md#the-palettes), and beside it a button in the accent
-that opens the palette's New session, which asks for the project first when
-more than one is open. With no project open, the list is empty and the
+that opens the palette's New session. With one computer and several
+projects open, it asks for the project first. With no project open, the list is empty and the
 agent pane also offers Open project.
 
 Each project starts with a header: its name, the account it runs under as a
@@ -62,6 +62,43 @@ stays, the list keeps its order, and the project comes forward with the new
 session once it starts, which is when it counts as used. None of the
 project's other sessions is put on screen on the way, so none of them
 starts. Backing out of the palette leaves everything as it was.
+
+### Choosing a computer
+
+With another computer in your account, a new conversation in Chord has
+a machine menu beside its title until the first message, even after a
+restart. Chats, workflows, team leads and sessions another agent starts
+have no such menu.
+
+Pick a computer to start there instead. The tag shows your choice and
+the keyboard returns to the composer. You can keep writing. Send or
+Enter holds the message until the agent is ready on that computer.
+Cancel or a failed start leaves the draft unsent on the first computer.
+When the change succeeds, the list follows the conversation. Chord stops
+the empty run it leaves behind, trying again when an unreachable computer
+comes back, even after a restart.
+
+The draft keeps its pictures, mentions and project files. The composer
+names files from outside the project that stay behind. The new session
+keeps the agent, account, model, effort, mode and Reads only. A line
+explains any fallback. A missing account you chose explicitly, a wider
+permission mode or a missing Reads only restriction stops the change.
+
+Chord matches projects by git remote and folder within the repository.
+Among several matches it prefers active projects, then the most recently
+used one. The menu names the folder. When the project is missing,
+the menu says which repository Chord will clone first. A server can
+start a session where it can open or clone the project. Only a desktop
+can [take a moving session](#moving-a-session-here).
+
+Chord uses the last clone location it knows on that computer, or its home
+folder. It opens a matching checkout already there. A different folder
+of the same name, a host key to check or missing access opens the
+[clone dialog](#clone-a-repository). Finish there to go on. Progress and
+Cancel appear above the composer. Sessions waiting for the same clone
+share it. Closing or cancelling the last one stops the clone.
+
+### Closing a session
 
 A row's own button takes the place of its time while the pointer is on the
 row, so it never covers a word of the name. On a session's row it is ×,
@@ -150,8 +187,7 @@ leaves the folds inside it alone. New activity updates the dot without
 opening the project. Going to a session from a notification, go to or
 <kbd>Cmd</kbd><kbd>.</kbd> opens the project and the session that started
 it where needed. Forking opens the project containing the fork. Switching
-to a session hosted on another machine reveals the project and the group
-where its card stands. [Inactive](#active-and-inactive) follows its own rules.
+to a session hosted on another machine reveals its project in All or on its machine. [Inactive](#active-and-inactive) follows its own rules.
 
 ## Opening and creating projects
 
@@ -160,8 +196,10 @@ for this computer with the keyboard in Name. In shows the parent folder of
 the open project last used on this computer, or the home folder when there
 is none. Change… opens the system's folder picker there.
 
-Project on another machine lists the [machines in the account](../remote.md#opening-a-project-there).
-Pick one, then choose Open a folder, New project or Clone a repository.
+Pick a [machine](#sessions-on-other-machines) under the search field to
+open a folder, make a project or clone a repository there. The pane's
+menu opens the [project dialog](../remote.md#opening-a-project-there)
+on that computer with the action already chosen.
 Open a folder starts
 at that machine's home. The arrows move between folders and Return goes
 into one. Open this folder opens the folder shown above the list.
@@ -492,11 +530,9 @@ in its terminal, and while its agent works a turn, which a working row shows
 as `now`; for a terminal session its hooks report the same. Bringing a
 session back, its run coming up or going down, reopening the window, a
 window taking up a run already going and moving the row change neither the
-time nor the dot, and both come back unchanged after a quit. A session
-that runs on another machine, in a project there or started there by
-another session, has a small laptop after its name in the row's faint ink,
-and the laptop's hover names the machine; the name is cut short before the
-laptop, which keeps its place, and the dot is unchanged. A session on this
+time nor the dot, and both come back unchanged after a quit. In All, a tag names the machine a remote session runs on. A child
+started on another machine has a laptop icon after its name. Hovering over
+the icon shows the machine name. A session on this
 machine has no mark. A session
 the agent has left a line for, or one that started others, takes a second
 line: the agent's line, in the accent while it asks for a permission, or
@@ -3535,32 +3571,67 @@ reached or the Sessions switch is off. Until it is removed it counts toward
 Sessions storage, which the account's storage limit and retention setting
 bound.
 
+## Sessions on other machines
+
+With another computer in the account, a row under the search field lists
+All, this computer and each other computer. A window starts on this
+computer and remembers its choice across restarts. Choosing a computer
+changes the list and leaves the conversation on screen. Signing out or
+losing the chosen computer returns the list to this one. While Chord
+checks the account, it shows this computer and keeps the saved choice.
+
+A number counts sessions asking or unread, once each. Reading on any
+device updates the count. The button at the end counts computers that
+did not fit, with their requests counted together. Pick one from its
+menu to put it in the last place in the row. At the narrowest widths
+one button opens the whole list and counts requests on the other
+computers. Each button keeps space for its number so a new request
+leaves the buttons in place.
+
+Each computer [reports its projects and sessions](../remote.md#watching-another-computer)
+even when the project has no Git remote, is closed here or has sync off.
+Chats stay on their computer. Sessions started by another hang under it.
+With the starter missing, a session still working or waiting stays in
+reach. Earlier, Inactive and collapsed projects open separately in each
+list. Projects opened here through the relay appear under their computer,
+including sessions and terminals started from here. A project on a
+computer that leaves the account stays under this computer and All,
+with a line explaining why. Selecting the name of a project that is
+not open here folds or unfolds it and leaves the conversation in place.
+
+All groups checkouts with the same Git remote and subfolder. A folder
+without a Git identity stands on its own computer's path. Tags on the
+rows name the other computers. A session moved away keeps its tagged row
+on this computer too. Go to and a search in the command palette find
+sessions across computers.
+
+For a remote project, the latest session activity and the last use in
+this window determine its place when sorting by last use. The + beside
+search asks which project to use when the chosen computer has several.
+With All chosen, the + and the pane's project commands use this computer.
+
+An asleep or offline computer shows its last list dimmed and when it was
+last seen. A live session already attached here can still come to the front.
+During a reconnect the list stays in place for three seconds before it
+dims and shows Connecting. Picking a session waits for the connection.
+The row says Opening until it opens or Chord explains why it cannot.
+Pressing elsewhere cancels the wait.
+
 ### Moving a session here
 
-On other machines lists the main sessions of a project switched on for
-sync. A session another started stays off the list even when its starter
-is in another project, has continued on another machine or is gone.
-A session started by an agent outside Chord appears while it runs.
-
-For older account records without a starter, the machine that ran the
-session checks its [usage log](#usage-log) and the starts its desktop
-remembers. It adds a known starter to the record. A session with no
-record of a start by another session still appears as a main session.
-
-The list belongs to the machine running the window. Opening a project
-through the relay leaves that list in place. The fold
-stands open by itself while one of those sessions runs on its machine,
-has work not pushed or is moving here. Once you open or close it, that
-project's fold stays as you left it, after a restart too.
+Moving a main session needs both desktops awake and reachable, with
+Sessions on in the account. The project can have sync off. Chord
+[opens or clones the project](#choosing-a-computer) before holding the
+session. Without a shared git remote the session stays where it is.
 
 A session is on one machine at a time. A tag beside its name says which
 when it is not this one. Selecting the session [opens it on its
 machine](#opening-a-session-on-its-machine), and its row stays where it is
-while it is open. Move here moves it to this machine. It is in the menu of
-the tag in the conversation's header and in the row's menu. The row's menu
-of a session open live also has Mark as unread, Close here, which closes it
-on this machine and leaves it running there, and Stop on its machine, named
-as in “Stop on Studio”, which ends its run there. While the session is
+while it is open. The row's menu can mark a session read or unread on its
+machine. Where a move is available, Move here appears in that menu and
+in the menu of the tag in the conversation's header. For an open session,
+Close here leaves it running there. Stop on its machine, named as in
+“Stop on Studio”, ends its run there. While the session is
 moving here, the menu has no Stop, since the move ends the run itself.
 
 Sessions of Claude Code, Codex and Antigravity CLI can move. For any other
@@ -3608,9 +3679,7 @@ missing here:
 - its account is not on this machine. Sign in opens the agent accounts,
   and a second button uses another account of yours for that agent, when
   there is one;
-- placing the conversation replaces an older copy the agent has here;
-- the machine was cut off mid-turn or has newer work it could not send, so
-  the session would go on from an older copy.
+- placing the conversation replaces an older copy the agent has here.
 
 Once a missing agent or account is there, the move goes on by itself. The
 other machine is let go while a question stands, so the session can still
@@ -3626,8 +3695,8 @@ here no longer finds. Codex will not delete its copy while another
 conversation forks from it, and the move then stops with nothing changed.
 
 A move also stops, with the reason on the line, when the agent says a
-conversation of that version cannot be placed here, when the conversation
-has not reached the account and its machine cannot be reached, when the
+conversation of that version cannot be placed here, when its machine
+cannot be reached, when the
 project is not open here, when there is no commit to go on from, and when
 what Chord keeps of earlier moves cannot be read. Differences that lose
 nothing, such as another system or another version of the agent, are not
@@ -3732,8 +3801,8 @@ row gives its place to it. Each arrival gives a session its row once: one cut
 off before its row was saved gets it at the next start, and one you close
 stays closed until the session comes here again.
 
-A move that waits for the account has its row in its own project, under On
-other machines, while that project is open and in use, or else in the
+A move that waits for the account has its row in its own project
+while that project is open and in use, or else in the
 project in use its checkout lies in. Any other, one whose project is not
 open or is folded under Inactive, or whose saved record names none, has its
 row in a fold named Waits on you, with how many, as in `Waits on you · 1`.
@@ -3749,14 +3818,14 @@ to that project.
 
 Move to in the menu of a session's row lists your other machines and sends
 the session to the one you pick. It is there for a session of this machine
-that you started yourself and that has a conversation to go on with, in a
-project whose sessions sync, once your account has another machine. A
+that you started yourself and that has a conversation to go on with,
+once your account has another machine. A
 session in a terminal can be sent as well.
 
 A machine that can take the session is listed first when the menu opens,
 and the order stays while it is open. One that cannot is grey, with the reason under its name, such as since when it is asleep or
 offline, that it is not open to your other machines, that it is a server or
-needs a newer Chord, or that the agent or the project is not there. Chord
+needs a newer Chord, or that the agent is not there. Chord
 asks each machine that is online each time the menu opens. One that turns
 out unable goes grey in its place, and the keyboard stays on the machine it
 was on. One that has not answered can still be picked, and the line says
@@ -3814,12 +3883,11 @@ session is, not what this machine last read of it, and until the account
 answers the line goes on saying that it moves. A session
 that did come back goes on here. For one that did not, as when the other
 machine cannot be reached, the line says that it is still there. Move here
-then goes on from the copy in the account.
+can bring it back once the other computer is reachable.
 
 ### Holding a session for a move
 
-When both desktops support a hold and can reach each other, the machine a
-session is on stops it before the other takes it. The desktop taking the
+The machine a session is on stops it before the other takes it. The desktop taking the
 session asks for that, and a desktop [sending
 one](#moving-a-session-to-another-machine) does it itself, for the machine
 the session goes to. You can leave
@@ -3827,24 +3895,46 @@ the turn to finish, choose Move now to interrupt it or Cancel. The move
 also waits for running sessions this one started. A question or permission
 ends the wait. Chord saves the request and ends the process without
 answering it. A message the agent has been given and has not started on
-counts as a running turn. A session that does not sync is not stopped.
+counts as a running turn.
+
+The source checks the home when the move starts and again when the
+session is ready to stop. While waiting it retries lost replies under
+the same claim. Cancelling during the wait creates no session record.
 
 The source records the session, the destination, the claim and queued
 messages on disk, those of an earlier move that were not sent yet
 included. Messages from a phone that wait for the session's next run [go
 along](../integrated.md#when-the-session-moves) among them. A held session takes no messages and cannot start again,
 including after a restart or from a phone. A record of a hold that cannot
-be read holds back its own session and no other. Once the process has
-ended, the source uploads the conversation, requests, queue and work while
-the destination waits, and holds up no other session meanwhile. An upload
-that fails releases the session. The source gives the destination the
-exact versions it published, and that claim is good for no other copy and
-no other destination. A machine that continues the session without asking
-the source takes the place of the offer and brings its queue and requests
-along. The destination records where it placed the session before it asks
-the account to make it the home. Only the new home can resume the placed
-session. A request or queue too large to fit in the account record stops
-the move.
+be read holds back its own session and no other.
+
+The source saves fresh stream IDs on disk before uploading the encrypted
+conversation and work. Once both are ready, the source offers the exact
+versions to the destination with the pending requests, queue and details
+needed to place the session. A request or queue too large for the account
+record stops the move. Only the named destination can use the offer. It
+writes the conversation, work and a record of the placement and offer to
+disk before asking the account to make it the home. Only the new home can
+resume the placed session.
+
+The claim or its withdrawal clears the offer. Once the source reads the
+new home or confirms the withdrawal, it records both streams for deletion
+before releasing the hold. It retries interrupted deletions after a
+restart or reconnection, even with Sessions off. At sign-out Chord tries
+for up to two seconds, then leaves unfinished deletions listed for the
+next sign-in to that account. A failed upload, Cancel and Take back use the
+same cleanup. Undo uses the original files and requests kept on the
+source. It needs no copy in the account.
+
+For a project with sync off, the account keeps the session token, project
+identifier, home, machine identifiers, move time and recent claim IDs.
+When the destination can report what it took, it includes the commit,
+working tree and staged tree IDs and the snapshot time. These let the
+source recognise work that went along without keeping a branch for it.
+Machine names come from the account's device list. The session record
+keeps no title, notes, messages, requests or work. A project switched on
+for sync keeps its [regular copies](#conversations-in-the-account)
+separately.
 
 Take back on the source cancels a hold. Cancel and Take back each write
 to the same version of the account record as the claim. Only one write
@@ -3874,8 +3964,7 @@ back.
 
 The destination may lose the answer to its claim. It then keeps the
 placed session and its work until it can read the home. While Sessions is
-off there, or the project does not sync and the home is still the source,
-the move goes on waiting. A claim that did reach the account counts, also
+off there, the move goes on waiting. A claim that did reach the account counts, also
 after the destination signed out and in again. The record stays in the
 account until the claim is answered, even when the project stops syncing.
 
@@ -3894,19 +3983,13 @@ any pending question or permission open. A message that cannot be sent is
 kept for the start after, with a notice in the conversation, and the
 messages behind it are sent.
 
-An older source has no hold. An idle session can move from it. For a
-running or waiting turn Chord asks the source to stop the run and checks
-that it ended. A failure to confirm the stop blocks the move. An older
-source can start another turn before it learns of the move.
-
-A machine asleep or out of reach cannot be held. Continuing from the
-account uses the last uploaded copy, and the line says from when. The old machine may still run the
-session until its next sync, even while the new machine runs it. See
-[what happens to later work](#after-a-session-goes-on-on-another-machine).
+A desktop without support for this transfer needs a newer Chord.
+The move stops before the session is interrupted. A sleeping machine's
+last copy can be read but cannot be used to claim its session.
 
 ### Opening a session on its machine
 
-A click or Enter on a session under On other machines opens its live
+A click or Enter on a session on another computer opens its live
 conversation on the machine that holds it. After 300 milliseconds the
 conversation's place shows a line such as “Opening on Studio…” with
 Cancel. Chord runs no checks for moving it here. Finding the machine,
@@ -3918,13 +4001,13 @@ switch. A project can finish opening in the background. Once Chord has
 asked the other machine to resume a session, that session still starts
 there even if you cancel here.
 
-When the machine cannot be opened, the session shows [the last copy in
-your account](#reading-the-last-copy) until it can. The session opens live
+When the machine cannot be opened and the session syncs, Chord shows
+[the last copy in your account](#reading-the-last-copy) until it can. The session opens live
 by itself once its machine is back.
 
 Chord finds the session by its token among [the sessions the
 machine holds](../remote.md#the-sessions-a-machine-holds) and opens the
-project it names, without adding that project to the sessions pane. An
+project it names on that computer. An
 integrated session opens with focus in its composer.
 A session running in a terminal opens that same terminal here.
 
@@ -3944,12 +4027,11 @@ When opening fails, the line says why. A machine too
 old to list the sessions it holds needs an update before Chord can open
 one here.
 
-While it is open, the session keeps its row under On other machines, which
-stands for it.
+The open row is highlighted on its computer and in All.
 
 #### Reading the last copy
 
-A session whose machine cannot be opened shows its conversation as the
+A synced session whose machine cannot be opened shows its conversation as the
 account last received it, read only. The composer is off. Reading the copy
 does not move the session, stop it on its machine or change anything in
 the account. The copy is decrypted into a private temporary folder, which
@@ -3970,9 +4052,8 @@ the copy on screen is, with the day when that is not today:
   there after the copy stays there.
 - Opening it failed.
 
-Move here on the line continues the session from the newest copy in the
-account. When the machine was in a turn or has newer work and the line does
-not say so, Move here asks first.
+Move here asks the machine for a fresh transfer. While it cannot be
+reached, the line says that it must be awake and reachable.
 
 When a newer copy reaches the account, it replaces the one shown. What you
 unfolded stays unfolded, and the keyboard and the place you were reading
@@ -4016,8 +4097,11 @@ notes to start from.
 
 ### After a session goes on on another machine
 
-When a session of this machine is continued on another, this machine sees
-it at its next sync or on waking, and acts once for that move, even across
+The source reads the new home and marks its row with the other machine's
+name. Its checkout stays on disk. A later move to a third machine updates
+the tag. Chord compares the checkout with what the destination took.
+When the destination cannot say, Chord treats local changes and unpushed
+commits as work to keep. It acts once for that move, even across
 a restart:
 
 - a turn still running here finishes; nothing stops it;

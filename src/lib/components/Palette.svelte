@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MachineTag from "./MachineTag.svelte";
   import { tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import type { Action } from "$lib/keymap";
@@ -358,7 +359,7 @@
                 if ((e.movementX !== 0 || e.movementY !== 0) && pickable(item)) chosen = item.id;
               }}
               data-testid="palette-row"
-              data-kind={item.kind}
+              data-kind={item.kind === "listed" ? "session" : item.kind}
             >
               {#if item.kind === "session"}
                 <span
@@ -370,6 +371,8 @@
                   class:permission={item.session.needs === "permission"}
                   data-testid="palette-dot"
                 ></span>
+              {:else if item.kind === "listed"}
+                <span class="dot" class:unread={item.waiting}></span>
               {:else if item.kind === "past"}
                 <span class="dot" data-testid="palette-dot"></span>
               {:else if item.kind === "project" || (item.kind === "choice" && item.step.kind === "project")}
@@ -396,7 +399,8 @@
               {:else if item.kind === "as"}
                 <span class="detail" data-testid="palette-detail">{item.detail}</span>
                 <span class="end" data-testid="palette-end">{item.end}</span>
-              {:else if item.kind === "session"}
+              {:else if item.kind === "session" || item.kind === "listed"}
+                {#if item.machine}<MachineTag name={item.machine} testid="palette-machine" />{/if}
                 <span class="detail" data-testid="palette-detail">{item.project}</span>
                 <span class="end" data-testid="palette-end">{item.when}</span>
               {:else if item.kind === "past"}
@@ -713,6 +717,7 @@
     white-space: nowrap;
   }
 
+  [data-kind="session"] :global(.machine-tag) { max-width: 25%; overflow: hidden; text-overflow: ellipsis; }
   .detail {
     flex: 1;
     min-width: 0;

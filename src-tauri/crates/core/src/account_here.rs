@@ -1018,6 +1018,13 @@ impl AccountHere {
         self.inner.overview()
     }
 
+    pub fn signed_in_id(&self) -> Option<Id> {
+        let slot = self.inner.slot();
+        let seen = slot.seen.as_ref()?;
+        let store = &self.inner.wiring.get()?.store;
+        (seen.tokens && !store.without_tokens(&seen.account)).then_some(seen.account)
+    }
+
     /// Where the machine stands with the account, as last read from the
     /// keychain. Asks nothing of the network.
     pub fn standing(&self) -> Standing {
@@ -1763,6 +1770,7 @@ impl Inner {
         // A move that cannot be taken back now is once this machine is
         // signed in to the account again.
         let moves = self.settle_moves();
+        self.delete_before_sign_out();
         let runner = {
             let mut slot = self.slot();
             slot.set_engine(None);

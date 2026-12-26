@@ -146,6 +146,9 @@ export interface Session {
   /** Another window or device started this run on a remote machine. Closing
       this row leaves it running there. */
   following?: boolean;
+  /** Opened from a host list. A resumed conversation may start a fresh
+      run here while its list row remains on the host. */
+  fromMachineList?: boolean;
   ptyId: string | null;
   status: SessionStatus;
   /** The Claude Code session id. Known from the start when resuming, and from
