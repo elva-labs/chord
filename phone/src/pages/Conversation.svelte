@@ -99,7 +99,8 @@
     "claude-code": { agent: "Claude", product: "Claude Code" },
     codex: { agent: "Codex", product: "Codex" },
   };
-  const harness = $derived(session?.harness == null ? null : (HARNESSES[session.harness] ?? { agent: session.harness, product: session.harness }));
+  const harnessId = $derived(session?.harness ?? notice?.harness);
+  const harness = $derived(harnessId == null ? null : (HARNESSES[harnessId] ?? { agent: harnessId, product: harnessId }));
   const agent = $derived(harness?.agent ?? "the agent");
 
   let menu = $state(false);

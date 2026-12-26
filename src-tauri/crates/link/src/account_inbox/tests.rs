@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     account_api::fake::{clock::FakeClock, machine::id, BASE},
-    account_crypto::envelope::seal_notification,
     account_phone::tests::rotate,
     account_records::tests::Bench,
 };
@@ -39,11 +38,15 @@ fn event_with(b: &Bench, n: u8, change: impl FnOnce(&mut NotificationContent)) -
         expires: now + 3600,
     };
     change(&mut content);
-    let sealed = seal_notification(
+    let sealed = crate::account_crypto::envelope::seal_named(
         b.desk.world.record().epoch_keys().unwrap(),
         &id(1),
         &id(n),
-        &content,
+        &crate::account_crypto::envelope::NamedNotification {
+            body: content,
+            project_name: Some("private".into()),
+            harness: Some("codex".into()),
+        },
     )
     .unwrap();
     let event = Notification {
@@ -619,14 +622,20 @@ fn a_notice_of_a_message_follows_the_choices_of_its_machine_and_project() {
         ),
         (json!({"on":true,"machines":[host]}), "muted", false),
         (off(&project), "muted", false),
-        (off(&other), "muted", false),
-        // Its project may be the one that is off.
-        (off(&other), "deleted", false),
+        (off(&other), "muted", true),
+        (off(&other), "deleted", true),
+        (off(&b.ids().id("project", "old")), "muted", true),
         (json!({"on":true}), "deleted", true),
         (json!({"on":false}), "muted", false),
     ] {
         choices(&b, fields.clone());
-        let says = Sessions::read(&b.client).unwrap().of(&id(2), token);
+        let row = json!({"project":"/private","projectName":"private","harness":"codex"});
+        let says = Sessions::read(&b.client)
+            .unwrap()
+            .of(&id(2), (token == "muted").then_some(&row));
+        if told && token == "muted" {
+            assert_eq!(says.as_ref().unwrap()["project"], "private");
+        }
         assert_eq!(says.is_some(), told, "{fields} {token}");
     }
 }
@@ -644,8 +653,8 @@ fn the_devices_are_read_once_for_all_notices() {
     };
     let before = listed();
     let sessions = Sessions::read(&b.client).unwrap();
-    for token in ["one", "two", "three"] {
-        assert!(sessions.of(&id(2), token).is_some());
+    for _token in ["one", "two", "three"] {
+        assert!(sessions.of(&id(2), None).is_some());
     }
     assert_eq!(listed(), before + 1);
 }
@@ -776,4 +785,24 @@ fn apple_retry_keeps_known_mutes_and_the_visible_request_silent() {
     assert!(delivery.show.is_none());
     choices(&b, json!({"on":true,"question":false}));
     assert!(apple_delivery(&b.client, Some(e.id), false).show.is_none());
+}
+
+#[test]
+fn sealed_names_reach_both_notice_and_destination() {
+    let b = ready();
+    let e = event(&b, 8);
+    let out = receive(&b.client, Some(e.id));
+    for one in [out.details.unwrap(), out.destination.unwrap()] {
+        assert_eq!(one["project"], "private");
+        assert_eq!(one["harness"], "codex");
+    }
+    let old = b.ids().id("project", "old");
+    choices(
+        &b,
+        json!({"on":true,"projects":{(id(2).to_string()):[old]}}),
+    );
+    assert_eq!(
+        settings(&b.client, None).unwrap()["choices"]["projects"],
+        json!({})
+    );
 }

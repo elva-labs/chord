@@ -1393,8 +1393,7 @@ computer may have, or one whose conversation is in front. Seeing in the
 conversation that it was not sent takes the notification away, and so does
 putting its words back or removing it. When Android ends Chord at that very
 moment, the notification can stay for its 7 days. A message to a machine or project that
-is switched off is told of only in its conversation. When the notice carries no project, that holds as soon as any project
-of the machine is switched off. Android's channel Messages not sent turns off
+is switched off is told of only in its conversation. Android's channel Messages not sent turns off
 these alone.
 
 Where a session moved, the phone decides whether the message goes on as it
@@ -1421,6 +1420,12 @@ waiting for a person and each turn the person started or answered. It does
 so with or without a window. An automatic answer or a turn another session
 answers for needs no notification. A session started by an agent outside
 Chord receives notifications in its own conversation.
+
+With **Use this machine from my others** off for the account, this computer
+sends no phone notifications. With it on, every project can notify the
+phone unless muted, including projects without a remote. The computer
+checks the switch when it creates an event and again before sending it.
+Project and agent names travel inside the sealed notification.
 
 The host creates an event only when the account service offers notifications
 and a phone wants the event. Computer input

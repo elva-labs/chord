@@ -20,6 +20,7 @@ export type Destination = {
   name: string | null;
   title: string;
   project: string | null;
+  harness?: string | null;
 };
 export type Resolution = Destination | "expired" | "unavailable";
 

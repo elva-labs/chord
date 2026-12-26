@@ -63,7 +63,7 @@ impl Ids {
 
     /// A phone mutes folders per host. The path stays inside the paired devices.
     pub fn notification_project(&self, path: &str) -> String {
-        self.id("notification-folder", path)
+        format!("folder:{}", self.id("notification-folder", path))
     }
 
     /// The record id of the thing of `kind` called `name`, with `name` as

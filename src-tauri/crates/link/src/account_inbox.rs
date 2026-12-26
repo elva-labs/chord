@@ -95,7 +95,22 @@ pub struct Choices {
     permission: Option<bool>,
     finished: Option<bool>,
     machines: Vec<String>,
+    #[serde(deserialize_with = "folder_choices")]
     projects: BTreeMap<String, Vec<String>>,
+}
+
+pub fn folder_choices<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
+    let mut hosts = BTreeMap::<String, Vec<String>>::deserialize(d)?;
+    hosts.retain(|_, ids| {
+        ids.retain(|id| {
+            id.strip_prefix("folder:")
+                .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        });
+        !ids.is_empty()
+    });
+    Ok(hosts)
 }
 
 impl Choices {
@@ -107,13 +122,14 @@ impl Choices {
             && self.projects.values().all(Vec::is_empty)
             && ![self.question, self.permission, self.finished].contains(&Some(false))
     }
-    /// Whether the phone wants to hear that a message for a session of
-    /// `host` was not sent. There is no switch of its
-    /// own for these. A missing project may be one switched off.
-    fn takes_not_sent(&self, host: &Id) -> bool {
+    fn takes_not_sent(&self, host: &Id, project: Option<&String>) -> bool {
         let host = host.to_string();
-        let off = self.projects.get(&host).filter(|off| !off.is_empty());
-        self.on && !self.machines.contains(&host) && off.is_none()
+        self.on
+            && !self.machines.contains(&host)
+            && !self
+                .projects
+                .get(&host)
+                .is_some_and(|off| project.is_some_and(|id| off.contains(id)))
     }
     fn takes(&self, body: &NotificationContent) -> bool {
         let host = body.host.to_string();
@@ -375,10 +391,21 @@ impl Cache {
             event.sealed = event
                 .sealed
                 .filter(|s| s.as_slice().len() == NOTIFICATION_ENVELOPE_BYTES);
-            let body = event.sealed.as_ref().and_then(|s| {
-                open_notification(held.epoch_keys()?, &self.account, &id, &host, s.as_slice()).ok()
+            let named = event.sealed.as_ref().and_then(|s| {
+                crate::account_crypto::envelope::open_named(
+                    held.epoch_keys()?,
+                    &self.account,
+                    &id,
+                    &host,
+                    s.as_slice(),
+                )
+                .ok()
             });
             let now = client.phone_now();
+            let (body, project, harness) = match named {
+                Some(n) => (Some(n.body), n.project_name, n.harness),
+                None => (None, None, None),
+            };
             let not_sent = body
                 .as_ref()
                 .filter(|b| b.host == host && b.expires > now)
@@ -418,7 +445,7 @@ impl Cache {
                     });
                     out.details = Some(serde_json::json!({
                         "kind": b.kind, "title": b.title, "text": b.text.filter(|_|choices.text!=Some(false)),
-                        "name": name, "remaining": expires-now
+                        "project":project,"harness":harness,"name": name, "remaining": expires-now
                     }));
                     // The desktop can also show the request in its starter's
                     // dock. The phone answers it in the asking session.
@@ -428,7 +455,7 @@ impl Cache {
                     };
                     out.destination = Some(serde_json::json!({
                         "machine": host, "token": token,
-                        "request": b.request, "title": b.title, "name": name
+                        "project":project,"harness":harness,"request": b.request, "title": b.title, "name": name
                     }));
                 }
             }
@@ -633,11 +660,18 @@ impl Sessions {
     /// besides why it was not sent, or `None` where the phone's choices want
     /// no notice of it. It goes without the machine's name where the account
     /// does not tell that now.
-    pub fn of(&self, host: &Id, _token: &str) -> Option<serde_json::Value> {
-        if !self.choices.takes_not_sent(host) {
+    pub fn of(&self, host: &Id, row: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+        let project = row.and_then(|s| {
+            let ids = crate::account_sync::ids::Ids::new(self.held.epoch_keys()?, self.held.id())?;
+            Some(ids.notification_project(s["project"].as_str()?))
+        });
+        if !self.choices.takes_not_sent(host, project.as_ref()) {
             return None;
         }
         Some(serde_json::json!({
+            "project": row.map(|s| &s["projectName"]),
+            "harness": row.map(|s| &s["harness"]),
+            "title": row.map(|s| &s["title"]),
             "name": self.names.get_or_init(|| self.named().unwrap_or_default()).get(host),
         }))
     }

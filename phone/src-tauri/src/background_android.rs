@@ -277,11 +277,33 @@ impl World for Beside<'_, '_, '_> {
 
     fn says(&self, tells: &[Tell]) -> Vec<Says> {
         let sessions = Sessions::read(&self.account.client);
+        let listed = self
+            .account
+            .client
+            .account_snapshot()
+            .ok()
+            .and_then(|(held, _, _)| {
+                let words = crate::outgoing::Words::new(
+                    0,
+                    *held.id(),
+                    self.folder.to_path_buf(),
+                    Arc::clone(&self.chain),
+                );
+                crate::history_cache::listed(self.folder, *held.id(), &words.key(false).ok()??)
+            });
         let says = tells.iter().map(|tell| {
             let Ok(sessions) = &sessions else {
                 return Says::Later;
             };
-            let Some(mut says) = sessions.of(&tell.machine, &tell.token) else {
+            let Some(mut says) = sessions.of(
+                &tell.machine,
+                listed.as_ref().and_then(|list| {
+                    list[tell.machine.to_string()]
+                        .as_array()?
+                        .iter()
+                        .find(|s| s["token"] == tell.token)
+                }),
+            ) else {
                 return Says::Unwanted;
             };
             says["kind"] = "message".into();

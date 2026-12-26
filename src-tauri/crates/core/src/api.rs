@@ -2478,6 +2478,7 @@ impl Core {
                     starter,
                     session_id.as_deref(),
                     true,
+                    agent,
                 );
             }
             let mut window = output(pty_id);
@@ -3610,6 +3611,7 @@ impl Core {
         let (runs, gone) = (Arc::clone(&self.runs), Arc::clone(&self.runs));
         let questions = Arc::clone(&self.questions);
         let notifications = self.integrated.notifications.clone();
+        let harness = agent.to_owned();
         let (binding, unbinding) = (self.secrets.clone(), self.secrets.clone());
         let review_account = run.policy.and_then(|_| {
             let settings = self.settings.as_ref()?.load().settings;
@@ -3636,6 +3638,7 @@ impl Core {
                         starter.as_deref(),
                         started.session_id.as_deref(),
                         false,
+                        &harness,
                     );
                 }
                 runs.lock()
