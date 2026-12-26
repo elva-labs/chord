@@ -139,6 +139,8 @@ pub fn unknown_method(error: &str) -> bool {
 /// names in the `can` of its answer to a hello. This one says it takes a
 /// change of permission mode and a compaction from a phone.
 pub const PHONE_COMPOSER: &str = "phoneComposer";
+/// The host offers open projects and accepts a text-only start.
+pub const PHONE_START: &str = "phoneStart";
 
 pub const CREATE_PROJECT: &str = "createProject";
 pub const WATCH_HELD: &str = "watchHeld";
@@ -162,12 +164,12 @@ pub fn can(answer: &Value, what: &str) -> bool {
 }
 
 /// The methods a phone calls on a machine it follows: to list the
-/// sessions the machine holds and mark one read, start one that ended
+/// sessions the machine holds, start one in an open project and mark one read, start one that ended
 /// again from its conversation, read a conversation and the images in it,
 /// send to it, send a queued message now or take one back, change its
 /// settings, answer what it asks and stop its turn. The phone app keeps
-/// itself to these methods. The host checks computer-only requests
-/// independently. A machine that answers `sessions_held` with
+/// itself to these methods, and the host refuses a phone any other. A
+/// machine that answers `sessions_held` with
 /// [`NO_SUCH_METHOD`] runs a build from before it.
 pub const PHONE_METHODS: &[&str] = &[
     "hello",
@@ -180,6 +182,8 @@ pub const PHONE_METHODS: &[&str] = &[
     "sessions_held_open",
     "sessions_held_unread",
     "sessions_held_resume",
+    "phone_projects",
+    "phone_start",
     "integrated_snapshot",
     "integrated_history",
     "history_images",

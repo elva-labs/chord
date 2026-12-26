@@ -307,7 +307,10 @@ impl Served {
         });
         let first = requests.next()?;
         #[cfg(unix)]
-        if self.daemon && crate::daemon::own_request(&first.method) {
+        if self.daemon
+            && crate::daemon::own_request(&first.method)
+            && crate::caller::may_call(device, &first.method)
+        {
             // `chord-remote` asking about the daemon: not a client of the
             // hub, so it neither takes the first client's replay nor counts
             // as attached.
@@ -520,6 +523,11 @@ impl Served {
         device: Option<crate::caller::RelayDevice>,
         request: Request,
     ) {
+        if !crate::caller::may_call(device, &request.method) {
+            let error = format!("A phone cannot call {}.", request.method);
+            self.hub.answer(client, &Message::err(request.id, error));
+            return;
+        }
         let served = Arc::clone(self);
         std::thread::spawn(move || {
             #[cfg(unix)]

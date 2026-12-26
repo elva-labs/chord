@@ -8,9 +8,65 @@ arm64 phone running Android 11 or later. Pairing needs a screen lock
 using a PIN, password or pattern. There is no Play Store or iOS download.
 
 Pair the phone from the desktop's Add a phone code, using the camera or
-by typing the code. It lists and follows sessions on connected machines
+by typing the code. It starts, lists and follows sessions on connected machines
 and sends messages and images, answers questions and permissions, and
 stops a turn. Agents run on those machines.
+
+## Start a session
+
+Tap **+** above the sessions list. **New session** uses the computer
+selected in the list or, under **All machines**, the one with the most
+recent session activity. **On** lists the account's computers. An
+unavailable computer says why it cannot be chosen. A computer whose
+greeting lacks `phoneStart` needs an update.
+
+**Project** shows the projects open on that computer, most recently
+used first, including projects with no sessions. A server without a
+window also offers projects named by the sessions it holds or has
+saved, even after a restart with no desktop connected. The folder
+must still exist. Chats stay off the list.
+
+**Agent** offers installed conversation agents for that project. The
+computer leaves out agents it knows are signed out. When it cannot check
+sign-in, the phone says so and lets you choose the agent. The last one
+used there is selected when available. A single choice is already set.
+
+Write a message and tap **Start on** followed by the computer's name.
+The conversation opens with the message sent. A desktop window adds
+the row and keeps its selection. A server can run the session without a
+window. A refusal leaves the words in place and says why.
+
+The phone keeps the message, computer, project and agent together in
+its sealed drafts. Tap **+** to return to the draft, even after an app
+restart. When a choice is no longer available, the phone says so and
+waits for you to choose again. Signing out clears the draft.
+
+Before sending, the phone saves a start id with the draft. A failed
+save stops the request. After a lost reply the phone warns that the
+session may already be running. Retrying unchanged uses the saved id.
+Changing the message or a choice starts a separate session.
+
+The phone asks for choices with `phone_projects`. It sends `phone_start`
+over the live connection with a fresh id, project, agent and text.
+The computer checks the paired device, listed project, agent, sign-in and
+folder trust. Settle a trust question or a known missing sign-in on
+the computer first. The computer supplies the account, model, permission
+mode, effort and compaction setting. A desktop window shares the last
+Codex profile picked for the project. The computer uses it when the
+account still has it, leaving the model and effort to the profile.
+The phone cannot name another working folder, change
+the launch settings or attach pictures to the first message.
+
+Before launching the agent the computer records the phone, start id,
+session token and time on disk. It marks the record sent when it accepts
+the message. A retry returns the same token even after a restart.
+When only the reservation survived, the computer says it cannot confirm
+delivery and starts nothing. Check the session list before trying a
+different message.
+
+The computer keeps up to 4,096 records for 30 days. When full, it
+refuses new starts until a record expires. The phone stops retrying a
+saved start after 30 days.
 
 ## Try the demo
 
@@ -21,7 +77,8 @@ opens. Setting a lock ends that visit. After unlocking, a paired phone
 shows its own sessions and an unpaired phone shows the pairing screen.
 
 The demo runs offline on Android and iPhone. **Sample computer** has five
-sessions across two projects. Answer the question in **Add a dark theme**,
+sessions across two projects. Tap **+** to start another with a prepared
+reply. Answer the question in **Add a dark theme**,
 allow or refuse the request in **Update the packages**, or stop the work
 in **Make the start page faster**. Replies are prepared. No agent reads
 the messages. Words and attached images stay on the phone. The demo
@@ -1206,8 +1263,8 @@ support disable permission changes and compact.
 The phone can change a followed run's permission mode in addition to its
 model and effort. It can also request compaction of that run. It cannot
 supply another run's identity, compaction instructions, reading-only changes,
-or harness-specific settings through those requests. Existing restrictions
-on starting sessions, terminal access and reading files remain in effect.
+or harness-specific settings through those requests. [Starting a session](#start-a-session)
+uses a separate request. The phone has no terminal or file browser.
 
 File-backed transcript reads are reused for five seconds when the file's
 path, size, modification time and creation time agree. At most eight reads

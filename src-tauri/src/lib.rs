@@ -5075,6 +5075,8 @@ async fn plugin_enable(
 /// on without it. A host whose last project closed is told so too.
 #[tauri::command]
 async fn plugin_projects(
+    profiles: Option<std::collections::HashMap<String, std::collections::HashMap<String, String>>>,
+    picked: Option<std::collections::HashMap<String, Option<String>>>,
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     paths: Vec<String>,
@@ -5093,6 +5095,7 @@ async fn plugin_projects(
                 Route::Remote { host, rest } => elsewhere.entry(host).or_default().push(rest),
             }
         }
+        core.phone_picks(picked.unwrap_or_default(), profiles.unwrap_or_default());
         core.plugin_projects(here)?;
         for (host, paths) in elsewhere {
             // Saying which projects are open is news, not a request: a
@@ -5459,12 +5462,24 @@ fn remote_daemons(remotes: State<'_, Arc<Remotes>>) -> Vec<Value> {
 /// Every session and terminal a connected host runs, each with what its
 /// start said of it, for a window that shows what another computer
 /// started there. None for a host this app is not connected to, or whose
-/// daemon cannot say.
+/// daemon cannot say. With no host, only local phone starts need rows.
 #[tauri::command]
 async fn remote_running(
+    core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
-    host: String,
+    host: Option<String>,
 ) -> Result<Vec<Value>, String> {
+    let Some(host) = host else {
+        let core = Arc::clone(&core);
+        return blocking(move || {
+            Ok(core
+                .running()
+                .into_iter()
+                .filter(|entry| entry["about"]["phoneStart"] == true)
+                .collect())
+        })
+        .await;
+    };
     let remotes = Arc::clone(&remotes);
     blocking(move || {
         let Ok(connection) = remotes.connection(&host) else {
