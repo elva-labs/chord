@@ -65,7 +65,9 @@ explains device names, appearance and signing out.
 
 When the account service offers notifications, open Settings › This phone
 › Notifications to choose which sessions can reach this phone. A request
-alert opens the session that asked, even inside a closed fold. The
+alert opens the session that asked, even inside a closed fold. When an
+agent shows files and asks about them, the alert opens the files with
+the question underneath. The
 [phone notification settings](reference/phone.md#phone-notifications)
 cover permissions, delivery and privacy on Android and iPhone.
 

@@ -1259,6 +1259,26 @@ caption and ordered file names match a presentation. For repeated matches, the
 phone uses the call times and order. Other steps stay in the conversation.
 Media can include presentations outside the conversation the phone has read.
 
+A [notification](#phone-notifications) about a presentation opens the
+viewer directly. The question sits below the file. Nothing is selected
+until you choose an answer. You can also write your own answer where the
+question allows it. Scroll inside the question to see more choices or
+questions. Pull the handle down or press **Collapse answer** to leave one
+line. Pull up or press **Answer** to expand it. The handle also takes the
+up and down arrow keys.
+
+**Send** and **Skip** return to the end of the conversation. Closing the
+viewer leaves the question open. Tap the card to answer beside the file
+again. A question answered elsewhere disappears when the phone catches
+up. The viewer stays open. For a finished turn the sheet shows the
+agent’s closing words and a message field. The reply goes through the
+same outbox as a message written in the conversation.
+
+When the computer sleeps, the phone shows a saved copy or explains
+why the file must wait. You can still answer a question on screen under
+the [usual rules for answers](#answers-during-reconnection). A secret
+answer needs a connection to the computer.
+
 Swipe sideways or use the dots to change files. Pinch an image to zoom
 and drag it to move around. Close or go back to return to the conversation
 or the Media list. A line identifies a file that has changed since the
@@ -1473,9 +1493,16 @@ the same alerts remain or the account cannot be reached.
 
 Chord fetches and decrypts the details
 on the phone. The lock screen shows only “A session needs you”.
-Open takes you through App lock to the conversation. For a permission
-or question, it opens the session that asked, even when another session
-started it. A tap does not answer a request or mark it read. The machine
+On an unlocked Android phone an alert can say “Claude asks about
+2 mockups” with the question underneath. Turn off **Show details while
+unlocked** to show only who asks.
+
+Open takes you through App lock to the [viewer](#presented-files) for
+a presentation, or to the conversation for other alerts. Phones and
+computers without this feature open the conversation. A permission or
+question opens the session that asked, even when another session started
+it. A notice already retired by the account opens the list with an
+expiry message. A tap does not answer a request or mark it read. The machine
 must still have the request open to accept an answer.
 
 While App lock is open and the conversation is in front and connected,
@@ -1595,6 +1622,19 @@ A message from a phone that the host refuses or drops makes an event for the
 account's phones whose choices take the machine and the project. It names the
 message by its id, with the session and why it was not sent. Only the phone
 that sent the message shows it. Input at the computer does not hold it back.
+
+For a question in the main conversation the computer checks the latest
+presentation in the session at the time of the request. It must belong
+to the current turn, come after the person’s last message or answer and
+be at most ten minutes old. The same rule applies when an integrated
+turn finishes successfully without a question. Permissions, starts and
+review rounds always open the conversation.
+
+The optional presentation in the sealed event names the call by id.
+It includes the kind and count, and room permitting, the card and the
+marked question or closing words. The phone gets the files separately.
+A question too large to fit comes from the live session when connected.
+The phone never offers a partial set of choices.
 
 The host seals the session title, the kind of event, the machine and project
 ids and the destination under the account's newest key. A request can include
