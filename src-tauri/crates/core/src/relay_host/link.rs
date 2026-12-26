@@ -68,6 +68,10 @@ impl<E: Send + 'static> Link<E> {
         });
     }
 
+    pub(crate) fn fresh(&self, session: Id) -> bool {
+        self.fresh.contains(&session)
+    }
+
     /// Hands the session's lines to its client of the hub, and says what
     /// the first of them asked of the host itself, where it did. A hello
     /// asking for an update is the host's to answer, and the hub is not

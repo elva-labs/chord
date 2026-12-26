@@ -55,6 +55,7 @@ export function heldRowOf(session: Session): SessionHereRow {
   const owner = rowStarter(session);
   return {
     ...row,
+    ...(session.note || session.notice ? { lastLine: session.note ?? session.notice } : {}),
     detached: session.detached,
     starter: owner === null ? null : sharedStarter(row.starter ?? owner),
     run: runIdOf(session),

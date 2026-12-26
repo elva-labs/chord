@@ -52,6 +52,18 @@ pub const CHECK_EVERY_MS: u64 = 2_000;
 pub enum Waits {
     Question,
     Permission,
+    #[serde(other)]
+    Unknown,
+}
+
+pub const PROJECTS_HELD: &str = "projects_held";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldProject {
+    pub path: String,
+    pub name: String,
+    pub identity: Option<crate::project::ProjectIdentity>,
+    pub inactive: bool,
 }
 
 /// One session a machine holds, as the window reports it.
@@ -62,6 +74,8 @@ pub struct HeldRow {
     /// The project's folder.
     pub project: String,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_line: Option<String>,
     pub harness: String,
     pub conversation: Option<String>,
     pub harness_account: Option<String>,
@@ -215,6 +229,7 @@ pub fn headless(
                 .and_then(|id| store.names.get(id))
                 .cloned();
             Some(HeldRow {
+                last_line: None,
                 requests: vec![],
                 seen_requests: vec![],
                 event_turn: None,
@@ -262,6 +277,7 @@ pub fn headless(
                 continue;
             }
             rows.push(HeldRow {
+                last_line: None,
                 requests: vec![],
                 seen_requests: vec![],
                 event_turn: None,
@@ -354,7 +370,7 @@ pub(crate) fn for_phone<'a>(
 /// What changed among the sessions held since other devices were last
 /// told: each row that is new or differs, and the tokens of the rows that
 /// went.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changes {
     pub rows: Vec<HeldRow>,
     pub gone: Vec<String>,
@@ -431,6 +447,7 @@ type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
 /// each with the thread that starts it.
 #[derive(Default)]
 pub struct Kept {
+    pub(crate) projects: Mutex<Vec<HeldProject>>,
     marks: Mutex<BTreeMap<String, Mark>>,
     window: Mutex<Option<Vec<HeldRow>>>,
     /// The window that told the rows went, so they say nothing of what the
@@ -630,6 +647,7 @@ mod tests {
 
     fn row(token: &str, project: &str) -> HeldRow {
         HeldRow {
+            last_line: None,
             requests: vec![],
             seen_requests: vec![],
             event_turn: None,

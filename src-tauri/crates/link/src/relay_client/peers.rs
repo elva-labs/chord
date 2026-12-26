@@ -34,6 +34,7 @@ pub struct Identity {
 /// device a removal it holds names and every device this machine removed.
 #[derive(Debug, Clone, Default)]
 pub struct Peers {
+    pub(super) listed: Vec<super::Listed>,
     certificates: HashMap<Id, (DeviceCertificate, Platform)>,
     removals: RemovalLog,
     removed_here: BTreeSet<Id>,
@@ -57,6 +58,7 @@ impl Peers {
             .map(|device| (device.id, (device.certificate.clone(), device.platform)))
             .collect();
         Peers {
+            listed: vec![],
             certificates,
             removals,
             removed_here: removed_here.into_iter().collect(),
@@ -197,7 +199,29 @@ pub fn read_peers(
         .aspks
         .first()
         .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
-    let peers = Peers::new(&me.account, aspk, &list, log, account.removed_here());
+    let mut peers = Peers::new(&me.account, aspk, &list, log, account.removed_here());
+    let mut labels = account.labels(&list);
+    peers.listed = list
+        .devices
+        .iter()
+        .filter(|d| {
+            d.id != me.device
+                && peers.allowed(&d.id).is_ok()
+                && crate::account_crypto::phone_pairing::platform_name(d.platform).is_none()
+        })
+        .map(|d| super::Listed {
+            device: d.id,
+            name: labels.remove(&d.id),
+            platform: serde_json::json!(d.platform)
+                .as_str()
+                .unwrap_or("unknown")
+                .to_owned(),
+            chord_version: d.chord_version.clone(),
+            last_seen: d.last_seen,
+            current: false,
+            collects: false,
+        })
+        .collect();
     wanted.retain(|from, head| peers.counted(from).is_some() && !peers.removals().holds(head));
     let withheld = !holds_own || !wanted.is_empty();
     Ok((peers, withheld))

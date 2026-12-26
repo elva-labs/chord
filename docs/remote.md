@@ -221,7 +221,8 @@ them again, and shutting a machine out for good is removing it from the
 account. When the app quits, each attached machine is told before the
 connection closes. When the system is going to sleep, each attached machine is
 told so it can show the desktop asleep rather than offline, until it is heard
-again; nothing is said when none is attached. macOS says so before it sleeps,
+again. A desktop watching the list also hears when the machine sleeps.
+macOS says so before it sleeps,
 Windows through a suspend notification, and Linux through logind, which the
 app holds back with a delay lock until the machines are told. A second
 setting, also off until turned on and kept in the same file, keeps the machine
@@ -236,6 +237,45 @@ Like the phone, the desktop looks up the session by token in
 `sessions_held`. It follows the run by its id even when the machine's
 own window started it. Only an integrated session without a run needs
 `sessions_held_resume`.
+
+### Watching another computer
+
+While its window is open, a signed-in desktop follows the session list of
+each other computer in the account. The relay checks the device list,
+certificates and removals as it does when opening a project. Phones and
+this computer are left out. A computer can be connecting, online, asleep,
+offline with a last sighting, closed to others, or waiting for an update
+on either computer.
+
+An open host advertises list watching in its signed discovery message and
+confirms `watchHeld` in the greeting. A computer without support needs
+an update. The desktop never opens a regular client to get its list.
+Watching and opening a project share the relay connection. They have
+separate encrypted sessions and replay positions. A new greeting replaces
+only the same kind of session from that device.
+
+A watcher can ask for the list and ping the host. It hears only list
+changes, sleep and the end of the session. It does not appear among the
+attached devices, keep the host awake or count as someone reading a
+conversation. After an interruption it waits for a ping reply behind a
+complete replay or asks for the whole list again. It applies changes heard
+during that read to the answer in order. A wait it does not recognise
+still marks the session as needing the user.
+
+Only the signed discovery message says whether the host lets others open
+it. A host checking a removal can temporarily refuse a session. The
+desktop keeps the last list as out of date and retries with backoff.
+
+The desktop keeps the last lists in a private file under the user's home
+folder, for that account alone. The file holds at most 8 MiB in total.
+An oversized save discards the previous file. A restart can show these
+rows while the host is away. An empty list replaces the old one.
+Closing access clears the rows and projects. A successful account listing
+drops computers that left the account. The desktop groups writes over
+three seconds and saves pending changes on exit. Dropping a list updates
+the file immediately. Signing out, removal of this computer or a refused
+refresh token clears the file and ends all watches. A network failure
+during refresh leaves the lists in place.
 
 ### The sessions a machine holds
 
@@ -261,8 +301,13 @@ on the relay or by `phoneList` in its greeting. This includes older phone
 apps that omit the flag. The greeting skips the separate inventory of
 runs and terminals. The computer leaves
 chats out of the phone's list, updates and replay. A change to chats alone
-gives the phone an empty update with the same sequence number. Other
-computers receive the full update. The list includes
+gives the phone an empty update with the same sequence number. Desktop
+watchers receive the same changes without chats. Regular
+desktop clients receive the full update. A watcher also receives the
+projects, including open projects with no sessions. Each folder comes
+with its name, its Git identity where available and whether it is inactive.
+A row names its folder and includes the last line shown under its title
+when known. The list includes
 the fields for display, grouping and actions. For rows with `historyByToken`,
 the computer looks up the current conversation, folder and harness account
 when the phone reads history or images by `heldToken`. Older computers send
@@ -425,10 +470,10 @@ can neither read a session nor open one. [Who may open a
 machine](#who-may-open-a-machine) has the terms.
 
 **The hub** stands between the daemon's core and its clients. Answers go only
-to the client that asked, under the id it gave. Every event goes to every
-client with a sequence number, and the latest events, up to 4 MB or ten
-minutes, are kept so that a client can be sent what came after a number it
-names. Each pty keeps its last megabyte of output with the running byte
+to the client that asked, under the id it gave. The hub numbers events and
+sends each to the clients that follow it. It keeps up to 4 MB or ten minutes
+of events to send a client what came after a number it names. Each pty
+keeps its last megabyte of output with the running byte
 offset; the client that started a pty hears it from the first byte, and
 `pty_attach` sends any other client the bytes from an offset, then the live
 ones. Nothing the hub sends waits on a client: each has a queue drained by a
@@ -995,7 +1040,7 @@ Closing a row that follows a run started elsewhere leaves the run going.
 A run this window started is its own, also when the machine's report of it
 arrives before the answer to the start, and closing its row stops it.
 
-Every event goes to every computer, and a request from any is taken. A session
+Each attached computer hears the events and can make requests. A session
 or shell started on one shows on the other, under each project it has open on
 that machine, as an ordinary row that is unread until opened; nothing opens a
 project by itself. What the other computer did is named where it shows: a
