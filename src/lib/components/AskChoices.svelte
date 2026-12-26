@@ -17,6 +17,7 @@
     /** Kept behind More until the user opens it. */
     more?: boolean;
     title?: string;
+    scope?: string;
     /** Takes no click at all, such as an answer not yet given. */
     disabled?: boolean;
     run: () => void;
@@ -168,9 +169,18 @@
       >{choice.label}</span
     ></button
   >
+  {#if choice.scope}
+    <span class="scope" data-testid="choice-scope"><b>{choice.label}</b>: {choice.scope}</span>
+  {/if}
 {/snippet}
 
 <style>
+  .scope {
+    font-size: var(--ask-fine, 12px);
+    overflow-wrap: anywhere;
+    color: var(--ink-2);
+  }
+  .scope b { color: var(--ink); }
   .choices {
     display: flex;
     flex-wrap: wrap;

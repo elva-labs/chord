@@ -241,7 +241,8 @@
       key: at < 9 && !(touch && asked.conduct) ? at + 1 : null,
       primary: at === 0,
       more: hide && BEHIND.has(offer.choice),
-      title: asked.conduct ? offer.remembers ?? undefined : means(offer),
+      title: asked.conduct ? undefined : means(offer),
+      scope: asked.conduct ? offer.remembers ?? undefined : undefined,
       run: () => choose(offer),
     }));
   }
@@ -616,15 +617,14 @@
 {:else if request.asked.type === "permissionAsked" && request.asked.conduct}
   {@const asked = request.asked}
   {@const question = request.asked.conduct}
-  {@const scope = question.choices.find(o => o.choice === "allowAlways")?.remembers}
+  {@const caller = question.caller ?? ""}
   {#snippet prompt()}<Plain text={question.prompt} />{/snippet}
-  <AskCard bind:element role="group" aria-label={question.title} scroll={touch}
+  <AskCard bind:element role="group" aria-label={question.title}
     class="conduct" data-testid="conduct-dock" {aside} error={request.error}
     thing={question.prompt ? prompt : undefined} thingTestid="conduct-prompt">
-    {#snippet what()}<Plain text={question.title} />{/snippet}
+    {#snippet what()}{#if caller}<b title={caller}><Plain text={caller} /></b>{/if}<Plain text={question.title.slice(caller.length)} />{/snippet}
     {#snippet fact()}<Plain text={question.fact} />{/snippet}
     {#snippet actions()}<AskChoices choices={offered(asked)} armed={takes(request)} label="Answers" />{/snippet}
-    {#snippet means()}{#if scope}<Plain text={scope} />{/if}{/snippet}
   </AskCard>
 {:else if request.asked.type === "permissionAsked"}
   {@const asked = request.asked}

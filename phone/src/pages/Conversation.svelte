@@ -789,10 +789,20 @@
   .dock :global(.what), .dock :global(.actions), .dock :global(.means) { flex-shrink: 0; }
   .dock :global(.conduct) { --indent: 0px; line-height: 1.35; }
   .dock :global(.conduct .what) { flex-wrap: wrap; row-gap: 2px; }
-  .dock :global(.conduct .what p) { flex-basis: calc(100% - 17px); max-height: 3lh; overflow: auto; }
+  .dock :global(.conduct .what p) { flex-basis: calc(100% - 17px); }
+  .dock :global(.conduct .what b) {
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: bottom;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dock :global(.conduct .fact) { flex: none; font-size: 13px; }
+  .dock :global(.conduct .thing) { flex: 0 1 auto; min-height: 0; }
   .dock :global(.conduct .what > span:last-child:not(.ring)) { margin-left: 17px; font-size: 12px; color: var(--ink-2); }
   .dock :global(.conduct .choice) { width: 100%; white-space: normal; text-align: left; }
-  .dock :global(.conduct .reading) { min-height: 0; }
+  .dock :global(.conduct .scope) { margin: -2px 0 2px; }
   .dock :global(.option) { padding: 9px 10px; border-radius: 9px; }
   .dock :global(.question .ask), .dock :global(.option .label) { font-size: 15px; }
   .dock :global(.hint) { font-size: 13px; line-height: 1.4; }
