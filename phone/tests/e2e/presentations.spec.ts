@@ -533,8 +533,11 @@ for (const width of [320,412]) for(const theme of folder ? ["light","dark"] : ["
 }
 
 const closing = "Delays are in red, next to the planned time. Is that clear enough, or should the row stand out more?";
-async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "answered" | "long", sessions = list(mode !== "away")) {
-  const row = rows[0];
+async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "answered" | "long" | "page", sessions = list(mode !== "away")) {
+  const pages = mode === "page";
+  const row: Presentation = pages ? { ...rows[0], files: rows[0].files.map(file => ({
+    ...file, kind: "page", name: file.index + ".html",
+  })) } : rows[0];
   const question = { question: "Which layout should I build?", header: null, multiple: false, other: true, secret: false,
     options: ["Beside the map", "Below the map"].map(label => ({ label, description: null })) };
   const asked = { type: "questionAsked" as const, request: "r", parent: null, call: null, mark: "mark",
@@ -547,13 +550,18 @@ async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "
     resolutions: [{ machine: STUDIO, token: "ferry", title: "Ferry timetable", project: "harbor-map", name: "Studio", request: plain ? null : "r", presentation }],
     conversations: { ferry: {
       snapshot: plain || mode === "answered" ? relaySnapshot(false) : { ...relaySnapshot(), state: "asking", instance: "boot", requests: [asked] },
-      presented: { "two/0": copy(drawing(false)), "two/1": copy(drawing(true)) },
+      presented: pages ? {
+        "two/0": copy(timetable.replace("800px;height:500px", "540px;min-height:1100px")
+          .replace("62% 1fr","50% 1fr").replace("padding-top:10px","padding-top:24px"), "text/html"),
+        "two/1": copy(timetable.replace("width:800px;height:500px;display:grid;grid-template-columns:62% 1fr","width:100%")
+          .replace("aside{","aside{height:160px;") + "<script>document.querySelector('h2').textContent='Below the map'</script>", "text/html"),
+      } : { "two/0": copy(drawing(false)), "two/1": copy(drawing(true)) },
       history: { cut: false, presentations: [row], items: [
         { at: NOW-2000, event: { type: "turnStarted", messages: [] } },
         { at: NOW-1000, model: "opus", event: text("words", "The timetable can sit in two places. Here is how each looks on a phone.") },
         { at: NOW, event: { type: "toolStarted", call: "tool", parent: null, name: "mcp__chord__present", kind: "mcp" } },
         { at: NOW, event: { type: "toolInput", call: "tool", parent: null, delta: null, truncated: false,
-          input: { files: ["shots/0.svg", "shots/1.svg"], caption: row.caption } } },
+          input: { files: row.files.map(file => "shots/"+file.name), caption: row.caption } } },
         { at: NOW, event: finish("tool") },
       ] },
     } },
@@ -565,7 +573,7 @@ async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "
   }
   const viewer = page.getByTestId("presentation-viewer");
   await expect(viewer).toBeVisible();
-  if (mode !== "away") await expect(viewer.locator("img")).toBeVisible();
+  if (!pages && mode !== "away") await expect(viewer.locator("img")).toBeVisible();
   return viewer;
 }
 
@@ -1234,3 +1242,59 @@ test("the active question and its whole field fit above the keyboard at double t
   await expect(field).toBeInViewport({ratio:0.99});
   await expect.poll(async () => field.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(308);
 });
+
+const pageShots = process.env.CHORD_PAGE_ASK_SHOTS;
+for (const width of [320,412]) for (const theme of pageShots ? ["light","dark"] : ["light"]) {
+  test(`notification opens HTML with a docked question at ${width} ${theme}`, async ({page,browserName})=>{
+    await page.setViewportSize({width,height:width === 320 ? 690 : 890});
+    // Playwright WebKit can tap but cannot inject a touch drag. Replay the
+    // touch sequence at the page's registered handlers in that engine.
+    if (browserName === "webkit") await page.addInitScript(()=>{
+      if (location.href !== "about:srcdoc") return;
+      const listen = window.addEventListener.bind(window);
+      window.addEventListener = function(type:string, handler:EventListenerOrEventListenerObject, options?:boolean|AddEventListenerOptions) {
+        if (type.startsWith("touch") && typeof handler === "function") {
+          listen("simulate-"+type, (event: Event) => {
+            const point = {screenX:(event as CustomEvent).detail,screenY:100};
+            handler({target:event.target,isTrusted:true,touches:type==="touchend"?[]:[point],changedTouches:[point]} as unknown as TouchEvent);
+          });
+        }
+        listen(type,handler,options);
+      } as typeof window.addEventListener;
+    });
+    const viewer = await tap(page,theme,"page");
+    const sheet = viewer.getByTestId("presentation-sheet");
+    const frame = viewer.frameLocator("iframe").frameLocator("iframe");
+    const main = frame.locator("main");
+    await expect(frame.getByText("Ferries to Vinga")).toBeVisible();
+    await expect(sheet).toContainText("Which layout should I build?");
+    await expect.poll(async()=>Math.round((await main.boundingBox())!.width)).toBe(width);
+    const box = (await viewer.getByTestId("presented-page").boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual((await sheet.boundingBox())!.y+1);
+    await expect(sheet.getByTestId("question-send")).toBeInViewport();
+    await expect(sheet.getByTestId("question-option").first()).not.toHaveAttribute("aria-disabled","true");
+    if (pageShots && browserName === "chromium") await page.screenshot({path:`${pageShots}/${width}-${theme}.png`,scale:"css"});
+    await main.evaluate(()=>scrollTo(0,100));
+    await expect.poll(()=>main.evaluate(()=>scrollY)).toBeGreaterThan(50);
+    const option = sheet.getByTestId("question-option").last();
+    await option.click();
+    await expect(option).toHaveAttribute("aria-checked","true");
+    const cdp = browserName === "chromium" ? await page.context().newCDPSession(page) : null;
+    async function touch(type:"touchStart"|"touchMove"|"touchEnd", x:number) {
+      if (cdp) await cdp.send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x,y:box.y+80}]});
+      else await main.evaluate((el,{type,x})=>el.dispatchEvent(new CustomEvent("simulate-"+type.toLowerCase(),{bubbles:true,detail:x})),{type,x});
+    }
+    await touch("touchStart",width-50);
+    await touch("touchMove",70);
+    await expect.poll(async()=> (await viewer.locator(".page").boundingBox())!.x).toBeLessThan(-80);
+    await touch("touchEnd",70);
+    await expect(viewer.getByText("2 of 2")).toBeVisible();
+    await expect(frame.getByText("Below the map")).toBeVisible();
+    await expect(option).toHaveAttribute("aria-checked","true");
+    await sheet.getByTestId("question-send").click();
+    await expect(viewer).toBeHidden();
+    expect((await heard(page)).mail.filter(m=>m.ask==="seal")).toMatchObject([
+      {answer:{request:"r",asked:"mark",instance:"boot",answers:[["Below the map"]]}},
+    ]);
+  });
+}
