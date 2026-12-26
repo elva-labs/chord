@@ -253,8 +253,17 @@ impl<H: Hosts> RelayClient<H> {
 
     /// Lists machines, showing discovery while the bounded questions run.
     pub fn rows(&self, listed: &[Listed]) -> Vec<Row> {
+        self.discovery_rows(listed, false)
+    }
+
+    /// Judge watch support from the same signed presence as availability.
+    pub fn watch_rows(&self, listed: &[Listed]) -> Vec<Row> {
+        self.discovery_rows(listed, true)
+    }
+
+    fn discovery_rows(&self, listed: &[Listed], watching: bool) -> Vec<Row> {
         let shared = lock(&self.shared);
-        let mut result = rows(listed, &shared.heard, &self.machines);
+        let mut result = rows_for(listed, &shared.heard, &self.machines, watching);
         if shared.discovering {
             for row in &mut result {
                 if !shared.heard.keys().any(|id| id.to_string() == row.device) {
@@ -379,6 +388,11 @@ impl<H: Hosts> RelayClient<H> {
     #[cfg(any(test, feature = "test-support"))]
     pub fn published(&self) -> Vec<(std::time::Instant, usize)> {
         lock(&self.shared).published.clone()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn withhold_for_test(&self, withhold: bool) {
+        let _ = self.events.send(Event::Withhold(withhold));
     }
 
     /// Says `here` as on a new connection, asking every device to answer,
@@ -609,6 +623,15 @@ pub struct Listed {
 /// asleep. An unheard machine is offline; only a machine that said it
 /// cannot be opened is closed.
 pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> Vec<Row> {
+    rows_for(listed, heard, map, false)
+}
+
+fn rows_for(
+    listed: &[Listed],
+    heard: &HashMap<Id, Heard>,
+    map: &MachineMap,
+    watching: bool,
+) -> Vec<Row> {
     let mut rows: Vec<Row> = listed
         .iter()
         .filter(|machine| !machine.current)
@@ -620,6 +643,8 @@ pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> 
                         "update"
                     } else if h.protocol.oldest > RANGE.newest {
                         "app_update"
+                    } else if watching && !h.watch_held {
+                        "update"
                     } else {
                         "online"
                     }
@@ -659,4 +684,40 @@ pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> 
             .then_with(|| a.device.cmp(&b.device))
     });
     rows
+}
+
+#[test]
+fn the_first_here_gives_watch_support_and_availability_together() {
+    let map = MachineMap {
+        path: PathBuf::new(),
+        map: Mutex::default(),
+    };
+    let device = Id::from([1; 16]);
+    let listed = [Listed {
+        device,
+        name: None,
+        platform: "linux".into(),
+        chord_version: String::new(),
+        last_seen: 0,
+        current: false,
+        collects: false,
+    }];
+    let mut heard = HashMap::new();
+    let state = |heard: &HashMap<Id, Heard>| rows_for(&listed, heard, &map, true)[0].state;
+    assert_eq!(state(&heard), "offline");
+    heard.insert(
+        device,
+        Heard {
+            online: true,
+            openable: true,
+            watch_held: true,
+            protocol: RANGE,
+            chord_version: String::new(),
+            asleep: None,
+        },
+    );
+    assert_eq!(state(&heard), "online");
+    heard.get_mut(&device).unwrap().watch_held = false;
+    assert_eq!(state(&heard), "update");
+    assert_eq!(rows(&listed, &heard, &map)[0].state, "online");
 }

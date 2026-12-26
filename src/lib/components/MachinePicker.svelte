@@ -38,11 +38,13 @@
 
   const visible = $derived(single ? [] : order(slots));
   const hidden = $derived(items.filter(item => !visible.includes(item)));
-  const total = $derived(hidden.reduce((n, item) => n + item.count, 0));
+  const total = $derived(hidden.reduce((n, item) => n + (item === picked ? 0 : item.count), 0));
+  const buttonTitle = $derived(single ? [picked.name, picked.status].filter(Boolean).join(" · ") : "More machines");
   const keys = $derived([...visible.map(item => item.id), ...(hidden.length ? ["more"] : [])]);
   const key = $derived(pointed && keys.includes(pointed) ? pointed : single ? "more" : picked.id);
 
-  // The ruler uses the same font, weight, padding and badges as the buttons.
+  // The ruler uses the same font, weight and padding as the buttons. A
+  // badge sits on a button's corner and takes no room.
   // Reserve the exact overflow counter before shortening the last name.
   $effect(() => {
     const all = items;
@@ -54,8 +56,7 @@
       for (let count = all.length; !small && count >= 2; count--) {
         const shown = order(count);
         if (!shown.includes(choice)) continue;
-        const rest = all.filter(item => !shown.includes(item));
-        const more = rest.length ? widths[all.length + count - 2] + 4 : 0;
+        const more = count < all.length ? widths[all.length + count - 2] + 4 : 0;
         const before = shown.slice(0, -1).reduce((n, item) => n + widths[all.indexOf(item)] + 4, 0);
         const last = shown[count - 1];
         const full = widths[all.indexOf(last)];
@@ -128,28 +129,37 @@
     <div class="measure" aria-hidden="true">
       <div bind:this={ruler}>
         {#each items as item}
-          <span class="chip" class:on={item === picked}>{item.name}{@render badge(item.count)}</span>
+          <span class="chip" class:on={item === picked}>{item.name}</span>
         {/each}
         {#each items.slice(2) as _, i}
-          {@const prefix = order(i + 2)}
-          {@const rest = items.filter(item => !prefix.includes(item))}
-          <span class="chip">+{rest.length}{@render badge(rest.reduce((n, item) => n + item.count, 0))}</span>
+          <span class="chip">+{items.length - i - 2}</span>
         {/each}
-        {#each items as item}
-          <span class="chip on">Abc…{@render badge(item.count)}</span>
+        {#each items as _}
+          <span class="chip on">Ab…</span>
         {/each}
       </div>
     </div>
     {#each visible as item (item.id)}
       <button class="chip" class:short={item === visible.at(-1)} class:dim={item.status} class:on={picked === item} class:cursor={cursor && key === item.id}
-        title={item.name} aria-pressed={picked === item} tabindex="-1" data-testid="machine-chip"
+        title={item.status ? item.name + " · " + item.status : item.name}
+        aria-label={[item.name, item.count || "", item.status].filter(Boolean).join(", ")} aria-pressed={picked === item} tabindex="-1" data-testid="machine-chip"
         onclick={() => select(item.id)}><span class="name">{item.name}</span>{@render badge(item.count)}</button>
     {/each}
     {#if hidden.length}
-      <button class="chip" class:on={single} class:cursor={cursor && key === "more"} tabindex="-1"
-        aria-haspopup="menu" aria-expanded={open} title={single ? picked.name : "More machines"}
-        data-testid="machine-more" onclick={toggle}>
-        {#if single}<span class="name">{picked.name}</span>⌄{:else}+{hidden.length}{@render badge(total)}{/if}
+      <button class="chip" class:on={single} class:cursor={cursor && key === "more"} tabindex={folded ? 0 : -1}
+        onkeydown={e => {
+          if (folded && keyboard(e)) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        aria-haspopup="menu" aria-expanded={open} title={buttonTitle}
+        aria-label={single ? buttonTitle + (total ? ", " + total + " elsewhere" : "") : undefined}
+        data-testid="machine-more" onclick={event => {
+          if (folded) event.currentTarget.focus();
+          toggle();
+        }}>
+        {#if single}<span class="name">{picked.name}</span>⌄{:else}+{hidden.length}{/if}{@render badge(total)}
       </button>
       {#if open}
         <div class="choices" bind:this={menu} role="menu" use:hangMenu use:coversBrowser data-testid="machine-overflow-menu">
@@ -173,7 +183,7 @@
   .measure { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; }
   .measure > div { width: max-content; }
   button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
-  .chip { display: inline-flex; align-items: center; flex: none; gap: 5px; height: 23px; padding: 0 7px; border-radius: var(--radius-tag); white-space: nowrap; }
+  .chip { position: relative; display: inline-flex; align-items: center; flex: none; gap: 2px; height: 23px; padding: 0 7px; border-radius: var(--radius-tag); white-space: nowrap; }
   .chip.short, .chip[aria-haspopup].on { min-width: 0; flex-shrink: 1; }
   .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dim, small { color: var(--ink-3); }
@@ -181,7 +191,9 @@
   .on.dim { color: var(--ink-3); }
   .on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   :global(.nav:focus-within) .cursor { outline: 1px solid var(--accent); }
-  .num { flex: none; min-width: 15px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--surface); font: 600 10px/15px var(--chrome); font-variant-numeric: tabular-nums; text-align: center; }
+  .num { flex: none; min-width: 14px; padding: 0 3px; box-sizing: border-box; border-radius: 7px; background: var(--accent); color: var(--surface); font: 600 9.5px/14px var(--chrome); font-variant-numeric: tabular-nums; letter-spacing: 0; text-align: center; }
+  .chip .num { position: absolute; top: -5px; right: -4px; }
+  .chip:focus-visible { outline: 1px solid var(--accent); }
   .choices { position: fixed; margin: 0; inset: auto; min-width: 176px; max-width: min(320px, 95vw); max-height: 65vh; overflow-y: auto; padding: 4px 0; border-radius: var(--radius); border: 1px solid var(--rule-strong); background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .2); color: var(--ink-2); font: 12.5px/1.5 var(--chrome); }
   .choices button { width: 100%; padding: 4px 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; text-align: left; }
   small { width: 100%; font-size: 11.5px; overflow-wrap: anywhere; }

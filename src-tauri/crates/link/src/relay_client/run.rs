@@ -145,6 +145,8 @@ pub enum Event<H: Hosts> {
     HostLine(Id, String),
     /// A hosted session's client left the hub.
     HostGone(Id),
+    #[cfg(any(test, feature = "test-support"))]
+    Withhold(bool),
     /// Close the sessions a device has open here.
     Disconnect(Id),
     /// The system is going to sleep: tell the machines attached, and say
@@ -713,6 +715,11 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Host(hosting)) => self.set_hosting(hosting),
                 Ok(Event::HostLine(session, line)) => self.host_line(session, &line, now),
                 Ok(Event::HostGone(session)) => self.host_gone(session, now),
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::Withhold(withhold)) => {
+                    self.withheld = withhold;
+                    self.sync_host();
+                }
                 Ok(Event::Disconnect(device)) => self.host_disconnect(&device, now),
                 Ok(Event::Sleeping(done)) => {
                     self.host_sleeping(now);
@@ -921,6 +928,11 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::HostGone(session)) => {
                     self.host_gone(session, Instant::now());
                     self.flush(Instant::now());
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::Withhold(withhold)) => {
+                    self.withheld = withhold;
+                    self.sync_host();
                 }
                 Ok(Event::Disconnect(device)) => {
                     self.host_disconnect(&device, Instant::now());
@@ -1341,15 +1353,8 @@ impl<H: Hosts> Running<H> {
             self.peer_lives(from);
         }
         if let Some(end) = received.end {
-            if matches!(
-                end,
-                End::Closed(CloseReason::NotAllowed | CloseReason::Removed)
-            ) {
-                if let Some(peer) = lock(&self.shared).heard.get_mut(&from) {
-                    peer.openable = false;
-                }
-                (self.changed)();
-            }
+            // Only a signed here says whether hosting is enabled. A host
+            // can withhold access while it checks a removal.
             let why = match end {
                 End::Closed(reason) => closed_why(reason),
                 End::Close(_) => "the session through the relay broke off",

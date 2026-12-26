@@ -5,6 +5,7 @@ import { ALL, HERE, hostFor, machineStatus, type Listed } from "$lib/machineGrou
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { focusPane } from "$lib/layout.svelte";
 import { goTo, workspace } from "$lib/workspace.svelte";
+import { takeFromEarlier } from "$lib/earlier.svelte";
 import { isLive, sessions } from "$lib/sessions.svelte";
 import { elsewhere, showElsewhere } from "$lib/elsewhere.svelte";
 import { hostOf } from "$lib/remotePath";
@@ -20,15 +21,37 @@ function restored() {
   catch { return HERE; }
 }
 
+let pending = $state.raw<Listed | null>(null);
+
+export function cancelOpening() {
+  pending = null;
+}
+
+export function finishOpening(item: Listed, machines: MachineList[]) {
+  const machine = machines.find(m => m.device === item.machine.device);
+  if (machine?.state === "connecting") return;
+  cancelOpening();
+  if (!machine) {
+    workspace.error = "This machine is no longer in the account.";
+    return;
+  }
+  if (unavailable(machine)) return;
+  const row = machine.rows.find(r => r.token === item.row.token);
+  if (row) openListed({ ...item, machine, row });
+  else workspace.error = "This session is no longer on " + machineLabel(machine) + ".";
+}
+
 let chosen = $state(restored());
-const selected = $derived(machineLists.machines.find(m => m.device === chosen));
+const selected = $derived(machineLists.ready ? machineLists.machines.find(m => m.device === chosen) : undefined);
 export const machineView = {
-  get pick() { return selected?.device ?? (chosen === ALL && machineLists.machines.length ? ALL : HERE); },
+  get pick() { return selected?.device ?? (chosen === ALL && machineLists.ready && machineLists.machines.length ? ALL : HERE); },
+  get pending() { return pending; },
   get selected() { return selected; },
   get removed() { return machineLists.ready && chosen !== this.pick; },
 };
 
 export function pickMachine(device: string) {
+  cancelOpening();
   chosen = device;
   try { localStorage.setItem(storageKey(), device); }
   catch { /* The choice lasts for this window. */ }
@@ -80,12 +103,18 @@ export function copyOf(item: Listed) {
 
 export function openListed(item: Listed, move = false) {
   const { machine, row, path } = item;
-  if (!move && !copyOf(item) && unavailable(machine)) return;
+  cancelOpening();
   const live = sessions.all.find(session => session.project === path && session.token === row.token && isLive(session));
   if (live && !move) {
+    takeFromEarlier(live);
     goTo(live.key);
-    if (row.unread) void setRead(item, true);
+    if (row.unread && machine.state === "online") void setRead(item, true);
   } else {
+    if (!move && machine.state === "connecting") {
+      pending = item;
+      return;
+    }
+    if (!move && !copyOf(item) && unavailable(machine)) return;
     const one: ElsewhereSession = copyOf(item) ?? {
       token: row.token, title: row.title, project: "", harness: row.harness, conversation: row.conversation,
       harnessAccount: row.harnessAccount, started: row.started, lastTurn: row.lastTurn,

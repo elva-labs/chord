@@ -40,7 +40,7 @@ export function machineGroups(
     [besideProject(hostFor(machine), p.path), p.identity] as const)));
   const selected = machines.find(m => m.device === pick);
   const includes = (host: string | null) => pick === ALL ||
-    (selected ? host === hostFor(selected) : !host || !machines.length);
+    (selected ? host === hostFor(selected) : !host || !machines.some(machine => hostFor(machine) === host));
   function add(project: ProjectInfo, inUse: boolean) {
     const { path } = project;
     const identity = identities.has(path) ? identities.get(path) : project.identity;

@@ -3577,13 +3577,16 @@ With another computer in the account, a row under the search field lists
 All, this computer and each other computer. A window starts on this
 computer and remembers its choice across restarts. Choosing a computer
 changes the list and leaves the conversation on screen. Signing out or
-losing the chosen computer returns the list to this one.
+losing the chosen computer returns the list to this one. While Chord
+checks the account, it shows this computer and keeps the saved choice.
 
 A number counts sessions asking or unread, once each. Reading on any
 device updates the count. The button at the end counts computers that
 did not fit, with their requests counted together. Pick one from its
 menu to put it in the last place in the row. At the narrowest widths
-one button opens the whole list.
+one button opens the whole list and counts requests on the other
+computers. Each button keeps space for its number so a new request
+leaves the buttons in place.
 
 Each computer [reports its projects and sessions](../remote.md#watching-another-computer)
 even when the project has no Git remote, is closed here or has sync off.
@@ -3591,7 +3594,10 @@ Chats stay on their computer. Sessions started by another hang under it.
 With the starter missing, a session still working or waiting stays in
 reach. Earlier, Inactive and collapsed projects open separately in each
 list. Projects opened here through the relay appear under their computer,
-including sessions and terminals started from here.
+including sessions and terminals started from here. A project on a
+computer that leaves the account stays under this computer and All,
+with a line explaining why. Selecting the name of a project that is
+not open here folds or unfolds it and leaves the conversation in place.
 
 All groups checkouts with the same Git remote and subfolder. A folder
 without a Git identity stands on its own computer's path. Tags on the
@@ -3601,14 +3607,15 @@ sessions across computers.
 
 For a remote project, the latest session activity and the last use in
 this window determine its place when sorting by last use. The + beside
-search uses the project in front in this window when it belongs to the
-chosen computer. Otherwise it uses the first project on that computer,
-or the most recently used local project for this computer. With All
-chosen, the + and the pane's project commands use this computer.
+search asks which project to use when the chosen computer has several.
+With All chosen, the + and the pane's project commands use this computer.
 
 An asleep or offline computer shows its last list dimmed and when it was
-last seen. Picking a session says why it cannot open. A computer still
-connecting, closed to others or waiting for an update says so in the pane.
+last seen. A live session already attached here can still come to the front.
+During a reconnect the list stays in place for three seconds before it
+dims and shows Connecting. Picking a session waits for the connection.
+The row says Opening until it opens or Chord explains why it cannot.
+Pressing elsewhere cancels the wait.
 
 ### Moving a session here
 
