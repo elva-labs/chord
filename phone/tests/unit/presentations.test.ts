@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Files, cards, description, type Copy, type Presented } from "../../src/presentations";
+import { Files, cards, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
 import { fakePhone } from "./fakePhone";
 import { Conversation } from "$lib/conversation.svelte";
 import { finish } from "../../src/demo/sample";
@@ -60,6 +60,14 @@ describe("presentations", () => {
     const pairs = cards(conversation, [row, { ...row, at: 10, id: "two" }, { ...row, at: 10, id: "three" }, { ...row, at: 100, id: "four" }]);
     expect(pairs.get("a")?.id).toBe("two");
     expect(pairs.get("b")?.id).toBe("three");
+  });
+
+  it("asks only for plain decoded relative image paths", () => {
+    expect(relativeImage("./charts/a%20b.png?v=2#top")).toBe("charts/a b.png");
+    for (const src of ["../out.png", "%2e%2e/out.png", "/a.png", "//web/a", "https://web/a",
+      ".secret/a", "a/%2Foutside", "%252e/a", "C:%5Ctest.png", "broken%"]) {
+      expect(relativeImage(src)).toBeNull();
+    }
   });
 
   it("shows a saved copy before checking the digest and remembers a changed flag", async () => {

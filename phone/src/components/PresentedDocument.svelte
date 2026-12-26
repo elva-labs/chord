@@ -3,7 +3,7 @@
   import { drawDocument, type ProjectImage } from "$lib/markdown";
   import { resolvedTheme } from "$lib/themePaint.svelte";
   import { core } from "../core";
-  import { dataUrl, type Files, type Presented } from "../presentations";
+  import { dataUrl, relativeImage, type Files, type Presented } from "../presentations";
 
   let { text, diagram, files, id, file, online }: {
     text: string; diagram: boolean; files: Files; id: string; file: Presented; online: boolean;
@@ -19,17 +19,33 @@
     const controller = new AbortController();
     const images = new Map<string, ProjectImage>();
     const source = text;
-    const requests = drawn.wanted.slice(0, 64).map(async src => {
-      const path = decodeURIComponent(src).replace(/^\.\//, "");
-      if (!path || path.length > 1024 || /[:\\%]/.test(path) || path.split("/").some(part => !part || part.startsWith("."))) return;
-      await files.open(id, file, online, controller.signal, copy => {
-        images.set(src, { src: dataUrl(copy), size: atob(copy.data).length });
-      }, false, path);
-    });
-    void Promise.allSettled(requests).then(() => {
-      if (!controller.signal.aborted && images.size) loaded = drawDocument(source, images).html;
-    });
-    return () => controller.abort();
+    const paths = new Map<string, string[]>();
+    for (const src of drawn.wanted.slice(0, 64)) {
+      const path = relativeImage(src);
+      if (path) paths.set(path, [...(paths.get(path) ?? []), src]);
+    }
+
+    // Display cache hits while other images are still being checked.
+    let frame: number | undefined;
+    let bytes = 0;
+    for (const [path, names] of paths) {
+      void files.open(id, file, online, controller.signal, copy => {
+        const size = atob(copy.data).length;
+        const total = bytes - (images.get(names[0])?.size ?? 0) + size;
+        if (total > 16 * 1024 * 1024) return;
+        bytes = total;
+        const image = { src: dataUrl(copy), size };
+        for (const name of names) images.set(name, image);
+        frame ??= requestAnimationFrame(() => {
+          frame = undefined;
+          loaded = drawDocument(source, images).html;
+        });
+      }, false, path).catch(() => { /* Keep the image’s alt text on refusal. */ });
+    }
+    return () => {
+      controller.abort();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   });
 
   $effect(() => {

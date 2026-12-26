@@ -280,3 +280,34 @@ test("an unmatched call stays a step and the unpaired file stays in Media", asyn
   await media(page);
   await expect(page.getByTestId("media-row").nth(3)).toContainText("Scrolling the timetable");
 });
+
+
+test("Markdown shows alt text while waiting, keeps refused text and opens sealed images offline", async ({ page }) => {
+  await open(page);
+  const doc = copy("![Map](./images/ferry%20map.svg) ![Refused](missing.png)", "text/markdown");
+  const path = "images/ferry map.svg";
+  const host = { snapshot: null, history: null, media: rows, presented: {
+    "doc/0": doc, ["doc/0/" + path]: copy(drawing(false)),
+  } };
+  await setConversation(page, "ferry", { ...host, holdResource: path });
+  await media(page);
+  const documentRow = page.getByTestId("media-row").nth(1);
+  await documentRow.click();
+  const article = page.getByTestId("presented-document");
+  const map = article.getByAltText("Map");
+  const requests = async () => (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && c.params.path === path);
+  await expect.poll(async () => (await requests()).length).toBe(1);
+  await expect(article).toContainText("Map");
+  await expect(map).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("release-resource")));
+  await expect(map).toBeVisible();
+  await expect(article).toContainText("Refused");
+  await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  await setSessions(page, list(false));
+  await documentRow.click();
+  await expect(map).toBeVisible();
+  expect(await requests()).toHaveLength(1);
+  await setConversation(page, "ferry", host);
+  await setSessions(page, list());
+  await expect.poll(async () => (await requests()).at(-1)?.params.knownDigest).toBe(host.presented["doc/0/" + path].digest);
+});

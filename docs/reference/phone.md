@@ -1233,6 +1233,11 @@ previews, the caption and the kind or count. Tap it to open the files.
 Use **Media** in the conversation’s menu to see the latest presentations
 first. An older computer needs an update to show Media.
 
+A card replaces a successful tool step only when its caption and file
+names match a presentation in the same order. For repeated matches, the
+phone uses the call times and order. Other steps stay in the conversation.
+Media can include presentations outside the conversation the phone has read.
+
 Swipe sideways or use the dots to change files. Pinch an image to zoom
 and drag it to move around. Close or go back to return to the conversation
 or the Media list. A line identifies a file that has changed since the
@@ -1241,15 +1246,16 @@ agent presented it.
 The phone lays out Markdown as text. It draws Mermaid diagrams on their
 own and inside Markdown. The diagram renderer runs in a sandbox without
 network access and returns an image. The phone never fetches a document’s
-web images. A relative image needs a file supplied by the computer. The
-computer currently serves these only for HTML pages, so Markdown shows
-the image’s description. HTML pages cannot be shown on the phone yet.
+web images. For a relative image the phone shows the image’s description
+until the computer supplies the file or a saved copy opens. The description
+stays if the computer refuses the image and there is no saved copy.
+HTML pages cannot be shown on the phone yet.
 For video, sound, PDF and other unsupported files the card says
 **Open on the computer**.
 
-The phone keeps up to 32 opened files within 24 MiB including base64
-encoding before sealing. Opening a saved file shows it immediately and
-checks for changes when connected. The least recently opened goes first.
+The phone keeps up to 32 opened files, including images in Markdown.
+The limit is 24 MiB after base64 encoding and before sealing. Opening a
+saved file shows it immediately and checks for changes when connected. The least recently opened goes first.
 Looking at previews leaves this order alone. If the computer is asleep,
 a file without a saved copy opens when the computer returns.
 [Privacy](#privacy) describes how these copies are protected and removed.

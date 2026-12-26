@@ -107,7 +107,18 @@ export function cards(conversation: Conversation, rows: Presentation[]) {
 
 const PART = 24 * 1024;
 const MAX = 8 * 1024 * 1024;
-const image = /^image\/(png|jpeg|gif|webp|svg\+xml|bmp)$/;
+const image = /^image\/(png|jpeg|gif|webp|avif|x-icon|svg\+xml|bmp)$/;
+/** A document can only ask the computer for decoded names below it. */
+export function relativeImage(src: string) {
+  let path;
+  try { path = decodeURIComponent(src.split(/[?#]/, 1)[0]); }
+  catch { return null; }
+  if (path.length > 1024 || /[:\\%\0]/.test(path)) return null;
+  const parts = path.split("/").filter(part => part !== ".");
+  if (!parts.length || parts.some(part => !part || part.startsWith("."))) return null;
+  return parts.join("/");
+}
+
 export function dataUrl(copy: Copy) {
   return `data:${copy.mime};base64,${copy.data}`;
 }

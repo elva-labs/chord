@@ -21,6 +21,7 @@ export interface FakeConversation {
   media?: import("../../src/presentations").Presentation[];
   presented?: Record<string, import("../../src/presentations").Copy>;
   mediaError?: boolean;
+  holdResource?: string;
   /** Why the history could not be read, where it could not. */
   historyError?: string;
   /** The machine never answers a send, so the message stays sending. */
@@ -220,6 +221,9 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if (followed.mediaError) throw Error();
           return params.history ? followed.history?.presentations : followed.media ?? [];
         case "phone_presented_file": {
+          if (followed.holdResource && params.path === followed.holdResource) {
+            await new Promise<void>(resolve => window.addEventListener("release-resource", () => resolve(), { once: true }));
+          }
           const file = followed.presented?.[[params.id, params.index, params.path].filter(v => v !== undefined).join("/")];
           if (!file) throw Error();
           const start = Number(params.offset);
