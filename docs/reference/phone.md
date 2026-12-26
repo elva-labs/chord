@@ -8,9 +8,65 @@ arm64 phone running Android 11 or later. Pairing needs a screen lock
 using a PIN, password or pattern. There is no Play Store or iOS download.
 
 Pair the phone from the desktop's Add a phone code, using the camera or
-by typing the code. It lists and follows sessions on connected machines
+by typing the code. It starts, lists and follows sessions on connected machines
 and sends messages and images, answers questions and permissions, and
 stops a turn. Agents run on those machines.
+
+## Start a session
+
+Tap **+** above the sessions list. **New session** uses the computer
+selected in the list or, under **All machines**, the one with the most
+recent session activity. **On** lists the account's computers. An
+unavailable computer says why it cannot be chosen. A computer whose
+greeting lacks `phoneStart` needs an update.
+
+**Project** shows the projects open on that computer, most recently
+used first, including projects with no sessions. A server without a
+window also offers projects named by the sessions it holds or has
+saved, even after a restart with no desktop connected. The folder
+must still exist. Chats stay off the list.
+
+**Agent** offers installed conversation agents for that project. The
+computer leaves out agents it knows are signed out. When it cannot check
+sign-in, the phone says so and lets you choose the agent. The last one
+used there is selected when available. A single choice is already set.
+
+Write a message and tap **Start on** followed by the computer's name.
+The conversation opens with the message sent. A desktop window adds
+the row and keeps its selection. A server can run the session without a
+window. A refusal leaves the words in place and says why.
+
+The phone keeps the message, computer, project and agent together in
+its sealed drafts. Tap **+** to return to the draft, even after an app
+restart. When a choice is no longer available, the phone says so and
+waits for you to choose again. Signing out clears the draft.
+
+Before sending, the phone saves a start id with the draft. A failed
+save stops the request. After a lost reply the phone warns that the
+session may already be running. Retrying unchanged uses the saved id.
+Changing the message or a choice starts a separate session.
+
+The phone asks for choices with `phone_projects`. It sends `phone_start`
+over the live connection with a fresh id, project, agent and text.
+The computer checks the paired device, listed project, agent, sign-in and
+folder trust. Settle a trust question or a known missing sign-in on
+the computer first. The computer supplies the account, model, permission
+mode, effort and compaction setting. A desktop window shares the last
+Codex profile picked for the project. The computer uses it when the
+account still has it, leaving the model and effort to the profile.
+The phone cannot name another working folder, change
+the launch settings or attach pictures to the first message.
+
+Before launching the agent the computer records the phone, start id,
+session token and time on disk. It marks the record sent when it accepts
+the message. A retry returns the same token even after a restart.
+When only the reservation survived, the computer says it cannot confirm
+delivery and starts nothing. Check the session list before trying a
+different message.
+
+The computer keeps up to 4,096 records for 30 days. When full, it
+refuses new starts until a record expires. The phone stops retrying a
+saved start after 30 days.
 
 ## Try the demo
 
@@ -21,7 +77,8 @@ opens. Setting a lock ends that visit. After unlocking, a paired phone
 shows its own sessions and an unpaired phone shows the pairing screen.
 
 The demo runs offline on Android and iPhone. **Sample computer** has five
-sessions across two projects. Answer the question in **Add a dark theme**,
+sessions across two projects. Tap **+** to start another with a prepared
+reply. Answer the question in **Add a dark theme**,
 allow or refuse the request in **Update the packages**, or stop the work
 in **Make the start page faster**. Replies are prepared. No agent reads
 the messages. Words and attached images stay on the phone. The demo
@@ -1168,6 +1225,74 @@ The phone caches up to 32 thumbnails and full images together, within
 the computer to return. [Privacy](#privacy) describes how the app protects
 and clears these copies.
 
+## Presented files
+
+A computer advertising `phonePresentations` keeps the latest 128 calls to
+`present` and up to 128 distinct Media rows for each session token.
+The computer starts recording calls when it supports this capability.
+Calls kept only in a desktop window are absent. The account stores
+neither these records nor the files. Replies travel over the same
+end-to-end encrypted connection as pictures in messages.
+
+For a paired phone, `integrated_history` with `heldToken` includes
+`presentations` in call order. Each call has a stable `id`, a nullable
+`caption` of up to 512 characters, `at` in Unix milliseconds and `files`
+in presentation order. Each file has its zero-based `index`, base `name`,
+`size` in bytes at presentation and `kind`. The kinds are `image`,
+`document` for Markdown, `diagram` for Mermaid, `page` for HTML and
+`unsupported` for files such as PDFs that need the computer. These
+descriptions contain no file locations.
+
+A history part repeats up to 32 KiB of the latest descriptions so that
+the conversation has room in the reply. Join them by id. When
+`earlierPresentations` is true, `phone_presentations` with `token` and
+`history` set to true returns all retained calls in order. With just
+`token` it returns the [Media list](layout.md) newest first. The latest
+call for each set of files wins regardless of order. Files known to be
+gone with no kept copy drop out, leaving the other indices unchanged.
+Empty rows drop out too.
+
+`phone_presented_file` takes `token`, `id`, `index` and a byte `offset`
+starting at zero. For an image, stylesheet or font under an HTML page's
+folder, include its decoded relative `path`. The computer applies the
+desktop page rules without **Load anyhow**. It refuses percent escapes,
+hidden names, absolute paths, parent steps, symlinks anywhere on the
+path and anything other than a regular file. It checks the paired phone,
+the held conversation and its presentation on every part. A terminal or
+a chat cannot supply files.
+
+Opening an earlier presentation reads the file as it is now. A kept copy
+takes its place only when the original is gone. Each reply gives `mime`,
+the starting byte `start`, the current version's byte count `total` and
+`changed`. For a presented file, `changed` compares the contents with the
+version presented. A matching kept copy counts as unchanged. When the
+original digest is unavailable, the computer compares size and modification
+time. For a page resource, the computer checks whether its modification
+time is later than the presentation or the time the copy was kept.
+Rebuilding identical contents can mark a resource as changed, and a
+build that preserves timestamps can hide an edit from this flag.
+
+The first reply includes `digest`, the SHA-256 of the entire file encoded
+as URL-safe base64 without padding. A phone can open its saved copy and
+send that copy's digest as `knownDigest` at offset zero. A match returns
+`unchanged: true` without `data` and ends the read. Both `changed` and
+`unchanged` can be true when the phone already has the edited version.
+
+Otherwise each part carries base64 `data`. Ask for the next byte after
+the decoded data on the same connection. All parts come from the version
+read at offset zero, even when the file is edited between parts. Parts
+hold at most 24 KiB before encoding so they match the 32 KiB parts used
+for pictures. Conversation traffic goes first. A connection can have two
+requests in progress and one unfinished file. The computer keeps up to
+four unfinished files and expires a continuation after 30 seconds without
+a read.
+
+The desktop limits apply to keep memory and disk reads bounded. Each file
+can hold up to 8 MiB and a page can load up to 64 additional files totalling
+16 MiB. The page allowance follows the presentation across connections.
+The computer counts each resource name once at its current size, including
+on a cache check. Removing a resource frees its space and slot.
+
 ## Composer controls
 
 The composer stays inside the conversation card. Its paperclip picks images;
@@ -1206,8 +1331,8 @@ support disable permission changes and compact.
 The phone can change a followed run's permission mode in addition to its
 model and effort. It can also request compaction of that run. It cannot
 supply another run's identity, compaction instructions, reading-only changes,
-or harness-specific settings through those requests. Existing restrictions
-on starting sessions, terminal access and reading files remain in effect.
+or harness-specific settings through those requests. [Starting a session](#start-a-session)
+uses a separate request. The phone has no terminal or file browser.
 
 File-backed transcript reads are reused for five seconds when the file's
 path, size, modification time and creation time agree. At most eight reads

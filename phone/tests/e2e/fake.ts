@@ -43,6 +43,8 @@ export const GOOD_CODE = "HX4F9KQ2";
 
 /** What a spec sets of the fake phone before the page loads. */
 export interface FakePhone {
+  /** A start whose first answer is lost. */
+  lostStart?: string;
   histories?: Record<string, ReadHistory>;
   /** The account takes messages. What it answers a deposit with is `mail`
       until the spec sets another with `setMail`; `held` answers nothing. */
@@ -188,8 +190,18 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       heard.refused += 1;
       throw { message: "Chord is locked." };
     };
+    let accepted: unknown;
     const admitted = new Set<string>();
     const answer = async (device: string, of: string, method: string, params: Record<string, unknown>, listed = false): Promise<unknown> => {
+      if (method === "phone_projects") return ["shop", "empty"].map(name => ({
+        name, value: "/" + name, agents: [{ value: "codex", name: "Codex" }, { value: "claude-code", name: "Claude Code" }],
+      }));
+      if (method === "phone_start" && options.lostStart) {
+        if (accepted === params.id) return { token: options.lostStart };
+        accepted = params.id;
+        throw { message: "The connection closed.", unsure: true };
+      }
+      if (method === "phone_start") throw { message: "Review folder trust on this computer first.", refused: true };
       const writes = ["integrated_send", "sessions_held_resume", "integrated_snapshot", "integrated_history"].includes(method);
       const destination = JSON.stringify([device, of]);
       if (writes && sessions.inAccount && sessions.sessions.some((row) => row.machine === device && row.token === of)) admitted.add(destination);

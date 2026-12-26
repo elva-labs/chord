@@ -62,9 +62,35 @@ fn plan_before(items: &[Said], window: std::ops::Range<usize>) -> Option<Current
 
 /// Cursors identify content, rather than a position that a rewind can reuse.
 /// A changed or absent cursor returns the tail with `missing` set.
-pub fn read(mut history: History, request: Read) -> Result<Value, String> {
+pub fn read(history: History, request: Read) -> Result<Value, String> {
+    with_presentations(history, request, None)
+}
+
+pub(crate) fn with_presentations(
+    mut history: History,
+    request: Read,
+    presentations: Option<Value>,
+) -> Result<Value, String> {
     if request.before.is_some() && request.after.is_some() {
         return Err("Ask for history before or after an item, not both.".into());
+    }
+    // A phone can also read the complete retained call list separately.
+    // Leave room for the transcript even for a session full of media.
+    let mut presentations = presentations;
+    let mut earlier = false;
+    if let Some(Value::Array(rows)) = &mut presentations {
+        let mut budget = 32 * 1024usize;
+        let mut keep = 0;
+        for row in rows.iter().rev() {
+            let size = serde_json::to_vec(row).map_err(|e| e.to_string())?.len();
+            if size > budget {
+                break;
+            }
+            budget -= size;
+            keep += 1;
+        }
+        earlier = keep < rows.len();
+        rows.drain(..rows.len() - keep);
     }
     let mut ids = Vec::with_capacity(history.items.len());
     let mut occurrences = std::collections::HashMap::new();
@@ -215,6 +241,10 @@ pub fn read(mut history: History, request: Read) -> Result<Value, String> {
                 "after": range.end < len, "missing": missing, "shortened": shortened,
                 "cursor": cursor, "anchors": ids[range.clone()].iter().map(|id| anchors.get(id)).collect::<Vec<_>>(),
                 "edges": range.clone().map(|at| at == range.start || edges.binary_search(&at).is_ok()).collect::<Vec<_>>()}});
+        if let Some(rows) = &presentations {
+            answer["presentations"] = rows.clone();
+            answer["earlierPresentations"] = json!(earlier);
+        }
         if let Some(plan) = plan_before(&history.items, range) {
             answer["plan"] = json!(plan);
         }

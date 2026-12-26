@@ -1706,6 +1706,146 @@ mod tests {
     }
 
     #[test]
+    fn phone_presentations_require_a_listed_phone_and_a_readable_session() {
+        use crate::account_crypto::wire::Platform;
+        use crate::relay_host::{
+            test_support::{account, ask, listed, machine},
+            Peers,
+        };
+        crate::scratch::isolate();
+        let home = Scratch::new("phone-media-gate");
+        let project = dunce::canonicalize(home.path()).unwrap();
+        let hub = Hub::new(crate::hub::Limits::default());
+        let core = Arc::new(Core::in_home(hub.clone(), project.clone()));
+        let served = Served::new(core.clone(), hub, IDLE_LIMIT, None);
+        let key = ask(1);
+        let phone = machine(0x75, &key);
+        let mut devices = listed(&[&phone]);
+        devices.devices[0].platform = Platform::Ios;
+        let call = |removed: bool, method: &str, params: Value| {
+            let peers = Peers::new(
+                &account(),
+                &key.public(),
+                &devices,
+                Default::default(),
+                removed.then_some(phone.id),
+            );
+            let heard = Lines::default();
+            let input = hello(json!({"protocol":[PROTOCOL_OLDEST,PROTOCOL],"client":"desktop"}))
+                + &format!("{}\n", json!({"id":7,"method":method,"params":params}));
+            served.client_of(
+                io::Cursor::new(input),
+                Box::new(heard.clone()),
+                None,
+                Some(crate::caller::RelayDevice {
+                    id: phone.id,
+                    platform: peers.platform(&phone.id),
+                }),
+            );
+            let lines = heard.until(|lines| lines.iter().any(|line| line["id"] == 7));
+            assert!(crate::protocol::can(
+                &lines[0]["result"],
+                chord_link::protocol::PHONE_PRESENTATIONS
+            ));
+            lines.into_iter().find(|line| line["id"] == 7).unwrap()
+        };
+        let file = project.join("note.md");
+        std::fs::write(&file, "abc").unwrap();
+        crate::presentations::present(
+            &project,
+            &crate::show::PresentRequest {
+                files: vec![file.display().to_string()],
+                caption: None,
+                cwd: project.display().to_string(),
+                session: Some("t".into()),
+            },
+        )
+        .unwrap();
+        let hold = |project: &std::path::Path, terminal: bool| {
+            core.sessions_held_here(vec![serde_json::from_value(json!({
+            "project":project,"harness":"claude-code","token":"t","conversation":"session","terminal":terminal
+        })).unwrap()])
+        };
+        hold(&project, false);
+        let list = json!({"token":"t"});
+        let answer = call(false, "phone_presentations", list.clone());
+        assert_eq!(
+            answer["result"][0]["files"][0]["name"], "note.md",
+            "{answer}"
+        );
+        let read = json!({"token":"t","id":answer["result"][0]["id"],"index":0,"offset":0});
+        assert_eq!(
+            call(false, "phone_presented_file", read.clone())["result"]["data"],
+            "YWJj"
+        );
+        for (method, params) in [
+            ("phone_presentations", list),
+            ("phone_presented_file", read),
+        ] {
+            hold(&project, false);
+            assert!(call(true, method, params.clone())["error"]
+                .as_str()
+                .unwrap()
+                .contains("paired phone"));
+            hold(&crate::chats::path(&project), false);
+            assert!(call(false, method, params.clone())["error"]
+                .as_str()
+                .unwrap()
+                .contains("unavailable"));
+            hold(&project, true);
+            assert!(call(false, method, params)["error"]
+                .as_str()
+                .unwrap()
+                .contains("unavailable"));
+        }
+    }
+
+    #[test]
+    fn a_phone_is_refused_every_method_but_its_own_whatever_it_sends() {
+        use crate::account_crypto::wire::Platform;
+        crate::scratch::isolate();
+        let call = |platform, first: &str, method: &str| {
+            let hub = Hub::new(crate::hub::Limits::default());
+            let served = Served::new(Arc::new(Core::new(hub.clone())), hub, IDLE_LIMIT, None);
+            let heard = Lines::default();
+            let ours = json!({ "protocol": [PROTOCOL_OLDEST, PROTOCOL] });
+            let mut says = if first == "hello" {
+                hello(ours)
+            } else {
+                String::new()
+            };
+            says += &format!("{}\n", json!({"id": 7, "method": method, "params": {}}));
+            served.client_of(
+                io::Cursor::new(says),
+                Box::new(heard.clone()),
+                None,
+                Some(crate::caller::RelayDevice {
+                    id: [4; 16].into(),
+                    platform,
+                }),
+            );
+            let is_it = |line: &&Value| line["id"] == 7;
+            let lines = heard.until(|lines| lines.iter().any(|line| is_it(&line)));
+            let answer = lines.iter().find(is_it).unwrap().clone();
+            answer["error"].to_string().contains("A phone cannot call")
+        };
+        for platform in [Some(Platform::Android), Some(Platform::Ios), None] {
+            for method in [
+                "pty_spawn",
+                "pty_shell",
+                "integrated_trust",
+                "session_store_update",
+                "conduct_answer",
+            ] {
+                assert!(call(platform, "hello", method), "{method}");
+            }
+            assert!(call(platform, "", "stop"), "the daemon's own request");
+            assert!(!call(platform, "hello", "ping"));
+        }
+        assert!(!call(Some(Platform::Macos), "hello", "pty_spawn"));
+    }
+
+    #[test]
     fn the_build_on_the_disk_is_asked_its_version_once_for_each_file_there() {
         let scratch = Scratch::new("daemon-on-disk");
         let path = scratch.join("chord-remote");

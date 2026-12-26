@@ -1093,7 +1093,7 @@ function stopCurrent(): Promise<void> {
 
 /** The conversation of `token` on `machine`: the one open already, caught
     up, or a new one, which lets the last go. */
-export function talkFor(phone: Phone, machine: string, token: string): Talk {
+export function talkFor(phone: Phone, machine: string, token: string, first?: { id: string; text: string }): Talk {
   if (current !== null && !current.closed && current.machine === machine && current.token === token) {
     void current.catchUp();
     return current;
@@ -1101,6 +1101,9 @@ export function talkFor(phone: Phone, machine: string, token: string): Talk {
   const shown = shownTalk(machine, token);
   const stopped = stopCurrent();
   const talk = new Talk(phone, machine, token);
+  if (first) {
+    talk.conversation.apply({ type: "message", message: first.id, text: first.text, images: [], state: "sent", error: null }, Date.now());
+  }
   if (shown?.phase === "open") {
     talk.conversation = shown.conversation;
     talk.phase = "open";

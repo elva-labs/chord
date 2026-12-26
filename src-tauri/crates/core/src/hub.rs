@@ -1063,7 +1063,8 @@ impl Hub {
     /// its caller, and answers it to that client alone. A pty the request
     /// starts has the asker attached to it from its first byte.
     pub fn serve(&self, core: &Core, client: ClientId, request: Request) {
-        let picture = request.method == "history_images" && request.params.get("picture").is_some();
+        let picture = request.method == "phone_presented_file"
+            || request.method == "history_images" && request.params.get("picture").is_some();
         let answering = CONDUCT_ANSWERS.contains(&request.method.as_str());
         let refusal = if answering {
             self.not_conductor(client, &request.params)
@@ -1619,7 +1620,10 @@ impl Sink for Hub {
 impl Hub {
     /// Numbers an event, logs it and sends it to every client.
     fn publish(&self, event: &str, payload: Value) {
-        self.publish_with_phone(event, payload, None);
+        // The desktop request includes absolute paths. Phones resolve the
+        // presentation through the held session, including after replay.
+        let phone = (event == crate::show::PRESENT_REQUEST).then(|| "null".to_owned());
+        self.publish_with_phone(event, payload, phone);
     }
 
     /// Both views have the same sequence, including an empty phone delta.
@@ -2178,6 +2182,38 @@ mod tests {
                 usize::from(platform == Platform::Linux)
             );
         }
+    }
+
+    #[test]
+    fn presentation_paths_stay_off_phones_live_and_on_replay() {
+        let hub = Hub::new(Limits::default());
+        let join = |phone_list, after| {
+            let lines = Lines::default();
+            hub.join(
+                lines.writer(),
+                None,
+                after,
+                Hello {
+                    phone_list,
+                    ..Default::default()
+                },
+                |_| None,
+            );
+            lines
+        };
+        let desktop = join(false, None);
+        let phone = join(true, None);
+        let request = json!({"files":["/private/file.png"],"cwd":"/private"});
+        hub.emit(crate::show::PRESENT_REQUEST, request.clone());
+        for lines in [phone, join(true, Some(0))] {
+            let heard = lines.until(|lines| !lines.is_empty());
+            assert_eq!(heard[0]["payload"], Value::Null);
+            assert_eq!(seqs(&heard), [1]);
+        }
+        assert_eq!(
+            desktop.until(|lines| !lines.is_empty())[0]["payload"],
+            request
+        );
     }
 
     #[test]

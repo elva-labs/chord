@@ -28,6 +28,8 @@ pub(crate) mod answers;
 mod goal_seat;
 #[path = "api_moving.rs"]
 mod moving;
+#[path = "api_phone.rs"]
+mod phone;
 #[path = "api_review.rs"]
 mod review;
 #[path = "api_reviewers.rs"]
@@ -162,6 +164,7 @@ impl Drop for HarnessReservation {
 pub struct Core {
     pub(crate) clones: crate::cloning::Jobs,
     pub(crate) clone_keys: crate::cloning::Offers,
+    pub(crate) presentations: crate::presentations::Transfers,
     pub(crate) pictures: crate::history_picture::Transfers,
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
@@ -234,6 +237,7 @@ pub struct Core {
     /// session begins.
     leading: Arc<std::sync::Mutex<Vec<String>>>,
     move_gate: std::sync::RwLock<()>,
+    phone_starts: phone::Starts,
     /// The sessions held, as other devices are told of them.
     sessions_held: Arc<crate::sessions_held::Kept>,
 }
@@ -819,7 +823,9 @@ impl Core {
             move_gate: Default::default(),
             clones: crate::cloning::Jobs::recover(home.as_deref()),
             clone_keys: Default::default(),
+            presentations: Default::default(),
             pictures: Default::default(),
+            phone_starts: phone::Starts::new(daemon),
             sessions_held: Arc::default(),
             reviewer_keys,
             home,
@@ -5502,6 +5508,7 @@ impl Core {
     /// The window that told the sessions went. It holds none any more,
     /// which does not say that they were deleted.
     pub fn sessions_window_closed(&self) {
+        let _ = self.plugin_projects(Vec::new());
         self.notifications_hear(&[]);
         self.sessions_held.window_closed();
         self.tell_sessions_held();
@@ -6411,7 +6418,9 @@ impl Core {
         project: &Path,
     ) -> Result<Vec<Option<String>>, String> {
         let home = self.home.as_deref().ok_or("no home directory")?;
-        crate::media_copies::keep(home, files, project, home_directory().as_deref())
+        let copies = crate::media_copies::keep(home, files, project, home_directory().as_deref())?;
+        crate::presentations::kept(self, home, project, files, &copies);
+        Ok(copies)
     }
 
     /// Removes kept copies whose rows are gone.
@@ -7866,6 +7875,7 @@ pub(crate) mod tests {
             reviewer_keys: crate::reviewer::services::Keys::new(None),
             clones: Default::default(),
             clone_keys: Default::default(),
+            presentations: Default::default(),
             pictures: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),
@@ -7908,6 +7918,7 @@ pub(crate) mod tests {
             passes: Arc::default(),
             leading: Arc::default(),
             move_gate: Default::default(),
+            phone_starts: Default::default(),
             sessions_held: Arc::default(),
         }
     }
@@ -12153,6 +12164,161 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&project).unwrap();
         core.sessions_held_here(vec![held_row(&project, None)]);
         (core, recorder, home, project)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn phone_start_checks_the_open_project_and_replays_a_headless_run() {
+        use crate::account_crypto::wire::Platform;
+        use crate::caller::{from_device, RelayDevice};
+        use serde_json::json;
+
+        struct Installed;
+        impl crate::profiles::Profiles for Installed {
+            fn list(&self, _: &Path) -> Vec<crate::profiles::Profile> {
+                vec![crate::profiles::Profile {
+                    name: "deep".into(),
+                    model: None,
+                    effort: None,
+                    provider: None,
+                    left_out: vec![],
+                }]
+            }
+        }
+        impl adapter::Harness for Installed {
+            fn describe(&self) -> &adapter::Description {
+                const DESCRIPTION: adapter::Description = adapter::Description {
+                    caps: adapter::Caps {
+                        compacts_at_figure: true,
+                        has_profiles: true,
+                        ..REFORKING_HARNESS.caps
+                    },
+                    ..REFORKING_HARNESS
+                };
+                &DESCRIPTION
+            }
+            fn profiles(&self) -> Option<&dyn crate::profiles::Profiles> {
+                Some(self)
+            }
+            fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+                Some("cat".into())
+            }
+            fn signed_in(&self, ctx: &adapter::AccountCtx<'_>) -> Option<bool> {
+                ctx.home.join("signed-out").exists().then_some(false)
+            }
+            fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                unreachable!()
+            }
+            fn resume(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                unreachable!()
+            }
+            fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
+                Some(&Launching)
+            }
+        }
+        let home = Scratch::new("phone-start");
+        let project = home.join("empty");
+        let chats = crate::chats::path(&home);
+        for path in [&project, &chats] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let registry = adapter::Registry::for_test(vec![Arc::new(Installed)]);
+        let recorder = Arc::new(Recorder::default());
+        let core =
+            Core::at_home_with_registry(recorder.clone(), Some(home.to_path_buf()), registry);
+        core.session_store_hand_over(Default::default()).unwrap();
+        core.plugin_projects(vec![
+            project.to_string_lossy().into_owned(),
+            chats.to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+        let id = new_session_id();
+        let call = |method: &str, params| {
+            from_device(
+                Some(RelayDevice {
+                    id: [4; 16].into(),
+                    platform: Some(Platform::Android),
+                }),
+                || crate::protocol::dispatch(&core, method, params, |_| Box::new(|_| true)),
+            )
+        };
+        let start = |path: &Path, agent: &str| {
+            call(
+                "phone_start",
+                json!({"id":id,"project":path,"agent":agent,"text":"Hello"}),
+            )
+        };
+        assert!(call("integrated_start", json!({}))
+            .unwrap_err()
+            .contains("computer"));
+        assert!(call("plugin_projects", json!({"paths":[]})).is_err());
+        core.phone_picks(
+            HashMap::from([(
+                project.to_string_lossy().into_owned(),
+                Some("removed".into()),
+            )]),
+            HashMap::from([(
+                project.to_string_lossy().into_owned(),
+                HashMap::from([("reforking".into(), "deep".into())]),
+            )]),
+        );
+        core.settings_set(&json!({"ownCompactAt":400_000})).unwrap();
+        let projects = call("phone_projects", json!({})).unwrap();
+        assert_eq!(projects.as_array().unwrap().len(), 1);
+        assert_eq!(projects[0]["value"], json!(project));
+        assert_eq!(projects[0]["agents"][0]["value"], "reforking");
+        assert_eq!(projects[0]["agents"][0]["unverified"], true);
+        assert!(start(&home, "reforking")
+            .unwrap_err()
+            .contains("Open this project"));
+        assert!(start(&chats, "reforking").is_err());
+        assert!(start(&project, "missing").unwrap_err().contains("Install"));
+        std::fs::write(home.join("signed-out"), "").unwrap();
+        let unavailable = call("phone_projects", json!({})).unwrap();
+        assert_eq!(unavailable[0]["agents"], json!([]));
+        assert_eq!(unavailable[0]["signedOut"], true);
+        assert!(start(&project, "reforking")
+            .unwrap_err()
+            .contains("Sign in"));
+        std::fs::remove_file(home.join("signed-out")).unwrap();
+        let first = start(&project, "reforking").unwrap();
+        core.plugin_projects(vec![]).unwrap();
+        assert_eq!(start(&project, "reforking").unwrap(), first);
+        let rows = core.sessions_held();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].token, first["token"]);
+        let run = rows[0].run.as_deref().unwrap();
+        let settings = core.run(run).unwrap();
+        assert_eq!(settings.profile.as_deref(), Some("deep"));
+        assert_eq!(settings.compact_at, Some(400_000));
+        assert_eq!(core.started_entry(run).unwrap().about["phoneStart"], true);
+        assert_eq!(
+            std::fs::read_to_string(project.join("launched"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        core.integrated_stop(run).unwrap();
+        drop(core);
+        let reopened = Core::in_home(recorder, home.to_path_buf());
+        let replay = from_device(
+            Some(RelayDevice {
+                id: [4; 16].into(),
+                platform: Some(Platform::Android),
+            }),
+            || {
+                crate::protocol::dispatch(
+                    &reopened,
+                    "phone_start",
+                    json!({"id":id,"project":project,"agent":"reforking","text":"Hello"}),
+                    |_| Box::new(|_| true),
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(replay, first);
+        assert!(reopened.integrated.ids().is_empty());
     }
 
     /// The window's row of `t-held`, with the run it follows.
