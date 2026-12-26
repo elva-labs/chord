@@ -1,4 +1,4 @@
-import { core, type Settings } from "$lib/core";
+import { core, type Settings, type SettingsChange } from "$lib/core";
 import { showRefusal, type Shown } from "$lib/refusal.svelte";
 
 /**
@@ -85,7 +85,7 @@ export function sending(): boolean {
   return inFlight > 0;
 }
 
-function send(change: Partial<Settings>): Promise<Settings> | null {
+function send(change: SettingsChange): Promise<Settings> | null {
   const answer = core().settingsSet(change);
   return typeof answer?.then === "function" ? answer : null;
 }
@@ -94,7 +94,7 @@ function send(change: Partial<Settings>): Promise<Settings> | null {
     or null once it is kept. A change a store shows the reason of itself is
     sent quiet. */
 export function persist(
-  change: Partial<Settings>,
+  change: SettingsChange,
   options: { quiet?: boolean } = {},
 ): Promise<string | null> {
   let answer: Promise<Settings>;

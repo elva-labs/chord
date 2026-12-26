@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { flushSync } from "svelte";
 import type { ConductRequest } from "$lib/core";
+import { resetStartAsk } from "$lib/startAsk.svelte";
 import { allow, cancelled, once, conductor, handle, offeredRanAnswer, PUT_AWAY_AFTER, refuse, resetConductor, START_WAIT, STOP_WHEN_DONE, stopStarted, unheard, USER_WROTE, WAKE_AFTER, WAKES_MAX, watchStops } from "$lib/conductor.svelte";
 import { conversationOf, handleOf, launch, linkFor, listenIntegrated, offeredWaiting, resetIntegrated, resume, run, send, userWaiting } from "$lib/integrated.svelte";
 import { startedState } from "$lib/orchestrator.svelte";
@@ -71,6 +72,7 @@ beforeEach(async () => {
   resetSessions();
   resetIntegrated();
   resetConductor();
+  resetStartAsk();
   resetWorkspace();
   resetSessionKinds();
   resetHarnesses();
@@ -1371,15 +1373,18 @@ describe("a start that is refused", () => {
 
   it("rechecks a queued folder after trust is recorded and starts both requests", async () => {
     fake.untrusted.add(A);
-    const begin = async (prompt: string) => {
+    const begin = async (prompt: string, first: boolean) => {
       const answering = handle(call("start", { project: A, prompt }));
-      await vi.waitFor(() => expect(conductor.asking?.prompt).toBe(prompt));
-      once();
+      if (first) {
+        await vi.waitFor(() => expect(conductor.asking?.prompt).toBe(prompt));
+        allow();
+      }
       await vi.waitFor(() => expect(forProject(A).some((row) => row.prompt?.startsWith(prompt))).toBe(true));
       return { answering, row: forProject(A).find((row) => row.prompt?.startsWith(prompt))! };
     };
-    const first = await begin("First task");
-    const second = await begin("Second task");
+    const first = await begin("First task", true);
+    const second = await begin("Second task", false);
+    expect(conductor.asking).toBeNull();
     const a = launch(first.row.key);
     await vi.waitFor(() => expect(conductor.asking?.trust?.key).toBe(first.row.key));
     const b = launch(second.row.key);
