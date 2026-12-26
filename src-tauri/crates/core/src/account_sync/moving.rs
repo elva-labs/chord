@@ -384,7 +384,12 @@ impl Engine {
 
     /// Establish a home before freezing. A lost create cannot leave an
     /// invitation in flight. A conflicting create must be read back.
-    pub(crate) fn prepare_move(&self, token: &str, project: &str, now: u64) -> Result<(), Error> {
+    pub(crate) fn prepare_move(
+        &self,
+        token: &str,
+        project: Option<&str>,
+        now: u64,
+    ) -> Result<(), Error> {
         let device = self.this_device()?;
         let kind = &kinds::SESSION;
         if !is_valid_record_id(token) || !switched_on(&*self.folder.peek()?, kind.part) {
@@ -397,6 +402,9 @@ impl Engine {
             return Ok(());
         }
         if home == Claim::Gone {
+            let Some(project) = project else {
+                return Ok(());
+            };
             let id = self.ids()?.id(kind, token);
             // The project may have stopped syncing on this machine.
             // Recreate only over its own confirmed tombstone.
@@ -447,7 +455,9 @@ impl Engine {
                 Err(error) => return Err(error.into()),
             }
         }
-        if self.change_home(token, device, Change::Inspect, now)? != Claim::Claimed {
+        if home != Claim::Gone
+            || self.change_home(token, device, Change::Inspect, now)? != Claim::Claimed
+        {
             return Err(Error::Settings(
                 "This machine cannot confirm it has the session.".into(),
             ));

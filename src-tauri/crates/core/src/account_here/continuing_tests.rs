@@ -3020,7 +3020,7 @@ impl Two {
         let row = self.moving_row();
         let answer = source
             .hold(req, &row, |save| {
-                save(queue, &[])?;
+                save(queue.clone(), &[])?;
                 Ok(true)
             })
             .unwrap();
@@ -5672,4 +5672,53 @@ fn a_move_with_sync_on_keeps_no_branch_of_work_that_went_along() {
     let receipt = two.a.moved_away().unwrap().remove(0).took.unwrap();
     assert!(receipt.stream.is_none() && receipt.stream_head.is_none());
     assert!(!git(&two.a_repo, &["branch", "-a"]).contains("chord/kept/"));
+}
+
+#[test]
+fn waiting_for_a_turn_checks_once_and_creates_no_record() {
+    let two = Two::with_sync("waiting-polls", false);
+    two.local_conversation();
+    let source = two.source();
+    let req = two.request(two.engine().this_device().unwrap());
+    let row = two.moving_row();
+    let gets = Arc::new(AtomicU64::new(0));
+    {
+        let gets = gets.clone();
+        two.server.hook(move |sent| {
+            if sent.path().contains("records/session/") {
+                gets.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+    }
+    assert!(matches!(
+        source.hold(&req, &row, |_| Ok(false)).unwrap(),
+        Status::Waiting
+    ));
+    let first = gets.load(Ordering::SeqCst);
+    for _ in 0..10 {
+        assert!(matches!(
+            source.hold(&req, &row, |_| Ok(false)).unwrap(),
+            Status::Waiting
+        ));
+    }
+    assert_eq!(first, 1);
+    assert_eq!(gets.load(Ordering::SeqCst), first);
+    two.server.state().offline = true;
+    assert!(matches!(
+        source.hold(&req, &row, |_| Ok(false)),
+        Ok(Status::Waiting)
+    ));
+    two.server.state().offline = false;
+    let mut cancel = req;
+    cancel.cancel = true;
+    source
+        .hold(&cancel, &row, |_| panic!("cancel stopped the session"))
+        .unwrap();
+    assert!(two.a.homed_here().unwrap().is_empty());
+    let next = two.request(id(9));
+    let before = gets.load(Ordering::SeqCst);
+    source.hold(&next, &row, |_| Ok(false)).unwrap();
+    assert_eq!(gets.load(Ordering::SeqCst), before + 1);
+    two.held(&source, &next, vec![]);
+    assert!(gets.load(Ordering::SeqCst) > before + 1);
 }

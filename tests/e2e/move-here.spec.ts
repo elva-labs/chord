@@ -412,7 +412,7 @@ test("an open session of another machine closes here or stops there, and does ne
 });
 
 test("a move waits for the turn there, can be cancelled, and Move now interrupts it", async ({ page }) => {
-  await setup(page, { one: { ...tide, turn: "running" }, fake: { __waitForMove: true, __movesHere: [movedHere] } });
+  await setup(page, { one: { ...tide, turn: "running" }, fake: { __waitForMove: true, __loseMoveNow: true, __movesHere: [movedHere] } });
   await openLive(page);
   await moveFromTag(page);
   await expect(says(page)).toHaveText("Moves here when this turn ends.");
@@ -428,7 +428,7 @@ test("a move waits for the turn there, can be cancelled, and Move now interrupts
   await page.getByTestId("move-now").click();
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
   const holds = (await named(page, "sessionHold")).map(([, , request]) => request as { now?: boolean });
-  expect(holds.some((request) => request.now === true)).toBe(true);
+  expect(holds.filter((request) => request.now)).toHaveLength(2);
 });
 
 const leftOut = {
