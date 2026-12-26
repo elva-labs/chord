@@ -169,10 +169,14 @@ export function followedWorktree(): string | null {
  * `spike/main-truck`.
  */
 export function projectLabel(path: string): string {
+  return projectLabelIn(path, workspace.open);
+}
+
+export function projectLabelIn(path: string, scope: ProjectInfo[]): string {
   if (isChatsFolder(path)) return "Chats";
-  const project = workspace.open.find((candidate) => candidate.path === path);
+  const project = scope.find((candidate) => candidate.path === path);
   if (project === undefined) return lastSegment(path);
-  const others = workspace.open.filter(
+  const others = scope.filter(
     (candidate) => candidate.path !== path && candidate.name === project.name && !isHosted(candidate.path),
   );
   if (others.length === 0) return project.name;
@@ -409,7 +413,7 @@ export function goTo(key: string): boolean {
 /** A hosted session keeps its card under the project showing it. Cycling
     reveals the same row as a direct pick without changing project order. */
 export function revealPickedSession(session: Session, markUsed = true) {
-  workspace.reveal = { path: session.project };
+  workspace.reveal = { path: drawnIn(session) };
   const host = isHosted(session.project) ? projectShowing(session.token) : null;
   if (host === null) revealSession(session, markUsed);
   else {

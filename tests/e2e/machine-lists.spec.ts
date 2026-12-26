@@ -276,3 +276,182 @@ test("Go to orders both machines by activity and losing the last peer restores t
   await expect(page.getByTestId("machine-chips")).toHaveCount(0);
   await expect.poll(() => header.evaluate(el => el.getBoundingClientRect().top)).toBe(top);
 });
+
+test("an unknown roster preserves the window pick until membership is confirmed", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("chord.machine.main", "device-Juniper");
+    localStorage.setItem("fake.machinesUnknown", "true");
+  });
+  await boot(page, []);
+  await expect(page.getByTestId("project-head")).toBeVisible();
+  await update(page, [juniper]);
+  await expect(chip(page, "Juniper")).toHaveAttribute("aria-pressed", "true");
+  await update(page, []);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("chord.machine.main"))).toBe("here");
+});
+
+test("pressing an attached session returns to it offline", async ({ page }) => {
+  await boot(page, [attic]);
+  await chip(page, "Attic").click();
+  await rows(page).click();
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+  await chip(page, "This").click();
+  await page.locator(".project-row").click();
+  await update(page, [{ ...attic, state: "offline" }]);
+  await chip(page, "Attic").click();
+  await rows(page).click();
+  await expect(page.locator(".session.on")).toContainText("Nightly import");
+  await expect(page.getByTestId("project-error")).toHaveCount(0);
+});
+
+test("marks leave every button in place and an asleep button names its state", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("chord.layout", JSON.stringify({ sessions: 244 })));
+  const peer = computer("Juniper", [row("Review")]);
+  await boot(page, [peer, attic]);
+  const positions = () => page.locator(".bar > button").evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().x));
+  await expect(chip(page, "Juniper")).toBeVisible();
+  const before = await positions();
+  await update(page, [computer("Juniper", [row("Review", { unread: true })]), attic]);
+  await expect(chip(page, "Juniper")).toHaveText("Juniper1");
+  expect(await positions()).toEqual(before);
+  await update(page, [{ ...peer, state: "asleep" }, attic]);
+  await expect(chip(page, "Juniper")).toHaveAccessibleName(/Asleep/);
+  await expect(chip(page, "Juniper")).toHaveAttribute("title", /Asleep/);
+});
+
+test("a brief reconnect keeps the list steady and a waiting press opens when ready", async ({ page }) => {
+  await boot(page, [attic]);
+  await chip(page, "Attic").click();
+  const header = page.getByTestId("project-head");
+  await expect(header).toBeVisible();
+  const top = await header.evaluate(el => el.getBoundingClientRect().top);
+  await update(page, [{ ...attic, state: "connecting" }]);
+  await rows(page).click();
+  await expect(rows(page)).toContainText("Opening");
+  await expect(page.getByTestId("project-section")).toHaveCSS("opacity", "1");
+  expect(await header.evaluate(el => el.getBoundingClientRect().top)).toBe(top);
+  await update(page, [attic]);
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+  await expect(page.getByTestId("project-error")).toHaveCount(0);
+});
+
+test("another press cancels waiting and a failed connection explains why", async ({ page }) => {
+  await boot(page, [{ ...attic, state: "connecting" }]);
+  await chip(page, "Attic").click();
+  await rows(page).click();
+  await expect(rows(page)).toContainText("Opening");
+  await chip(page, "All").click();
+  await expect(rows(page)).not.toContainText("Opening");
+  await rows(page).click();
+  await update(page, [{ ...attic, state: "offline" }]);
+  await expect(page.getByTestId("project-error")).toContainText("offline");
+});
+
+test("pressing an unopened project toggles it without replacing the draft", async ({ page }) => {
+  await boot(page, [attic]);
+  await page.getByTestId("new-session").click();
+  await startNew(page);
+  await page.getByTestId("composer-input").fill("Keep this");
+  await chip(page, "Attic").click();
+  await page.locator(".project-row").click();
+  await expect(rows(page)).toHaveCount(0);
+  await page.locator(".project-row").click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(page.getByTestId("composer-input")).toHaveValue("Keep this");
+});
+
+test("the header asks for a project within each machine", async ({ page }) => {
+  await boot(page, [juniper], [path, "/local-only"]);
+  for (const name of ["This", "All", "Juniper"]) {
+    await chip(page, name).click();
+    await page.getByTestId("new-session").click();
+    const choices = page.locator('[data-testid="palette-row"][data-kind="choice"]');
+    await expect(choices.filter({ hasText: "local-only" })).toHaveCount(name === "Juniper" ? 0 : 1);
+    await expect(choices.filter({ hasText: "kiln-log" })).toHaveCount(name === "Juniper" ? 1 : 0);
+    if (name === "Juniper") {
+      await choices.filter({ hasText: "kiln-log" }).click();
+      await startNew(page);
+      await expect(page.getByTestId("session-row")).toBeVisible();
+    } else await page.keyboard.press("Escape");
+  }
+});
+
+test("local names ignore hidden peers and a removed computer leaves its project reachable", async ({ page }) => {
+  await boot(page, [attic, juniper], [path, "chord://Attic" + path]);
+  await expect(page.locator(".project-row .name")).toHaveText("harbor-map");
+  await update(page, [juniper]);
+  await expect(page.getByTestId("machine-left")).toContainText("no longer in the account");
+  await expect(page.getByTestId("project-head")).toHaveCount(2);
+});
+
+test("the folded button counts other machines and its menu follows the keyboard", async ({ page }) => {
+  test.skip(process.platform !== "darwin", "Only the Mac column has a machine button");
+  await boot(page, [juniper, attic]);
+  await page.keyboard.press("ControlOrMeta+b");
+  const button = page.getByTestId("machine-more");
+  await expect(button).toContainText("1");
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(button).toContainText("Juniper");
+  await expect(button).not.toContainText("1");
+});
+
+test("a locally started remote session keeps its controls when the host reports it", async ({ page }) => {
+  await boot(page, [computer("Attic")]);
+  await chip(page, "Attic").click();
+  await page.getByTestId("new-session").click();
+  await startNew(page);
+  const local = page.getByTestId("session-row");
+  await expect(local).toBeVisible();
+  const token: string = await page.evaluate(async () => {
+    const { sessions } = await import("/src/lib/sessions.svelte.ts" as string);
+    return sessions.all[0].token;
+  });
+  await update(page, [computer("Attic", [row("Hosted", { token, running: true, run: "held" })])]);
+  await expect(rows(page)).toHaveCount(0);
+  await local.hover();
+  await expect(page.getByTestId("close-session")).toBeVisible();
+  await local.click({ button: "right" });
+  await expect(page.getByTestId("session-menu-reopen")).toBeVisible();
+  await expect(page.getByTestId("session-menu-stop")).toBeVisible();
+});
+
+test("a resumed machine row keeps its close control and Delete sends it to Earlier", async ({ page }) => {
+  await boot(page, [attic]);
+  await chip(page, "Attic").click();
+  await rows(page).click();
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+  await rows(page).hover();
+  await expect(page.getByTestId("close-session")).toBeVisible();
+  await page.getByTestId("sessions-nav").focus();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Delete");
+  await expect(page.getByTestId("earlier-fold")).toContainText("1");
+});
+
+test("the folded menu accepts arrows after a pointer press", async ({ page }) => {
+  test.skip(process.platform !== "darwin", "Only the Mac column has a machine button");
+  await boot(page, [juniper, { ...attic, state: "asleep" }]);
+  await page.keyboard.press("ControlOrMeta+b");
+  const more = page.getByTestId("machine-more");
+  await more.click();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await expect(more).toHaveAccessibleName(/Attic.*Asleep.*1 elsewhere/);
+});
+
+test("in terminal look a three-digit mark keeps the same overflow and button positions", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("chord.layout", JSON.stringify({ sessions: 244 })));
+  await boot(page, [computer("Juniper"), attic]);
+  await page.evaluate(() => (window as unknown as { __settingsChanged(s: unknown): void }).__settingsChanged({ look: "terminal" }));
+  await expect(page.locator("html")).not.toHaveAttribute("data-look");
+  await expect(chip(page, "Juniper")).toBeVisible();
+  const positions = () => page.locator(".bar > button").evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().x));
+  const before = await positions();
+  await update(page, [computer("Juniper", Array.from({ length: 100 }, (_, i) => row("Ask " + i, { unread: true }))), attic]);
+  await expect(chip(page, "Juniper")).toHaveText("Juniper100");
+  expect(await positions()).toEqual(before);
+});

@@ -56,7 +56,7 @@ it("uses the watched identity even when the window still has an old checkout ide
   const host = machine("a");
   host.projects[0].identity = null;
   expect(groups(ALL, [host]).groups).toHaveLength(3);
-  expect(groups(HERE, [b]).groups.map(group => group.project.path)).toEqual(["/map"]);
+  expect(groups(HERE, [b]).groups.map(group => group.project.path)).toEqual(["/map", opened.path]);
   expect(groups(ALL, [b]).byPath.has(opened.path)).toBe(true);
 });
 

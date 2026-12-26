@@ -35,9 +35,7 @@ test("walks to a known project, changes place and trusts there by keyboard", asy
   await boot(page);
   await page.keyboard.press("ControlOrMeta+1");
   const press = async (...keys: string[]) => { for (const k of keys) await page.keyboard.press(k); };
-  await press("Home", "ArrowDown", "Enter");
-  await expect(page.getByTestId("sessions-menu-items")).toBeVisible();
-  await press("ArrowDown", "ArrowDown", "Enter");
+  await projectPicker(page);
   await expect(page.getByTestId("relay-machine")).toBeFocused();
   await press("Enter");
   await expect(page.getByTestId("remote-dir").first()).toBeFocused();
