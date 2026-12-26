@@ -35,24 +35,73 @@ export function description({ files }: Presentation) {
   return files.length + " " + (files.every(f => kind(f) === name) ? (name === "PDF" ? name : name.toLowerCase()) + "s" : "files");
 }
 
-export function isPresent(call: ToolCall | null) {
-  return call && !call.parent && !call.error && call.done &&
+export function isPresent(call: ToolCall | null): call is ToolCall {
+  return !!call && !call.parent && !call.error && call.done && !call.withdrawn &&
+    call.answer?.choice !== "deny" && call.answer?.choice !== "cancel" &&
+    !call.decisions?.some(decision => decision.outcome === "refused") &&
     ["mcp__chord__present", "chord.present", "present"].includes(call.name);
 }
 
-/** History redacts arguments. Both lists retain their newest end, even
-    when the first turns of a conversation haven't been read yet. */
+function callKey(call: ToolCall) {
+  const input = call.input as { files?: unknown; caption?: unknown } | null;
+  if (call.inputTruncated || !Array.isArray(input?.files) || !input.files.length ||
+      !input.files.every(path => typeof path === "string" && path.trim())) return null;
+  const names = input.files.map(path => path.trim().split(/[\\/]/).at(-1));
+  const caption = typeof input.caption === "string" ? Array.from(input.caption.trim()).slice(0, 512).join("") : "";
+  return JSON.stringify([caption || null, names]);
+}
+
+/** A partial transcript or a bounded record can omit some repetitions.
+    Choose the closest times without crossing two matches. Equal costs
+    favour the newest end, which both histories retain. */
+function pairRepeated(calls: ToolCall[], rows: Presentation[], pairs: Map<string, Presentation>) {
+  const moreCalls = calls.length > rows.length;
+  const count = Math.min(calls.length, rows.length);
+  const extra = Math.abs(calls.length - rows.length);
+  // cost[skip] is the least total distance after matching this prefix
+  // of the shorter list and skipping that many entries of the longer.
+  const cost = new Float64Array(extra + 1);
+  const chosen: Uint8Array[] = [];
+  for (let i = 0; i < count; i++) {
+    const take = new Uint8Array(extra + 1);
+    for (let skip = 0; skip <= extra; skip++) {
+      const call = calls[moreCalls ? i + skip : i];
+      const row = rows[moreCalls ? i : i + skip];
+      const distance = Math.max(0, call.at - row.at, row.at - call.until);
+      const match = cost[skip] + distance;
+      if (skip === 0 || match <= cost[skip - 1]) {
+        take[skip] = 1;
+        cost[skip] = match;
+      } else cost[skip] = cost[skip - 1];
+    }
+    chosen.push(take);
+  }
+  let skip = extra;
+  for (let i = count - 1; i >= 0; i--) {
+    while (!chosen[i][skip]) skip--;
+    pairs.set(calls[moreCalls ? i + skip : i].call, rows[moreCalls ? i : i + skip]);
+  }
+}
+
 export function cards(conversation: Conversation, rows: Presentation[]) {
   const pairs = new Map<string, Presentation>();
   if (!rows.length) return pairs;
-  let i = rows.length;
-  for (const entry of conversation.entries.slice().reverse()) {
+  const groups = new Map<string, { calls: ToolCall[]; rows: Presentation[] }>();
+  for (const row of rows) {
+    const key = JSON.stringify([row.caption, row.files.map(file => file.name)]);
+    const group = groups.get(key) ?? { calls: [], rows: [] };
+    group.rows.push(row);
+    groups.set(key, group);
+  }
+  for (const entry of conversation.entries) {
     if (entry.kind !== "agent") continue;
-    for (const part of entry.parts.slice().reverse()) {
-      if (!i) return pairs;
-      if (part.kind === "tool" && isPresent(part)) pairs.set(part.call, rows[--i]);
+    for (const part of entry.parts) {
+      if (part.kind !== "tool" || !isPresent(part)) continue;
+      const key = callKey(part);
+      if (key) groups.get(key)?.calls.push(part);
     }
   }
+  for (const { calls, rows } of groups.values()) pairRepeated(calls, rows, pairs);
   return pairs;
 }
 

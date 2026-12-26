@@ -62,6 +62,8 @@ async function open(page: Page, look = "modern", appearance = "light", supported
       { at: NOW-2000, event: { type: "turnStarted", messages: [] } },
       { at: NOW-1000, model: "opus", event: text("words", "The timetable can sit in two places. Here is how each looks on a phone.") },
       { at: NOW, event: { type: "toolStarted", call: "tool", parent: null, name: "mcp__chord__present", kind: "mcp" } },
+      { at: NOW, event: { type: "toolInput", call: "tool", parent: null, delta: null, truncated: false,
+        input: { files: ["shots/0.svg", "shots/1.svg"], caption: rows[0].caption } } },
       { at: NOW, event: finish("tool") }, { at: NOW, event: end() },
     ] } } } });
   await page.goto("/");
@@ -121,7 +123,8 @@ for (const width of folder ? [320,412] : [320]) for (const look of folder ? ["mo
       await media(page);
       const items = page.getByTestId("media-row");
       await expect(items.first()).toContainText("Two layouts");
-      await expect(items.nth(3)).toContainText("Open on the computer");
+      await expect(items.first().locator("small")).toHaveText(/^2 images · /);
+      await expect(items.nth(3).locator("small")).toHaveText("Video · Open on the computer");
       await expect(items.nth(3)).toBeDisabled();
       await expect(items.first().locator("img")).toBeVisible();
       await expect(items.nth(2).getByTestId("presented-diagram")).toBeVisible();
@@ -216,6 +219,8 @@ test("live presentations replace their raw step without moving earlier cards", a
   } });
   await tellEvent(page, { type: "turnStarted", messages: [] });
   await tellEvent(page, { type: "toolStarted", parent: null, call: "live", name: "chord.present", kind: "mcp" });
+  await tellEvent(page, { type: "toolInput", call: "live", parent: null, delta: null, truncated: false,
+    input: { files: ["demo.mov"], caption: rows[3].caption } });
   await tellEvent(page, finish("live"));
   const cards = page.getByTestId("presentation-card");
   await expect(cards).toHaveCount(2);
@@ -258,4 +263,20 @@ test("large text and safe areas leave Media and its close button in reach", asyn
   await page.goBack();
   await expect(viewer).toHaveCount(0);
   await expect(screen).toBeVisible();
+});
+
+test("an unmatched call stays a step and the unpaired file stays in Media", async ({ page }) => {
+  await open(page);
+  await setConversation(page, "ferry", { snapshot: null, media: rows, history: {
+    cut: false, items: [], presentations: [rows[0], rows[3]],
+  } });
+  await tellEvent(page, { type: "turnStarted", messages: [] });
+  await tellEvent(page, { type: "toolStarted", parent: null, call: "other", name: "mcp__chord__present", kind: "mcp" });
+  await tellEvent(page, { type: "toolInput", call: "other", parent: null, delta: null, truncated: false,
+    input: { files: ["demo.mov"], caption: "Another recording" } });
+  await tellEvent(page, finish("other"));
+  await expect(page.getByTestId("work-line")).toBeVisible();
+  await expect(page.getByTestId("presentation-card")).toHaveCount(1);
+  await media(page);
+  await expect(page.getByTestId("media-row").nth(3)).toContainText("Scrolling the timetable");
 });

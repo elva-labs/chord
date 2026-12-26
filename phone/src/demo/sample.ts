@@ -1,6 +1,9 @@
 import type { IntegratedEventBody as Event, IntegratedHistory, IntegratedSnapshot, PermissionChoice } from "../core";
 import type { ListedSession } from "../phone";
 
+export const backgrounds = {
+  files: ["Warm grey.svg", "Black.svg"], caption: "Two backgrounds for the recipe book",
+};
 export const machine = "sample";
 export const firstReply = "This is a prepared reply. Your message stayed on this phone, and no agent read it. With your own computer paired, the agent in this session answers here.";
 export const nextReply = "Another prepared reply. Nothing was sent.";
@@ -88,6 +91,7 @@ export function sample() {
     session("theme", "Add a dark theme", 2, "Add a dark theme that follows the phone's setting.", 4, [
       text("intro", "The colours are all in one file, `theme.css`, so this is a small change. One thing to settle first."),
       { type: "toolStarted", call: "looks", parent: null, name: "mcp__chord__present", kind: "mcp" },
+      { type: "toolInput", call: "looks", parent: null, input: backgrounds, delta: null, truncated: false },
       finish("looks"),
     ], {
       type: "questionAsked", request: "theme", call: null, parent: null,

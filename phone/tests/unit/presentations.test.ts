@@ -9,26 +9,57 @@ const file: Presented = { index: 3, name: "test.md", size: 2, kind: "document" }
 const saved: Copy = { mime: "text/markdown", digest: "old", changed: false, data: btoa("hi") };
 const row = { caption: null, id: "one", files: [file], at: 1 };
 
+function transcript(...calls: { id: string; at: number; input?: unknown; failed?: boolean }[]) {
+  const conversation = new Conversation();
+  conversation.apply({ type: "turnStarted", messages: [] }, 0);
+  for (const { id: call, at, input = { files: ["dir/test.md"] }, failed } of calls) {
+    conversation.apply({ type: "toolStarted", parent: null, call, kind: "mcp", name: "chord.present" }, at);
+    conversation.apply({ type: "toolInput", parent: null, call, input, delta: null, truncated: false }, at);
+    const event = finish(call);
+    if (event.type === "toolFinished") event.error = !!failed;
+    conversation.apply(event, at);
+  }
+  return conversation;
+}
+
 describe("presentations", () => {
-  it("joins repeated descriptions, pairing successful calls from the latest end", () => {
+  it("joins repeated descriptions by id across parts", () => {
     const part = { ids: ["a"], before: false, after: false, shortened: false, missing: false };
     const earlier = { items: [], cut: false, part, presentations: [row] };
     const read = { ...earlier, presentations: [row, { ...row, id: "two" }], part: { ...part, ids: [] } };
-    const joined = joinHistory(earlier, read, "after");
-    expect(joined.presentations?.map(p => p.id)).toEqual(["one", "two"]);
-    const conversation = new Conversation();
-    conversation.apply({type:"turnStarted", messages: []}, 0);
-    for (const call of ["old", "first", "failed", "last"]) {
-      conversation.apply({type:"toolStarted", parent:null, call, kind:"mcp", name:"chord.present"}, 1);
-      const event = finish(call);
-      if (event.type === "toolFinished") event.error = call === "failed";
-      conversation.apply(event, 2);
-    }
-    const pairs = cards(conversation, joined.presentations!);
-    expect([...pairs].map(([key, p]) => [key, p.id])).toEqual([["last", "two"], ["first", "one"]]);
+    expect(joinHistory(earlier, read, "after").presentations?.map(p => p.id)).toEqual(["one", "two"]);
     expect(description(row)).toBe("Document");
     const page = { ...file, kind: "page" as const };
     expect(description({ ...row, files: [page,page] })).toBe("2 mockups");
+  });
+
+  it("requires the ordered basenames and caption even when a different call is closer", () => {
+    const input = { files: ["a/test.md", "C:\\b\\plot.png"], caption: " Report " };
+    const conversation = transcript(
+      { id: "good", at: 1, input },
+      { id: "reversed", at: 2, input: { ...input, files: [...input.files].reverse() } },
+      { id: "caption", at: 3, input: { ...input, caption: "Other" } },
+      { id: "extra", at: 4, input: { ...input, files: [...input.files, "other"] } },
+      { id: "redacted", at: 5, input: null },
+    );
+    const match = { ...row, at: 5, caption: "Report", files: [file, { ...file, name: "plot.png" }] };
+    expect([...cards(conversation, [match, { ...row, caption: "Media only" }])]).toEqual([["good", match]]);
+  });
+
+  it("leaves a failed call between equal successful calls and a call older than the record unmatched", () => {
+    const conversation = transcript(
+      { id: "old", at: 1 }, { id: "first", at: 20 },
+      { id: "failed", at: 21, failed: true }, { id: "last", at: 22 },
+    );
+    const pairs = cards(conversation, [{ ...row, at: 20 }, { ...row, id: "two", at: 21 }]);
+    expect([...pairs].map(([key, p]) => [key, p.id])).toEqual([["last", "two"], ["first", "one"]]);
+  });
+
+  it("uses the nearest equal records for partial history and order to settle ties", () => {
+    const conversation = transcript({ id: "a", at: 10 }, { id: "b", at: 10 });
+    const pairs = cards(conversation, [row, { ...row, at: 10, id: "two" }, { ...row, at: 10, id: "three" }, { ...row, at: 100, id: "four" }]);
+    expect(pairs.get("a")?.id).toBe("two");
+    expect(pairs.get("b")?.id).toBe("three");
   });
 
   it("shows a saved copy before checking the digest and remembers a changed flag", async () => {

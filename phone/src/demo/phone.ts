@@ -1,6 +1,6 @@
 import type { IntegratedEventBody as Event, IntegratedImage, PermissionChoice } from "../core";
 import type { ConversationItem, ConversationMethod, Phone, SessionsList } from "../phone";
-import { end, finish, firstReply, machine, nextReply, outcome, sample, session as fresh, text, tool } from "./sample";
+import { backgrounds, end, finish, firstReply, machine, nextReply, outcome, sample, session as fresh, text, tool } from "./sample";
 
 const noop = () => {};
 const silent = async () => noop;
@@ -48,8 +48,8 @@ export function demoPhone(): Phone & { dispose(): void } {
     if (!session || closed) return null;
     const { row, snapshot, history } = session;
     const presentations = token === "theme" ? [{
-      id: "looks", caption: "Two backgrounds for the recipe book", at: history.items[3].at,
-      files: ["Warm grey", "Black"].map((name, index) => ({ index, name: name + ".svg", size: 600, kind: "image" })),
+      id: "looks", caption: backgrounds.caption, at: history.items[3].at,
+      files: backgrounds.files.map((name, index) => ({ index, name, size: 600, kind: "image" })),
     }] : [];
     function emit(event: Event) {
       history.items.push({ event, at: Date.now(), model: snapshot.settings.model ?? undefined });

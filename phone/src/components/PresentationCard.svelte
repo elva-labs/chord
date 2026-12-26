@@ -15,7 +15,7 @@
   </span>
   <span class="label">
     <span dir="auto">{title(row)}</span>
-    <small>{description(row)}{#if unsupported} · Open on the computer{:else if compact} · {new Date(row.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}{/if}</small>
+    <small>{description(row)}{#if unsupported}{" · Open on the computer"}{:else if compact}{" · "}{new Date(row.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}{/if}</small>
   </span>
 </button>
 
