@@ -22,9 +22,15 @@ const ACTIVE = "chord.running-page";
 export function markPage(identity: string, retry: boolean) {
   try {
     if (!retry && localStorage.getItem(ACTIVE) === identity) return null;
-    localStorage.setItem(ACTIVE, identity);
-    return () => {
+    const clear = () => {
       if (localStorage.getItem(ACTIVE) === identity) localStorage.removeItem(ACTIVE);
+    };
+    const sync = () => document.hidden ? clear() : localStorage.setItem(ACTIVE, identity);
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      clear();
     };
   } catch { return null; }
 }
@@ -38,7 +44,7 @@ type Assets = { ask(url: string, sheet: string): void };
 
 /** No page message is a command. The only possible file reads go through
     the current presentation's resource budget. Layout stays in the page. */
-export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void) {
+export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, link: () => void = () => {}) {
   let at = performance.now(), available = 240, requests = 0;
   return ({data}: MessageEvent) => {
     const now = performance.now();
@@ -46,6 +52,7 @@ export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void) {
     at = now;
     if (available < 1 || !data || typeof data !== "object") return;
     available--;
+    if (data.link === true) return link();
     if (data.miss === true) return miss();
     if (typeof data.url === "string" && typeof data.sheet === "string") {
       if (data.url.length > 3072 || data.sheet.length > 1024 || ++requests > 128) return miss();

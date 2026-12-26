@@ -46,3 +46,20 @@ it("caps bursts and restores the allowance over time", () => {
     expect(miss).toHaveBeenCalledTimes(360);
   } finally { clock.mockRestore(); }
 });
+
+it("marks only visible pages and stops tracking visibility on close", async () => {
+  const {markPage} = await import("../../src/nativePage");
+  const hidden = vi.spyOn(document,"hidden","get").mockReturnValue(false);
+  const close = markPage("visible",false)!;
+  const show = (value: boolean) => {
+    hidden.mockReturnValue(!value);
+    document.dispatchEvent(new Event("visibilitychange"));
+    return localStorage.getItem("chord.running-page");
+  };
+  try {
+    expect(show(false)).toBeNull();
+    expect(show(true)).toBe("visible");
+    close();
+    expect(show(true)).toBeNull();
+  } finally { close(); hidden.mockRestore(); }
+});

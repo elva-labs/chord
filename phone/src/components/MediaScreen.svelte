@@ -12,7 +12,7 @@
   let expanded = $state(false);
   let dialog: HTMLDialogElement;
   onMount(() => {
-    const uncover = covered(close);
+    const uncover = covered(close, !list);
     const previous = strip.inDialog;
     strip.inDialog = demo() !== null;
     const trigger = list ? document.querySelector<HTMLElement>('[data-testid="top-menu"]') : document.activeElement;

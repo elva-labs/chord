@@ -8,15 +8,25 @@
     html: string; files: Files; id: string; file: Presented; online: boolean; swipe: Swipe;
   } = $props();
   let frame: HTMLIFrameElement;
+  let link = $state(false);
   let missed = $state(false);
   let unavailable = $state(false);
   let stopped = $state(false);
   let retry = $state(false);
   const supported = canRunPages();
+  const ready = () => window.ChordSystem?.system !== "iphone" || !window.__TAURI_INTERNALS__ || window.__CHORD_PAGE_READY__ === true;
+  let protectedView = $state(ready());
   $effect(() => {
+    const update = () => protectedView = ready();
+    window.addEventListener("chord-page-ready", update);
+    update();
+    return () => window.removeEventListener("chord-page-ready", update);
+  });
+  $effect(() => {
+    if (!protectedView) return;
     const source = html;
     const clear = supported && markPage(JSON.stringify([id,file.index]), retry);
-    unavailable = missed = false;
+    link = unavailable = missed = false;
     stopped = !clear;
     if (!clear) {
       frame.setAttribute("sandbox", "");
@@ -27,7 +37,7 @@
     const assets = pageAssets(files, id, untrack(() => file), false,
       data => port?.postMessage(data), any => unavailable = any);
     $effect(() => assets.connect(online));
-    const receive = pageMessages(assets, swipe, () => missed = true);
+    const receive = pageMessages(assets, swipe, () => missed = true, () => link = true);
     const stop = startPage(frame, source, channel => {
       port = channel;
       port.onmessage = receive;
@@ -43,7 +53,9 @@
 </script>
 
 <iframe bind:this={frame} title={file.name ?? "Mockup"} data-testid="presented-page" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
-{#if stopped}
+{#if !protectedView}
+  <small role="status">Waiting for the web view’s network restrictions.</small>
+{:else if stopped}
   <small role="status">
     {#if supported}
       Page scripts are off after an interrupted opening.
@@ -52,6 +64,8 @@
       Page scripts are off on this WebView.
     {/if}
   </small>
+{:else if link}
+  <small role="status">This link goes nowhere here.</small>
 {:else if missed || unavailable}
   <small role="status">Some files couldn’t be loaded.</small>
 {/if}

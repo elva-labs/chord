@@ -728,6 +728,17 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
   await expect(frame.getByText("First timetable")).toBeVisible();
   await expect(viewer.getByText("1 of 2")).toBeVisible();
   await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBe(0);
+  for (const mode of ["none","touchstart","touchmove"]) {
+    await frame.locator("main").evaluate((el,mode) => {
+      el.style.height = "600px";
+      el.style.touchAction = mode === "none" ? "none" : "auto";
+      if (mode !== "none") el.addEventListener(mode,e=>e.preventDefault(),{passive:false,once:true});
+    },mode);
+    await touch("touchStart",300);
+    await touch("touchMove",100);
+    await touch("touchEnd");
+    await expect(viewer.getByText("1 of 2")).toBeVisible();
+  }
   await touch("touchStart",175,235);
   await touch("touchMove",90,320);
   await touch("touchEnd");
@@ -738,4 +749,98 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
   await touch("touchEnd");
   await expect(viewer.getByText("1 of 2")).toBeVisible();
   expect((await viewer.locator(".page").boundingBox())!.x).toBe(0);
+});
+
+test("the frame guard precedes abrupt comments, child documents and javascript frames", async ({page,browserName}) => {
+  const frame = await showPage(page,`<!--><script>window.early = typeof RTCPeerConnection</script>--><!doctype html>
+    <p>Ready</p><iframe srcdoc="<iframe srcdoc='nested'></iframe>"></iframe>
+    <script>onmessage=e=>document.title=e.data</script>
+    <iframe src="javascript:parent.postMessage(typeof RTCPeerConnection,'*')"></iframe>`);
+  await expect(frame.getByText("Ready")).toBeVisible();
+  expect(await frame.locator("p").evaluate(()=>Reflect.get(window,"early"))).toBe("undefined");
+  await expect(frame.frameLocator("iframe").first().frameLocator("iframe").getByText("nested")).toBeVisible();
+  if (browserName === "chromium") await expect.poll(()=>frame.locator("p").evaluate(()=>document.title)).toBe("undefined");
+  for (const child of page.frames().filter(f=>f.url()==="about:srcdoc")) {
+    expect(await child.evaluate(()=>typeof RTCPeerConnection)).toBe("undefined");
+  }
+});
+
+test("page links scroll locally and explain other destinations without leaving", async ({page}) => {
+  const frame = await showPage(page,`<a href="#section">Down</a>
+    <div style="height:1800px"></div><div id="section"><a href="#">Up</a>
+    <a href="other.html">Other</a><a href="https://invalid.example/">Web</a></div>`);
+  await frame.getByText("Down").click();
+  await expect(frame.getByText("Up")).toBeInViewport();
+  for (const name of ["Other","Web"]) {
+    await frame.getByText(name).click();
+    await expect(page.getByText("This link goes nowhere here.")).toBeVisible();
+  }
+  await frame.getByText("Up").click();
+  await expect(frame.getByText("Down")).toBeInViewport();
+});
+
+test("frame history methods are inert and closing skips fragment entries", async ({page}) => {
+  const frame = await showPage(page,`<button onclick="for(let i=0;i<5;i++) location.hash=i">Hashes</button>
+    <script>for(let i=0;i<20;i++) history.pushState(i,''); history.replaceState(1,'');
+    history.back(); history.go(-3); history.forward()</script>`);
+  await expect(frame.getByText("Hashes")).toBeVisible();
+  expect(await frame.locator("body").evaluate(()=>history.state)).toBeNull();
+  await frame.getByText("Hashes").click();
+  await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  await expect.poll(()=>page.evaluate(()=>history.state?.covers)).toBe(1);
+  await page.evaluate(()=>history.back());
+  await expect(page.getByTestId("media")).toHaveCount(0);
+  await expect(page.getByTestId("agent-text")).toBeVisible();
+});
+
+test("page scripts cannot capture asset replies through MessageEvent getters", async ({page}) => {
+  const frame = await showPage(page,`<!---><script>
+    const read=Object.getOwnPropertyDescriptor(MessageEvent.prototype,"data").get;
+    Object.defineProperty(MessageEvent.prototype,"data",{get(){
+      if(this.target instanceof MessagePort) document.title="stolen";
+      return read.call(this);
+    }});
+  </script>--><!doctype html><img src="map.svg">`);
+  await expect(frame.locator("img")).toHaveJSProperty("naturalWidth",300);
+  expect(await frame.locator("img").evaluate(()=>document.title)).not.toBe("stolen");
+});
+
+test("responsive images, posters and conditional imports load and unsupported CSS is reported", async ({page}) => {
+  const frame = await showPage(page,`<style>@import url("css/site.css") screen;</style>
+    <p>Imported</p><img srcset="map.svg 1x, map.svg 2x">
+    <picture><source srcset="map.svg"><img></picture><video poster="map.svg"></video>`);
+  await expect(frame.locator("p")).toHaveCSS("color","rgb(17, 34, 51)");
+  await expect(frame.locator("img").first()).toHaveJSProperty("naturalWidth",150);
+  await expect(frame.locator("picture img")).toHaveJSProperty("naturalWidth",300);
+  await expect(frame.locator("video")).toHaveAttribute("poster",/^data:image/);
+  await expect(page.getByText("Some files couldn’t be loaded.")).toHaveCount(0);
+  await frame.locator("p").evaluate(el=>el.setAttribute("style",'background-image:image-set("map.svg" 1x)'));
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+});
+
+test("style animation beside a local file does not interrupt smooth scrolling", async ({page}) => {
+  const frame = await showPage(page,`<img src="map.svg"><main style="height:5000px"></main>
+    <script>function animate(t){document.querySelector("main").style.opacity=0.5+0.4*Math.sin(t);requestAnimationFrame(animate)}animate(0)</script>`);
+  const img = frame.locator("img");
+  await expect(img).toHaveJSProperty("naturalWidth",300);
+  await img.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    scrollTo({top:3000,behavior:"smooth"}); resolve();
+  }))));
+  await expect.poll(()=>img.evaluate(()=>Math.round(scrollY))).toBe(3000);
+});
+
+test("the iPhone viewer waits for its native network policy", async ({page,browserName}) => {
+  test.skip(browserName !== "webkit");
+  await open(page);
+  await media(page);
+  await page.evaluate(()=>Object.defineProperty(window,"__TAURI_INTERNALS__",{value:{},configurable:true}));
+  await page.getByTestId("media-row").last().click();
+  await expect(page.getByText("Waiting for the web view’s network restrictions.")).toBeVisible();
+  expect(await page.getByTestId("presented-page").getAttribute("src")).toBeNull();
+  await page.evaluate(()=>{
+    Reflect.deleteProperty(window,"__TAURI_INTERNALS__");
+    window.__CHORD_PAGE_READY__ = true;
+    window.dispatchEvent(new Event("chord-page-ready"));
+  });
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").locator("main")).toBeVisible();
 });
