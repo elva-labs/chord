@@ -41,7 +41,7 @@
     <p class="say">Point at the code on your desktop</p>
   </div>
   <div class="under">
-    <p>On your desktop open <b>Settings › Your machines › Add a computer, server or phone…</b>.</p>
+    <p>On your desktop open <b>Settings › Your machines</b> and add a phone.</p>
     <button class="pair-btn" data-testid="type-instead" onclick={typeInstead}>Type the pairing code instead</button>
   </div>
 </main>
