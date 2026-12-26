@@ -111,6 +111,7 @@ pub struct Machine {
     /// The machine reads a history by its account's name.
     by_account: AtomicBool,
     starts: AtomicBool,
+    presentations: AtomicBool,
     composer: AtomicBool,
     composer_harnesses: Mutex<Value>,
 }
@@ -190,6 +191,7 @@ impl Machine {
             resumed: AtomicBool::new(false),
             by_account: AtomicBool::new(false),
             starts: AtomicBool::new(false),
+            presentations: AtomicBool::new(false),
             composer: AtomicBool::new(false),
             composer_harnesses: Mutex::new(Value::Null),
         });
@@ -302,6 +304,10 @@ impl Machine {
         self.starts.load(Ordering::SeqCst)
     }
 
+    pub fn presentations(&self) -> bool {
+        self.presentations.load(Ordering::SeqCst)
+    }
+
     /// Whether the machine advertises the phone's composer controls.
     pub fn composer_controls(&self) -> bool {
         self.composer.load(Ordering::SeqCst)
@@ -334,6 +340,10 @@ impl Machine {
                 self.resumed.store(false, Ordering::SeqCst);
             }
             *lock(&self.composer_harnesses) = answer["composerHarnesses"].clone();
+            self.presentations.store(
+                can(answer, chord_link::protocol::PHONE_PRESENTATIONS),
+                Ordering::SeqCst,
+            );
             self.starts.store(
                 can(answer, chord_link::protocol::PHONE_START),
                 Ordering::SeqCst,
@@ -930,7 +940,8 @@ pub(crate) mod tests {
                     if supported {
                         answer["can"] = json!([
                             chord_link::protocol::PHONE_COMPOSER,
-                            chord_link::protocol::PHONE_START
+                            chord_link::protocol::PHONE_START,
+                            chord_link::protocol::PHONE_PRESENTATIONS
                         ]);
                     }
                     Ok(answer)
@@ -940,6 +951,7 @@ pub(crate) mod tests {
             let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
             assert_eq!(machine.composer_controls(), supported);
             assert_eq!(machine.starts(), supported);
+            assert_eq!(machine.presentations(), supported);
         }
     }
 

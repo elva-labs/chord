@@ -69,6 +69,8 @@ pub enum Follows {
 pub struct MachineView {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub phone_start: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub phone_presentations: bool,
     pub device: String,
     /// Its name in the account, none when its label does not open.
     pub name: Option<String>,
@@ -690,6 +692,7 @@ pub fn list(
             sessions.extend(synced_of(&home));
             machines.push(MachineView {
                 phone_start: false,
+                phone_presentations: false,
                 device: home,
                 name: None,
                 platform: "unknown".into(),
@@ -716,6 +719,7 @@ pub fn list(
         }
         machines.push(MachineView {
             phone_start: false,
+            phone_presentations: false,
             device: row.device.clone(),
             name: row.name.clone(),
             platform: row.platform.clone(),
