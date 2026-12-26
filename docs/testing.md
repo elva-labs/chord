@@ -164,6 +164,27 @@ The terminal component itself is not unit tested: it needs real layout to
 measure a character cell, and jsdom has none. It is covered in the browser,
 and the logic behind it is unit tested on its own.
 
+### Presented pages on a phone
+
+Use a packaged build on Android and iOS. Browser tests cannot exercise
+Tauri’s injected scripts, the app’s URL scheme or the operating system’s
+handling of memory pressure.
+
+1. Open both recipe pages in the demo in airplane mode. Tap a recipe,
+   swipe between pages, pinch and pan, rotate and close.
+2. Pair a computer. Present a wide page with a local stylesheet, font
+   and image. Add a second image from a timer. Let them load, put the
+   computer to sleep and open the page again from Media.
+3. With the web inspector attached, present a page that tries a remote
+   image, CSS import, refresh, link, form, WebRTC connection and bridge
+   calls from inline JavaScript. Check the network and device logs for
+   requests, DNS traffic, permissions and native calls. Check that the
+   viewer stays on the page and the script cannot read storage or reach
+   the containing window.
+4. Present a script with an endless loop, then one that retains large
+   arrays. Close each while it runs. Check that the worker disappears,
+   the conversation still responds and another page opens.
+
 ## Running one thing
 
 ```

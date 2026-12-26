@@ -186,6 +186,27 @@ through a lock. Signing out, removal or a different account clears it.
 
 ## Privacy
 
+On both Android and iPhone, the phone runs a presented page’s inline
+JavaScript in QuickJS inside a separate worker. The script sees a virtual
+document. It has no browser window, Tauri bridge, network, cookies, device
+storage, clipboard or sensors. The phone passes in the page, the size of
+the viewer and interactions with the page’s controls. The page can use
+those interactions to choose which files to request from its folder.
+Only enter information you want the page and its computer to know.
+
+The Android WebView and the iPhone’s WKWebView draw the result in a
+sandboxed frame with an opaque origin. Its initial document contains
+only Chord’s own renderer. Page markup and scripts never run in the
+webview’s JavaScript environment, even where the platform injects an app
+bridge into frames. The renderer creates a limited set of elements from
+the virtual document. It omits navigation targets, embedded documents,
+network hints and event attributes. The sandbox disallows popups, form
+submission and top navigation. A separate content security policy in the
+frame permits the bundled renderer by nonce, inline styles and images
+and fonts from data URLs. It blocks other loads, connections and workers.
+The app uses a blob URL for the bundled interpreter worker. The page
+cannot create workers, open WebRTC connections or choose the frame’s URL.
+
 On Android, Chord encrypts its device secrets in app-private storage with a
 key held by Android Keystore. That key cannot be moved to another phone. Cloud
 backup and phone-to-phone transfer of app data are disabled. The app asks
@@ -1249,15 +1270,37 @@ network access and returns an image. The phone never fetches a document’s
 web images. For a relative image the phone shows the image’s description
 until the computer supplies the file or a saved copy opens. The description
 stays if the computer refuses the image and there is no saved copy.
-HTML pages cannot be shown on the phone yet.
+
+HTML pages open at the phone’s width. Wider pages shrink to fit and
+short, wide pages sit near the middle of the viewer. Pinch around the
+part you want to see, then drag to pan. At the fitted size a sideways
+swipe outside controls and horizontally scrolling areas changes files.
+Turning the phone fits the page again. Cards and Media show a short
+excerpt without running the page.
+
+The phone asks the computer for local images, stylesheets and fonts as
+they are needed, including those named by a stylesheet or added by a
+script. The page stays visible during loading. Missing resources stay
+blank and a line below the page says when something could not load.
+
+The page supports basic layout, inline scripts, timers and controls.
+Scripts that depend on a full browser, layout measurements, drawing on
+a canvas or external libraries may give incomplete results. The script
+heap is limited to 32 MiB. The viewer interrupts long script calls and
+limits each drawing to 6,000 elements and two million characters of
+serialized content. Closing the page terminates its worker and removes
+the frame. [Privacy](#privacy) describes what scripts can access.
+
 For video, sound, PDF and other unsupported files the card says
 **Open on the computer**.
 
-The phone keeps up to 32 opened files, including images in Markdown.
+The phone keeps up to 32 opened files, including images in Markdown
+and each file loaded by a page.
 The limit is 24 MiB after base64 encoding and before sealing. Opening a
 saved file shows it immediately and checks for changes when connected.
 The phone checks a document before asking the computer for its images.
-The least recently opened file goes first.
+The least recently opened file goes first. A page may open with missing
+files when some of its resources have been evicted.
 Looking at previews leaves this order alone. If the computer is asleep,
 a file without a saved copy opens when the computer returns.
 [Privacy](#privacy) describes how these copies are protected and removed.
