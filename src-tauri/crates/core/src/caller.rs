@@ -33,6 +33,13 @@ impl RelayDevice {
     pub(crate) fn is_phone(self) -> bool {
         matches!(self.platform, Some(Platform::Android | Platform::Ios))
     }
+
+    pub(crate) fn is_computer(self) -> bool {
+        matches!(
+            self.platform,
+            Some(Platform::Linux | Platform::Macos | Platform::Windows)
+        )
+    }
 }
 
 pub(crate) fn phone() -> bool {
@@ -42,16 +49,12 @@ pub(crate) fn phone() -> bool {
 /// Local callers have no relay device. Only listed computers may call
 /// this method over the relay.
 pub fn computer_only(method: &str) -> Result<(), String> {
-    DEVICE.with(|device| match *device.borrow() {
-        None
-        | Some(RelayDevice {
-            platform: Some(Platform::Linux | Platform::Macos | Platform::Windows),
-            ..
-        }) => Ok(()),
-        Some(_) => Err(format!(
-            "Only a computer on your account can call {method}."
-        )),
-    })
+    if DEVICE.with(|device| device.borrow().is_none_or(RelayDevice::is_computer)) {
+        return Ok(());
+    }
+    Err(format!(
+        "Only a computer on your account can call {method}."
+    ))
 }
 
 /// A client of the daemon as its hello named it: an id it keeps across its
@@ -112,13 +115,7 @@ pub fn current() -> Option<By> {
 /// listed as a computer, has [`PHONE_METHODS`](chord_link::protocol::PHONE_METHODS)
 /// and no others, whatever its app sends.
 pub(crate) fn may_call(device: Option<RelayDevice>, method: &str) -> bool {
-    let computer = device.is_none_or(|peer| {
-        matches!(
-            peer.platform,
-            Some(Platform::Linux | Platform::Macos | Platform::Windows)
-        )
-    });
-    computer || crate::protocol::PHONE_METHODS.contains(&method)
+    device.is_none_or(RelayDevice::is_computer) || crate::protocol::PHONE_METHODS.contains(&method)
 }
 
 /// Runs `call` as asked by the account's device `device`, or by a client

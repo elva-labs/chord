@@ -25,7 +25,8 @@ pub(crate) struct Link<E> {
     /// The runner's event for a session's client having left the hub.
     gone: fn(Id) -> E,
     clients: HashMap<Id, mpsc::Sender<String>>,
-    /// Sessions whose first line has not come yet.
+    /// Computers' sessions whose first line has not come yet. Only a
+    /// computer may ask something of the host itself.
     fresh: HashSet<Id>,
 }
 
@@ -51,7 +52,9 @@ impl<E: Send + 'static> Link<E> {
     pub(crate) fn attach(&mut self, session: Id, peer: crate::caller::RelayDevice) {
         let (lines, from) = mpsc::channel();
         self.clients.insert(session, lines);
-        self.fresh.insert(session);
+        if peer.is_computer() {
+            self.fresh.insert(session);
+        }
         let writer = Writer::new(session, self.events.clone(), self.line);
         let (gone, left) = (self.events.clone(), self.events.clone());
         let event = self.gone;
@@ -150,6 +153,33 @@ pub(crate) fn update_answer(id: &Value, outcome: Result<Option<String>, String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account_crypto::wire::Platform;
+
+    #[test]
+    fn only_a_computer_restarts_or_updates_the_host() {
+        crate::scratch::isolate();
+        let hub = crate::hub::Hub::new(crate::hub::Limits::default());
+        let core = Arc::new(crate::api::Core::new(hub.clone()));
+        let served = Served::desktop(core, hub);
+        let (events, _heard) = mpsc::channel();
+        let mut link = Link::new(served, events, |_, _| (), |_| ());
+        let session = Id::from([7; 16]);
+        for (platform, may) in [
+            (Some(Platform::Linux), true),
+            (Some(Platform::Android), false),
+            (Some(Platform::Ios), false),
+            (None, false),
+        ] {
+            for ask in ["restart", "update"] {
+                let id = Id::from([4; 16]);
+                link.attach(session, crate::caller::RelayDevice { id, platform });
+                let hello = json!({"id": 1, "method": "hello", "params": {ask: true}});
+                let asked = link.lines(session, vec![hello.to_string()]);
+                assert_eq!(asked.is_some(), may, "{platform:?} {ask}");
+                link.detach(session);
+            }
+        }
+    }
 
     #[test]
     fn a_hello_asks_for_a_restart_or_an_update_and_nothing_else_does() {
