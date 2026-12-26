@@ -208,6 +208,7 @@
   import { movedAwayOf, movedMachine, movedNote, movingHere } from "$lib/movedAway.svelte";
   import { canMoveHere } from "$lib/lastCopy.svelte";
   import { openOnOf } from "$lib/openable";
+  import { startingThere } from "$lib/draftTransfer.svelte";
   import { askTargets, moveTo as sendTo, targetsFor, thereOf } from "$lib/sending.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
@@ -366,7 +367,7 @@
   const heldSession = (item: Listed) => heldByPath.get(JSON.stringify([item.path, item.row.token]));
   const listedKeys = $derived(new Set([...view.listed.values()].map(item => heldSession(item)?.key)));
   const pathsOf = (path: string) => view.byPath.get(path)?.paths ?? [path];
-  const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s => !listedKeys.has(s.key));
+  const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s => !listedKeys.has(s.key) && !startingThere[s.token]);
   const machineRows = (path: string) => view.byPath.get(path)?.rows ?? [];
   const localTokens = $derived(new Set(sessions.all.filter(s => !hostOf(s.project) && !movedAwayOf(s.token)).map(s => s.token)));
   const listedTokens = $derived(new Set([...view.listed.values()].map(item => item.row.token)));
@@ -1358,6 +1359,7 @@
       return awaitingTime(session) && !wantsAttention(entry) && !holdsOne(entry) ? [] : [entry];
     });
     for (const item of machineRows(path)) {
+      if (startingThere[item.row.token]) continue;
       if (localTokens.has(item.row.token) && (copyOf(item) || continuing.arrived[item.row.token])) continue;
       if (picked === ALL && movedAwayOf(item.row.token) && own.some(e => e.kind === "session" && e.session.token === item.row.token)) continue;
       own.push({ kind: "listed", id: item.id, item, at: activeAt(item.row) });

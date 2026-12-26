@@ -595,7 +595,10 @@ test("Move here clones the missing checkout before holding the source", async ({
     __continueChecks: { [tide.token]: { ...checks(), project } },
     __continueOutcome: { [tide.token]: { ...continued, project, folder: project } },
   } });
-  await moveFromRow(page);
+  await openLive(page);
+  await page.getByTestId("elsewhere-machine").filter({visible:true}).click();
+  await expect(page.getByTestId("machine-move-here")).toContainText("Clones chord here first");
+  await page.getByTestId("machine-move-here").click();
   await expect(says(page)).toContainText("Cloning chord");
   expect(await named(page, "sessionHold")).toHaveLength(0);
   await page.evaluate(() => {

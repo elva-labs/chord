@@ -20,9 +20,13 @@
   import { machineLists } from "$lib/machineLists.svelte";
   import { machineLabel } from "$lib/machineView.svelte";
   import { thisKind } from "$lib/hosting.svelte";
-  import { preparations } from "$lib/sessionProject.svelte";
+  import { transfers } from "$lib/draftTransfer.svelte";
+  import { preparations, destinationHint, sourceOf, identityOf } from "$lib/sessionProject.svelte";
 
   let { name, token, testid, start }: { name: string; token: string; testid: string; start?: Session } = $props();
+  let target = $derived(start && transfers[start.key]?.name);
+  let one = $derived(thereOf(token));
+  let hereHint = $derived(one && destinationHint(sourceOf(token, one.machineId) ?? identityOf(one.project), null));
   let reasons = $state<Record<string, string>>({});
   let choices = $derived(start ? [undefined, ...machineLists.machines].map(machine => ({
     machine, id: machine?.device ?? "here", label: machine ? machineLabel(machine) : "This " + thisKind(),
@@ -63,7 +67,6 @@
   }
 
   let offered = $derived(movedAwayOf(token)?.offer === true);
-  let one = $derived(thereOf(token));
   let movable = $derived(one !== null && canMoveHere(one));
   let empty = $derived(!start && !movable && !offered);
   $effect(() => {
@@ -103,26 +106,27 @@
       class="tag"
       class:open
       bind:this={button}
-      disabled={moving(token) || empty || !!preparations[token]?.cancel}
+      disabled={moving(token) || empty || !!target || !!preparations[token]?.cancel}
       onclick={() => void toggle()}
       aria-haspopup="menu"
       aria-expanded={open}
-      title="This session is on {name}"
-      data-testid={testid}>{name}{#if !empty}<span class="chev" aria-hidden="true"><Icon name="chev" size={10} /></span>{/if}</button
+      title="This session is on {target || name}"
+      data-testid={testid}>{target || name}{#if !empty}<span class="chev" aria-hidden="true"><Icon name="chev" size={10} /></span>{/if}</button
     >
     {#if open && !empty}
       <div class="menu" class:choosing={!!start} bind:this={menu} data-card use:hangMenu={{ gap: 4, start: true }} use:coversBrowser role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
         {#if start}
           {#each choices as choice (choice.id)}
             {@const reason = choice.why || reasons[choice.id]}
-            <button role="menuitem" class:current={choice.current} disabled={!!reason} tabindex="-1"
+            <button role="menuitem" aria-current={choice.current ? "true" : undefined} class:current={choice.current} disabled={!!reason} tabindex="-1"
               data-testid="start-on-{choice.id}" onclick={() => {
                 shut(false);
+                focusPane("agent");
                 if (start) void chooseStart(start, choice.machine);
-              }}>{choice.label}{#if reason || choice.hint}<small>{reason || choice.hint}</small>{/if}</button>
+              }}>{choice.label}{#if reason || choice.hint || choice.detail}<small>{reason || choice.hint || choice.detail}</small>{/if}</button>
           {/each}
         {:else if movable}
-          <button role="menuitem" tabindex="-1" onclick={pick} data-testid="machine-move-here">Move here</button>
+          <button role="menuitem" tabindex="-1" onclick={pick} data-testid="machine-move-here">Move here{#if hereHint}<small>{hereHint}</small>{/if}</button>
         {/if}
         {#if !start && offered}
           <button role="menuitem" tabindex="-1" onclick={take} disabled={movedAway.taking !== null} data-testid="machine-take">Take the newer work</button>
@@ -201,7 +205,8 @@
   .menu small { display: block; color: var(--ink-3); font-size: 11.5px; line-height: 1.3; }
   .menu button:disabled { color: var(--ink-3); cursor: default; }
   .menu button { overflow-wrap: anywhere; }
-  .menu button.current,
+  .menu button.current { font-weight: 600; color: var(--ink); }
+  .menu button:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
   .menu button:hover:not(:disabled),
   .menu button:focus {
     background: var(--surface-2);

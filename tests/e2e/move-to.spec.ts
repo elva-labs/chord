@@ -197,6 +197,7 @@ test("a machine that turns out unable keeps its place, and Enter does not send t
   const juniper = page.getByTestId("session-menu-move-to-d-juniper");
   await expect(juniper).toHaveClass(/\bat\b/);
   await expect(juniper).toBeEnabled();
+  await expect(juniper).toContainText("Clones harbor-map there first");
   const before = await juniper.boundingBox();
   await set(page, { __checksWait: false });
   await expect(juniper).toBeDisabled();

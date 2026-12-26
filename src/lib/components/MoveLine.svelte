@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { transfers } from "$lib/draftTransfer.svelte";
   import { preparations, cancelPreparation } from "$lib/sessionProject.svelte";
   import { cloneRow } from "$lib/cloneJobs.svelte";
   /**
@@ -115,9 +116,10 @@
 {/if}
 {#if preparations[token]}
   {@const line = preparations[token]}
+  {@const change = transfers[sessions.all.find(s => s.token === token)?.key ?? ""]}
   {@const job = line.job ? cloneRow(line.job)?.job : undefined}
   <div class="line" data-testid="move-line">
-    <div class="say" role="status">{#if line.cancel}<span class="spin" aria-hidden="true"></span>{/if}<span data-testid="move-text">{line.text}{job ? " " + job.percent + "%" : ""}</span></div>
+    <div class="say" role="status">{#if line.cancel && !line.waiting}<span class="spin" aria-hidden="true"></span>{/if}<span data-testid="move-text">{change?.send ? `Sends on ${change.name} when it is ready` : line.text}{job ? " " + job.percent + "%" : ""}</span></div>
     <div class="acts"><button data-testid="prepare-cancel" onclick={() => {
       if (move?.phase === "moving") cancelMove(token);
       cancelPreparation(token);

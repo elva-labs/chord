@@ -6,6 +6,7 @@ import { earlierIdChanged } from "$lib/earlier.svelte";
 import { dropDraft, keepDraft, keptDraft } from "$lib/askDrafts";
 import type { QuestionDraft } from "$lib/requestAsk";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
+import { cancelTransfer, deferStop, emptyDraft, startingThere, transfers } from "$lib/draftTransfer.svelte";
 import { moveDrafts, onDrafts, onResumeRun, rowHere, stayHere } from "$lib/continuing.svelte";
 import { movedAwayOf } from "$lib/movedAway.svelte";
 import { wentOnThere } from "$lib/sending.svelte";
@@ -234,6 +235,8 @@ export type SignInState =
 
 /** What runs behind one row. */
 export class Link {
+  sendOnArrival = $state(false);
+  settlingChoice: Promise<void> | null = null;
   /** The settings of a draft arriving from another machine, until its first start. */
   fromMachine: Carried | null = null;
   reportingMachineChoice = false;
@@ -810,9 +813,11 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   // A run seen below its figure compacts at it again once it is back.
   if (body.type === "context" && body.used !== null && body.used < (goesOnAt(session) ?? 0))
     compactedAtFigure.delete(key);
+  if (body.type === "message" || body.type === "turnStarted") emptyDraft(session.token, false);
   switch (body.type) {
     case "ready":
       identify(session, body.sessionId);
+      if (unspoken(session)) emptyDraft(session.token, true);
       // This run started on the workflow the row follows now.
       rememberWorkflow(session);
       keepRunMode(session, link);
@@ -841,7 +846,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       link.onTeamsModel = false;
       if (!harnessAt(session.project, session.agent)?.conversationPolicies && session.modeGiven !== null && session.modeNamed === session.modeGiven && body.mode !== session.modeGiven)
         void fallBack(key, link, session.agent, session.modeGiven, body.mode);
-      else if (session.carried !== null) void fallBackCarried(key, link, session, session.carried);
+      else if (session.carried !== null) link.settlingChoice = fallBackCarried(key, link, session, session.carried);
       break;
     case "configured":
       if (!capsOf(session.agent).defaultModelOnly) session.model = body.model;
@@ -2631,10 +2636,10 @@ const toldStays = new Set<string>();
     machine to `session`, which is the same one open live on the machine it
     went on on. A file outside the project stays with the row here, since an
     agent on another machine cannot read it, and the composer says so. */
-export function bringUnsent(session: Session) {
-  const here = hostOf(session.project) === null ? undefined : rowHere(session.token);
+export function bringUnsent(session: Session, source?: Session) {
+  const here = source ?? (hostOf(session.project) === null ? undefined : rowHere(session.token));
   const link = here === undefined ? undefined : links.get(here.key);
-  if (here === undefined || link === undefined || movedAwayOf(session.token) === null) return;
+  if (here === undefined || link === undefined || (!source && movedAwayOf(session.token) === null)) return;
   const stay = link.files.filter((file) => file.from !== null);
   const untold = stay.filter((file) => !toldStays.has(`${session.key} ${file.path}`));
   const goes = link.draft !== "" || link.images.length > 0 || link.mentions.length > 0 || link.files.length > stay.length;
@@ -2685,7 +2690,7 @@ export function send(
   words = withoutArrowControls(words);
   const link = links.get(key);
   const session = byKey(key);
-  if (link === undefined || session === null || !takesMessage(key)) return null;
+  if (link === undefined || session === null || !takesMessage(key) || transfers[key] || startingThere[session.token]) return null;
   // It went on on another machine: no message of anyone's runs a turn here.
   if (heldHere(session) !== null) return null;
   if (words.trim() === "" && images.length === 0) return null;
@@ -4584,9 +4589,15 @@ export async function stopForSwitch(key: string) {
   const link = links.get(key);
   if (!link?.handle) throw new Error("The agent is still starting.");
   const handle = link.handle;
+  const session = byKey(key);
+  const completed = session && deferStop(session.project, session.token, handle);
   link.handle = null;
   byHandle.delete(handle);
   stopped.add(handle);
+  if (completed) {
+    void core().integratedStop(handle).then(completed).catch(() => stopped.delete(handle));
+    return;
+  }
   try {
     await core().integratedStop(handle);
   } catch (error) {
@@ -4602,6 +4613,7 @@ export async function stopForSwitch(key: string) {
 /** Closing detaches a follower. Only the window that started the run
     stops it on close, unless the user explicitly chose Stop. */
 async function stop(session: Session): Promise<void> {
+  cancelTransfer(session.key);
   const link = links.get(session.key);
   cancelSignIn(session.key);
   if (link !== undefined) clearStop(link);

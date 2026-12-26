@@ -43,7 +43,7 @@ import { openOnOf } from "$lib/openable";
 import { apart, atStart, readRelay, relay } from "$lib/relay.svelte";
 import { harnessLabel } from "$lib/harness.svelte";
 import { machineLists } from "$lib/machineLists.svelte";
-import { cloneHint, identityOf, prepareProject, projectAt } from "$lib/sessionProject.svelte";
+import { destinationHint, cloneHint, identityOf, prepareProject, projectAt } from "$lib/sessionProject.svelte";
 import { hostOf, pathOn } from "$lib/remotePath";
 import { byKey, close, isLive, leftToStart, sessions, wake, type Session } from "$lib/sessions.svelte";
 import { askedWhere, endHold, holdOn } from "$lib/sourceHold.svelte";
@@ -223,6 +223,8 @@ export function askTargets(row: Session) {
   for (const machine of relay.machines) {
     if (machine.state !== "online" || !machine.choosable) continue;
     const key = `${machine.device} ${row.token}`;
+    const hint = destinationHint(identityOf(row.project), "chord://" + machine.machine);
+    if (hint) sending.hints[key] = hint;
     void (async () => {
       const { host } = await core().relayOpen(machine.device);
       const answer = await core().sessionTakeIn(host, { token: row.token });
@@ -235,7 +237,8 @@ export function askTargets(row: Session) {
         const why = cannotTake(lines.filter(line => line.kind !== "noProject"), asListed(row));
         if (why) sending.cannot[key] = why;
         else if (!identity) sending.cannot[key] = "This project has no git remote";
-        else if (needsCopy(answer.checks)) {
+        else if (!needsCopy(answer.checks)) delete sending.hints[key];
+        else {
           const missing = !projectAt(identity, host);
           if (missing) sending.hints[key] = cloneHint(identity);
           if (!answer.checks) {
