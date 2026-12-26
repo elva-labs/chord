@@ -295,7 +295,7 @@ export function awayOf(machine: FollowedMachine, now: number): Away | null {
     );
   if (machine.state === "closed")
     return card(
-      `${atStart(name)} doesn't let other machines open it. To see all its sessions here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
+      `${atStart(name)} doesn't let other machines open it. To see all its sessions here, turn it on there: Settings › Your machines › Use this machine from my others.`,
       false,
       false,
     );

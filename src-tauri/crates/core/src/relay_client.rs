@@ -34,6 +34,7 @@ pub use hosting::{Desktop, DESKTOP_UPDATES};
 /// What a desktop hosts with: the core and hub it serves, and the machine
 /// id its paths are named by.
 pub struct Hosting {
+    pub account: crate::account_crypto::wire::Id,
     pub served: Arc<Served>,
     pub machine: String,
 }

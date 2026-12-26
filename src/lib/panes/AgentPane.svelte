@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HostingOffer from "$lib/components/HostingOffer.svelte";
   import { followPresence, shownRequest } from "$lib/presence.svelte";
   import { attention } from "$lib/attention.svelte";
 
@@ -669,6 +670,9 @@
       </div>
     {/if}
   </div>
+  {#if away !== null || !current || !integrated || current.status === "dormant" || covered || (quickChats.open && quickChats.key === current.key)}
+    <HostingOffer />
+  {/if}
 </Pane>
 
 <style>
