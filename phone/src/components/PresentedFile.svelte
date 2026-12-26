@@ -7,6 +7,7 @@
     row: Presentation; file: Presented; files: Files; online: boolean; place: string; step: (by: number) => void;
   } = $props();
   let copy = $state.raw<Copy | null>(null);
+  let checked = $state(false);
   let failed = $state(false);
   let attempt = $state(0);
   const many = $derived(row.files.length > 1);
@@ -16,8 +17,12 @@
     void attempt;
     if (file.kind === "unsupported" || file.kind === "page") return;
     const controller = new AbortController();
+    // Reading the document at offset zero resets its resource allowance.
+    // Until that check completes, its images can still open from disk.
+    checked = false;
     failed = false;
     void files.open(row.id, file, online, controller.signal, value => copy = value)
+      .then(() => { if (!controller.signal.aborted) checked = true; })
       .catch(() => { if (!controller.signal.aborted) failed = true; });
     return () => controller.abort();
   });
@@ -35,7 +40,7 @@
       <ZoomImage src={dataUrl(copy)} alt={file.name ?? title(row)} {step} failed={() => { copy = null; failed = true; }} />
     </div>
   {:else}
-    <Document text={contents(copy)} diagram={file.kind === "diagram"} {files} id={row.id} {file} {online} />
+    <Document text={contents(copy)} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
   {/if}
 {:else if !online}
   <div class="notice" role="status">

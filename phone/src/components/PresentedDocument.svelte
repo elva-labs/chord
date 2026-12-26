@@ -20,9 +20,12 @@
     const images = new Map<string, ProjectImage>();
     const source = text;
     const paths = new Map<string, string[]>();
-    for (const src of drawn.wanted.slice(0, 64)) {
+    for (const src of drawn.wanted) {
       const path = relativeImage(src);
-      if (path) paths.set(path, [...(paths.get(path) ?? []), src]);
+      if (!path) continue;
+      const names = paths.get(path);
+      if (names) names.push(src);
+      else if (paths.size < 64) paths.set(path, [src]);
     }
 
     // Display cache hits while other images are still being checked.

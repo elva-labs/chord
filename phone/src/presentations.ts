@@ -113,7 +113,7 @@ export function relativeImage(src: string) {
   let path;
   try { path = decodeURIComponent(src.split(/[?#]/, 1)[0]); }
   catch { return null; }
-  if (path.length > 1024 || /[:\\%\0]/.test(path)) return null;
+  if (new TextEncoder().encode(path).length > 1024 || /[:\\%\0]/.test(path)) return null;
   const parts = path.split("/").filter(part => part !== ".");
   if (!parts.length || parts.some(part => !part || part.startsWith("."))) return null;
   return parts.join("/");
@@ -126,8 +126,8 @@ export function contents(copy: Copy) {
   return new TextDecoder().decode(Uint8Array.from(atob(copy.data), c => c.charCodeAt(0)));
 }
 
-// The host keeps one unfinished file per connection. Skip queued reads
-// after navigation, but finish a started transfer to release its slot.
+// A new offset-zero request replaces the connection’s unfinished file.
+// Keep active transfers separate and abandon cancelled ones between parts.
 const queues = new Map<string, Promise<void>>();
 async function serial<T>(machine: string, read: () => Promise<T>) {
   const result = (queues.get(machine) ?? Promise.resolve()).then(read);
@@ -149,10 +149,10 @@ export class Files {
     if (saved) show(saved);
     if (!online || (preview && (saved || file.size > 1024 * 1024))) return;
     const copy = await serial(machine, async () => {
-      signal.throwIfAborted();
       let first: Part | undefined;
       let data = "";
       for (let offset = 0; ; offset += PART) {
+        signal.throwIfAborted();
         const part: Part = await phone.conversationCall(machine, token, "phone_presented_file", {
           id, index: file.index, path, offset, knownDigest: offset === 0 ? saved?.digest : undefined,
         });

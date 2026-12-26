@@ -310,4 +310,6 @@ test("Markdown shows alt text while waiting, keeps refused text and opens sealed
   await setConversation(page, "ferry", host);
   await setSessions(page, list());
   await expect.poll(async () => (await requests()).at(-1)?.params.knownDigest).toBe(host.presented["doc/0/" + path].digest);
+  const checks = (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && c.params.knownDigest);
+  expect(checks.filter(c => c.params.id === "doc").map(c => c.params.path)).toEqual([undefined, path]);
 });

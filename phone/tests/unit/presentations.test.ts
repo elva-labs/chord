@@ -88,7 +88,7 @@ describe("presentations", () => {
   it("asks only for plain decoded relative image paths", () => {
     expect(relativeImage("./charts/a%20b.png?v=2#top")).toBe("charts/a b.png");
     for (const src of ["../out.png", "%2e%2e/out.png", "/a.png", "//web/a", "https://web/a",
-      ".secret/a", "a/%2Foutside", "%252e/a", "C:%5Ctest.png", "broken%"]) {
+      ".secret/a", "a/%2Foutside", "%252e/a", "C:%5Ctest.png", "broken%", "é".repeat(512) + ".png"]) {
       expect(relativeImage(src)).toBeNull();
     }
   });
@@ -120,6 +120,31 @@ describe("presentations", () => {
     await Promise.all(["a","b"].map(id => files.open(id,file,true,new AbortController().signal,show)));
     expect(calls).toEqual([["a",0],["a",size],["b",0],["b",size]]);
     expect(atob(show.mock.calls[0][0].data).length).toBe(size+2);
+  });
+
+  it("abandons a multipart image on navigation without saving a partial copy", async () => {
+    const { phone } = fakePhone();
+    const files = new Files(phone, "m", "t");
+    const controller = new AbortController();
+    const show = vi.fn();
+    const calls: unknown[] = [];
+    phone.presentedCache = vi.fn(async () => null);
+    phone.conversationCall = vi.fn(async (_m, _t, _method, p) => {
+      calls.push([p.path, p.offset]);
+      if (p.path === "old.png") {
+        controller.abort();
+        return { ...saved, mime: "image/png", data: btoa("x".repeat(24576)), start: 0, total: 25000 };
+      }
+      return { ...saved, mime: "image/png", start: 0, total: 2 };
+    }) as typeof phone.conversationCall;
+    const old = files.open("one", file, true, controller.signal, show, false, "old.png");
+    const next = files.open("one", file, true, new AbortController().signal, show, false, "next.png");
+    await expect(old).rejects.toMatchObject({ name: "AbortError" });
+    await next;
+    expect(calls).toEqual([["old.png", 0], ["next.png", 0]]);
+    expect(show).toHaveBeenCalledOnce();
+    expect(phone.presentedCache).toHaveBeenCalledTimes(3);
+    expect(phone.presentedCache).toHaveBeenLastCalledWith("m", "t", JSON.stringify(["one", 3, "next.png"]), false, show.mock.calls[0][0]);
   });
 
   it("rejects a mismatched reply before rendering or caching it", async () => {
