@@ -211,7 +211,7 @@ fn resume_cancels_a_queued_archive_before_cleanup() {
     a.engine.pull(T0).unwrap();
     a.engine.archive_homes(&[TOKEN.into()]).unwrap();
     assert!(a.state().archived_homes.contains_key(&key));
-    a.engine.resume_homes([TOKEN].into_iter(), T0 + 1).unwrap();
+    a.engine.resume_homes(&[TOKEN.into()], T0 + 1).unwrap();
     assert!(a.state().archived_homes.is_empty());
     a.engine.retire_copies(T0 + 2).unwrap();
     assert!(!w.named("session", &key).unwrap().deleted);

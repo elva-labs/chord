@@ -5684,3 +5684,30 @@ fn resuming_an_archived_session_reclaims_the_deleted_home() {
         .contains(&TOKEN.to_string()));
     assert!(two.a.reclaim_home(TOKEN, T0 + 65000).is_err());
 }
+
+#[test]
+fn an_archived_session_that_cannot_be_reclaimed_does_not_stop_the_list() {
+    let two = Two::new("resume-archived-refused");
+    two.publish(true);
+    assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+    two.here.sessions_gone(vec![TOKEN.into()]).unwrap();
+    until("archived", || {
+        two.engine()
+            .folder()
+            .peek()
+            .unwrap()
+            .archived_homes
+            .is_empty()
+    });
+    two.server.state().offline = true;
+    let row = crate::account_here::SessionRow::from(&two.moving_row());
+    two.here.sessions_here(vec![row.clone()]).unwrap();
+    assert_eq!(two.here.inner.slot().held.rows, vec![row]);
+    assert!(!two
+        .engine()
+        .folder()
+        .peek()
+        .unwrap()
+        .archived_here
+        .is_empty());
+}

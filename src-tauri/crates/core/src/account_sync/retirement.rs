@@ -101,11 +101,9 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn resume_homes<'a>(
-        &self,
-        tokens: impl Iterator<Item = &'a str>,
-        now: u64,
-    ) -> Result<(), Error> {
+    /// Claims the homes of archived sessions that are open here again. One
+    /// the account cannot be asked about now is tried at the next list.
+    pub(crate) fn resume_homes(&self, tokens: &[String], now: u64) -> Result<(), Error> {
         let state = self.folder.peek()?;
         if state.archived_here.is_empty() && state.archived_homes.is_empty() {
             return Ok(());
@@ -132,7 +130,10 @@ impl Engine {
                     continue;
                 }
             }
-            self.reclaim_home(token, now)?;
+            // Any other refusal means another machine has the session.
+            if let Err(Error::Api(error)) = self.reclaim_home(token, now) {
+                return Err(error.into());
+            }
             let mut locked = self.folder.lock()?;
             locked.state.archived_here.remove(&id);
             locked.save()?;

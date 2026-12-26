@@ -79,20 +79,23 @@ impl super::AccountHere {
     pub fn sessions_here(&self, mut rows: Vec<SessionRow>) -> Result<(), String> {
         let chats = crate::chats::path(&self.inner.home);
         rows.retain(|r| Path::new(&r.project) != chats);
-        let engine = self.inner.slot().engine.clone();
-        if let Some(engine) = engine.filter(|_| !rows.is_empty()) {
-            engine
-                .resume_homes(rows.iter().map(|r| r.token.as_str()), self.inner.time.now())
-                .map_err(|e| e.to_string())?;
-        }
-        let mut slot = self.inner.slot();
-        if slot.held.rows != rows {
-            slot.held
-                .removed
-                .retain(|token| !rows.iter().any(|r| &r.token == token));
-            slot.held.rows = rows;
-            drop(slot);
-            self.inner.poke();
+        let tokens: Vec<_> = rows.iter().map(|r| r.token.clone()).collect();
+        let engine = {
+            let mut slot = self.inner.slot();
+            if slot.held.rows != rows {
+                slot.held
+                    .removed
+                    .retain(|token| !rows.iter().any(|r| &r.token == token));
+                slot.held.rows = rows;
+                drop(slot);
+                self.inner.poke();
+                slot = self.inner.slot();
+            }
+            slot.engine.clone()
+        };
+        // The list stands whether or not the account can be reached.
+        if let Some(engine) = engine.filter(|_| !tokens.is_empty()) {
+            let _ = engine.resume_homes(&tokens, self.inner.time.now());
         }
         Ok(())
     }
