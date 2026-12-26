@@ -82,7 +82,7 @@ export function openListed(item: Listed, move = false) {
   const { machine, row, path } = item;
   if (!move && !copyOf(item) && unavailable(machine)) return;
   const live = sessions.all.find(session => session.project === path && session.token === row.token && isLive(session));
-  if (live) {
+  if (live && !move) {
     goTo(live.key);
     if (row.unread) void setRead(item, true);
   } else {

@@ -234,6 +234,9 @@ export type SignInState =
 
 /** What runs behind one row. */
 export class Link {
+  /** The settings of a draft arriving from another machine, until its first start. */
+  fromMachine: Carried | null = null;
+  reportingMachineChoice = false;
   /** The core's id for the session, while it runs. */
   handle = $state<string | null>(null);
   /** Made anew when the session is read again from its machine. */
@@ -1197,7 +1200,9 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
     ownStartsAt(key) ??
     (switches.agents ? agentStartsAt(key) : null) ??
     (starting.resumedFrom === null ? null : (ranOn(starting.resumedFrom, starting.agent)?.effort ?? null));
-  const kept = carriedFor(starting);
+  const kept = link.fromMachine ?? carriedFor(starting);
+  link.reportingMachineChoice = link.fromMachine !== null;
+  link.fromMachine = null;
   const carried =
     startsAt === null ? kept : { model: kept?.model ?? null, effort: startsAt, mode: kept?.mode ?? null };
   const effort = startEffort(starting, link, carried);
@@ -1839,7 +1844,7 @@ export function startMode(session: Session, link: Link): string | undefined {
   const given = session.resumedFrom === null ? (session.modeGiven ?? undefined) : undefined;
   // A new one the user started begins in the mode last chosen for its
   // agent.
-  const carried = carriedFor(session)?.mode ?? undefined;
+  const carried = link.fromMachine?.mode ?? carriedFor(session)?.mode ?? undefined;
   const mode = link.conversation.settings.mode;
   if (mode !== null) {
     if (!offers(link, mode)) return given ?? carried;
@@ -1890,6 +1895,8 @@ async function fallBackCarried(key: string, link: Link, session: Session, carrie
   if (ready === null) return;
   const change: Change = {};
   const said: string[] = [];
+  const switched = link.reportingMachineChoice;
+  link.reportingMachineChoice = false;
   if (carried.model !== null && ready.models.length > 0 && offeredModel(link.conversation, carried.model) === null) {
     const instead = defaultOffered(ready);
     change.model = instead.value;
@@ -1899,6 +1906,8 @@ async function fallBackCarried(key: string, link: Link, session: Session, carrie
   if (carried.mode !== null && session.modeNamed === carried.mode && ready.mode !== carried.mode) {
     let mode = nextNarrower(session.agent, carried.mode);
     while (mode !== null && !offers(link, mode)) mode = nextNarrower(session.agent, mode);
+    if (switched && (mode === null || mode === ready.mode))
+      said.push(`${nameOfMode(session.agent, carried.mode)} mode is not available on this computer.`);
     if (mode !== null && mode !== ready.mode) {
       change.mode = mode;
       said.push(
@@ -1909,9 +1918,10 @@ async function fallBackCarried(key: string, link: Link, session: Session, carrie
   if (carried.effort !== null && change.model === undefined) {
     const effort = nearestEffort(link, ready, carried.effort);
     if (effort !== carried.effort && effort !== ready.effort) change.effort = effort;
+    if (switched && ready.effort !== carried.effort && !link.conversation.efforts.includes(carried.effort))
+      said.push(`${carried.effort} effort is not available on this computer.`);
   }
-  if (Object.keys(change).length === 0) return;
-  await configure(key, change, false);
+  if (Object.keys(change).length > 0) await configure(key, change, false);
   for (const message of said) link.conversation.apply({ type: "notice", level: "info", message });
 }
 
@@ -4568,6 +4578,26 @@ onAgentsSwitched((on) => {
     void configure(key, back, false);
   }
 });
+
+/** Leave the draft in place until the original machine accepts the stop. */
+export async function stopForSwitch(key: string) {
+  const link = links.get(key);
+  if (!link?.handle) throw new Error("The agent is still starting.");
+  const handle = link.handle;
+  link.handle = null;
+  byHandle.delete(handle);
+  stopped.add(handle);
+  try {
+    await core().integratedStop(handle);
+  } catch (error) {
+    stopped.delete(handle);
+    if (links.get(key) === link) {
+      byHandle.set(handle, key);
+      link.handle = handle;
+    }
+    throw error;
+  }
+}
 
 /** Closing detaches a follower. Only the window that started the run
     stops it on close, unless the user explicitly chose Stop. */

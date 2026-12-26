@@ -360,3 +360,41 @@ for (const look of ["modern", "terminal"]) {
     await expect(row(page).getByTestId("session-moved")).toBeVisible();
   });
 }
+
+for (const look of ["modern", "terminal"]) {
+  test(`Move to clones before the hold and passes its folder in ${look}`, async ({ page }) => {
+    await setup(page, "over", false, look);
+    await set(page, { __takeIn: { [HOST]: { lines: [{ kind: "noProject", level: "refuse", id: "p", text: "" }] } } });
+    await openMenu(page);
+    const item = page.getByTestId("session-menu-move-to-d-juniper");
+    await expect(item).toContainText("Clones harbor-map there first");
+    await expect(item).toBeEnabled();
+    await shoot(page, "copy-menu-" + look);
+    await item.click();
+    await expect(says(page)).toContainText("Cloning harbor-map on Juniper");
+    expect(await calls(page, "sessionHold")).toEqual([]);
+    await shoot(page, "copy-progress-" + look);
+    const folder = await page.evaluate(() => {
+      const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
+      (window as unknown as { __clone(job: unknown): void }).__clone({ ...job, state: "complete" });
+      return job.project.replace(/^chord:\/\/[^/]+/, "");
+    });
+    await expect(went(page)).toBeVisible();
+    expect((await calls(page, "takeIn")).find(([, , request]) => (request as {claim?: string}).claim)?.[2]).toMatchObject({ folder });
+  });
+}
+
+test("a move without a standing copy can be cancelled before the hold", async ({page}) => {
+  await setup(page, "over", false);
+  await set(page, {__takeIn: { [HOST]: { unlisted: true } }});
+  await openMenu(page);
+  const target = page.getByTestId("session-menu-move-to-d-juniper");
+  await expect(target).toContainText("Clones harbor-map there first");
+  await shoot(page, "unlisted");
+  await target.click();
+  await expect(says(page)).toContainText("24%");
+  await expect(composer(page)).toBeEditable();
+  await page.getByTestId("prepare-cancel").click();
+  await expect(line(page)).toHaveCount(0);
+  expect(await calls(page, "sessionHold")).toHaveLength(0);
+});

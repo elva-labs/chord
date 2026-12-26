@@ -15,7 +15,19 @@
   import { thereOf } from "$lib/sending.svelte";
   import { tick } from "svelte";
 
-  let { name, token, testid }: { name: string; token: string; testid: string } = $props();
+  import type { Session } from "$lib/sessions.svelte";
+  import { checkStart, chooseStart, option } from "$lib/startMachine.svelte";
+  import { machineLists } from "$lib/machineLists.svelte";
+  import { machineLabel } from "$lib/machineView.svelte";
+  import { thisKind } from "$lib/hosting.svelte";
+  import { preparations } from "$lib/sessionProject.svelte";
+
+  let { name, token, testid, start }: { name: string; token: string; testid: string; start?: Session } = $props();
+  let reasons = $state<Record<string, string>>({});
+  let choices = $derived(start ? [undefined, ...machineLists.machines].map(machine => ({
+    machine, id: machine?.device ?? "here", label: machine ? machineLabel(machine) : "This " + thisKind(),
+    ...option(start!, machine),
+  })) : []);
 
   let open = $state(false);
   let button = $state<HTMLButtonElement | null>(null);
@@ -29,8 +41,18 @@
   async function toggle() {
     open = !open;
     if (!open) return;
+    const row = start;
+    if (row) {
+      reasons = {};
+      const results = reasons;
+      for (const { machine, id } of choices) {
+        void checkStart(row, machine).catch(() => "Could not reach this computer").then(why => {
+          if (start === row && reasons === results) reasons[id] = why;
+        });
+      }
+    }
     await tick();
-    menu?.querySelector<HTMLElement>("[role=menuitem]")?.focus({ preventScroll: true });
+    menu?.querySelector<HTMLElement>("[role=menuitem]:not(:disabled)")?.focus({ preventScroll: true });
   }
 
   function key(event: KeyboardEvent) {
@@ -43,7 +65,7 @@
   let offered = $derived(movedAwayOf(token)?.offer === true);
   let one = $derived(thereOf(token));
   let movable = $derived(one !== null && canMoveHere(one));
-  let empty = $derived(!movable && !offered);
+  let empty = $derived(!start && !movable && !offered);
   $effect(() => {
     if (empty) open = false;
   });
@@ -81,7 +103,7 @@
       class="tag"
       class:open
       bind:this={button}
-      disabled={moving(token) || empty}
+      disabled={moving(token) || empty || !!preparations[token]?.cancel}
       onclick={() => void toggle()}
       aria-haspopup="menu"
       aria-expanded={open}
@@ -89,11 +111,20 @@
       data-testid={testid}>{name}{#if !empty}<span class="chev" aria-hidden="true"><Icon name="chev" size={10} /></span>{/if}</button
     >
     {#if open && !empty}
-      <div class="menu" bind:this={menu} data-card use:hangMenu={{ gap: 4, start: true }} use:coversBrowser role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
-        {#if movable}
+      <div class="menu" class:choosing={!!start} bind:this={menu} data-card use:hangMenu={{ gap: 4, start: true }} use:coversBrowser role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
+        {#if start}
+          {#each choices as choice (choice.id)}
+            {@const reason = choice.why || reasons[choice.id]}
+            <button role="menuitem" class:current={choice.current} disabled={!!reason} tabindex="-1"
+              data-testid="start-on-{choice.id}" onclick={() => {
+                shut(false);
+                if (start) void chooseStart(start, choice.machine);
+              }}>{choice.label}{#if reason || choice.hint}<small>{reason || choice.hint}</small>{/if}</button>
+          {/each}
+        {:else if movable}
           <button role="menuitem" tabindex="-1" onclick={pick} data-testid="machine-move-here">Move here</button>
         {/if}
-        {#if offered}
+        {#if !start && offered}
           <button role="menuitem" tabindex="-1" onclick={take} disabled={movedAway.taking !== null} data-testid="machine-take">Take the newer work</button>
         {/if}
       </div>
@@ -143,9 +174,11 @@
     width: max-content;
     height: fit-content;
     min-width: 176px;
+    max-height: 65vh;
+    max-width: min(320px, 90vw);
     margin: 0;
     padding: 4px 0;
-    overflow: visible;
+    overflow: auto;
     background: var(--paint-surface);
     border: 1px solid var(--rule-strong);
     border-radius: var(--radius);
@@ -163,7 +196,13 @@
     color: var(--ink-2);
     cursor: pointer;
   }
-  .menu button:hover,
+  .menu.choosing { min-width: 208px; }
+  .menu.choosing button { padding: 4px 14px; }
+  .menu small { display: block; color: var(--ink-3); font-size: 11.5px; line-height: 1.3; }
+  .menu button:disabled { color: var(--ink-3); cursor: default; }
+  .menu button { overflow-wrap: anywhere; }
+  .menu button.current,
+  .menu button:hover:not(:disabled),
   .menu button:focus {
     background: var(--surface-2);
     color: var(--ink);

@@ -262,7 +262,7 @@
       await openMachine(target.device);
       if (remote.device !== target.device) return;
     }
-    switchChoice(choice);
+    if (remote.choice !== "clone") switchChoice(choice);
   }
 
   /** The minute the times on the rows are read against, and the split
@@ -956,7 +956,7 @@
               children: targetsFor(session.token, targetOrder).map((target) => ({
                 id: `session-menu-move-to-${target.device}`,
                 label: target.name,
-                ...(target.why === null ? {} : { detail: target.why }),
+                detail: target.why ?? target.hint,
                 disabled: target.why !== null,
                 run: () => {
                   choose(session.key);
@@ -1809,9 +1809,9 @@
       const copy = copyOf(item);
       const expanded = item.children.length ? !opened[item.id] : undefined;
       out.push({ id: item.id, parent, run: () => openListed(item), expanded, toggle: () => toggle(item.id),
-        moveHere: copy && !moving(copy.token) && canMoveHere(copy) ? () => {
+        moveHere: !item.row.starter && !moving(item.row.token) && (item.machine.state === "online" || (copy && canMoveHere(copy))) ? () => {
           openListed(item, true);
-          void moveHere(copy.token);
+          void moveHere(item.row.token);
         } : undefined });
       if (expanded) for (const child of item.children) walkListed(child, item.id);
     }
@@ -2961,6 +2961,7 @@
           <!-- Beside the item, the items it opens. -->
           <div
             class="menu sub"
+            class:destinations={item.id === "session-menu-move-to"}
             data-card
             class:up={sessionMenu?.up === true}
             use:hangBeside
@@ -4873,6 +4874,10 @@
 
   .menu.sub {
     min-width: 160px;
+  }
+
+  .menu.sub.destinations {
+    min-width: min(226px, 90vw);
   }
 
   /* The machine a session on another machine runs on, as a quiet laptop

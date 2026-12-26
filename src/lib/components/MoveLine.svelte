@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { preparations, cancelPreparation } from "$lib/sessionProject.svelte";
+  import { cloneRow } from "$lib/cloneJobs.svelte";
   /**
    * The one line above the composer that says how a session's move stands,
    * here or from here to another machine: on its way, waiting for its
@@ -111,7 +113,17 @@
     />
   </div>
 {/if}
-{#if move !== null || still !== null}
+{#if preparations[token]}
+  {@const line = preparations[token]}
+  {@const job = line.job ? cloneRow(line.job)?.job : undefined}
+  <div class="line" data-testid="move-line">
+    <div class="say" role="status">{#if line.cancel}<span class="spin" aria-hidden="true"></span>{/if}<span data-testid="move-text">{line.text}{job ? " " + job.percent + "%" : ""}</span></div>
+    <div class="acts"><button data-testid="prepare-cancel" onclick={() => {
+      if (move?.phase === "moving") cancelMove(token);
+      cancelPreparation(token);
+    }}>{line.cancel ? "Cancel" : "Dismiss"}</button></div>
+  </div>
+{:else if move !== null || still !== null}
   <div class="line" data-testid="move-line" data-phase={waiting ? "waiting" : (move?.phase ?? "still")}>
     {#if move === null && still !== null}
       <div class="say" role="status"><span data-testid="move-text">{still.text}</span>{@render info(still.tip)}</div>

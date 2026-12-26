@@ -1,5 +1,5 @@
 import { core, type CloneJob } from "$lib/core";
-import { hostOf } from "$lib/remotePath";
+import { hostOf, folderAbove } from "$lib/remotePath";
 import { touch } from "$lib/projects.svelte";
 import { openProject, workspace } from "$lib/workspace.svelte";
 
@@ -75,6 +75,15 @@ function active(job: CloneJob) {
   return job.state === "running" || job.state === "cancelling";
 }
 
+type Completion = (job: CloneJob, error?: string) => void;
+const completions = new Map<string, Completion>();
+function complete(job: CloneJob, error?: string) {
+  const callback = completions.get(job.id);
+  completions.delete(job.id);
+  if (callback) callback(job, error);
+  else finished(job, error);
+}
+
 /** Progress, the start reply and snapshots can arrive in any order. */
 export async function receiveClone(job: CloneJob) {
   if (!owned.has(job.id)) {
@@ -101,11 +110,11 @@ export async function receiveClone(job: CloneJob) {
   }
   if (active(job)) return;
   if (job.state === "failed") {
-    finished(job);
+    complete(job);
     return;
   }
   if (job.state === "complete") return openCompleted(job);
-  finished(job);
+  complete(job);
   dismissClone(job.id);
 }
 
@@ -116,11 +125,15 @@ async function openCompleted(job: CloneJob) {
   if (!current) return;
   if (!path) {
     current.error = "Cloned, but the project could not open.";
-    finished(job, current.error);
+    complete(job, current.error);
     return;
   }
   if (!already) touch(path, current.at);
-  finished({ ...job, project: path });
+  const parent = folderAbove(job.path);
+  try {
+    if (parent) localStorage.setItem("chord.cloneParent." + (hostOf(parent) ?? ""), parent);
+  } catch { /* A running core still lists recent jobs. */ }
+  complete({ ...job, project: path });
   dismissClone(job.id);
 }
 
@@ -190,7 +203,7 @@ export async function followClones(done: typeof finished) {
   };
 }
 
-export async function startClone(parent: string, name: string, url: string, path: string, remote: string, subpath?: string | null) {
+export async function startClone(parent: string, name: string, url: string, path: string, remote: string, subpath?: string | null, done?: Completion) {
   await listen();
   const host = hostOf(parent) ?? "";
   const previous = (await core().cloneJobs(host)).filter(job => job.path === path).map(job => job.id);
@@ -207,19 +220,25 @@ export async function startClone(parent: string, name: string, url: string, path
   try {
     job = await core().cloneStart(parent, name, url, subpath);
   } catch (error) {
-    starting.delete(claim);
     const first = early.values().next().value;
     if (!first) {
-      await refreshClones(host);
-      const recovered = clones.rows.find(row => matches(claim, row.job));
-      if (recovered) return recovered.job;
-      throw error;
-    }
-    job = first;
+      const recovered = await core().cloneJobs(host).then(jobs => jobs.find(one => matches(claim, one))).catch(() => undefined);
+      if (!recovered) {
+        starting.delete(claim);
+        if (!done) await refreshClones(host);
+        else {
+          claims.delete(claim);
+          save();
+        }
+        throw error;
+      }
+      job = recovered;
+    } else job = first;
   }
   starting.delete(claim);
   claims.delete(claim);
   owned.set(job.id, claim.transport);
+  if (done) completions.set(job.id, done);
   void receiveClone(early.get(job.id) ?? job);
   return job;
 }
