@@ -66,23 +66,37 @@ starts. Backing out of the palette leaves everything as it was.
 ### Choosing a computer
 
 With another computer in your account, a new conversation in Chord has
-a machine menu beside its title until you send the first message. Pick
-another computer to start there instead. The list follows the conversation.
-Chord opens the same project there, stops the first agent and takes the
-draft, pictures, mentions and agent choices along. The new agent uses the
-chosen model, effort and mode where available. A computer that cannot
-start the session says why under its name. Chats, workflows, team leads
-and sessions another agent starts have no such menu.
+a machine menu beside its title until the first message, even after a
+restart. Chats, workflows, team leads and sessions another agent starts
+have no such menu.
+
+Pick a computer to start there instead. The tag shows your choice and
+the keyboard returns to the composer. You can keep writing. Send or
+Enter holds the message until the agent is ready on that computer.
+Cancel or a failed start leaves the draft unsent on the first computer.
+When the change succeeds, the list follows the conversation. Chord stops
+the empty run it leaves behind, trying again when an unreachable computer
+comes back, even after a restart.
+
+The draft keeps its pictures, mentions and project files. The composer
+names files from outside the project that stay behind. The new session
+keeps the agent, account, model, effort, mode and Reads only. A line
+explains any fallback. A missing account you chose explicitly, a wider
+permission mode or a missing Reads only restriction stops the change.
 
 Chord matches projects by git remote and folder within the repository.
-When the project is missing, the menu says which repository Chord will
-clone first. The same applies to [moving a session](#moving-a-session-here).
+Among several matches it prefers active projects, then the most recently
+used one. The menu names the folder. When the project is missing,
+the menu says which repository Chord will clone first. A server can
+start a session where it can open or clone the project. Only a desktop
+can [take a moving session](#moving-a-session-here).
+
 Chord uses the last clone location it knows on that computer, or its home
 folder. It opens a matching checkout already there. A different folder
 of the same name, a host key to check or missing access opens the
 [clone dialog](#clone-a-repository). Finish there to go on. Progress and
-Cancel appear above the composer. Cancelling or failing to clone leaves
-the conversation and draft on the first computer.
+Cancel appear above the composer. Sessions waiting for the same clone
+share it. Closing or cancelling the last one stops the clone.
 
 ### Closing a session
 
