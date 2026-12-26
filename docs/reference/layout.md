@@ -289,7 +289,8 @@ the plain gap: there is nothing to drag.
 
 With several computers, the folded column on macOS shows the start of
 the chosen computer's name under the field. Its button opens the machine
-menu. The narrower Windows and Linux columns leave it out.
+menu. Its number counts requests on the other computers. The arrows
+walk the menu and Enter selects a computer. The narrower Windows and Linux columns leave it out.
 
 The folded column is one stop for Tab. A click on what shows
 of the field opens go to and leaves the pane folded. A click anywhere else,
