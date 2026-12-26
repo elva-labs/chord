@@ -374,3 +374,12 @@ for (const away of [false, true])
     await page.getByTestId("back").click();
     await expect(page.getByTestId("conversation")).toHaveCount(0);
   });
+
+test("details on an unlocked phone can be hidden without turning questions off", async ({page}) => {
+  await settings(page, true);
+  const details = page.getByRole("switch", { name: "Show details while unlocked" });
+  await expect(details).toBeChecked();
+  await details.click();
+  await expect(details).not.toBeChecked();
+  await expect(page.getByRole("switch", {name: "Questions"})).toBeChecked();
+});

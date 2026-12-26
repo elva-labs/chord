@@ -52,6 +52,7 @@ export interface Words {
   noticesIn: string;
   openNoticeSettings: string;
   pushContents: string;
+  notificationDetails?: string;
 }
 
 const WORDS: Record<Platform, Words> = {
@@ -65,6 +66,7 @@ const WORDS: Record<Platform, Words> = {
     keyKept: "Its key is kept in the Android Keystore.",
     madeFor: "for Android",
     noticesIn: "Android",
+    notificationDetails: "Show details while unlocked",
     pushContents: "Names are fetched and decrypted on this phone. The push itself carries only an id.",
     openNoticeSettings: "Open system settings",
   },

@@ -33,6 +33,8 @@ class NotificationsTest {
     }
 
     @Test fun titlesUseTheSessionAgent() {
+        assertEquals("Claude asks about 2 mockups", noticeTitle("question", "claude-code", "studio", "2 mockups"))
+        assertEquals("Claude asks", noticeTitle("question", "claude-code", "studio", "an image", true))
         assertEquals("Claude asks in chord on studio", noticeTitle("question", "claude-code", "chord on studio"))
         assertEquals("Claude wants to run a command", noticeTitle("permission", "claude", ""))
         assertEquals("Codex asks a question", noticeTitle("question", "codex", ""))
