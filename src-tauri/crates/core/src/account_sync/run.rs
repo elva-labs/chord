@@ -443,6 +443,7 @@ impl Looping {
             self.shared.inbox().last_feed = Some(now);
         }
         flushed?;
+        self.engine.retire_copies(now)?;
         let rewritten = self.engine.rewrite()?;
         self.shared.inbox().status = Status::Running;
         let next_write = self.engine.next_write()?;

@@ -57,7 +57,7 @@ pub(super) struct Machines {
     pub clock: Option<(u64, u64)>,
     /// A listing is under way.
     pub listing: bool,
-    /// Showing another machine's session wants a newer listing.
+    /// The account's machine list needs refreshing.
     pub wanted: bool,
     /// The engine's count of `device` changes the machines were last
     /// listed again for.
@@ -103,6 +103,13 @@ impl super::AccountHere {
             slot.held.removed.drain(..drop);
         }
         self.inner.not_moved_back(&tokens);
+        let engine = self.inner.slot().engine.clone();
+        if let Some(engine) = engine {
+            engine.archive_homes(&tokens).map_err(|e| e.to_string())?;
+            if let Some(runner) = self.inner.runner() {
+                runner.wake();
+            }
+        }
         self.inner.sink.emit(
             crate::sessions_held::SESSIONS_HELD,
             serde_json::json!({"rows":[],"gone":[],"removed":tokens}),

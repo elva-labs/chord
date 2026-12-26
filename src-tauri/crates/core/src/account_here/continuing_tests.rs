@@ -3474,8 +3474,9 @@ fn a_session_another_machine_deleted_late_starts_here_on_the_users_word() {
         "c0ffee"
     ));
     assert_eq!(queued_in(there), ["first", "second"]);
-    // The next pass writes its record anew.
-    two.written_anew();
+    two.a
+        .prepare_move(TOKEN, Some(&two.project), T0 + 72_000)
+        .unwrap();
     two.engine().pull(T0 + 73_000).unwrap();
     assert_eq!(
         two.engine().homed_elsewhere(TOKEN).unwrap().unwrap(),
@@ -3832,6 +3833,40 @@ fn a_session_that_moved_here_again_with_messages_is_not_undone_by_its_earlier_mo
     assert!(!listed[0].undo && listed[0].at > 1);
     assert!(two.undo().is_err());
     two.only_here(&source);
+}
+
+#[test]
+fn archive_releases_only_after_the_previous_machine_claims_the_deleted_home() {
+    let two = Two::new("archive-home");
+    two.publish(true);
+    let source = two.source();
+    source.inner().slot().held.rows =
+        vec![crate::account_here::SessionRow::from(&two.moving_row())];
+    assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+    two.a.pull(T0 + 62000).unwrap();
+    source.inner().act_on_moves_if_due();
+    until("departure settled", || {
+        source
+            .moved_away(TOKEN)
+            .is_some_and(|view| view.stage == crate::account_here::afterwards::Stage::Done)
+    });
+    two.here.sessions_gone(vec![TOKEN.into()]).unwrap();
+    until("home deleted by the account runner", || {
+        two.engine()
+            .folder()
+            .peek()
+            .unwrap()
+            .archived_homes
+            .is_empty()
+    });
+    two.a.pull(T0 + 65000).unwrap();
+    assert!(source.moved_away(TOKEN).unwrap().deleted);
+    assert!(matches!(
+        source.start_here_anyway(TOKEN).unwrap(),
+        Status::Released
+    ));
+    assert_eq!(two.home_now(), two.a.this_device().unwrap());
+    assert!(two.engine().reclaim_home(TOKEN, T0 + 67000).is_err());
 }
 
 #[test]

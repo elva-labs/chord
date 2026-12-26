@@ -12,6 +12,8 @@ mod kinds_read;
 mod named;
 #[path = "tests/outgoing.rs"]
 mod outgoing;
+#[path = "tests/retirement.rs"]
+mod retirement;
 #[path = "tests/review.rs"]
 mod review;
 #[path = "tests/rewrite.rs"]

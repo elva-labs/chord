@@ -192,8 +192,8 @@ impl AccountHere {
     /// deleted its record, once the user confirmed that it is not there. An
     /// older version deletes the record of a session that has left it, so
     /// the account cannot tell the two apart. The messages held for the move
-    /// wait for the next start here, and the next pass writes the record
-    /// anew. A record that is there again and names this machine loses any
+    /// wait for the next start here. This machine claims the deleted home
+    /// before releasing the session. A record naming this machine loses any
     /// offer it carries, so that no other machine takes the session by it.
     /// A session that another machine is the home of is not taken this way.
     /// One on its way back to where it came from is started here likewise
@@ -203,6 +203,16 @@ impl AccountHere {
         let lock = inner.moves.session(token);
         let _guard = held(&lock);
         if inner.returns_anyway(token)? {
+            return Ok(Status::Released);
+        }
+        if held_moves::read(&inner.home, token)?.is_none()
+            && self.moved_away(token).is_some_and(|v| v.deleted)
+        {
+            let engine = inner.engine_now()?;
+            engine
+                .reclaim_home(token, inner.time.now())
+                .map_err(|e| e.to_string())?;
+            inner.brought_back(token);
             return Ok(Status::Released);
         }
         let mark = held_moves::read(&inner.home, token)?
@@ -672,7 +682,12 @@ impl Inner {
         let (engine, claim) = self.home_of(mark, Change::Release)?;
         let carried = match claim {
             Claim::DeletedBy(_) | Claim::Gone if !confirmed => return Ok(claim),
-            Claim::DeletedBy(_) | Claim::Gone => false,
+            Claim::DeletedBy(_) | Claim::Gone => {
+                engine
+                    .reclaim_home(&mark.token, self.time.now())
+                    .map_err(|e| e.to_string())?;
+                false
+            }
             Claim::Claimed => engine
                 .queue_carried(&mark.token, &mark.claim)
                 .map_err(|e| e.to_string())?,

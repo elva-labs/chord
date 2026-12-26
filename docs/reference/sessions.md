@@ -4001,3 +4001,12 @@ a restart:
   commits it did not get, that work goes to a local branch named
   `chord/kept/<branch>-<machine>-<time>`. No file changes and no branch
   moves. The branch is never pushed and Chord never removes it.
+
+The row stays on the source. Open it to see the session on its machine.
+The source takes no messages for it. Choose **Move here** on the strip to
+bring it back.
+
+Archiving the session or pruning it from the list on its new machine
+releases its home in the account. **Start it here anyway** asks for
+confirmation and checks that no other machine has claimed it. The session
+resumes from the conversation and files still on this computer.

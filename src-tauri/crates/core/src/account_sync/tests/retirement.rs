@@ -1,0 +1,105 @@
+use super::world::{stamp, World, T0};
+use crate::account_api::fake::machine::id;
+use serde_json::json;
+
+#[test]
+fn retired_copies_resume_after_a_lost_delete_without_touching_a_move() {
+    let w = World::new();
+    let a = w.machine(2).started(T0);
+    let file = a.engine.folder().path().join("sync.json");
+    // Written by the pre-removal engine with its session, note and work
+    // fixtures, a published conversation and snapshot, and a local cursor.
+    std::fs::write(&file, include_bytes!("retired-sync.json")).unwrap();
+    let a = a.restarted(&w);
+    let put = |kind: &str, key: &str, device, fields: serde_json::Value| {
+        let fields: Vec<_> = fields
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone(), stamp(T0)))
+            .collect();
+        w.server
+            .state()
+            .put_raw(w.record(kind, key, 1, device, &fields));
+    };
+    put(
+        "work",
+        "work",
+        2,
+        json!({"device":id(2),"snapshot":{"stream":id(9)}}),
+    );
+    put(
+        "session",
+        "copy",
+        2,
+        json!({"home":id(2),"stream":{"id":id(10)}}),
+    );
+    put("project", "project", 2, json!({"name":"one"}));
+    put("note", "note", 2, json!({"notes":[]}));
+    put(
+        "work",
+        "other",
+        3,
+        json!({"device":id(3),"snapshot":{"stream":id(14)}}),
+    );
+    put(
+        "session",
+        "move",
+        2,
+        json!({"home":id(2),"transfer":{"stream":{"id":id(17)},"snapshot":{"stream":id(16)}}}),
+    );
+    put(
+        "session",
+        "home",
+        2,
+        json!({"home":id(2),"movedSession":true,"title":"private","stream":{"id":id(19)}}),
+    );
+    put("unrelated", "keep", 2, json!({"name":"two"}));
+    w.server.state().offline = true;
+    assert!(a.engine.retire_copies(T0).is_err());
+    assert!(!a.state().retired_copies);
+    w.server.state().offline = false;
+    w.server.state().lose.insert("records/session/copy".into());
+    assert!(a.engine.retire_copies(T0).is_err());
+    assert!(w.named("session", "copy").unwrap().deleted);
+    let a = a.restarted(&w);
+    a.engine.retire_copies(T0).unwrap();
+    for (kind, key) in [
+        ("work", "work"),
+        ("session", "copy"),
+        ("note", "note"),
+        ("project", "project"),
+    ] {
+        assert!(w.named(kind, key).unwrap().deleted);
+    }
+    for (kind, key) in [
+        ("session", "move"),
+        ("session", "home"),
+        ("work", "other"),
+        ("unrelated", "keep"),
+    ] {
+        assert!(!w.named(kind, key).unwrap().deleted);
+    }
+    let home = w.held_named("session", "home").unwrap();
+    assert!(!home.fields.contains_key("stream"));
+    assert!(!home.fields.contains_key("title"));
+    assert!(home.fields.contains_key("home"));
+    assert_eq!(
+        a.state().pending_delete_streams,
+        [id(9), id(10), id(11), id(12), id(18), id(19)].into()
+    );
+    assert!(a
+        .engine
+        .claim_pending_stream_delete(id(12), T0)
+        .unwrap()
+        .is_none());
+    assert!(a
+        .engine
+        .claim_pending_stream_delete(id(12), T0 + 500)
+        .unwrap()
+        .is_some());
+    let a = a.restarted(&w);
+    w.server.state().offline = true;
+    a.engine.retire_copies(T0).unwrap();
+    assert!(a.state().retired_copies);
+}

@@ -108,6 +108,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 
+#[path = "retirement.rs"]
+mod retirement;
 use super::approval::{self, Gate};
 use super::body::{Body, Entry, Stamp};
 use super::clock::Clock;
@@ -1203,7 +1205,16 @@ impl Engine {
             return Ok(None);
         };
         let state = self.folder.peek()?;
-        if !state.pending_delete_streams.contains(&id)
+        if (!state.retired_copies
+            && (state.rest.contains_key("conversations")
+                || state.records.contains_key("work")
+                || state.records.contains_key("project")
+                || state.records.contains_key("note")))
+            || state
+                .stream_delete_not_before
+                .get(&id)
+                .is_some_and(|at| !state.retired_copies || *at > now)
+            || !state.pending_delete_streams.contains(&id)
             || (!signing_out && state.stream_delete_retry.0.is_some_and(|at| now < at))
         {
             return Ok(None);
@@ -1570,9 +1581,6 @@ impl Engine {
     /// Writes `record` again under the newest of `keys` when it is sealed
     /// under an older epoch.
     fn write_again(&self, keys: &EpochKeys, record: &Record) -> Result<Again, Error> {
-        if matches!(record.kind.as_str(), "project" | "work" | "note") {
-            return Ok(Again::Left);
-        }
         let Some(envelope) = record.body.as_ref().filter(|_| !record.deleted) else {
             return Ok(Again::Left);
         };
@@ -1602,8 +1610,10 @@ impl Engine {
             let Ok(mut body) = Body::read(&json) else {
                 return Ok(Again::Left);
             };
-            body.fields
-                .retain(|name, _| items::owns(&kinds::SESSION, name));
+            if body.fields.contains_key("movedSession") {
+                body.fields
+                    .retain(|name, _| items::owns(&kinds::SESSION, name));
+            }
             body.to_json()
         } else {
             json
@@ -3001,6 +3011,11 @@ fn merge_mirrored(
             if !later_than_held(mirror, t) {
                 return merge_mirrored(state, kind, id, at, version, Incoming::Unsealed, ids, now);
             }
+            if let Some(project) = mirror.body.fields.get("project") {
+                mirror
+                    .rest
+                    .insert("formerProject".into(), project.value.clone());
+            }
             let local_wins = !mirror.pending.is_empty() || mirror.deleting;
             let had = !mirror.gone && items::winning(kind, id, &mirror.body, ids).is_some();
             mirror.deleted_at = Some(mirror.deleted_at.map_or(t, |held| held.max(t)));
@@ -3015,6 +3030,11 @@ fn merge_mirrored(
         }
         Incoming::Gone => {
             let mirror = state.mirror_mut(kind.kind, id);
+            if let Some(project) = mirror.body.fields.get("project") {
+                mirror
+                    .rest
+                    .insert("formerProject".into(), project.value.clone());
+            }
             let local_wins = !mirror.pending.is_empty() || mirror.deleting;
             let had = !mirror.gone && items::winning(kind, id, &mirror.body, ids).is_some();
             mirror.version = version;

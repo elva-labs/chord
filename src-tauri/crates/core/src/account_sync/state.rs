@@ -228,6 +228,14 @@ pub struct State {
     /// By kind, and within a kind by record id.
     #[serde(default)]
     pub records: BTreeMap<String, BTreeMap<String, Mirror>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub archived_homes: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retired_copies: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub retiring_streams: BTreeSet<Id>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stream_delete_not_before: BTreeMap<Id, u64>,
     /// The content of the default workflow removed by a record from
     /// elsewhere, which a new workflow of the same content takes the
     /// default from; see [`super::items::follow_default`].
@@ -313,6 +321,10 @@ impl Default for State {
             epoch_wanted: 0,
             settings_file: false,
             records: BTreeMap::new(),
+            archived_homes: Default::default(),
+            retired_copies: false,
+            retiring_streams: Default::default(),
+            stream_delete_not_before: Default::default(),
             default_gone: None,
             met: Vec::new(),
             kept: Vec::new(),
@@ -330,6 +342,7 @@ impl Default for State {
 impl State {
     /// Takes `id` out of the pending deletes. Answers whether it was in.
     pub fn keep_stream(&mut self, id: &Id) -> bool {
+        self.stream_delete_not_before.remove(id);
         self.pending_delete_streams.remove(id)
     }
 

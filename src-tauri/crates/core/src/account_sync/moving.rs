@@ -199,8 +199,7 @@ struct PublishedStream {
 
 impl Engine {
     /// What the session `token` carries for continuing it here, from the
-    /// mirror, when it is another machine's session of a project that
-    /// syncs.
+    /// mirror, when another machine has offered it.
     pub fn carrying(&self, token: &str) -> Result<Option<Carrying>, Error> {
         if !is_valid_record_id(token) {
             return Ok(None);
@@ -347,6 +346,24 @@ impl Engine {
         project: Option<&str>,
         now: u64,
     ) -> Result<(), Error> {
+        self.establish_home(token, project, now, false)
+    }
+    pub(crate) fn reclaim_home(&self, token: &str, now: u64) -> Result<(), Error> {
+        let id = self.ids()?.id(&kinds::SESSION, token);
+        let state = self.folder.peek()?;
+        let project = state
+            .mirror("session", &id)
+            .and_then(|m| m.rest.get("formerProject")?.as_str())
+            .unwrap_or(&id);
+        self.establish_home(token, Some(project), now, true)
+    }
+    fn establish_home(
+        &self,
+        token: &str,
+        project: Option<&str>,
+        now: u64,
+        reclaim: bool,
+    ) -> Result<(), Error> {
         let device = self.this_device()?;
         let kind = &kinds::SESSION;
         if !is_valid_record_id(token) {
@@ -356,7 +373,8 @@ impl Engine {
         if home == Claim::Claimed {
             return Ok(());
         }
-        if home == Claim::Gone {
+        let missing = home == Claim::Gone || (reclaim && matches!(home, Claim::DeletedBy(_)));
+        if missing {
             let Some(project) = project else {
                 return Ok(());
             };
@@ -410,9 +428,7 @@ impl Engine {
                 Err(error) => return Err(error.into()),
             }
         }
-        if home != Claim::Gone
-            || self.change_home(token, device, Change::Inspect, now)? != Claim::Claimed
-        {
+        if !missing || self.change_home(token, device, Change::Inspect, now)? != Claim::Claimed {
             return Err(Error::Settings(
                 "This machine cannot confirm it has the session.".into(),
             ));

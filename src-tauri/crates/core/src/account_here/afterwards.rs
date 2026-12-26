@@ -256,7 +256,8 @@ impl Inner {
                     stage: entry.stage,
                     kept: entry.kept.clone(),
                     why: entry.why.clone(),
-                    deleted: marks.iter().any(|m| m.deleted && &m.token == token),
+                    deleted: slot.engine.as_ref().is_some_and(|e| e.home_deleted(token))
+                        || marks.iter().any(|m| m.deleted && &m.token == token),
                 }
             })
             .collect()
@@ -303,10 +304,7 @@ impl Inner {
             let rows = slot.held.rows.clone();
             let before = slot.moves.entries.clone();
             let entries = &mut slot.moves.entries;
-            // A session continued here again, or closed here, is no longer
-            // one that went on elsewhere. One the account stops listing
-            // because its syncing was switched off stays as it was, and so
-            // does one its mark says was deleted there.
+            // A deleted home stays listed until the user reclaims it.
             entries.retain(|token, _| {
                 away.iter().any(|one| &one.token == token)
                     || (!home.contains(token)
