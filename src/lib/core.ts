@@ -697,6 +697,7 @@ const tauriCore: Core = {
   sessionsHeldResume: (project, token) => invoke("sessions_held_resume", { project, token }),
   sessionsHeldOpen: (project, token, open) => invoke("sessions_held_open", { project, token, open }),
   sessionsHeldSeen: (project, token, turn, requests) => invoke<void>("sessions_held_seen", { project, token, turn, requests }),
+  sessionsHeldUnread: (project, token) => invoke<void>("sessions_held_unread", { project, token }),
   sessionsHeldRead: (project, token, turn) => invoke<void>("sessions_held_read", { project, token, turn }),
   async onSessionsHeldUnread(handler) { return listen<{ token: string; host?: string }>("sessions_held_unread", (event) => handler(event.payload)); },
   async onSessionsHeldRead(handler) {
@@ -1501,6 +1502,7 @@ const detachedCore: Core = {
   async sessionsHeldResume() { throw new Error("not connected to Chord's core"); },
   async sessionsHeldOpen() { return null; },
   async sessionsHeldSeen() {},
+  async sessionsHeldUnread() {},
   async sessionsHeldRead() {},
   async onSessionsHeldUnread() { return () => {}; },
   async onSessionsHeldRead() {

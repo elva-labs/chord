@@ -5374,6 +5374,7 @@ export interface Core {
   /** Marks the session `token` of `project` read as of its turn at
       `turn` on the machine that holds it. */
   sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;
+  sessionsHeldUnread(project: string, token: string): Promise<void>;
   onSessionsHeldUnread(handler: (event: { token: string; host?: string }) => void): Promise<() => void>;
   /** Hears another device mark a session this window holds read. */
   onSessionsHeldRead(handler: (event: SessionsHeldRead) => void): Promise<() => void>;
