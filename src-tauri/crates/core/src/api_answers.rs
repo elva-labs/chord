@@ -87,6 +87,9 @@ impl Core {
     pub(crate) fn serves_as(&self, instance: &str) {
         let mut instances = self.instances.lock().unwrap_or_else(|e| e.into_inner());
         instances.insert(instance.to_string());
+        if let Some(host) = &self.integrated.notifications {
+            let _ = host.instance.set(instance.to_owned());
+        }
     }
 
     /// Gives the run `id` an answer that names the one time its request was

@@ -771,6 +771,21 @@ pub(crate) fn unpad_label(padded: &[u8]) -> Result<String, Error> {
 
 use super::wire::{NotificationContent, NOTIFICATION_PADDED_BYTES};
 
+/// Optional fields share the existing padded JSON. Older readers ignore them.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Notice {
+    #[serde(flatten)]
+    pub content: NotificationContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<serde_json::Value>,
+}
+
+impl Notice {
+    pub fn seal(&self, keys: &EpochKeys, account: &Id, event: &Id) -> Result<Vec<u8>, Error> {
+        seal_notification_with(&mut rng::os(), keys, account, event, self)
+    }
+}
+
 /// A fixed-size envelope bound to the creating device and opaque event id.
 pub fn seal_notification(
     keys: &EpochKeys,
@@ -778,7 +793,11 @@ pub fn seal_notification(
     event: &Id,
     body: &NotificationContent,
 ) -> Result<Vec<u8>, Error> {
-    seal_notification_with(&mut rng::os(), keys, account, event, body)
+    Notice {
+        content: body.clone(),
+        presentation: None,
+    }
+    .seal(keys, account, event)
 }
 
 fn seal_notification_with(
@@ -786,7 +805,7 @@ fn seal_notification_with(
     keys: &EpochKeys,
     account: &Id,
     event: &Id,
-    body: &NotificationContent,
+    body: &Notice,
 ) -> Result<Vec<u8>, Error> {
     let mut bytes =
         Zeroizing::new(serde_json::to_vec(body).map_err(|_| Error::Malformed("notification"))?);
@@ -801,7 +820,7 @@ fn seal_notification_with(
         account,
         &Content::Notification {
             event,
-            host: &body.host,
+            host: &body.content.host,
         },
         &bytes,
     )
@@ -838,6 +857,16 @@ pub fn open_notification(
     host: &Id,
     sealed: &[u8],
 ) -> Result<NotificationContent, Error> {
+    Ok(open_notice(keys, account, event, host, sealed)?.content)
+}
+
+pub fn open_notice(
+    keys: &EpochKeys,
+    account: &Id,
+    event: &Id,
+    host: &Id,
+    sealed: &[u8],
+) -> Result<Notice, Error> {
     let bytes = open_content(
         keys,
         account,

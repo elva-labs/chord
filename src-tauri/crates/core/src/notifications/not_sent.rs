@@ -127,7 +127,7 @@ impl Host {
                 let content = not_sent.content(now / 1000);
                 self.write(|tx| {
                     let id = outbox::new_id()?;
-                    self.enqueue(tx, account, id, &content, now)
+                    self.enqueue(tx, account, id, &content, None, now)
                 })?;
             }
             // It waits in the outbox from here on, or its phone wants no such

@@ -3,6 +3,8 @@
 use super::*;
 use crate::integrated::{Event, MessageSender, MessageState};
 use crate::sessions_held::HeldRow;
+use std::time::SystemTime;
+
 enum Author {
     User,
     Session(String),
@@ -16,6 +18,9 @@ pub(super) struct Run {
     messages: HashMap<String, Author>,
     owner: Option<String>,
     terminal_request: Option<String>,
+    since: Option<SystemTime>,
+    questioned: bool,
+    closing: Option<(SystemTime, String)>,
 }
 
 impl Run {
@@ -40,13 +45,14 @@ impl Run {
 
 impl Host {
     pub(crate) fn conduct(&self, id: &str, token: &str, request: &str, line: &str) -> Result<()> {
-        let runs = self.runs.lock().unwrap();
+        let mut runs = self.runs.lock().unwrap();
         let Some(run) = runs
-            .get(id)
+            .get_mut(id)
             .filter(|r| !r.terminal && r.session.token == token)
         else {
             return Ok(());
         };
+        run.questioned = true;
         let mut session = run.session.clone();
         session.starter = None;
         self.wait(Wait {
@@ -54,6 +60,7 @@ impl Host {
             kind: NotificationKind::Permission,
             request: request.into(),
             text: Some(line.into()),
+            presentation: None,
         })
     }
 
@@ -109,6 +116,9 @@ impl Host {
                 messages: HashMap::new(),
                 owner: None,
                 terminal_request: None,
+                since: None,
+                questioned: false,
+                closing: None,
             },
         );
     }
@@ -151,6 +161,9 @@ impl Host {
                         run.messages
                             .insert(message.clone(), Author::Session(token.clone()));
                     } else if !matches!(sender, Some(Some(_))) {
+                        if run.since.is_some() {
+                            run.since = Some(SystemTime::now());
+                        }
                         run.messages.insert(message.clone(), Author::User);
                     }
                 }
@@ -160,10 +173,21 @@ impl Host {
                 }
             },
             Event::TurnStarted { messages } => {
+                run.since = Some(SystemTime::now());
+                run.questioned = false;
+                run.closing = None;
                 self.resolve(token, Some(""))?;
                 for message in messages {
                     run.taken(message);
                 }
+            }
+            Event::Text {
+                parent: None,
+                text,
+                done: true,
+                ..
+            } if !text.trim().is_empty() => {
+                run.closing = Some((SystemTime::now(), text.chars().take(2048).collect()));
             }
             Event::PermissionAsked {
                 request,
@@ -179,13 +203,31 @@ impl Host {
                     if run.session.starter.is_some() || run.owner.is_some() {
                         return Ok(());
                     }
+                    run.questioned = true;
                     NotificationKind::Question
                 } else {
                     NotificationKind::Permission
                 };
                 let text = crate::wait_words::line(event, None, false, Some(&run.session.project))
                     .map(|line| line.as_str().to_string());
+                let mut presentation = None;
+                if let Event::QuestionAsked {
+                    mark, parent: None, ..
+                } = event
+                {
+                    presentation = run.since.and_then(|since| {
+                        crate::presentations::recent(&self.home, token, since, SystemTime::now())
+                            .map(|(_, shown)| shown)
+                    });
+                    if let Some(shown) = &mut presentation {
+                        shown["run"] = id.into();
+                        shown["instance"] = serde_json::json!(self.instance.get());
+                        shown["mark"] = serde_json::json!(mark);
+                        shown["asked"] = serde_json::json!(event);
+                    }
+                }
                 self.wait(Wait {
+                    presentation,
                     session: run.destination(),
                     kind,
                     request: request.clone(),
@@ -195,10 +237,16 @@ impl Host {
             Event::Answered { request, .. } | Event::Withdrawn { request } => {
                 if matches!(event, Event::Answered { .. }) {
                     run.user = true;
+                    run.since = run.since.map(|_| SystemTime::now());
                 }
                 self.resolve(token, Some(request))?;
             }
-            Event::TurnEnded { .. } => self.finish(run)?,
+            Event::TurnEnded { outcome, .. } => {
+                if !matches!(outcome, crate::integrated::Outcome::Done) {
+                    run.since = None;
+                }
+                self.finish(run)?
+            }
             Event::Ended { .. } => {
                 self.resolve(token, None)?;
                 runs.remove(id);
@@ -210,9 +258,23 @@ impl Host {
 
     fn finish(&self, run: &mut Run) -> Result<()> {
         run.terminal_request = None;
+        let since = run.since.take();
         let delegated = run.owner.take().is_some() || run.session.starter.is_some();
         if std::mem::take(&mut run.user) && !delegated {
+            let presentation = since.filter(|_| !run.questioned).and_then(|since| {
+                let (presented, mut shown) = crate::presentations::recent(
+                    &self.home,
+                    &run.session.token,
+                    since,
+                    SystemTime::now(),
+                )?;
+                if let Some((_, closing)) = run.closing.take().filter(|(at, _)| *at >= presented) {
+                    shown["closing"] = closing.into();
+                }
+                Some(shown)
+            });
             self.wait(Wait {
+                presentation,
                 session: run.session.clone(),
                 kind: NotificationKind::Finished,
                 request: String::new(),
@@ -256,6 +318,7 @@ impl Host {
                 let request = uuid::Uuid::new_v4().to_string();
                 self.wait(Wait {
                     session: run.session.clone(),
+                    presentation: None,
                     kind: NotificationKind::Permission,
                     request: request.clone(),
                     text: None,

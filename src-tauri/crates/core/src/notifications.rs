@@ -1,6 +1,6 @@
 //! Host-owned waits. A wait exists even when no phone wants an event.
 //! The durable transition and its outgoing work share a transaction.
-use crate::account_crypto::{envelope::seal_notification, keyring::EpochKeys, wire::*};
+use crate::account_crypto::{envelope::Notice, keyring::EpochKeys, wire::*};
 use rusqlite::{params, Connection, Result, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -86,6 +86,7 @@ struct Wait {
     kind: NotificationKind,
     request: String,
     text: Option<String>,
+    presentation: Option<serde_json::Value>,
 }
 impl Wait {
     fn conversation(&self) -> &str {
@@ -124,6 +125,8 @@ impl Quiet {
 }
 
 pub(crate) struct Host {
+    home: std::path::PathBuf,
+    pub(crate) instance: std::sync::OnceLock<String>,
     chats: std::path::PathBuf,
     chat_tokens: Mutex<std::collections::HashSet<String>>,
     pub(crate) daemon: bool,
@@ -173,6 +176,8 @@ impl Host {
             .collect::<rusqlite::Result<_>>()
             .ok()?;
         let host = Arc::new(Self {
+            home: home.to_owned(),
+            instance: Default::default(),
             chats: crate::chats::path(home),
             chat_tokens: Mutex::new(chat_tokens),
             daemon,
@@ -364,7 +369,7 @@ impl Host {
         }
         content.created = now / 1000;
         content.expires = content.created + NOTIFICATION_SECONDS;
-        self.enqueue(tx, account, id, &content, now)
+        self.enqueue(tx, account, id, &content, wait.presentation.clone(), now)
     }
 
     /// Seals the event `id` under the newest key and queues it.
@@ -374,6 +379,7 @@ impl Host {
         account: &Account,
         id: Id,
         content: &NotificationContent,
+        presentation: Option<serde_json::Value>,
         now: u64,
     ) -> Result<()> {
         let held = self.held.lock().unwrap();
@@ -382,7 +388,33 @@ impl Host {
             None => &account.keys,
             _ => return Err(rusqlite::Error::InvalidQuery),
         };
-        let sealed = seal_notification(keys, &account.account, &id, content)
+        let mut notice = Notice {
+            content: content.clone(),
+            presentation,
+        };
+        // A long question needs a live read. Never truncate its choices or
+        // let optional context crowd out the route to the conversation.
+        for field in ["asked", "closing", "row", "presentation"] {
+            if notice.presentation.is_none()
+                || serde_json::to_vec(&notice)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?
+                    .len()
+                    < NOTIFICATION_PADDED_BYTES
+            {
+                break;
+            }
+            if field == "presentation" {
+                notice.presentation = None;
+            } else if let Some(fields) = notice
+                .presentation
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                fields.remove(field);
+            }
+        }
+        let sealed = notice
+            .seal(keys, &account.account, &id)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         outbox::enqueue(
             tx,

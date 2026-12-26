@@ -797,3 +797,42 @@ fn apple_retry_keeps_known_mutes_and_the_visible_request_silent() {
     choices(&b, json!({"on":true,"question":false}));
     assert!(apple_delivery(&b.client, Some(e.id), false).show.is_none());
 }
+
+#[test]
+fn hiding_details_keeps_the_verified_presentation_destination() {
+    use crate::account_crypto::envelope::Notice;
+    for text in [false, true] {
+        let b = ready();
+        choices(&b, json!({"on": true, "text": text}));
+        let mut event = event_with(&b, 17, |c| c.text = Some("Which layout?".into()));
+        let held = b.desk.world.record();
+        let keys = held.epoch_keys().unwrap();
+        let content = open_notification(
+            keys,
+            &id(1),
+            &event.id,
+            &event.host,
+            event.sealed.as_ref().unwrap().as_slice(),
+        )
+        .unwrap();
+        let presentation = json!({"id":"two","about":"2 mockups"});
+        let notice = Notice {
+            content,
+            presentation: Some(presentation.clone()),
+        };
+        let sealed = notice.seal(keys, &id(1), &event.id).unwrap();
+        assert_eq!(
+            open_notification(keys, &id(1), &event.id, &event.host, &sealed).unwrap(),
+            notice.content
+        );
+        event.sealed = Some(Bytes(sealed));
+        b.desk.server.state().events.insert(event.id, event.clone());
+        let details = receive(&b.client, Some(event.id)).details.unwrap();
+        assert_eq!(details["about"].as_str(), text.then_some("2 mockups"));
+        assert_eq!(details["text"].as_str(), text.then_some("Which layout?"));
+        assert_eq!(
+            destination(&b.client, event.id)["presentation"],
+            presentation
+        );
+    }
+}
