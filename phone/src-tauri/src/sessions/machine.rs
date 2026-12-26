@@ -327,7 +327,7 @@ impl Machine {
         let previous = self.instance();
         self.connection.reopen_carried(carried);
         let hello = self.connection.hello(
-            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
+            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
             wait,
         );
         let replay = hello.as_ref().is_ok_and(|answer| {
@@ -859,7 +859,7 @@ pub(crate) mod tests {
         assert_eq!(machine.link(), Link::Held(vec![]));
         assert_eq!(
             lock(&far.params)[0],
-            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
+            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
         );
     }
 
