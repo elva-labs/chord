@@ -457,3 +457,170 @@ fn engine_of(world: &World, machine: &Machine) -> Arc<Engine> {
         machine.device,
     ))
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum RetirementFault {
+    Damaged,
+    Conflict,
+    Refused,
+    Disconnect,
+}
+
+fn sync_during_retirement(fault: RetirementFault, archived: bool) {
+    use super::world::stamp;
+    use crate::account_crypto::envelope::epoch_of;
+    use crate::account_crypto::wire::{ErrorBody, ErrorCode};
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    let kind = if archived { "session" } else { "work" };
+    let fields = [
+        (
+            if archived { "home" } else { "device" },
+            json!(id(2)),
+            stamp(T0),
+        ),
+        ("snapshot", json!({"stream":id(9)}), stamp(T0)),
+        ("movedSession", json!(archived), stamp(T0)),
+    ];
+    let mut record = world.record(kind, "bad", 1, 2, &fields);
+    if fault == RetirementFault::Damaged {
+        record.body = Some(vec![0u8; 60].into());
+    }
+    world.server.state().put_raw(record);
+    let good = world.record(
+        "work",
+        "good",
+        1,
+        2,
+        &[
+            ("device", json!(id(2)), stamp(T0)),
+            ("snapshot", json!({"stream":id(10)}), stamp(T0)),
+        ],
+    );
+    world.server.state().put_raw(good);
+    {
+        let mut locked = a.engine.folder().lock().unwrap();
+        locked
+            .state
+            .rest
+            .insert("conversations".into(), json!({"bad":{"stream":id(9)}}));
+        if archived {
+            locked.state.archived_homes.insert("bad".into(), 1);
+        }
+        locked.save().unwrap();
+    }
+    let attempts = Arc::new(AtomicU64::new(0));
+    let calls = attempts.clone();
+    let fake = world.fake.clone();
+    world.server.hook(move |sent| {
+        if !sent.path().ends_with(&format!("/records/{kind}/bad"))
+            || !sent.body.as_ref().is_some_and(|b| {
+                serde_json::from_slice::<serde_json::Value>(b).unwrap()["deleted"] == true
+            })
+        {
+            return;
+        }
+        let n = calls.fetch_add(1, Ordering::SeqCst);
+        match fault {
+            RetirementFault::Conflict if n == 0 => {
+                fake.answer(409, &ErrorBody::new(ErrorCode::VersionConflict, ""));
+            }
+            RetirementFault::Refused if n < 2 => {
+                fake.answer(400, &ErrorBody::new(ErrorCode::BadRequest, ""));
+            }
+            RetirementFault::Disconnect => {
+                fake.fail();
+            }
+            _ => {}
+        }
+    });
+    a.change(json!({"palette":"rose","chime":true}), T0 + 1);
+    world.rotate();
+    world.learn(&a);
+    a.store
+        .update(&id(1), |record| {
+            record.set_rewrite(Some(2));
+            Ok(())
+        })
+        .unwrap();
+    let clock = Clock::at(T0 + DEBOUNCE_MS + 2);
+    let run_once = || {
+        let runner = runner(&world, &a, &clock);
+        until("first pass", || runner.passes() > 0);
+        assert_eq!(runner.status(), Status::Running);
+        runner.stop();
+    };
+    run_once();
+    assert_eq!(value_of(&world.held("look"), "palette"), json!("rose"));
+    assert_eq!(value_of(&world.held("prefs"), "chime"), json!(true));
+    assert_eq!(a.store.account(&id(1)).unwrap().unwrap().rewrite(), None);
+    for other in ["look", "prefs", "hooks"] {
+        let r = world.named(other, "main").unwrap();
+        assert_eq!(epoch_of(r.body.as_ref().unwrap().as_slice()).unwrap(), 2);
+    }
+    assert!(!world.named(kind, "bad").unwrap().deleted);
+    assert!(!a.state().pending_delete_streams.contains(&id(9)));
+    if fault != RetirementFault::Disconnect {
+        assert!(world.named("work", "good").unwrap().deleted);
+        assert!(a.state().pending_delete_streams.contains(&id(10)));
+    }
+    if fault == RetirementFault::Damaged {
+        assert!(a.state().retired_copies);
+        assert!(a
+            .state()
+            .retirement_skipped
+            .contains(&format!("{kind}/bad")));
+        assert!(a.state().archived_homes.is_empty());
+    } else if fault != RetirementFault::Disconnect {
+        let r = world.named(kind, "bad").unwrap();
+        assert_eq!(epoch_of(r.body.as_ref().unwrap().as_slice()).unwrap(), 2);
+        let failures = if fault == RetirementFault::Conflict {
+            1
+        } else {
+            2
+        };
+        for i in 0..failures {
+            clock.advance((FIRST_BACKOFF_MS << i) - 1);
+            run_once();
+            assert_eq!(attempts.load(Ordering::SeqCst), i + 1);
+            clock.advance(1);
+            run_once();
+            assert_eq!(attempts.load(Ordering::SeqCst), i + 2);
+        }
+        assert!(world.named(kind, "bad").unwrap().deleted);
+        assert!(a.state().archived_homes.is_empty());
+        assert!(a.state().retired_copies);
+        if !archived {
+            assert!(a.state().pending_delete_streams.contains(&id(9)));
+        }
+    } else {
+        assert!(attempts.load(Ordering::SeqCst) > 0);
+        assert!(!world.named("work", "good").unwrap().deleted);
+    }
+    world.server.hook(|_| {});
+}
+
+#[test]
+fn damaged_retired_records_do_not_hold_up_sync_or_rewriting() {
+    for archived in [false, true] {
+        sync_during_retirement(RetirementFault::Damaged, archived);
+    }
+}
+#[test]
+fn retirement_conflicts_retry_without_delaying_sync_or_rewriting() {
+    for archived in [false, true] {
+        sync_during_retirement(RetirementFault::Conflict, archived);
+    }
+}
+#[test]
+fn refused_retirement_backs_off_without_delaying_sync_or_rewriting() {
+    for archived in [false, true] {
+        sync_during_retirement(RetirementFault::Refused, archived);
+    }
+}
+#[test]
+fn disconnected_retirement_ends_only_its_own_step() {
+    for archived in [false, true] {
+        sync_during_retirement(RetirementFault::Disconnect, archived);
+    }
+}

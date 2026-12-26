@@ -15,6 +15,31 @@ fn stream_ids(body: &Body) -> impl Iterator<Item = Id> + '_ {
     .into_iter()
     .filter_map(|s| s.as_str()?.parse().ok())
 }
+fn protect_local(state: &State, record: &Record, protected: &mut BTreeSet<Id>) {
+    if let Some(mirror) = state.mirror(&record.kind, &record.id) {
+        protected.extend(stream_ids(&mirror.body));
+        protect_offer(&mirror.body, protected);
+    }
+    if record.kind == "session" {
+        if let Some(id) = state
+            .rest
+            .get("conversations")
+            .and_then(|rows| rows[&record.id]["stream"].as_str()?.parse::<Id>().ok())
+        {
+            protected.insert(id);
+        }
+    }
+}
+
+fn protect_offer(body: &Body, protected: &mut BTreeSet<Id>) {
+    let offer = field(body, "transfer");
+    for value in [&offer["stream"]["id"], &offer["snapshot"]["stream"]] {
+        if let Some(id) = value.as_str().and_then(|s| s.parse::<Id>().ok()) {
+            protected.insert(id);
+        }
+    }
+}
+
 fn active(body: &Body) -> bool {
     !field(body, "transfer").is_null()
 }
@@ -98,7 +123,7 @@ impl Engine {
         self.api.put_record(&record.kind, &record.id, &put)?;
         Ok(())
     }
-    fn retired_body(&self, keys: &EpochKeys, record: &Record) -> Result<Body, Error> {
+    fn retired_body(&self, keys: &EpochKeys, record: &Record) -> Option<Body> {
         let place = RecordPlace {
             account: &self.account,
             kind: &record.kind,
@@ -106,38 +131,127 @@ impl Engine {
             version: record.version,
             schema: record.schema,
         };
-        let bytes = record.body.as_ref().ok_or(Error::KeysNotHeld)?;
-        let json =
-            open_record(keys, &place, bytes.as_slice()).map_err(|e| Error::Seal(e.to_string()))?;
-        Body::read(&json).map_err(|_| Error::Settings("Cannot read the account record.".into()))
+        if record.schema != SCHEMA {
+            return None;
+        }
+        let bytes = record.body.as_ref()?;
+        let json = open_record(keys, &place, bytes.as_slice()).ok()?;
+        let body = Body::read(&json).ok()?;
+        (body.unread.is_empty() && !body.fields.is_empty()).then_some(body)
     }
-    pub(crate) fn retire_copies(&self, now: u64) -> Result<(), Error> {
-        let state = self.folder.peek()?;
-        if state.retired_copies && state.archived_homes.is_empty() {
+
+    fn compact_home(&self, r: &Record, mut body: Body) -> Result<(), Error> {
+        self.go_on()?;
+        body.fields
+            .retain(|name, _| items::owns(&kinds::SESSION, name));
+        let place = RecordPlace {
+            account: &self.account,
+            kind: &r.kind,
+            id: &r.id,
+            version: r
+                .version
+                .checked_add(1)
+                .ok_or(Error::KeepsChanging("session"))?,
+            schema: SCHEMA,
+        };
+        let sealed = seal_record(&self.keys_for_writing()?, &place, &body.to_json())
+            .map_err(|e| Error::Seal(e.to_string()))?;
+        self.api.put_record(
+            &r.kind,
+            &r.id,
+            &PutRecord {
+                if_version: r.version,
+                schema: SCHEMA,
+                body: sealed.into(),
+                deleted: false,
+            },
+        )?;
+
+        Ok(())
+    }
+
+    fn retire_archive(
+        &self,
+        id: &str,
+        version: u64,
+        device: Id,
+        keys: &EpochKeys,
+        now: u64,
+    ) -> Result<(), Error> {
+        self.go_on()?;
+        let r = match self.api.record("session", id) {
+            Ok(r) if !r.deleted && r.version == version => r,
+            Ok(_) | Err(account_api::Error::NotFound) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        let Some(body) = self.retired_body(keys, &r) else {
+            let mut locked = self.folder.lock()?;
+            locked
+                .state
+                .retirement_skipped
+                .insert(format!("session/{id}"));
+            locked.save()?;
             return Ok(());
+        };
+        if !active(&body) && field(&body, "home") == &device.to_string() {
+            self.retire_record(&r, &body, now)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retire_copies(&self, now: u64) -> Result<Option<u64>, Error> {
+        let state = self.folder.peek()?;
+        let copies_due = !state.retired_copies
+            && (state.retirement_retries.is_empty()
+                || state.retirement_retries.values().any(|(at, _)| *at <= now));
+        let next = |state: &State| {
+            state
+                .retirement_retries
+                .values()
+                .chain(state.archive_retries.values())
+                .map(|r| r.0)
+                .min()
+        };
+        let due = |id: &String| {
+            state
+                .archive_retries
+                .get(id)
+                .is_none_or(|(at, _)| *at <= now)
+        };
+        if !copies_due && !state.archived_homes.keys().any(due) {
+            return Ok(next(&state));
         }
         let device = self.this_device()?;
         let keys = self.keys_for_writing()?;
         for (id, version) in &state.archived_homes {
-            match self.api.record("session", id) {
-                Ok(r) if !r.deleted && r.schema == SCHEMA && r.version == *version => {
-                    let body = self.retired_body(&keys, &r)?;
-                    if !active(&body) && field(&body, "home") == &device.to_string() {
-                        self.retire_record(&r, &body, now)?;
-                    }
-                }
-                Ok(_) | Err(account_api::Error::NotFound) => (),
-                Err(e) => return Err(e.into()),
+            if !due(id) {
+                continue;
             }
+            let result = self.retire_archive(id, *version, device, &keys, now);
             let mut locked = self.folder.lock()?;
             if locked.state.archived_homes.get(id) == Some(version) {
-                locked.state.archived_homes.remove(id);
+                if let Some(wait) = retry_record(result, now, state.archive_retries.get(id))? {
+                    locked.state.archive_retries.insert(id.clone(), wait);
+                } else {
+                    locked.state.archived_homes.remove(id);
+                    locked.state.archive_retries.remove(id);
+                }
                 locked.save()?;
             }
         }
-        if state.retired_copies {
-            return Ok(());
+        if copies_due {
+            self.retire_listing(&state, device, &keys, now)?;
         }
+        Ok(next(&*self.folder.peek()?))
+    }
+
+    fn retire_listing(
+        &self,
+        state: &State,
+        device: Id,
+        keys: &EpochKeys,
+        now: u64,
+    ) -> Result<(), Error> {
         let mut here = state.earlier_devices.clone();
         here.insert(device);
         let mut streams = state.retiring_streams.clone();
@@ -159,8 +273,10 @@ impl Engine {
         // been switched off for the entire lifetime of this installation.
         let mut after = None;
         let mut protected = BTreeSet::new();
-        let mut remove = Vec::new();
-        let mut compact = Vec::new();
+        let mut writes = Vec::new();
+        let mut skipped = BTreeSet::new();
+        let mut uncertain = false;
+        let mut confirmed = BTreeSet::new();
         loop {
             self.go_on()?;
             let page = self.api.records(None, after.as_deref())?;
@@ -169,30 +285,33 @@ impl Engine {
                 if r.deleted || !matches!(kind, "session" | "project" | "work" | "note") {
                     continue;
                 }
-                if r.schema != SCHEMA {
+                let Some(body) = self.retired_body(keys, &r) else {
+                    skipped.insert(format!("{kind}/{}", r.id));
+                    protect_local(state, &r, &mut protected);
+                    uncertain |= matches!(kind, "work" | "session");
                     continue;
-                }
-                let body = self.retired_body(&keys, &r)?;
+                };
                 let ours = owned(kind, &body, &here);
                 if kind == "session" {
-                    let offer = field(&body, "transfer");
-                    for v in [&offer["stream"]["id"], &offer["snapshot"]["stream"]] {
-                        if let Some(id) = v.as_str().and_then(|s| s.parse::<Id>().ok()) {
-                            protected.insert(id);
-                        }
-                    }
+                    protect_offer(&body, &mut protected);
                 }
-                if !ours || active(&body) {
+                if !ours
+                    || active(&body)
+                    || (kind == "session" && state.archived_homes.contains_key(&r.id))
+                    || (!state.retirement_retries.is_empty()
+                        && !state
+                            .retirement_retries
+                            .contains_key(&format!("{kind}/{}", r.id)))
+                {
                     protected.extend(stream_ids(&body));
                     continue;
                 }
                 if matches!(kind, "work" | "session") {
                     streams.extend(stream_ids(&body));
                 }
-                if kind != "session" || !moved(&body) {
-                    remove.push((r, body));
-                } else if body.fields.keys().any(|k| !items::owns(&kinds::SESSION, k)) {
-                    compact.push((r, body));
+                let compact = kind == "session" && moved(&body);
+                if !compact || body.fields.keys().any(|k| !items::owns(&kinds::SESSION, k)) {
+                    writes.push((r, body, compact));
                 }
             }
             after = page.next;
@@ -204,42 +323,53 @@ impl Engine {
         // to the stream. Publish to the deletion worker only after the pass.
         {
             let mut lock = self.folder.lock()?;
+            lock.state.retirement_skipped.extend(skipped);
             lock.state.retiring_streams.extend(streams);
             lock.save()?;
         }
-        for (r, body) in remove {
-            self.retire_record(&r, &body, now)?;
-        }
-        for (r, mut body) in compact {
-            body.fields
-                .retain(|name, _| items::owns(&kinds::SESSION, name));
-            let place = RecordPlace {
-                account: &self.account,
-                kind: &r.kind,
-                id: &r.id,
-                version: r
-                    .version
-                    .checked_add(1)
-                    .ok_or(Error::KeepsChanging("session"))?,
-                schema: SCHEMA,
+
+        let mut retries = BTreeMap::new();
+        for (r, body, compact) in writes {
+            let key = format!("{}/{}", r.kind, r.id);
+            let previous = state.retirement_retries.get(&key);
+            let ids: Vec<_> = stream_ids(&body).collect();
+            let wait = if let Some(wait) = previous.filter(|(at, _)| *at > now) {
+                Some(*wait)
+            } else {
+                let result = if compact {
+                    self.compact_home(&r, body)
+                } else {
+                    self.retire_record(&r, &body, now)
+                };
+                retry_record(result, now, previous)?
             };
-            let sealed = seal_record(&self.keys_for_writing()?, &place, &body.to_json())
-                .map_err(|e| Error::Seal(e.to_string()))?;
-            self.api.put_record(
-                &r.kind,
-                &r.id,
-                &PutRecord {
-                    if_version: r.version,
-                    schema: SCHEMA,
-                    body: sealed.into(),
-                    deleted: false,
-                },
-            )?;
+            if let Some(wait) = wait {
+                retries.insert(key, wait);
+                protect_local(state, &r, &mut protected);
+                protected.extend(ids);
+                uncertain |= matches!(r.kind.as_str(), "work" | "session");
+            } else if matches!(r.kind.as_str(), "work" | "session") {
+                confirmed.extend(ids);
+            }
         }
         let mut lock = self.folder.lock()?;
         let s = &mut lock.state;
+        s.retirement_retries = retries;
+        // A checkpoint or old mirror alone cannot establish that an
+        // unreadable record is finished with its stream.
+        if uncertain {
+            protected.extend(
+                s.stream_delete_not_before
+                    .keys()
+                    .copied()
+                    .filter(|id| !confirmed.contains(id)),
+            );
+            protected.extend(s.retiring_streams.difference(&confirmed).copied());
+        }
         for id in std::mem::take(&mut s.retiring_streams) {
-            s.pending_delete_streams.insert(id);
+            if !protected.contains(&id) {
+                s.pending_delete_streams.insert(id);
+            }
         }
         for id in protected {
             s.keep_stream(&id);
@@ -258,8 +388,34 @@ impl Engine {
             }
         }
         s.rest.remove("conversations");
-        s.retired_copies = true;
+        s.retired_copies = s.retirement_retries.is_empty();
         lock.save()?;
         Ok(())
+    }
+}
+
+fn retry_record(
+    result: Result<(), Error>,
+    now: u64,
+    previous: Option<&(u64, u64)>,
+) -> Result<Option<(u64, u64)>, Error> {
+    match result {
+        Ok(()) => Ok(None),
+        Err(error)
+            if stops(&error)
+                || matches!(
+                    error,
+                    Error::Api(
+                        account_api::Error::Unreachable(_) | account_api::Error::SessionChanged
+                    )
+                ) =>
+        {
+            Err(error)
+        }
+        Err(error) => Ok(Some(super::super::run::retry(
+            now,
+            previous.map_or(0, |r| r.1),
+            &error,
+        ))),
     }
 }

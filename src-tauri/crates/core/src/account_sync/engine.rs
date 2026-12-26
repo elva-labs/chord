@@ -1635,11 +1635,19 @@ impl Engine {
                     .state
                     .mirror(&record.kind, &record.id)
                     .is_some_and(|mirror| mirror.version == record.version);
+                // A local reseal changes the version without changing the owner.
+                let archived = record.kind == "session"
+                    && locked.state.archived_homes.get(&record.id) == Some(&record.version);
+                if archived {
+                    locked.state.archived_homes.insert(record.id.clone(), next);
+                }
                 if held {
                     if let Some(kind) = kinds::find(&record.kind) {
                         locked.state.mirror_mut(kind.kind, &record.id).version = next;
-                        locked.save()?;
                     }
+                }
+                if archived || held {
+                    locked.save()?;
                 }
                 Ok(Again::Written)
             }

@@ -232,6 +232,14 @@ pub struct State {
     pub archived_homes: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub retired_copies: bool,
+    /// Kind/id pairs left alone because the record could not be opened.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub retirement_skipped: BTreeSet<String>,
+    /// Next attempt and previous delay in milliseconds, by kind/id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub retirement_retries: BTreeMap<String, (u64, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub archive_retries: BTreeMap<String, (u64, u64)>,
     /// The home list has been read despite a legacy Sessions opt-out.
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) homes_listed: bool,
@@ -326,6 +334,9 @@ impl Default for State {
             records: BTreeMap::new(),
             archived_homes: Default::default(),
             retired_copies: false,
+            retirement_skipped: Default::default(),
+            retirement_retries: Default::default(),
+            archive_retries: Default::default(),
             homes_listed: false,
             retiring_streams: Default::default(),
             stream_delete_not_before: Default::default(),

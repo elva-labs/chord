@@ -103,3 +103,52 @@ fn retired_copies_resume_after_a_lost_delete_without_touching_a_move() {
     a.engine.retire_copies(T0).unwrap();
     assert!(a.state().retired_copies);
 }
+
+#[test]
+fn a_partially_readable_owner_record_cannot_authorize_deletion() {
+    let w = World::new();
+    let a = w.machine(2).started(T0);
+    let work = w.record(
+        "work",
+        "partial",
+        1,
+        2,
+        &[
+            ("device", json!(id(2)), stamp(T0)),
+            ("snapshot", json!({"stream":id(9)}), stamp(T0)),
+        ],
+    );
+    w.server.state().put_raw(work);
+    let mirror = w.held_named("work", "partial").unwrap();
+    let mut fields: serde_json::Value = serde_json::from_slice(&mirror.to_json()).unwrap();
+    w.server.state().put_raw(w.record(
+        "session",
+        "copy",
+        1,
+        2,
+        &[
+            ("home", json!(id(2)), stamp(T0)),
+            ("snapshot", json!({"stream":id(9)}), stamp(T0)),
+        ],
+    ));
+    fields["fields"]["snapshot"] = json!({"value":{"stream":id(9)}});
+    w.server.state().put_raw(w.sealed(
+        "work",
+        "partial",
+        2,
+        2,
+        &serde_json::to_vec(&fields).unwrap(),
+    ));
+    {
+        let mut locked = a.engine.folder().lock().unwrap();
+        locked.state.mirror_mut("work", "partial").body = mirror;
+        locked.state.retiring_streams.insert(id(9));
+        locked.save().unwrap();
+    }
+    a.engine.retire_copies(T0).unwrap();
+    assert!(a.state().retirement_skipped.contains("work/partial"));
+    assert!(a.state().retired_copies);
+    assert!(!w.named("work", "partial").unwrap().deleted);
+    assert!(w.named("session", "copy").unwrap().deleted);
+    assert!(!a.state().pending_delete_streams.contains(&id(9)));
+}
