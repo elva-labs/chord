@@ -121,6 +121,17 @@ export async function profileToStartHeard(project: string, account: string | nul
   return profileToStart(project, account, agent);
 }
 
+/** The host checks these picks against the launch account's current profiles. */
+export function pickedProfiles(project: string): Record<string, string> {
+  const picks: Record<string, string> = {};
+  for (const agent of HARNESSES) {
+    if (!capsOf(agent).hasProfiles) continue;
+    const name = profiles.picked[pickedKey(project, agent)];
+    if (name) picks[agent] = name;
+  }
+  return picks;
+}
+
 /** Whether a profile, or no profile, was picked in the project before. */
 export function pickedBefore(project: string, agent: HarnessId = profileHarness()): boolean {
   return profiles.picked[pickedKey(project, agent)] !== undefined;

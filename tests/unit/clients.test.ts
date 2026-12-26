@@ -22,7 +22,7 @@ vi.mock("$lib/core", () => ({
       startedListener = listener;
       return () => {};
     },
-    remoteRunning: async (host: string) => {
+    remoteRunning: async (host: string | null) => {
       calls.push(`running ${host}`);
       return running;
     },
@@ -119,6 +119,12 @@ describe("another computer's starts", () => {
     expect(rows[0].token).toBe("tok-1");
   });
 
+  it("adopts a phone start before the agent names the conversation", () => {
+    expect(adopt(started({ sessionId: null }, { phoneStart: true }))).toBe("adopted");
+    expect(calls).toEqual(["row k0 integrated null", "reattach k0 chord://box#int-4"]);
+    expect(rows[0].token).toBe("tok-1");
+  });
+
   it("are taken up once however often they are told", () => {
     adopt(started());
     expect(adopt(started())).toBeNull();
@@ -190,6 +196,29 @@ describe("another computer's starts", () => {
 });
 
 describe("following clients during restore", () => {
+  it("recovers a local phone start during restore exactly once by token", async () => {
+    resetClients(me, false);
+    open.clear();
+    open.add("/local");
+    let restored!: () => void;
+    const ready = new Promise<void>(resolve => { restored = resolve; });
+    const following = followClients(ready);
+    const entry = started({ id: "int-7", sessionId: null }, { project: "/local", phoneStart: true });
+    running.push(entry);
+    expect(rows).toHaveLength(0);
+    restored();
+    const stop = await following;
+    try {
+      flushSync();
+      await vi.waitFor(() => expect(calls).toContain("reattach k0 int-7"));
+      expect(calls).toContain("running null");
+      startedListener(entry);
+      expect(rows).toMatchObject([{ project: "/local", token: "tok-1", unread: true }]);
+    } finally {
+      stop();
+    }
+  });
+
   it("follows ready machines while one is asleep and waits for each machine's own rows", async () => {
     const asleep = "chord://sleep/repo";
     open.add(asleep);

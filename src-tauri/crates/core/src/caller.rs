@@ -108,6 +108,19 @@ pub fn current() -> Option<By> {
     CALLER.with(|caller| caller.borrow().clone())
 }
 
+/// Whether `device` may call `method` here. A phone, and a device not
+/// listed as a computer, has [`PHONE_METHODS`](chord_link::protocol::PHONE_METHODS)
+/// and no others, whatever its app sends.
+pub(crate) fn may_call(device: Option<RelayDevice>, method: &str) -> bool {
+    let computer = device.is_none_or(|peer| {
+        matches!(
+            peer.platform,
+            Some(Platform::Linux | Platform::Macos | Platform::Windows)
+        )
+    });
+    computer || crate::protocol::PHONE_METHODS.contains(&method)
+}
+
 /// Runs `call` as asked by the account's device `device`, or by a client
 /// that did not come by the account where there is none.
 pub fn from_device<R>(device: Option<RelayDevice>, call: impl FnOnce() -> R) -> R {

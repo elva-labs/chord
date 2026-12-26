@@ -1444,6 +1444,7 @@ export interface ClientsNews {
     machine, for a window on another computer that did not start it. The
     app fills in the project. */
 export interface About {
+  phoneStart?: boolean;
   project?: string;
   /** `integrated`, `terminal` for an agent in a terminal, or `shell`. */
   kind: "integrated" | "terminal" | "shell";
@@ -4932,7 +4933,7 @@ export interface Core {
   pluginEnable(id: string, name: string, on: boolean): Promise<PluginSource>;
   /** The projects open, each machine told the ones on it, so the plugins
       running there know which projects they serve. */
-  pluginProjects(paths: string[]): Promise<void>;
+  pluginProjects(paths: string[], picked?: Record<string, string | null>, profiles?: Record<string, Record<string, string>>): Promise<void>;
   onPluginState(
     handler: (event: PluginStateEvent) => void,
   ): Promise<() => void>;
@@ -5798,9 +5799,9 @@ export interface Core {
   /** A remote terminal's bytes jumped past the earlier ones, which the
       machine no longer keeps: by the pty's id. */
   onPtyTruncated(handler: (id: string) => void): Promise<() => void>;
-  /** Every session and terminal a connected machine runs, with what its
-      start said of it; none for a machine not connected. */
-  remoteRunning(host: string): Promise<RunningEntry[]>;
+  /** Every session and terminal a connected machine runs. A null host
+      asks for local sessions started from a phone. */
+  remoteRunning(host: string | null): Promise<RunningEntry[]>;
   /** This app as a client of the machines it reaches. */
   remoteClient(): Promise<By>;
   /** A session or terminal started on a connected machine, by any
