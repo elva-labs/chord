@@ -1,6 +1,7 @@
 <script lang="ts">
   import { contents, dataUrl, description, kind, title, type Copy, type Files, type Presentation, type Presented } from "../presentations";
   import ZoomImage from "./ZoomImage.svelte";
+  import Page from "./PresentedPage.svelte";
   import Document from "./PresentedDocument.svelte";
 
   let { row, file, files, online, place, step }: {
@@ -15,7 +16,7 @@
 
   $effect(() => {
     void attempt;
-    if (file.kind === "unsupported" || file.kind === "page") return;
+    if (file.kind === "unsupported") return;
     const controller = new AbortController();
     // Reading the document at offset zero resets its resource allowance.
     // Until that check completes, its images can still open from disk.
@@ -28,9 +29,7 @@
   });
 </script>
 
-{#if file.kind === "page"}
-  <div class="notice">This page can’t be shown yet.</div>
-{:else if file.kind === "unsupported"}
+{#if file.kind === "unsupported"}
   <div class="notice">Open on the computer</div>
 {:else if copy}
   {#if copy.changed}<small role="status">This file has changed since it was presented.</small>{/if}
@@ -39,6 +38,8 @@
     <div data-zoom>
       <ZoomImage src={dataUrl(copy)} alt={file.name ?? title(row)} {step} failed={() => { copy = null; failed = true; }} />
     </div>
+  {:else if file.kind === "page"}
+    <Page html={contents(copy)} {files} id={row.id} {file} online={online && checked} {step} />
   {:else}
     <Document text={contents(copy)} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
   {/if}

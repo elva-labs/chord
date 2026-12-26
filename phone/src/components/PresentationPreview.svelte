@@ -1,7 +1,7 @@
 <script lang="ts">
   import { resolvedTheme } from "$lib/themePaint.svelte";
   import { drawFences } from "../drawFences";
-  import { contents, dataUrl, kind, type Copy, type Files, type Presented } from "../presentations";
+  import { contents, pageExcerpt, dataUrl, kind, type Copy, type Files, type Presented } from "../presentations";
   let { files, id, file, online }: { files: Files; id: string; file: Presented; online: boolean } = $props();
   let target: HTMLSpanElement;
   let visible = $state(false);
@@ -12,7 +12,7 @@
     return () => observer.disconnect();
   });
   $effect(() => {
-    if (!visible || file.kind === "unsupported" || file.kind === "page") {
+    if (!visible || file.kind === "unsupported") {
       copy = null;
       return;
     }
@@ -32,6 +32,8 @@
     {#key resolvedTheme()}
       <span class="diagram" use:preview><pre hidden><code class="language-mermaid">{contents(copy)}</code></pre>Diagram</span>
     {/key}
+  {:else if copy && file.kind === "page"}
+    <span class="paper" data-testid="page-preview">{pageExcerpt(copy) || file.name || "Mockup"}</span>
   {:else if copy}
     <span class="paper">{contents(copy).slice(0, 420).replace(/^#+ /gm, "")}</span>
   {:else if kind(file) === "Video"}<b>▶</b>

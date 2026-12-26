@@ -1,3 +1,4 @@
+import { Parser } from "htmlparser2";
 import type { Conversation, ToolCall } from "$lib/conversation.svelte";
 import type { Phone } from "./phone";
 
@@ -158,7 +159,9 @@ export class Files {
         });
         first ??= part;
         const mime = part.mime;
-        const valid = path || file.kind === "image" ? image.test(mime)
+        const valid = path ? image.test(mime) || (file.kind === "page" && /^(text\/css|font\/(woff2?|ttf|otf))$/.test(mime))
+          : file.kind === "page" ? mime === "text/html"
+          : file.kind === "image" ? image.test(mime)
           : file.kind === "document" ? mime === "text/markdown" : file.kind === "diagram" && mime === "text/vnd.mermaid";
         if (!valid || part.start !== offset || !Number.isInteger(part.total) || part.total < offset ||
             part.total > MAX || part.total !== first.total || mime !== first.mime ||
@@ -177,4 +180,21 @@ export class Files {
     show(copy);
     if (!preview) void phone.presentedCache?.(machine, token, key, false, copy).catch(() => {});
   }
+}
+
+// A list can show many pages. Parse only the first 32 KiB of each as
+// text, without constructing a browser document or loading resources.
+export function pageExcerpt(copy: Copy) {
+  let text = "", hidden = 0;
+  const skip = new Set(["script","style","head","template","noscript"]);
+  const parser = new Parser({
+    onopentag(name) { if (skip.has(name)) hidden++; },
+    onclosetag(name) {
+      if (skip.has(name)) hidden--;
+      if (!hidden && text && !text.endsWith("\n")) text += "\n";
+    },
+    ontext(words) { if (!hidden && text.length < 420) text += words.replace(/\s+/g," "); },
+  });
+  parser.end(contents({...copy,data:copy.data.slice(0,43688)}));
+  return text.trim().slice(0,420);
 }
