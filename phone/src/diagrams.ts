@@ -5,7 +5,7 @@ import boot from "./diagram.js?url&no-inline";
 /** Only the two bundled scripts carry the nonce. The opaque frame cannot
     reach the app or load a diagram's external resources. Its output is
     an image, so SVG markup never enters the phone's document. */
-export function diagrams(node: HTMLElement, dark: boolean) {
+export function diagrams(node: HTMLElement, dark: boolean, ready?: (image: HTMLImageElement) => void) {
   const blocks = [...node.querySelectorAll<HTMLElement>("pre > code.language-mermaid")].slice(0, 64);
   if (!blocks.length) return;
   const frame = document.createElement("iframe");
@@ -18,12 +18,18 @@ export function diagrams(node: HTMLElement, dark: boolean) {
     if (!frame.contentWindow || event.source !== frame.contentWindow || !Array.isArray(event.data?.results)) return;
     blocks.forEach((code, index) => {
       const svg = event.data.results[index];
-      if (!code.isConnected || typeof svg !== "string") return;
+      if (!code.isConnected) return;
+      if (typeof svg !== "string") { code.dataset.failed = ""; return; }
       const image = new Image();
       image.alt = code.textContent?.trim().slice(0, 200) || "Diagram";
       image.dataset.testid = "presented-diagram";
       image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
-      code.parentElement?.replaceWith(image);
+      if (ready) ready(image);
+      else {
+        image.tabIndex = 0;
+        image.setAttribute("role", "button");
+        code.parentElement?.replaceWith(image);
+      }
     });
     destroy();
   }

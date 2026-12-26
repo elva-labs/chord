@@ -4,8 +4,8 @@
   import MediaScreen from "./MediaScreen.svelte";
   import Card from "./PresentationCard.svelte";
 
-  let { talk, subtitle, online, close, open }: {
-    talk: Talk; subtitle: string; online: boolean; close: () => void; open: (row: Presentation) => void;
+  let { reason, talk, subtitle, online, close, open }: {
+    reason?: string; talk: Talk; subtitle: string; online: boolean; close: () => void; open: (row: Presentation) => void;
   } = $props();
   let phase = $state("loading");
   let attempt = $state(0);
@@ -25,7 +25,7 @@
     {#if phase === "failed"}
       <p role="alert">Couldn’t load Media. <button onclick={() => attempt++}>Try again</button></p>
     {:else if !rows.length}
-      <p role="status">{phase === "loading" ? "Loading Media…" : phase === "offline" ? "Media opens when the computer is back." : "Nothing presented yet."}</p>
+      <p role="status">{phase === "loading" ? "Loading Media…" : phase === "offline" ? reason ?? "Media opens when the computer is back." : "Nothing presented yet."}</p>
     {/if}
     {#each rows as row (row.id)}
       <Card {row} compact {online} files={talk.files} open={() => open(row)} />

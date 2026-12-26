@@ -151,7 +151,7 @@ pub fn shape(
             let mut params = if method == "phone_presentations" {
                 taken(&["history"])
             } else {
-                taken(&["id", "index", "path", "offset", "knownDigest"])
+                taken(&["id", "index", "path", "offset", "knownDigest", "preview"])
             };
             params.insert("token".into(), json!(row.token));
             Ok(Value::Object(params))
@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn the_history_is_read_where_the_row_says_it_is_kept() {
         let session = row(None);
-        let request = json!({"token":"other", "path":"one.png", "id":"a", "index":2, "knownDigest":"saved", "offset":0, "project":"other"});
+        let request = json!({"token":"other", "path":"one.png", "id":"a", "index":2, "knownDigest":"saved", "preview":true, "offset":0, "project":"other"});
         assert_eq!(
             shape(
                 "phone_presented_file",
@@ -511,7 +511,7 @@ mod tests {
                 Some(&session)
             ),
             Ok(
-                json!({"token":session.token, "path":"one.png", "id":"a", "index":2, "knownDigest":"saved", "offset":0})
+                json!({"token":session.token, "path":"one.png", "id":"a", "index":2, "knownDigest":"saved", "preview":true, "offset":0})
             )
         );
         assert_eq!(

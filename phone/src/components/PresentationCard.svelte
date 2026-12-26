@@ -4,6 +4,11 @@
   let { row, files, online, open, compact = false }: {
     row: Presentation; files: Files; online: boolean; open: () => void; compact?: boolean;
   } = $props();
+  function when(at: number) {
+    const date = new Date(at);
+    const today = date.toDateString() === new Date().toDateString();
+    return date.toLocaleString([], { ...(today ? {} : { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" });
+  }
   const unsupported = $derived(row.files.every(file => file.kind === "unsupported"));
 </script>
 
@@ -15,7 +20,7 @@
   </span>
   <span class="label">
     <span dir="auto">{title(row)}</span>
-    <small>{description(row)}{#if unsupported}{" · Open on the computer"}{:else if compact}{" · "}{new Date(row.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}{/if}</small>
+    <small>{description(row)}{#if unsupported}{" · Open on the computer"}{/if}{#if compact}{" · "}{when(row.at)}{/if}</small>
   </span>
 </button>
 

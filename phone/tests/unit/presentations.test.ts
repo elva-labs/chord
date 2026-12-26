@@ -155,3 +155,27 @@ describe("presentations", () => {
     expect(show).not.toHaveBeenCalled();
   });
 });
+
+it("reuses bounded stills for large previews and shows one before the full read", async () => {
+  const {phone} = fakePhone();
+  const image = {...file,kind:"image" as const,size:4_000_000};
+  const files = new Files(phone,"m","t");
+  const show = vi.fn();
+  const signal = new AbortController().signal;
+  phone.conversationCall = vi.fn(async (_m,_t,_method,p) => ({
+    ...saved, mime:"image/jpeg",digest:p.preview ? "small" : "full",start:0,total:2,
+  })) as typeof phone.conversationCall;
+  const preview = (id:string) => files.open(id,image,true,signal,show,true);
+  await preview("one");
+  await preview("one");
+  expect(phone.conversationCall).toHaveBeenCalledOnce();
+  expect(show.mock.lastCall?.[0].digest).toBe("small");
+  show.mockClear();
+  const opening = files.open("one",image,true,signal,show);
+  expect(show.mock.lastCall?.[0].digest).toBe("small");
+  await opening;
+  expect(show.mock.lastCall?.[0].digest).toBe("full");
+  for (let n=0;n<64;n++) await preview(String(n));
+  await preview("one");
+  expect(phone.conversationCall).toHaveBeenCalledTimes(67);
+});
