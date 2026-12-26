@@ -1350,7 +1350,8 @@ stays if the computer refuses the image and there is no saved copy.
 HTML pages open at the phone’s width. Wider pages shrink to fit and
 short, wide pages sit near the middle of the viewer. Pinch around the
 part you want to see, then drag to pan. At the fitted size a sideways
-swipe outside controls and horizontally scrolling areas changes files.
+swipe changes files, from a button or a link too. Fields and areas that
+scroll sideways keep their drags.
 A page can reserve a drag for its own controls and handle its own
 links. Section links scroll within the page. A fragment can also
 switch views without adding a Back step. Other unhandled links show

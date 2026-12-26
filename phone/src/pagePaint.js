@@ -241,10 +241,12 @@
   function pair([a,b]) {
     return {x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2,d:Math.max(1,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY))};
   }
+  // A button or a link still takes a tap: the browser makes no click of a
+  // touch that moves. A field keeps its drags, for a caret or a slider.
   addEventListener("touchstart", e => {
     cancel();
     const el = e.target;
-    swipe = !e.defaultPrevented && e.isTrusted && zoom === 1 && e.touches.length === 1 && !el.closest("button,input,textarea,select,a") ? e.touches[0] : null;
+    swipe = !e.defaultPrevented && e.isTrusted && zoom === 1 && e.touches.length === 1 && !el.closest("input,textarea,select") ? e.touches[0] : null;
     for (let p = el; swipe && p && p !== document.documentElement; p = p.parentElement) {
       const style = getComputedStyle(p);
       if (!/auto|manipulation|pan-x|pan-left|pan-right/.test(style.touchAction) ||
