@@ -344,7 +344,7 @@ pub(crate) fn recent(
 ) -> Option<(SystemTime, Value)> {
     let calls = load(&journal(home, token)).ok()?;
     let call = calls.first()?;
-    if call.at < since || now.duration_since(call.at).ok()? > Duration::from_secs(600) {
+    if call.at < since || call.at > now {
         return None;
     }
     let first = kind(&call.files.first()?.path);

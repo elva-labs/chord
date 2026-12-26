@@ -1069,7 +1069,9 @@ fn conduct_waits_are_permissions_in_the_callers_conversation_until_closed() {
 #[test]
 fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
     use crate::integrated::{MessageState, Outcome};
-    for mode in ["ask", "message", "finish", "next", "conduct"] {
+    for mode in [
+        "ask", "message", "finish", "answered", "wide", "next", "conduct",
+    ] {
         let (home, host, _) = setup();
         host.start("agent", "token", "/project", None, None, None, false);
         let emit = |event| host.integrated("agent", &event).unwrap();
@@ -1077,6 +1079,25 @@ fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
         emit(Event::TurnStarted {
             messages: vec!["user".into()],
         });
+        if mode == "answered" {
+            emit(Event::QuestionAsked {
+                request: "r".into(),
+                parent: None,
+                call: None,
+                questions: vec![],
+                before_restart: false,
+                mark: Some("m".into()),
+            });
+            emit(Event::Answered {
+                request: "r".into(),
+                choice: crate::integrated::Choice::Allow,
+                answers: None,
+                message: None,
+                in_chat: None,
+                by: None,
+            });
+            drain(&host, |_| Answer::Ok);
+        }
         crate::presentations::present(
             &home,
             &crate::show::PresentRequest {
@@ -1093,11 +1114,15 @@ fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
         if mode == "next" {
             emit(Event::TurnStarted { messages: vec![] });
         }
-        if mode == "finish" {
+        if matches!(mode, "finish" | "answered" | "wide") {
             emit(Event::Text {
                 parent: None,
                 block: "b".into(),
-                text: "What do you think?".into(),
+                text: if mode == "wide" {
+                    format!("{}Which?", "時".repeat(3000))
+                } else {
+                    "What do you think?".into()
+                },
                 done: true,
             });
             emit(Event::TurnEnded {
@@ -1135,15 +1160,20 @@ fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
             .unwrap();
             assert_eq!(
                 notice.presentation.is_some(),
-                matches!(mode, "ask" | "finish"),
+                matches!(mode, "ask" | "finish" | "answered" | "wide"),
                 "{mode}"
             );
             if let Some(p) = notice.presentation {
                 assert_eq!(p["about"], "2 mockups");
                 assert_eq!(p["row"]["files"][0]["name"], "a.html");
                 assert_eq!(p["row"]["id"], p["id"]);
-                if mode == "finish" {
-                    assert_eq!(p["closing"], "What do you think?");
+                if matches!(mode, "finish" | "answered" | "wide") {
+                    if mode == "wide" {
+                        let words = p["closing"].as_str().unwrap();
+                        assert!(words.starts_with('…') && words.ends_with("Which?"));
+                    } else {
+                        assert_eq!(p["closing"], "What do you think?");
+                    }
                 } else {
                     assert_eq!(p["asked"]["mark"], "m");
                 }

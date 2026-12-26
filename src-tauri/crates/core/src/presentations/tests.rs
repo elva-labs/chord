@@ -961,7 +961,7 @@ fn overlapping_resource_reads_share_the_allowance_without_losing_names() {
 }
 
 #[test]
-fn the_latest_presentation_has_ten_minutes_in_its_turn() {
+fn the_latest_presentation_remains_available_throughout_its_turn() {
     let desk = Desk::new();
     for (name, about) in [("a.png", "an image"), ("a.md", "a document")] {
         desk.put(name, "hello");
@@ -969,7 +969,7 @@ fn the_latest_presentation_has_ten_minutes_in_its_turn() {
         let at = load(&journal(&desk.home, "t")).unwrap()[0].at;
         let lookup = |since, age| recent(&desk.home, "t", since, at + Duration::from_secs(age));
         assert_eq!(lookup(at, 600).unwrap().1["about"], about);
-        assert!(lookup(at, 601).is_none());
+        assert!(lookup(at, 3600).is_some());
         assert!(lookup(at + Duration::from_secs(1), 2).is_none());
     }
 }

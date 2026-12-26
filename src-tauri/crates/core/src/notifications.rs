@@ -410,6 +410,16 @@ impl Host {
                 .as_mut()
                 .and_then(serde_json::Value::as_object_mut)
             {
+                if field == "closing" {
+                    if let Some(words) = fields.get_mut(field) {
+                        if let Some(text) = words.as_str().filter(|s| s.len() > 64) {
+                            *words =
+                                format!("…{}", &text[text.ceil_char_boundary(text.len() - 64)..])
+                                    .into();
+                            continue;
+                        }
+                    }
+                }
                 fields.remove(field);
             }
         }

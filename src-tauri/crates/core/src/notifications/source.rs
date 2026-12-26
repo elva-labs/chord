@@ -19,7 +19,6 @@ pub(super) struct Run {
     owner: Option<String>,
     terminal_request: Option<String>,
     since: Option<SystemTime>,
-    questioned: bool,
     closing: Option<(SystemTime, String)>,
 }
 
@@ -52,7 +51,6 @@ impl Host {
         else {
             return Ok(());
         };
-        run.questioned = true;
         let mut session = run.session.clone();
         session.starter = None;
         self.wait(Wait {
@@ -117,7 +115,6 @@ impl Host {
                 owner: None,
                 terminal_request: None,
                 since: None,
-                questioned: false,
                 closing: None,
             },
         );
@@ -174,7 +171,6 @@ impl Host {
             },
             Event::TurnStarted { messages } => {
                 run.since = Some(SystemTime::now());
-                run.questioned = false;
                 run.closing = None;
                 self.resolve(token, Some(""))?;
                 for message in messages {
@@ -187,7 +183,14 @@ impl Host {
                 done: true,
                 ..
             } if !text.trim().is_empty() => {
-                run.closing = Some((SystemTime::now(), text.chars().take(2048).collect()));
+                run.closing = Some((
+                    SystemTime::now(),
+                    if text.len() > 2048 {
+                        format!("…{}", &text[text.ceil_char_boundary(text.len() - 2045)..])
+                    } else {
+                        text.clone()
+                    },
+                ));
             }
             Event::PermissionAsked {
                 request,
@@ -203,7 +206,6 @@ impl Host {
                     if run.session.starter.is_some() || run.owner.is_some() {
                         return Ok(());
                     }
-                    run.questioned = true;
                     NotificationKind::Question
                 } else {
                     NotificationKind::Permission
@@ -261,7 +263,7 @@ impl Host {
         let since = run.since.take();
         let delegated = run.owner.take().is_some() || run.session.starter.is_some();
         if std::mem::take(&mut run.user) && !delegated {
-            let presentation = since.filter(|_| !run.questioned).and_then(|since| {
+            let presentation = since.and_then(|since| {
                 let (presented, mut shown) = crate::presentations::recent(
                     &self.home,
                     &run.session.token,
@@ -271,6 +273,10 @@ impl Host {
                 if let Some((_, closing)) = run.closing.take().filter(|(at, _)| *at >= presented) {
                     shown["closing"] = closing.into();
                 }
+                shown["finishedAt"] = serde_json::json!(SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis());
                 Some(shown)
             });
             self.wait(Wait {
