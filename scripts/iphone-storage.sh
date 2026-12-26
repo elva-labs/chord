@@ -60,13 +60,12 @@ ASN1
 PLIST
 done
 
-start_iphone "$name"
+start_iphone "$name" "$scratch/link.app" "$scratch/phone.app"
 # The tests keep the app from finishing its launch, which iOS ends after a
 # time a slow virtual Mac can reach.
 xcrun simctl spawn "$device" defaults write com.apple.springboard FBLaunchWatchdogScale 10
 for crate in link phone; do
   bundle="com.elvalabs.chord.storage.$crate"
-  xcrun simctl install "$device" "$scratch/$crate.app"
   # What the app prints just before it exits can be lost on the way through
   # simctl's console. A file has to lie inside the simulator.
   output="$(xcrun simctl get_app_container "$device" "$bundle" data)/tmp/output"
