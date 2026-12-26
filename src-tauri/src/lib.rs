@@ -3089,27 +3089,22 @@ async fn set_selection(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn conduct_asking(
-    core: State<'_, Arc<Core>>,
     hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
     cwd: String,
     asking: bool,
     question: Option<chord_core::conduct_questions::Question>,
+    received: Option<bool>,
     request: Option<String>,
 ) -> Result<Value, String> {
     let hub = Arc::clone(&hub);
-    let params = json!({"id":id,"asking":asking,"question":question,"request":request});
-    let remote = params.clone();
-    routed(
-        Arc::clone(&core),
-        Arc::clone(&remotes),
-        route(&cwd),
-        chord_core::hub::CONDUCT_ASKING,
-        move |_| remote,
-        move |_, _| hub.question_here(&id, asking, &params),
-    )
-    .await
+    let params =
+        json!({"id":id,"asking":asking,"question":question,"request":request,"received":received});
+    match route(&cwd) {
+        Route::Local(_) => blocking(move || hub.question_here(&id, asking, &params)).await,
+        Route::Remote { host, .. } => blocking(remotes.conduct(host, params)).await,
+    }
 }
 
 /// The window's answer to a call one of its agents made on a conductor's
@@ -5890,6 +5885,9 @@ pub fn run() {
             {
                 if let Some(watch) = view.try_state::<Arc<page_watch::Watch>>() {
                     watch.navigating();
+                }
+                if let Some(remotes) = view.try_state::<Arc<Remotes>>() {
+                    remotes.conduct_window_closed();
                 }
                 // The page that read the copies is gone with them.
                 if let Some(core) = view.try_state::<Arc<Core>>() {

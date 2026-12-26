@@ -802,9 +802,7 @@ impl Hub {
         };
         if !asking {
             let request = params["request"].as_str();
-            return Ok(json!(core.close_questions(|q| q.conductor == owner
-                && q.question.call == id
-                && request.is_none_or(|r| q.question.request == r))));
+            return Ok(core.claim_question(owner, id, request, params["received"] == true));
         }
         if params["question"].is_null() {
             return Ok(Value::Null);
@@ -3926,5 +3924,51 @@ mod tests {
         hub.output("local-3", b"two");
         assert_eq!(*calls.lock().unwrap(), 1);
         assert!(!hub.followed("local-3"));
+    }
+
+    #[test]
+    fn a_returning_conductor_can_answer_after_grace() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits {
+            handover_grace: Duration::ZERO,
+            ..Limits::default()
+        });
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        let laptop = Lines::default();
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        laptop.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        let question: crate::conduct_questions::Question = serde_json::from_value(json!({
+            "request":"conduct-1","call":"c-1","session":"lead","from":"/p","project":"/q","prompt":"x",
+            "worktree":false,"kind":"start","title":"t","fact":"f","line":"l","choices":[]})).unwrap();
+        core.questions
+            .lock()
+            .unwrap()
+            .push(crate::conduct_questions::Open {
+                question,
+                mark: "m".into(),
+                run: "r".into(),
+                conductor: "client-laptop".into(),
+            });
+        // The computer sleeps past the grace, with nobody else there.
+        hub.leave(on_laptop);
+        // Presence has its own grace even when handover is immediate.
+        hub.lock().leaving.clear();
+        hub.hand_over();
+        assert!(core.questions.lock().unwrap().is_empty());
+        assert_eq!(hub.lock().open["c-1"].conductor, "client-laptop");
+        let back = Lines::default();
+        let (again, _) = join_as(&hub, &back, "laptop");
+        hub.serve(
+            &core,
+            again,
+            ask(
+                CONDUCT_ASKING,
+                5,
+                json!({"id":"c-1","asking":false,"request":"conduct-1"}),
+            ),
+        );
+        assert_eq!(answer_to(&back, 5)["result"], "missing");
     }
 }

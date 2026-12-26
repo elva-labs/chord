@@ -1796,6 +1796,7 @@ export interface ConductQuestion {
   account: string | null;
   harness: string | null;
   kind: "start" | "round" | "gate";
+  caller?: string;
   title: string;
   fact: string;
   line: string;
@@ -1808,6 +1809,9 @@ export interface ConductCancel {
   id: string;
   cwd: string;
 }
+
+/** A phone answer wins even if its event was lost. */
+export type ConductClaim = boolean | "missing" | { phone: PermissionChoice } | void;
 
 /** A computer carrying out a conductor's call on a machine put a question
     to the user for it, or has it answered: the calling session waits on
@@ -5167,8 +5171,8 @@ export interface Core {
   ): Promise<() => void>;
   /** Tells the other computers on the call's machine that a conductor's
       call this window carries out put a question to the user, or has it
-      answered. Nothing for a call on this computer's own core. */
-  conductAsking(id: string, cwd: string, asking: boolean, question?: ConductQuestion, request?: string): Promise<boolean | void>;
+      answered. Acknowledge a phone answer with received. */
+  conductAsking(id: string, cwd: string, asking: boolean, question?: ConductQuestion, request?: string, received?: boolean): Promise<ConductClaim>;
   /** Another computer carrying out a conductor's call put a question to
       the user for it, or has it answered. */
   onConductAsking(handler: (news: ConductAsking) => void): Promise<() => void>;

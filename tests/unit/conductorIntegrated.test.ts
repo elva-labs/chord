@@ -1721,7 +1721,7 @@ describe("questions shared with the phone", () => {
     const second = ask("Already refused");
     await vi.waitFor(() => expect(questions).toHaveLength(2));
     const core = (window as unknown as { __CHORD_CORE__: Core }).__CHORD_CORE__;
-    const close = vi.fn(async () => false);
+    const close = vi.fn(async () => ({ phone: "deny" as const }));
     core.conductAsking = close;
     answer(questions[0], "allowAlways");
     await vi.waitFor(() => expect(close).toHaveBeenCalledWith(questions[1].call, expect.any(String), false, undefined, questions[1].request));
@@ -1742,6 +1742,7 @@ describe("questions shared with the phone", () => {
     expect(conductor.asking).toBeNull();
     expect(startAsk.answers).toEqual([]);
     expect(forProject(A)).toHaveLength(0);
+    expect(JSON.stringify(conductor.later)).toContain("caller cancelled");
   });
 
   it("a desktop refusal wins over a later phone answer", async () => {
@@ -1753,5 +1754,91 @@ describe("questions shared with the phone", () => {
     answer(questions[0], "allowAlways");
     expect(startAsk.answers).toEqual([]);
     expect(forProject(A)).toHaveLength(0);
+  });
+
+  it("counts a desktop answer after the host dropped the question", async () => {
+    const { ask, questions } = await asking();
+    const work = ask("After sleep");
+    await vi.waitFor(() => expect(questions).toHaveLength(1));
+    const core = (window as unknown as { __CHORD_CORE__: Core }).__CHORD_CORE__;
+    core.conductAsking = async () => false;
+    once();
+    await vi.waitFor(() => expect(forProject(A)).toHaveLength(1));
+    expect(conductor.asking).toBeNull();
+    await launch(forProject(A)[0].key);
+    await work;
+  });
+
+  it("a failed claim for a covered start leaves it on screen for retry", async () => {
+    const { ask, questions } = await asking();
+    const first = ask("Keep");
+    const second = ask("Retry");
+    await vi.waitFor(() => expect(questions).toHaveLength(2));
+    const core = (window as unknown as { __CHORD_CORE__: Core }).__CHORD_CORE__;
+    core.conductAsking = async id => {
+      if (id === questions[1].call) throw new Error("offline");
+      return true;
+    };
+    answer(questions[0], "allowAlways");
+    await vi.waitFor(() => expect(conductor.asking?.request.id).toBe(questions[1].call));
+    core.conductAsking = async () => "missing" as const;
+    refuse();
+    await second;
+    await vi.waitFor(() => expect(forProject(A)).toHaveLength(1));
+    await launch(forProject(A)[0].key);
+    await first;
+  });
+
+  it("a phone refusal returned by the host wins even without the event", async () => {
+    const { ask, questions } = await asking();
+    const work = ask("After sleep");
+    await vi.waitFor(() => expect(questions).toHaveLength(1));
+    const core = (window as unknown as { __CHORD_CORE__: Core }).__CHORD_CORE__;
+    core.conductAsking = async () => ({ phone: "deny" });
+    once();
+    await work;
+    expect(forProject(A)).toHaveLength(0);
+  });
+
+  it("a lasting answer on the third start settles both earlier starts", async () => {
+    const { ask, questions } = await asking();
+    const work = ["one", "two", "three"].map(ask);
+    await vi.waitFor(() => expect(questions).toHaveLength(3));
+    answer(questions[2], "allowAlways");
+    await vi.waitFor(() => expect(forProject(A)).toHaveLength(3));
+    expect(conductor.asking).toBeNull();
+    for (const row of forProject(A)) await launch(row.key);
+    await Promise.all(work);
+  });
+
+  it("cancelling a review does not record a user refusal", async () => {
+    setKind("claude-code", "integrated");
+    const workflow = defaultWorkflow();
+    const [work, review] = workflow.steps;
+    if (work.kind !== "work" || review.kind !== "review") throw new Error();
+    work.models = []; review.models = []; review.limit = 1;
+    caller = create(A, null, "claude-code", null, null, null, null, workflow, "integrated");
+    await launch(caller.key);
+    const questions: ConductQuestion[] = [];
+    const core = (window as unknown as { __CHORD_CORE__: Core }).__CHORD_CORE__;
+    core.conductAsking = async (_i: string, _c: string, open: boolean, q?: ConductQuestion) => { if (open && q) questions.push(q); return true; };
+    const go = async (args: Record<string, unknown>) => {
+      const r = { ...call("start", { project: A, prompt: "Fix it", ...args }), cwd: A };
+      const count = forProject(A).length;
+      const p = handle(r);
+      await vi.waitFor(() => expect(conductor.asking || forProject(A).length > count).toBeTruthy());
+      if (conductor.asking) return { r, p, id: null };
+      const row = forProject(A).at(-1)!; await launch(row.key); flushSync(); await p;
+      return { r, p, id: byKey(row.key)!.id };
+    };
+    const w = await go({ step: "Work" });
+    let last = w;
+    for (let i = 0; i < 4 && !conductor.asking; i++) last = await go({ step: "Review", work: w.id });
+    expect(questions.at(-1)?.kind).toBe("round");
+    expect(conductor.asking?.round).toBeTruthy();
+    cancelled(last.r.id);
+    await last.p;
+    expect(conductor.runs[caller.token]?.stopped ?? {}).toEqual({});
+    expect(JSON.stringify(conductor.later)).toContain("caller cancelled");
   });
 });

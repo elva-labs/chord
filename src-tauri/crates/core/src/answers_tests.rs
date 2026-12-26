@@ -740,7 +740,34 @@ fn conduct_answers_are_bound_to_one_open_question_and_never_reach_the_driver() {
     assert_eq!(give("conduct-a", &first, Choice::Allow).unwrap_err(), OVER);
     let third = put("conduct-c");
     give("conduct-c", &third, Choice::Deny).unwrap();
+    assert_eq!(
+        core.claim_question("other", "conduct-c", Some("conduct-c"), false),
+        "missing"
+    );
+    assert_eq!(
+        core.claim_question("window", "conduct-c", Some("conduct-c"), false),
+        serde_json::json!({"phone":"deny"})
+    );
+    assert_eq!(
+        core.claim_question("window", "conduct-c", Some("conduct-c"), true),
+        serde_json::json!({"phone":"deny"})
+    );
+    assert!(core
+        .phone_choices
+        .lock()
+        .unwrap()
+        .keys()
+        .all(|(_, _, id)| id != "conduct-c"));
     assert!(!core.close_questions(|_| true));
+    let remote = put("conduct-remote");
+    assert_eq!(
+        core.claim_question("window", "conduct-remote", Some("conduct-remote"), true),
+        true
+    );
+    assert_eq!(
+        give("conduct-remote", &remote, Choice::Allow).unwrap_err(),
+        OVER
+    );
     let last = put("conduct-d");
     core.sessions_window_closed();
     assert_eq!(give("conduct-d", &last, Choice::Allow).unwrap_err(), OVER);

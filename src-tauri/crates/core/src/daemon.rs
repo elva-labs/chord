@@ -1741,11 +1741,21 @@ mod tests {
                 "integrated_trust",
                 "session_store_update",
                 "conduct_answer",
+                "conduct_asking",
             ] {
                 assert!(call(platform, "hello", method), "{method}");
             }
             assert!(call(platform, "", "stop"), "the daemon's own request");
-            assert!(!call(platform, "hello", "ping"));
+            for method in [
+                "ping",
+                "sessions_held",
+                "sessions_held_open",
+                "sessions_held_seen",
+                "integrated_snapshot",
+                "integrated_answer",
+            ] {
+                assert!(!call(platform, "hello", method), "{method}");
+            }
         }
         assert!(!call(Some(Platform::Macos), "hello", "pty_spawn"));
     }

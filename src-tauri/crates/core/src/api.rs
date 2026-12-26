@@ -163,6 +163,7 @@ impl Drop for HarnessReservation {
 
 pub struct Core {
     pub(crate) questions: Arc<Mutex<Vec<crate::conduct_questions::Open>>>,
+    pub(crate) phone_choices: Mutex<crate::conduct_questions::Receipts>,
     pub(crate) clones: crate::cloning::Jobs,
     pub(crate) clone_keys: crate::cloning::Offers,
     pub(crate) pictures: crate::history_picture::Transfers,
@@ -825,6 +826,7 @@ impl Core {
             clone_keys: Default::default(),
             pictures: Default::default(),
             phone_starts: phone::Starts::new(daemon),
+            phone_choices: Mutex::default(),
             questions: Arc::default(),
             sessions_held: Arc::default(),
             reviewer_keys,
@@ -7890,6 +7892,7 @@ pub(crate) mod tests {
             judging: Arc::clone(&judging),
         }));
         Core {
+            phone_choices: Mutex::default(),
             questions: Arc::default(),
             reviewer_keys: crate::reviewer::services::Keys::new(None),
             clones: Default::default(),

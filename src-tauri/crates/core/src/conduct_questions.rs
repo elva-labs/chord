@@ -33,6 +33,8 @@ pub struct Question {
     pub harness: Option<String>,
     pub worktree: bool,
     pub kind: Kind,
+    #[serde(default)]
+    pub caller: String,
     pub title: String,
     pub fact: String,
     pub line: String,
@@ -50,10 +52,48 @@ pub struct Open {
     pub conductor: String,
 }
 
+/// Only the result is needed until the conducting window acknowledges it.
+/// Keys name the conductor, call and single showing, in that order.
+pub(crate) type Receipts = std::collections::HashMap<(String, String, String), Choice>;
+
 impl Core {
+    pub(crate) fn claim_question(
+        &self,
+        owner: &str,
+        call: &str,
+        request: Option<&str>,
+        received: bool,
+    ) -> Value {
+        if self.close_questions(|q| {
+            q.conductor == owner
+                && q.question.call == call
+                && request.is_none_or(|r| r == q.question.request)
+        }) {
+            return json!(true);
+        }
+        let key = (
+            owner.to_owned(),
+            call.to_owned(),
+            request.unwrap_or_default().to_owned(),
+        );
+        let mut receipts = self.phone_choices.lock().unwrap();
+        // The reply itself can be lost. Keep the winning answer until
+        // the page confirms receipt or withdraws its showing.
+        let result = if received {
+            receipts.remove(&key)
+        } else {
+            receipts.get(&key).copied()
+        };
+        match result {
+            Some(choice) => json!({"phone": choice}),
+            None => json!("missing"),
+        }
+    }
+
     /// The window can no longer receive answers to the questions it put.
     pub fn conduct_window_closed(&self) {
         self.close_questions(|_| true);
+        self.phone_choices.lock().unwrap().clear();
     }
 
     pub(crate) fn put_question(
@@ -142,6 +182,14 @@ impl Core {
         }
         if take {
             let q = open.remove(at);
+            self.phone_choices.lock().unwrap().insert(
+                (
+                    q.conductor.clone(),
+                    q.question.call.clone(),
+                    request.to_owned(),
+                ),
+                *choice,
+            );
             drop(open);
             if let Some(host) = &self.integrated.notifications {
                 let _ = host.resolve(&q.question.session, Some(request));

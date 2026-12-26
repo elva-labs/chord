@@ -128,7 +128,7 @@ import {
   type SessionStatus,
 } from "$lib/sessions.svelte";
 import { heldHere, heldWords, movedAwayOf } from "$lib/movedAway.svelte";
-import type { AccountDirs, ConductAsking, ConductQuestion, PermissionChoice, HarnessId, ReviewStep, RunState, StartAnswer, Workflow, WorkflowStep, WorkStep } from "$lib/core";
+import type { AccountDirs, ConductClaim, ConductAsking, ConductQuestion, PermissionChoice, HarnessId, ReviewStep, RunState, StartAnswer, Workflow, WorkflowStep, WorkStep } from "$lib/core";
 import type { Command } from "$lib/conversation.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
 import { asSeenFrom, besideProject, hostOf, pathOn } from "$lib/remote.svelte";
@@ -704,15 +704,17 @@ function questionFor(ask: Ask, session: Session | null, harness: HarnessId | nul
     request: `conduct-${crypto.randomUUID()}`, call: ask.request.id, session: ask.request.session,
     from: session.project, project: ask.project, prompt: ask.prompt, worktree: ask.worktree,
     account, harness, kind: ask.round?.gate ? "gate" : ask.round ? "round" : "start",
-    title: `${ask.caller} ${title}`, fact, choices: conductOffers(ask),
+    caller: ask.caller, title: `${ask.caller} ${title}`, fact, choices: conductOffers(ask),
     line: `${harnessName(session.agent)} ${title} in ${projectLabel(ask.project)}${account ? ` under ${account}` : ""}`,
   };
 }
 
 interface SharedQuestion {
   question: ConductQuestion;
-  opened: Promise<boolean | void>;
+  opened: Promise<ConductClaim>;
+  cancelled?: boolean;
   closing?: boolean;
+  retryOnScreen?: boolean;
 }
 const shared = new SvelteMap<string, SharedQuestion>();
 
@@ -722,6 +724,11 @@ export function conductChoice(news: ConductAsking) {
   if (!entry || entry.question.request !== news.request || entry.question.session !== news.session ||
       !entry.question.choices.some(o => o.choice === news.choice)) return;
   const choice = news.choice === "allowAlways" ? "allow" : news.choice === "allow" ? "once" : "no";
+  const ask = conductor.asking?.request.id === news.id ? conductor.asking : queue.find(q => q.ask.request.id === news.id)?.ask;
+  if (ask) {
+    // Acknowledge the phone result even when no desktop press raced it.
+    void core().conductAsking(news.id, ask.request.cwd, false, undefined, news.request, true).catch(() => {});
+  }
   finishShared(entry, choice);
 }
 
@@ -1810,7 +1817,11 @@ export function receipt({ id, read }: { id: string; read: boolean }) {
  * answering and tells nothing, since no one is there to hear it.
  */
 export function cancelled(id: string) {
-  if (shared.has(id)) withdrawCall(id);
+  const question = shared.get(id);
+  if (question) {
+    question.cancelled = true;
+    withdrawCall(id);
+  }
   const trust = waitingForTrust.get(id);
   if (trust) {
     trust.cancelled = true;
@@ -5652,7 +5663,7 @@ function askUser(
   const opened = core().conductAsking(request.id, request.cwd, true, question).catch(() => false);
   if (question) shared.set(request.id, { question, opened });
   if (round !== null) roundAsked.add(request.id);
-  return new Promise<Choice>((settle) => {
+  return new Promise<Choice>((settle, reject) => {
     queue.push({
       ask,
       beforeShow,
@@ -5661,14 +5672,15 @@ function askUser(
         const entry = shared.get(request.id);
         shared.delete(request.id);
         if (!question || entry) void opened.then(() =>
-          core().conductAsking(request.id, request.cwd, false, undefined, question?.request)
+          core().conductAsking(request.id, request.cwd, false, undefined, question?.request, true)
         ).catch(() => {});
         roundAsked.delete(request.id);
         // A call answered before it was done is kept as no longer in front
         // of the user.
         if (Object.values(conductor.later).some((list) => list.some((one) => one.call === request.id)))
           saveLater();
-        settle(choice);
+        if (entry?.cancelled) reject("The caller cancelled the request.");
+        else settle(choice);
       },
     });
     nextAsk();
@@ -5891,8 +5903,8 @@ function nextAsk() {
     nextAsk();
     return;
   }
-  if (covered(head.ask)) {
-    const entry = shared.get(head.ask.request.id);
+  const entry = shared.get(head.ask.request.id);
+  if (!entry?.retryOnScreen && covered(head.ask)) {
     if (entry) return claimAnswer(entry, head.ask, "once");
     queue.shift();
     head.settle("allow");
@@ -5929,6 +5941,17 @@ function recordChoice(ask: Ask | null, choice: Choice): Choice {
       const { name, answer } = offer;
       if (name !== null && answer.account !== null) keepStartId(name, answer.account);
       editStarts({ allow: { answer, name } });
+      // A phone can answer any card, including one behind the visible one.
+      for (const other of [conductor.asking, ...queue.map(item => item.ask)]) {
+        if (!other || !covered(other)) continue;
+        const entry = shared.get(other.request.id);
+        if (entry) claimAnswer(entry, other, "once");
+        else if (other === conductor.asking) answerAsk("once");
+        else {
+          const index = queue.findIndex(item => item.ask === other);
+          if (index >= 0) queue.splice(index, 1)[0].settle("once");
+        }
+      }
     } else choice = "once";
   }
   return choice;
@@ -5939,11 +5962,23 @@ function claimAnswer(entry: SharedQuestion, ask: Ask, choice: Choice) {
   if (entry.closing) return;
   entry.closing = true;
   const { id, cwd } = ask.request;
-  void entry.opened.then(async registered => {
+  void entry.opened.then(async () => {
     if (shared.get(id) !== entry) return;
-    const won = await core().conductAsking(id, cwd, false, undefined, entry.question.request);
-    if (!registered || won) finishShared(entry, choice === "allow" && !standingChoice(ask) ? "once" : choice);
-  }).catch(() => { entry.closing = false; });
+    const result = await core().conductAsking(id, cwd, false, undefined, entry.question.request);
+    if (result && typeof result === "object") {
+      conductChoice({ id, session: entry.question.session, request: entry.question.request,
+        choice: result.phone, asking: false, conductor: "", host: "" });
+    } else {
+      finishShared(entry, choice === "allow" && !standingChoice(ask) ? "once" : choice);
+    }
+  }).catch(() => {
+    // A covered card may be claimed while still in the queue. A lost
+    // connection must leave it reachable for a manual retry.
+    if (shared.get(id) === entry) {
+      entry.retryOnScreen = true;
+      nextAsk();
+    }
+  }).finally(() => { entry.closing = false; });
 }
 
 function answerAsk(choice: Choice) {
