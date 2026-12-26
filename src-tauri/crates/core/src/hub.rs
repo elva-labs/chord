@@ -345,6 +345,7 @@ struct Client {
     queue: Arc<Queue>,
     closer: Option<Closer>,
     end_reports: Option<Closer>,
+    end_media: Option<Closer>,
     /// The protocol this client's hello agreed, 0 until one has.
     protocol: u32,
     /// Who the client's hello said it is, empty until one has.
@@ -867,6 +868,7 @@ impl Hub {
                 queue: Arc::clone(&queue),
                 closer,
                 end_reports: None,
+                end_media: None,
                 phone_list,
                 protocol,
                 who,
@@ -933,6 +935,7 @@ impl Hub {
         let mut state = self.lock();
         if let Some(mut gone) = state.clients.remove(&client) {
             let end_reports = gone.end_reports.take();
+            let end_media = gone.end_media.take();
             gone.queue.close();
             for ring in state.rings.values_mut() {
                 ring.attached.remove(&client);
@@ -942,6 +945,9 @@ impl Hub {
             }
             self.left(&mut state, &[gone]);
             drop(state);
+            if let Some(end) = end_media {
+                end();
+            }
             if let Some(end) = end_reports {
                 end();
             }
@@ -1124,7 +1130,18 @@ impl Hub {
                 Some(who),
                 make_output,
             );
-            if request.method == "sessions_held_open" {
+            if request.method == "phone_presented_file" {
+                let transfers = core.presentations.clone();
+                let mut state = self.lock();
+                if let Some(connection) = state.clients.get_mut(&client) {
+                    connection
+                        .end_media
+                        .get_or_insert_with(|| Box::new(move || transfers.disconnect(&named)));
+                } else {
+                    drop(state);
+                    transfers.disconnect(&named);
+                }
+            } else if request.method == "sessions_held_open" {
                 self.track_reports(core, client, named.client);
             } else if let Some(picked) = agreed(&request.method, &result) {
                 let mut state = self.lock();
@@ -1433,6 +1450,7 @@ impl Hub {
             if let Some(mut gone) = state.clients.remove(client) {
                 gone.queue.close();
                 closers.extend(gone.end_reports.take());
+                closers.extend(gone.end_media.take());
                 closers.extend(gone.closer.take());
                 for ring in state.rings.values_mut() {
                     ring.attached.remove(client);

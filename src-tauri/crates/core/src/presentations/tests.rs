@@ -165,9 +165,7 @@ fn parts_are_sequential_and_bound_to_the_connection_and_held_session() {
     let first = desk.read(&p).unwrap();
     assert_eq!(first["total"], data.len());
     assert_eq!(first["data"].as_str().unwrap().len(), 32768);
-    bad = p.clone();
-    bad["index"] = json!(1);
-    assert_eq!(desk.read(&bad).unwrap_err(), BUSY);
+
     p["offset"] = json!(PART);
     assert_eq!(
         desk.ask("phone_presented_file", p.clone(), "two")
@@ -452,8 +450,23 @@ fn an_abandoned_transfer_expires_and_another_connection_has_its_own_budget() {
     for client in ["a", "b", "c", "d"] {
         desk.ask("phone_presented_file", p.clone(), client).unwrap();
     }
-    assert_eq!(desk.read(&p).unwrap_err(), BUSY);
-    desk.core.presentations.0.lock().unwrap()[0].used -= Duration::from_secs(31);
+    caller::from_device(
+        Some(RelayDevice {
+            id: [8; 16].into(),
+            platform: Some(Platform::Ios),
+        }),
+        || {
+            dispatch_by(
+                &desk.core,
+                "phone_presented_file",
+                p.clone(),
+                Some(caller::By::default()),
+                |_| Box::new(|_| true),
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(desk.core.presentations.0.lock().unwrap().slots.len(), 5);
     desk.read(&p).unwrap();
     p["offset"] = json!(PART);
     assert_eq!(
@@ -766,6 +779,103 @@ fn earlier_cards_share_the_latest_copy_by_path() {
 }
 
 #[test]
+fn starting_a_different_file_replaces_the_pending_one() {
+    let desk = Desk::new();
+    desk.put("a.png", vec![0; PART + 1]);
+    desk.put("b.md", "second");
+    let mut p = desk.present(&["a.png", "b.md"], "both");
+    desk.read(&p).unwrap();
+    p["index"] = json!(1);
+    assert_eq!(desk.read(&p).unwrap()["data"], STANDARD.encode("second"));
+    p["index"] = json!(0);
+    p["offset"] = json!(PART);
+    assert_eq!(desk.read(&p).unwrap_err(), EXPIRED);
+}
+
+#[test]
+fn parked_bytes_leave_with_the_connection_or_expire_without_a_request() {
+    use crate::hub::{Hub, Limits};
+    let desk = Desk::new();
+    desk.put("a.png", vec![0; PART + 1]);
+    let p = desk.present(&["a.png"], "large");
+    let hub = Hub::new(Limits::default());
+    let (client, _) = hub.connect(Box::new(std::io::sink()), None, None);
+    caller::from_device(
+        Some(RelayDevice {
+            id: [7; 16].into(),
+            platform: Some(Platform::Ios),
+        }),
+        || {
+            hub.serve(
+                &desk.core,
+                client,
+                crate::protocol::Request {
+                    id: 1,
+                    method: "phone_presented_file".into(),
+                    params: p.clone(),
+                },
+            )
+        },
+    );
+    let state = &desk.core.presentations.0;
+    assert_eq!(state.lock().unwrap().slots.len(), 1);
+    hub.leave(client);
+    assert!(state.lock().unwrap().slots.is_empty());
+    desk.read(&p).unwrap();
+    state.lock().unwrap().slots[0].parked.as_mut().unwrap().used -= IDLE;
+    let start = Instant::now();
+    while !state.lock().unwrap().slots.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(15));
+        std::thread::park_timeout(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn opening_the_page_again_resets_even_a_cached_pages_allowance() {
+    let desk = Desk::new();
+    desk.put("a.html", "page");
+    desk.put("x.css", "styles");
+    let mut p = desk.present(&["a.html"], "page");
+    p["path"] = json!("x.css");
+    desk.read(&p).unwrap();
+    let names = || {
+        load(&journal(desk.home.path(), "t")).unwrap()[0].files[0]
+            .resources
+            .clone()
+    };
+    assert_eq!(names(), ["x.css"]);
+    p["path"] = Value::Null;
+    p["knownDigest"] = json!(digest(b"page"));
+    assert_eq!(desk.read(&p).unwrap()["unchanged"], true);
+    assert!(names().is_empty());
+}
+
+thread_local! {
+    pub(super) static AT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[test]
+fn media_io_holds_neither_transfer_nor_journal_lock() {
+    let desk = Desk::new();
+    desk.put("a.png", "photo");
+    let request = desk.present(&["a.png"], "");
+    let active = desk.core.presentations.0.clone();
+    let path = journal(desk.home.path(), "t");
+    AT_READ.with(|hook| {
+        hook.replace(Some(Box::new(move || {
+            assert!(active.try_lock().is_ok());
+            let lock = File::options()
+                .write(true)
+                .open(path.with_extension("lock"))
+                .unwrap();
+            lock.try_lock().unwrap();
+        })))
+    });
+    desk.read(&request).unwrap();
+    AT_READ.with(|hook| assert!(hook.take().is_none()));
+}
+
+#[test]
 fn journals_follow_permanent_removal_and_orphans_age_out() {
     let desk = Desk::new();
     desk.put("a.png", "photo");
@@ -791,4 +901,33 @@ fn journals_follow_permanent_removal_and_orphans_age_out() {
     assert!(held.exists() && held.with_extension("lock").exists());
     desk.core.notes_forget(&["t".to_owned()]).unwrap();
     assert!(!held.exists() && !held.with_extension("lock").exists());
+}
+
+#[test]
+fn overlapping_resource_reads_share_the_allowance_without_losing_names() {
+    let desk = Desk::new();
+    desk.put("page.html", "page");
+    desk.put("first.css", "a");
+    desk.put("second.css", "b");
+    let mut request = desk.present(&["page.html"], "");
+    request["path"] = json!("first.css");
+    let path = journal(desk.home.path(), "t");
+    let concurrent = path.clone();
+    AT_READ.with(|hook| {
+        hook.replace(Some(Box::new(move || {
+            let lock = File::options()
+                .write(true)
+                .open(concurrent.with_extension("lock"))
+                .unwrap();
+            lock.try_lock().unwrap();
+            let mut calls = load(&concurrent).unwrap();
+            calls[0].files[0].resources.push("second.css".into());
+            save(&concurrent, &calls).unwrap();
+        })))
+    });
+    desk.read(&request).unwrap();
+    assert_eq!(
+        load(&path).unwrap()[0].files[0].resources,
+        ["second.css", "first.css"]
+    );
 }

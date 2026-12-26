@@ -9,7 +9,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -422,7 +422,128 @@ struct Transfer {
 }
 
 #[derive(Default)]
-pub(crate) struct Transfers(Mutex<Vec<Transfer>>);
+struct Active {
+    slots: Vec<Slot>,
+    sweeping: bool,
+}
+
+struct Slot {
+    owner: Option<caller::By>,
+    device: Option<String>,
+    key: uuid::Uuid,
+    parked: Option<Transfer>,
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Transfers(Arc<Mutex<Active>>);
+
+struct Reservation<'a> {
+    transfers: &'a Transfers,
+    key: uuid::Uuid,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.transfers
+            .0
+            .lock()
+            .unwrap()
+            .slots
+            .retain(|s| s.key != self.key || s.parked.is_some());
+    }
+}
+
+const IDLE: Duration = Duration::from_secs(30);
+
+impl Active {
+    fn expire(&mut self) {
+        self.slots
+            .retain(|s| s.parked.as_ref().is_none_or(|t| t.used.elapsed() < IDLE));
+    }
+}
+
+impl Transfers {
+    pub(crate) fn disconnect(&self, owner: &caller::By) {
+        self.0
+            .lock()
+            .unwrap()
+            .slots
+            .retain(|s| s.owner.as_ref() != Some(owner));
+    }
+
+    fn begin(
+        &self,
+        source: &Source,
+        offset: usize,
+    ) -> Result<(Reservation<'_>, Option<Transfer>), String> {
+        let mut active = self.0.lock().unwrap();
+        active.expire();
+        let slots = &mut active.slots;
+        let current = slots
+            .iter()
+            .position(|s| s.owner == source.connection && s.device == source.device);
+        if offset != 0
+            && !current
+                .and_then(|i| slots[i].parked.as_ref())
+                .is_some_and(|t| t.source == *source && t.next == offset)
+        {
+            return Err(EXPIRED.into());
+        }
+        let mut previous = None;
+        if let Some(i) = current {
+            if slots[i].parked.is_none() {
+                return Err(BUSY.into());
+            }
+            previous = slots.swap_remove(i).parked.filter(|_| offset != 0);
+        } else if slots.iter().filter(|s| s.device == source.device).count() >= 4 {
+            let oldest = slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.device == source.device)
+                .filter_map(|(i, s)| Some((s.parked.as_ref()?.used, i)))
+                .min()
+                .ok_or(BUSY)?;
+            slots.swap_remove(oldest.1);
+        }
+        let key = uuid::Uuid::new_v4();
+        slots.push(Slot {
+            owner: source.connection.clone(),
+            device: source.device.clone(),
+            key,
+            parked: None,
+        });
+        Ok((
+            Reservation {
+                transfers: self,
+                key,
+            },
+            previous,
+        ))
+    }
+
+    fn park(&self, key: uuid::Uuid, transfer: Transfer) {
+        let mut active = self.0.lock().unwrap();
+        let Some(slot) = active.slots.iter_mut().find(|s| s.key == key) else {
+            return;
+        };
+        slot.parked = Some(transfer);
+        if active.sweeping {
+            return;
+        }
+        active.sweeping = true;
+        let weak = Arc::downgrade(&self.0);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let Some(state) = weak.upgrade() else { return };
+            let mut active = state.lock().unwrap();
+            active.expire();
+            if !active.slots.iter().any(|s| s.parked.is_some()) {
+                active.sweeping = false;
+                return;
+            }
+        });
+    }
+}
 
 fn check(file: &File, path: &Path) -> Result<fs::Metadata, String> {
     let meta = file.metadata().map_err(|_| RETRY)?;
@@ -472,7 +593,7 @@ struct Checked {
 }
 
 // Count each live name once at its current size, including cache checks.
-// The session lock covers the reservation across connections.
+// The caller verifies the names again under the journal lock before saving.
 fn reserve(page: &Path, names: &mut Vec<String>, name: &str, size: u64) -> Result<bool, String> {
     let mut total = size;
     let before = names.len();
@@ -543,7 +664,16 @@ impl Presented {
             if let Some(name) = path {
                 let page = page.to_path_buf();
                 save_budget = reserve(&page, &mut self.resources, name, meta.len())?;
+            } else if mime == "text/html" && !self.resources.is_empty() {
+                self.resources.clear();
+                save_budget = true;
             }
+            #[cfg(test)]
+            tests::AT_READ.with(|hook| {
+                if let Some(check) = hook.take() {
+                    check();
+                }
+            });
             let data = bytes(&handle, meta.len())?;
             let after = check(&handle, &target)?;
             if after.len() != meta.len() || after.modified().ok() != meta.modified().ok() {
@@ -596,32 +726,15 @@ impl Transfers {
             index,
             path,
         };
-        let mut active = self.0.lock().unwrap();
-        active.retain(|t| t.used.elapsed() < Duration::from_secs(30));
-        let current = active.iter().position(|t| {
-            t.source.connection == source.connection && t.source.device == source.device
-        });
-        if offset != 0
-            && !current.is_some_and(|i| active[i].source == source && active[i].next == offset)
-        {
-            return Err(EXPIRED.into());
-        }
-        if offset == 0
-            && (current.is_some_and(|i| active[i].source != source)
-                || current.is_none() && active.len() >= 4)
-        {
-            return Err(BUSY.into());
-        }
-        let previous = current
-            .map(|i| active.swap_remove(i))
-            .filter(|_| offset != 0);
-        let _lock = session_store::lock_resolved(&store).map_err(|_| UNAVAILABLE)?;
+        let (reservation, previous) = self.begin(&source, offset)?;
+        // Journal writes use atomic replacement. No lock spans a media read.
         let mut calls = load(&store)?;
         let call = calls
             .iter_mut()
             .find(|c| c.id == source.id)
             .ok_or(INVALID)?;
         let file = call.files.get_mut(index).ok_or(INVALID)?;
+        let mut before = file.resources.clone();
         let Checked {
             mime,
             data,
@@ -637,7 +750,38 @@ impl Transfers {
                 (Some(_), _) => modified,
             };
             if save_budget {
-                save(&store, &calls)?;
+                // Another connection can add a resource during the read.
+                // Recount outside the lock, bounding work under contention.
+                let mut retries = 4;
+                loop {
+                    let lock = session_store::lock_resolved(&store).map_err(|_| UNAVAILABLE)?;
+                    let mut latest = load(&store)?;
+                    let current = latest
+                        .iter_mut()
+                        .find(|c| c.id == source.id)
+                        .and_then(|c| c.files.get_mut(index))
+                        .ok_or(INVALID)?;
+                    if current.copy != file.copy {
+                        return Err(RETRY.into());
+                    }
+                    if current.resources == before || source.path.is_none() {
+                        current.resources = std::mem::take(&mut file.resources);
+                        save(&store, &latest)?;
+                        break;
+                    }
+                    drop(lock);
+                    if retries == 0 {
+                        return Err(RETRY.into());
+                    }
+                    retries -= 1;
+                    before = std::mem::take(&mut current.resources);
+                    file.resources.clone_from(&before);
+                    let page = file.location(call.at).0.to_owned();
+                    let name = source.path.as_deref().ok_or(INVALID)?;
+                    if !reserve(&page, &mut file.resources, name, data.len() as u64)? {
+                        break;
+                    }
+                }
             }
             answer["digest"] = json!(content);
             if known_digest.as_ref() == Some(&content) {
@@ -665,7 +809,7 @@ impl Transfers {
         if end < total {
             transfer.next = end;
             transfer.used = Instant::now();
-            active.push(transfer);
+            self.park(reservation.key, transfer);
         }
         Ok(answer)
     }
