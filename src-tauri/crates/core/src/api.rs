@@ -236,8 +236,8 @@ pub struct Core {
     /// session begins.
     leading: Arc<std::sync::Mutex<Vec<String>>>,
     move_gate: std::sync::RwLock<()>,
-    /// The sessions held, as other devices are told of them.
     phone_starts: phone::Starts,
+    /// The sessions held, as other devices are told of them.
     sessions_held: Arc<crate::sessions_held::Kept>,
 }
 
@@ -12169,15 +12169,37 @@ pub(crate) mod tests {
         use serde_json::json;
 
         struct Installed;
+        impl crate::profiles::Profiles for Installed {
+            fn list(&self, _: &Path) -> Vec<crate::profiles::Profile> {
+                vec![crate::profiles::Profile {
+                    name: "deep".into(),
+                    model: None,
+                    effort: None,
+                    provider: None,
+                    left_out: vec![],
+                }]
+            }
+        }
         impl adapter::Harness for Installed {
             fn describe(&self) -> &adapter::Description {
-                &REFORKING_HARNESS
+                const DESCRIPTION: adapter::Description = adapter::Description {
+                    caps: adapter::Caps {
+                        compacts_at_figure: true,
+                        has_profiles: true,
+                        ..REFORKING_HARNESS.caps
+                    },
+                    ..REFORKING_HARNESS
+                };
+                &DESCRIPTION
+            }
+            fn profiles(&self) -> Option<&dyn crate::profiles::Profiles> {
+                Some(self)
             }
             fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
                 Some("cat".into())
             }
-            fn signed_in(&self, _: &adapter::AccountCtx<'_>) -> Option<bool> {
-                Some(true)
+            fn signed_in(&self, ctx: &adapter::AccountCtx<'_>) -> Option<bool> {
+                ctx.home.join("signed-out").exists().then_some(false)
             }
             fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
                 unreachable!()
@@ -12225,15 +12247,35 @@ pub(crate) mod tests {
             .unwrap_err()
             .contains("computer"));
         assert!(call("plugin_projects", json!({"paths":[]})).is_err());
+        core.phone_picks(
+            HashMap::from([(
+                project.to_string_lossy().into_owned(),
+                Some("removed".into()),
+            )]),
+            HashMap::from([(
+                project.to_string_lossy().into_owned(),
+                HashMap::from([("reforking".into(), "deep".into())]),
+            )]),
+        );
+        core.settings_set(&json!({"ownCompactAt":400_000})).unwrap();
         let projects = call("phone_projects", json!({})).unwrap();
         assert_eq!(projects.as_array().unwrap().len(), 1);
         assert_eq!(projects[0]["value"], json!(project));
         assert_eq!(projects[0]["agents"][0]["value"], "reforking");
+        assert_eq!(projects[0]["agents"][0]["unverified"], true);
         assert!(start(&home, "reforking")
             .unwrap_err()
             .contains("Open this project"));
         assert!(start(&chats, "reforking").is_err());
-        assert!(start(&project, "missing").unwrap_err().contains("sign in"));
+        assert!(start(&project, "missing").unwrap_err().contains("Install"));
+        std::fs::write(home.join("signed-out"), "").unwrap();
+        let unavailable = call("phone_projects", json!({})).unwrap();
+        assert_eq!(unavailable[0]["agents"], json!([]));
+        assert_eq!(unavailable[0]["signedOut"], true);
+        assert!(start(&project, "reforking")
+            .unwrap_err()
+            .contains("Sign in"));
+        std::fs::remove_file(home.join("signed-out")).unwrap();
         let first = start(&project, "reforking").unwrap();
         core.plugin_projects(vec![]).unwrap();
         assert_eq!(start(&project, "reforking").unwrap(), first);
@@ -12241,6 +12283,9 @@ pub(crate) mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].token, first["token"]);
         let run = rows[0].run.as_deref().unwrap();
+        let settings = core.run(run).unwrap();
+        assert_eq!(settings.profile.as_deref(), Some("deep"));
+        assert_eq!(settings.compact_at, Some(400_000));
         assert_eq!(core.started_entry(run).unwrap().about["phoneStart"], true);
         assert_eq!(
             std::fs::read_to_string(project.join("launched"))

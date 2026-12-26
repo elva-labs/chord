@@ -50,7 +50,7 @@ test("the sealed draft survives a lost reply and a fresh phone app", async () =>
   let stop = followOutgoing(fake.phone);
   try {
     await vi.waitFor(() => expect(outgoing.ready).toBe(true));
-    Object.assign(starts.current, { machine: STUDIO, project: "/one", agent: "codex", text: "Check this" });
+    Object.assign(starts.current, { projects: [{ value: "/one", agents: [{ value: "codex" }] }], machine: STUDIO, project: "/one", agent: "codex", text: "Check this" });
     let before = "";
     fake.answerCall("phone_start", () => {
       before = sealed ?? "";
@@ -81,9 +81,30 @@ test("the sealed draft survives a lost reply and a fresh phone app", async () =>
 test("a failed save prevents launching an unrecorded attempt", async () => {
   const fake = fakePhone();
   const form = new NewSession();
-  Object.assign(form, { machine: STUDIO, project: "/one", agent: "codex", text: "Hello" });
+  Object.assign(form, { projects: [{ value: "/one", agents: [{ value: "codex" }] }], machine: STUDIO, project: "/one", agent: "codex", text: "Hello" });
   await form.start(fake.phone, async () => { throw new Error("full"); });
   expect(form.text).toBe("Hello");
   expect(form.error).toContain("Nothing was sent");
   expect(fake.calls).toEqual([]);
+});
+
+test("an unsent draft keeps its destination and waits for a missing choice", async () => {
+  const fake = fakePhone();
+  const form = new NewSession();
+  Object.assign(form, { machine: LAB, project: "/two", agent: "other", text: "Check here" });
+  const restored = new NewSession();
+  restored.restore(JSON.parse(JSON.stringify(form.saved())));
+  restored.open({ machines: [machine(STUDIO, "Studio")], sessions: [], inAccount: true, relay: { state: "connected" } }, STUDIO);
+  expect(restored.machine).toBe(LAB);
+  fake.answerCall("phone_projects", () => [{ value: "/one", agents: [{ value: "codex" }] }]);
+  await restored.load(fake.phone, [], null);
+  expect(restored.selected).toBeUndefined();
+  expect(restored.canStart).toBe(false);
+  fake.answerCall("phone_projects", () => [{ value: "/two", agents: [{ value: "codex" }] }]);
+  await restored.load(fake.phone, [], null);
+  expect(restored.selected?.value).toBe("/two");
+  expect(restored.canStart).toBe(false);
+  expect(restored.saved()).toEqual(form.saved());
+  await restored.start(fake.phone, async () => {});
+  expect(fake.calls.every(call => call.method === "phone_projects")).toBe(true);
 });

@@ -22,7 +22,7 @@ vi.mock("$lib/core", () => ({
       startedListener = listener;
       return () => {};
     },
-    remoteRunning: async (host: string) => {
+    remoteRunning: async (host: string | null) => {
       calls.push(`running ${host}`);
       return running;
     },
@@ -196,6 +196,29 @@ describe("another computer's starts", () => {
 });
 
 describe("following clients during restore", () => {
+  it("recovers a local phone start during restore exactly once by token", async () => {
+    resetClients(me, false);
+    open.clear();
+    open.add("/local");
+    let restored!: () => void;
+    const ready = new Promise<void>(resolve => { restored = resolve; });
+    const following = followClients(ready);
+    const entry = started({ id: "int-7", sessionId: null }, { project: "/local", phoneStart: true });
+    running.push(entry);
+    expect(rows).toHaveLength(0);
+    restored();
+    const stop = await following;
+    try {
+      flushSync();
+      await vi.waitFor(() => expect(calls).toContain("reattach k0 int-7"));
+      expect(calls).toContain("running null");
+      startedListener(entry);
+      expect(rows).toMatchObject([{ project: "/local", token: "tok-1", unread: true }]);
+    } finally {
+      stop();
+    }
+  });
+
   it("follows ready machines while one is asleep and waits for each machine's own rows", async () => {
     const asleep = "chord://sleep/repo";
     open.add(asleep);

@@ -35,6 +35,8 @@ export function demoPhone(): Phone & { dispose(): void } {
       const id = String(params.id);
       if (!sessions.some(s => s.row.token === id)) {
         const created = fresh(id, String(params.text).slice(0, 60), 0, "", 0, []);
+        if (params.agent !== "claude-code") throw new Error("Choose an available agent.");
+        created.row.harness = params.agent;
         created.row.project = created.row.projectName = String(params.project);
         created.history.items = [];
         sessions.unshift(created);

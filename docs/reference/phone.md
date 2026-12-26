@@ -26,27 +26,35 @@ window also offers projects named by the sessions it holds or has
 saved, even after a restart with no desktop connected. The folder
 must still exist. Chats stay off the list.
 
-**Agent** offers installed conversation agents whose sign-in the
-computer can confirm for that project. The last one used there is
-selected when available. A single choice is already set.
+**Agent** offers installed conversation agents for that project. The
+computer leaves out agents it knows are signed out. When it cannot check
+sign-in, the phone says so and lets you choose the agent. The last one
+used there is selected when available. A single choice is already set.
 
 Write a message and tap **Start on** followed by the computer's name.
 The conversation opens with the message sent. A desktop window adds
 the row and keeps its selection. A server can run the session without a
 window. A refusal leaves the words in place and says why.
 
-The phone keeps the words with its sealed composer drafts. Before
-sending, it saves the start id and the chosen computer, project and
-agent with the message. A failed save stops the request. After a lost
-reply or an app restart, tap **+** to return to the draft. Retrying
-the same start uses its saved id. Signing out clears it.
+The phone keeps the message, computer, project and agent together in
+its sealed drafts. Tap **+** to return to the draft, even after an app
+restart. When a choice is no longer available, the phone says so and
+waits for you to choose again. Signing out clears the draft.
+
+Before sending, the phone saves a start id with the draft. A failed
+save stops the request. After a lost reply the phone warns that the
+session may already be running. Retrying unchanged uses the saved id.
+Changing the message or a choice starts a separate session.
 
 The phone asks for choices with `phone_projects`. It sends `phone_start`
 over the live connection with a fresh id, project, agent and text.
 The computer checks the paired device, listed project, agent, sign-in and
-folder trust. A trust question or a missing sign-in must be settled on
+folder trust. Settle a trust question or a known missing sign-in on
 the computer first. The computer supplies the account, model, permission
-mode and effort. The phone cannot name another working folder, change
+mode, effort and compaction setting. A desktop window shares the last
+Codex profile picked for the project. The computer uses it when the
+account still has it, leaving the model and effort to the profile.
+The phone cannot name another working folder, change
 the launch settings or attach pictures to the first message.
 
 Before launching the agent the computer records the phone, start id,

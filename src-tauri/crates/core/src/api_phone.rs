@@ -9,7 +9,13 @@ use std::sync::Mutex;
 #[derive(Default)]
 pub(super) struct Starts {
     daemon: bool,
-    picked: Mutex<HashMap<String, Option<String>>>,
+    picks: Mutex<Picks>,
+}
+
+#[derive(Default)]
+struct Picks {
+    accounts: HashMap<String, Option<String>>,
+    profiles: HashMap<String, HashMap<String, String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -27,28 +33,45 @@ fn device() -> Result<String, String> {
         .ok_or_else(|| "Only a paired phone can start a session here.".into())
 }
 
-fn available(harness: &dyn crate::adapter::Harness, home: &Path, dirs: &account::Dirs) -> bool {
+enum Availability {
+    Missing,
+    SignedOut,
+    Offered { unverified: bool },
+}
+
+fn availability(
+    harness: &dyn crate::adapter::Harness,
+    home: &Path,
+    dirs: &account::Dirs,
+) -> Availability {
     if harness.integrated().is_none() {
-        return false;
+        return Availability::Missing;
     }
     let mut vars = crate::env::environment().vars.clone();
     let description = harness.describe();
     if let Some(dir) = description.account_dir(dirs.of(harness.id())) {
         let path = account::expand(home, dir);
         if !path.is_dir() {
-            return false;
+            return Availability::Missing;
         }
         vars.insert(
             description.dir_var.to_string(),
             path.to_string_lossy().into_owned(),
         );
     }
-    harness.detect(&vars).is_some()
-        && harness.signed_in(&crate::adapter::AccountCtx {
-            home,
-            vars: &vars,
-            keychain: &crate::setup::keychain_holds,
-        }) == Some(true)
+    if harness.detect(&vars).is_none() {
+        return Availability::Missing;
+    }
+    match harness.signed_in(&crate::adapter::AccountCtx {
+        home,
+        vars: &vars,
+        keychain: &crate::setup::keychain_holds,
+    }) {
+        Some(false) => Availability::SignedOut,
+        signed_in => Availability::Offered {
+            unverified: signed_in.is_none(),
+        },
+    }
 }
 
 impl Starts {
@@ -119,6 +142,11 @@ impl Receipts {
         Ok(Some(json!({"token":entry.token})))
     }
 
+    fn release(&mut self) {
+        self.entries.pop();
+        let _ = self.save();
+    }
+
     fn reserve(&mut self, entry: Receipt) -> Result<(), String> {
         if self.entries.len() >= LIMIT {
             return Err("The computer's phone start record is full. Try again later.".into());
@@ -129,9 +157,13 @@ impl Receipts {
 }
 
 impl Core {
-    /// Last account choices known only to the window.
-    pub fn phone_accounts(&self, picked: HashMap<String, Option<String>>) {
-        *self.phone_starts.picked.lock().expect("picked accounts") = picked;
+    /// Last account and profile choices known only to the window.
+    pub fn phone_picks(
+        &self,
+        accounts: HashMap<String, Option<String>>,
+        profiles: HashMap<String, HashMap<String, String>>,
+    ) {
+        *self.phone_starts.picks.lock().expect("project picks") = Picks { accounts, profiles };
     }
 
     fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
@@ -177,11 +209,16 @@ impl Core {
         project: &str,
     ) -> Result<(Option<String>, account::Dirs), String> {
         let accounts = &settings.accounts;
-        let picked = self.phone_starts.picked.lock().expect("picked accounts");
+        let picked = self.phone_starts.picks.lock().expect("project picks");
         let name = accounts
             .overrides
             .get(project)
-            .or_else(|| picked.get(project))
+            .or_else(|| {
+                picked.accounts.get(project).filter(|pick| {
+                    pick.as_ref()
+                        .is_none_or(|name| accounts.list.contains_key(name))
+                })
+            })
             .unwrap_or(&accounts.everywhere);
         let dirs = match name {
             Some(name) => accounts
@@ -205,17 +242,24 @@ impl Core {
         for folder in self.phone_folders()? {
             let path = folder.to_string_lossy();
             let (name, dirs) = self.phone_account(&settings, &path)?;
-            let agents = by_account.entry(name).or_insert_with(|| {
-                registry
-                    .adapters()
-                    .filter(|h| available(*h, home, &dirs))
-                    .map(|h| json!({"value":h.id(),"name":h.describe().product}))
-                    .collect::<Vec<_>>()
+            let (agents, signed_out) = by_account.entry(name).or_insert_with(|| {
+                let mut agents = Vec::new();
+                let mut signed_out = false;
+                for h in registry.adapters() {
+                    match availability(h, home, &dirs) {
+                        Availability::Missing => (),
+                        Availability::SignedOut => signed_out = true,
+                        Availability::Offered { unverified } => agents.push(json!({
+                            "value":h.id(),"name":h.describe().product,"unverified":unverified
+                        })),
+                    }
+                }
+                (agents, signed_out)
             });
             projects.push(json!({
                 "value": path,
                 "name": folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy(),
-                "agents": agents
+                "agents": agents, "signedOut": signed_out
             }));
         }
         Ok(json!(projects))
@@ -245,20 +289,52 @@ impl Core {
         let settings = self.phone_defaults()?;
         let (name, dirs) = self.phone_account(&settings, &project)?;
         let registry = self.registry.snapshot();
-        let harness = registry
-            .adapter_for(&agent)
-            .filter(|h| self.home().is_some_and(|home| available(*h, home, &dirs)))
-            .ok_or("Install the agent and sign in on this computer first.")?;
+        let missing = "Install the agent on this computer first.";
+        let harness = registry.adapter_for(&agent).ok_or(missing)?;
+        match availability(harness, self.home().ok_or("No home directory.")?, &dirs) {
+            Availability::Missing => return Err(missing.into()),
+            Availability::SignedOut => {
+                return Err("Sign in to this agent on this computer first.".into())
+            }
+            Availability::Offered { .. } => (),
+        }
         let config = dirs.of(&agent).map(str::to_owned);
         if self.integrated_trust_status(&agent, &folder, config.as_deref())?["trusted"] != true {
             return Err("Review folder trust on this computer first.".into());
         }
-        let chosen = settings
+        let mut chosen = settings
             .last_chosen
             .get(&agent)
             .cloned()
             .unwrap_or_default();
         let description = harness.describe();
+        let compact_at = match settings.own_compact_at {
+            Some(crate::settings::CompactAt::Tokens(n)) if description.caps.compacts_at_figure => {
+                Some(n)
+            }
+            _ => None,
+        };
+        let picked = self
+            .phone_starts
+            .picks
+            .lock()
+            .expect("project picks")
+            .profiles
+            .get(&project)
+            .and_then(|p| p.get(&agent))
+            .cloned();
+        let profile = picked.filter(|name| {
+            description.caps.has_profiles
+                && self
+                    .harness_profiles(&agent, config.as_deref())
+                    .iter()
+                    .any(|p| p.name == *name)
+        });
+        if profile.is_some() {
+            chosen.model = None;
+            chosen.effort = None;
+            chosen.agent_settings.clear();
+        }
         let policy = description
             .conversation_policies
             .as_ref()
@@ -298,11 +374,11 @@ impl Core {
                 mode,
                 chosen.effort.as_deref(),
                 config.as_deref(),
-                None,
+                profile.as_deref(),
                 None,
                 false,
                 false,
-                None,
+                compact_at,
                 None,
                 None,
                 None,
@@ -322,12 +398,11 @@ impl Core {
                 chosen.agent_settings,
                 policy,
             )
-            .inspect_err(|_| {
-                receipts.entries.pop();
-                let _ = receipts.save();
-            })?;
+            .inspect_err(|_| receipts.release())?;
         if let Err(error) = self.integrated_send(&started.id, &id, &text, &[], &[]) {
-            let _ = self.integrated_stop(&started.id);
+            if self.integrated_stop(&started.id).is_ok() {
+                receipts.release();
+            }
             return Err(error);
         }
         let by = caller::current()

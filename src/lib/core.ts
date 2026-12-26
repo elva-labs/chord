@@ -386,7 +386,7 @@ const tauriCore: Core = {
   pluginUpdate: (id) => invoke<PluginSource>("plugin_update", { id }),
   pluginEnable: (id, name, on) =>
     invoke<PluginSource>("plugin_enable", { id, name, on }),
-  pluginProjects: (paths, picked) => invoke<void>("plugin_projects", { paths, picked }),
+  pluginProjects: (paths, picked, profiles) => invoke<void>("plugin_projects", { paths, picked, profiles }),
   async onPluginState(handler) {
     return listen<PluginStateEvent>("plugin_state", (event) =>
       handler(event.payload),

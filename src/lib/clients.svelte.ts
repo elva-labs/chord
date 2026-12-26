@@ -137,7 +137,7 @@ let machineReady = (_host: string | null) => true;
 
 /** Asks a machine what runs there and takes up what another computer
     started in the projects open here. */
-export async function adoptFrom(host: string) {
+export async function adoptFrom(host: string | null) {
   if (!following || !machineReady(host)) return;
   const running = await core()
     .remoteRunning(host)
@@ -182,7 +182,7 @@ export async function followClients(
     $effect(() => {
       for (const project of workspace.open) {
         const host = hostOf(project.path);
-        if (host === null || asked.has(project.path) ||
+        if (asked.has(project.path) ||
             !isOpen(project.path) || !machineReady(host)) continue;
         asked.add(project.path);
         void adoptFrom(host);
