@@ -130,6 +130,7 @@ pub enum Event<H: Hosts> {
     /// and a connection that gives none is replaced.
     Check,
     Poll,
+    Flush,
     /// The machine is on another network.
     Network,
     /// Say `here` under the next connection number without connecting
@@ -668,6 +669,7 @@ impl<H: Hosts> Running<H> {
     /// Serves the connection that is up until it drops or the runner stops.
     fn serve(&mut self) -> Ended {
         let mut marker = None;
+        let mut flush_queued = false;
         loop {
             let now = Instant::now();
             let deadline = self.deadline(now);
@@ -737,7 +739,20 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 Ok(Event::Host(hosting)) => self.set_hosting(hosting),
-                Ok(Event::HostLine(session, line)) => self.host_line(session, &line, now),
+                Ok(Event::HostLine(session, line)) => {
+                    let waiting = self.host.waiting(now);
+                    self.host_line(session, &line, now);
+                    // Encoding a large answer can span the next send slot.
+                    // Give requests already received a chance to move a
+                    // missing frame ahead of the backlog before spending it.
+                    if !flush_queued
+                        && send_slot_opened(&mut self.pace, waiting, now, Instant::now())
+                    {
+                        let _ = self.events.send(Event::Flush);
+                        flush_queued = true;
+                    }
+                }
+                Ok(Event::Flush) => flush_queued = false,
                 Ok(Event::HostGone(session)) => self.host_gone(session, now),
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::Withhold(withhold)) => {
@@ -891,7 +906,9 @@ impl<H: Hosts> Running<H> {
                     self.poll(now);
                 }
             }
-            self.flush(Instant::now());
+            if !flush_queued {
+                self.flush(Instant::now());
+            }
         }
     }
 
@@ -2033,6 +2050,16 @@ fn enqueue(outbox: &mut VecDeque<(Id, Vec<u8>)>, peer: Id, frame: Vec<u8>) -> bo
     let index = outbox.iter().take_while(|(_, f)| control(f)).count();
     outbox.insert(index, (peer, frame));
     true
+}
+
+fn send_slot_opened(
+    pace: &mut Turns,
+    waiting: Option<usize>,
+    start: Instant,
+    end: Instant,
+) -> bool {
+    pace.due(start, None, waiting)
+        .is_some_and(|due| start < due && due <= end)
 }
 
 fn control(frame: &[u8]) -> bool {
