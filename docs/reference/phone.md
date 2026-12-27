@@ -428,8 +428,11 @@ A peer on a new connection still has to demonstrate possession of its
 retained sessions.
 
 A metered flag change under one network handle checks the broker without
-renewing. A new handle, or online after offline, renews once. Repeated
-reports neither renew nor add journal entries. A local VPN can conceal
+renewing. A new handle, or online after offline, renews on the current
+broker and checks the relay address in the background. The phone moves
+again only when the address changes and disconnects when the account
+no longer allows the relay. Repeated reports neither renew nor add
+journal entries. A local VPN can conceal
 underlying moves, so socket failure and foreground checks remain necessary.
 
 | Loss or lifecycle event | Detection limit | Visible result |
@@ -450,7 +453,12 @@ minutes. Subscribed session activity continues to arrive. No periodic
 application session ping is added for background retention. Android may
 suspend the app earlier; three minutes is a retention limit, not a wake lock.
 
-Sessions continue across a successful renewal. The phone ignores presence
+Before scheduled renewal the phone
+[checks the relay address](../remote.md#when-the-connection-goes-away)
+and moves to the new broker when it changes. When the lookup fails, the
+phone renews on its current broker. Sessions continue across a renewal on
+the same broker. A move ends the sessions and marks computers offline
+until the phone hears them on the new broker. The phone ignores presence
 and disconnect messages from connections older than the latest verified
 one for that computer. A failed network switch closes the old connection
 and starts connecting again. A failed scheduled token renewal keeps the

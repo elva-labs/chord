@@ -26,6 +26,7 @@ pub mod answering;
 pub mod bridge;
 pub mod follow;
 mod hosts;
+pub mod lookup;
 mod peers;
 mod run;
 

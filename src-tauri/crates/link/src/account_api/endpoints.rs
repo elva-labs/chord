@@ -144,7 +144,9 @@ impl ApiClient<'_> {
     /// `GET /v1/relay`: where and how this device connects to the relay,
     /// and whether it may.
     pub fn relay(&self) -> Result<RelayConfig, Error> {
-        self.call(Call::get("relay".into()))
+        let mut call = Call::get("relay".into());
+        call.timeout = std::time::Duration::from_secs(5);
+        self.asking_once().call(call)
     }
 }
 

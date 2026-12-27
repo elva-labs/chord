@@ -504,7 +504,7 @@ impl<'a> ApiClient<'a> {
             headers,
             body: call.body.clone(),
             limit: call.limit,
-            timeout: CALL_TIMEOUT,
+            timeout: call.timeout,
         }
     }
 }
@@ -574,6 +574,7 @@ fn refusal(response: &Response) -> Error {
 
 /// One call to the API, before its token is added.
 struct Call {
+    timeout: Duration,
     method: Method,
     /// The path after `/v1/`.
     path: String,
@@ -591,6 +592,7 @@ impl Call {
     fn get(path: String) -> Self {
         Call {
             method: Method::Get,
+            timeout: CALL_TIMEOUT,
             path,
             query: Vec::new(),
             body: None,
