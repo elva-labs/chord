@@ -3961,8 +3961,12 @@ breaking ties, so importing older notes leaves newer ones visible.
 Closing an item on either machine keeps it closed. An open item missing
 from the other machine stays open. A move can finish without notes.
 The arrival line says when they could not be read, sent or saved, and
-when they did not fit. Switching notes off suppresses the warning.
-With an older Chord the session moves without the notes.
+when they did not fit. When queued messages leave too little room for
+the notes stream reference in the session record, Chord sends a size
+warning in its place. When even the warning does not fit, the session
+moves without notes and the arrival line says nothing about them.
+Switching notes off suppresses the warning. With an older Chord the
+session moves without the notes.
 
 The source checks the home when the move starts and again when the
 session is ready to stop. While waiting it retries lost replies under

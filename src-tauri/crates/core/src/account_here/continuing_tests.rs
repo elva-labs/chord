@@ -4420,9 +4420,7 @@ fn a_quarantined_parent_cannot_supply_a_move() {
     ));
 }
 
-#[test]
-fn the_size_warning_fits_when_the_queue_leaves_no_room_for_notes() {
-    use crate::account_sync::moving::{Claim, MoveNotes};
+fn offer_with_notes() -> Transfer {
     let two = Two::new("full-queue");
     two.local_conversation();
     let source = two.source();
@@ -4435,7 +4433,30 @@ fn the_size_warning_fits_when_the_queue_leaves_no_room_for_notes() {
     let ContinueOutcome::Continued(got) = two.take_here(Some(&req.claim)) else {
         panic!()
     };
-    let mut ticket = got.transfer.unwrap();
+    got.transfer.unwrap()
+}
+
+#[test]
+fn the_size_warning_keeps_full_field_names_for_other_account_readers() {
+    let mut ticket = offer_with_notes();
+    crate::account_here::holding::offer_session(&mut ticket, |offer| {
+        let record = json!({"transfer": offer});
+        let details = &record["transfer"]["details"];
+        if details["notes"].is_object() {
+            return Err(crate::account_sync::Error::TooLarge("session"));
+        }
+        assert_eq!(details["notes"], "TooLarge");
+        for name in ["identity", "conversation", "harness"] {
+            assert!(details.get(name).is_some(), "missing {name}");
+        }
+        Ok(Claim::Claimed)
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_move_goes_through_when_even_the_size_warning_does_not_fit() {
+    let mut ticket = offer_with_notes();
     let mut bare = ticket.clone();
     bare.details.as_mut().unwrap().notes = None;
     let limit = serde_json::to_vec(&bare).unwrap().len();
@@ -4448,7 +4469,7 @@ fn the_size_warning_fits_when_the_queue_leaves_no_room_for_notes() {
         Ok(Claim::Claimed)
     })
     .unwrap();
-    assert_eq!(ticket.details.unwrap().notes, Some(MoveNotes::TooLarge));
+    assert_eq!(ticket, bare);
 }
 
 #[test]

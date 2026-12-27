@@ -161,8 +161,9 @@ support it and have notes on. A conversation waiting for its briefing
 moves with the earlier conversation it needs when available. Otherwise
 the newest stored conversation moves. When both machines edited the
 brief independently, the older brief becomes a note. The arrival line
-says when command history stayed behind, notes could not move or notes
-did not fit. Without a stored conversation the session stays where it is.
+says when command history stayed behind. It reports missing notes when
+the session record has room for the warning. Without a stored
+conversation the session stays where it is.
 
 Chord asks about a missing account before cloning
 when it can check the account in advance. When known, the question and

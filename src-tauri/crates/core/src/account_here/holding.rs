@@ -528,12 +528,19 @@ pub(super) fn offer_session(
     ticket: &mut Transfer,
     offer: impl Fn(&Transfer) -> Result<Claim, crate::account_sync::Error>,
 ) -> Result<Claim, crate::account_sync::Error> {
-    let claim = offer(ticket);
-    if matches!(claim, Err(crate::account_sync::Error::TooLarge(_))) {
-        if let Some(details) = ticket.details.as_mut().filter(|d| d.notes.is_some()) {
-            details.notes = Some(crate::account_sync::moving::MoveNotes::TooLarge);
-            return offer(ticket);
-        }
+    use crate::account_sync::moving::MoveNotes;
+
+    let mut claim = offer(ticket);
+    while matches!(claim, Err(crate::account_sync::Error::TooLarge(_))) {
+        let Some(details) = ticket.details.as_mut() else {
+            break;
+        };
+        details.notes = match details.notes {
+            None => break,
+            Some(MoveNotes::TooLarge) => None,
+            Some(_) => Some(MoveNotes::TooLarge),
+        };
+        claim = offer(ticket);
     }
     claim
 }
