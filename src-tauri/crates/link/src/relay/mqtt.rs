@@ -537,6 +537,29 @@ impl Connection {
         result
     }
 
+    /// Queue a graceful disconnect behind the closes. The old driver
+    /// drains independently for up to a second once it sees the barrier.
+    /// Dropping the join handle lets the new broker serve immediately.
+    pub fn leave_broker(mut self) {
+        self.waiting.stop();
+        if self
+            .client
+            .try_disconnect_with_properties_timeout(
+                DisconnectReasonCode::DisconnectWithWillMessage,
+                DisconnectProperties {
+                    session_expiry_interval: None,
+                    reason_string: None,
+                    user_properties: Vec::new(),
+                    server_reference: None,
+                },
+                Duration::from_secs(1),
+            )
+            .is_ok()
+        {
+            self.driver.take();
+        }
+    }
+
     /// Disconnects on purpose, asking the broker to publish the will, so
     /// that the other devices learn at once that this one went away.
     pub fn disconnect(mut self) {

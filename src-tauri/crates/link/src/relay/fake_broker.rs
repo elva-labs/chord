@@ -125,6 +125,7 @@ impl Quota {
 
 #[derive(Default)]
 struct State {
+    down: bool,
     limited: HashMap<String, Arc<Mutex<Traffic>>>,
     tokens: HashMap<String, (String, Id)>,
     clients: HashMap<String, Client>,
@@ -351,6 +352,28 @@ impl Broker {
         let _ = client.out.send(Out::Close);
     }
 
+    /// Lose the sockets without sending an MQTT reason.
+    pub fn crash(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.down = true;
+        for client in state.clients.values() {
+            let _ = client.out.send(Out::Close);
+        }
+    }
+
+    pub fn drop_socket(&self, device: Id) {
+        let state = self.state.lock().unwrap();
+        let _ = state.clients[&device.to_string()].out.send(Out::Close);
+    }
+
+    pub fn connected_now(&self, device: Id) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .clients
+            .contains_key(&device.to_string())
+    }
+
     pub fn next_connected(&self) -> Connected {
         self.connected.recv_timeout(PATIENCE).expect("a CONNECT")
     }
@@ -551,6 +574,9 @@ fn serve(
                         will: will.clone(),
                     });
                     let mut state = state.lock().unwrap();
+                    if state.down {
+                        return;
+                    }
                     let allowed = state
                         .tokens
                         .get(&connect.client_id)

@@ -1413,6 +1413,7 @@ fn the_relay_endpoint_reads_the_relay_config() {
     let sent = fake.last();
     assert_eq!(sent.method, Method::Get);
     assert_eq!(sent.path(), "/v1/relay");
+    assert_eq!(sent.timeout, std::time::Duration::from_secs(5));
 
     server.state().devices.clear();
     assert_eq!(api.relay().unwrap_err(), Error::DeviceRequired);

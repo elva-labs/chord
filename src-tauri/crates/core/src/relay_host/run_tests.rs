@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use super::bridge::{incoming_line, outgoing};
-use super::test_support::{account, ask, id, listed, machine, opening, removal, Machine, UNIX};
+use super::test_support::{
+    account, ask, id, listed, machine, opening, removal, Address, Machine, UNIX,
+};
 use super::{Handle, HostAccount, Identity, Runner, Status, Token, Unready};
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::relay::{sign_here, Here, ProtocolRange};
@@ -46,7 +48,10 @@ struct FakeAccount {
     /// The ASPKs the account had, the first first: the last is the one
     /// trusted, and each leads to the next by a rotation statement.
     aspks: Mutex<Vec<SigningPublicKey>>,
-    port: u16,
+    state: Mutex<RelayState>,
+    address: Address,
+    /// Switch the next lookup after this attempt has read the old address.
+    switch_during_setup: Mutex<Option<(u16, bool)>>,
     devices: DeviceList,
     removals: Vec<RemovalStatement>,
     /// Sent to when something may wait in the mailbox.
@@ -84,9 +89,9 @@ impl HostAccount for FakeAccount {
 
     fn relay(&self) -> Result<RelayConfig, Unready> {
         Ok(RelayConfig {
-            state: RelayState::On,
+            state: *self.state.lock().unwrap(),
             host: "127.0.0.1".into(),
-            port: self.port,
+            port: self.address.read()?,
             websocket_path: "/mqtt".into(),
             authorizer: None,
             topic_prefix: TOPIC_PREFIX.into(),
@@ -98,6 +103,12 @@ impl HostAccount for FakeAccount {
     }
 
     fn devices(&self) -> Result<DeviceList, Unready> {
+        if let Some((port, fail)) = self.switch_during_setup.lock().unwrap().take() {
+            self.address.set(Some(port));
+            if fail {
+                return Err(Unready::Failed("device list unavailable".into()));
+            }
+        }
         Ok(self.devices.clone())
     }
 
@@ -125,6 +136,7 @@ impl HostAccount for FakeAccount {
 /// A runner hosting a daemon over the broker, and a device of the account
 /// connected to the broker as a client.
 struct Hosting {
+    fake: Arc<FakeAccount>,
     _broker: Broker,
     _scratch: Scratch,
     host: Machine,
@@ -215,13 +227,16 @@ fn hosting_reading(
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
         aspks: Mutex::new(vec![ask.public()]),
-        port: broker.port,
+        switch_during_setup: Mutex::default(),
+        state: Mutex::new(RelayState::On),
+        address: Address::new(broker.port),
         devices: listed(&[&host, &client, &remover]),
         removals,
         mail: tells,
     };
+    let fake = Arc::new(fake);
     let handle = Runner {
-        account: Arc::new(fake),
+        account: fake.clone(),
         served: Arc::clone(&served),
         status: Arc::clone(&status),
         removals: super::removals_path(&scratch),
@@ -232,6 +247,7 @@ fn hosting_reading(
     .start();
 
     let hosting = Hosting {
+        fake,
         _broker: broker,
         _scratch: scratch,
         host,
@@ -882,7 +898,9 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
         aspks: Mutex::new(vec![ask(1).public()]),
-        port: 0,
+        switch_during_setup: Mutex::default(),
+        state: Mutex::new(RelayState::On),
+        address: Address::new(0),
         devices,
         removals,
         mail: mpsc::channel().0,
@@ -1240,4 +1258,213 @@ fn disconnected_daemon_holds_output_until_the_repair_queue_overflows() {
     assert_eq!(hosting.status.json()["attached"], json!([]));
     stop(handle);
     hosting.connection.disconnect();
+}
+
+#[test]
+fn relay_address_after_broker_loss() {
+    move_host(false);
+}
+
+#[test]
+fn relay_address_after_failed_setup() {
+    retry_stale_address(true);
+}
+
+#[test]
+fn relay_address_after_failed_connect() {
+    retry_stale_address(false);
+}
+
+fn retry_stale_address(fail_setup: bool) {
+    let (hosting, handle) = hosting(false);
+    let next = Broker::start(false);
+    next.allow(account(), hosting.host.id, HOST_TOKEN);
+    *hosting.fake.switch_during_setup.lock().unwrap() = Some((next.port, fail_setup));
+    hosting._broker.crash();
+    assert_eq!(next.next_connected().client_id, hosting.host.id.to_string());
+    next.next_published();
+    assert_eq!(hosting.fake.address.calls(), 3);
+    handle.stop();
+}
+
+#[test]
+fn relay_address_at_host_renewal() {
+    move_host(true);
+}
+
+fn move_host(renew: bool) {
+    let (hosting, handle) = hosting(false);
+    let next = Broker::start(false);
+    next.allow(account(), hosting.host.id, HOST_TOKEN);
+    hosting.fake.address.set(Some(next.port));
+    if renew {
+        handle.renew();
+    } else {
+        hosting._broker.crash();
+    }
+    assert_eq!(next.next_connected().client_id, hosting.host.id.to_string());
+    next.next_published();
+    until("old broker released", || {
+        !hosting._broker.connected_now(hosting.host.id)
+    });
+    assert_eq!(hosting.fake.address.calls(), 2);
+    handle.stop();
+}
+
+#[test]
+fn relay_address_survives_lookup_failure_during_renewal() {
+    lookup_fails(true);
+}
+
+#[test]
+fn relay_address_survives_lookup_failure_during_reconnect() {
+    lookup_fails(false);
+}
+
+fn lookup_fails(renew: bool) {
+    let (hosting, handle) = hosting(false);
+    let broker = &hosting._broker;
+    broker.next_connected();
+    broker.next_connected();
+    hosting.fake.address.set(None);
+    if renew {
+        handle.renew();
+    } else {
+        broker.drop_socket(hosting.host.id);
+    }
+    assert_eq!(
+        broker.next_connected().client_id,
+        hosting.host.id.to_string()
+    );
+    hosting.next_frame(|_, header| header.kind == FrameKind::Here);
+    assert_eq!(hosting.fake.address.calls(), 2);
+    handle.stop();
+}
+
+#[test]
+fn relay_address_reads_in_a_steady_hour() {
+    use crate::relay::connect::TokenLife;
+    let host = machine(0x40, &ask(1));
+    let api = reading(&host, listed(&[&host]), vec![]);
+    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let mut now = Instant::now();
+    let end = now + Duration::from_secs(3600);
+    while now < end {
+        lookup.read(host.id, || now, &api, None, || 0).unwrap();
+        let token = api.token(None).unwrap();
+        now = TokenLife::new(now, token.iat, token.exp).renew_at();
+    }
+    assert_eq!(api.address.calls(), 2);
+}
+
+#[test]
+fn relay_address_reads_in_an_hour_of_outage() {
+    use crate::relay::connect::Backoff;
+    for (jitter, expected) in [(0, 17), (u32::MAX, 29)] {
+        let host = machine(0x40, &ask(1));
+        let api = reading(&host, listed(&[&host]), vec![]);
+        let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+        let mut now = Instant::now();
+        let end = now + Duration::from_secs(3600);
+        let mut broker = Backoff::default();
+        api.address.set(Some(443));
+        lookup.read(host.id, || now, &api, None, || jitter).unwrap();
+        api.address.set(None);
+        while now < end {
+            let config = lookup.read(host.id, || now, &api, None, || jitter).unwrap();
+            assert_eq!(config.port, 443);
+            now += broker.wait(jitter);
+        }
+        let calls = api.address.calls() - 1;
+        assert_eq!(calls, expected);
+        api.address.set(Some(8443));
+        let config = lookup
+            .read(
+                host.id,
+                || end + Duration::from_secs(300),
+                &api,
+                None,
+                || jitter,
+            )
+            .unwrap();
+        assert_eq!(config.port, 8443);
+    }
+}
+
+#[test]
+fn relay_address_host_renewal_honors_disabled_states() {
+    for (state, reason) in [
+        (RelayState::Off, "not on"),
+        (RelayState::Blocked, "cut off"),
+        (RelayState::UpgradeRequired, "needs Chord"),
+    ] {
+        let (hosting, handle) = hosting(false);
+        *hosting.fake.state.lock().unwrap() = state;
+        handle.renew();
+        until("relay disabled", || hosting.status.json()["state"] == "off");
+        assert!(hosting.status.json()["detail"]
+            .as_str()
+            .unwrap()
+            .contains(reason));
+        until("host disconnected", || {
+            !hosting._broker.connected_now(hosting.host.id)
+        });
+        handle.stop();
+    }
+}
+
+#[test]
+fn relay_address_without_a_fallback_reads_on_every_attempt() {
+    let host = machine(0x40, &ask(1));
+    let api = reading(&host, listed(&[&host]), vec![]);
+    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let now = Instant::now();
+    api.address.set(None);
+    for _ in 0..10 {
+        assert!(lookup.read(host.id, || now, &api, None, || 0).is_err());
+    }
+    api.address.set(Some(443));
+    assert_eq!(
+        lookup.read(host.id, || now, &api, None, || 0).unwrap().port,
+        443
+    );
+    assert_eq!(api.address.calls(), 11);
+}
+
+#[test]
+fn relay_address_delay_starts_when_a_slow_read_finishes() {
+    let host = machine(0x40, &ask(1));
+    let api = reading(&host, listed(&[&host]), vec![]);
+    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let start = Instant::now();
+    let finish = start + Duration::from_secs(8);
+    lookup.read(host.id, || start, &api, None, || 0).unwrap();
+    api.address.set(None);
+    lookup
+        .read(
+            host.id,
+            || {
+                if api.address.calls() == 1 {
+                    start
+                } else {
+                    finish
+                }
+            },
+            &api,
+            None,
+            || 0,
+        )
+        .unwrap();
+    lookup.read(host.id, || finish, &api, None, || 0).unwrap();
+    assert_eq!(api.address.calls(), 2);
+    lookup
+        .read(
+            host.id,
+            || finish + Duration::from_secs(5),
+            &api,
+            None,
+            || 0,
+        )
+        .unwrap();
+    assert_eq!(api.address.calls(), 3);
 }

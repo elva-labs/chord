@@ -179,6 +179,10 @@ impl Hosts for Desktop {
         self.with_host(|host| host.close_all(reason, now))
     }
 
+    fn leave_broker(&mut self, now: Instant) -> Vec<Out> {
+        self.with_host(|host| host.leave_broker(now))
+    }
+
     fn let_go(&mut self) {
         if let Some(hosting) = &mut self.hosting {
             hosting.link.clear();
