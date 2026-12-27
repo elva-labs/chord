@@ -21,10 +21,15 @@ use std::time::{Duration, Instant};
 use crate::integrated::kill_tree;
 
 /// The longest line read. A longer one is passed over without being held.
-#[cfg(not(test))]
-const LINE_KEEP: usize = 32 * 1024 * 1024;
-#[cfg(test)]
-const LINE_KEEP: usize = 64 * 1024;
+fn line_keep() -> usize {
+    // Fixture processes can exercise overflow with small samples. Live
+    // harnesses need room for the same model catalogs the app reads.
+    #[cfg(test)]
+    if !crate::scratch::runs_the_users_own() {
+        return 64 * 1024;
+    }
+    32 * 1024 * 1024
+}
 /// How much of the start of a line too long to read is kept, to tell
 /// which request it answers.
 const HEAD_KEEP: usize = 64;
@@ -74,14 +79,14 @@ impl ShortLived {
         deadline: Instant,
         answered: fn(&[u8]) -> Option<i64>,
     ) -> Result<Self, String> {
-        Self::spawn(command, deadline, answered, false, None, LINE_KEEP)
+        Self::spawn(command, deadline, answered, false, None, line_keep())
     }
 
     /// As [`ShortLived::start`], with the lines of its errors read as well,
     /// among those of its output, for a process that says only there what
     /// keeps it from answering.
     pub(crate) fn start_with_errors(command: Command, deadline: Instant) -> Result<Self, String> {
-        Self::spawn(command, deadline, |_| None, true, None, LINE_KEEP)
+        Self::spawn(command, deadline, |_| None, true, None, line_keep())
     }
 
     /// One-shot reviews consume each stream to EOF, including an unterminated
@@ -92,7 +97,14 @@ impl ShortLived {
         errors: bool,
         limit: usize,
     ) -> Result<Self, String> {
-        Self::spawn(command, deadline, |_| None, errors, Some(limit), LINE_KEEP)
+        Self::spawn(
+            command,
+            deadline,
+            |_| None,
+            errors,
+            Some(limit),
+            line_keep(),
+        )
     }
 
     fn spawn(
@@ -466,7 +478,7 @@ mod tests {
     fn oversized_review_streams_are_drained_and_rejected() {
         let mut input = std::io::Cursor::new(vec![b'x'; 128 * 1024]);
         let (send, recv) = mpsc::channel();
-        read_lines(&mut input, &send, |_| None, Some(1024), LINE_KEEP);
+        read_lines(&mut input, &send, |_| None, Some(1024), line_keep());
         assert_eq!(input.position(), 128 * 1024);
         assert!(matches!(recv.try_recv(), Ok(Line::Long(None))));
         assert!(recv.try_recv().is_err());

@@ -47,7 +47,7 @@ static HOME: OnceLock<PathBuf> = OnceLock::new();
 /// Whether this run is one of the checks against the user's own agents,
 /// logins and containers, which are found in the user's home: the ignored
 /// tests, run by asking for them alone, and the login through a real sshd.
-fn runs_the_users_own() -> bool {
+pub(crate) fn runs_the_users_own() -> bool {
     std::env::args_os().any(|arg| arg == "--ignored")
         || std::env::var_os("CHORD_REAL_SSH").is_some()
 }
