@@ -389,6 +389,8 @@ pub struct ContinueProgress {
 pub struct Continued {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notes_missing: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes_too_large: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier: Option<crate::account_sync::moving::Earlier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2032,7 +2034,9 @@ impl Inner {
     /// already have been retired by the source.
     fn recover_arrival(&self, token: &str, unsure: &mut Unsure) -> Result<(), String> {
         let continued = &mut unsure.continued;
-        if continued.notes_missing && self.settings.load().settings.notes_on {
+        continued.notes_missing &= self.settings.load().settings.notes_on;
+        continued.notes_too_large &= continued.notes_missing;
+        if continued.notes_missing {
             let snapshot = continued
                 .transfer
                 .as_ref()
@@ -3233,6 +3237,10 @@ impl Run<'_> {
         let mut continued = Continued {
             earlier,
             notes_missing: notes.is_some(),
+            notes_too_large: matches!(
+                notes,
+                Some(crate::account_sync::moving::MoveNotes::TooLarge)
+            ),
             transfer: self.transfer.clone(),
             transfer_found: self.transfer.is_some() && self.transfer_found,
             token: self.token.clone(),

@@ -3934,28 +3934,42 @@ counts as a running turn.
 
 Before cloning or stopping the session, Chord checks for a stored
 conversation on the source. Chord follows missing conversations back to
-the newest stored one. It stops at an ID shared by two live sessions.
-Without a stored conversation the session stays put. When a transcript
-is missing, the arrival line says that an earlier conversation moved.
+the newest stored one. It skips the history lookup when it can move the
+current conversation directly. It stops before an earlier ID shared by
+two live sessions. Without a stored conversation the session stays put.
+When a missing transcript leads Chord to move an earlier conversation,
+the arrival line says so.
 
 While a briefing waits for the first message, the earlier conversation
-moves even when a command has created a transcript. The arrival line
-says when command history stayed behind. With notes on, Chord rebuilds
+moves even when a command has created a transcript. When no earlier
+transcript remains, Chord moves the newest one it found. The arrival
+line says when command history stayed behind. With notes on, Chord rebuilds
 the briefing from the placed conversation so it names the local
 transcript and uses the local note numbers.
 
 In either direction, when both machines support moving notes and have
 notes on, Chord sends the brief, all notes with their replacements, and
 open and closed items in a separate encrypted stream. The receiving
-machine keeps the newer brief and merges the two histories. Closing an
-item on either machine keeps it closed. An item missing from the other
-machine stays open. A move can finish without notes. The arrival line
-says when they could not be read, sent or saved. With an older Chord the
-session moves without the notes.
+machine keeps the newer brief and merges the two histories. Each brief
+is dated at least one second after the one it replaces, even across
+machines whose clocks disagree. Chord remembers which versions each
+brief replaces. When both machines changed it independently, Chord saves
+the other brief as a note. Equal dates are settled by text order.
+The restart list uses the dates of notes and items, with local numbers
+breaking ties, so importing older notes leaves newer ones visible.
+
+Closing an item on either machine keeps it closed. An open item missing
+from the other machine stays open. A move can finish without notes.
+The arrival line says when they could not be read, sent or saved, and
+when they did not fit. Switching notes off suppresses the warning.
+With an older Chord the session moves without the notes.
 
 The source checks the home when the move starts and again when the
 session is ready to stop. While waiting it retries lost replies under
-the same claim. A failed conversation or work upload ends the move.
+the same claim. During upload, five consecutive lost replies end the
+wait when the source reports failures. For older sources that can
+restart a failed upload on the next poll, five losses in total end it.
+A failed conversation or work upload ends the move.
 The line says where the session is and why the move stopped.
 Cancelling during the wait creates no session record.
 

@@ -66,6 +66,7 @@ pub struct Carrying {
 pub enum MoveNotes {
     Stream { id: String, head: String },
     Unavailable,
+    TooLarge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,9 +84,12 @@ pub struct Details {
     pub earlier: Option<Earlier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<MoveNotes>,
+    #[serde(alias = "i")]
     pub identity: crate::project::ProjectIdentity,
+    #[serde(alias = "h")]
     pub harness: String,
     pub account: Option<String>,
+    #[serde(alias = "c")]
     pub conversation: Conversation,
     pub version: Version,
     pub origin: Origin,
@@ -93,11 +97,36 @@ pub struct Details {
     pub worktree: Option<String>,
 }
 
+/// A size warning must fit even when the queue leaves exactly enough
+/// space for an offer without notes. Keep other offers byte-compatible
+/// with destinations that compare the whole record when claiming it.
+fn offer_details<S: serde::Serializer>(
+    details: &Option<Details>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if !matches!(
+        details.as_ref().and_then(|d| d.notes.as_ref()),
+        Some(MoveNotes::TooLarge)
+    ) {
+        return details.serialize(serializer);
+    }
+    let mut value = serde_json::to_value(details).map_err(serde::ser::Error::custom)?;
+    if let Value::Object(fields) = &mut value {
+        for (name, short) in [("identity", "i"), ("conversation", "c"), ("harness", "h")] {
+            if let Some(field) = fields.remove(name) {
+                fields.insert(short.into(), field);
+            }
+        }
+    }
+    value.serialize(serializer)
+}
+
 /// A single invitation to the device the source held the session for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transfer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "offer_details")]
     pub details: Option<Details>,
     pub id: String,
     /// The machine that made it. An offer stands only while that machine

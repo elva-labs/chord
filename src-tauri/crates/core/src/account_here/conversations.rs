@@ -71,40 +71,55 @@ fn with_conversation<T>(
         Err(carry::Error::NotFound(_)) => Ok(None),
         Err(error) => Err(error.to_string()),
     };
-    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone()).get()?;
-    if store.unreadable {
-        return Err("The session history could not be checked.".into());
-    }
-    let data = store.data;
+    let mut history = None;
     let mut seen = BTreeSet::new();
     let mut id = session.to_owned();
     let mut earlier = None;
-    while seen.insert(id.clone()) && !data.quarantined.contains(&id) {
+    let mut fallback = None;
+    while seen.insert(id.clone()) {
         let pending = match crate::briefings::load(&inner.home, &row.token, &id) {
             Some(state) => state.message.is_none().then_some(state.from),
             None if id == session => row.briefing_from.clone(),
             None => None,
-        };
-        let found = find(&id)?;
-        if let Some(from) = pending {
-            if found.is_some() {
-                earlier = Some(Earlier::Command);
-            } else {
-                earlier.get_or_insert(Earlier::Briefing);
+        }
+        .filter(|from| from != &id);
+        if let Some(found) = find(&id)? {
+            if pending.is_none() {
+                return use_found(carry, &ctx, found, earlier);
             }
-            id = from;
-        } else if let Some(found) = found {
-            return use_found(carry, &ctx, found, earlier);
+            // A command may be all that remains after the parent was lost.
+            fallback.get_or_insert((found, earlier));
+            earlier = Some(Earlier::Command);
+        }
+        if history.is_none() {
+            let store =
+                crate::session_store::SessionStore::new(&inner.home, inner.sink.clone()).get()?;
+            if store.unreadable {
+                return Err("The session history could not be checked.".into());
+            }
+            history = Some(store.data);
+        }
+        let data = history.as_ref().unwrap();
+        let from = if let Some(from) = pending {
+            earlier.get_or_insert(Earlier::Briefing);
+            from
         } else if let Some(from) = data
             .continuations
             .get(&id)
             .and_then(|link| link.from.clone())
         {
             earlier = Some(Earlier::Missing);
-            id = from;
+            from
         } else {
             break;
+        };
+        if data.quarantined.contains(&from) {
+            break;
         }
+        id = from;
+    }
+    if let Some((found, reason)) = fallback {
+        return use_found(carry, &ctx, found, reason);
     }
     Err("No stored conversation was found for this session.".into())
 }
@@ -172,12 +187,16 @@ pub(super) fn for_move(
 
 #[derive(Debug)]
 pub(super) enum Failure {
+    TooLarge,
     Read,
     Reason(String),
 }
 impl Failure {
     fn reason(self) -> String {
         match self {
+            Self::TooLarge => {
+                "The conversation and work together exceed the account’s storage limit.".into()
+            }
             Self::Read => "The conversation could not be read or changed while being read.".into(),
             Self::Reason(reason) => reason,
         }
@@ -262,7 +281,11 @@ fn send_notes(
             content: Content::Bytes(serde_json::to_vec(&notes).ok()?),
         }],
     };
-    let (parts, _) = transfer(engine, &taken, active, id, used).ok()?;
+    let (parts, _) = match transfer(engine, &taken, active, id, used) {
+        Ok(result) => result,
+        Err(Failure::TooLarge) => return Some(MoveNotes::TooLarge),
+        Err(_) => return None,
+    };
     let head = crate::account_crypto::envelope::transcript_head(&id, parts);
     Some(MoveNotes::Stream {
         id: id.to_string(),
@@ -333,9 +356,7 @@ pub(super) fn transfer(
         .map_err(|_| Failure::Reason("Could not encrypt the conversation.".into()))?;
         bytes = bytes.saturating_add(sealed.len() as u64);
         if bytes > limit {
-            return Err(Failure::Reason(
-                "The conversation and work together exceed the account’s storage limit.".into(),
-            ));
+            return Err(Failure::TooLarge);
         }
         spool.write_all(&sealed)?;
         sizes.push(sealed.len());

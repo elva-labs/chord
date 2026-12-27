@@ -101,8 +101,8 @@ pub struct Brief {
 
 impl Brief {
     fn version(&self) -> String {
-        use sha2::{Digest, Sha256};
         use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
+        use sha2::{Digest, Sha256};
         let digest = STANDARD_NO_PAD.encode(Sha256::digest(self.text.as_bytes()));
         format!("{}:{digest}", self.at)
     }
@@ -456,7 +456,7 @@ impl Notes {
             .skip(NEWEST)
             .filter(|note| note.reads > 0)
             .collect();
-        rest.sort_by(|a, b| (b.reads, b.at, b.id).cmp(&(a.reads, a.at, a.id)));
+        rest.sort_by_key(|note| std::cmp::Reverse((note.reads, note.at, note.id)));
         chosen.extend(rest.into_iter().take(LISTED - NEWEST).cloned());
         chosen.sort_by_key(|note| std::cmp::Reverse((note.at, note.id)));
         let more = standing.len() - chosen.len();

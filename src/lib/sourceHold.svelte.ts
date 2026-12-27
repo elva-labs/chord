@@ -128,6 +128,7 @@ export async function holdOn(
     }
     failed = 0;
     if (result.state === "failed") throw new HoldFailure(result.reason);
+    if (result.reportsFailure) uploadErrors = 0;
     if (result.state === "legacy") {
       delete sources[token];
       throw new Error("The other machine needs a newer Chord.");

@@ -405,7 +405,7 @@ function keepSent(token: string, sent: Pick<Sent, "device" | "machine" | "claim"
   sending.sent[token] = {
     ...sent,
     at,
-    earlier: there?.earlier, notesMissing: there?.notesMissing, switchFromNotes: there?.switchFromNotes,
+    earlier: there?.earlier, notesMissing: there?.notesMissing, notesTooLarge: there?.notesTooLarge, switchFromNotes: there?.switchFromNotes,
     checkout: there?.checkout ?? null,
     worktree: there?.worktree ?? false,
     branch: there?.branch ?? null,
@@ -439,7 +439,7 @@ export async function hearUndo(token: string): Promise<void> {
           one.undo = moved?.undo ?? false;
           if (moved !== null) {
             const { checkout, worktree, branch, kept } = moved;
-            Object.assign(one, { earlier: moved.continued?.earlier, notesMissing: moved.continued?.notesMissing, switchFromNotes: moved.continued?.switchFromNotes ?? one.switchFromNotes, checkout, worktree, branch, kept, queued: !moved.undo && !moved.returning });
+            Object.assign(one, { earlier: moved.continued?.earlier, notesMissing: moved.continued?.notesMissing, notesTooLarge: moved.continued?.notesTooLarge, switchFromNotes: moved.continued?.switchFromNotes ?? one.switchFromNotes, checkout, worktree, branch, kept, queued: !moved.undo && !moved.returning });
           }
           return save();
         }

@@ -2692,7 +2692,7 @@ fn offered(
     let by = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         let answer = source.hold(req, row, |_| panic!("stopped twice"))?;
-        if !matches!(answer, Status::Uploading) {
+        if !matches!(answer, Status::Uploading { .. }) {
             return Ok(answer);
         }
         assert!(std::time::Instant::now() < by, "the upload did not end");
@@ -2909,7 +2909,10 @@ impl Two {
                 Ok(true)
             })
             .unwrap();
-        assert!(matches!(answer, Status::Uploading));
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap(),
+            json!({"state":"uploading","reportsFailure":req.reports_failure})
+        );
         assert!(matches!(offered(source, req, &row).unwrap(), Status::Held));
     }
 
@@ -4109,9 +4112,9 @@ fn an_upload_under_way_holds_up_no_other_session_and_can_be_taken_back() {
             Ok(true)
         })
     };
-    assert!(matches!(hold(&req).unwrap(), Status::Uploading));
+    assert!(matches!(hold(&req).unwrap(), Status::Uploading { .. }));
     gate.reached();
-    assert!(matches!(hold(&req).unwrap(), Status::Uploading));
+    assert!(matches!(hold(&req).unwrap(), Status::Uploading { .. }));
     // Another session is acted on meanwhile.
     let (told, heard) = std::sync::mpsc::channel();
     let other = source.clone();
@@ -4303,6 +4306,95 @@ fn a_command_with_a_pending_briefing_moves_its_parent_and_reports_the_command() 
 }
 
 #[test]
+fn a_stored_command_moves_when_its_briefing_has_no_stored_parent() {
+    for (from, lost) in [("unwritten", true), ("unwritten", false), ("c0ffee", false)] {
+        let two = Two::new("lost-parent");
+        two.local_conversation();
+        let source = two.source();
+        crate::briefings::keep(
+            &source.inner().home,
+            TOKEN,
+            "c0ffee",
+            &crate::briefings::Briefing {
+                from: from.into(),
+                context: None,
+                briefing: "Held".into(),
+                spoken: false,
+                lost,
+                alone: lost,
+                message: None,
+            },
+        );
+        let req = two.request(two.engine().this_device().unwrap());
+        two.held(&source, &req, vec![]);
+        let ContinueOutcome::Continued(got) = two.take_here(Some(&req.claim)) else {
+            panic!("not placed")
+        };
+        assert_eq!(
+            got.transfer.unwrap().details.unwrap().conversation.data()["id"],
+            "c0ffee"
+        );
+        assert_eq!(got.earlier, None);
+    }
+}
+
+#[test]
+fn quarantine_does_not_hide_the_current_conversation() {
+    let two = Two::new("own-id");
+    let source = two.source();
+    let inner = source.inner();
+    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+    store.hand_over(Default::default()).unwrap();
+    store
+        .update(
+            &crate::session_store::Change::Quarantine {
+                id: "c0ffee".into(),
+            },
+            None,
+        )
+        .unwrap();
+    super::super::conversations::check(inner, &(&two.moving_row()).into()).unwrap();
+}
+
+#[test]
+fn only_a_move_needing_history_requires_a_readable_session_store() {
+    let two = Two::new("bad-store");
+    let source = two.source();
+    let inner = source.inner();
+    let path = crate::session_store::store_path(&inner.home);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, "{").unwrap();
+    let mut row = crate::account_here::SessionRow::from(&two.moving_row());
+    super::super::conversations::check(inner, &row).unwrap();
+    row.conversation = Some("unwritten".into());
+    assert!(super::super::conversations::check(inner, &row)
+        .unwrap_err()
+        .contains("history"));
+}
+
+#[test]
+fn switching_notes_off_before_retry_clears_the_warning() {
+    let two = Two::new("notes-retry");
+    crate::notes::Notes::open(two._a_home.path())
+        .unwrap()
+        .set_brief(TOKEN, "Here", 1)
+        .unwrap();
+    let _source = two.claimed_unheard();
+    two.here
+        .inner()
+        .settings
+        .set(&json!({"notesOn":false}))
+        .unwrap();
+    let ContinueOutcome::Continued(got) = two.here.continue_claim(TOKEN).unwrap() else {
+        panic!("not claimed")
+    };
+    assert!(!got.notes_missing);
+    assert!(crate::notes::Notes::existing(&two.here.inner().home)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn a_quarantined_parent_cannot_supply_a_move() {
     let two = Two::new("quarantine");
     let source = two.source();
@@ -4318,6 +4410,7 @@ fn a_quarantined_parent_cannot_supply_a_move() {
         )
         .unwrap();
     let mut row = two.moving_row();
+    row.conversation = Some("unwritten".into());
     row.briefing_from = Some("parent".into());
     assert!(matches!(
         source
@@ -4325,6 +4418,37 @@ fn a_quarantined_parent_cannot_supply_a_move() {
             .unwrap(),
         Status::Failed { .. }
     ));
+}
+
+#[test]
+fn the_size_warning_fits_when_the_queue_leaves_no_room_for_notes() {
+    use crate::account_sync::moving::{Claim, MoveNotes};
+    let two = Two::new("full-queue");
+    two.local_conversation();
+    let source = two.source();
+    crate::notes::Notes::open(&source.inner().home)
+        .unwrap()
+        .set_brief(TOKEN, "A brief", 1)
+        .unwrap();
+    let req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![]);
+    let ContinueOutcome::Continued(got) = two.take_here(Some(&req.claim)) else {
+        panic!()
+    };
+    let mut ticket = got.transfer.unwrap();
+    let mut bare = ticket.clone();
+    bare.details.as_mut().unwrap().notes = None;
+    let limit = serde_json::to_vec(&bare).unwrap().len();
+    crate::account_here::holding::offer_session(&mut ticket, |offer| {
+        let bytes = serde_json::to_vec(offer).unwrap();
+        if bytes.len() > limit {
+            return Err(crate::account_sync::Error::TooLarge("session"));
+        }
+        assert_eq!(&serde_json::from_slice::<Transfer>(&bytes).unwrap(), offer);
+        Ok(Claim::Claimed)
+    })
+    .unwrap();
+    assert_eq!(ticket.details.unwrap().notes, Some(MoveNotes::TooLarge));
 }
 
 #[test]
@@ -4392,6 +4516,7 @@ fn ordinary_moves_carry_all_notes_outside_the_offer_and_tolerate_notes_failures(
         let ContinueOutcome::Continued(got) = two.take_here(Some(&req.claim)) else {
             panic!("{case}")
         };
+        assert_eq!(got.notes_too_large, case == "send", "{case}");
         let details = got.transfer.unwrap().details.unwrap();
         assert!(serde_json::to_vec(&details).unwrap().len() < 4096);
         assert_eq!(

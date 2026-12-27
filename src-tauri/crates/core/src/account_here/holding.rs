@@ -47,7 +47,10 @@ pub enum Status {
     Waiting,
     /// The session is stopped and its last copy is on its way to the
     /// account.
-    Uploading,
+    Uploading {
+        #[serde(rename = "reportsFailure")]
+        reports_failure: bool,
+    },
     /// The account holds the offer for the claim that asked.
     Held,
     Released,
@@ -292,7 +295,11 @@ impl AccountHere {
                 return inner.resolve(&mark, true);
             }
             match inner.moves.renew(&req.token, &req.claim, inner.time.now()) {
-                Some(Stage::Uploading) => return Ok(Status::Uploading),
+                Some(Stage::Uploading) => {
+                    return Ok(Status::Uploading {
+                        reports_failure: req.reports_failure,
+                    })
+                }
                 Some(Stage::Offered) => return Ok(Status::Held),
                 Some(Stage::Failed(why)) => {
                     // Released now where the account answers, and else
@@ -477,7 +484,9 @@ impl AccountHere {
             .name("account-move".into())
             .spawn(move || upload.run(&engine, &row))
             .map_err(|e| e.to_string())?;
-        Ok(Status::Uploading)
+        Ok(Status::Uploading {
+            reports_failure: req.reports_failure,
+        })
     }
 }
 
@@ -512,6 +521,21 @@ fn retire(home: &std::path::Path, engine: &Engine, mark: &Mark) -> Result<(), St
         }
     }
     Ok(())
+}
+
+/// A full queue may leave no room for even the notes stream reference.
+pub(super) fn offer_session(
+    ticket: &mut Transfer,
+    offer: impl Fn(&Transfer) -> Result<Claim, crate::account_sync::Error>,
+) -> Result<Claim, crate::account_sync::Error> {
+    let claim = offer(ticket);
+    if matches!(claim, Err(crate::account_sync::Error::TooLarge(_))) {
+        if let Some(details) = ticket.details.as_mut().filter(|d| d.notes.is_some()) {
+            details.notes = Some(crate::account_sync::moving::MoveNotes::TooLarge);
+            return offer(ticket);
+        }
+    }
+    claim
 }
 
 impl Inner {
@@ -582,21 +606,9 @@ impl Inner {
         }) {
             return Err("The move was taken back.".into());
         }
-        // A queue can leave too little room even for a stream reference.
-        let offer = |ticket: &Transfer| {
+        let claim = offer_session(&mut ticket, |ticket| {
             engine.change_home(&mark.token, from, Change::Offer(ticket), self.time.now())
-        };
-        let mut claim = offer(&ticket);
-        if matches!(claim, Err(crate::account_sync::Error::TooLarge(_))) {
-            if let Some(details) = ticket.details.as_mut().filter(|d| d.notes.is_some()) {
-                details.notes = Some(crate::account_sync::moving::MoveNotes::Unavailable);
-                claim = offer(&ticket);
-                if matches!(claim, Err(crate::account_sync::Error::TooLarge(_))) {
-                    ticket.details.as_mut().unwrap().notes = None;
-                    claim = offer(&ticket);
-                }
-            }
-        }
+        });
         if claim.map_err(|e| e.to_string())? != Claim::Claimed {
             return Err("The session changed during the move.".into());
         }

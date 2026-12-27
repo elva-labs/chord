@@ -3783,6 +3783,7 @@ export interface ContinueProgress {
 /** The session continued here: what resuming it needs. */
 export interface Continued {
   notesMissing?: boolean;
+  notesTooLarge?: boolean;
   earlier?: "briefing" | "command" | "missing";
   /** Present only for a change of login. */
   switchFromNotes?: boolean;
@@ -5353,7 +5354,7 @@ export interface Core {
   /** Holds a session for a move: one on the host of `project` for this
       machine, or this machine's own for the device `target`. */
   sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean; check?: boolean; reportsFailure?: boolean; takesMessages?: boolean; takesNotes?: boolean }):
-    Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" | "ready" } | { state: "failed"; reason: string }>;
+    Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" | "ready"; reportsFailure?: boolean } | { state: "failed"; reason: string }>;
   /** Asks the machine `host` to take in a session of this one, or how far
       it is. */
   sessionTakeIn(host: string, request: TakeInRequest): Promise<TakenIn>;

@@ -82,7 +82,7 @@ export type Move =
   | { phase: "returning"; reason: string | null; tries: number; anyway: CannotAsk | null };
 
 /** Where a session that moved here came from, for the line that says so. */
-export interface Arrived extends Pick<Continued, "notesMissing" | "earlier"> {
+export interface Arrived extends Pick<Continued, "notesMissing" | "notesTooLarge" | "earlier"> {
   switchFromNotes?: boolean;
   machineId: string;
   machine: string;
@@ -550,7 +550,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
   }
   if (title !== null && title.trim() !== "") named(session.key, title.trim());
   continuing.arrived[token] = {
-    earlier: continued.earlier, notesMissing: continued.notesMissing, switchFromNotes: continued.switchFromNotes,
+    earlier: continued.earlier, notesMissing: continued.notesMissing, notesTooLarge: continued.notesTooLarge, switchFromNotes: continued.switchFromNotes,
     machineId: continued.machineId,
     machine: nameOf(continued.machine),
     at: Date.now(),
@@ -671,7 +671,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
     const { token, at, checkout, worktree, branch, kept, returning, undo } = one;
     if (stayed.get(token) === claimOf(one.continued) && !returning) continue;
     const queued = !undo && !returning;
-    continuing.arrived[token] = { earlier: one.continued.earlier, notesMissing: one.continued.notesMissing, switchFromNotes: one.continued.switchFromNotes, machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
+    continuing.arrived[token] = { earlier: one.continued.earlier, notesMissing: one.continued.notesMissing, notesTooLarge: one.continued.notesTooLarge, switchFromNotes: one.continued.switchFromNotes, machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
     if (returning && !moving(token)) {
       continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0, anyway: null };
       askBack(token);

@@ -105,14 +105,14 @@ it("bounds alternating uploads and errors from an older source", async () => {
   expect(await result).toBe("Account full");
 });
 
-it("waits through scattered lost polls while a turn runs", async () => {
+it.each(["waiting", "uploading"])("waits through scattered lost polls while %s on a source reporting failures", async (state) => {
   install();
   vi.useFakeTimers();
   hold.mockImplementation(async () => {
     const poll = hold.mock.calls.length;
     if (poll > 12) return { state: "held" };
     if (poll % 2 === 0) throw new Error("lost");
-    return { state: "waiting" };
+    return { state, reportsFailure: true };
   });
   const result = holdSource(one, () => false).catch(() => null);
   await vi.advanceTimersByTimeAsync(6000);

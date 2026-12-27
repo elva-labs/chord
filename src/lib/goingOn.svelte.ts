@@ -614,13 +614,15 @@ export function lostAt(key: string): Lost | null {
   return found;
 }
 
-/** The row's run went on from notes, and from what. */
+/** The earlier conversation a pending window briefing needs for a move.
+    The core uses its own briefing record first. */
 export function pendingBriefingFrom(session: Session): string | undefined {
   if (!session.id) return;
   const went = going.runs[session.key] ?? heldBriefings()[session.id];
-  if (went?.briefing && (!went.id || went.id === session.id)) return went.from;
+  if (went?.briefing && went.from !== session.id && (!went.id || went.id === session.id)) return went.from;
 }
 
+/** The row's run went on from notes, and from what. */
 export function wentOn(key: string): Went | null {
   return going.runs[key] ?? null;
 }

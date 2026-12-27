@@ -672,7 +672,7 @@ test("Move here refuses a missing conversation before cloning or holding", async
 for (const look of ["modern", "terminal"]) {
   test(`arrival names what stayed behind in ${look}`, async ({ page }) => {
     await setup(page, { fake: { __continueOutcome: { [tide.token]: {
-      ...continued, earlier: "command", notesMissing: true,
+      ...continued, earlier: "command", notesMissing: true, notesTooLarge: look === "terminal",
     } } } });
     await page.evaluate(look =>
       (window as unknown as { __settingsChanged(settings: unknown): void }).__settingsChanged({ look }), look);
@@ -680,7 +680,7 @@ for (const look of ["modern", "terminal"]) {
     await moveFromRow(page);
     const arrival = page.getByTestId("moved-here").filter({ visible: true });
     await expect(arrival).toContainText("Command history stayed behind");
-    await expect(arrival).toContainText("Notes couldn’t be moved");
+    await expect(arrival).toContainText(look === "terminal" ? "Notes didn’t fit" : "Notes couldn’t be moved");
     await expect(composer(page)).toBeEditable();
     await shoot(page, "notes-" + look);
   });

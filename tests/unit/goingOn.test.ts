@@ -912,3 +912,10 @@ it("reports a window-only briefing after a command until the first message", asy
   briefingFor(session.key);
   expect(pendingBriefingFrom(session)).toBeUndefined();
 });
+
+it("does not report the row's own id before the fresh run is identified", async () => {
+  const session = row({ id: "old-id" });
+  answer = COLD;
+  await takeUp(session);
+  expect(pendingBriefingFrom(session)).toBeUndefined();
+});
