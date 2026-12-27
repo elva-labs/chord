@@ -157,7 +157,7 @@ pub fn shape(
             Ok(Value::Object(params))
         }
         "history_images" if given.get("picture").is_some() => {
-            let mut params = taken(&["picture", "offset", "full"]);
+            let mut params = taken(&["picture", "offset", "full", "scope"]);
             params.insert("token".into(), json!(row.token));
             Ok(Value::Object(params))
         }
@@ -180,7 +180,10 @@ pub fn shape(
             if method == "integrated_history" {
                 params["imagesApart"] = json!(true);
                 if row.history_by_token {
-                    params["can"] = json!([chord_link::protocol::PHONE_PRESENTATIONS]);
+                    params["can"] = json!([
+                        chord_link::protocol::PHONE_PRESENTATIONS,
+                        "historyContinuations"
+                    ]);
                 }
                 if let Some(part) = given.get("part") {
                     params["part"] = part.clone();
@@ -491,7 +494,10 @@ mod tests {
             let params = shape(method, &given, &followed(None), Some(&summary)).unwrap();
             assert_eq!(params["heldToken"], "t-1");
             if method == "integrated_history" {
-                assert_eq!(params["can"], json!(["phonePresentations"]));
+                assert_eq!(
+                    params["can"],
+                    json!(["phonePresentations", "historyContinuations"])
+                );
             } else {
                 assert!(params.get("can").is_none());
             }

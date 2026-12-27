@@ -65,7 +65,7 @@
 
   let {
     id,
-    ptyId,
+    ptyId = null,
     active,
     shown = true,
     focused = false,

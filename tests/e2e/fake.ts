@@ -446,6 +446,7 @@ export async function installFakeCore(
   if (!framed.has(page)) {
     const frames = new Map<string, { html: string; scripts: string[] }>();
     framed.set(page, frames);
+    await page.addInitScript({ content: readFileSync(new URL("../../src-tauri/src/frame_guard.js", import.meta.url), "utf8") });
     // A spec may hand a document with no scripts: it then runs none from files.
     await page.exposeBinding("__frameDocument", (_source, id: string, html: string, scripts: string[] = []) => {
       frames.set(id, { html, scripts });

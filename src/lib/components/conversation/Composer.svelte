@@ -2942,7 +2942,9 @@
     {#each inTheRow.filter((chip) => chip.key === "agent") as chip (chip.key)}{@render picker(chip)}{/each}
     {@render picker(modelChip)}
     {#if chat}
-      <div class="picker chat-start" class:short={fitted.cut}>
+      <!-- A long account can shrink immediately on resize, before the row
+           is measured. Once fitted, the model gives up its room first. -->
+      <div class="picker chat-start" class:short={!fitted.short || fitted.cut}>
         <ChatStartChip session={chat} within={box}>{@render accountFace(accountLabel(chat.account))}</ChatStartChip>
       </div>
     {/if}

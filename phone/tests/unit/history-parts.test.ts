@@ -147,3 +147,108 @@ test("live words read after the history survive a cold offline opening", async (
   await vi.waitFor(() => expect(reopened.phase).toBe("open"));
   expect(questions(reopened)).toEqual(["Question 0", "Question 1"]);
 });
+
+test("a cached conversation catches up through two switches with reused harness ids", async () => {
+  const { fake, talk } = setup();
+  function segment(scope: string, head: string, before: boolean, after: boolean): ReadHistory {
+    const read = part(0, before);
+    read.part = { ...read.part!, head, after, ids: read.items.map((_, i) => scope + i) };
+    read.items.forEach((item, index) => {
+      item.scope = scope;
+      if (before && index === 0) item.wentOn = true;
+      if (item.event.type === "message") item.event.text = scope;
+      if (item.event.type === "text") item.event.text = "Answer " + scope;
+    });
+    return read;
+  }
+  fake.phone.historyCache = vi.fn(async () => segment("first", "first", false, false));
+  const cursors: string[] = [];
+  fake.answerCall("integrated_history", ({ part }) => {
+    const { after } = part as { after: string };
+    cursors.push(after);
+    return after === "first3" ? segment("middle", "last", true, true) : segment("last", "last", true, false);
+  });
+  await talk.open();
+  expect(cursors).toEqual(["first3", "middle3"]);
+  expect(questions(talk)).toEqual(["first", "middle", "last"]);
+  expect(talk.conversation.messages.m0.text).toBe("last");
+  expect(talk.conversation.entries.filter(e => e.wentOn)).toHaveLength(2);
+  expect(talk.conversation.entries.flatMap(e => e.kind === "agent" ? e.parts.flatMap(p => p.kind === "text" ? [p.text] : []) : []))
+    .toEqual(["Answer first", "Answer middle", "Answer last"]);
+});
+
+function scoped(n: number, before = false) {
+  const page = part(n, before);
+  page.part!.head = String(n);
+  for (const item of page.items) item.scope = String(n);
+  return page;
+}
+
+test("late link keeps the old conversation visible until catch-up can cross it", async () => {
+  const { fake, talk } = setup();
+  fake.answerCall("integrated_history", () => scoped(0));
+  await talk.open();
+  const early = scoped(1);
+  Object.assign(early.part!, { missing: true, unlinked: true });
+  fake.answerCall("integrated_history", () => early);
+  await talk.retry();
+  expect(questions(talk)).toContain("Question 0");
+  const linked = scoped(1, true);
+  linked.items[0].wentOn = true;
+  fake.answerCall("integrated_history", () => linked);
+  await talk.retry();
+  expect(questions(talk)).toEqual(["Question 0", "Question 1"]);
+});
+
+test("late link restores earlier messages on an empty catch-up after reopening", async () => {
+  const { fake, talk } = setup();
+  fake.phone.historyCache = vi.fn(async () => scoped(1));
+  fake.answerCall("integrated_history", ({part: request}) => (request as {before?: string}).before ? scoped(0) :
+    { items: [], cut: true, part: { head: "1", start: "1:0", ids: [], before: false, after: false, missing: false, shortened: false } });
+  await talk.open();
+  expect(talk.hasEarlier).toBe(true);
+  await talk.earlier();
+  expect(questions(talk)).toEqual(["Question 0", "Question 1"]);
+  expect(talk.conversation.entries.filter(e => e.wentOn)).toHaveLength(1);
+});
+
+test.each(["failed", "interrupted"] as const)("reading earlier marks a %s fresh turn once", async outcome => {
+  const { fake, talk } = setup();
+  const page = scoped(1, true);
+  page.items[0].wentOn = true;
+  const end = page.items[3].event;
+  if (end.type === "turnEnded") { end.outcome = outcome; end.error = "Stopped"; }
+  fake.answerCall("integrated_history", ({part}) => (part as {before?: string}).before ? scoped(0) : page);
+  await talk.open();
+  await talk.earlier();
+  expect(talk.conversation.entries.filter(e => e.wentOn).map(e => e.kind)).toEqual(["user"]);
+});
+
+test("a live briefing marks the message without waiting for another read", async () => {
+  const { fake, talk } = setup();
+  const { GOING_ON_HEAD, GOING_ON_END } = await import("$lib/instructions");
+  fake.answerCall("integrated_history", () => scoped(0));
+  await talk.open();
+  fake.tellItem({event: { id: "fresh", type: "message", message: "next", state: "sent", text: [GOING_ON_HEAD, "Notes", GOING_ON_END, "", "Go on"].join("\n"), error: null, images: [] }});
+  expect(talk.conversation.entries.find(e => e.kind === "user" && e.message === "next")?.wentOn).toBe(true);
+});
+
+test("duplicate words count only the current transcript", async () => {
+  const { fake, talk } = setup();
+  const { relaySnapshot } = await import("../conversations");
+  fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+  fake.answerCall("integrated_send", () => null);
+  fake.answerCall("integrated_history", ({part}) => (part as {before?:string}).before ? scoped(0) : scoped(1,true));
+  await talk.open(); await talk.earlier(); await talk.send("Question 0");
+  expect(outboxOf("m","s").unsent[0].alike).toBe(0);
+});
+
+test("a fresh run with no transcript yet marks where the previous history ends", async () => {
+  const { fake, talk } = setup();
+  const old = scoped(0);
+  old.part!.head = "fresh";
+  fake.answerCall("integrated_history", () => old);
+  await talk.open();
+  expect(talk.conversation.wentOn).toBe(true);
+  expect(talk.conversation.began?.after).toBe(talk.conversation.entries.at(-1)?.key);
+});

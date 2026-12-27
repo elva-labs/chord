@@ -1549,7 +1549,12 @@
       {#if entry.key === markedKey}
         <div class="divider here" data-testid="back-here"><span>Back to here</span></div>
       {/if}
-      {#if breaks.has(entry.key)}
+      {#if entry.wentOn}
+        <div class="divider" data-testid="went-on"><span>Went on from its notes here</span></div>
+        {#if entry.startCut}
+          <p class="intro" data-testid="linked-start-cut">The start of this conversation is too long to show here.</p>
+        {/if}
+      {:else if breaks.has(entry.key)}
         {@const when = writtenAt(entry)}
         <div class="divider quiet" data-testid="time-divider">
           <time class="num" datetime={when === null ? undefined : new Date(when).toISOString()} title={when === null ? undefined : exactTime(when)}>{breaks.get(entry.key)}</time>

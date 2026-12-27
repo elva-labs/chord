@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { parse as parseSvelte } from "svelte/compiler";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { parseTypeScript } from "../../scripts/parse-typescript.mjs";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -77,13 +78,7 @@ function scanTypeScript(
   prefixLength = 0,
 ): Hit[] {
   const hits: Hit[] = [];
-  const sourceFile = ts.createSourceFile(
-    filePath,
-    code,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
+  const sourceFile = parseTypeScript(filePath, code);
 
   const visit = (node: ts.Node) => {
     if (
@@ -113,10 +108,10 @@ function scanTypeScript(
       hits.push(...collectMatches(raw, fullSource, baseOffset + start - prefixLength, raw));
       return;
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
 
-  ts.forEachChild(sourceFile, visit);
+  sourceFile.forEachChild(visit);
   return hits;
 }
 

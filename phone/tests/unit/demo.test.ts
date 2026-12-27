@@ -1,7 +1,8 @@
 import { resetRoute } from "../../src/route.svelte";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { parseTypeScript } from "../../../scripts/parse-typescript.mjs";
 import type { IntegratedHistory, IntegratedSnapshot } from "../../src/core";
 import { demoPhone } from "../../src/demo/phone";
 import { firstReply, nextReply } from "../../src/demo/sample";
@@ -17,8 +18,8 @@ it("the demo imports only types and its own modules", () => {
     expect(source).not.toMatch(/\b(invoke|listen|fetch|localStorage|sessionStorage|ChordSystem|require)\b|\b(import\s*\()/);
     const scripts = file.endsWith(".svelte") ? [...source.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]) : [source];
     for (const script of scripts) {
-      for (const node of ts.createSourceFile(file, script, ts.ScriptTarget.Latest).statements) {
-        if (ts.isImportDeclaration(node) && node.importClause?.isTypeOnly) continue;
+      for (const node of parseTypeScript(file, script).statements) {
+        if (ts.isImportDeclaration(node) && node.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword) continue;
         if (ts.isExportDeclaration(node) && node.isTypeOnly) continue;
         if (!(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) || !node.moduleSpecifier) continue;
         const path = node.moduleSpecifier;
