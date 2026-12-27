@@ -1,6 +1,6 @@
 # Direct connections on a local network
 
-This is a design. Nothing in it is built. It describes how two devices of
+This is a design for issue #1167. Nothing in it is built. It describes how two devices of
 one account that are on the same local network move a session's traffic from
 the relay to a connection between themselves, and how they return to the
 relay when that connection goes away. Statements about what Chord does today
@@ -109,6 +109,11 @@ is a raw Ed25519 public key (RFC 7250) generated for that listener, so there
 is no certificate and no name in the handshake, and the client sends no
 server name. The client accepts exactly the key in the offer.
 
+The TLS library, rustls 0.23.49, has marked its ready-made settings for the
+cryptography library in use (ring) as deprecated, because they have no
+post-quantum key exchange. The link should put the same settings together
+from their parts, limited to TLS 1.3, which needs no other library.
+
 The client then sends the link id and the secret inside TLS. The host
 compares the secret in constant time, spends it, and answers **ready**. The
 link now belongs to the device the offer was made to. There is one link for
@@ -188,11 +193,18 @@ own and need not agree. Counters do the rest: a frame that arrives by both
 paths is delivered once, and one that arrives early waits for those before
 it.
 
-Sending the unacknowledged frames again is necessary on the way to a link as
-well, although nothing is lost there. Frames on the link arrive long before
-the ones still on their way through the relay. A receiver holds at most 256
-early frames, and for a limited time, and ends the session past that. After a
-replay the link by itself carries an unbroken row, so nothing is early.
+There is one exception to a sender choosing one path: **a request for a
+missing frame goes on both.** A frame can be lost on the relay just as the
+receiver's own requests are going into a link that has died without anyone
+noticing. The receiver ends the session when a gap stays open for 2 seconds,
+which is no longer than it takes to notice the link. A request is one small
+frame, sent only when something is missing, and the second copy to arrive is
+dropped by its counter.
+
+Going back to the relay does not work without sending the unacknowledged
+frames again. Joining a link mostly does, but sessions then end now and then
+when the relay loses frames. Sending them again costs nothing on a link, and
+spares the receiver a wait for frames still on their way through the relay.
 
 A frame sent again is the same sealed bytes with the same counter. It is
 never sealed anew.
@@ -211,8 +223,11 @@ that. The switch needs these additions:
   acknowledgement asks at most three times, 0.5 seconds apart, and today only
   a frame with a new counter starts that over. The three can all be spent on
   a dead link before it is noticed. If the last replayed frame were then lost
-  on the relay, nobody would ask for it. Changing path must reset the checks
-  of the sender and the repeated requests of the receiver.
+  on the relay, nobody would ask for it, and the end of a reply would be
+  missing without a sign. Changing path must reset the checks of the sender
+  and the repeated requests of the receiver.
+- **Tell a request from an acknowledgement** when handing it over to be sent,
+  since the first goes on both paths.
 - **Keep replays out of the way of each other.** A second change of path
   during a replay drops the rest of that replay and starts again from the
   oldest unacknowledged frame.
@@ -223,12 +238,68 @@ On a link the sender allows itself at most 128 frames or 1 MiB that are not
 acknowledged, and waits when it reaches either. The replay made when joining
 a link may exceed this; new frames wait until it is below. The receiver
 acknowledges after 50 ms, or as soon as a quarter of the window has arrived,
-whatever longer delay it uses on the relay.
+whatever longer delay it uses on the relay. The replay itself must never wait
+for the window: with a full window on a link that died, the acknowledgements
+that would open it cannot come.
 
 This bounds what a link that dies can cost the relay. At today's pace of 80
 publishes and 409,600 bytes a second, the replay is through in about 2.6
 seconds at worst. In the 5,120-byte units that today's relay is charged by,
 it is at most 333.
+
+### What a trial of the rule showed
+
+The rule was tried with today's session and frame repair code in virtual
+time. The relay took 40 to 90 ms, one frame each 13 ms in each direction,
+delivered out of order and repeated 2% of frames. The link died about every
+three seconds with everything on it lost, and each end noticed by itself, up
+to 2.1 seconds later. Each figure is 1,000 runs of 18 seconds with about 12
+changes of path. A run passes when both ends received every record once and
+in order.
+
+| Case | No loss | 2% loss | 5% loss |
+|---|---|---|---|
+| The rule | 1,000 | 1,000 | 1,000 |
+| No link at all, for comparison | 1,000 | 1,000 | 1,000 |
+| Requests only on the sender's own path | 1,000 | 980 | 964 |
+| No replay on return to the relay | 427 | 400 | 321 |
+| No replay on joining the link | 1,000 | 998 | 988 |
+| The rule, three times the output | 1,000 | 999 | 996 |
+| No link, three times the output | 1,000 | 1,000 | 999 |
+
+Loss here is loss on the relay, after the greeting. In the runs of the rule
+that did not pass, the session ended with a gap, as it can today, and would
+be reopened by the usual recovery. No run of the rule ended with records
+silently missing.
+
+- **Checks.** The host stops writing as the link dies. With the checks reset,
+  1,000 of 1,000 runs passed at both 2% and 10% loss. Without, 982 and 908
+  did, and the others lost the end of the output without a sign.
+- **Window.** A window of 256 frames instead of 128 made the longest replay
+  3.4 seconds instead of 1.8. With 256, and a replay that had to wait for the
+  window, 16 of 1,000 runs stopped for good.
+- **Pause.** The longest a record took was 2.3 seconds with no loss and 3.0
+  with 5%, against 0.2 and 1.9 with no link. Nearly all of the difference is
+  the time to notice. **A link that dies without a word is therefore a pause
+  of two to three seconds**, longer when output exceeds what the relay can
+  carry. No line is lost, but it can be seen. When the system reports the
+  network change at once, the pause should be only the replay and the relay's
+  delay.
+
+The TLS part was tried over the loopback address of one computer. A wrong key
+and an ordinary TLS client without raw keys were both refused. Connecting
+took 1.2 ms. A 3.93 MB image, 4.14 MB sealed, took 9 ms to seal, 2 ms to move
+and 11 ms to open. Over Wi-Fi the network will decide.
+
+Not proven by any of this:
+
+- anything on a real network, phone, firewall or permission question
+- sockets that block, close or run full in the middle of a frame
+- waiting to switch until dropped frames have been acknowledged, the leave
+  record, closing a session, and a change of path during the relay's own
+  renewal
+- the limits against strangers, and spending the secret
+- the times chosen for pings, for noticing and for dialling again
 
 ### With the limit on unanswered sending
 
@@ -364,7 +435,7 @@ path changed and why, without addresses.
 | | Relay today | Link |
 |---|---|---|
 | One visible stream of output | 144,120 units an hour, about $0.17 | None for the stream |
-| A 3.93 MB image, 80 ms delay, 384 KiB parts | 10.0 s, held by the pace | About 1 s, estimated |
+| A 3.93 MB image, 80 ms delay, 384 KiB parts | 10.0 s, held by the pace | About 1 s on Wi-Fi, estimated |
 | The same in 24 KiB parts | 16.6 s, held by the round trips | Follows the round trip, not measured |
 
 The relay figures were measured for issues #1166 and #1164 against a test
@@ -411,7 +482,7 @@ offers `directPath`, which the fourth part turns on.
 | Part | What | Tests |
 |---|---|---|
 | 1. Wire format | The record type with ask, offer and leave, in the shared wire crate, and its description in the account service's design. A release of the crate. | Fixed examples both ways; unknown kinds and long or cut input refused; an older reader skips the record. |
-| 2. The switching rule | Two paths in the session: replay, window, reset checks, complete or not. No sockets. | Many seeded runs in virtual time over a relay that loses, repeats and reorders, and a link that dies midway; every record once and in order. A lost last frame after a replay. A dropped frame delays the switch. |
+| 2. The switching rule | Two paths in the session: replay, window, reset checks, complete or not. No sockets. | Many seeded runs in virtual time over a relay that loses, repeats and reorders, and a link that dies midway; every record once and in order. A request while the link is dead. A lost last frame after a replay. A dropped frame delays the switch. |
 | 3. The link | Interfaces and matching, listener, dial, TLS, proof, limits, ping. Not connected to sessions. | Wrong key, wrong, spent and expired secret, slow and silent strangers, the ninth connection, long messages; matching from tables of addresses. |
 | 4. Joining them | Client and both kinds of host; sessions kept when the relay drops; removal; the 10 minute rule; the relay's budget. | With the fake relay: join, die, rejoin; relay away with the link alive; a removed device loses its link at once; no close or replay published for link frames. |
 | 5. Two processes | A test with two real processes and the fake relay. | Cut the link in the middle of an image, in each direction; count what the relay carried. |
@@ -442,6 +513,8 @@ What the owner should try on real devices, after parts 6 and 7:
 |---|---|
 | Does a link close when the device list has not been read for 10 minutes? | Yes. A removed device should not keep its access by cutting the internet connection. |
 | Does a Windows host listen? | Not unless a rule already allows it. Otherwise a question appears on an unattended computer, and one wrong answer blocks Chord for good. |
+| Is a pause of two to three seconds acceptable when a link dies unnoticed? | Yes, to begin with. Noticing in 1 second would halve it but leave good links on weak Wi-Fi more often. Decide after trying it on real devices. |
+| Move from ring to a library with post-quantum key exchange for the link? | No. The session inside already has it, and the change would touch every platform's build. |
 | Is the sentence for iPhone and Mac right? | Use it as written, after a mockup. |
 | May the phone be asked on a false match between two homes? | Accept it. Later, a relay that can tell both devices they come from the same public address would remove it. |
 | Should routed subnets and VPNs match? | No, for now. Being in one subnet is the only sign that needs no guessing. |
