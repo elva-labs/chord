@@ -965,6 +965,12 @@ struct OpenParams {
     open: bool,
 }
 #[derive(Deserialize)]
+struct StopChild {
+    project: String,
+    conversation: String,
+    starter: String,
+}
+#[derive(Deserialize)]
 struct ReadParams {
     token: String,
     /// When the last turn the reader saw was, in milliseconds.
@@ -1907,6 +1913,10 @@ fn run(
         "sessions_held_open" => {
             let p: OpenParams = parse(params)?;
             core.sessions_held_open(&p.token, p.open, p.snapshot)
+        }
+        "stop_child" => {
+            let p: StopChild = parse(params)?;
+            value(core.stop_child(&p.project, &p.conversation, &p.starter)?)
         }
         "sessions_held_read" => {
             let p: ReadParams = parse(params)?;

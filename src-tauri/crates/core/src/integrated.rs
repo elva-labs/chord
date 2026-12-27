@@ -6308,6 +6308,9 @@ fn deliver_as(
     }
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
+        if live.stopping.load(Ordering::SeqCst) {
+            return Err("session is stopping".into());
+        }
         if machine.moving() {
             return Err(moving::MOVING.into());
         }
@@ -7858,6 +7861,31 @@ fn tell(sessions: &Sessions, id: &str, event: Event) {
         gone_out
     };
     let _ = gone_out.recv_timeout(live.deadlines.control);
+}
+
+/// Reserve shutdown under the same lock as message delivery.
+pub(crate) fn stop_idle(sessions: &Arc<Sessions>, id: &str, conversation: &str) -> bool {
+    let Ok(live) = sessions.get(id) else {
+        return false;
+    };
+    let machine = live.machine.lock().expect("machine lock");
+    if machine.ended
+        || !matches!(&machine.tracker.ready, Some(Event::Ready { session_id, .. }) if session_id == conversation)
+        || machine.tracker.state() != SessionState::Idle
+        || !machine.tracker.commands.is_empty()
+        || machine.running.is_some()
+        || !machine.held.is_empty()
+        || machine.handed.is_some()
+        || machine.moving()
+        || machine.going_back
+        || machine.arm.is_some()
+        || machine.driver.awaiting_hold()
+        || live.stopping.swap(true, Ordering::SeqCst)
+    {
+        return false;
+    }
+    drop(machine);
+    stop(sessions, id).is_ok()
 }
 
 /// Ends a session: its stdin closes, which the agent takes as the end of
@@ -9568,6 +9596,19 @@ pub(crate) mod tests {
 
     /// Chord's own line goes only to the conversation it names, on a
     /// session that is idle, checked in the step it is written.
+    #[test]
+    fn idle_child_keeps_a_run_when_a_line_wins_the_lock() {
+        let bench = Bench::new(fake());
+        bench.live.take("ready c1");
+        bench.send(M2, "work");
+        assert!(!stop_idle(&bench.sessions, "int-bench", "c1"));
+        assert!(!bench.live.stopping.load(Ordering::SeqCst));
+        let idle = Bench::new(fake());
+        idle.live.take("ready c1");
+        assert!(stop_idle(&idle.sessions, "int-bench", "c1"));
+        assert!(idle.live.stopping.load(Ordering::SeqCst));
+    }
+
     #[test]
     fn a_line_sent_when_idle_goes_only_to_its_conversation_when_idle() {
         let bench = Bench::new(fake());

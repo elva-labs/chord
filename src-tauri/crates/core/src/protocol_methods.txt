@@ -157,6 +157,7 @@ settings_answer
 setup_checks
 sign_in
 sign_in_cancel
+stop_child
 switches
 team_check
 teams_in_use

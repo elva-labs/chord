@@ -1,3 +1,5 @@
+import { startup } from "$lib/startup.svelte";
+import { linkFor } from "$lib/integrated.svelte";
 import { withLoginCore } from "../fakeLogins";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { isStartedFolded, resetStartedFolds, setStartedFolded } from "$lib/startedFolds.svelte";
@@ -95,6 +97,8 @@ import {
   forProject,
   historyFor,
   takeRemoteStarts,
+  rememberStart,
+  leftOnLine,
   outsideFor,
   identified,
   isLive,
@@ -235,8 +239,13 @@ let accountsAsked = 0;
 let remoteHarnesses: () => Promise<import("$lib/core").HarnessDescriptor[]>;
 let setupAsked = false;
 
+const closeIdleChild = vi.fn(async (_token: string, _id: string, _run: string | null) => false);
+const stopChild = vi.fn(async (_project: string, _id: string, _owner: string) => true);
+
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
+    closeIdleChild, stopChild,
+    async ptyDetach() {},
     harnesses: () => remoteHarnesses(),
     setupChecks: () => { setupAsked = true; return new Promise(() => {}); },
     async accountsHere(_agent: string, _project: string, given: Record<string, unknown>) {
@@ -548,6 +557,147 @@ function restarted() {
 afterEach(() => {
   unwatch();
   vi.useRealTimers();
+});
+
+describe("children with a starter on another machine", () => {
+  const hour = 3_600_000;
+  beforeEach(() => {
+    const previous = startup.settled;
+    startup.settled = false;
+    flushSync();
+    onTestFinished(() => { startup.settled = previous; });
+    closeIdleChild.mockClear().mockResolvedValue(true);
+  });
+
+  function leftover(id = "old", owner = "elsewhere", age = 12) {
+    const row = reopened(A, id, "claude-code", null, null, null);
+    row.activeAt = Date.now() - age * hour;
+    rememberStart(A, id, owner);
+    sessions.active = null;
+    return row;
+  }
+
+  async function settleWindow() {
+    startup.settled = true;
+    flushSync();
+    await settle();
+  }
+
+  it("keeps eleven hours, then files at twelve on the hourly check", async () => {
+    const row = leftover("old", "away", 11);
+    await settleWindow();
+    await vi.advanceTimersByTimeAsync(hour - 1);
+    expect(byKey(row.key)).toBe(row);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(byKey(row.key)).toBeNull();
+    expect(closeIdleChild).toHaveBeenCalledTimes(1);
+  });
+
+  it("files an old grandchild before its parent", async () => {
+    const parent = leftover();
+    parent.status = "running";
+    parent.ptyId = "pty-parent";
+    const kid = leftover("nested", parent.token);
+    kid.status = "running";
+    kid.ptyId = "pty-kid";
+    await settleWindow();
+    expect(closeIdleChild.mock.calls.map(call => call[1])).toEqual(["nested", "old"]);
+    expect(forProject(A)).toHaveLength(0);
+  });
+
+  it("files an unread remote result without marking it read", async () => {
+    const row = leftover();
+    row.unread = true;
+    await settleWindow();
+    expect(closeIdleChild).toHaveBeenCalledWith(row.token, row.id, null, true);
+    expect(byKey(row.key)).toBeNull();
+    expect(row.unread).toBe(true);
+  });
+
+  it("keeps an ended unread child and its parent", async () => {
+    const parent = leftover();
+    const child = leftover("nested", parent.token);
+    child.status = "exited";
+    child.unread = true;
+    await settleWindow();
+    expect(closeIdleChild).not.toHaveBeenCalled();
+    expect(forProject(A)).toHaveLength(2);
+  });
+
+  it("keeps the terminal mode when exit arrives before the close answer", async () => {
+    const row = leftover();
+    row.status = "running";
+    row.ptyId = "pty-old";
+    row.modeGiven = row.modeNamed = "plan";
+    closeIdleChild.mockImplementationOnce(async () => {
+      ended({ id: "pty-old", code: 1, clean: false });
+      return true;
+    });
+    await settleWindow();
+    expect(byKey(row.key)).toBeNull();
+    expect(modeOf("old")).toBe("plan");
+  });
+
+  it.each(["working", "asking", "cut", "draft", "active", "child", "local", "core", "wake", "call"])(
+    "keeps a %s row", async reason => {
+      const row = leftover();
+      if (reason === "working") row.working = true;
+      if (reason === "asking") row.needs = "permission";
+      if (reason === "cut") row.turnEnd = "cut";
+      if (reason === "draft") leftOnLine(row.key);
+      if (reason === "active") sessions.active = row.key;
+      if (reason === "local") rememberStart(A, "old", live(B,"pty-2","lead").token);
+      if (reason === "core") closeIdleChild.mockResolvedValueOnce(false);
+      if (reason === "child") leftover("nested", row.token).working = true;
+      if (reason === "wake") {
+        row.kind = "integrated";
+        linkFor(row.key).conversation.entries.push({
+          kind: "agent", turn: 1, key: "wake", at: null,
+          parts: [{ kind: "tool", name: "ScheduleWakeup" } as import("$lib/conversation.svelte").ToolCall],
+        });
+      }
+      if (reason === "call") conductor.later.lead = [{ call: "send", what: "send", outcome: null, same: "old" }];
+      await settleWindow();
+      expect(byKey(row.key)).toBe(row);
+    });
+
+  it("keeps a line on its way", async () => {
+    const row = leftover();
+    const sent = typeLine(row.key, "pty-1", "another line");
+    await settleWindow();
+    expect(closeIdleChild).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    await sent;
+  });
+
+  it("sends an outside caller's stop without sending its folder", async () => {
+    const project = "chord://lab" + A;
+    conductor.started[outsideCaller(B)] = [{project, id:"old", agent:"claude-code", worktree:null, name:null}];
+    stopChild.mockClear();
+    await handle(raw("stop", { session:"old" }, {cwd:B}));
+    expect(stopChild).toHaveBeenCalledWith(project,"old","");
+  });
+
+  it("takes a rowless child off the list even when the host cannot stop it", async () => {
+    const project = "chord://lab" + A;
+    const owner = callerKey(ME);
+    stopChild.mockClear();
+    for (const result of ["offline", "no such method: stop_child", false, true]) {
+      conductor.started[owner] = [{ project, id: "old", agent: "claude-code", worktree: null, name: null, left: "done" }];
+      if (typeof result === "string") stopChild.mockRejectedValueOnce(result);
+      else stopChild.mockResolvedValueOnce(result);
+      await handle(call("stop", { session: "old" }));
+      if (typeof result === "string") {
+        expect(last().error).toContain(result.startsWith("no such method") ? "Update Chord" : result);
+        expect(last().error).toContain("may still be running");
+      } else expect(last().content).toContain(result ? "Stopped session" : "was not running");
+      expect(conductor.started[owner] ?? []).toHaveLength(0);
+    }
+    expect(stopChild).toHaveBeenCalledWith(project, "old", owner);
+    expect(conductor.started[owner] ?? []).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(stopChild).toHaveBeenCalledTimes(4);
+  });
 });
 
 it("excludes finished starts from Earlier even when the project still claims their transcripts", () => {

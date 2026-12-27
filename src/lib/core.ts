@@ -695,6 +695,9 @@ const tauriCore: Core = {
   sessionsHeldOpen: (project, token, open) => invoke("sessions_held_open", { project, token, open }),
   sessionsHeldSeen: (project, token, turn, requests) => invoke<void>("sessions_held_seen", { project, token, turn, requests }),
   sessionsHeldUnread: (project, token) => invoke<void>("sessions_held_unread", { project, token }),
+  closeIdleChild: (token, conversation, run, remoteStarter) => invoke<boolean>("close_idle_child", { token, conversation, run, remoteStarter }),
+  stopChild: (project, conversation, starter) => invoke<boolean>("stop_child", { project, conversation, starter }),
+  onChildStopped: handler => listen<import("$lib/coreTypes").SessionHereRow>("child_stopped", event => handler(event.payload)),
   sessionsHeldRead: (project, token, turn) => invoke<void>("sessions_held_read", { project, token, turn }),
   async onSessionsHeldUnread(handler) { return listen<{ token: string; host?: string }>("sessions_held_unread", (event) => handler(event.payload)); },
   async onSessionsHeldRead(handler) {
@@ -1486,6 +1489,9 @@ const detachedCore: Core = {
   async sessionsHeldOpen() { return null; },
   async sessionsHeldSeen() {},
   async sessionsHeldUnread() {},
+  async closeIdleChild() { return false; },
+  async stopChild() { return true; },
+  async onChildStopped() { return () => {}; },
   async sessionsHeldRead() {},
   async onSessionsHeldUnread() { return () => {}; },
   async onSessionsHeldRead() {

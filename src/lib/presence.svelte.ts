@@ -32,14 +32,15 @@ export function reporter() {
   async function check(view: View | null, version: number) {
     present = view && await core().notificationPresent(view.project).catch(() => null);
     if (version !== revision) return;
-    if (opened && (!present || opened.project !== view?.project || opened.token !== view.token)) {
+    const report = present || (view && hostOf(view.project) !== null);
+    if (opened && (!report || opened.project !== view?.project || opened.token !== view.token)) {
       await close();
     }
-    if (!present || !view || version !== revision) return;
+    if (!report || !view || version !== revision) return;
     const { project, token, finished, request } = view;
     opened = view;
     const snapshot = await core().sessionsHeldOpen(project, token, true);
-    if (!snapshot || version !== revision) return;
+    if (!present || !snapshot || version !== revision) return;
     const turn = finished ? snapshot.turn : null;
     const requests = snapshot.requests
       .filter(([owner, id]) => request?.token === owner && (request.id === null || request.id === id))
@@ -47,7 +48,7 @@ export function reporter() {
     if (turn === null && !requests.length) return;
     present = await core().notificationPresent(project).catch(() => null);
     if (version !== revision) return;
-    if (!present) return close();
+    if (!present) return hostOf(project) === null ? close() : undefined;
     await core().sessionsHeldSeen(project, token, turn, requests);
   }
 
