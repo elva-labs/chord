@@ -224,3 +224,31 @@ it("names the recipient and quota without repeating the selected model", () => {
   expect(current({ ...page, routes: [{ ...account, localModels: ["small"] }] }).detail)
     .toContain("locally");
 });
+
+it("prefers another window’s preview and rejects duplicate route keys", async () => {
+  const project = "chord://shared-preview/";
+  const key = "chord.reviewers.v1:chord://shared-preview";
+  window.__CHORD_CORE__ = { reviewerStatus: async () => status, reviewerServices: async () => [] } as unknown as Core;
+  try {
+    await new Reviewers(project).refresh();
+    const saved = new Reviewers(project).preview!;
+    localStorage.setItem(key, JSON.stringify({ ...saved, kind: "rules", pin: null }));
+    expect(new Reviewers(project).preview?.kind).toBe("rules");
+    localStorage.setItem(key, JSON.stringify({ ...saved, routes: [...saved.routes, ...saved.routes] }));
+    expect(new Reviewers(project).preview?.routes).toHaveLength(1);
+    window.__CHORD_CORE__ = {} as Core;
+    expect(new Reviewers(project).preview).toBeUndefined();
+  } finally {
+    localStorage.removeItem(key);
+  }
+});
+
+it("settles Ask me with the cached catalogue after a successful write", async () => {
+  const reviewerStatus = vi.fn().mockResolvedValue({ ...status, choice: { kind: "rules" } });
+  window.__CHORD_CORE__ = { reviewerStatus } as unknown as Core;
+  const page = new Reviewers("");
+  await page.refresh(async () => {}, "rules");
+  expect(reviewerStatus).toHaveBeenCalledWith("", { cached: true });
+  expect(page.status?.choice.kind).toBe("rules");
+  expect(page.saving).toBe(false);
+});

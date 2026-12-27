@@ -48,12 +48,14 @@
     pending && sameLogin(r, pending) && r.models.includes(pending.model) &&
     (pending.binding === undefined || r.binding === pending.binding)));
   const candidate = $derived(recipient && model.trim() ? modelPin(recipient, model.trim()) : null);
+  const waitingForModels = $derived(!!page.status?.pending && kind === "rules");
+  const previewRules = $derived(preview?.kind === "rules");
   const selected = $derived(mode ?? (manual ? "manual" : pending ? id(pending, pending.model) :
-    pin ? id(pin, pin.model) : kind ?? ""));
+    pin ? id(pin, pin.model) : previewRules ? "preview" : kind ?? ""));
   const shown = $derived(pending ?? pin);
   const missing = $derived(shown && !routes.some(r => sameLogin(r, shown!) && r.models.includes(shown!.model)));
   const problem = $derived(!!(recipient && !recipient.grant) || unknown || !!page.error || !!page.serviceError || !!(now?.pin && !now.active) ||
-    (!!status && hosted.some(r => !!r.reason)) || !!(automatic && status && !status.automatic.pin &&
+    (automatic && !!status && hosted.some(r => r.order !== null && !!r.reason)) || !!(automatic && status && !status.automatic.pin &&
       status.automatic.reason && status.automatic.reason !== "No model is recommended yet."));
   const count = $derived(preview?.count ?? page.services.length);
 
@@ -61,28 +63,33 @@
     return JSON.stringify([r.route, r.account, model]);
   }
 
-  function cancel() {
+  function clearDraft() {
     mode = null;
     pending = null;
     manual = false;
     model = routeId = "";
+  }
+
+  function cancel() {
+    clearDraft();
     picker?.focus();
   }
 
   async function choose(choice: ReviewerChoice) {
+    const focused = document.activeElement;
     const shown = status;
     await page.refresh(async () => {
       if (choice.kind !== "rules") {
         if (!shown) throw new Error("Check reviewers first.");
         await page.verify(shown, choice);
       }
-      return core().reviewerConfigure(project, { choice });
+      return core().reviewerConfigure(page.project, { choice });
     }, choice.kind === "rules" ? "rules" : "page");
-    cancel();
+    clearDraft();
     await tick();
     if (picker) {
       picker.value = selected ?? "";
-      picker.focus();
+      if (document.activeElement === focused || document.activeElement === document.body) picker.focus();
     }
   }
 
@@ -138,7 +145,7 @@
     const neighbor = move !== "toggle" && hosted.find(r => r.order === route.order! + move);
     const focused = button ?? document.activeElement;
     const toggle = focused?.closest(".account")?.querySelector<HTMLButtonElement>('[role="switch"]');
-    const saved = await page.refresh(() => core().reviewerConfigure(project, change),
+    const saved = await page.refresh(() => core().reviewerConfigure(page.project, change),
       route.order === null ? "enable" : withdrawing ? "withdraw" : "existing");
     if (saved && neighbor) {
       const rows = [...page.rows];
@@ -163,25 +170,28 @@
 {:else}
   <div class="s-card review" data-testid="reviewer" aria-busy={page.busy || (!unknown && !!page.status?.pending)}>
     <div class="s-row main">
-      <label class="s-name" for="auto-reviewer">When the rules can’t tell
+      <div class="s-name">
+        <label for="auto-reviewer">When the rules can’t tell</label>
         <small role="status" id="reviewer-state" data-testid="reviewer-state" class={{ bad: unknown || !!(now?.pin && !now.active) }}>
           {#if page.saving}Saving…
           {:else if unknown}Unknown. {page.readError}
           {:else if preview}Last checked · {preview.outcome}
           {:else if draft && stored && status}{stored} {now?.pin && !now.active ? "is still selected." : "is still in use."}
+          {:else if kind === "rules"}Chord asks you. No model is used.
           {:else if now}{now.detail}
           {:else}Checking reviewers…{/if}
           {#if slow && (preview || now)} Checking…{/if}
         </small>
-      </label>
+      </div>
       <div class="s-ctl">
         {#if problem}
           <button class="s-btn" disabled={page.busy} onclick={e => refresh(e.currentTarget)} data-testid="reviewer-refresh">Check again</button>
         {/if}
-        <select class="s-sel" id="auto-reviewer" data-testid="reviewer-choice" bind:this={picker}
-          value={selected} disabled={!preview && (!status || page.busy) || unknown || page.saving} onchange={e => pick(e.currentTarget.value)}>
+        <select class="s-sel" id="auto-reviewer" aria-describedby="reviewer-state" data-testid="reviewer-choice" bind:this={picker}
+          value={selected} disabled={(!preview && !waitingForModels && (!status || page.busy)) || unknown || page.saving} onchange={e => pick(e.currentTarget.value)}>
           {#if !kind}<option value="">{unknown ? "Unknown" : "Checking…"}</option>{/if}
           <option value="rules">Ask me</option>
+          {#if previewRules}<option value="preview" disabled hidden>Ask me</option>{/if}
           <option value="automatic">Automatic</option>
           {#if missing && shown}<option disabled value={id(shown, shown.model)}>{shown.model}</option>{/if}
           {#each routes as route (id(route))}
@@ -200,6 +210,9 @@
     </div>
     {#if automatic && !draft}
       <details class="s-inset" data-testid="reviewer-accounts"
+        ontoggle={e => {
+          if (e.currentTarget.open) e.currentTarget.closest(".review")?.scrollIntoView({ block: "nearest" });
+        }}
         onpointerdowncapture={() => pressed = page.status}
         onkeydowncapture={e => { if (e.key === " " || e.key === "Enter") pressed = page.status; }}
         onclickcapture={guardPress}>
@@ -288,7 +301,9 @@
         {now.changed ? "Choose again…" : "Try again…"}
       </button>
     {/if}
-    {#if page.error && !unknown}<p role="alert">{page.error}</p>{/if}
+    {#if page.error}
+      <p role="alert">{unknown ? "Your choice was not saved." : page.error}</p>
+    {/if}
     <button class="s-row s-fold" aria-expanded={servicesOpen} data-testid="reviewer-services-toggle"
       onclick={() => servicesOpen = !servicesOpen}>
       <span class="s-name"><span class={["s-chev", { rot: servicesOpen }]}><Icon name="chev" size={12} /></span>
@@ -303,7 +318,7 @@
 {/if}
 
 <style>
-  .review { font-size: var(--s-row-label); overflow-wrap: anywhere; container-type: inline-size; }
+  .review { font-size: var(--s-row-label); overflow-wrap: anywhere; container-type: inline-size; scroll-margin-block: 8px; }
   .main .s-ctl { max-width: 53%; flex-wrap: nowrap; }
   .main select { width: 186px; max-width: 100%; min-width: 0; }
   @container (max-width: 450px) {

@@ -71,13 +71,13 @@ async function open(page: Page, appearance = "light", look = "modern", projects 
   });
 }
 
-async function offlineRoute(page: Page) {
+async function automaticOutage(page: Page) {
   await page.evaluate(() => {
     const core = window.__CHORD_CORE__!;
     const read = core.reviewerStatus;
     core.reviewerStatus = async project => {
       const status = await read(project);
-      if (status.supported) status.routes[0].failure = "offline";
+      if (status.supported) status.automatic.reason = "The preferred hosted reviewer timed out.";
       return status;
     };
   });
@@ -124,6 +124,7 @@ for (const appearance of ["light", "dark"]) for (const look of ["modern", "termi
     await page.keyboard.press("Enter");
     const switches = card.getByRole("switch");
     await expect(switches).toHaveCount(2);
+    await expect(card).toBeInViewport({ ratio: 1 });
     await expect(switches.first()).not.toBeChecked();
     await switches.first().click();
     await switches.last().click();
@@ -287,7 +288,7 @@ test("only current outages affect Auto and a dismissed id stays hidden on replay
   await page.getByTestId("mode-option").last().click();
   const notice = page.getByTestId("reviewer-notice");
   const marker = 'window.__integrated.emit("int-1",{type:"notice",level:"warning",message:"Review unavailable.",reviewerOutage:"one"})';
-  await page.evaluate('window.__integrated.notice("int-1","Auto is using rules only. No reviewer is available on this machine. Chord will ask about unfamiliar commands.","warning")');
+  await page.evaluate('window.__integrated.notice("int-1","No reviewer is available on this machine. In Auto, Chord asks you about unfamiliar commands.","warning")');
   await expect(page.getByTestId("note").filter({ hasText: "No reviewer is available" })).toBeVisible();
   await expect(notice).toHaveCount(0);
   await settings(page);
@@ -425,7 +426,7 @@ test("a pending catalogue shows checking until the saved reviewer is found", asy
 test.describe("reviewer safeguards", () => {
   test("a second click hits the same login and a press across a refresh does nothing", async ({ page }) => {
     await open(page);
-    await offlineRoute(page);
+    await automaticOutage(page);
     await settings(page);
     const accounts = page.getByTestId("reviewer-accounts");
     await accounts.locator("summary").click();
@@ -509,7 +510,7 @@ test.describe("reviewer safeguards", () => {
     await page.evaluate(() => window.__CHORD_CORE__!.reviewerServiceAdd("", {
       kind: "ollama", name: "Lab", url: "http://localhost:11434",
     }));
-    await offlineRoute(page);
+    await automaticOutage(page);
     await settings(page);
     await page.getByTestId("reviewer-services-toggle").click();
     await page.getByTestId("service-edit").click();
@@ -762,7 +763,7 @@ test.describe("reviewer recheck", () => {
 
   test("keyboard retry returns focus to Check again", async ({ page }) => {
     await open(page);
-    await offlineRoute(page);
+    await automaticOutage(page);
     await settings(page);
     const refresh = page.getByTestId("reviewer-refresh");
     await page.evaluate(() => {
@@ -783,7 +784,7 @@ test.describe("reviewer recheck", () => {
 
   for (const during of ["refresh", "enable"]) test(`withdraw while waiting for ${during}`, async ({ page }) => {
     await open(page);
-    await offlineRoute(page);
+    await automaticOutage(page);
     await settings(page);
     const accounts = page.getByTestId("reviewer-accounts");
     await accounts.locator("summary").click();
@@ -1025,5 +1026,111 @@ test("a service that changes during discovery needs a new disclosure", async ({ 
   });
   await confirm.click();
   await expect(page.getByTestId("reviewer").getByRole("alert")).toContainText("reviewer changed");
+  await expect(page.getByTestId("reviewer-choice")).toHaveValue("automatic");
+});
+
+test("Ask me settles without scanning providers or taking focus from a service field", async ({ page }) => {
+  await open(page);
+  await settings(page);
+  await page.getByTestId("reviewer-services-toggle").click();
+  await page.getByTestId("service-add").click();
+  await page.evaluate(() => {
+    const core = window.__CHORD_CORE__!;
+    const read = core.reviewerStatus;
+    const wait = new Promise<void>(resolve => Object.assign(window, { finishSave: resolve }));
+    core.reviewerStatus = async (project, context) => {
+      if (!context || !("cached" in context)) {
+        await new Promise<void>(resolve => Object.assign(window, { finishDiscovery: resolve }));
+        return read(project, context);
+      }
+      await wait;
+      const status = await read(project, context);
+      if (status.supported) Object.assign(status, { pending: true, routes: [] });
+      return status;
+    };
+  });
+  const picker = page.getByTestId("reviewer-choice");
+  await picker.selectOption("rules");
+  await expect(picker).toHaveAccessibleName("When the rules can’t tell");
+  await expect(picker).toHaveAccessibleDescription("Saving…");
+  const field = page.getByTestId("service-name");
+  await field.fill("Lab");
+  await page.evaluate("window.finishSave()");
+  await expect(picker).toHaveAccessibleDescription("Chord asks you. No model is used.");
+  await expect(field).toBeFocused();
+  await expect(picker).toBeEnabled();
+  await expect(picker).toContainText("small · Work");
+  await expect.poll(() => page.evaluate(() => "finishDiscovery" in window)).toBe(true);
+  await page.evaluate("window.finishDiscovery()");
+  await expect(page.getByTestId("reviewer")).toHaveAttribute("aria-busy", "false");
+  await expect(field).toBeFocused();
+});
+
+test("a failed write is reported even when the status read fails too", async ({ page }) => {
+  await open(page);
+  await settings(page);
+  await page.evaluate(() => {
+    const core = window.__CHORD_CORE__!;
+    core.reviewerConfigure = core.reviewerStatus = async () => { throw Error("offline"); };
+  });
+  await page.getByTestId("reviewer-choice").selectOption("rules");
+  await expect(page.getByTestId("reviewer-state")).toContainText("Unknown");
+  await expect(page.getByTestId("reviewer").getByRole("alert")).toHaveText("Your choice was not saved.");
+});
+
+test("Ask me can override a stale Ask me preview and ignores an unused signed-out login", async ({ page }) => {
+  await open(page);
+  await settings(page);
+  const picker = page.getByTestId("reviewer-choice");
+  await picker.selectOption("rules");
+  await expect(page.getByTestId("reviewer-state")).toContainText("Chord asks you");
+  await page.keyboard.press("Escape");
+  await page.evaluate(async () => {
+    const core = window.__CHORD_CORE__!;
+    await core.reviewerConfigure("", { choice: { kind: "automatic" } });
+    const read = core.reviewerStatus;
+    const wait = new Promise<void>(resolve => Object.assign(window, { finishScan: resolve }));
+    core.reviewerStatus = async (project, context) => {
+      const status = await read(project, context);
+      if (status.supported) status.routes[0].failure = "signedOut";
+      if (!context) await wait;
+      return status;
+    };
+  });
+  await page.keyboard.press("ControlOrMeta+,");
+  await expect(page.getByTestId("reviewer-state")).toContainText("Last checked");
+  await expect(picker.locator("option:checked")).toHaveText("Ask me");
+  await picker.selectOption("rules");
+  await expect(picker).toHaveValue("rules");
+  await expect(page.getByTestId("reviewer")).toHaveAttribute("aria-busy", "false");
+  await page.evaluate("window.finishScan()");
+  await expect(page.getByTestId("reviewer-refresh")).toHaveCount(0);
+  await expect(page.getByTestId("reviewer-state")).toHaveText("Chord asks you. No model is used.");
+});
+
+test("switching machines during confirmation writes only to the original machine", async ({ page }) => {
+  await open(page, "dark", "modern", [PROJECT, remote]);
+  await settings(page);
+  await page.getByTestId("reviewer-choice").selectOption({ label: "small · Work" });
+  await page.evaluate(() => {
+    const core = window.__CHORD_CORE__!;
+    const read = core.reviewerStatus;
+    const configure = core.reviewerConfigure;
+    const wait = new Promise<void>(resolve => Object.assign(window, { finishVerify: resolve }));
+    core.reviewerStatus = async project => {
+      if (!project) await wait;
+      return read(project);
+    };
+    core.reviewerConfigure = async (project, change) => {
+      Object.assign(window, { writtenProject: project });
+      return configure(project, change);
+    };
+  });
+  await page.getByTestId("reviewer-confirm").click();
+  await expect(page.getByTestId("reviewer-state")).toHaveText("Saving…");
+  await page.getByTestId("reviewer-machine").selectOption("chord://build-box");
+  await expect(page.getByTestId("reviewer-choice")).toBeEnabled();
+  await page.evaluate("window.finishVerify()");
+  await expect.poll(() => page.evaluate("window.writtenProject")).toBe("");
   await expect(page.getByTestId("reviewer-choice")).toHaveValue("automatic");
 });

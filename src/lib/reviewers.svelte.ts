@@ -186,7 +186,6 @@ function cacheKey(project: string) {
 
 function restore(project: string) {
   const state = machine(hostOf(project));
-  if (state.preview) return state.preview;
   try {
     const data: Preview = JSON.parse(localStorage.getItem(cacheKey(project)) ?? "null");
     if (data && ["rules", "automatic", "pinned"].includes(data.kind) &&
@@ -194,9 +193,11 @@ function restore(project: string) {
         (data.kind !== "pinned" || typeof data.pin?.model === "string") &&
         Array.isArray(data.routes) && data.routes.every(r => typeof r.route === "string" &&
           typeof r.name === "string" && (r.account === null || typeof r.account === "string") &&
-          Array.isArray(r.models) && r.models.every(m => typeof m === "string")))
+          Array.isArray(r.models) && r.models.every(m => typeof m === "string")) &&
+        new Set(data.routes.map(r => JSON.stringify([r.route, r.account]))).size === data.routes.length)
       return state.preview = data;
   } catch { /* Storage is optional. */ }
+  return state.preview;
 }
 
 // Each mounted machine owns its reads. A late reply cannot populate another machine's page.
@@ -212,7 +213,7 @@ export class Reviewers {
   serviceError = $state("");
   readError = $state("");
 
-  readonly preview: Preview | undefined;
+  preview = $state.raw<Preview>();
   constructor(readonly project: string) {
     this.preview = restore(project);
   }
@@ -269,7 +270,7 @@ export class Reviewers {
     }
     try {
       if (generation !== this.generation) return false;
-      const cached = (source === "existing" || source === "withdraw") && !this.error;
+      const cached = (source === "rules" || source === "existing" || source === "withdraw") && !this.error;
       const [status, services] = await Promise.all([
         readStatus(this.project, cached),
         cached ? this.services : core().reviewerServices(this.project).catch(() => null),
@@ -281,8 +282,15 @@ export class Reviewers {
           if (!services) throw new Error("Cannot list services");
           this.services = services;
         }
-        if (!status.pending && state.scan === scan) {
-          state.preview = preview(status, this.services.length);
+        // Changing the mode can invalidate discovery without invalidating the
+        // saved choice. Retain menu labels only until the next full scan.
+        if (state.scan === scan && (!status.pending || status.choice.kind === "rules")) {
+          const next = preview(status, this.services.length);
+          if (status.pending && this.preview) {
+            next.routes = this.preview.routes;
+            next.count = this.preview.count;
+          }
+          this.preview = state.preview = next;
           try { localStorage.setItem(cacheKey(this.project), JSON.stringify(state.preview)); }
           catch { /* The in-memory preview still works. */ }
         }
