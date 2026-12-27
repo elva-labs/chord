@@ -503,6 +503,7 @@ mod through_the_broker {
 
         let broker = Broker::start(false);
         bench.desk.server.state().relay = Some(RelayConfig {
+            ticket: None,
             state: RelayState::On,
             host: "127.0.0.1".into(),
             port: broker.port,

@@ -1381,6 +1381,7 @@ fn removal(seq: u32) -> crate::account_crypto::wire::RemovalStatement {
 fn relay_config() -> crate::account_crypto::wire::RelayConfig {
     use crate::account_crypto::wire::{RelayConfig, RelayState};
     RelayConfig {
+        ticket: None,
         state: RelayState::On,
         host: "relay.chord.example".into(),
         port: 443,
@@ -1474,4 +1475,13 @@ fn notification_calls_send_only_sealed_bytes_and_bodyless_updates() {
         );
         assert!(call.body.is_none());
     }
+}
+
+#[test]
+fn relay_unavailable_returns_the_delay_without_an_http_retry() {
+    let s = setup();
+    s.fake
+        .answer(503, &json!({"error":"relay_unavailable","retry_after":7}));
+    assert!(matches!(s.api.relay(), Err(Error::RelayUnavailable(after)) if after.as_secs() == 7));
+    assert_eq!(s.fake.sent().len(), 1);
 }

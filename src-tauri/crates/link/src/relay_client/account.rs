@@ -30,6 +30,8 @@ pub struct Token {
 pub enum Unready {
     /// The machine is not signed in, or has not registered its device.
     SignedOut,
+    /// The service requires another discovery after this delay.
+    RelayUnavailable(std::time::Duration),
     /// Anything else, in words, tried again after a while.
     Failed(String),
 }
@@ -41,6 +43,10 @@ pub trait HostAccount: Send + Sync {
     fn identity(&self) -> Result<Identity, Unready>;
     /// An access token, a fresh one when `stale` is the one held.
     fn token(&self, stale: Option<&str>) -> Result<Token, Unready>;
+    /// Monotonic time for the lifetime of a relay ticket.
+    fn relay_now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
     /// `GET /v1/relay`.
     fn relay(&self) -> Result<RelayConfig, Unready>;
     /// `GET /v1/devices`.
@@ -152,7 +158,10 @@ impl HostAccount for ClientAccount {
 
     fn relay(&self) -> Result<RelayConfig, Unready> {
         let (_, api, _) = self.client.account_snapshot().map_err(api_unready)?;
-        api.relay().map_err(api_unready)
+        api.relay().map_err(|error| match error {
+            ApiError::RelayUnavailable(after) => Unready::RelayUnavailable(after),
+            other => api_unready(other),
+        })
     }
 
     fn devices(&self) -> Result<DeviceList, Unready> {

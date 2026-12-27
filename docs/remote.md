@@ -935,14 +935,29 @@ rather than quitting.
 
 The desktop, phone and headless host ask the account service for the
 relay address on startup, on reconnect after a drop or failed setup, and
-before scheduled token renewal. Each lookup request has a five-second
-timeout. The scheduled lookup runs in the background so sessions can keep
-carrying traffic. When it fails, the device renews on its current broker.
+before scheduled renewal. Each lookup has a five-second timeout. The
+scheduled lookup runs in the background so sessions can keep carrying traffic.
+
+When the account service supplies a relay ticket, the device uses it as
+the MQTT password. The ticket opens only the relay and stays in memory.
+It lasts 15 minutes. Each device picks a renewal time between 12 minutes
+45 seconds and 12 minutes 59 seconds after receiving it. It keeps the old
+connection while opening the new one. Only a successful answer without
+a ticket allows the device to use its account access token instead.
 
 On wake or a network change the desktop and phone immediately try the
-current address, then check it in the background. They keep that connection
-when the address and relay state are unchanged. Replacing a stalled upload
-also uses the current address.
+current address, then check it in the background. They keep the connection
+when the address and credentials still apply. A stalled upload can also
+trigger a takeover. Every attempt, including a takeover, needs a fresh
+lookup once the ticket reaches its renewal time. Reusing a ticket never
+extends its life.
+
+When discovery fails, the device can still reconnect with a ticket before
+its renewal time. After that it keeps asking for a new one. A device using
+an access token can renew on the current broker. When the account service
+answers `relay_unavailable`, the device waits the number of seconds in
+`retry_after` and asks again. A broker refusal with a ticket prompts one
+fresh lookup and connection attempt before the normal retry delay.
 
 Without a saved address a device asks on every connection attempt. With
 a saved address it can keep trying that broker while the account service
@@ -991,7 +1006,7 @@ including one part of a large answer. Its connection is then lost and
 reconnects as any other: a daemon that kept its sessions takes it up where it
 was, and a new one is another instance, so what ran on the machine shows as
 ended and can be resumed. A machine renewing its connection on time before
-its token runs out says so, and is not probed: it is the same daemon, and its
+its ticket or access token runs out says so, and is not probed: it is the same daemon, and its
 connection before was open throughout. A renewal on waking, or one tried again
 after a renewal failed, asks every device to answer instead, as the connection
 before may have dropped and missed who came online meanwhile.

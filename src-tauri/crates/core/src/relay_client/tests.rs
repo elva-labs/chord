@@ -400,6 +400,9 @@ mod through_the_broker {
         keys: DeviceKeys,
         aspk: SigningPublicKey,
         token: String,
+        status: Arc<Status>,
+        clock: Mutex<Option<Instant>>,
+        ticket: Mutex<Result<Option<String>, Unready>>,
         relay_gate: AccountReadGate,
         account_gate: Arc<AccountReadGate>,
         address: Address,
@@ -433,12 +436,17 @@ mod through_the_broker {
             })
         }
 
+        fn relay_now(&self) -> Instant {
+            self.clock.lock().unwrap().unwrap_or_else(Instant::now)
+        }
+
         fn relay(&self) -> Result<RelayConfig, Unready> {
             self.relay_gate.pass();
             Ok(RelayConfig {
                 state: *self.state.lock().unwrap(),
                 host: "127.0.0.1".into(),
                 port: self.address.read()?,
+                ticket: self.ticket.lock().unwrap().clone()?,
                 websocket_path: "/mqtt".into(),
                 authorizer: None,
                 topic_prefix: TOPIC_PREFIX.into(),
@@ -479,6 +487,9 @@ mod through_the_broker {
         devices: DeviceList,
     ) -> FakeAccount {
         FakeAccount {
+            status: Arc::new(Status::default()),
+            clock: Mutex::new(None),
+            ticket: Mutex::new(Ok(None)),
             relay_gate: AccountReadGate::default(),
             account_gate: Arc::new(AccountReadGate::default()),
             device: of.id,
@@ -490,6 +501,242 @@ mod through_the_broker {
             devices: Mutex::new(devices),
             removals: Vec::new(),
         }
+    }
+
+    const TICKET: &str = "relay-only-test-marker";
+    const FRESH: &str = "replacement-relay-marker";
+
+    impl FakeAccount {
+        fn issue(&self, password: &str) {
+            *self.ticket.lock().unwrap() = Ok(Some(password.to_owned()));
+        }
+
+        fn advance(&self, seconds: u64) {
+            *self.clock.lock().unwrap().get_or_insert_with(Instant::now) +=
+                Duration::from_secs(seconds);
+        }
+    }
+
+    #[test]
+    fn ticket_renewals_keep_the_session_and_secrets_out_of_diagnostics() {
+        // Capture the runners' actual stdout and stderr in an isolated test process.
+        const CHILD: &str = "CHORD_RELAY_LOG_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let logs = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!logs.contains(TICKET) && !logs.contains(FRESH));
+            assert!(
+                output.status.success() && logs.contains("1 passed"),
+                "{logs}"
+            );
+            return;
+        }
+
+        let (mut world, connection) = opened_world();
+        while world._broker.connected.try_recv().is_ok() {}
+        for host in [true, false] {
+            let api = if host {
+                &world.host_account
+            } else {
+                &world.reading
+            };
+            api.issue(TICKET);
+            world._broker.allow(account(), api.device, TICKET);
+            let renew = || {
+                if host {
+                    world.handle.as_ref().unwrap().renew()
+                } else {
+                    world.client.tell(Event::RenewForTest)
+                }
+            };
+            renew();
+            let sent = world._broker.next_connected();
+            assert!(sent.password == TICKET.as_bytes());
+            assert!(!format!("{sent:?}").contains(TICKET));
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+
+            api.issue(FRESH);
+            world._broker.allow(account(), api.device, FRESH);
+            api.advance(780);
+            // Ordinary traffic wakes the runner after the supplied clock advances.
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+            assert!(world._broker.next_connected().password == FRESH.as_bytes());
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+            assert_eq!(api.address.calls(), 3);
+        }
+        let diagnostics = json!([
+            world.client.standing().json(),
+            world.host_account.status.json()
+        ])
+        .to_string();
+        assert!(world.client.quit(PATIENCE));
+        world.handle.take().unwrap().stop();
+        let journal =
+            std::fs::read_to_string(world._scratch.path().join("remote/relay-events.log")).unwrap();
+        assert!(journal.contains("renewed"));
+        for secret in [TICKET, FRESH] {
+            assert!(!diagnostics.contains(secret) && !journal.contains(secret));
+        }
+    }
+
+    #[test]
+    fn ticket_takeovers_reuse_a_recent_answer_and_refresh_before_connecting_after_sleep() {
+        for event in [Event::Woke, Event::Network] {
+            let (world, connection) = opened_world();
+            while world._broker.connected.try_recv().is_ok() {}
+            world.reading.issue(TICKET);
+            world._broker.allow(account(), world.desktop.id, TICKET);
+            world.client.tell(Event::RenewForTest);
+            assert!(world._broker.next_connected().password == TICKET.as_bytes());
+            let hold = world.reading.relay_gate.hold();
+            world.client.tell(event);
+            assert!(world._broker.next_connected().password == TICKET.as_bytes());
+            until("background read", || world.reading.relay_gate.entered());
+            drop(hold);
+            until("address read", || world.reading.address.calls() == 3);
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+            world.reading.issue(FRESH);
+            world._broker.allow(account(), world.desktop.id, FRESH);
+            world.reading.advance(900);
+            world.client.woke();
+            assert!(world._broker.next_connected().password == FRESH.as_bytes());
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn ticket_connections_start_and_reconnect_with_the_latest_answer_on_both_runners() {
+        for host in [true, false] {
+            crate::scratch::isolate();
+            let scratch = Scratch::new("ticket-reconnect");
+            let broker = Broker::start(false);
+            let device = machine(0xd1, &ask(1));
+            let api = Arc::new(fake(
+                &device,
+                "access",
+                broker.port,
+                RelayState::On,
+                listed(&[&device]),
+            ));
+            api.issue(TICKET);
+            broker.allow(account(), device.id, TICKET);
+            let handle = host.then(|| start_host_account(api.clone(), &scratch));
+            let client = (!host).then(|| {
+                RelayClient::start(
+                    api.clone(),
+                    vec![Carrier::PlainTcp],
+                    map_path(scratch.path()),
+                    removals_path(scratch.path()),
+                    Arc::new(|| {}),
+                )
+            });
+            assert!(broker.next_connected().password == TICKET.as_bytes());
+            broker.next_published();
+            let hold = api.relay_gate.hold();
+            broker.drop_socket(device.id);
+            until("new discovery after the drop", || api.relay_gate.entered());
+            api.advance(900);
+            api.issue(FRESH);
+            broker.allow(account(), device.id, FRESH);
+            drop(hold);
+            assert!(broker.next_connected().password == FRESH.as_bytes());
+            broker.next_published();
+            assert_eq!(api.address.calls(), 2);
+            if let Some(handle) = handle {
+                handle.stop();
+            }
+            if let Some(client) = client {
+                assert!(client.quit(PATIENCE));
+            }
+        }
+    }
+
+    #[test]
+    fn ticket_failures_never_select_a_token_and_refusal_refreshes_once() {
+        use chord_link::relay_client::lookup::Lookup;
+        let device = machine(0xd1, &ask(1));
+        let broker = Broker::start(false);
+        let api = fake(
+            &device,
+            "access",
+            broker.port,
+            RelayState::On,
+            listed(&[&device]),
+        );
+        api.advance(0);
+        let lookup = Lookup::default();
+        let read = || lookup.read(device.id, || api.relay_now(), &api, None, || 0);
+        let connect = || lookup.connect(&api, account(), device.id, Carrier::PlainTcp, 1, None);
+        read().unwrap();
+        *api.ticket.lock().unwrap() = Err(Unready::RelayUnavailable(Duration::from_secs(7)));
+        assert!(read().is_err());
+        lookup.retry_now();
+        api.advance(6);
+        assert!(connect().is_err());
+        assert_eq!(api.address.calls(), 2);
+        api.advance(1);
+        api.address.set(None);
+        assert!(read().is_err());
+        assert!(broker.connected.try_recv().is_err());
+
+        api.address.set(Some(broker.port));
+        api.issue(TICKET);
+        broker.allow(account(), device.id, TICKET);
+        let config = read().unwrap();
+        assert!(!format!("{config:?}").contains(TICKET));
+        api.address.set(None);
+        read().unwrap();
+        let up = connect().unwrap();
+        assert!(broker.next_connected().password == TICKET.as_bytes());
+        assert!((765..780).contains(
+            &up.renew_at
+                .saturating_duration_since(api.relay_now())
+                .as_secs()
+        ));
+        drop(up);
+        api.advance(780);
+        assert!(connect().is_err());
+        assert!(broker.connected.try_recv().is_err());
+
+        api.address.set(Some(broker.port));
+        lookup.retry_now();
+        read().unwrap();
+        api.issue(FRESH);
+        broker.allow(account(), device.id, FRESH);
+        let up = connect().unwrap();
+        assert!(broker.next_connected().password == TICKET.as_bytes());
+        assert!(broker.next_connected().password == FRESH.as_bytes());
+        drop(up);
+        broker.allow(account(), device.id, "access");
+        let before = api.address.calls();
+        assert!(connect().is_err());
+        assert_eq!(api.address.calls(), before + 1);
+        for _ in 0..2 {
+            assert!(broker.next_connected().password == FRESH.as_bytes());
+        }
+        assert!(broker.connected.try_recv().is_err());
     }
 
     #[test]
@@ -650,7 +897,7 @@ mod through_the_broker {
         let hub = Hub::new(Limits::default());
         let core = Arc::new(Core::new(hub.clone()));
         let served = Served::new(core, hub, Duration::from_secs(60), None);
-        let status = Arc::new(Status::default());
+        let status = account.status.clone();
         served.host_over_relay(MACHINE, Arc::clone(&status));
         let handle = Runner {
             account,

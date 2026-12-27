@@ -89,6 +89,7 @@ impl HostAccount for FakeAccount {
 
     fn relay(&self) -> Result<RelayConfig, Unready> {
         Ok(RelayConfig {
+            ticket: None,
             state: *self.state.lock().unwrap(),
             host: "127.0.0.1".into(),
             port: self.address.read()?,
@@ -1324,7 +1325,7 @@ fn relay_address_reads_in_a_steady_hour() {
     use crate::relay::connect::TokenLife;
     let host = machine(0x40, &ask(1));
     let api = reading(&host, listed(&[&host]), vec![]);
-    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let lookup = chord_link::relay_client::lookup::Lookup::default();
     let mut now = Instant::now();
     let end = now + Duration::from_secs(3600);
     while now < end {
@@ -1341,7 +1342,7 @@ fn relay_address_reads_in_an_hour_of_outage() {
     for (jitter, expected) in [(0, 17), (u32::MAX, 29)] {
         let host = machine(0x40, &ask(1));
         let api = reading(&host, listed(&[&host]), vec![]);
-        let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+        let lookup = chord_link::relay_client::lookup::Lookup::default();
         let mut now = Instant::now();
         let end = now + Duration::from_secs(3600);
         let mut broker = Backoff::default();
@@ -1395,7 +1396,7 @@ fn relay_address_host_renewal_honors_disabled_states() {
 fn relay_address_without_a_fallback_reads_on_every_attempt() {
     let host = machine(0x40, &ask(1));
     let api = reading(&host, listed(&[&host]), vec![]);
-    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let lookup = chord_link::relay_client::lookup::Lookup::default();
     let now = Instant::now();
     api.address.set(None);
     for _ in 0..10 {
@@ -1413,7 +1414,7 @@ fn relay_address_without_a_fallback_reads_on_every_attempt() {
 fn relay_address_delay_starts_when_a_slow_read_finishes() {
     let host = machine(0x40, &ask(1));
     let api = reading(&host, listed(&[&host]), vec![]);
-    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let lookup = chord_link::relay_client::lookup::Lookup::default();
     let start = Instant::now();
     let finish = start + Duration::from_secs(8);
     lookup.read(host.id, || start, &api, None, || 0).unwrap();

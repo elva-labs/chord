@@ -1,6 +1,5 @@
-//! The host's runner: it reads the account, connects to the relay with a
-//! token fit to connect with, renews the connection before the token runs
-//! out, connects again with a backoff after a drop, and carries what the
+//! The host reads the account, renews before its ticket or access token
+//! runs out, reconnects with a backoff after a drop, and carries what the
 //! host decides between the connection and the daemon's hub.
 //!
 //! One thread runs it. What the connection hears, what the hub writes to a
@@ -25,14 +24,13 @@ use crate::account_crypto::wire::{
 };
 use crate::daemon::Served;
 use crate::protocol::{PROTOCOL, PROTOCOL_OLDEST};
-use crate::relay::connect::{connection_number, same_endpoint, Backoff, TokenLife};
-use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard};
+use crate::relay::connect::{connection_number, same_endpoint, Backoff};
+use crate::relay::mqtt::{Carrier, Connection, Ending, Heard};
 
 use super::host::{Host, Out};
 use super::link::{update_answer as answer_line, Asked, Link};
 use super::{
-    carried, read_peers, save_removals, says_mail, HostAccount, KeptRemovals, Status, Token,
-    Unready,
+    carried, read_peers, save_removals, says_mail, HostAccount, KeptRemovals, Status, Unready,
 };
 
 /// How long the host waits before it reads the account again when the
@@ -48,9 +46,6 @@ const PEERS_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// How soon after one read of the device list a nudge reads it again.
 const NUDGE_GAP: Duration = Duration::from_secs(1);
-
-/// How long a connection may take to come up.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The ways the runner tries to reach the broker, in turn after a failure
 /// to reach it.
@@ -183,7 +178,7 @@ struct Up {
     /// A renewal of this connection failed, so the next one cannot count
     /// on it having stayed open.
     renewal_failed: bool,
-    token: String,
+    access: Option<zeroize::Zeroizing<String>>,
 }
 
 /// Why serving a connection ended.
@@ -265,11 +260,17 @@ impl Running {
                                 .status
                                 .set("connecting", Some(&format!("{ending:?}")));
                             if ending == Ending::NotAuthorized {
-                                self.lookup = Lookup::default();
+                                self.lookup.refused();
                             }
                             backoff.wait(random())
                         }
                     }
+                }
+                Err(Unready::RelayUnavailable(after)) => {
+                    self.runner
+                        .status
+                        .set("waiting", Some("the relay is temporarily unavailable"));
+                    after
                 }
                 Err(Unready::SignedOut) => {
                     self.runner.status.set("signed_out", None);
@@ -323,9 +324,13 @@ impl Running {
             Err(error) => return Err(error),
         };
         let mut me = account.identity()?;
-        let config = self
-            .lookup
-            .read(me.device, Instant::now, &*account, None, random)?;
+        let config = self.lookup.read(
+            me.device,
+            || self.runner.account.relay_now(),
+            &*account,
+            None,
+            random,
+        )?;
         self.runner
             .status
             .set_identity(&me.account, &me.device, Some(&config.host));
@@ -392,13 +397,7 @@ impl Running {
         self.keep_removals(&me.account, &me.device, &me.aspks, peers.removals());
         self.peers_read = Instant::now();
 
-        let mut token = account.token(None)?;
-        let received = Instant::now();
-        if !TokenLife::new(received, token.iat, token.exp).fit_to_connect(received) {
-            token = account.token(Some(&token.access))?;
-        }
-        let up = self.connect(me.account, me.device, &config, token)?;
-
+        let up = self.connect(me.account, me.device, None)?;
         let now = Instant::now();
         let unix = unix_now();
         let host = self.host.get_or_insert_with(|| {
@@ -423,43 +422,22 @@ impl Running {
         Ok(())
     }
 
-    fn connect(
-        &mut self,
-        account: Id,
-        device: Id,
-        config: &RelayConfig,
-        token: Token,
-    ) -> Result<Up, Unready> {
-        let received = Instant::now();
+    fn connect(&mut self, account: Id, device: Id, stale: Option<&str>) -> Result<Up, Unready> {
         self.number = connection_number(unix_millis(), self.number);
         let carriers = &self.runner.carriers;
         let carrier = carriers[self.carrier % carriers.len().max(1)];
-        let options = ConnectOptions {
-            host: config.host.clone(),
-            port: config.port,
-            websocket_path: config.websocket_path.clone(),
-            carrier,
-            account,
-            device,
-            chord_version: env!("CARGO_PKG_VERSION").to_string(),
-            token: token.access.to_string(),
-            connection: self.number,
-            timeout: CONNECT_TIMEOUT,
-        };
-        let mut connection = match Connection::connect(&options) {
-            Ok(connection) => connection,
-            Err(ConnectError::NotAuthorized) => {
-                // The token, the device or the account is refused: read
-                // the relay's state again with a fresh token next time.
-                self.lookup = Lookup::default();
-                let _ = self.runner.account.token(Some(&token.access));
-                return Err(Unready::Failed("the relay refused the connection".into()));
-            }
-            Err(error) => {
-                self.carrier += 1;
-                return Err(Unready::Failed(error.to_string()));
-            }
-        };
+        let opened = self
+            .lookup
+            .connect(
+                &*self.runner.account,
+                account,
+                device,
+                carrier,
+                self.number,
+                stale,
+            )
+            .inspect_err(|_| self.carrier += 1)?;
+        let mut connection = opened.connection;
         self.seq += 1;
         let seq = self.seq;
         let heard = connection.take_heard();
@@ -472,13 +450,13 @@ impl Running {
             }
         });
         Ok(Up {
-            config: config.clone(),
+            config: opened.config,
             seq,
             connection,
             number: self.number,
-            renew_at: Some(TokenLife::new(received, token.iat, token.exp).renew_at()),
+            renew_at: Some(opened.renew_at),
             renewal_failed: false,
-            token: token.access.to_string(),
+            access: opened.access,
         })
     }
 
@@ -487,6 +465,15 @@ impl Running {
         loop {
             if self.up.is_none() {
                 return Ended::Dropped(Ending::Disconnected);
+            }
+            // Busy sessions can keep the event queue nonempty past a deadline.
+            if self
+                .up
+                .as_ref()
+                .and_then(|up| up.renew_at)
+                .is_some_and(|due| self.runner.account.relay_now() >= due)
+            {
+                self.schedule_renewal();
             }
             let now = Instant::now();
             let mut deadline = self.peers_read + PEERS_EVERY;
@@ -538,13 +525,6 @@ impl Running {
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if self
-                        .up
-                        .as_ref()
-                        .is_some_and(|up| up.renew_at.is_some_and(|due| now >= due))
-                    {
-                        self.schedule_renewal();
-                    }
                     if now >= self.peers_read + PEERS_EVERY {
                         self.reread(None);
                     }
@@ -656,36 +636,33 @@ impl Running {
         let Some(old) = self.up.as_ref().filter(|up| up.seq == result.seq) else {
             return;
         };
-        self.lookup = result.lookup;
-        let stale = old.token.clone();
+
+        let stale = old.access.clone();
         let Some(host) = self.host.as_ref() else {
             return;
         };
         let (account, device) = (host.identity().account, host.identity().device);
         let sessions = host.session_count();
-        let config = match result.config {
-            Ok(config) if config.state == RelayState::On => config,
+        match result.config {
+            Ok(config) if config.state == RelayState::On => (),
+            Err(Unready::RelayUnavailable(after)) => {
+                self.up.as_mut().unwrap().renew_at = Some(self.runner.account.relay_now() + after);
+                return;
+            }
             _ => {
                 self.up = None;
                 return;
             }
-        };
-        let moved = !same_endpoint(&old.config, &config);
-        let renewing = !moved && !old.renewal_failed;
-        let token = match self.runner.account.token(Some(&stale)) {
-            Ok(token) => token,
-            Err(_) => {
-                // Tried again at the next deadline; the connection drops
-                // when the token runs out and the backoff takes over.
-                if let Some(up) = &mut self.up {
-                    up.renew_at = Some(Instant::now() + Duration::from_secs(15));
-                    up.renewal_failed = true;
-                }
-                return;
-            }
-        };
-        match self.connect(account, device, &config, token) {
+        }
+        let previous = old.config.clone();
+        let uninterrupted = !old.renewal_failed;
+        match self.connect(account, device, stale.as_deref().map(String::as_str)) {
             Ok(up) => {
+                let moved = !same_endpoint(&previous, &up.config);
+                let renewing = !moved && uninterrupted;
+                self.runner
+                    .status
+                    .set_identity(&account, &device, Some(&up.config.host));
                 if moved {
                     let out = self.host_mut().leave_broker(Instant::now());
                     self.apply(out);
@@ -701,9 +678,6 @@ impl Running {
                     if moved {
                         old.connection.leave_broker();
                         self.replaced.clear();
-                        self.runner
-                            .status
-                            .set_identity(&account, &device, Some(&config.host));
                     } else {
                         self.replaced.push((old.seq, old.connection));
                     }
@@ -712,9 +686,9 @@ impl Running {
                 let out = self.host_mut().connected(number, unix_now(), renewing, now);
                 self.apply(out);
             }
-            Err(_) => {
+            Err(error) => {
                 if let Some(up) = &mut self.up {
-                    up.renew_at = Some(Instant::now() + Duration::from_secs(15));
+                    up.renew_at = Some(self.runner.account.relay_now() + error.renewal_delay());
                     up.renewal_failed = true;
                 }
             }
@@ -764,6 +738,7 @@ impl Running {
                     up.connection.disconnect();
                 }
             }
+            Err(Unready::RelayUnavailable(_)) => (),
             Err(Unready::Failed(why)) => {
                 eprintln!("reading the account's devices: {why}");
                 if !self.wanted.is_empty() {

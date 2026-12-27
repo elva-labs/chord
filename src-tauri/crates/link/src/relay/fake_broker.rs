@@ -28,7 +28,7 @@ pub fn id(byte: u8) -> Id {
 }
 
 /// What a device sent in its CONNECT.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Connected {
     pub client_id: String,
     pub username: String,
@@ -37,6 +37,14 @@ pub struct Connected {
     pub session_expiry: Option<u32>,
     pub keep_alive: u16,
     pub will: Option<LastWill>,
+}
+
+impl std::fmt::Debug for Connected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connected")
+            .field("client_id", &self.client_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A publish the broker took, with the QoS it was sent at.
