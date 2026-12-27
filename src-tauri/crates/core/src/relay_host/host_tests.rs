@@ -1551,3 +1551,40 @@ fn overdue_head_does_not_block_a_healthy_watch_before_poll() {
     assert!(w.host.poll_through(due, marker).is_empty());
     assert_eq!(w.host.poll(due), [Out::Silent(id(7))]);
 }
+
+#[test]
+fn a_gap_request_passes_both_readers_backlogs_at_the_next_send_slot() {
+    let mut w = world();
+    let mut reader = repairing(&mut w, id(7), false, false);
+    let _watch = repairing(&mut w, id(8), true, false);
+    w.host = w.host.on_shared_connection();
+    let at = w.t0 + Duration::from_secs(1);
+    for n in 2..12 {
+        w.host.send(id(7), &format!(r#"{{"result":{n}}}"#), at);
+    }
+    for n in 2..=5 {
+        let (_, frame) = w.host.take_waiting(at).unwrap();
+        let (header, body) = FrameHeader::parse(&frame).unwrap();
+        assert_eq!(header.counter, n);
+        if n != 4 {
+            reader.receive(&header, body, at);
+        }
+    }
+    let request = reader
+        .poll(at + Duration::from_millis(50))
+        .unwrap()
+        .pop()
+        .unwrap();
+    let ready = at + Duration::from_millis(1100);
+    for _ in 0..10 {
+        w.host.send(id(8), r#"{"result":1}"#, ready);
+    }
+    let topic = to_host(&w.client, &w.host_machine);
+    w.host.heard(&topic, &request, ready, UNIX);
+    let (_, frame) = w.host.take_waiting(ready).unwrap();
+    let (header, body) = FrameHeader::parse(&frame).unwrap();
+    assert_eq!((header.session, header.counter), (id(7), 4));
+    let received = reader.receive(&header, body, ready);
+    assert_eq!(received.incoming.len(), 2);
+    assert!(reader.poll(at + crate::relay::order::HOLD_TIME).is_ok());
+}

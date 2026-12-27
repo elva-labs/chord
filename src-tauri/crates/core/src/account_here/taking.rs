@@ -64,6 +64,7 @@ pub enum TakenIn {
         /// The messages of other devices are taken in as such, which the
         /// hold of the session is to say.
         takes_messages: bool,
+        takes_notes: bool,
     },
     Working {
         progress: Option<ContinueProgress>,
@@ -236,6 +237,7 @@ impl AccountHere {
                 device,
                 checks,
                 takes_messages: true,
+                takes_notes: true,
             });
         };
         if asked.arrival {

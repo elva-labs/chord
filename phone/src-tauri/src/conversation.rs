@@ -151,7 +151,15 @@ pub fn shape(
             let mut params = if method == "phone_presentations" {
                 taken(&["history"])
             } else {
-                taken(&["id", "index", "path", "offset", "knownDigest", "preview"])
+                taken(&[
+                    "id",
+                    "index",
+                    "path",
+                    "offset",
+                    "knownDigest",
+                    "preview",
+                    "smallParts",
+                ])
             };
             params.insert("token".into(), json!(row.token));
             Ok(Value::Object(params))
@@ -265,6 +273,16 @@ pub fn call(
     if matches!(method, "phone_presentations" | "phone_presented_file") && !machine.presentations()
     {
         return Err(Failure::new("Update Chord on this computer first."));
+    }
+    if method == "phone_presentation_follow" {
+        return machine
+            .follow_presentations(
+                watch,
+                of.device,
+                of.token,
+                Some(given["after"].as_str().unwrap_or_default()),
+            )
+            .ok_or_else(|| Failure::new(AWAY));
     }
     let params = shape(method, given, &followed, row)?;
     if params["account"].is_string() && !machine.reads_by_account() {

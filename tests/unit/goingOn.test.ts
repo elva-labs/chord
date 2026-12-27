@@ -52,6 +52,7 @@ const {
   lostAt,
   neverAnswered,
   onWentOn,
+  pendingBriefingFrom,
   rejoinedRun,
   replacedBy,
   resetGoingOn,
@@ -900,4 +901,21 @@ it("does not invalidate visibility or rewrite mirrors for unchanged links", asyn
   takeListedTranscripts("/p",["parent","child"],{parent:1,child:2});flushSync();
   expect(read).toHaveBeenCalledTimes(count);expect(write).not.toHaveBeenCalled();
  } finally {write.mockRestore();view.unmount();}
+});
+
+it("reports a window-only briefing after a command until the first message", async () => {
+  const session = row({ id: "fresh" });
+  answer = COLD;
+  await takeUp(session);
+  identified(session.key, "fresh");
+  expect(pendingBriefingFrom(session)).toBe("old-id");
+  briefingFor(session.key);
+  expect(pendingBriefingFrom(session)).toBeUndefined();
+});
+
+it("does not report the row's own id before the fresh run is identified", async () => {
+  const session = row({ id: "old-id" });
+  answer = COLD;
+  await takeUp(session);
+  expect(pendingBriefingFrom(session)).toBeUndefined();
 });

@@ -23,7 +23,7 @@
 //! since the last connection was sent, which a first connection cannot
 //! say. What changes of the rows is told from there on.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -63,11 +63,16 @@ pub type OnHeard = Arc<dyn Fn(Heard) + Send + Sync>;
 pub enum Said {
     /// One of its conversation events, `{ id, type, ... }`.
     Event(Value),
+    Presentation(Value),
     /// Its rows as they now stand.
     Rows(Vec<HeldRow>),
     /// It can be asked over a connection that opened, with its rows as they
     /// stand: whether it sent all that came since the last connection.
-    Opened { resumed: bool, rows: Vec<HeldRow> },
+    Opened {
+        resumed: bool,
+        presentation_events: bool,
+        rows: Vec<HeldRow>,
+    },
 }
 
 pub type OnSaid = Arc<dyn Fn(Said) + Send + Sync>;
@@ -112,6 +117,9 @@ pub struct Machine {
     starts: AtomicBool,
     makes_projects: AtomicBool,
     presentations: AtomicBool,
+    presentation_events: AtomicBool,
+    subscription: AtomicU64,
+    large_parts: AtomicBool,
     composer: AtomicBool,
     composer_harnesses: Mutex<Value>,
 }
@@ -187,6 +195,7 @@ impl Machine {
                 drop(standing);
                 heard(Heard::Changed);
             }
+            chord_link::protocol::PRESENTATION_EVENT => to_said(Said::Presentation(payload)),
             INTEGRATED_EVENT => to_said(Said::Event(payload)),
             CLOSED => heard(Heard::Closed),
             _ => {}
@@ -203,6 +212,9 @@ impl Machine {
             starts: AtomicBool::new(false),
             makes_projects: AtomicBool::new(false),
             presentations: AtomicBool::new(false),
+            presentation_events: AtomicBool::new(false),
+            subscription: AtomicU64::default(),
+            large_parts: AtomicBool::new(false),
             composer: AtomicBool::new(false),
             composer_harnesses: Mutex::new(Value::Null),
         });
@@ -240,6 +252,7 @@ impl Machine {
         };
         (self.said)(Said::Opened {
             resumed: self.resumed.swap(true, Ordering::SeqCst),
+            presentation_events: self.presentation_events.load(Ordering::SeqCst),
             rows: rows.clone(),
         });
         standing.announced = true;
@@ -353,6 +366,37 @@ impl Machine {
         }
     }
 
+    pub fn presentation_events(&self) -> bool {
+        self.presentation_events.load(Ordering::SeqCst)
+    }
+
+    /// Order changes before sending. A second page never waits for the
+    /// previous page's network reply, even on the same connection.
+    pub(crate) fn follow_presentations(
+        &self,
+        watch: &super::watch::Watch,
+        device: &str,
+        token: &str,
+        after: Option<&str>,
+    ) -> Option<Value> {
+        if !self.presentation_events() {
+            return None;
+        }
+        let generation = self.subscription.fetch_add(1, Ordering::SeqCst) + 1;
+        let current = watch.followed().filter(|s| s.machine == device);
+        if current.as_ref().map(|s| s.token.as_str()) != after.map(|_| token) {
+            return None;
+        }
+        let opening = self.connection.opening();
+        self.report(
+            opening,
+            "phone_presentation_follow",
+            json!({
+                "token":token, "generation":generation, "follow":after.is_some(), "after":after
+            }),
+        )
+    }
+
     pub fn presentations(&self) -> bool {
         self.presentations.load(Ordering::SeqCst)
     }
@@ -376,19 +420,25 @@ impl Machine {
         let previous = self.instance();
         self.connection.reopen_carried(carried);
         let hello = self.connection.hello(
-            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
+            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::PRESENTATION_EVENTS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
             wait,
         );
         let replay = hello.as_ref().is_ok_and(|answer| {
             chord_link::relay_client::follow::replayed(previous.as_deref(), answer)
         });
         if let Ok(answer) = &hello {
+            let events = can(answer, chord_link::protocol::PRESENTATION_EVENTS);
+            self.presentation_events.store(events, Ordering::SeqCst);
             if !replay {
                 self.resumed.store(false, Ordering::SeqCst);
             }
             *lock(&self.composer_harnesses) = answer["composerHarnesses"].clone();
             self.presentations.store(
                 can(answer, chord_link::protocol::PHONE_PRESENTATIONS),
+                Ordering::SeqCst,
+            );
+            self.large_parts.store(
+                can(answer, chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS),
                 Ordering::SeqCst,
             );
             self.conduct.store(
@@ -535,11 +585,19 @@ impl Machine {
         &self,
         opening: u64,
         method: &str,
-        params: Value,
+        mut params: Value,
     ) -> Result<Value, crate::edge::Failure> {
         use crate::edge::Failure;
         if !PHONE_METHODS.contains(&method) {
             return Err(Failure::new(format!("the phone does not call {method}")));
+        }
+        if method == "phone_presented_file"
+            && params.as_object_mut().and_then(|p| p.remove("smallParts"))
+                != Some(Value::Bool(true))
+            && params["preview"] != true
+            && self.large_parts.load(Ordering::SeqCst)
+        {
+            params["large"] = json!(true);
         }
         self.connection
             .call_on_answer(opening, method, params)
@@ -813,12 +871,15 @@ pub(crate) mod tests {
             let resumed = asked["resume"] == json!({ "instance": "run-1", "seq": 5 });
             Ok(
                 json!({ "protocol": PROTOCOL, "version": "1.0.0", "instance": "run-1",
+                       "can": [chord_link::protocol::PRESENTATION_EVENTS],
                        "seq": if resumed { 5 } else { 0 }, "resumed": resumed }),
             )
         };
         let serve = move |method: &str, far: &FarEnd| match method {
             "hello" => hello(far),
             "ping" => {
+                far.send(&json!({"event": INTEGRATED_EVENT, "seq": 6,
+                    "payload": {"id":"int-1","type":"text","text":"replayed reply"}}));
                 far.event(json!({"rows":[row("replayed")],"gone":["a"]}));
                 Ok(Value::Null)
             }
@@ -838,7 +899,7 @@ pub(crate) mod tests {
         let next = || said_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         machine.announce();
         assert!(
-            matches!(next(), Said::Opened { resumed: false, rows } if rows.len() == 1),
+            matches!(next(), Said::Opened { resumed: false, rows, .. } if rows.len() == 1),
             "a first connection cannot say that nothing was missed"
         );
         let event = json!({ "id": "int-1", "type": "text", "text": "hi" });
@@ -856,8 +917,10 @@ pub(crate) mod tests {
         assert_eq!(*lock(&again.calls), ["hello", "ping"]);
         assert_eq!(tokens(&machine), ["replayed"]);
         far_rows_then_announce(&machine, &again);
+        // Opening triggers journal renewal only after the replayed message.
+        assert!(matches!(next(), Said::Event(event) if event["text"] == "replayed reply"));
         assert!(
-            matches!(next(), Said::Opened { resumed: true, rows } if rows.len() == 2),
+            matches!(next(), Said::Opened { resumed: true, presentation_events: true, rows } if rows.len() == 2),
             "rows that change before it can be asked are told once it can"
         );
         again.event(json!({ "rows": [], "gone": ["b"] }));
@@ -939,7 +1002,7 @@ pub(crate) mod tests {
         assert_eq!(machine.link(), Link::Held(vec![]));
         assert_eq!(
             lock(&far.params)[0],
-            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
+            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::PRESENTATION_EVENTS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
         );
     }
 
@@ -1009,6 +1072,119 @@ pub(crate) mod tests {
             Some("not allowed".to_string())
         );
         until("the stream is ended", || far.ended.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn follows_one_journal_per_connection_and_keeps_cards_without_a_run() {
+        use crate::sessions::watch::Watch;
+        use chord_link::protocol::{PRESENTATION_EVENT, PRESENTATION_EVENTS};
+        let watch = Arc::new(Watch::default());
+        let from = watch.follow("desk", "a", None);
+        let into = watch.clone();
+        let (carried, far) = FarEnd::start(Box::new(|method, far| match method {
+            "hello" => {
+                let mut reply = hello_ok()?;
+                reply["can"] = json!([PRESENTATION_EVENTS]);
+                Ok(reply)
+            }
+            "sessions_held" => Ok(json!({"rows":[row("a")]})),
+            "phone_presentation_follow" => {
+                let params = lock(&far.params);
+                let last = params.last().unwrap();
+                if last["after"] == "refused" {
+                    return Err("refused".into());
+                }
+                Ok(if last["follow"] == true {
+                    json!([])
+                } else {
+                    json!(false)
+                })
+            }
+            _ => Err("unexpected".into()),
+        }));
+        let machine = Machine::open(
+            carried,
+            "Phone",
+            quiet(),
+            Arc::new(move |said| into.heard("desk", said)),
+        )
+        .unwrap();
+        machine.announce();
+        assert_eq!(
+            machine.follow_presentations(&watch, "desk", "a", Some("refused")),
+            None
+        );
+        assert!(!far.ended.load(Ordering::SeqCst));
+        assert_eq!(
+            machine.follow_presentations(&watch, "desk", "a", Some("")),
+            Some(json!([]))
+        );
+        for token in ["other", "a"] {
+            far.send(
+                &json!({"event":PRESENTATION_EVENT,"payload":{"token":token,"row":{"id":token}}}),
+            );
+        }
+        // The reply follows both notifications on the same connection.
+        machine.call("sessions_held", json!({})).unwrap();
+        let rows: Vec<_> = watch
+            .since(from)
+            .unwrap()
+            .into_iter()
+            .filter_map(|i| i.presentation)
+            .collect();
+        assert_eq!(rows, [json!({"id":"a"})]);
+        watch.unfollow("desk", "a");
+        assert_eq!(
+            machine.follow_presentations(&watch, "desk", "a", None),
+            Some(json!(false))
+        );
+        assert_eq!(
+            *lock(&far.calls),
+            [
+                "hello",
+                "sessions_held",
+                "phone_presentation_follow",
+                "phone_presentation_follow",
+                "sessions_held",
+                "phone_presentation_follow"
+            ]
+        );
+    }
+
+    #[test]
+    fn large_parts_require_the_computers_capability_and_skip_previews() {
+        for supported in [false, true] {
+            let (carried, far) = FarEnd::start(Box::new(move |method, _| {
+                if method == "hello" {
+                    let mut answer = hello_ok()?;
+                    answer["can"] = json!([chord_link::protocol::PHONE_PRESENTATIONS]);
+                    if supported {
+                        answer["can"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS));
+                    }
+                    return Ok(answer);
+                }
+                Ok(json!({"rows":[]}))
+            }));
+            let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
+            for (preview, small) in [(false, false), (true, false), (false, true)] {
+                machine
+                    .call_for_phone(
+                        machine.connection.opening(),
+                        "phone_presented_file",
+                        json!({"preview":preview,"smallParts":small}),
+                    )
+                    .unwrap();
+                let params = lock(&far.params);
+                assert!(params.last().unwrap().get("smallParts").is_none());
+                assert_eq!(
+                    params.last().unwrap().get("large"),
+                    (supported && !preview && !small).then_some(&Value::Bool(true))
+                );
+            }
+        }
     }
 
     #[test]

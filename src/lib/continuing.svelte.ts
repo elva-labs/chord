@@ -61,7 +61,7 @@ import { hostFor } from "$lib/machineGroups";
 import { besideProject, hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
 import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, toldName, type Session } from "$lib/sessions.svelte";
-import { cancelHold, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
+import { cancelHold, checkSource, HoldFailure, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
 import { startup } from "$lib/startup.svelte";
 import { handOver } from "$lib/terminals.svelte";
 import { goTo, openProject, workspace } from "$lib/workspace.svelte";
@@ -83,7 +83,7 @@ export type Move =
   | { phase: "returning"; reason: string | null; tries: number; anyway: CannotAsk | null };
 
 /** Where a session that moved here came from, for the line that says so. */
-export interface Arrived {
+export interface Arrived extends Pick<Continued, "notesMissing" | "notesTooLarge" | "earlier"> {
   switchFromNotes?: boolean;
   machineId: string;
   machine: string;
@@ -370,6 +370,9 @@ export async function moveHere(token: string): Promise<Session | null> {
         const identity = sourceOf(token, one.machineId) ??
           identityOf(one.project);
         if (identity && !projectAt(identity, null)) {
+          const { host } = await core().relayOpen(access.device);
+          await checkSource(token, host);
+          if (cancelled(token)) break;
           if (!await prepareProject(token, identity, undefined, undefined, path => { cloned = path; })) break;
         } else if (!identity && (elsewhere.listed?.session.token === token || hostOf(one.project) !== null)) {
           throw new Error("This project has no git remote.");
@@ -425,6 +428,7 @@ export async function moveHere(token: string): Promise<Session | null> {
       }
     } catch (error) {
       if (cancelled(token)) delete continuing.moves[token];
+      else if (error instanceof HoldFailure) continuing.moves[token] = { phase: "failed", again: true, text: `It could not move here, so it is still on ${machine}. ${error.message}`, tip: null };
       else fail(token, machine, words(error));
       describeClone();
       void reattach(one);
@@ -576,7 +580,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
   }
   if (title !== null && title.trim() !== "") named(session.key, title.trim());
   continuing.arrived[token] = {
-    switchFromNotes: continued.switchFromNotes,
+    earlier: continued.earlier, notesMissing: continued.notesMissing, notesTooLarge: continued.notesTooLarge, switchFromNotes: continued.switchFromNotes,
     machineId: continued.machineId,
     machine: nameOf(continued.machine),
     at: Date.now(),
@@ -697,7 +701,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
     const { token, at, checkout, worktree, branch, kept, returning, undo } = one;
     if (stayed.get(token) === claimOf(one.continued) && !returning) continue;
     const queued = !undo && !returning;
-    continuing.arrived[token] = { switchFromNotes: one.continued.switchFromNotes, machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
+    continuing.arrived[token] = { earlier: one.continued.earlier, notesMissing: one.continued.notesMissing, notesTooLarge: one.continued.notesTooLarge, switchFromNotes: one.continued.switchFromNotes, machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
     if (returning && !moving(token)) {
       continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0, anyway: null };
       askBack(token);

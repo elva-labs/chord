@@ -6,7 +6,7 @@
   import Plain from "./Plain.svelte";
   import type { Part } from "$lib/conversation.svelte";
   import McpApp from "$lib/components/conversation/McpApp.svelte";
-  import { segments, stepOutput, foldKey, type Segment } from "$lib/thread";
+  import { segments, stepOutput, foldKey, type Segment, type TimedResult } from "$lib/thread";
   import { elsewhere } from "$lib/computers.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
@@ -22,6 +22,7 @@
    */
   interface Props {
     parts: Part[];
+    results?: TimedResult[];
     row?: string;
     root: string | null;
     nested?: boolean;
@@ -34,32 +35,45 @@
     over?: boolean;
   }
 
-  let { parts, row = "", root, nested = false, onrun, review = false, over = false }: Props = $props();
+  let { parts, results = [], row = "", root, nested = false, onrun, review = false, over = false }: Props = $props();
 
   // A host can show a tool's result in place, outside the work fold.
   const result = getContext<((call: string) => Snippet<[string]> | undefined) | undefined>("thread-tool-result");
-  type Inline = { kind: "inline"; call: string; render: Snippet<[string]> };
+  type Inline = { kind: "inline"; key: string; id: string; render: Snippet<[string]> };
   const drawn = $derived.by(() => {
     const all = segments(parts, over);
-    if (!result || nested) return all;
+    if ((!result && !results.length) || nested) return all;
     const rows: (Segment | Inline)[] = [];
+    let next = 0;
+    function before(at: number) {
+      while (next < results.length && results[next].at < at) {
+        const { id, render } = results[next++];
+        rows.push({ kind: "inline", key: "result-" + id, render, id });
+      }
+    }
     for (const segment of all) {
-      if (segment.kind !== "work") { rows.push(segment); continue; }
+      if (segment.kind !== "work") { before(segment.part.at); rows.push(segment); continue; }
       let start = 0;
       const flush = (end: number) => {
         if (end > start) rows.push({ kind: "work", parts: segment.parts.slice(start, end),
           key: start ? foldKey("work", segment.parts[start]) : segment.key });
       };
       segment.parts.forEach((part, i) => {
+        if (next < results.length && results[next].at < part.at) {
+          flush(i);
+          before(part.at);
+          start = i;
+        }
         if (part.kind !== "tool") return;
-        const render = result(part.call);
+        const render = result?.(part.call);
         if (!render) return;
         flush(i);
-        rows.push({ kind: "inline", call: part.call, render });
+        rows.push({ kind: "inline", key: "inline-" + part.call, id: part.call, render });
         start = i + 1;
       });
       flush(segment.parts.length);
     }
+    before(Infinity);
     return rows;
   });
 
@@ -69,9 +83,9 @@
 </script>
 
 <div class={["parts", { nested }]}>
-  {#each drawn as segment (segment.kind === "inline" ? `inline-${segment.call}` : segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.key : segment.kind === "app" ? segment.app : segment.part.listKey ?? `plan-${segment.part.at}`)}
+  {#each drawn as segment (segment.kind === "inline" || segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.key : segment.kind === "app" ? segment.app : segment.part.listKey ?? `plan-${segment.part.at}`)}
     {#if segment.kind === "inline"}
-      {@render segment.render(segment.call)}
+      {@render segment.render(segment.id)}
     {:else if segment.kind === "text"}
       <div class="text" data-testid="agent-text" data-find={segment.part.block}>
         <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested ? undefined : onrun} />

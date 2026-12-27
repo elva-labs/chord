@@ -433,6 +433,14 @@ impl Carry for Antigravity {
     ) -> Result<Conversation, Error> {
         conversation_of(session, None)?;
         open_regular_under(ctx.account_dir, &database(session)?)?;
+        if crate::antigravity_index::conversations_kept(ctx.account_dir)
+            && crate::antigravity_index::transcript_path(ctx.account_dir, session)
+                .is_some_and(|path| !path.is_file())
+        {
+            return Err(Error::NotFound(
+                "The conversation has no readable log.".into(),
+            ));
+        }
         match binding(ctx.account_dir, session).map_err(Error::Failed)? {
             Binding::Folder(bound) => conversation_of(session, Some(&bound)),
             Binding::Unindexed => conversation_of(session, Some(folder)),

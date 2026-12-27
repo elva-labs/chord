@@ -32,7 +32,7 @@
   import Viewer from "../components/PresentationViewer.svelte";
   import Markdown from "$lib/components/conversation/Markdown.svelte";
   import { renderSaid } from "$lib/markdown";
-  import { closingFor, questionFor, type Presentation } from "../presentations";
+  import { closingFor, questionFor, unpaired, type Presentation } from "../presentations";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
   import AnswerCard from "../components/AnswerCard.svelte";
@@ -164,7 +164,9 @@
   });
   const supported = $derived(followed ? !!where?.phonePresentations : !!(where?.phonePresentations || talk?.presentations.length || talk?.media));
   const subtitle = $derived([session?.title, session?.projectName, place].filter(Boolean).join(" · "));
-  const presented = $derived(supported ? talk?.presented : undefined);
+  const presented = $derived(talk?.presented);
+  const timed = $derived(talk ? unpaired(talk.presentations, talk.media, talk.presented) : []);
+  const results = $derived(timed.map(({ id, at, liveAt }) => ({ id, at: liveAt ?? at, render: timedCard })).sort((a, b) => a.at - b.at));
   setContext("thread-tool-result", (call: string) => presented?.has(call) ? presentation : undefined);
 
   const showCatchUp = delayedNotice(() =>
@@ -578,6 +580,7 @@
         <Thread
           bind:this={thread}
           sender={messageSender}
+          {results}
           autoEarlier
           {conversation}
           stalled={away || expired || !session?.held}
@@ -589,7 +592,7 @@
           {waiting}
         />
       {/if}
-      {#if shown?.row && !reachable && !talk.presentations.some(row => row.id === shown?.id)}
+      {#if shown?.row && !reachable && !talk.presentations.some(row => row.id === shown?.id) && !talk.media?.some(row => row.id === shown?.id)}
         <div class="saved-card">
           <PresentationCard row={shown.row} files={talk.files} online={false} open={() => selected = shown?.row ?? null} />
         </div>
@@ -682,6 +685,14 @@
 
 {#snippet presentation(call: string)}
   {const row = $derived(presented?.get(call))}
+  {@render presentationCard(row)}
+{/snippet}
+
+{#snippet timedCard(id: string)}
+  {@render presentationCard(timed.find(row => row.id === id))}
+{/snippet}
+
+{#snippet presentationCard(row: Presentation | undefined)}
   {#if talk && row}
     <PresentationCard {row} files={talk.files} online={reachable} open={() => selected = row} />
   {/if}

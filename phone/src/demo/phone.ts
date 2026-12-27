@@ -173,6 +173,7 @@ export function demoPhone(): Phone & { dispose(): void } {
         return structuredClone({ ...snapshot, phoneComposer: true, phoneHarness: { modes: [], compact: false } });
       case "integrated_history":
         return { ...history, presentations, items: history.items.slice() };
+      case "phone_presentation_follow": return [];
       case "phone_presentations":
         return presentations;
       case "phone_presented_file": {
