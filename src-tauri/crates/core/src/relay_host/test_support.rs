@@ -143,3 +143,25 @@ pub(crate) fn opening_for(
         handshake_frame(FrameKind::Open, session, &body),
     )
 }
+
+/// The answer to GET /v1/relay and the number of reads.
+pub(crate) struct Address(std::sync::Mutex<(Option<u16>, usize)>);
+
+impl Address {
+    pub fn new(port: u16) -> Self {
+        Self(std::sync::Mutex::new((Some(port), 0)))
+    }
+    pub fn set(&self, port: Option<u16>) {
+        self.0.lock().unwrap().0 = port;
+    }
+    pub fn read(&self) -> Result<u16, super::Unready> {
+        let mut state = self.0.lock().unwrap();
+        state.1 += 1;
+        state
+            .0
+            .ok_or_else(|| super::Unready::Failed("relay lookup unavailable".into()))
+    }
+    pub fn calls(&self) -> usize {
+        self.0.lock().unwrap().1
+    }
+}

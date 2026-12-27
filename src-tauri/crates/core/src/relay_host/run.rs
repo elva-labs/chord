@@ -7,6 +7,9 @@
 //! session's client, a client leaving and a stop all come in on one
 //! channel, so the host is only ever touched from that thread.
 
+mod lookup;
+pub(super) use lookup::Lookup;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +26,7 @@ use crate::account_crypto::wire::{
 };
 use crate::daemon::Served;
 use crate::protocol::{PROTOCOL, PROTOCOL_OLDEST};
-use crate::relay::connect::{connection_number, Backoff, TokenLife};
+use crate::relay::connect::{connection_number, same_endpoint, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard};
 
 use super::host::{Host, Out};
@@ -172,6 +175,7 @@ impl Runner {
 
 /// The connection that is up, with its number.
 struct Up {
+    config: RelayConfig,
     seq: u64,
     connection: Connection,
     number: u64,
@@ -204,7 +208,7 @@ struct Running {
     number: u64,
     carrier: usize,
     peers_read: Instant,
-    config: Option<RelayConfig>,
+    lookup: Lookup,
     /// Heads of the removal log other devices said they hold and the log
     /// this host read did not, by the device that said each. While any is
     /// left the host accepts no session.
@@ -240,7 +244,7 @@ impl Running {
             number: 0,
             carrier: 0,
             peers_read: Instant::now(),
-            config: None,
+            lookup: Lookup::default(),
             wanted: HashMap::new(),
         }
     }
@@ -259,7 +263,7 @@ impl Running {
                                 .status
                                 .set("connecting", Some(&format!("{ending:?}")));
                             if ending == Ending::NotAuthorized {
-                                self.config = None;
+                                self.lookup = Lookup::default();
                             }
                             backoff.wait(random())
                         }
@@ -317,10 +321,9 @@ impl Running {
             Err(error) => return Err(error),
         };
         let mut me = account.identity()?;
-        let config = match self.config.clone() {
-            Some(config) => config,
-            None => account.relay()?,
-        };
+        let config = self
+            .lookup
+            .read(me.device, Instant::now(), &*account, None, random)?;
         self.runner
             .status
             .set_identity(&me.account, &me.device, Some(&config.host));
@@ -346,7 +349,6 @@ impl Running {
                 return Err(Unready::Failed("off:the relay is not available".into()))
             }
         }
-        self.config = Some(config.clone());
         self.runner.status.set("connecting", None);
 
         if self
@@ -447,7 +449,7 @@ impl Running {
             Err(ConnectError::NotAuthorized) => {
                 // The token, the device or the account is refused: read
                 // the relay's state again with a fresh token next time.
-                self.config = None;
+                self.lookup = Lookup::default();
                 let _ = self.runner.account.token(Some(&token.access));
                 return Err(Unready::Failed("the relay refused the connection".into()));
             }
@@ -468,6 +470,7 @@ impl Running {
             }
         });
         Ok(Up {
+            config: config.clone(),
             seq,
             connection,
             number: self.number,
@@ -621,19 +624,31 @@ impl Running {
     }
 
     /// Connects again with a fresh token before the one the connection was
-    /// made with runs out. The new connection takes the client id over;
-    /// the sessions go on across the change.
+    /// made with runs out. Sessions continue on the new connection. Only the
+    /// same broker takes over the client id and drains the old socket.
     fn renew(&mut self) {
         let Some(old) = self.up.as_ref() else { return };
         let stale = old.token.clone();
-        let (Some(config), Some(host)) = (self.config.clone(), self.host.as_ref()) else {
+        let Some(host) = self.host.as_ref() else {
             return;
         };
         let (account, device) = (host.identity().account, host.identity().device);
         let sessions = host.session_count();
-        // Without a failed renewal before it, the connection is still open
-        // and nothing was missed; after one, every device is asked.
-        let renewing = !old.renewal_failed;
+        let config = match self.lookup.read(
+            device,
+            Instant::now(),
+            &*self.runner.account,
+            Some(&old.config),
+            random,
+        ) {
+            Ok(config) if config.state == RelayState::On => config,
+            _ => {
+                self.up = None;
+                return;
+            }
+        };
+        let moved = !same_endpoint(&old.config, &config);
+        let renewing = !moved && !old.renewal_failed;
         let token = match self.runner.account.token(Some(&stale)) {
             Ok(token) => token,
             Err(_) => {
@@ -651,7 +666,14 @@ impl Running {
                 self.record(chord_link::relay::journal::Event::Renewed(sessions));
                 let number = up.number;
                 if let Some(old) = self.up.replace(up) {
-                    self.replaced.push((old.seq, old.connection));
+                    if moved {
+                        self.replaced.clear();
+                        self.runner
+                            .status
+                            .set_identity(&account, &device, Some(&config.host));
+                    } else {
+                        self.replaced.push((old.seq, old.connection));
+                    }
                 }
                 let now = Instant::now();
                 let out = self.host_mut().connected(number, unix_now(), renewing, now);

@@ -19,7 +19,7 @@ use crate::account_crypto::wire::{
     here_flags, CloseReason, FrameHeader, FrameKind, Id, Purpose, RelayConfig, RelayState,
     RemovalHead, SigningPublicKey, Topic, NO_SESSION,
 };
-use crate::relay::connect::{connection_number, Backoff, TokenLife};
+use crate::relay::connect::{connection_number, same_endpoint, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard as Got};
 use crate::relay::pace::{Side, Turns};
 use crate::relay::records::Outgoing;
@@ -134,6 +134,8 @@ pub enum Event<H: Hosts> {
     /// again, as a connection made again after a drop says it.
     #[cfg(any(test, feature = "test-support"))]
     Reannounce,
+    #[cfg(any(test, feature = "test-support"))]
+    RenewForTest,
     #[cfg(any(test, feature = "test-support"))]
     PaceForTest(usize, mpsc::Sender<()>),
     Stop,
@@ -729,6 +731,8 @@ impl<H: Hosts> Running<H> {
                     let _ = done.send(());
                 }
                 #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::RenewForTest) => self.renew(true),
+                #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::Reannounce) => {
                     if let Some(up) = &mut self.up {
                         up.number += 1;
@@ -830,6 +834,9 @@ impl<H: Hosts> Running<H> {
                     self.poll(now);
                     self.host_poll(now);
                 }
+            }
+            if self.up.is_none() {
+                return Ended::Dropped(Ending::Disconnected);
             }
             self.flush(Instant::now());
         }
@@ -1749,8 +1756,21 @@ impl<H: Hosts> Running<H> {
         let replaying = old.upload.is_some();
         old.upload_retried |= replaying;
         let stale = old.token.clone();
-        let config = old.config.clone();
-        let renewing = timed && !old.renewal_failed;
+        let config = if timed {
+            match self.account.relay() {
+                Ok(config) if config.state == RelayState::On => config,
+                Err(Unready::Failed(_)) => old.config.clone(),
+                _ => {
+                    self.up = None;
+                    self.replaced.clear();
+                    return;
+                }
+            }
+        } else {
+            old.config.clone()
+        };
+        let moved = !same_endpoint(&old.config, &config);
+        let renewing = timed && !moved && !old.renewal_failed;
         let retry = |up: &mut Option<Up>| {
             if let Some(up) = up {
                 up.renew_at = Instant::now() + Duration::from_secs(15);
@@ -1774,7 +1794,12 @@ impl<H: Hosts> Running<H> {
                         self.sent.retain_from(since, Instant::now());
                         self.journal.record(Recorded::UploadReplay);
                     }
-                    self.replaced.push((old.seq, old.connection));
+                    if moved {
+                        self.replaced.clear();
+                        self.sync_host();
+                    } else {
+                        self.replaced.push((old.seq, old.connection));
+                    }
                 }
                 let hosted: usize = self.host.session_count();
                 self.journal

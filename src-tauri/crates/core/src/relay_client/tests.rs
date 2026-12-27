@@ -189,7 +189,7 @@ mod through_the_broker {
     use crate::hub::{Hub, Limits};
     use crate::relay::fake_broker::{Broker, PATIENCE};
     use crate::relay_host::test_support::{
-        account, ask, id, listed, machine, removal, Machine, UNIX,
+        account, ask, id, listed, machine, removal, Address, Machine, UNIX,
     };
     use crate::relay_host::{Handle, Identity, Runner, Status, Token, Unready};
     use crate::scratch::Scratch;
@@ -401,7 +401,7 @@ mod through_the_broker {
         aspk: SigningPublicKey,
         token: String,
         account_gate: Arc<AccountReadGate>,
-        port: u16,
+        address: Address,
         state: Mutex<RelayState>,
         devices: Mutex<DeviceList>,
         removals: Vec<RemovalStatement>,
@@ -436,7 +436,7 @@ mod through_the_broker {
             Ok(RelayConfig {
                 state: *self.state.lock().unwrap(),
                 host: "127.0.0.1".into(),
-                port: self.port,
+                port: self.address.read()?,
                 websocket_path: "/mqtt".into(),
                 authorizer: None,
                 topic_prefix: TOPIC_PREFIX.into(),
@@ -482,11 +482,59 @@ mod through_the_broker {
             keys: DeviceKeys::from_secrets(&of.keys.secrets()),
             aspk: ask(1).public(),
             token: token.into(),
-            port,
+            address: Address::new(port),
             state: Mutex::new(state),
             devices: Mutex::new(devices),
             removals: Vec::new(),
         }
+    }
+
+    #[test]
+    fn relay_address_at_desktop_renewal() {
+        renewal_address(Desktop::default());
+    }
+
+    #[test]
+    fn relay_address_at_phone_renewal() {
+        renewal_address(chord_link::relay_client::NoHost);
+    }
+
+    fn renewal_address<H: chord_link::relay_client::Hosts>(host: H) {
+        crate::scratch::isolate();
+        let scratch = Scratch::new("relay-renewal");
+        let device = machine(0xd1, &ask(1));
+        let first = Broker::start(false);
+        let next = Broker::start(false);
+        for broker in [&first, &next] {
+            broker.allow(account(), device.id, "token");
+        }
+        let reading = Arc::new(fake(
+            &device,
+            "token",
+            first.port,
+            RelayState::On,
+            listed(&[&device]),
+        ));
+        let client = chord_link::relay_client::RelayClient::start(
+            reading.clone(),
+            host,
+            vec![Carrier::PlainTcp],
+            map_path(scratch.path()),
+            removals_path(scratch.path()),
+            Arc::new(chord_link::relay_client::NoRecords),
+            Arc::new(|| {}),
+        );
+        first.next_published();
+        reading.address.set(Some(next.port));
+        client.tell(Event::RenewForTest);
+        assert_eq!(next.next_connected().client_id, device.id.to_string());
+        next.next_published();
+        until("old broker released", || !first.connected_now(device.id));
+        reading.address.set(None);
+        client.tell(Event::RenewForTest);
+        assert_eq!(next.next_connected().client_id, device.id.to_string());
+        assert_eq!(reading.address.calls(), 3);
+        assert!(client.quit(PATIENCE));
     }
 
     /// A host hosting a daemon over the broker, and the desktop's client.

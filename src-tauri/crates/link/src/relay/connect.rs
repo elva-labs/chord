@@ -4,6 +4,13 @@
 
 use std::time::{Duration, Instant};
 
+use crate::account_crypto::wire::RelayConfig;
+
+/// Only a connection to the same endpoint can rely on client-id takeover.
+pub fn same_endpoint(a: &RelayConfig, b: &RelayConfig) -> bool {
+    a.host == b.host && a.port == b.port && a.websocket_path == b.websocket_path
+}
+
 /// The first wait after a dropped connection.
 pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
 

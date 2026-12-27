@@ -948,6 +948,19 @@ lists as there is tried and shown as any other. The moment the relay hears an as
 again, its connection is tried at once rather than after the wait between
 tries.
 
+The desktop, phone and headless host ask the account service for the relay
+address when connecting and before scheduled token renewal. A change of
+host, port or WebSocket path sends the device to the new broker, where it
+asks every device to answer. When the lookup fails during renewal, the
+device renews on its current broker.
+
+After a failed connection, failed setup or a drop, the headless host checks
+the address again on its next attempt. When the lookup fails, it can still
+try the last address for that device. Connection attempts keep their usual
+backoff. The host delays the next lookup by a random interval between
+2.5 and 5 seconds. Each failure doubles that range until it reaches
+2.5 to 5 minutes. A successful lookup resets the delay.
+
 A machine heard on a new connection to the relay may be the same daemon
 reconnected or a new one, as after its service restarted it, and a new daemon
 drops the frames of a session it never held without a word. So whenever a
@@ -958,11 +971,13 @@ large request is going out ahead of it. Any frame of the session counts,
 including one part of a large answer. Its connection is then lost and
 reconnects as any other: a daemon that kept its sessions takes it up where it
 was, and a new one is another instance, so what ran on the machine shows as
-ended and can be resumed. A machine renewing its connection on time before
-its token runs out says so, and is not probed: it is the same daemon, and its
-connection before was open throughout. A renewal on waking, or one tried again
-after a renewal failed, asks every device to answer instead, as the connection
-before may have dropped and missed who came online meanwhile.
+ended and can be resumed.
+
+A machine that renews on schedule with the same broker says so in its
+`here`. The desktop skips the probe because the connection stayed open
+throughout. A machine renewing on wake or retrying a failed renewal asks
+every device to answer. Its previous connection may have dropped before
+other devices came online.
 
 Relay connections start with no subscriptions. A data frame published
 between the broker taking over a connection and the new subscription
