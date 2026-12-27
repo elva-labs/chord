@@ -469,7 +469,55 @@ impl Harnesses<'_> {
             harness.signed_in(&ctx),
             harness.reviewer_login(&ctx),
         ));
+        if let Some(preparation) = harness.judge().and_then(|runner| runner.preparation()) {
+            // A waiting print process has already read its user settings.
+            let folder = crate::account::harness_dir(harness.describe(), self.home, None, &vars);
+            for file in preparation.files {
+                let meta = std::fs::metadata(folder.join(file)).ok();
+                hash.update(format!("{:?}", meta.map(|m| (m.len(), m.modified().ok()))));
+            }
+        }
         Ok(digest(hash))
+    }
+
+    pub(crate) fn prepare_judge(
+        &self,
+        pin: &Pin,
+        deadline: Instant,
+        cancel: crate::short_lived::Cancel,
+    ) -> Result<Box<dyn judge::Waiting>, String> {
+        pin.check()?;
+        if pin.model.starts_with('-') {
+            return Err("a reviewer model cannot be a command line option".into());
+        }
+        let dir = self.directory(&pin.route, pin.account.as_deref())?;
+        let harness = self
+            .registry
+            .adapter_for(&pin.route)
+            .ok_or("unknown reviewer route")?;
+        let vars = self.environment(harness, dir.as_deref());
+        let chosen = self
+            .choose(&pin.route, dir.as_deref(), &vars)
+            .map_err(|why| why.reason)?;
+        let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let path = folder.path().to_owned();
+        let preparation = chosen
+            .runner
+            .preparation()
+            .ok_or("reviewer cannot be prepared")?;
+        (preparation.start)(
+            &RunCtx {
+                home: self.home,
+                vars: &vars,
+                config_dir: chosen.config_dir.as_deref(),
+                folder: &path,
+                deadline,
+                models: &[Cow::Owned(pin.model.clone())],
+                exact: true,
+                cancel: Some(cancel),
+            },
+            folder,
+        )
     }
 
     /// The isolated profile an added route's reviewer runs with.

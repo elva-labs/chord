@@ -59,7 +59,9 @@ impl AcpDriver {
             .policy_state()
             .is_some_and(|state| state.effective == Policy::Auto)
         {
-            self.desk.borrow().prepare();
+            self.desk.borrow_mut().prepare();
+        } else {
+            self.desk.borrow_mut().leave_auto();
         }
     }
 

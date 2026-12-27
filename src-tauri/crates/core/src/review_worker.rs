@@ -12,11 +12,11 @@
 //! or judged afresh finds nobody waiting and is dropped.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, Weak,
     },
     time::{Duration, Instant},
 };
@@ -71,6 +71,10 @@ pub(crate) trait Reviewers: Send + Sync {
     /// Gets ready for a review soon to come, unless `cancel` is set. It may
     /// take its time.
     fn prepare(&self, _pin: &Pin, _cancel: &Cancel) {}
+    /// Loads a local model without a question. True requests a periodic refresh.
+    fn load(&self, _pin: &Pin, _cancel: &Cancel) -> bool {
+        false
+    }
     /// What a review for `pin` would run as now: its service or its harness,
     /// login and settings. A verdict holds only while this stays the same.
     fn standing(&self, pin: &Pin) -> Result<String, AskUser>;
@@ -92,6 +96,9 @@ pub struct Host {
     outages: Mutex<Outages>,
     discovery: Mutex<Cancel>,
     work: Arc<Work>,
+    /// Each Auto desk owns its registration until it leaves Auto or closes.
+    sessions: Mutex<Vec<Weak<Context>>>,
+    loading: Mutex<HashSet<Pin>>,
 }
 
 /// A reviewer left alone after it failed.
@@ -227,6 +234,8 @@ impl Host {
             outages: Mutex::default(),
             discovery: Mutex::default(),
             work: Arc::default(),
+            sessions: Mutex::default(),
+            loading: Mutex::default(),
         })
     }
 
@@ -269,6 +278,9 @@ impl Host {
         {
             let mut threads = open(&self.work.state);
             threads.closed = true;
+            open(&self.sessions).clear();
+            open(&self.loading).clear();
+            self.work.ended.notify_all();
             // Stop the page scans already running. A remote core may
             // still serve Settings after stopping its last session.
             std::mem::take(&mut *open(&self.discovery)).store(true, Ordering::SeqCst);
@@ -343,9 +355,7 @@ impl Host {
         let host = Arc::clone(self);
         self.spawn("reviewer-settings", Cancel::default(), move || {
             host.refresh();
-            if has_recommendations() && host.reviewers.automatic().is_some() {
-                host.prepare(Context::default());
-            }
+            host.prepare_active();
         });
     }
 
@@ -450,13 +460,50 @@ impl Host {
         open(&self.outages).observe(context, pin, announce)
     }
 
+    fn prepare_active(self: &Arc<Self>) {
+        let sessions = open(&self.sessions).clone();
+        for session in sessions {
+            if session.strong_count() > 0 {
+                self.prepare(session);
+            }
+        }
+    }
+
+    /// The server expires an unused model. Renew its lease only while an
+    /// open Auto session still selects it, once per machine and pin.
+    fn load(self: &Arc<Self>, pin: Pin, cancel: &Cancel) {
+        {
+            let mut loading = open(&self.loading);
+            if cancel.load(Ordering::SeqCst) || !loading.insert(pin.clone()) {
+                return;
+            }
+        }
+        let loaded = self.reviewers.load(&pin, cancel);
+        if loaded {
+            let _waiting = self.work.ended.wait_timeout_while(
+                open(&self.work.state),
+                Duration::from_secs(180),
+                |_| !cancel.load(Ordering::SeqCst),
+            );
+        }
+        if !cancel.load(Ordering::SeqCst) {
+            open(&self.loading).remove(&pin);
+            if loaded {
+                self.prepare_active();
+            }
+        }
+    }
+
     /// Gets the selected reviewer ready, without the caller waiting.
-    fn prepare(self: &Arc<Self>, context: Context) {
+    fn prepare(self: &Arc<Self>, session: Weak<Context>) {
         let (host, cancel) = (Arc::clone(self), Cancel::default());
         self.spawn("review-prepare", cancel.clone(), move || {
             if cancel.load(Ordering::SeqCst) {
                 return;
             }
+            let Some(context) = session.upgrade().map(|ctx| (*ctx).clone()) else {
+                return;
+            };
             host.refresh();
             let selected = if host.reviewers.automatic().is_some() {
                 if !has_recommendations() || cancel.load(Ordering::SeqCst) {
@@ -471,7 +518,14 @@ impl Host {
                 host.reviewers.selected()
             };
             if let Some(pin) = selected.filter(|_| !cancel.load(Ordering::SeqCst)) {
-                host.reviewers.prepare(&pin, &cancel);
+                if session.strong_count() == 0 {
+                    return;
+                }
+                if crate::reviewer::services::Services::has(&pin.route) {
+                    host.load(pin, &cancel);
+                } else {
+                    host.reviewers.prepare(&pin, &cancel);
+                }
             }
         });
     }
@@ -765,6 +819,7 @@ pub(crate) struct Desk {
     pub(crate) context: Context,
     pub(crate) reassessing: Option<Pin>,
     host: Option<Arc<Host>>,
+    active: Option<Arc<Context>>,
     /// Wakes the session's driver at a time.
     wake: Option<Sender<Instant>>,
     done: Sender<Done>,
@@ -788,6 +843,7 @@ impl Default for Desk {
             context: Context::default(),
             reassessing: None,
             host: None,
+            active: None,
             wake: None,
             done,
             answers,
@@ -841,9 +897,21 @@ impl Desk {
             .is_some_and(|host| host.reviewers.choice() == running.choice)
     }
 
-    pub(crate) fn prepare(&self) {
+    pub(crate) fn leave_auto(&mut self) {
+        self.active = None;
+    }
+
+    pub(crate) fn prepare(&mut self) {
         if let Some(host) = &self.host {
-            host.prepare(self.context.clone());
+            let context = Arc::new(self.context.clone());
+            let session = Arc::downgrade(&context);
+            self.active = Some(context);
+            {
+                let mut sessions = open(&host.sessions);
+                sessions.retain(|s| s.strong_count() > 0);
+                sessions.push(session.clone());
+            }
+            host.prepare(session);
         }
     }
 
@@ -1030,6 +1098,7 @@ pub(crate) mod tests {
 
     #[derive(Default)]
     struct State {
+        loads: usize,
         asked: Vec<Value>,
         answers: HashMap<usize, Result<Response, AskUser>>,
         cancelled: std::collections::HashSet<usize>,
@@ -1098,6 +1167,11 @@ pub(crate) mod tests {
             self.choice.load(Ordering::SeqCst)
         }
 
+        fn load(&self, _: &Pin, _: &Cancel) -> bool {
+            open(&self.state).loads += 1;
+            false
+        }
+
         fn standing(&self, _: &Pin) -> Result<String, AskUser> {
             if self.moves.load(Ordering::SeqCst) {
                 self.choice.fetch_add(2, Ordering::SeqCst);
@@ -1154,6 +1228,40 @@ pub(crate) mod tests {
 
     fn done(desk: &Desk) -> Done {
         desk.answers.recv_timeout(Duration::from_secs(30)).unwrap()
+    }
+
+    #[test]
+    fn only_open_auto_sessions_request_a_local_load() {
+        let fake = Fake::pinned();
+        open(&fake.pin).as_mut().unwrap().route = "service:local".into();
+        let host = Host::new(fake.clone());
+        let loads = || {
+            let (_state, waited) = host
+                .work
+                .ended
+                .wait_timeout_while(open(&host.work.state), LONG, |threads| {
+                    !threads.running.is_empty()
+                })
+                .unwrap();
+            assert!(!waited.timed_out());
+            open(&fake.state).loads
+        };
+        let (mut one, _wake) = desk(&host);
+        host.refresh_soon();
+        assert_eq!(loads(), 0);
+        one.prepare();
+        assert_eq!(loads(), 1);
+        host.refresh_soon();
+        assert_eq!(loads(), 2);
+        one.leave_auto();
+        host.refresh_soon();
+        assert_eq!(loads(), 2);
+        one.prepare();
+        assert_eq!(loads(), 3);
+        drop(one);
+        host.refresh_soon();
+        assert_eq!(loads(), 3);
+        assert!(open(&host.failed).is_empty());
     }
 
     #[test]

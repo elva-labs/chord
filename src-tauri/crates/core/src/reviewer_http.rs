@@ -184,6 +184,33 @@ impl Api<'_> {
             })
     }
 
+    /// An empty chat loads the same context as a review without generating
+    /// tokens. Only a verified local model may be loaded speculatively.
+    pub(super) fn load(&self, model: &str, cancel: &crate::short_lived::Cancel) -> bool {
+        if !self.serves_here() {
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_secs(120);
+        if !self
+            .models(deadline, Some(cancel.clone()))
+            .is_ok_and(|list| list.local.iter().any(|id| id == model))
+        {
+            return false;
+        }
+        let body = json!({
+            "model": model, "messages": [], "stream": false,
+            "options": {"num_ctx": CONTEXT}, "keep_alive": "10m",
+        });
+        self.call(
+            "api/chat",
+            Some(&body),
+            (deadline, Some(cancel)),
+            ANSWER_MOST,
+        )
+        .and_then(|(answer, _)| answer.read(Some(model)))
+        .is_ok_and(|reply| reply["done"] == true && reply["model"] == model)
+    }
+
     pub fn send(&self, model: &str, request: &Request) -> Result<Response, AskUser> {
         let system = format!(
             "{}\n\nAnswer with one JSON document and nothing else. It must match this JSON schema:\n{}",

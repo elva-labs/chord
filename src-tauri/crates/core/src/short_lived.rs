@@ -405,29 +405,28 @@ fn read_lines(
     line_limit: usize,
 ) {
     if let Some(limit) = limit {
-        let mut output = String::new();
-        if stdout
-            .by_ref()
-            .take(limit as u64 + 1)
-            .read_to_string(&mut output)
-            .is_err()
-            || output.len() > limit
-        {
-            let _ = lines.send(Line::Long(None));
-            // Keep the pipe flowing while the child finishes writing.
-            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
-            return;
-        }
-        for line in output
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-        {
-            if lines.send(Line::Whole(line.to_owned())).is_err() {
-                break;
+        // A control reply can arrive before stdin closes. Bound the entire
+        // stream, including framing, and report a bad tail even after a reply.
+        let mut input = BufReader::new(stdout.by_ref().take(limit as u64 + 1));
+        let mut left = limit;
+        loop {
+            let mut line = String::new();
+            match input.read_line(&mut line) {
+                Ok(0) => return,
+                Ok(n) if n <= left => {
+                    left -= n;
+                    let text = line.trim();
+                    if !text.is_empty() && lines.send(Line::Whole(text.to_owned())).is_err() {
+                        return;
+                    }
+                }
+                _ => {
+                    let _ = lines.send(Line::Long(None));
+                    let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+                    return;
+                }
             }
         }
-        return;
     }
     let mut reader = BufReader::new(stdout);
     let mut line: Vec<u8> = Vec::new();

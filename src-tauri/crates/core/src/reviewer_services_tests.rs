@@ -1265,3 +1265,44 @@ fn consent_boundary_reordering_and_withdrawing_never_contact_a_provider() {
     save(json!([b, a]), json!([]));
     assert!(held(&seen).is_empty());
 }
+
+#[test]
+fn a_local_load_has_no_question_and_outlives_the_review_deadline() {
+    let (started, waiting) = mpsc::channel();
+    let (finish, release) = mpsc::channel();
+    let (url, seen) = serve(move |line| {
+        if line.starts_with("GET /api/tags ") {
+            return (200, json!({"models":[{"name":"m-1"}]}).to_string());
+        }
+        assert!(line.starts_with("POST /api/chat "));
+        started.send(()).unwrap();
+        release.recv_timeout(Duration::from_secs(30)).unwrap();
+        (200, json!({"model":"m-1","done":true}).to_string())
+    });
+    let mut machine = Machine::new(ollama(&url));
+    let pin = Pin {
+        route: "service:one".into(),
+        account: None,
+        model: "m-1".into(),
+        binding: Some(machine.list["one"].binding()),
+    };
+    assert!(!machine.services().load(&pin, &Default::default()));
+    assert!(held(&seen).is_empty());
+    machine.runs_here = |_| true;
+    std::thread::scope(|scope| {
+        let load = scope.spawn(|| machine.services().load(&pin, &Default::default()));
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(
+            machine.review_within(Duration::ZERO).unwrap_err().failure,
+            Failure::TimedOut
+        );
+        finish.send(()).unwrap();
+        assert!(load.join().unwrap());
+    });
+    let requests = held(&seen);
+    assert_eq!(requests.len(), 2);
+    let load: Value = serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(load["messages"], json!([]));
+    assert_eq!(load["options"]["num_ctx"], 8192);
+    assert_eq!(load["keep_alive"], "10m");
+}
