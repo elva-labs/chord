@@ -138,6 +138,8 @@ for (const width of folder ? [320,412] : [320]) for (const look of folder ? ["mo
       await expect(items.nth(2).getByTestId("presented-diagram")).toBeVisible();
       await shot("media");
       await items.nth(1).click();
+      await expect(viewer).toHaveAccessibleName("Where the times come from");
+      await expect(viewer).toHaveAccessibleDescription("times.md");
       await expect(viewer.getByTestId("presented-diagram")).toBeVisible();
       expect((await viewer.getByTestId("presented-diagram").boundingBox())!.height).toBeLessThan(260);
       await shot("document");
@@ -840,10 +842,12 @@ test("local headings scroll and email links use the system opener",async ({page}
   await expect(article.locator("h1")).toBeInViewport();
 });
 
-test("the second and third images open while the first read is pending", async ({ page }) => {
+for (const caption of [null, "Harbour"]) test(`the viewer identifies each file during pending reads with ${caption ?? "no caption"}`, async ({ page }) => {
   await open(page);
-  const files = [0, 1, 2].map(index => ({ ...rows[0].files[0], index, name: index + ".png", size: 4_000_000 }));
-  const three = { ...rows[0], id: "three", files };
+  const files = ["vista.png", "quay.png", "third.png"].map((name, index) => ({
+    ...rows[0].files[0], index, name, size: 4_000_000,
+  }));
+  const three = { ...rows[0], caption, id: "three", files };
   const presented = Object.fromEntries(files.map(({ index }) => [
     "three/" + index, copy(drawing(false).replace('height="500"', 'height="' + (400 + index) + '"')),
   ]));
@@ -852,8 +856,12 @@ test("the second and third images open while the first read is pending", async (
   await media(page);
   await page.getByTestId("media-row").first().click();
   const viewer = page.getByTestId("presentation-viewer");
-  for (const { index } of files) {
+  for (const { index, name } of files) {
     if (index) await viewer.getByTestId("choose-file").nth(index).click();
+    await expect(viewer.locator("header b")).toHaveText(caption ?? name);
+    await expect(viewer).toHaveAccessibleName(caption ?? name);
+    if (caption) await expect(viewer).toHaveAccessibleDescription(name);
+    await expect(viewer.locator('header [aria-live="polite"]')).toContainText(name);
     await expect.poll(async () => (await heard(page)).calls.some(c =>
       c.params.id === "three" && c.params.index === index && !c.params.preview)).toBe(true);
     await expect(viewer.locator("img")).toBeVisible();

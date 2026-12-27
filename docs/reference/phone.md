@@ -1380,7 +1380,9 @@ is asleep or the connection needs attention. You can still answer a
 question on screen under the [usual rules for answers](#answers-during-reconnection).
 A secret answer needs a connection to the computer.
 
-Swipe sideways or use the dots to change files. Press a long caption
+Swipe sideways or use the dots to change files. The header shows the
+caption or, without a caption, the current file’s name. Screen readers
+can read the current filename with the file count. Press a long title
 to read it in full. Pinch an image or diagram to zoom and drag to move
 around. Tap an image or diagram in a document to open it the same way.
 Back returns to the reading position. Close or go back to return to the conversation

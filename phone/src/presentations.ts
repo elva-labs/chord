@@ -15,8 +15,8 @@ export type Presentation = { id: string; caption: string | null; at: number; fil
 export type Copy = { data: string; mime: string; digest: string; changed: boolean };
 type Part = Copy & { start: number; total: number; unchanged?: boolean; large?: boolean };
 
-export function title(row: Presentation) {
-  return row.caption?.trim() || row.files[0]?.name || "Presented file";
+export function title(row: Presentation, index = 0) {
+  return row.caption?.trim() || row.files[index]?.name || "Presented file";
 }
 
 export function kind(file: Presented) {

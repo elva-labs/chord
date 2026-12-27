@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Files, Stalled, cards, closingFor, questionFor, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
+import { Files, Stalled, title, cards, closingFor, questionFor, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
 import { fakePhone } from "./fakePhone";
 import { Conversation } from "$lib/conversation.svelte";
 import { end, finish, text } from "../../src/demo/sample";
@@ -23,6 +23,15 @@ function transcript(...calls: { id: string; at: number; name?: string; input?: u
 }
 
 describe("presentations", () => {
+  it("uses the selected filename in the viewer and the first on the card unless captioned", () => {
+    const files = ["vista.png", "quay.png", null].map((name, index) => ({ ...file, name, index }));
+    const three = { ...row, files, caption: "  " };
+    expect(title(three)).toBe("vista.png");
+    expect(title(three, 1)).toBe("quay.png");
+    expect(title(three, 2)).toBe("Presented file");
+    expect(title({ ...three, caption: " Harbour " }, 1)).toBe("Harbour");
+  });
+
   it("matches complete streamed arguments when the whole input is absent or shortened", () => {
     const conversation = transcript({ id: "work", name: "Read", at: 1 });
     const input = { files: ["/work/test.md"], caption: "Results" };
