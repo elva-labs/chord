@@ -60,28 +60,7 @@ pub struct FileContent {
 }
 
 pub(crate) fn open(path: &Path) -> Result<Repository, String> {
-    let failed = |e: git2::Error| format!("not a git repository: {}", e.message());
-    let repo = Repository::discover(path).map_err(failed)?;
-    // Comparisons parse SHA-1 object names and read file-backed reflogs.
-    if repo.object_format() != git2::ObjectFormat::Sha1 {
-        return Err(
-            "not a git repository: unsupported extension name extensions.objectformat".into(),
-        );
-    }
-    match repo
-        .config()
-        .and_then(|config| config.open_level(git2::ConfigLevel::Local))
-        .and_then(|local| local.get_string("extensions.refstorage"))
-    {
-        Ok(storage) if storage.eq_ignore_ascii_case("reftable") => {
-            return Err(
-                "not a git repository: unsupported extension name extensions.refstorage".into(),
-            );
-        }
-        Err(error) if error.code() != git2::ErrorCode::NotFound => return Err(failed(error)),
-        _ => {}
-    }
-    Ok(repo)
+    Repository::discover(path).map_err(|e| format!("not a git repository: {}", e.message()))
 }
 
 /// Letters chosen to match `git status --short`, and the order of the checks
@@ -109,19 +88,6 @@ fn letter(status: Status) -> &'static str {
 /// a directory has no diff, and reading it as a file is an error.
 fn is_directory(path: &str) -> bool {
     path.ends_with('/')
-}
-
-// A background read must never contend with a writer for index.lock.
-pub(crate) fn read_status_options() -> StatusOptions {
-    let mut options = StatusOptions::new();
-    options.update_index(false);
-    options
-}
-
-pub(crate) fn read_diff_options() -> DiffOptions {
-    let mut options = DiffOptions::new();
-    options.update_index(false);
-    options
 }
 
 pub fn status(root: &Path) -> Result<Vec<ChangedFile>, String> {
@@ -272,7 +238,7 @@ fn entries(repo: &Repository, recurse: bool) -> Result<Entries, String> {
     if recurse {
         WALKS.with(|walks| walks.set(walks.get() + 1));
     }
-    let mut options = read_status_options();
+    let mut options = StatusOptions::new();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(recurse)
@@ -365,7 +331,7 @@ fn line_counts<'a>(
     repo: &Repository,
     paths: impl Iterator<Item = &'a str>,
 ) -> HashMap<String, (u32, u32, bool)> {
-    let mut options = read_diff_options();
+    let mut options = DiffOptions::new();
     // include_untracked lists a new file; show_untracked_content is what makes
     // its lines appear. Without the second, a file the agent just created shows
     // up with an empty diff, which is the common case rather than an edge one.
@@ -381,7 +347,8 @@ fn line_counts<'a>(
         .disable_pathspec_match(true);
     let mut any = false;
     for path in paths {
-        any |= options.pathspec(path).is_ok();
+        options.pathspec(path);
+        any = true;
     }
 
     let mut counts = HashMap::new();
@@ -693,10 +660,9 @@ fn added_lines(mut reader: impl Read, probe: bool) -> Option<u32> {
 pub fn diff(root: &Path, file: &str) -> Result<FileDiff, String> {
     let repo = open(root)?;
 
-    let mut options = read_diff_options();
+    let mut options = DiffOptions::new();
     options
         .pathspec(file)
-        .map_err(|e| e.to_string())?
         .disable_pathspec_match(true)
         .include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -871,12 +837,10 @@ fn range_diff_of<'r>(
     paths: &[&str],
 ) -> Result<git2::Diff<'r>, String> {
     let (old, new) = range_trees(repo, range)?;
-    let mut options = read_diff_options();
+    let mut options = DiffOptions::new();
     options.context_lines(3).disable_pathspec_match(true);
     for path in paths {
-        options
-            .pathspec(inside_worktree(path)?)
-            .map_err(|e| e.to_string())?;
+        options.pathspec(inside_worktree(path)?);
     }
     let mut diff = match new {
         Some(new) => repo.diff_tree_to_tree(old.as_ref(), Some(&new), Some(&mut options)),
@@ -1047,7 +1011,7 @@ pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
 
     let mut paths = tracked_paths(&repo)?;
 
-    let mut options = read_status_options();
+    let mut options = StatusOptions::new();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -1295,17 +1259,7 @@ fn printed(command: &mut std::process::Command) -> Result<String, String> {
 /// after it, at most [`DIFF_STAT_UNTRACKED`] of them. None where git
 /// cannot say, as in a folder with no commit.
 pub fn diff_stat(dir: &Path) -> Option<String> {
-    let stat = run(
-        dir,
-        &[
-            "-c",
-            "diff.autoRefreshIndex=false",
-            "diff",
-            "--stat",
-            "HEAD",
-        ],
-    )
-    .ok()?;
+    let stat = run(dir, &["diff", "--stat", "HEAD"]).ok()?;
     let untracked = run(dir, &["ls-files", "--others", "--exclude-standard"]).ok()?;
     let untracked: Vec<&str> = untracked.lines().collect();
     let mut said = stat;
@@ -1415,7 +1369,7 @@ pub(crate) fn starting_checkouts<'a>(
             roots.extend(main.workdir().map(canonical));
         }
         if let Ok(names) = repo.worktrees() {
-            for name in names.iter().flatten() {
+            for name in names.iter().flatten().flatten() {
                 if Instant::now() >= until {
                     break;
                 }
@@ -2355,7 +2309,7 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
             .map_err(|e| e.message().to_string())?
             .flatten()
         {
-            let Some(name) = branch.name().ok().map(str::to_string) else {
+            let Some(name) = branch.name().ok().flatten().map(str::to_string) else {
                 continue;
             };
             if Some(&name) == current.as_ref() {
@@ -3201,9 +3155,9 @@ pub fn without_landed(
                 }
             }
             if old.exists() {
-                update.upsert(path, old.id(), old.mode()).ok()?;
+                update.upsert(path, old.id(), old.mode());
             } else {
-                update.remove(path).ok()?;
+                update.remove(path);
             }
             any = true;
         }
@@ -3870,33 +3824,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn status_and_diffs_leave_stale_index_entries_untouched() {
-        let dir = repo("read-only-index");
-        write(&dir, "tracked", "same contents");
-        commit(&dir);
-        // Only the stat cache is stale. A refresh would rewrite the index.
-        std::fs::File::options()
-            .write(true)
-            .open(dir.join("tracked"))
-            .unwrap()
-            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
-            .unwrap();
-        let index = dir.join(".git/index");
-        let before = std::fs::read(&index).unwrap();
-        assert!(status(&dir).unwrap().is_empty());
-        assert_eq!(std::fs::read(&index).unwrap(), before);
-        assert!(!ignored(&dir, "tracked"));
-        diff(&dir, "tracked").unwrap();
-        let base = Range::Base {
-            branch: "main".into(),
-        };
-        assert!(range_status(&dir, &base).unwrap().is_empty());
-        assert_eq!(list_files(&dir).unwrap(), ["tracked"]);
-        assert_eq!(diff_stat(&dir).unwrap(), "");
-        assert_eq!(std::fs::read(index).unwrap(), before);
-    }
-
-    #[test]
     fn reports_a_modified_file_with_its_line_counts() {
         let dir = repo("modified");
         write(&dir, "a.txt", "one\ntwo\nthree\n");
@@ -4019,7 +3946,7 @@ pub(crate) mod tests {
 
         std::fs::rename(dir.join("moved.txt"), dir.join("v2/f0/moved.txt")).unwrap();
         let repo = Repository::open(&*dir).unwrap();
-        let mut options = read_status_options();
+        let mut options = StatusOptions::new();
         options
             .include_untracked(true)
             .recurse_untracked_dirs(true)
@@ -4399,36 +4326,6 @@ pub(crate) mod tests {
         let inside = status(Path::new(&tree)).unwrap();
         assert_eq!(inside.len(), 1);
         assert_eq!(inside[0].path, "b.txt");
-    }
-
-    #[test]
-    fn status_refuses_formats_that_comparisons_cannot_read() {
-        for (objects, refs, extension) in [
-            (
-                git2::ObjectFormat::Sha256,
-                git2::RefFormat::Files,
-                "objectformat",
-            ),
-            (
-                git2::ObjectFormat::Sha1,
-                git2::RefFormat::Reftable,
-                "refstorage",
-            ),
-        ] {
-            let dir = Scratch::new("unsupported-format");
-            let mut options = git2::RepositoryInitOptions::new();
-            options
-                .external_template(false)
-                .object_format(objects)
-                .ref_format(refs);
-            Repository::init_opts(&*dir, &options).unwrap();
-            let nested = dir.join("nested");
-            std::fs::create_dir(&nested).unwrap();
-            assert_eq!(
-                status(&nested).unwrap_err(),
-                format!("not a git repository: unsupported extension name extensions.{extension}")
-            );
-        }
     }
 
     #[test]

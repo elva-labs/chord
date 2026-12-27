@@ -37,7 +37,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use git2::{
     AttrCheckFlags, AttrValue, Index, IndexEntry, IndexTime, ObjectType, Oid, Repository,
-    Signature, Status, Tree,
+    Signature, Status, StatusOptions, Tree,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -356,7 +356,7 @@ pub fn build(
         .index()
         .map_err(|e| BuildError::Transient(format!("could not read index: {}", e.message())))?;
 
-    let mut status_opts = crate::git::read_status_options();
+    let mut status_opts = StatusOptions::new();
     status_opts
         .include_untracked(true)
         .recurse_untracked_dirs(true)

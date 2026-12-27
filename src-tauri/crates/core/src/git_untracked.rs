@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use git2::Repository;
+use git2::{Repository, StatusOptions};
 
 /// What a folder or a file of rules is known by between two reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -422,7 +422,7 @@ impl<'a> Reader<'a> {
             }
         }
 
-        let mut options = crate::git::read_status_options();
+        let mut options = StatusOptions::new();
         options
             .include_untracked(true)
             .recurse_untracked_dirs(true)
@@ -430,7 +430,7 @@ impl<'a> Reader<'a> {
             .exclude_submodules(true)
             .disable_pathspec_match(true);
         for top in tops {
-            options.pathspec(format!("{top}/")).ok()?;
+            options.pathspec(format!("{top}/"));
         }
         let statuses = self.repo.statuses(Some(&mut options)).ok()?;
         let mut files = Vec::new();
@@ -487,7 +487,7 @@ mod tests {
 
     /// The untracked files as git lists them walking everything.
     fn walked(repo: &Repository) -> Vec<String> {
-        let mut options = crate::git::read_status_options();
+        let mut options = StatusOptions::new();
         options.include_untracked(true).recurse_untracked_dirs(true);
         let mut files: Vec<String> = repo
             .statuses(Some(&mut options))
@@ -504,7 +504,7 @@ mod tests {
     /// The untracked files from the listings, git asked only for the
     /// untracked folders at the top.
     fn listed(repo: &Repository) -> Vec<String> {
-        let mut options = crate::git::read_status_options();
+        let mut options = StatusOptions::new();
         options
             .include_untracked(true)
             .recurse_untracked_dirs(false);
