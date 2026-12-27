@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import config from "../../svelte.config.js";
+import { kitConfig } from "../../kit-config.js";
 import { framesFor, windowPolicy } from "../../window-policy.js";
 
 /**
@@ -13,7 +13,7 @@ describe("window policy", () => {
   const network = (sources: string[]) => sources.filter((source) => /^(?:https?|wss?):/.test(source));
 
   it("is the policy SvelteKit gives the page, by hash", () => {
-    expect(config.kit?.csp).toEqual({ mode: "hash", directives: windowPolicy });
+    expect(kitConfig.csp).toEqual({ mode: "hash", directives: windowPolicy });
   });
 
   it("is the only one, Tauri adding none", () => {

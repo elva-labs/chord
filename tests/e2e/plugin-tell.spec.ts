@@ -38,6 +38,7 @@ async function tell(page: Page, session: string, request: string, text: string, 
         plugin: "github",
         project,
         request,
+        message: "00000000-0000-4000-8000-000000000002",
         session,
         text,
       }),
@@ -69,7 +70,7 @@ for (const [appearance, look] of [
     await expect.poll(() => told(page)).toEqual([{ project: PROJECT, request: "tell-1", outcome: "delivered" }]);
     const sent = (await calls(page)).filter((made) => made.method === "send");
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ id: "int-1" });
+    expect(sent[0]).toMatchObject({ id: "int-1", message: "00000000-0000-4000-8000-000000000002" });
     expect(sent[0].text).toBe(`${LEAD}${TEXT}\nRead it with gh pr checks 42 --repo acme/orbit-api.`);
 
     // The window did not move: the same session is shown, where it was.

@@ -1497,3 +1497,21 @@ test("late history cannot replace a completed presentation refresh", async () =>
   await earlier;
   expect(talk.presentations).toEqual(rows);
 });
+
+it.each(["take", "put"])("keeps the briefing out of the draft on %s back", async (action) => {
+  const { GOING_ON_HEAD, GOING_ON_END } = await import("../../../src/lib/instructions");
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("Keep this text");
+  const message = Object.values(talk.conversation.messages).find((m) => m.text === "Keep this text")!;
+  message.text = `${GOING_ON_HEAD}\nNotes\n${GOING_ON_END}\n\nKeep this text`;
+  if (action === "put") talk.putBack(message);
+  else {
+    fake.answerCall("integrated_withdraw", () => {
+      fake.tellItem({ event: { type: "message", id: "run", message: message.id, state: "withdrawn", error: null, text: null, images: [] } });
+    });
+    await talk.takeBack(message);
+  }
+  expect(outboxOf(MACHINE, TOKEN).text).toBe("Keep this text");
+});

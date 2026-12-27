@@ -126,6 +126,7 @@ impl Bench {
         let harness_agent = self.harness_agent.take();
         let launch = || {
             self.core.integrated_start(
+                None,
                 agent,
                 &self.folder,
                 None,

@@ -1,3 +1,4 @@
+import { boundedDiagrams } from "../../../tests/fixtures/diagrams";
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { relaySnapshot } from "../conversations";
@@ -880,6 +881,12 @@ test("HTML keeps its controls and reading position while files are rechecked", a
 
 test("touch drags an HTML page with the viewer and reveals a still preview", async ({page,browserName}) => {
   test.skip(browserName !== "chromium");
+  // What the page and each frame hear of a finger, for a tap that makes no click.
+  await page.addInitScript(() => {
+    const heard: string[] = (window as Window & {heard?: string[]}).heard = [];
+    for (const type of ["pointerdown","pointercancel","touchstart","touchend","touchcancel","click"])
+      addEventListener(type, e => heard.push(`${type} ${(e.target as Element).nodeName} ${Math.round(e.timeStamp)}`), true);
+  });
   await open(page);
   const pages = {...rows[4], files:[rows[4].files[0], {...rows[4].files[0],index:1,name:"other.html"}]};
   await setConversation(page,"ferry",{snapshot:null,history:null,media:[pages,...rows.slice(0,4)],
@@ -928,6 +935,7 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
     child.addEventListener("click",() => document.body.dataset.clicks = String(Number(document.body.dataset.clicks ?? 0)+1));
   },html);
   const body = frame.locator("body");
+  const heard = () => (window as Window & {heard?: string[]}).heard?.slice(-12).join(", ");
   await cover('<input type="range">');
   await touch("touchStart",300);
   await touch("touchMove",100);
@@ -938,7 +946,9 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
     await body.evaluate(el => delete el.dataset.clicks);
     await touch("touchStart",300);
     await touch("touchEnd");
-    await expect(body).toHaveAttribute("data-clicks","1");
+    await expect(body).toHaveAttribute("data-clicks","1").catch(async cause => {
+      throw new Error(`No click for ${html}. Frame heard: ${await body.evaluate(heard)}. Page heard: ${await page.evaluate(heard)}.`, {cause});
+    });
     // Too short to change files, and still no press.
     await touch("touchStart",300);
     await touch("touchMove",280);
@@ -1335,3 +1345,28 @@ for (const width of [320,412]) for (const theme of pageShots ? ["light","dark"] 
     ]);
   });
 }
+
+test("diagram limits leave source visible and the next diagram is an inert picture", async ({ page }) => {
+  const requests: string[] = [];
+  await page.route("https://invalid.example/**", route => {
+    requests.push(route.request().url());
+    return route.abort();
+  });
+  await open(page, "terminal", "dark", true, boundedDiagrams);
+  await media(page);
+  await page.getByTestId("media-row").nth(1).click();
+  const doc = page.getByTestId("presented-document");
+  await expect(doc.locator("code[data-failed]")).toHaveCount(2);
+  const image = doc.getByTestId("presented-diagram");
+  await expect(image).toBeVisible();
+  await image.evaluate((img: HTMLImageElement) => img.decode());
+  const src = (await image.getAttribute("src"))!;
+  expect(src).toMatch(/^data:image\/svg\+xml;/);
+  const svg = decodeURIComponent(src.slice(src.indexOf(",") + 1));
+  expect(svg).toContain("Read");
+  expect(svg).toContain("file");
+  expect(svg).toContain("#58c0b4");
+  expect(svg).not.toMatch(/invalid\.example|OutsideFont|#abcdef|<foreignObject|<script/i);
+  await expect(doc.locator("svg")).toHaveCount(0);
+  expect(requests).toEqual([]);
+});

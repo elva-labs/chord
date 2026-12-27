@@ -17,6 +17,7 @@ mod browser_page;
 mod chrome;
 mod earlier;
 mod ending;
+mod frame_guard;
 #[cfg(target_os = "macos")]
 mod frame_ipc;
 mod keep_awake;
@@ -444,6 +445,7 @@ async fn pty_spawn(
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn integrated_start(
+    briefing: Option<chord_core::briefings::Briefing>,
     policy: Option<chord_core::conversation_policy::Selection>,
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -499,6 +501,7 @@ async fn integrated_start(
     });
     blocking(move || match route(&project) {
         Route::Local(project) => value(core.integrated_start(
+            briefing,
             &agent,
             Path::new(&project),
             cwd.as_deref().map(Path::new),
@@ -544,11 +547,11 @@ async fn integrated_start(
             }
             let started = connection.call(
                 "integrated_start",
-                json!({ "policy": policy, "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "agentSettings": agent_settings, "about": remote::about_outward(about, &rest) }),
+                json!({ "briefing": briefing, "policy": policy, "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "agentSettings": agent_settings, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
-            Ok(json!({ "id": id, "sessionId": started["sessionId"], "ledNone": started["ledNone"] }))
+            Ok(json!({ "id": id, "sessionId": started["sessionId"], "ledNone": started["ledNone"], "briefing": started["briefing"] }))
         }
     })
     .await
@@ -5715,6 +5718,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(move |app| {
+            frame_guard::create_main(app)?;
             // The core's events reach the window and the hub the machines
             // attached to this desktop hear it from; the window conducts.
             // The hub hears each event first, so a call the window answers

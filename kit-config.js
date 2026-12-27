@@ -7,16 +7,12 @@ import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import { warningFilter } from "./svelte-warnings.js";
 import { windowPolicy } from "./window-policy.js";
 
-/** @type {import('@sveltejs/kit').Config} */
-const config = {
+/** @satisfies {import("@sveltejs/kit/vite").Config} */
+export const kitConfig = {
   preprocess: vitePreprocess(),
   compilerOptions: { warningFilter },
-  kit: {
-    adapter: adapter({
-      fallback: "index.html",
-    }),
-    csp: { mode: "hash", directives: windowPolicy },
-  },
+  adapter: adapter({
+    fallback: "index.html",
+  }),
+  csp: { mode: /** @type {const} */ ("hash"), directives: windowPolicy },
 };
-
-export default config;
