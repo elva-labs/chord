@@ -206,6 +206,10 @@ test("remove saves the failed clone message in New session", async ({ page }) =>
   await installFakePhone(page, { sessions: { ...list, machines: [{ ...host,
     projectJobs: [{ ...clone, kind: "interrupted", state: "failed" }] }] } });
   await page.goto("/");
+  const fold = page.getByTestId("project-fold");
+  await fold.click();
+  await expect(page.getByTestId("project-job")).toBeHidden();
+  await fold.click();
   const remove = page.getByRole("button", { name: "Remove", exact: true });
   await expect(remove).toBeVisible();
   expect((await remove.boundingBox())!.height).toBeGreaterThanOrEqual(30);

@@ -128,7 +128,7 @@ export function foldProjects(groups: ProjectGroup[], folded: boolean) {
   const searching = view.query.trim() !== "";
   const folds = searching ? view.searchFolds : view.folded;
   for (const group of groups) {
-    if (!group.trees.length && !group.earlier.length) continue;
+    if (!group.jobs && !group.trees.length && !group.earlier.length) continue;
     const id = projectId(group.key);
     if (folded) folds[id] = true;
     else delete folds[id];
@@ -624,8 +624,12 @@ export function summaryOf(group: ProjectGroup, now: number) {
     }
   }
   const roots = [...group.trees, ...group.earlier];
-  const summary = projectSummary(activities(roots));
-  if (!group.dim && roots.some(node => node.session.held)) return summary;
+  const jobs = (group.jobs ?? []).map(({ job }) => ({
+    working: job.state === "cloning" || job.state === "starting",
+    asking: false, unread: false, recent: job.state === "ready",
+  }));
+  const summary = projectSummary([...jobs, ...activities(roots)]);
+  if (!group.dim && (jobs.length || roots.some(node => node.session.held))) return summary;
   return { ...summary, dot: "away" as const, lastActive: summary.working > 0, working: 0 };
 }
 
