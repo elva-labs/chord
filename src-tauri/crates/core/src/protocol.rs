@@ -87,6 +87,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         HISTORY_PARTS,
         chord_link::protocol::PHONE_COMPOSER,
         chord_link::protocol::PHONE_START,
+        chord_link::protocol::PHONE_MAKE_PROJECTS,
         chord_link::protocol::PHONE_PRESENTATIONS,
         chord_link::protocol::NOTIFICATIONS,
         chord_link::protocol::NOTIFICATION_REFRESH,
@@ -1874,6 +1875,10 @@ fn run(
             } else {
                 json!(rows)
             };
+            let mut answer = json!({"rows":rows});
+            if crate::caller::phone() {
+                answer["projectJobs"] = core.phone_jobs()?;
+            }
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
@@ -1881,11 +1886,12 @@ fn run(
             if let Ok(account) = core.account() {
                 let removed = account.removed_sessions();
                 if !removed.is_empty() {
-                    return Ok(json!({ "rows": rows, "removed": removed }));
+                    answer["removed"] = json!(removed);
                 }
             }
-            Ok(json!({ "rows": rows }))
+            Ok(answer)
         }
+        "phone_project" => core.phone_project(params),
         "phone_projects" => core.phone_projects(),
         "phone_presentations" => crate::presentations::list(core, parse(params)?),
         "phone_presented_file" => core.presentations.read(core, parse(params)?),
