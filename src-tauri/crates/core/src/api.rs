@@ -426,6 +426,7 @@ pub struct UsageTranscript<'a> {
 /// was held at then, where it was.
 #[derive(Debug, Clone)]
 struct Undo {
+    briefing: Option<crate::briefings::Briefing>,
     session: String,
     at: Option<String>,
 }
@@ -3423,6 +3424,29 @@ impl Core {
         let instructions = instructions.filter(|text| !text.trim().is_empty());
         let orchestrator = instructions.is_some();
         self.hooks_for(agent, project, cwd, config_dir);
+        // An older window can send the briefing without updating the
+        // core's record. Only the conversation itself can confirm that.
+        let mut briefing = if let (Some(home), Some(token), Some(id), None) =
+            (&self.home, token, run.session.as_deref(), &run.fork)
+        {
+            let stored = crate::briefings::load(home, token, id);
+            if at.is_some() || briefing.as_ref().is_some_and(|s| s.message.is_some()) {
+                briefing.or(stored)
+            } else {
+                stored.or(briefing)
+            }
+        } else {
+            briefing
+        };
+        if let (Some(state), Some(id)) = (briefing.as_mut(), run.session.as_deref()) {
+            if state.message.is_none() && at.is_none() {
+                if let Some((records, ctx)) = self.records(&registry, agent, config_dir) {
+                    if let Ok(history) = records.history(&ctx, project, cwd, id) {
+                        state.message = state.carrier(&history);
+                    }
+                }
+            }
+        }
         let project = cwd.unwrap_or(project);
         // A fork starts a new conversation, under the id `run` names where
         // it names one.
@@ -5102,9 +5126,21 @@ impl Core {
             conversation,
             files.is_some(),
         )?;
+        let original = crate::integrated::run_briefing(&self.integrated, id)?;
         let restart = |again: &crate::integrated::Again| self.again(&run, again, held.as_deref());
-        let went =
-            crate::integrated::rewind(&self.integrated, id, message, back.clone(), files, &restart);
+        let went = crate::integrated::rewind_with_history(
+            &self.integrated,
+            id,
+            message,
+            back.clone(),
+            files,
+            &restart,
+            || {
+                records
+                    .history(&ctx, &run.project, run.cwd.as_deref(), &session)
+                    .ok()
+            },
+        );
         // After the session told of going back, on which a window cuts all
         // it has after the point.
         self.hand_over_left_going_back(&run);
@@ -5120,7 +5156,11 @@ impl Core {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .get_mut(started)
             {
-                started.undo = Some(Undo { session, at: held });
+                started.undo = Some(Undo {
+                    session,
+                    at: held,
+                    briefing: original,
+                });
             }
         }
         Ok(went)
@@ -5137,8 +5177,11 @@ impl Core {
             .undo
             .clone()
             .ok_or("there is no going back to undo in this session")?;
-        let restart =
-            |again: &crate::integrated::Again| self.again(&run, again, undo.at.as_deref());
+        let restart = |again: &crate::integrated::Again| {
+            let mut again = again.clone();
+            again.briefing.clone_from(&undo.briefing);
+            self.again(&run, &again, undo.at.as_deref())
+        };
         let went = crate::integrated::undo(&self.integrated, id, &undo.session, &restart);
         self.hand_over_left_going_back(&run);
         went

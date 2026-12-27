@@ -129,9 +129,13 @@ content made up for it, and a change to the shape of a file adds one.
 
 The core keeps briefings separately by session token and conversation.
 An earlier app ignores that record and reads the window's copy of pending
-briefings in its usual format. Once the core records which message
-carried a briefing, reopening a window that still holds a copy does
-not send it again.
+briefings in its usual format. It can send a briefing without updating
+the core's record. On resuming a conversation with a pending briefing,
+the core looks for the complete briefing at the start of a message in
+that conversation's history. A match counts as receipt, even when the
+agent assigned the message a different id. Without readable history
+the briefing stays pending. A receipt already recorded by the core
+takes precedence over a pending copy in the window.
 
 A move keeps its hold and queued messages separately from the desktop
 snapshot. Earlier builds ignore those records and cannot enforce a hold.

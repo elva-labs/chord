@@ -1435,7 +1435,7 @@ export type IntegratedEventBody =
       conversation; `files` are those put back as they were before it, none
       where only the conversation went back. Told on the session that goes
       on, after its `ready` where it was started again. */
-  | { type: "rewound"; message: string; conversation: boolean; files: string[]; by?: By };
+  | { type: "rewound"; message: string; briefingReturned?: string; conversation: boolean; files: string[]; by?: By };
 
 /** A computer connected to a machine's daemon: the id its app keeps and
     the computer's name. */

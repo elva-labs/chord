@@ -2608,6 +2608,8 @@ test.describe("a resumed conversation", () => {
     await agent(page, "f.keepsBriefings = true;");
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("run-began")).toBeVisible();
+    await agent(page, `f.emit("${H}", { type: "message", message: "11111111-1111-4111-8111-111111111111", state: "queued", text: "Sent by phone", error: null, images: [] });`);
+    await expect(page.getByTestId("user-message").last().locator(".bubble")).toHaveText("Sent by phone");
     await agent(page, `f.send("${H}", "11111111-1111-4111-8111-111111111111", "Sent by phone");`);
     const mine = page.getByTestId("user-message").last();
     await expect(mine.locator(".bubble")).toHaveText("Sent by phone");

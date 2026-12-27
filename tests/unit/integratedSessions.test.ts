@@ -518,6 +518,20 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(sentTexts().slice(-2)).toEqual(["From phone", "From window"]);
   });
 
+  it("returns the briefing when the agent goes back by its own message id", async () => {
+    fake.keepsBriefings = true;
+    const { key, handle } = await wentCold();
+    const message = "11111111-1111-4111-8111-111111111111";
+    fake.send(handle, message, "First");
+    fake.turn(handle, "Done");
+    await settled();
+    expect(wholeOf(byKey(key)!)).toBeNull();
+    fake.emit(handle, { type: "rewound", message: "renumbered", briefingReturned: message, conversation: true, files: [] });
+    await settled();
+    expect(wentOn(key)).toMatchObject({ briefing: "BRIEFING", spoken: false });
+    expect(wholeOf(byKey(key)!)).not.toBeNull();
+  });
+
   it("counts a run a command made answer as spoken to, and still briefs the next message", async () => {
     const { key, handle } = await wentCold();
     send(key, "/review");

@@ -131,8 +131,12 @@ impl Records for Keeper {
             cut,
         })
     }
-    /// Goes back as a new conversation, or in the running process for a
-    /// message named `turn`, which this harness then refuses.
+    fn leaf(&self, _: &RecordsCtx, _: &Path, _: Option<&Path>, _: &str) -> Option<String> {
+        Some("last".into())
+    }
+
+    /// M2 follows M1. A message named `turn` asks for a live revert.
+    /// Other messages start a new conversation.
     fn back(
         &self,
         _: &RecordsCtx,
@@ -146,6 +150,7 @@ impl Records for Keeper {
         use crate::integrated::Back;
         Ok(crate::records::GoingBack {
             back: match message {
+                M2 => Back::Entry(Some(M1.into())),
                 "turn" => Back::Turn(message.into()),
                 _ => Back::Entry(None),
             },
@@ -968,6 +973,7 @@ fn a_session_whose_going_back_was_undone_or_failed_is_handed_what_was_left() {
     let place = Place::new("taken-back-undone");
     let (core, id) = left_unseen(&place, Default::default());
     core.runs.lock().unwrap().get_mut(&id).unwrap().undo = Some(Undo {
+        briefing: None,
         session: "c-1".into(),
         at: None,
     });
@@ -1355,6 +1361,9 @@ fn a_command_leaves_the_briefing_for_a_phone_after_restart() {
     let id = start(&core);
     sends(&core, &id, M2, None).unwrap();
     assert!(until(|| read().contains("Open a PR on ")));
+    assert!(until(|| core
+        .integrated_snapshot(&id)
+        .is_ok_and(|s| s.messages.is_empty())));
     assert_eq!(
         core.integrated_snapshot(&id)
             .unwrap()
@@ -1432,4 +1441,113 @@ fn racing_phone_and_window_share_one_briefing() {
     let lines = read();
     assert_eq!(lines.matches("The notes").count(), 1);
     assert!(lines.lines().next().unwrap().ends_with("The notes"));
+}
+
+fn wait_for_line(place: &Place, words: &str) -> String {
+    let read = || std::fs::read_to_string(place.project.join("given")).unwrap_or_default();
+    assert!(until(|| read().contains(words)), "{}", read());
+    read()
+}
+
+#[test]
+fn briefing_review_quit_retries_the_same_phone_message() {
+    let place = Place::new("briefing-quit");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let core = place.core();
+    let id = briefed(&place, &core);
+    sends(&core, &id, M1, Some(now())).unwrap();
+    wait_for_line(&place, "Open a PR on ");
+    crate::integrated::stop_all(&core.integrated);
+    assert!(until(|| core.integrated_snapshot(&id).is_err()));
+    drop(core);
+    place.forget_given();
+    let core = place.core();
+    let id = start(&core);
+    let lines = wait_for_line(&place, "Open a PR on ");
+    stop(&core, &id);
+    assert!(lines.contains("The notes\n\nOpen a PR"), "{lines}");
+}
+
+#[test]
+fn briefing_review_stop_returns_an_unanswered_claim() {
+    let place = Place::new("briefing-stop");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    let core = place.core();
+    let id = briefed(&place, &core);
+    core.integrated_send(&id, M1, "first", &[], &[]).unwrap();
+    wait_for_line(&place, "first on ");
+    stop(&core, &id);
+    let id = start(&core);
+    let state = core.integrated_snapshot(&id).unwrap().briefing.unwrap();
+    core.integrated_send(&id, M3, "retry", &[], &[]).unwrap();
+    let lines = wait_for_line(&place, "retry on ");
+    stop(&core, &id);
+    assert_eq!(state.message, None);
+    assert!(!state.spoken);
+    assert!(lines.contains("The notes\n\nretry"), "{lines}");
+}
+
+#[test]
+fn briefing_review_command_before_rewind() {
+    let place = Place::new("briefing-command-back");
+    let core = place.core();
+    let id = briefed(&place, &core);
+    core.integrated_send(&id, M1, "/rename row", &[], &[])
+        .unwrap();
+    core.integrated_send(&id, M2, "first", &[], &[]).unwrap();
+    assert!(until(|| core
+        .integrated_snapshot(&id)
+        .is_ok_and(|s| s.messages.is_empty())));
+    let next = core
+        .integrated_rewind(&id, M2, true, None)
+        .unwrap()
+        .id
+        .unwrap();
+    core.integrated_send(&next, M3, "retry", &[], &[]).unwrap();
+    let lines = wait_for_line(&place, "retry on ");
+    stop(&core, &next);
+    assert!(lines.contains("The notes\n\nretry"), "{lines}");
+}
+
+#[test]
+fn briefing_review_older_window_spoke() {
+    let place = Place::new("briefing-older");
+    let core = place.core();
+    let id = briefed(&place, &core);
+    stop(&core, &id);
+    drop(core);
+    place.history(&[("legacy", "The notes\n\nfirst", now())]);
+    let core = place.core();
+    let id = start(&core);
+    core.integrated_send(&id, M3, "next", &[], &[]).unwrap();
+    let lines = wait_for_line(&place, "next on ");
+    stop(&core, &id);
+    assert!(!lines.contains("The notes"), "{lines}");
+}
+
+#[test]
+fn undo_restores_the_receipt_after_a_command() {
+    let place = Place::new("briefing-command-undo");
+    let core = place.core();
+    let id = briefed(&place, &core);
+    core.integrated_send(&id, M1, "/rename row", &[], &[])
+        .unwrap();
+    core.integrated_send(&id, M2, "first", &[], &[]).unwrap();
+    assert!(until(|| core
+        .integrated_snapshot(&id)
+        .is_ok_and(|s| s.messages.is_empty())));
+    let next = core
+        .integrated_rewind(&id, M2, true, None)
+        .unwrap()
+        .id
+        .unwrap();
+    let restored = core.integrated_rewind_undo(&next).unwrap().id.unwrap();
+    let state = core
+        .integrated_snapshot(&restored)
+        .unwrap()
+        .briefing
+        .unwrap();
+    stop(&core, &restored);
+    assert_eq!(state.message.as_deref(), Some(M2));
 }

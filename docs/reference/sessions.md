@@ -2641,9 +2641,13 @@ undone; it does not count toward the twelve.
 The core running the conversation keeps its briefing and joins it once
 to the first message that is not a command. That can be a message from
 the window, a phone, the account, another session or Chord itself.
-The core orders simultaneous sends and keeps the briefing for the next
-message when a send fails. The window and phone show the sender's words
-with the briefing folded. On a machine with an older core the window
+The core orders simultaneous sends. Queued messages keep the sender's
+words until the core hands the first eligible message to the agent.
+Removing a message or setting it aside leaves the briefing for the next
+one. The core records delivery when the agent takes the message. A failed
+send or a run that ends before then leaves the briefing due, including
+when the same message is tried again. The window and phone show the
+sender's words with the briefing folded. On a machine with an older core the window
 joins the briefing to the first message it sends. A phone sending
 directly to that core cannot supply the briefing.
 
@@ -2654,9 +2658,9 @@ another name the agent takes for one, or, before
 it has listed any, a name shaped as one, and carries no images. A
 command the agent answered or used a tool for counts as speaking to the
 fresh conversation; one that did neither, such as a rename, leaves resume
-whole going back to the old one. Going back to before the fresh
-conversation's first message takes the briefing back with that message,
-so it goes ahead of the next one, and undoing that takes it away again.
+whole going back to the old one. Going back to before the message
+that carried the briefing returns it for the next message, even when a
+command came first. Undoing that restores the record of delivery.
 Resumed whole, the old conversation takes the fresh one's place, which is
 then listed nowhere. A briefing still waiting is kept with
 the fresh conversation, so a row stopped and resumed, a window

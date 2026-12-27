@@ -633,6 +633,9 @@ pub enum Event {
     /// goes on, after its `ready` where it was started again.
     Rewound {
         message: String,
+        /// The original sender's id where the cut took back a briefing.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        briefing_returned: Option<String>,
         conversation: bool,
         files: Vec<String>,
         /// The client that took the session back, where a client of a
@@ -2277,6 +2280,9 @@ pub struct WentBack {
 struct Tracker {
     /// Sent and not yet taken, in the order sent.
     pending: Vec<String>,
+    /// Reserved from handoff until the agent confirms receipt. Only the
+    /// receipt is durable, so an interrupted send leaves the briefing due.
+    briefing_claim: Option<String>,
     /// The first message event of each pending message, as it went out.
     told: HashMap<String, Event>,
     /// Messages marked late, including subsequent receipts, for live events
@@ -2529,6 +2535,9 @@ impl Tracker {
 
     /// A message that could not be sent after all.
     fn unsend(&mut self, message: &str) {
+        if self.briefing_claim.as_deref() == Some(message) {
+            self.briefing_claim = None;
+        }
         self.pending.retain(|m| m != message);
         self.told.remove(message);
     }
@@ -3142,6 +3151,7 @@ impl Tracker {
             }
         }
         self.told.clear();
+        self.briefing_claim = None;
         for message in std::mem::take(&mut self.pending) {
             out.push(Event::message(
                 &message,
@@ -3492,11 +3502,13 @@ impl Machine {
         }
     }
 
-    fn briefing_for(&self, text: &str, images: &[Image]) -> Option<String> {
-        let state = self
-            .briefing
-            .as_ref()
-            .filter(|state| state.message.is_none())?;
+    fn briefing_for(&mut self, message: &str, text: &str, images: &[Image]) -> Option<String> {
+        let state = self.briefing.as_ref()?;
+        if self.tracker.briefing_claim.is_some()
+            || state.message.as_deref().is_some_and(|id| id != message)
+        {
+            return None;
+        }
         if self.slash_commands && images.is_empty() {
             if let Some(word) = text
                 .split_whitespace()
@@ -3515,35 +3527,40 @@ impl Machine {
                 }
             }
         }
+        self.tracker.briefing_claim = Some(message.into());
         Some(state.join(text))
     }
 
-    // A held message can become the first one when the one before it
-    // was refused or withdrawn. Its original event has already gone out.
-    fn brief_waiting(&mut self, held: &mut Held) -> Option<Event> {
-        // A reply steered as it arrives is still in deliver_as.
-        if !self.tracker.told.contains_key(&held.message) {
-            return None;
+    /// The agent has taken the message, either on its own or at turn start.
+    fn received_briefing(&mut self, event: &Event) {
+        let Some(id) = &self.tracker.briefing_claim else {
+            return;
+        };
+        let received = match event {
+            Event::Message {
+                message,
+                state: MessageState::Taken,
+                ..
+            } => message == id,
+            Event::TurnStarted { messages } => messages.contains(id),
+            _ => false,
+        };
+        if received {
+            if let Some(state) = &mut self.briefing {
+                state.message = self.tracker.briefing_claim.take();
+                self.keep_briefing();
+            }
         }
-        held.text = self.briefing_for(&held.text, &held.images)?;
-        self.briefing.as_mut()?.message = Some(held.message.clone());
-        self.keep_briefing();
-        let event = self.tracker.told.get_mut(&held.message)?;
-        if let Event::Message { text, .. } = event {
-            *text = Some(held.text.clone());
-        }
-        Some(event.clone())
     }
 
-    fn return_briefing(&mut self, message: &str) {
-        if let Some(state) = self
-            .briefing
-            .as_mut()
-            .filter(|state| state.message.as_deref() == Some(message))
-        {
-            state.message = None;
-            self.keep_briefing();
+    /// A queued message was announced with the sender's words. Update it
+    /// once the account has cleared it and it reaches the front.
+    fn retell(&mut self, held: &Held, words: &str) -> Option<Event> {
+        let event = self.tracker.told.get_mut(&held.message)?;
+        if let Event::Message { text, .. } = event {
+            *text = Some(words.into());
         }
+        Some(event.clone())
     }
 
     /// A queued message replaces the request only as it goes to the driver.
@@ -3961,18 +3978,12 @@ impl Live {
                     taken.push((message.clone(), requests, by));
                 }
             }
-            if let Event::Message {
-                message,
-                state: MessageState::Dropped | MessageState::Withdrawn,
-                ..
-            } = &event
-            {
-                machine.return_briefing(message);
-            }
+            machine.received_briefing(&event);
             if machine
                 .briefing
                 .as_ref()
                 .is_some_and(|b| b.message.is_none() && !b.spoken)
+                && machine.tracker.briefing_claim.is_none()
                 && (matches!(event, Event::ToolStarted { .. })
                     || matches!(&event, Event::TurnEnded { usage: Some(u), .. } if u.output_tokens > 0 || u.reasoning_tokens > 0))
             {
@@ -4085,7 +4096,7 @@ impl Live {
             checking.steers = true;
             return Ok(None);
         }
-        while let Some(mut held) = machine.held.pop_front() {
+        while let Some(held) = machine.held.pop_front() {
             if held.command {
                 machine.held.push_front(held);
                 break;
@@ -4100,10 +4111,8 @@ impl Live {
                     return Ok(went);
                 }
             }
-            if let Some(event) = machine.brief_waiting(&mut held) {
-                self.tell(&[event]);
-            }
-            let handed = machine.handing(&held.message, &held.text);
+            let joined = machine.briefing_for(&held.message, &held.text, &held.images);
+            let handed = machine.handing(&held.message, joined.as_deref().unwrap_or(&held.text));
             let line = handed.and_then(|text| {
                 let line = machine.driver.steer(&held.message, &text, &held.images);
                 if line.is_err() {
@@ -4113,6 +4122,9 @@ impl Live {
             });
             match line {
                 Ok(line) => {
+                    if let Some(event) = joined.and_then(|words| machine.retell(&held, &words)) {
+                        self.tell(&[event]);
+                    }
                     machine.wake_after_interrupt();
                     went = Some(self.enqueue(line)?);
                     machine.handed_request(&held.message);
@@ -4127,6 +4139,9 @@ impl Live {
                     machine.steered.push(held);
                 }
                 Err(error) => {
+                    if joined.is_some() {
+                        machine.tracker.briefing_claim = None;
+                    }
                     machine.held.push_front(held);
                     if went.is_none() {
                         return Err(error);
@@ -4276,6 +4291,10 @@ impl Live {
                         out,
                     );
                     machine.unhand(&held.message);
+                    if machine.tracker.briefing_claim.as_deref() == Some(&held.message) {
+                        machine.tracker.briefing_claim = None;
+                        out.extend(machine.retell(&held, &held.text));
+                    }
                     machine.held.push_front(held);
                     if let Some(said) = said {
                         why.get_or_insert(said);
@@ -4367,9 +4386,12 @@ impl Live {
                 self.check(machine, asks, false);
                 return;
             }
-            let mut held = machine.held.pop_front().expect("held");
-            out.extend(machine.brief_waiting(&mut held));
-            let handed = machine.handing(&held.message, &held.text);
+            let held = machine.held.pop_front().expect("held");
+            let joined = machine.briefing_for(&held.message, &held.text, &held.images);
+            if let Some(words) = &joined {
+                out.extend(machine.retell(&held, words));
+            }
+            let handed = machine.handing(&held.message, joined.as_deref().unwrap_or(&held.text));
             match handed.and_then(|text| machine.driver.message(&held.message, &text, &held.images))
             {
                 Ok(line) => {
@@ -4390,7 +4412,6 @@ impl Live {
                             host.row_not_sent(&row, why);
                         }
                     }
-                    machine.return_briefing(&held.message);
                     machine.tracker.observe(
                         Event::message(&held.message, MessageState::Dropped, Some(error)),
                         out,
@@ -5167,13 +5188,6 @@ pub(crate) fn start_for_account(
     };
 
     let id = next_id();
-    let briefing = launch
-        .home
-        .zip(launch.token)
-        .zip(launch.session)
-        .filter(|_| launch.resume && launch.fork.is_none())
-        .and_then(|((home, token), id)| crate::briefings::load(home, token, id))
-        .or(briefing);
     let started = Started {
         briefing: briefing.clone(),
         id: id.clone(),
@@ -6312,8 +6326,7 @@ fn deliver_as(
         let queued = machine.tracker.send(message)? || hold;
         // The run lock orders every sender, including messages arriving
         // while the window is still waiting for its start to return.
-        let joined = machine.briefing_for(text, images);
-        let text = joined.as_deref().unwrap_or(text);
+        let mut joined = None;
         let Machine { sent, tracker, .. } = &mut *machine;
         sent.retain(|message, _| tracker.pending.contains(message));
         sent.insert(message.to_string(), now_millis());
@@ -6348,6 +6361,8 @@ fn deliver_as(
                 None
             }
         } else {
+            joined = machine.briefing_for(message, text, images);
+            let text = joined.as_deref().unwrap_or(text);
             let sent = machine
                 .handing(message, text)
                 .and_then(|text| machine.driver.message(message, &text, images))
@@ -6378,10 +6393,11 @@ fn deliver_as(
                 }
             }
         };
-        if joined.is_some() {
-            machine.briefing.as_mut().expect("pending briefing").message = Some(message.into());
-            machine.keep_briefing();
+        // A reply can go straight from the queue into the current turn.
+        if hold && machine.tracker.briefing_claim.as_deref() == Some(message) {
+            joined = machine.briefing.as_ref().map(|state| state.join(text));
         }
+        let text = joined.as_deref().unwrap_or(text);
         let told = Event::Message {
             // What another client sends is not vouched for here, neither as
             // the user's nor as anyone else's: the window that sent it knows.
@@ -6416,8 +6432,8 @@ fn deliver_as(
     match went {
         Some(went) => live.written(went).inspect_err(|error| {
             let mut machine = live.machine.lock().expect("machine lock");
-            if machine.briefing.as_ref().and_then(|b| b.message.as_deref()) == Some(message) {
-                machine.return_briefing(message);
+            if machine.tracker.briefing_claim.as_deref() == Some(message) {
+                machine.tracker.unsend(message);
                 live.tell(&[Event::message(
                     message,
                     MessageState::Dropped,
@@ -7212,7 +7228,6 @@ fn asked(
                     .position(|held| held.message == *message)
                 {
                     let held = machine.held.remove(at).expect("held");
-                    machine.return_briefing(message);
                     let withdrawn = if held.command {
                         Event::command(message, CommandState::Withdrawn, &held.text)
                     } else {
@@ -7327,6 +7342,9 @@ pub fn snapshot(sessions: &Sessions, id: &str) -> Result<Snapshot, String> {
         live.put(Out::Mark(passed));
         let mut snapshot = machine.tracker.snapshot();
         snapshot.briefing.clone_from(&machine.briefing);
+        if let Some(state) = snapshot.briefing.as_mut().filter(|s| s.message.is_none()) {
+            state.message.clone_from(&machine.tracker.briefing_claim);
+        }
         (snapshot, out)
     };
     match out.recv_timeout(live.deadlines.control) {
@@ -7472,10 +7490,59 @@ pub fn rewind(
     files: Option<&[String]>,
     restart: &dyn Fn(&Again) -> Result<Started, String>,
 ) -> Result<WentBack, String> {
+    rewind_with_history(sessions, id, message, back, files, restart, || None)
+}
+
+pub(crate) fn run_briefing(
+    sessions: &Sessions,
+    id: &str,
+) -> Result<Option<crate::briefings::Briefing>, String> {
+    Ok(sessions
+        .get(id)?
+        .machine
+        .lock()
+        .expect("machine lock")
+        .briefing
+        .clone())
+}
+
+pub(crate) fn rewind_with_history(
+    sessions: &Arc<Sessions>,
+    id: &str,
+    message: &str,
+    back: Back,
+    files: Option<&[String]>,
+    restart: &dyn Fn(&Again) -> Result<Started, String>,
+    history: impl FnOnce() -> Option<History>,
+) -> Result<WentBack, String> {
     if back == Back::Files && files.is_none() {
         return Err("neither the conversation nor the files were asked to go back".into());
     }
     let (going, conversation, settings) = going_back(sessions, id)?;
+    let mut briefing = run_briefing(sessions, id)?;
+    let mut returned = None;
+    if let Some(state) = briefing
+        .as_mut()
+        .filter(|s| s.message.is_some() && back != Back::Files)
+    {
+        let cut = state.message.as_deref() == Some(message)
+            || matches!(back, Back::Entry(None))
+            || history().is_some_and(|history| {
+                let carrier = state.carrier(&history).or_else(|| state.message.clone());
+                history
+                    .items
+                    .iter()
+                    .filter_map(|item| match &item.event {
+                        Event::Message { message, .. } => Some(message.as_str()),
+                        _ => None,
+                    })
+                    .skip_while(|id| *id != message)
+                    .any(|id| Some(id) == carrier.as_deref())
+            });
+        if cut {
+            returned = state.message.take();
+        }
+    }
     let put_back = match files {
         Some(shown) => {
             let preview = preview(sessions, id, message)?;
@@ -7496,6 +7563,7 @@ pub fn rewind(
     };
     let by = crate::caller::current();
     let rewound = |conversation: bool| Event::Rewound {
+        briefing_returned: returned.clone().filter(|_| conversation),
         message: message.to_string(),
         conversation,
         files: put_back.clone(),
@@ -7514,28 +7582,18 @@ pub fn rewind(
         }
         Back::Turn(turn) => {
             control(sessions, id, &Control::Revert { turn })?;
-            going
-                .0
-                .machine
-                .lock()
-                .expect("machine lock")
-                .return_briefing(message);
+            {
+                let mut machine = going.0.machine.lock().expect("machine lock");
+                machine.briefing = briefing;
+                machine.keep_briefing();
+            }
             tell(sessions, id, rewound(true));
             return Ok(here(put_back));
         }
         Back::Entry(at) => at,
     };
-    let mut briefing = going
-        .0
-        .machine
-        .lock()
-        .expect("machine lock")
-        .briefing
-        .clone();
-    if let Some(state) = &mut briefing {
-        if at.is_none() {
-            state.reset();
-        }
+    if let Some(state) = briefing.as_mut().filter(|_| at.is_none()) {
+        state.reset();
     }
     let again = Again {
         briefing,
@@ -9104,6 +9162,41 @@ pub(crate) mod tests {
         }
     }
 
+    fn briefing_queue() -> Bench {
+        let bench = Bench::starting(fake());
+        bench.live.machine.lock().unwrap().briefing = Some(
+            serde_json::from_value(serde_json::json!({"from":"previous", "briefing":"Notes"}))
+                .unwrap(),
+        );
+        bench.send(M1, "one");
+        bench
+    }
+
+    #[test]
+    fn briefing_review_removed_phone() {
+        let bench = briefing_queue();
+        assert!(bench.live.drop_removed(M1));
+        bench.send(M2, "two");
+        bench.live.take("ready c1");
+        assert_eq!(
+            bench.written.recv_timeout(Duration::from_secs(5)).unwrap(),
+            format!("send {M2} Notes\n\ntwo on haiku")
+        );
+    }
+
+    #[test]
+    fn briefing_review_oldest_held_goes_first() {
+        let bench = briefing_queue();
+        bench.send(M2, "two");
+        control(&bench.sessions, "int-bench", &Control::Withdraw(M1.into())).unwrap();
+        bench.send(M3, "three");
+        bench.live.take("ready c1");
+        assert_eq!(
+            bench.written.recv_timeout(Duration::from_secs(5)).unwrap(),
+            format!("send {M2} Notes\n\ntwo on haiku")
+        );
+    }
+
     #[test]
     fn a_refusal_leaves_the_briefing_for_the_next_send() {
         let bench = Bench::new(fake());
@@ -10149,6 +10242,7 @@ pub(crate) mod tests {
     fn going_back_leaves_no_list_in_the_snapshot_and_no_message_it_answers() {
         let back = |conversation: bool| {
             let rewound = Event::Rewound {
+                briefing_returned: None,
                 message: M1.into(),
                 conversation,
                 files: vec![],
@@ -10790,6 +10884,29 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             vec![("q1", M2), ("q2", M2)]
         );
+    }
+
+    #[test]
+    fn a_steered_message_back_in_the_queue_releases_the_briefing() {
+        let bench = steering(&["q1"]);
+        bench.live.machine.lock().unwrap().briefing = Some(
+            serde_json::from_value(serde_json::json!({"from":"previous", "briefing":"Notes"}))
+                .unwrap(),
+        );
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "reply",
+            &[],
+        )
+        .unwrap();
+        assert!(bench.next().unwrap().contains("Notes\n\nreply"));
+        bench.live.take(&format!("unsteer {M2}"));
+        let machine = bench.live.machine.lock().unwrap();
+        assert!(machine.tracker.briefing_claim.is_none());
+        assert_eq!(machine.held.front().unwrap().text, "reply");
     }
 
     #[test]

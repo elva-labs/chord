@@ -6495,3 +6495,60 @@ fn real_codex_full_access_reading_only_keeps_approval_in_its_session() {
         next.stop();
     }
 }
+
+#[test]
+fn briefing_review_codex_reverts_a_renumbered_message() {
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        done("turn-1", "completed"),
+        reverted(),
+        take("turn-2"),
+        done("turn-2", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start("revert-briefing", &scenario);
+    h.until_type("ready");
+    h.sessions
+        .get(&h.id)
+        .unwrap()
+        .machine
+        .lock()
+        .unwrap()
+        .briefing =
+        Some(serde_json::from_value(json!({"from":"earlier","briefing":"Notes"})).unwrap());
+    h.send("one");
+    h.until_type("turnEnded");
+    h.until_state("idle");
+    let mut event = Event::message("renumbered", MessageState::Sent, None);
+    if let Event::Message { text, .. } = &mut event {
+        *text = Some("Notes\n\none".into());
+    }
+    rewind_with_history(
+        &h.sessions,
+        &h.id,
+        "renumbered",
+        Back::Turn("turn-1".into()),
+        None,
+        &not_again,
+        || {
+            Some(History {
+                items: vec![Said {
+                    at: 1,
+                    model: None,
+                    event,
+                }],
+                cut: false,
+            })
+        },
+    )
+    .unwrap();
+    h.send("two");
+    h.until_type("turnEnded");
+    h.stop();
+    assert_eq!(
+        h.sent("turn/start")[1]["params"]["input"][0]["text"],
+        "Notes\n\ntwo"
+    );
+}

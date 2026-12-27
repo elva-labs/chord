@@ -25,16 +25,40 @@ impl Briefing {
         self.spoken = false;
     }
 
+    /// A harness can assign its own ids. Match the complete briefing in
+    /// this conversation, after the optional delivery and move notices.
+    pub(crate) fn carrier(&self, history: &crate::integrated::History) -> Option<String> {
+        history.items.iter().find_map(|item| {
+            let crate::integrated::Event::Message {
+                message,
+                text: Some(text),
+                ..
+            } = &item.event
+            else {
+                return None;
+            };
+            let (_, words) = split_move(crate::late::without_note(text));
+            words
+                .strip_prefix(&self.briefing)
+                .filter(|tail| tail.is_empty() || tail.starts_with("\n\n"))
+                .map(|_| message.clone())
+        })
+    }
+
     pub(crate) fn join(&self, words: &str) -> String {
         // A move is announced before the briefing, and both are folded.
-        let (before, words) = words
-            .strip_prefix("From Chord, not the user: this session continued on ")
-            .and_then(|_| words.split_once("\n\n"))
-            .map_or(("", words), |(_, rest)| {
-                (&words[..words.len() - rest.len()], rest)
-            });
+        let (before, words) = split_move(words);
         format!("{before}{}\n\n{words}", self.briefing)
     }
+}
+
+fn split_move(words: &str) -> (&str, &str) {
+    if words.starts_with("From Chord, not the user: this session continued on ") {
+        if let Some(at) = words.find("\n\n") {
+            return words.split_at(at + 2);
+        }
+    }
+    ("", words)
 }
 
 static WRITING: Mutex<()> = Mutex::new(());

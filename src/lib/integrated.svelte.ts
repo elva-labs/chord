@@ -237,7 +237,7 @@ export type SignInState =
 /** What runs behind one row. */
 export class Link {
   /** Absent on a core that leaves briefing to its window. */
-  briefing?: { message: string | null };
+  briefing?: { message: string | null; returned?: string };
   sendOnArrival = $state(false);
   settlingChoice: Promise<void> | null = null;
   /** The settings of a draft arriving from another machine, until its first start. */
@@ -713,9 +713,10 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   }
   if (body.type === "message" && link.briefing) {
     const pending = wentOn(key)?.briefing;
-    if (link.briefing.message === body.message && (body.state === "withdrawn" || body.state === "dropped")) {
+    const given = wentOn(key)?.given;
+    const requeued = body.state === "queued" && body.text != null && given && !body.text.includes(given + "\n\n");
+    if (link.briefing.message === body.message && (body.state === "withdrawn" || body.state === "dropped" || requeued)) {
       link.briefing.message = null;
-      const given = wentOn(key)?.given;
       if (given) briefingBack(key, given);
     } else if (pending && body.text?.includes(pending + "\n\n")) {
       link.briefing.message = body.message;
@@ -4161,7 +4162,8 @@ function putBackDraft(link: Link) {
     a restart. */
 function wentBack(key: string, link: Link, body: Extract<IntegratedEventBody, { type: "rewound" }>) {
   if (!body.conversation) return;
-  if (link.briefing?.message === body.message) {
+  if (link.briefing?.message === (body.briefingReturned ?? body.message)) {
+    link.briefing.returned = link.briefing.message;
     link.briefing.message = null;
     const given = wentOn(key)?.given;
     if (given) briefingBack(key, given);
@@ -4210,6 +4212,11 @@ export async function undoGoBack(key: string): Promise<string | null> {
   byHandle.set(went.id, key);
   link.laid = null;
   link.conversation.unrewound();
+  if (link.briefing?.returned) {
+    link.briefing.message = link.briefing.returned;
+    delete link.briefing.returned;
+    if (was === went.sessionId) briefingFor(key);
+  }
   replaceWith(key, was, went.sessionId);
   settleBack(key, link, claim(went.id));
   if (went.sessionId !== null) identify(session, went.sessionId);
