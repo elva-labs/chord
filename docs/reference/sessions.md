@@ -2236,7 +2236,8 @@ message id. It remembers up to 2,000 deliveries for an hour. When the id,
 project, session and exact text match, including the lead on a tell, the
 core names the plugin itself. The delivery report can arrive before the
 message. A window that adds instructions to the text or an older window
-that chooses its own message id keeps the author locally.
+that chooses its own message id keeps the author locally. A first prompt
+sent again after sign-in also has a new id and keeps its author locally.
 
 The first message event and waiting snapshots carry the author. The core
 loads a separate author file in Chord's folder once and holds the newest

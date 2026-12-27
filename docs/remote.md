@@ -1083,7 +1083,7 @@ is.
 | watch files | The machine watches every file either one has open. |
 
 **Plugin actions.** The machine running the plugin routes its
-[answers to the user](plugins.md#answering-the-user) to one connection,
+[answers to the user](plugins.md#answering-the-user) to one desktop,
 including for older windows. An older remote core that broadcasts those
 answers gives the receiving windows no way to tell which one asked.
 Update the machine running the plugin to prevent duplicate actions.

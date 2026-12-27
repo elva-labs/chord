@@ -545,10 +545,13 @@ The session is told the text as the plugin's, behind "From the github
 plugin, not the user:", which tells the agent who wrote it. A conversation
 shows it as the plugin's words, without the lead. The window stays where
 it is: the session is not brought on screen. With several computers
-connected to the one the plugin runs on, one delivers the line: the app's
-own window there, or the computer connected longest where Chord runs
-without one. With neither, the first desktop to replay the missed events
-takes the line. A conversation at rest takes
+connected, the app's own window on the plugin's machine delivers the
+line. Without a window there, the desktop connected longest among those
+that conduct takes it. Where none conduct, the oldest connected desktop
+takes it. A named desktop that misses a line as it disconnects can recover
+it once from the ten-minute event log after its old connection closes.
+With no desktop connected, the first desktop to replay the missed events
+takes the line, even when it has no row for the session. A conversation at rest takes
 the line as its next turn, and one at work has it queued, as a message of
 the user's would be. A terminal is typed it as one line while it is idle,
 as a sent line is; while it is not, the window holds the plugin's newest
@@ -732,9 +735,11 @@ none.
 
 Only the computer where the user picked a command, took an action or
 used the plugin's page opens the address, asks about the start or sends
-the line. The core keeps the connection with each gesture. Closing it
-before the reply drops the reply. A tool call or a page update grants
-none of these actions. A [tell](#telling-sessions) needs no gesture.
+the line. A named desktop can recover a missed reply once after its
+old connection closes, within the original 30 seconds from the gesture
+or 10 seconds from a palette pick. An anonymous connection loses the
+reply when it closes. A tool call or a page update grants none of
+these actions. A [tell](#telling-sessions) needs no gesture.
 
 What the user does in a plugin goes to it with an id: an action, as its
 `id`, and a message from the plugin's page that came of a click or a key

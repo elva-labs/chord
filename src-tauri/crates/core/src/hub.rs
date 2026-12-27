@@ -390,10 +390,14 @@ struct Logged {
     delivery: Delivery,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Delivery {
     All,
-    One(ClientId),
+    One {
+        connection: ClientId,
+        client: String,
+        until: Option<Instant>,
+    },
     Waiting,
     Done,
 }
@@ -933,7 +937,7 @@ impl Hub {
         self.trim(&mut state, Instant::now());
         let (replay, lines) = match after {
             None => (Replay::Fresh, Vec::new()),
-            Some(after) => match state.tail(after, conducts, phone_list, watch) {
+            Some(after) => match state.tail(after, &who.client, conducts, phone_list, watch) {
                 Some(lines) => (
                     Replay::Tail {
                         events: lines.len(),
@@ -1675,6 +1679,7 @@ impl State {
     fn tail(
         &mut self,
         after: u64,
+        client: &str,
         conducts: bool,
         phone_list: bool,
         watch: bool,
@@ -1692,6 +1697,8 @@ impl State {
         }
         // The log's numbers run on with no gaps, so position is number.
         let skip = (next - first) as usize;
+        let now = Instant::now();
+        let desktop = !watch && !phone_list;
         Some(
             self.log
                 .iter_mut()
@@ -1699,9 +1706,21 @@ impl State {
                 .filter(|logged| logged.audience.takes(watch))
                 .filter(|logged| conducts || !logged.withheld)
                 .filter_map(|logged| {
-                    match logged.delivery {
+                    match &logged.delivery {
                         Delivery::All => {}
-                        Delivery::Waiting if conducts && !watch => logged.delivery = Delivery::Done,
+                        Delivery::Waiting if desktop => logged.delivery = Delivery::Done,
+                        Delivery::One {
+                            connection,
+                            client: owner,
+                            until,
+                        } if desktop
+                            && !client.is_empty()
+                            && client == owner
+                            && !self.clients.contains_key(connection)
+                            && until.is_none_or(|end| now < end) =>
+                        {
+                            logged.delivery = Delivery::Done;
+                        }
                         _ => return None,
                     }
                     Some(Arc::clone(
@@ -1729,9 +1748,14 @@ impl Drop for Hub {
 }
 
 impl Sink for Hub {
-    fn plugin_reply(&self, connection: Option<ClientId>, event: &str, payload: Value) {
-        if let Some(client) = connection {
-            self.publish_with_phone(event, payload, None, Some(client));
+    fn plugin_reply(
+        &self,
+        origin: Option<&crate::events::PluginOrigin>,
+        event: &str,
+        payload: Value,
+    ) {
+        if origin.is_some() {
+            self.publish_with_phone(event, payload, None, origin);
         }
     }
 
@@ -1763,7 +1787,7 @@ impl Hub {
         event: &str,
         payload: Value,
         phone: Option<String>,
-        connection: Option<ClientId>,
+        origin: Option<&crate::events::PluginOrigin>,
     ) {
         let (Ok(name), Ok(body)) = (
             serde_json::to_string(event),
@@ -1792,21 +1816,46 @@ impl Hub {
                 .get("conductor")
                 .and_then(Value::as_str)
                 .is_some_and(|conductor| !conductor.is_empty());
-        // A gesture belongs to one connection, even with an anonymous or
-        // repeated hello. A tell has no gesture. Prefer the local window,
-        // else the longest connected desktop, else one future replay.
+        // A gesture belongs to one connection. A tell has no gesture.
+        // Prefer the local window, then a conductor, then a legacy desktop.
+        // Phone lists include watches and cannot deliver a plugin line.
         use crate::plugins::{PLUGIN_OPEN_URL, PLUGIN_SEND, PLUGIN_START, PLUGIN_TELL};
         let delivery = match event {
             PLUGIN_OPEN_URL | PLUGIN_SEND | PLUGIN_START => {
-                connection.map_or(Delivery::Done, Delivery::One)
+                origin
+                    .filter(|origin| now < origin.until)
+                    .map_or(Delivery::Done, |origin| {
+                        // The desktop may already have rejoined while the plugin
+                        // was answering. Prefer the actual socket while it lives.
+                        let connection = state.clients.get(&origin.connection).or_else(|| {
+                            state
+                                .clients
+                                .values()
+                                .filter(|c| {
+                                    !c.phone_list
+                                        && !origin.client.is_empty()
+                                        && c.who.client == origin.client
+                                })
+                                .max_by_key(|c| c.id)
+                        });
+                        Delivery::One {
+                            connection: connection.map_or(origin.connection, |c| c.id),
+                            client: origin.client.clone(),
+                            until: Some(origin.until),
+                        }
+                    })
             }
             PLUGIN_TELL if self.here_id().is_some() => Delivery::Done,
             PLUGIN_TELL => state
                 .clients
                 .values()
-                .filter(|client| client.conducts && !client.watch)
-                .min_by_key(|client| client.id)
-                .map_or(Delivery::Waiting, |client| Delivery::One(client.id)),
+                .filter(|client| !client.phone_list)
+                .min_by_key(|client| (!client.conducts, client.id))
+                .map_or(Delivery::Waiting, |client| Delivery::One {
+                    connection: client.id,
+                    client: client.who.client.clone(),
+                    until: None,
+                }),
             _ => Delivery::All,
         };
         if event == crate::pty::SESSION_ENDED {
@@ -1825,7 +1874,7 @@ impl Hub {
                 at: now,
                 line: Arc::clone(&line),
                 withheld,
-                delivery,
+                delivery: delivery.clone(),
             });
         } else {
             // A replay from before this event would leave it out, so none
@@ -1840,7 +1889,7 @@ impl Hub {
             .filter(|(_, client)| audience.takes(client.watch) && (client.conducts || !withheld))
             .filter(|(id, _)| match delivery {
                 Delivery::All => true,
-                Delivery::One(to) => **id == to,
+                Delivery::One { connection, .. } => **id == connection,
                 _ => false,
             })
             .filter(|(_, client)| {
@@ -3871,6 +3920,137 @@ mod tests {
             .collect()
     }
 
+    fn gesture(id: ClientId, client: &str) -> crate::events::PluginOrigin {
+        crate::events::PluginOrigin {
+            connection: id,
+            client: client.into(),
+            until: Instant::now() + Duration::from_secs(30),
+        }
+    }
+
+    fn replay_plugin(hub: &Hub, label: &str, after: u64) -> Vec<String> {
+        let lines = Lines::default();
+        let (id, _) = hub.join(
+            lines.writer(),
+            None,
+            Some(after),
+            Hello {
+                who: named(label),
+                conducts: true,
+                ..Hello::default()
+            },
+            |_| None,
+        );
+        let heard = lines.until(|lines| events(lines).iter().any(|l| l["event"] == "after"));
+        hub.leave(id);
+        events(&heard)
+            .into_iter()
+            .filter_map(|line| line["payload"]["request"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn plugin_reconnect_recovers_a_tell_once_for_the_same_desktop() {
+        let hub = Hub::new(Limits::default());
+        let (id, _) = join_as(&hub, &Lines::default(), "laptop");
+        let before = hub.latest();
+        hub.emit(crate::plugins::PLUGIN_TELL, json!({"request":"missed"}));
+        hub.emit("after", json!({}));
+        assert!(replay_plugin(&hub, "laptop", before).is_empty());
+        hub.leave(id);
+        assert!(replay_plugin(&hub, "other", before).is_empty());
+        assert_eq!(replay_plugin(&hub, "laptop", before), ["missed"]);
+        assert!(replay_plugin(&hub, "laptop", before).is_empty());
+    }
+
+    #[test]
+    fn plugin_reconnect_recovers_the_acting_desktops_replies_once() {
+        let hub = Hub::new(Limits::default());
+        let (id, _) = join_as(&hub, &Lines::default(), "laptop");
+        let before = hub.latest();
+        let replies = [
+            crate::plugins::PLUGIN_START,
+            crate::plugins::PLUGIN_SEND,
+            crate::plugins::PLUGIN_OPEN_URL,
+        ];
+        for event in replies {
+            hub.plugin_reply(
+                Some(&gesture(id, &named("laptop").client)),
+                event,
+                json!({"request":event}),
+            );
+        }
+        hub.emit("after", json!({}));
+        assert!(replay_plugin(&hub, "laptop", before).is_empty());
+        hub.leave(id);
+        assert!(replay_plugin(&hub, "other", before).is_empty());
+        assert_eq!(replay_plugin(&hub, "laptop", before), replies);
+        assert!(replay_plugin(&hub, "laptop", before).is_empty());
+    }
+
+    #[test]
+    fn plugin_reconnect_respects_the_original_deadline_and_anonymous_connections() {
+        let hub = Hub::new(Limits::default());
+        let (id, _) = join_as(&hub, &Lines::default(), "laptop");
+        let before = hub.latest();
+        let origin = gesture(id, &named("laptop").client);
+        hub.leave(id);
+        for request in ["expired", "fresh"] {
+            hub.plugin_reply(
+                Some(&origin),
+                crate::plugins::PLUGIN_START,
+                json!({"request":request}),
+            );
+            if request == "expired" {
+                for logged in &mut hub.lock().log {
+                    if let Delivery::One { until, .. } = &mut logged.delivery {
+                        *until = Some(Instant::now());
+                    }
+                }
+            }
+        }
+        let (old, _) = hub.connect(Lines::default().writer(), None, None);
+        hub.plugin_reply(
+            Some(&gesture(old, "")),
+            crate::plugins::PLUGIN_SEND,
+            json!({"request":"anonymous"}),
+        );
+        hub.leave(old);
+        hub.emit("after", json!({}));
+        assert_eq!(replay_plugin(&hub, "laptop", before), ["fresh"]);
+    }
+
+    #[test]
+    fn plugin_reconnect_legacy_desktop_gets_live_tells_without_conducting() {
+        let hub = Hub::new(Limits::default());
+        let phone = Lines::default();
+        hub.join(
+            phone.writer(),
+            None,
+            None,
+            Hello {
+                phone_list: true,
+                ..Hello::default()
+            },
+            |_| None,
+        );
+        let old = Lines::default();
+        hub.join(
+            old.writer(),
+            None,
+            None,
+            Hello {
+                who: named("older"),
+                ..Hello::default()
+            },
+            |_| None,
+        );
+        hub.emit(crate::plugins::PLUGIN_TELL, json!({"request":"line"}));
+        hub.emit("after", json!({}));
+        assert!(tells(&phone, "after").is_empty());
+        assert_eq!(tells(&old, "after"), ["line"]);
+    }
+
     #[test]
     fn plugin_replies_go_to_the_acting_connection_only() {
         let (hub, _core, window) = desktop();
@@ -3888,8 +4068,12 @@ mod tests {
             crate::plugins::PLUGIN_OPEN_URL,
         ] {
             both.plugin_reply(None, event, json!("local"));
-            both.plugin_reply(Some(client), event, json!("acting"));
-            both.plugin_reply(Some(anonymous), event, json!("old"));
+            both.plugin_reply(
+                Some(&gesture(client, &named("same").client)),
+                event,
+                json!("acting"),
+            );
+            both.plugin_reply(Some(&gesture(anonymous, "")), event, json!("old"));
             assert_eq!(window_heard(&window, event), [json!("local")]);
         }
         hub.emit("after", json!({}));

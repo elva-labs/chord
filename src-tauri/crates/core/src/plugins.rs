@@ -871,7 +871,7 @@ enum Target {
     Heard(String),
 }
 
-struct Destination(Option<crate::hub::ClientId>);
+struct Destination(Option<crate::events::PluginOrigin>);
 
 /// The ways a plugin may answer something the user did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -887,7 +887,7 @@ enum Reply {
 /// address, ask to start one session, send one line to a session it
 /// started.
 struct Act {
-    connection: Option<crate::hub::ClientId>,
+    origin: Option<crate::events::PluginOrigin>,
     plugin: Key,
     sent: Instant,
     spent: Vec<Reply>,
@@ -895,10 +895,15 @@ struct Act {
 
 impl Act {
     fn new(plugin: Key) -> Self {
+        let sent = Instant::now();
         Self {
-            connection: crate::caller::connection(),
+            origin: crate::caller::connection().map(|connection| crate::events::PluginOrigin {
+                connection,
+                client: crate::caller::current().unwrap_or_default().client,
+                until: sent + OPEN_WINDOW,
+            }),
             plugin,
-            sent: Instant::now(),
+            sent,
             spent: Vec::new(),
         }
     }
@@ -3960,7 +3965,7 @@ impl Inner {
         match acts.get_mut(id) {
             Some(act) if act.may(plugin, reply, Instant::now()) => {
                 act.spent.push(reply);
-                Some(Destination(act.connection))
+                Some(Destination(act.origin.clone()))
             }
             _ => None,
         }
@@ -3972,7 +3977,13 @@ impl Inner {
         let mut acts = self.acts.lock().expect("plugins lock");
         let now = Instant::now();
         acts.retain(|_, act| now.duration_since(act.sent) < OPEN_WINDOW);
-        acts.insert(id.to_string(), Act::new(plugin));
+        let mut act = Act::new(plugin);
+        if id.starts_with(PICK_ID) {
+            if let Some(origin) = &mut act.origin {
+                origin.until = act.sent + self.pick_wait;
+            }
+        }
+        acts.insert(id.to_string(), act);
     }
 
     fn expect_delivery(&self, plugin: &str, project: &str, target: Target, text: String) -> String {
@@ -4029,11 +4040,11 @@ impl Inner {
             }
             (None, None) => return,
         };
-        let Some(Destination(connection)) = self.spend(id, &key, Reply::Open) else {
+        let Some(Destination(origin)) = self.spend(id, &key, Reply::Open) else {
             return;
         };
         self.sink.plugin_reply(
-            connection,
+            origin.as_ref(),
             PLUGIN_OPEN_URL,
             serde_json::json!(OpenUrl {
                 source: source_id.to_string(),
@@ -4099,7 +4110,7 @@ impl Inner {
             .map(crate::show::one_line)
             .filter(|agent| !agent.is_empty());
         let key: Key = (source_id.to_string(), name.to_string());
-        let Some(Destination(connection)) = self.spend(answers, &key, Reply::Start) else {
+        let Some(Destination(origin)) = self.spend(answers, &key, Reply::Start) else {
             return;
         };
         let request = uuid::Uuid::new_v4().to_string();
@@ -4120,7 +4131,7 @@ impl Inner {
             prompt.into(),
         );
         self.sink.plugin_reply(
-            connection,
+            origin.as_ref(),
             PLUGIN_START,
             serde_json::json!(StartAsk {
                 message,
@@ -4169,7 +4180,7 @@ impl Inner {
             .iter()
             .find(|(_, owned)| owned.plugin == key && owned.ids.iter().any(|id| id == session))
             .map(|(started, owned)| (started.clone(), owned.project.clone()));
-        let Some(Destination(connection)) = self.spend(answers, &key, Reply::Send) else {
+        let Some(Destination(origin)) = self.spend(answers, &key, Reply::Send) else {
             return;
         };
         let Some((started, project)) = found else {
@@ -4207,7 +4218,7 @@ impl Inner {
             line.into(),
         );
         self.sink.plugin_reply(
-            connection,
+            origin.as_ref(),
             PLUGIN_SEND,
             serde_json::json!(SendAsk {
                 message,
@@ -9261,7 +9272,12 @@ run = ["sh", "main.sh"]
         for reply in [Reply::Start, Reply::Send, Reply::Open] {
             for (id, connection) in [("page", 3), ("action", 1), ("pick", 2)] {
                 assert_eq!(
-                    plugins.inner.spend(id, &key, reply).unwrap().0,
+                    plugins
+                        .inner
+                        .spend(id, &key, reply)
+                        .unwrap()
+                        .0
+                        .map(|origin| origin.connection),
                     Some(connection)
                 );
                 assert!(plugins.inner.spend(id, &key, reply).is_none());
