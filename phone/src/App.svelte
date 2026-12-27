@@ -14,6 +14,7 @@
   import { demo, strip, visit } from "./demo/demo.svelte";
   import DemoSettings from "./demo/DemoSettings.svelte";
   import Strip from "./demo/Strip.svelte";
+  import { draft } from "./newSession.svelte";
   import NewSession from "./pages/NewSession.svelte";
   import PushedBar from "./pairing/PushedBar.svelte";
   import { offers } from "./platform";
@@ -116,6 +117,13 @@
   });
   $effect.pre(()=>{
     if(!sample && open && paired.state==="paired" && follows && !asking)return untrack(()=>followNotices(phone()));
+  });
+  $effect(() => {
+    if (!open || !outgoing.ready) return;
+    const machines = following.list?.machines ?? [];
+    untrack(() => {
+      for (const host of machines) draft.current.creation.follow(host, following.list?.sessions);
+    });
   });
   const top = $derived(current());
 

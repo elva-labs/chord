@@ -63,6 +63,8 @@ export type Follows = "held" | "connecting" | "update" | "away";
 export interface FollowedMachine {
   phonePresentations?: boolean;
   phoneStart?: boolean;
+  phoneMakeProjects?: boolean;
+  projectJobs?: import("./projects.svelte").Job[];
   removed?: string[];
   notifications?: boolean|null;
   device: string;
@@ -147,13 +149,14 @@ export interface ConversationItem {
 /** The event the conversation's items come in. */
 export const CONVERSATION_CHANGED = "chord-conversation";
 
-/** The two start calls address the machine with an empty token.
+/** Project and start calls address the machine with an empty token.
     What the page may ask of a session, with what is the page's own to
     give; the app fills in the run and where its history is kept. The
     session it follows takes every method, one it followed before only a
     message, the start it needs and reads that check its delivery. Any
     other is refused. */
 export type ConversationMethod =
+  | "phone_project"
   | "phone_projects"
   | "phone_start"
   | "integrated_snapshot"

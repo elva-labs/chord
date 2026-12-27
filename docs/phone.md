@@ -7,6 +7,11 @@ in a project on a computer or server, follow sessions, send
 messages and answer what an agent asks. Before pairing, [try the demo](reference/phone.md#try-the-demo)
 to explore five sample sessions offline.
 
+In **New session**, tap **Project** to [make a folder or clone a
+repository](reference/phone.md#making-projects-from-a-phone). Send the
+first message while the clone runs. The computer starts the session
+when the clone finishes.
+
 [The phone reference](reference/phone.md) covers installation, updates and
 the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
 how Android and iPhone keep keys on the device. [Building](building.md#the-phone-app)

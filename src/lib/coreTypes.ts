@@ -5728,6 +5728,8 @@ export interface Core {
   remoteRunning(host: string | null): Promise<RunningEntry[]>;
   /** This app as a client of the machines it reaches. */
   remoteClient(): Promise<By>;
+  /** Local projects made by phone, including any still waiting for a window. */
+  onPhoneProject(handler: (path: string) => void): Promise<() => void>;
   /** A session or terminal started on a connected machine, by any
       computer. */
   onStarted(handler: (entry: RunningEntry) => void): Promise<() => void>;

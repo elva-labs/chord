@@ -382,6 +382,7 @@ export const noopCore = (): Core => {
     onConductAsking: listening,
     onPtySized: listening,
     onRemoteDaemon: listening,
+    onPhoneProject: listening,
     onStarted: listening,
     secretForget: nothing,
     secretGive: nothing,

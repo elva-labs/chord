@@ -13,6 +13,7 @@
   import AccountGlyph from "$lib/components/AccountGlyph.svelte";
   import Chevron from "$lib/components/Chevron.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
+  import ProjectJob from "../components/ProjectJob.svelte";
   import AwayCard from "../components/AwayCard.svelte";
   import SessionDot from "../components/SessionDot.svelte";
   import SessionFold from "../components/SessionFold.svelte";
@@ -61,7 +62,7 @@
   });
 
   const list = $derived(display.list(following.list));
-  const shown = $derived(list === null ? null : drawn(list, view, now, display));
+  const shown = $derived(list === null ? null : drawn(list, view, now, display, draft.current.creation.jobs));
   const names = $derived(new Map((list?.machines ?? []).map((machine) => [machine.device, machineName(machine)])));
 
   function open(session: ListedSession) {
@@ -171,8 +172,9 @@
       {/if}
 
       {#snippet project(group: ProjectGroup)}
+        {const jobs = $derived(group.jobs?.filter(({ job }) => job.state !== "ready" || job.text) ?? [])}
         <section class="project" data-testid="project" data-key={group.key}>
-          {#if group.trees.length || group.earlier.length}
+          {#if jobs.length || group.trees.length || group.earlier.length}
             <h2 class="project-name">
               <button class="grp" data-testid="project-fold" aria-expanded={!group.folded}
                 onclick={() => foldProjects([group], !group.folded)}>
@@ -188,13 +190,19 @@
               </button>
             </h2>
           {:else}
-            <h2 class="grp"><b>{group.name}</b></h2>
+            <h2 class="grp">
+              <b>{group.name}</b>
+              {#if group.jobs && group.machine}<MachineTag name={machineName(group.machine)} testid="project-machine" />{/if}
+            </h2>
           {/if}
           {#if !group.folded}
             {#if group.away !== null}
               {const away = $derived(group.away)}
               <AwayCard {away} onTry={tryNow} onClose={() => putAway(away)} />
             {/if}
+            {#each jobs as row (row.job.id)}
+              {#if group.machine}<ProjectJob {row} host={group.machine} {now} />{/if}
+            {/each}
             {#each group.trees as node (`${node.session.machine}\n${node.session.token}`)}
               <SessionBranch {node} {now} dim={group.dim} onOpen={open} />
             {/each}

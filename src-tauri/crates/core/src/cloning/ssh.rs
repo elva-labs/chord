@@ -303,7 +303,12 @@ impl Machine {
         }
     }
 
-    pub fn trust(&self, url: &str, key: Unknown) -> Result<(), String> {
+    pub fn trust(
+        &self,
+        url: &str,
+        key: Unknown,
+        allowed: impl FnOnce() -> bool,
+    ) -> Result<(), String> {
         let tmp = self.scratch().map_err(|e| e.to_string())?;
         let dir = tmp.path();
         let mut target = self
@@ -393,6 +398,9 @@ impl Machine {
         }
         if path.metadata().is_ok_and(|m| !m.is_file()) {
             return Err("Expected a regular known hosts file".into());
+        }
+        if !allowed() {
+            return Err("Phone access ended".into());
         }
         opts.open(&path)
             .and_then(|mut f| f.write_all(format!("\n{line}\n").as_bytes()))

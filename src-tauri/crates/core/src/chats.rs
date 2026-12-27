@@ -179,6 +179,18 @@ pub fn foreign(
     dir: &Path,
     env: &HashMap<String, String>,
 ) -> Vec<String> {
+    let mut found = foreign_in(registry, home, dir, env);
+    found.extend(above(&instructions_above(registry), home, dir));
+    found
+}
+
+/// Instructions and settings in the folder itself, excluding Chord's hooks.
+pub(crate) fn foreign_in(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    dir: &Path,
+    env: &HashMap<String, String>,
+) -> Vec<String> {
     let mut found: Vec<String> = instruction_files(registry)
         .iter()
         .filter(|name| present(&dir.join(name)))
@@ -217,7 +229,6 @@ pub fn foreign(
     }
     found.sort();
     found.dedup();
-    found.extend(above(&instructions_above(registry), home, dir));
     found
 }
 

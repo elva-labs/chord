@@ -408,6 +408,7 @@ impl Running {
                 env!("CARGO_PKG_VERSION"),
             )
         });
+        self.runner.served.core.phone_peers(&peers);
         let mut out = host.set_peers(peers, withheld, now);
         out.extend(host.connected(up.number, unix, false, now));
         self.up = Some(up);
@@ -692,6 +693,7 @@ impl Running {
                         Some("the server withholds a removal another device holds"),
                     );
                 }
+                self.runner.served.core.phone_peers(&peers);
                 let out = self.host_mut().set_peers(peers, withheld, Instant::now());
                 self.apply(out);
             }
@@ -699,6 +701,7 @@ impl Running {
             // again before a bring-up reads the account afresh.
             Err(Unready::SignedOut) => {
                 let now = Instant::now();
+                self.runner.served.core.phone_host_closed();
                 let mut out = self.host_mut().close_all(CloseReason::Removed, now);
                 out.extend(self.host_mut().withhold(now));
                 self.apply(out);

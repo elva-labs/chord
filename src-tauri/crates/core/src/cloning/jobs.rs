@@ -35,6 +35,8 @@ enum State {
 
 #[derive(Deserialize, Serialize)]
 struct Job {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    phone: bool,
     id: String,
     path: PathBuf,
     project: PathBuf,
@@ -52,6 +54,8 @@ impl Job {
 
 type Shared = Arc<Mutex<Job>>;
 pub(crate) struct Jobs {
+    #[cfg(all(test, unix))]
+    pub test_env: OnceLock<std::collections::HashMap<String, String>>,
     deadline: Arc<OnceLock<Instant>>,
     entries: Mutex<Vec<Shared>>,
     workers: Mutex<Option<Vec<std::thread::JoinHandle<()>>>>,
@@ -72,6 +76,8 @@ impl crate::Core {
 impl Default for Jobs {
     fn default() -> Self {
         Self {
+            #[cfg(all(test, unix))]
+            test_env: OnceLock::new(),
             deadline: Arc::default(),
             entries: Mutex::default(),
             workers: Mutex::new(Some(Vec::new())),
@@ -158,12 +164,27 @@ impl Jobs {
             .try_lock()
             .is_ok_and(|workers| workers.iter().flatten().all(|w| w.is_finished()))
     }
+    pub(crate) fn stopping(&self) -> bool {
+        self.deadline.get().is_some()
+    }
+    pub(crate) fn percent(&self, id: &str) -> u8 {
+        self.entries
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|j| {
+                let j = j.lock().unwrap();
+                (j.id == id).then_some(j.percent)
+            })
+            .unwrap_or_default()
+    }
     pub fn list(&self) -> Value {
         Value::Array(
             self.entries
                 .lock()
                 .unwrap()
                 .iter()
+                .filter(|j| !j.lock().unwrap().phone)
                 .map(|j| json!(**j))
                 .collect(),
         )
@@ -180,11 +201,21 @@ impl Jobs {
         }
         Err("Unknown clone".into())
     }
+    #[cfg(all(test, unix))]
     pub(super) fn start(
         &self,
         machine: Machine,
         sink: Arc<dyn Sink>,
         plan: Plan,
+    ) -> Result<Value, String> {
+        self.start_for(machine, sink, plan, false)
+    }
+    pub(super) fn start_for(
+        &self,
+        machine: Machine,
+        sink: Arc<dyn Sink>,
+        plan: Plan,
+        phone: bool,
     ) -> Result<Value, String> {
         let mut guard = self.workers.lock().unwrap();
         let deadline = self.deadline.clone();
@@ -195,6 +226,7 @@ impl Jobs {
         workers.retain(|w| !w.is_finished());
         let path = plan.path.join(&plan.name);
         let job = Arc::new(Mutex::new(Job {
+            phone,
             id: uuid::Uuid::new_v4().to_string(),
             project: plan
                 .subpath
@@ -354,6 +386,7 @@ fn recovery_skips_locked_records_and_reports_interrupted_work() {
     let file = std::fs::File::create(dir.join("running-test")).unwrap();
     file.try_lock().unwrap();
     let job = Job {
+        phone: false,
         id: "one".into(),
         path: "demo".into(),
         project: "demo".into(),

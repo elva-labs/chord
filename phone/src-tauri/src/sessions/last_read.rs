@@ -20,6 +20,8 @@ struct Kept {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedMachine {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    jobs: Option<Vec<serde_json::Value>>,
     name: Option<String>,
     platform: String,
 }
@@ -118,6 +120,8 @@ impl LastRead {
             if !list.machines.iter().any(|m| m.device == *device) {
                 list.machines.push(MachineView {
                     phone_start: false,
+                    phone_make_projects: false,
+                    project_jobs: None,
                     phone_presentations: false,
                     device: device.clone(),
                     name: saved.and_then(|m| m.name.clone()),
@@ -164,6 +168,9 @@ impl LastRead {
                 self.dirty |= self.kept.rows.remove(&machine.device).is_some();
             }
             if let Some(saved) = self.kept.machines.get(&machine.device) {
+                if machine.follows != Follows::Held && machine.state != "closed" {
+                    machine.project_jobs.clone_from(&saved.jobs);
+                }
                 if machine.name.as_ref().is_none_or(|name| name.is_empty()) {
                     machine.name = saved.name.clone();
                 }
@@ -174,6 +181,7 @@ impl LastRead {
             self.kept.machines.insert(
                 machine.device.clone(),
                 SavedMachine {
+                    jobs: machine.project_jobs.clone(),
                     name: machine.name.clone(),
                     platform: machine.platform.clone(),
                 },
@@ -442,6 +450,27 @@ mod tests {
             assert!(list.sessions.is_empty(), "{state}");
         }
         flush(&cache);
+    }
+
+    #[test]
+    fn last_clone_progress_survives_sleep_until_the_next_live_list() {
+        let folder = Scratch::new("last-clone");
+        let store = cache(&folder, 1);
+        let mut list = live();
+        let jobs = Some(vec![serde_json::json!({"state":"cloning","percent":71})]);
+        list.machines[0].project_jobs = jobs.clone();
+        LastRead::new(store.clone()).apply_at(&mut list, 1000);
+        flush(&store);
+        let store = cache(&folder, 1);
+        let mut saved = LastRead::new(store.clone());
+        list.machines[0].state = "asleep";
+        list.machines[0].follows = Follows::Away;
+        list.machines[0].project_jobs = None;
+        saved.apply_at(&mut list, 1001);
+        assert_eq!(list.machines[0].project_jobs, jobs);
+        saved.apply_at(&mut live(), 1002);
+        assert_eq!(saved.kept.machines["studio"].jobs, None);
+        flush(&store);
     }
 
     #[test]

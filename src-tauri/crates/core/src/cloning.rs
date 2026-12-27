@@ -1,10 +1,11 @@
 //! Repository work belongs to the machine that owns the checkout.
-mod address;
+pub(crate) mod address;
 mod check;
+pub(crate) use check::unreachable;
 mod jobs;
 mod projects;
 mod run;
-mod ssh;
+pub(crate) mod ssh;
 use crate::{carry::RelativePath, env, project, Core};
 pub(crate) use jobs::Jobs;
 pub use projects::known_projects;
@@ -133,10 +134,25 @@ fn target(path: &Path, remote: &str) -> Result<&'static str, String> {
 }
 
 pub fn request(core: &Core, params: Value) -> Result<Value, String> {
+    with_sink(core, params, core.sink.clone(), None)
+}
+
+pub(crate) fn with_sink(
+    core: &Core,
+    params: Value,
+    sink: std::sync::Arc<dyn crate::Sink>,
+    phone: Option<&str>,
+) -> Result<Value, String> {
+    let offer = |path: &Path, url: &str| match phone {
+        Some(device) => format!("phone:{device}\0{}\0{url}", path.display()),
+        None => url.to_owned(),
+    };
     let op = serde_json::from_value(params).map_err(|_| "Invalid clone request")?;
     let machine = || {
         let home = core.home().ok_or("No home directory")?.to_owned();
         let vars = env::environment().vars.clone();
+        #[cfg(all(test, unix))]
+        let vars = core.clones.test_env.get().cloned().unwrap_or(vars);
         Ok::<_, String>(Machine {
             home,
             vars,
@@ -151,7 +167,7 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
                 Input::Address(raw) => address::parse(&raw)?,
                 Input::Known(id) => address::known(id.remote())?,
             };
-            let answer = machine()?.under(path)?.check(address);
+            let answer = machine()?.under(path.clone())?.check(address);
             if let check::Check::UnknownKey {
                 url,
                 host,
@@ -160,7 +176,8 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
                 ..
             } = &answer
             {
-                core.clone_keys.remember(url, host, *port, fingerprint);
+                core.clone_keys
+                    .remember(&offer(&path, url), host, *port, fingerprint);
             }
             json!(answer)
         }
@@ -172,7 +189,10 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
             fingerprint,
         } => {
             full(&url)?;
-            if !core.clone_keys.take(&url, &host, port, &fingerprint) {
+            if !core
+                .clone_keys
+                .take(&offer(&path, &url), &host, port, &fingerprint)
+            {
                 return Err("Check this server key again before trusting it".into());
             }
             let machine = machine()?.under(path)?;
@@ -190,10 +210,15 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
                             port,
                             fingerprint,
                         },
+                        || phone.is_none_or(|owner| core.phone_allowed(owner)),
                     )?;
                     Value::Null
                 }
-                _ => return Err("Server key no longer matches the check".into()),
+                check::Check::Unreachable => return Err("unreachable".into()),
+                check::Check::ChangedKey { .. } | check::Check::UnknownKey { .. } => {
+                    return Err("Server key no longer matches the check".into())
+                }
+                _ => return Err("Server did not offer an unknown key".into()),
             }
         }
         Request::Target { path, name, url } => {
@@ -214,9 +239,9 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
                 .map(RelativePath::new)
                 .transpose()
                 .map_err(|e| e.to_string())?;
-            core.clones.start(
+            core.clones.start_for(
                 machine()?,
-                core.sink.clone(),
+                sink,
                 jobs::Plan {
                     path,
                     name,
@@ -224,6 +249,7 @@ pub fn request(core: &Core, params: Value) -> Result<Value, String> {
                     remote,
                     subpath,
                 },
+                phone.is_some(),
             )?
         }
         Request::Cancel { id } => core.clones.cancel(&id)?,

@@ -1,4 +1,7 @@
-//! A phone chooses among open projects. All launch settings belong to the host.
+//! A phone chooses an open project or a job it owns. The host sets launch options.
+#[path = "phone_project.rs"]
+mod project_jobs;
+
 use super::{Core, LastChosen};
 use crate::{account, caller, settings::Settings};
 use serde_json::{json, Value};
@@ -8,8 +11,14 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub(super) struct Starts {
+    #[cfg(all(test, unix))]
+    before_send: std::sync::OnceLock<fn(&Core)>,
     daemon: bool,
+    removed: Mutex<std::collections::HashSet<String>>,
+    peers: Mutex<Option<crate::relay_host::Peers>>,
+    host: std::sync::OnceLock<std::sync::Weak<Core>>,
     picks: Mutex<Picks>,
+    awaiting_window: Mutex<std::collections::HashSet<String>>,
 }
 
 #[derive(Default)]
@@ -95,10 +104,10 @@ struct Receipt {
     sent: bool,
 }
 
-// The lock covers the lookup, durable reservation, launch and acknowledgement.
+// The lock protects each reservation or acknowledgement, never the launch.
 // An interrupted launch leaves the reservation in place.
 struct Receipts {
-    _lock: std::fs::File,
+    _lock: Option<std::fs::File>,
     path: PathBuf,
     entries: Vec<Receipt>,
 }
@@ -107,6 +116,13 @@ impl Receipts {
     fn open(home: &Path, now: u64) -> Result<Self, String> {
         let path = crate::session_store::store_path(home).with_file_name("phone-starts.json");
         let lock = crate::session_store::lock_resolved(&path)?;
+        let mut receipts = Self::snapshot(home, now)?;
+        receipts._lock = Some(lock);
+        Ok(receipts)
+    }
+
+    fn snapshot(home: &Path, now: u64) -> Result<Self, String> {
+        let path = crate::session_store::store_path(home).with_file_name("phone-starts.json");
         let mut entries: Vec<Receipt> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|_| "Cannot read the record of phone starts.")?,
@@ -115,7 +131,7 @@ impl Receipts {
         };
         entries.retain(|entry| now.saturating_sub(entry.at) < LIFETIME);
         Ok(Self {
-            _lock: lock,
+            _lock: None,
             path,
             entries,
         })
@@ -142,13 +158,14 @@ impl Receipts {
         Ok(Some(json!({"token":entry.token})))
     }
 
-    fn release(&mut self) {
-        self.entries.pop();
-        let _ = self.save();
-    }
-
     fn reserve(&mut self, entry: Receipt) -> Result<(), String> {
-        if self.entries.len() >= LIMIT {
+        if self
+            .entries
+            .iter()
+            .filter(|r| r.device == entry.device)
+            .count()
+            >= LIMIT
+        {
             return Err("The computer's phone start record is full. Try again later.".into());
         }
         self.entries.push(entry);
@@ -157,6 +174,32 @@ impl Receipts {
 }
 
 impl Core {
+    // A window adopts runs only in projects it has open. Until it reports
+    // this token, the core supplies the same row a server would supply.
+    pub(super) fn include_phone_projects(&self, rows: &mut Vec<crate::sessions_held::HeldRow>) {
+        let pending = {
+            let mut pending = self
+                .phone_starts
+                .awaiting_window
+                .lock()
+                .expect("project starts");
+            if pending.is_empty() {
+                return;
+            }
+            for row in rows.iter() {
+                pending.remove(&row.token);
+            }
+            pending.clone()
+        };
+        if !pending.is_empty() {
+            rows.extend(
+                self.sessions_held_headless()
+                    .into_iter()
+                    .filter(|row| pending.contains(&row.token)),
+            );
+        }
+    }
+
     /// Last account and profile choices known only to the window.
     pub fn phone_picks(
         &self,
@@ -170,6 +213,16 @@ impl Core {
         let home = self.home().ok_or("No home directory.")?;
         let chats = dunce::canonicalize(crate::chats::path(home)).ok();
         let mut folders = self.plugins()?.open_projects();
+        for path in self
+            .phone_opened_projects()
+            .unwrap_or_default()
+            .into_iter()
+            .map(PathBuf::from)
+        {
+            if !folders.contains(&path) {
+                folders.push(path);
+            }
+        }
         if self.phone_starts.daemon {
             let data = self.session_store_get()?.data;
             folders.extend(data.mine.into_keys().map(PathBuf::from));
@@ -234,12 +287,16 @@ impl Core {
 
     pub(crate) fn phone_projects(&self) -> Result<Value, String> {
         device()?;
+        Ok(Value::Array(self.project_choices(self.phone_folders()?)?))
+    }
+
+    fn project_choices(&self, folders: Vec<PathBuf>) -> Result<Vec<Value>, String> {
         let settings = self.phone_defaults()?;
         let registry = self.registry.snapshot();
         let home = self.home().ok_or("No home directory.")?;
         let mut projects = Vec::new();
         let mut by_account = HashMap::new();
-        for folder in self.phone_folders()? {
+        for folder in folders {
             let path = folder.to_string_lossy();
             let (name, dirs) = self.phone_account(&settings, &path)?;
             let (agents, signed_out) = by_account.entry(name).or_insert_with(|| {
@@ -262,30 +319,43 @@ impl Core {
                 "agents": agents, "signedOut": signed_out
             }));
         }
-        Ok(json!(projects))
+        Ok(projects)
     }
 
     pub(crate) fn phone_start(&self, request: Request) -> Result<Value, String> {
+        self.launch_phone(device()?, request, None)
+    }
+
+    fn launch_phone(
+        &self,
+        device: String,
+        request: Request,
+        created: Option<&project_jobs::Job>,
+    ) -> Result<Value, String> {
         let Request {
             id,
             project,
             agent,
             text,
         } = request;
-        let device = device()?;
+
         if uuid::Uuid::parse_str(&id).is_err() || text.trim().is_empty() {
             return Err("Give the session a message and a valid start id.".into());
         }
         let now = super::now_secs();
-        let mut receipts = Receipts::open(self.home().ok_or("No home directory.")?, now)?;
+        let home = self.home().ok_or("No home directory.")?;
+        let mut receipts = Receipts::open(home, now)?;
         if let Some(answer) = receipts.lookup(&device, &id)? {
             return Ok(answer);
         }
-        let folder = self
-            .phone_folders()?
-            .into_iter()
-            .find(|p| p.to_str() == Some(&project))
-            .ok_or("Open this project on the computer first.")?;
+        let folder = if created.is_some() {
+            PathBuf::from(&project)
+        } else {
+            self.phone_folders()?
+                .into_iter()
+                .find(|p| p.to_str() == Some(&project))
+                .ok_or("Open this project on the computer first.")?
+        };
         let settings = self.phone_defaults()?;
         let (name, dirs) = self.phone_account(&settings, &project)?;
         let registry = self.registry.snapshot();
@@ -299,7 +369,9 @@ impl Core {
             Availability::Offered { .. } => (),
         }
         let config = dirs.of(&agent).map(str::to_owned);
-        if self.integrated_trust_status(&agent, &folder, config.as_deref())?["trusted"] != true {
+        let needs_trust =
+            self.integrated_trust_status(&agent, &folder, config.as_deref())?["trusted"] != true;
+        if needs_trust && created.is_none() {
             return Err("Review folder trust on this computer first.".into());
         }
         let mut chosen = settings
@@ -357,12 +429,43 @@ impl Core {
             });
         let token = super::new_session_id();
         receipts.reserve(Receipt {
-            device,
+            device: device.clone(),
             id: id.clone(),
             token: token.clone(),
             at: now,
             sent: false,
         })?;
+        drop(receipts);
+        let release = || {
+            if let Ok(mut receipts) = Receipts::open(home, now) {
+                receipts.entries.retain(|entry| entry.token != token);
+                let _ = receipts.save();
+            }
+        };
+        let access = || {
+            if self.phone_allowed(&device) {
+                Ok(())
+            } else {
+                release();
+                Err("Phone access ended".to_string())
+            }
+        };
+        if let Some(job) = created {
+            if !job.matches_folder(&folder) {
+                release();
+                return Err("The project folder changed.".into());
+            }
+            if needs_trust {
+                if !job.confirmed && job.made_with_settings(self) {
+                    release();
+                    return Err("Review folder trust on this computer first.".into());
+                }
+                access()?;
+                self.integrated_trust(&agent, &folder, config.as_deref(), Some(&folder))
+                    .inspect_err(|_| release())?;
+            }
+        }
+        access()?;
         let started = self
             .integrated_start(
                 None,
@@ -399,10 +502,19 @@ impl Core {
                 chosen.agent_settings,
                 policy,
             )
-            .inspect_err(|_| receipts.release())?;
-        if let Err(error) = self.integrated_send(&started.id, &id, &text, &[], &[]) {
+            .inspect_err(|_| release())?;
+        #[cfg(all(test, unix))]
+        if let Some(hook) = self.phone_starts.before_send.get() {
+            hook(self);
+        }
+        let sent = if self.phone_allowed(&device) {
+            self.integrated_send(&started.id, &id, &text, &[], &[])
+        } else {
+            Err("Phone access ended".into())
+        };
+        if let Err(error) = sent {
             if self.integrated_stop(&started.id).is_ok() {
-                receipts.release();
+                release();
             }
             return Err(error);
         }
@@ -422,8 +534,21 @@ impl Core {
                 }),
             )
         });
+        if created.is_some() && !self.phone_starts.daemon {
+            self.phone_starts
+                .awaiting_window
+                .lock()
+                .expect("project starts")
+                .insert(token.clone());
+        }
         self.tell_sessions_held();
-        receipts.entries.last_mut().expect("reserved start").sent = true;
+        let mut receipts = Receipts::open(home, now)?;
+        receipts
+            .entries
+            .iter_mut()
+            .find(|r| r.token == token)
+            .ok_or("Missing reservation")?
+            .sent = true;
         receipts.save().map_err(|_| {
             "The message was sent but the computer could not save its receipt. Check the session list."
         })?;

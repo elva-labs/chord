@@ -84,6 +84,7 @@ pub fn of_its_machine(event: &str) -> bool {
         crate::settings::SETTINGS_CHANGED,
         crate::settings::SETTINGS_MISSING,
         crate::styles::USER_STYLES_CHANGED,
+        "phone_project_opened",
     ]
     .contains(&event)
     {
@@ -193,6 +194,7 @@ pub mod testing {
             "settings_missing",
             "user_styles_changed",
             "account_changed",
+            "phone_project_opened",
         ] {
             assert!(of_its_machine(event), "{event}");
         }

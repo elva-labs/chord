@@ -4122,7 +4122,12 @@ async fn account_machines(core: State<'_, Arc<Core>>) -> Result<Value, String> {
 #[tauri::command]
 async fn account_machine_remove(core: State<'_, Arc<Core>>, id: String) -> Result<Value, String> {
     let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.remove_machine(&id)?)).await
+    blocking(move || {
+        let removed = core.account()?.remove_machine(&id)?;
+        core.phone_removed(&id);
+        value(removed)
+    })
+    .await
 }
 
 /// Gives a machine of the account a new name, this machine where `id` is
@@ -5013,6 +5018,12 @@ async fn plugin_enable(
 /// The projects open in the window, each machine told the ones on it: a
 /// plugin runs where its project is, so the paths are split by host and go
 /// on without it. A host whose last project closed is told so too.
+#[tauri::command]
+async fn phone_opened_projects(core: State<'_, Arc<Core>>) -> Result<Vec<String>, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.phone_opened_projects()).await
+}
+
 #[tauri::command]
 async fn plugin_projects(
     profiles: Option<std::collections::HashMap<String, std::collections::HashMap<String, String>>>,
@@ -6110,6 +6121,7 @@ pub fn run() {
             plugin_check,
             plugin_update,
             plugin_enable,
+            phone_opened_projects,
             plugin_projects,
             plugin_action,
             plugin_palette_pick,

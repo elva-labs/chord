@@ -218,6 +218,7 @@ impl Served {
     ) -> Self {
         let instance = uuid::Uuid::new_v4().simple().to_string();
         core.serves_as(&instance);
+        core.serve_phone_projects();
         Served {
             hub,
             core,
