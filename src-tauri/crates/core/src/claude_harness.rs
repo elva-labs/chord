@@ -156,6 +156,7 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
         restarts_on_going_back: true,
         goes_on_after_limit: true,
         goes_on_from_notes: true,
+        resumes_across_accounts: true,
         has_profiles: false,
         lists_models: false,
         default_model_only: false,

@@ -20,7 +20,7 @@ export async function listMachines(page: Page, rows: Record<string, unknown>[], 
         machine.projects.push({ path, name, identity: { ...identity }, inactive: false });
       machine.rows.push({
         token: one.token, project: path, title: one.title, harness: one.harness, conversation: held?.conversation ?? null,
-        harnessAccount: null, started: one.started, lastTurn: one.lastTurn, running: one.turn === "running",
+        harnessAccount: held?.harnessAccount ?? null, started: one.started, lastTurn: one.lastTurn, running: one.turn === "running",
         cwd: null, run: held?.run ?? null, model: null, unread: false, terminal: held?.terminal ?? false, waits: null, profile: null,
       });
       machines.set(one.machineId, machine);

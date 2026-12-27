@@ -5,7 +5,8 @@
 //! machine calls again to hear how far it is. The account alone says where
 //! the session is once the run ended.
 use super::continuing::{
-    ContinueChecks, ContinueChoice, ContinueOutcome, ContinueProgress, MovedHere, Step, StepState,
+    CheckLine, ContinueChecks, ContinueChoice, ContinueOutcome, ContinueProgress, MovedHere, Step,
+    StepState,
 };
 use super::holding::held;
 use super::AccountHere;
@@ -17,6 +18,10 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct TakeIn {
     pub token: String,
+    /// The sender can describe its agent even before publishing an offer.
+    pub harness: Option<String>,
+    pub harness_account: Option<String>,
+    pub version: Option<crate::carry::Version>,
     /// A checkout chosen on this machine, also just after a clone.
     #[serde(default)]
     pub folder: Option<String>,
@@ -52,6 +57,10 @@ pub enum TakenIn {
         device: String,
         /// None while the account does not show the session here.
         checks: Option<Box<ContinueChecks>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prerequisites: Option<Vec<CheckLine>>,
+        signed_out: bool,
+        notes_on: bool,
         /// The messages of other devices are taken in as such, which the
         /// hold of the session is to say.
         takes_messages: bool,
@@ -203,7 +212,27 @@ impl AccountHere {
                 })
                 .transpose()?
                 .map(Box::new);
+            let mut signed_out = false;
+            let prerequisites = asked.harness.as_deref().map(|id| {
+                let account = asked
+                    .account
+                    .as_deref()
+                    .or(asked.harness_account.as_deref())
+                    .filter(|name| !name.eq_ignore_ascii_case(super::continuing::OWN_ACCOUNT));
+                let (lines, dir) =
+                    self.inner
+                        .agent_checks(Some(id), account, asked.version.as_ref());
+                if let (Some((dir, _)), Some(agent)) =
+                    (dir, self.inner.settings.registry().adapter_for(id))
+                {
+                    signed_out = agent.signed_out_for_move(&dir, &crate::env::environment().vars);
+                }
+                lines
+            });
             return Ok(TakenIn::Checks {
+                prerequisites,
+                signed_out,
+                notes_on: self.inner.settings.load().settings.notes_on,
                 device,
                 checks,
                 takes_messages: true,

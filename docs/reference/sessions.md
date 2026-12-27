@@ -862,7 +862,7 @@ kept for the project only, and between runs. A session another session starts ru
 the account the start names, else under the starter's when that was
 chosen for the starter, else under its project's, as the
 [orchestrator](../orchestrator.md#the-tools) describes; its row under the
-starter names the account when it is not its project's. A resumed session uses the resolved login folder it started on, including after its account changes or is removed. A missing folder that was recorded as existing stops resume. Where saved accounts exist, the status bar names the login, Default included, and shows its allowance. Without saved accounts it keeps the harness’s usual readout. Equal resolved folders for the same harness on the same machine share one set of figures, even when several accounts use them. The details name those accounts and the folder. An unreferenced retained login is labelled by its folder. Different folders may still share a provider allowance, which Chord cannot detect reliably.
+starter names the account when it is not its project's. A resumed session uses the resolved login folder it started on, including after its account changes or is removed. When the session moves here, the login where it arrives replaces the saved login for both the conversation and the session. A missing folder that was recorded as existing stops resume. Where saved accounts exist, the status bar names the login, Default included, and shows its allowance. Without saved accounts it keeps the harness’s usual readout. Equal resolved folders for the same harness on the same machine share one set of figures, even when several accounts use them. The details name those accounts and the folder. An unreferenced retained login is labelled by its folder. Different folders may still share a provider allowance, which Chord cannot detect reliably.
 
 Past sessions are read once per distinct login folder and listed under their project without saving a login for each listed conversation. Listing keeps the source login in memory. Taking up a conversation saves it. With saved accounts, a past row names its login only when it is not Default. Project headers keep the bundle name; their tooltip lists its harness logins. With saved accounts, a new session’s line names its account, harness and login. Aliases of the same login are marked same login. Profile inheritance and cross-login approvals compare the resolved harness login, keeping the other approval rules.
 
@@ -2514,6 +2514,19 @@ minutes of an hour or thirty seconds of five minutes; large is a context
 of a hundred thousand tokens or more, as its last request read it. Warm
 or small, it is resumed whole, as before, and so is one whose last
 request does not say when it was.
+
+A move to another login always counts as cold. The prompt cache belongs
+to the old login. With notes on at the destination, Claude Code and Codex
+resume a conversation under 100,000 tokens whole. At 100,000 tokens or
+more, the first message there takes the notes into a fresh conversation.
+An agent that cannot resume across logins uses the notes at any size.
+With notes off, Chord asks the agent to resume the whole conversation.
+The earlier messages remain readable in the thread either way.
+The receiving machine keeps the decision across restarts. Turning notes
+off before the first start resumes the whole conversation and the arrival
+line says so. With notes on, Chord asks you to retry when it cannot read
+the briefing.
+
 A Codex conversation is read from the file Codex writes its thread to,
 which stands for its transcript here. Its rest is counted from the end of
 the last request Codex recorded there, or the start or end of its last
@@ -3663,6 +3676,13 @@ missing here:
   there is one;
 - placing the conversation replaces an older copy the agent has here.
 
+When the source lists an account missing here, Move here asks before
+cloning the project. You can sign in or choose another account, such as
+Use Default. The question says whether the whole conversation comes along
+or the first message [goes on from the notes](#going-on-from-the-notes).
+The receiving machine checks the size again after any running turn ends.
+The line where the session arrived says which happened.
+
 Once a missing agent or account is there, the move goes on by itself. The
 other machine is let go while a question stands, so the session can still
 be used there. Cancel leaves the session where it is.
@@ -3813,6 +3833,24 @@ out unable goes grey in its place, and the keyboard stays on the machine it
 was on. One that has not answered can still be picked, and the line says
 why if it could not take the session.
 
+Before cloning the project, Chord asks the other machine about the agent,
+its version and the session's account, even when the session has not yet
+appeared there. The menu names a missing account. You can still pick that
+machine. The line asks about the account before the clone starts. It
+offers another login there and says whether the conversation
+will resume whole or [go on from its notes](#going-on-from-the-notes).
+When the source cannot read the size or the destination does not report
+its notes setting, the question says only that earlier messages stay
+readable. The arrival line says how the session resumed when the destination
+reports it. An older Chord that cannot check an unlisted session checks for
+the agent first and may only find a missing account after cloning.
+
+Move to can warn that Codex appears signed out. The destination checks
+for a Codex configuration, a credentials file and the environment
+variables `OPENAI_API_KEY` and `CODEX_API_KEY`. It warns only when all
+four are absent. It leaves the keychain alone. Move anyway goes past
+the warning.
+
 A move this way is the same move as [one made from the other
 machine](#moving-a-session-here), and the line above the composer says how
 it stands in the same way. A running turn finishes first, and so do the
@@ -3838,9 +3876,16 @@ The other machine places the conversation and the work, and goes on with
 that if the connection is lost. When it has not been heard from for a
 while, this machine ends [the hold](#holding-a-session-for-a-move), and the
 account's answer says where the session is. Until the account answers, the
-session goes on nowhere here. A move that did not happen says that the
-session is still here, with the reason in the tip and Try again, and a
-session that was running goes on.
+session goes on nowhere here. A session that was running goes on here
+when the move fails. Its row keeps its place and says when the move
+needs an answer or failed, even while another conversation is open.
+Select the row to answer, try again or dismiss the message. When a move
+stops after cloning, the line says why and where the clone remains.
+Opening the row lets you read and write while a question stands.
+In both directions, a restart brings an unanswered question back as a
+stopped move. The line keeps the question and any clone location. Dismiss
+clears it. Try again checks the move afresh. An arrival or removal of the
+session clears the restored line.
 
 The row of a session that went stays in its place, with the machine's name
 as a tag and what the session is doing there. It is not listed under On

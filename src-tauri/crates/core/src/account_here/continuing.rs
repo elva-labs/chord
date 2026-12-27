@@ -396,6 +396,10 @@ pub struct Continued {
     pub token: String,
     pub harness: String,
     pub harness_account: Option<String>,
+    /// Only for a change of login. True starts a fresh conversation from
+    /// the notes. False resumes the placed conversation whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_from_notes: Option<bool>,
     /// The placed conversation: the value to keep for the session and
     /// the harness's session id to resume.
     pub placed: Placed,
@@ -621,6 +625,10 @@ impl super::AccountHere {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Unsure {
     account_dir: PathBuf,
+    /// As in settings, an empty directory means the agent's own login.
+    /// Older pending moves have no record of the launch directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    login_directory: Option<String>,
     #[serde(with = "id_text")]
     home: Id,
     /// What of the work is still laid; `None` once an undo took it all
@@ -878,7 +886,7 @@ struct Read {
     view: Option<OfferView>,
     project: Option<PathBuf>,
     plan: Option<Plan>,
-    account_dir: Option<PathBuf>,
+    placement: Option<(PathBuf, String)>,
 }
 
 fn line(check: Check, level: Level, text: impl Into<String>) -> CheckLine {
@@ -933,6 +941,81 @@ impl Inner {
         })
     }
 
+    /// Checks that need neither a checkout nor an offer in the account.
+    pub(super) fn agent_checks(
+        &self,
+        id: Option<&str>,
+        account: Option<&str>,
+        from: Option<&crate::carry::Version>,
+    ) -> (Vec<CheckLine>, Option<(PathBuf, String)>) {
+        let registry = self.settings.registry();
+        let Some((id, harness)) = id.and_then(|id| Some((id, registry.adapter_for(id)?))) else {
+            return (
+                vec![line(
+                    Check::NoHarness {
+                        harness: id.map(str::to_string),
+                    },
+                    Level::Refuse,
+                    "Its agent is not one this version of Chord runs.",
+                )],
+                None,
+            );
+        };
+        let name = &harness.describe().name;
+        let Some(carry) = harness.carry() else {
+            return (vec![line(Check::CannotCarry { harness: id.into() }, Level::Refuse,
+                format!("{name} cannot carry a conversation to another machine. Go on from its notes instead."))], None);
+        };
+        let settings = self.settings.load().settings;
+        let named = account.and_then(|name| settings.accounts.list.get(name));
+        let mut lines = Vec::new();
+        if let (Some(account), None) = (account, named) {
+            lines.push(line(
+                Check::NoAccount {
+                    account: account.into(),
+                },
+                Level::Refuse,
+                format!(
+                    "The {name} account {account} is not on this machine. Add it, or pick another."
+                ),
+            ));
+        }
+        let vars = &crate::env::environment().vars;
+        let directory = named.and_then(|a| a.directories.of(id));
+        let dir = crate::account::harness_dir(harness.describe(), &self.home, directory, vars);
+        let ctx = CarryCtx {
+            account_dir: &dir,
+            state_dir: &crate::home::dir(&self.home),
+            vars,
+        };
+        let Ok(here) = carry.version(&ctx) else {
+            lines.push(line(
+                Check::NoHarness {
+                    harness: Some(id.into()),
+                },
+                Level::Refuse,
+                format!("{name} is not installed here. Install it to continue."),
+            ));
+            return (lines, None);
+        };
+        if let Some(from) = from {
+            let check = Check::Version {
+                from: from.to_string(),
+                here: here.to_string(),
+            };
+            match carry.can_place(from, &here) {
+                CanPlace::Yes => {}
+                CanPlace::Warn(text) => lines.push(line(check, Level::Warn, text)),
+                CanPlace::No(text) => lines.push(line(check, Level::Refuse, text)),
+            }
+        }
+        (
+            lines,
+            (account.is_none() || named.is_some())
+                .then(|| (dir, directory.unwrap_or_default().to_owned())),
+        )
+    }
+
     fn read_checks(
         &self,
         token: &str,
@@ -961,94 +1044,23 @@ impl Inner {
         let there = machine
             .clone()
             .unwrap_or_else(|| "the other machine".into());
-        let mut lines = Vec::new();
-
-        let settings = self.settings.load().settings;
+        let (mut lines, placement) = self.agent_checks(
+            carrying.harness.as_deref(),
+            account_of(account, &carrying).as_deref(),
+            carrying.version.as_ref(),
+        );
+        let account_dir = placement.as_ref().map(|(dir, _)| dir);
         let registry = self.settings.registry();
         let harness = carrying
             .harness
             .as_deref()
             .and_then(|id| registry.adapter_for(id));
-        let mut account_dir = None;
-        match (harness, carrying.harness.as_deref()) {
-            (None, named) => lines.push(line(
-                Check::NoHarness {
-                    harness: named.map(str::to_string),
-                },
-                Level::Refuse,
-                "Its agent is not one this version of Chord runs.",
-            )),
-            (Some(harness), Some(id)) => {
-                let name = harness.describe().name.to_string();
-                match harness.carry() {
-                    None => lines.push(line(
-                        Check::CannotCarry { harness: id.into() },
-                        Level::Refuse,
-                        format!("{name} cannot carry a conversation to another machine. Go on from its notes instead."),
-                    )),
-                    Some(carry) => {
-                        let account = account_of(account, &carrying);
-                        let named = account.as_ref().and_then(|name| settings.accounts.list.get(name));
-                        if let (Some(account), None) = (&account, named) {
-                            lines.push(line(
-                                Check::NoAccount {
-                                    account: account.clone(),
-                                },
-                                Level::Refuse,
-                                format!("The {name} account {account} is not on this machine. Add it, or pick another."),
-                            ));
-                        } else {
-                            let vars = &crate::env::environment().vars;
-                            let dir = crate::account::harness_dir(
-                                harness.describe(),
-                                &self.home,
-                                named.and_then(|a| a.directories.of(id)),
-                                vars,
-                            );
-                            let ctx = CarryCtx {
-                                account_dir: &dir,
-                                state_dir: &crate::home::dir(&self.home),
-                                vars,
-                            };
-                            match carry.version(&ctx) {
-                                Err(_) => lines.push(line(
-                                    Check::NoHarness {
-                                        harness: Some(id.into()),
-                                    },
-                                    Level::Refuse,
-                                    format!("{name} is not installed here. Install it to continue."),
-                                )),
-                                Ok(here) => {
-                                    if let Some(from) = &carrying.version {
-                                        let check = Check::Version {
-                                            from: from.to_string(),
-                                            here: here.to_string(),
-                                        };
-                                        match carry.can_place(from, &here) {
-                                            CanPlace::Yes => {}
-                                            CanPlace::Warn(text) => {
-                                                lines.push(line(check, Level::Warn, text))
-                                            }
-                                            CanPlace::No(text) => {
-                                                lines.push(line(check, Level::Refuse, text))
-                                            }
-                                        }
-                                    }
-                                    account_dir = Some(dir);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            (Some(_), None) => {}
-        }
         if let Some(stream) = &carrying.stream {
             let slot = self.slot();
             if let Some((_, _, cost)) = slot
                 .costs
                 .get(token)
-                .filter(|(head, dir, _)| *head == stream.head && account_dir.as_ref() == Some(dir))
+                .filter(|(head, dir, _)| *head == stream.head && account_dir == Some(dir))
             {
                 lines.push(cost.clone());
             }
@@ -1238,7 +1250,7 @@ impl Inner {
             harness.and_then(|harness| harness.carry()),
             carrying.harness.as_deref(),
             carrying.conversation.as_ref(),
-            account_dir.as_ref(),
+            account_dir,
         ) {
             let ctx = CarryCtx {
                 account_dir: dir,
@@ -1357,7 +1369,7 @@ impl Inner {
             view: Some(view),
             project,
             plan,
-            account_dir,
+            placement,
         })
     }
 
@@ -1445,12 +1457,12 @@ impl Inner {
                     .collect(),
             });
         }
-        let (Some(carrying), Some(view), Some(project), Some(plan), Some(account_dir)) = (
+        let (Some(carrying), Some(view), Some(project), Some(plan), Some(placement)) = (
             read.carrying,
             read.view,
             read.project,
             read.plan,
-            read.account_dir,
+            read.placement,
         ) else {
             return Err("That session cannot be continued here".into());
         };
@@ -1474,6 +1486,7 @@ impl Inner {
                 return Err(CHANGED.into());
             }
         }
+        let (account_dir, login_directory) = placement;
         let run = Run {
             transfer: offer,
             transfer_found: choice.claim.is_none(),
@@ -1485,6 +1498,7 @@ impl Inner {
             laid: None,
             placed: None,
             account_dir,
+            login_directory,
             account: account_of(choice.account.as_deref(), &carrying),
             warnings: choice.warnings.clone(),
         };
@@ -1514,10 +1528,10 @@ impl Inner {
             self.settle_unsure(token, None);
             return Err("Only letting it go is offered for it".into());
         }
-        let (Some(placed), true) = (unsure.placed.clone(), unsure.whole()) else {
+        if !unsure.whole() {
             self.settle_unsure(token, None);
             return Err("Its undo stopped partway: undo it again".into());
-        };
+        }
         if let Some(outcome) = self.prove(token, &mut unsure, true)? {
             return Ok(outcome);
         }
@@ -1547,7 +1561,7 @@ impl Inner {
             Ok(Claim::Claimed) => {
                 let kept = self
                     .keep_transfer(&unsure.continued)
-                    .and_then(|()| self.claimed(token, &unsure, &placed));
+                    .and_then(|()| self.arrive(token, &unsure));
                 if let Err(reason) = kept {
                     let outcome = unsure.outcome(reason);
                     self.settle_unsure(token, Some(unsure));
@@ -2013,17 +2027,35 @@ impl Inner {
     /// Finishes a move the account has here now. An error says why the move
     /// is not kept yet: its record stays then, and [`Inner::arrive`] is
     /// tried again.
-    fn claimed(
-        &self,
-        token: &str,
-        unsure: &Unsure,
-        (harness, placed): &(String, Placed),
-    ) -> Result<(), String> {
+    fn arrive(&self, token: &str, unsure: &Unsure) -> Result<(), String> {
+        // A transfer can already be taken in when saving the login fails.
+        // Every retry binds the placed copy before making its row available.
+        let harness = &unsure.continued.harness;
+        let placed = &unsure.continued.placed;
+        let account = unsure.continued.harness_account.as_deref();
+        let registry = self.settings.registry();
+        let settings;
+        let directory = match unsure.login_directory.as_deref() {
+            Some(dir) => Some(dir),
+            None => {
+                settings = self.settings.load().settings;
+                account
+                    .and_then(|name| settings.accounts.list.get(name))
+                    .and_then(|account| account.directories.of(harness))
+            }
+        };
+        let login =
+            crate::account_logins::resolve_at(&registry, &self.home, harness, directory, account)?;
+        crate::session_store::SessionStore::new(&self.home, self.sink.clone()).arrival_login(
+            &placed.session,
+            token,
+            login,
+        )?;
         self.brought_back(token);
         if let Some(runner) = self.slot().runner.as_ref() {
             runner.wake();
         }
-        let arrived = self.arrive(token, unsure);
+        let arrived = self.record_arrival(token, unsure);
         if arrived.is_err() && unsure.continued.transfer.is_none() {
             // The window that made this move hears how it ended, and gives
             // the session its row. A receipt left behind is only ever read
@@ -2036,7 +2068,7 @@ impl Inner {
 
     /// Lists the session `token` among those that moved here, which is what
     /// gives it a row where no window made the move.
-    fn arrive(&self, token: &str, unsure: &Unsure) -> Result<(), String> {
+    fn record_arrival(&self, token: &str, unsure: &Unsure) -> Result<(), String> {
         // Messages that came along are sent as the session starts, and what
         // was said here is not moved back.
         let queued = unsure
@@ -2693,15 +2725,63 @@ struct Run<'a> {
     laid: Option<Laid>,
     placed: Option<(String, Placed)>,
     account_dir: PathBuf,
+    login_directory: String,
     /// The harness account it goes on under here; none for the agent's own.
     account: Option<String>,
     /// The ids of the warnings the user went on past.
     warnings: Vec<String>,
 }
 
+/// A different login has no prompt cache. Read the placed copy, which
+/// includes any turn that ended while the move waited on its source.
+fn switch_from_notes(
+    notes_on: bool,
+    registry: &crate::adapter::Registry,
+    harness: &dyn crate::adapter::Harness,
+    account_dir: &Path,
+    target: &Target,
+    session: &str,
+) -> bool {
+    if !notes_on {
+        return false;
+    }
+    if !harness.caps().resumes_across_accounts {
+        return true;
+    }
+    let Some(records) = harness.records() else {
+        return false;
+    };
+    let held = crate::rewind::Held::new(Some(&target.home));
+    let ctx = crate::records::RecordsCtx::new(
+        registry,
+        harness.describe(),
+        &target.home,
+        account_dir.to_str(),
+        &crate::env::environment().vars,
+        &held,
+    );
+    let take = crate::records::TakeUp {
+        notes_on: true,
+        notes: &|_| None,
+        // Only the context is needed here. The first run reads the briefing.
+        now: 0,
+        always: false,
+    };
+    let judged = records.going_on(
+        &ctx,
+        &target.project_root,
+        Some(&target.folder),
+        session,
+        &take,
+    );
+    judged
+        .context
+        .is_some_and(|size| size >= crate::going_on::LARGE)
+}
+
 /// What the agents' own login goes by where an account is named, which no
 /// account of the user's can be called.
-const OWN_ACCOUNT: &str = "Default";
+pub(super) const OWN_ACCOUNT: &str = "Default";
 
 /// The harness account a session goes on under here: the one `chosen`, or
 /// else the one it ran under. None is the agent's own login.
@@ -2813,6 +2893,7 @@ impl Run<'_> {
                         .get(&self.token)
                         .is_some_and(|run| run.went_on),
                     account_dir: self.account_dir.clone(),
+                    login_directory: Some(self.login_directory.clone()),
                     home,
                     back_on: laid.was_on(),
                     laid: Some(laid),
@@ -2915,9 +2996,11 @@ impl Run<'_> {
         })?;
         let bytes: u64 = carried.files.iter().map(|f| f.bytes.len() as u64).sum();
         let registry = self.inner.settings.registry();
-        let carry = registry
+        let harness = registry
             .adapter_for(&harness_id)
-            .and_then(|harness| harness.carry())
+            .ok_or_else(|| Stop::Failed("Its agent is not installed here.".into()))?;
+        let carry = harness
+            .carry()
             .ok_or_else(|| Stop::Failed("Its agent cannot carry conversations here.".into()))?;
         let (state_dir, vars) = self.ctx();
         let ctx = CarryCtx {
@@ -3110,6 +3193,16 @@ impl Run<'_> {
             token: self.token.clone(),
             harness: harness_id,
             harness_account: self.account.clone(),
+            switch_from_notes: (self.account != carrying.harness_account).then(|| {
+                switch_from_notes(
+                    self.inner.settings.load().settings.notes_on,
+                    &registry,
+                    harness,
+                    &self.account_dir,
+                    &target,
+                    &placed.session,
+                )
+            }),
             placed: placed.clone(),
             folder: folder.to_string_lossy().to_string(),
             project: project_root.to_string_lossy().to_string(),
@@ -3144,6 +3237,7 @@ impl Run<'_> {
         // information to reopen the exact placement and recover the queue.
         let pending = Unsure {
             account_dir: self.account_dir.clone(),
+            login_directory: Some(self.login_directory.clone()),
             home: carrying.home,
             back_on: laid.was_on(),
             laid: self.laid.clone(),
@@ -3171,13 +3265,10 @@ impl Run<'_> {
         }
         let claim = self.claim(carrying.home, &continued);
         if let Ok(Claim::Claimed) = claim {
-            let kept = self.inner.keep_transfer(&continued).and_then(|()| {
-                self.inner.claimed(
-                    &self.token,
-                    &pending,
-                    &(continued.harness.clone(), placed.clone()),
-                )
-            });
+            let kept = self
+                .inner
+                .keep_transfer(&continued)
+                .and_then(|()| self.inner.arrive(&self.token, &pending));
             if let Err(reason) = kept {
                 return Err(Stop::Unsure(reason, carrying.home, Box::new(continued)));
             }

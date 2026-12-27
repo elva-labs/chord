@@ -1267,7 +1267,7 @@
 
   /** A read failure stays listed but lets its row and starter fold. */
   function staysVisible(session: Session): boolean {
-    if (asksForUser(session)) return true;
+    if (asksForUser(session) || (continuing.to[session.token] && continuing.moves[session.token])) return true;
     if (session.status === "failed" || session.status === "crashed") return false;
     return rowStarter(session) !== null && (isLive(session) || session.key === sessions.active);
   }
@@ -2719,16 +2719,16 @@
             ><OffWord turning={offTurns(off, session.project)} text={offWord(off, session.project)} /></span
           >
         </span>
-      {:else if absence !== null}
-        <span class="second">
-          {#if tag}<MachineTag name={machineLabel(tag)} />{/if}
-          <span class="note" data-testid="session-away">{absence}</span>
-        </span>
       {:else if move !== undefined}
         {const part = $derived(movePart(session.token, move))}
         <span class="second">
           {#if tag}<MachineTag name={machineLabel(tag)} />{/if}
           <span class={["note", { asking: part.tone === "warm" }]} data-testid="session-move">{part.text}</span>
+        </span>
+      {:else if absence !== null}
+        <span class="second">
+          {#if tag}<MachineTag name={machineLabel(tag)} />{/if}
+          <span class="note" data-testid="session-away">{absence}</span>
         </span>
       {:else if moved !== null && went !== null}
         <span class="second">

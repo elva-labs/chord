@@ -117,6 +117,9 @@ interface Open {
   /** The account it ran under, by name; null for the agents' own. A record
       from before there were accounts has none, which reads as null. */
   account?: string | null;
+  switchFromNotes?: boolean;
+  /** Notes were switched off before the first start after arrival. */
+  arrivedWhole?: boolean;
   /** The Codex profile it ran under, by name. None for no profile. */
   profile?: string;
   /** Its start named its account, so another machine without the
@@ -305,6 +308,8 @@ function record(session: Session): Open {
     model: session.model,
     ...(session.runsOn !== null ? { runsOn: session.runsOn } : {}),
     account: session.account,
+    ...(session.arrivedWhole ? { arrivedWhole: true } : {}),
+    ...(session.switchFromNotes === undefined ? {} : { switchFromNotes: session.switchFromNotes }),
     ...(session.profile !== null ? { profile: session.profile } : {}),
     ...(session.accountNamed ? { named: true } : {}),
     kind: session.kind,
@@ -830,6 +835,8 @@ export function reopen(
       running,
       entry.own === true,
     );
+    if (entry.arrivedWhole === true) row.arrivedWhole = true;
+    if (typeof entry.switchFromNotes === "boolean") row.switchFromNotes = entry.switchFromNotes;
     const compose = unsent.get(row.token);
     if (compose) {
       Object.assign(linkFor(row.key), compose);

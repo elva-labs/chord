@@ -226,6 +226,7 @@
     background: var(--surface);
   }
   .say {
+    overflow-wrap: anywhere;
     flex: 1 1 200px;
     min-width: 0;
     display: flex;

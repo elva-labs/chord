@@ -143,7 +143,7 @@ impl Core {
     }
 }
 
-fn resolve_at(
+pub(crate) fn resolve_at(
     registry: &crate::adapter::Registry,
     home: &Path,
     harness: &str,

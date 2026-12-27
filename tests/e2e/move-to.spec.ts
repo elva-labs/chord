@@ -327,7 +327,7 @@ test("an account missing there is asked about before anything stops, and another
     __takeIn: { [HOST]: { lines: [{ kind: "noAccount", account: "Harbour", level: "refuse", text: "Not here.", id: "account" }] } },
   });
   await moveToJuniper(page);
-  await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on Juniper.");
+  await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on Juniper. With Default, you can still read the earlier messages there.");
   await expect(page.getByTestId("move-go")).toHaveCount(0);
   await expect(composer(page)).toBeEditable();
   expect(await calls(page, "sessionHold")).toEqual([]);
@@ -395,4 +395,121 @@ test("a move without a machine list can be cancelled before the hold", async ({p
   await page.getByTestId("prepare-cancel").click();
   await expect(line(page)).toHaveCount(0);
   expect(await calls(page, "sessionHold")).toHaveLength(0);
+});
+
+for (const look of ["modern", "terminal"]) {
+  test(`a sign-in warning survives restart and allows moving anyway in ${look}`, async ({ page }) => {
+    await setup(page, "over", false, look);
+    const warning = { __takeIn: { [HOST]: { signedOut: true, lines: [] } } };
+    await set(page, warning);
+    await moveToJuniper(page);
+    await expect(says(page)).toContainText("signed out");
+    await page.reload();
+    await expect(says(page)).toContainText("signed out");
+    await set(page, { ...warning, __takenIn: { state: "ended", outcome: {
+      outcome: "failed", step: "files", reason: "Disk full", left: null,
+    } } });
+    await expect(page.getByTestId("move-dismiss")).toBeVisible();
+    await page.getByTestId("move-again").click();
+    await expect(page.getByTestId("move-go")).toHaveText("Move anyway");
+    await shoot(page, `signed-out-${look}`);
+    await page.getByTestId("move-go").click();
+    await expect(says(page)).toContainText("could not move to Juniper");
+    await page.reload();
+    await expect(page.getByTestId("move-dismiss")).toBeVisible();
+  });
+
+  test(`an unlisted session asks before cloning and reports a later failure in ${look}`, async ({ page }) => {
+    await setup(page, "over", false, look);
+    await page.getByTestId("project-new-session").click();
+    await startNew(page);
+    const rows = page.getByTestId("session-row");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText(ASKED);
+    const other = rows.first();
+    const part = row(page).getByTestId("session-move");
+    const missing = { kind: "noAccount", account: "Work", level: "refuse", text: "", id: "account" };
+    await set(page, {
+      __goingOn: { context: look === "modern" ? 100_000 : 99_999, idle: 0, goesOn: false, briefing: null },
+      __takeIn: { [HOST]: { unlisted: true, notesOn: true, prerequisites: [missing] } },
+    });
+    await openMenu(page);
+    const item = page.getByTestId("session-menu-move-to-d-juniper");
+    await expect(item).toContainText("Missing account: Work");
+    await expect(item).toBeEnabled();
+    await shoot(page, `missing-menu-${look}`);
+    await item.click();
+    await expect(says(page)).toContainText("Its Claude account, Work, is not on Juniper. With Default,");
+    await expect(says(page)).toContainText(look === "modern"
+      ? "the first message starts a new conversation from its notes"
+      : "the whole conversation comes along");
+    await expect(part).toBeVisible();
+    await expect(page.getByTestId("move-other")).toBeVisible();
+    expect(await calls(page, "sessionHold")).toEqual([]);
+    expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);
+    await shoot(page, `missing-question-${look}`);
+    await other.click();
+    await expect(line(page)).toHaveCount(0);
+    await expect(part).toHaveText("Its move needs an answer");
+    await row(page).click();
+    await set(page, {
+      __takeIn: { [HOST]: { lines: [{ kind: "noProject", level: "refuse", id: "p", text: "" }] } },
+      __takenIn: { state: "ended", outcome: { outcome: "failed", step: "files", reason: "No space left", left: null } },
+    });
+    await page.getByTestId("move-other").click();
+    await expect(says(page)).toContainText("24%");
+    await other.click();
+    const folder = await page.evaluate(() => {
+      const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
+      (window as unknown as { __clone(job: unknown): void }).__clone({ ...job, state: "complete" });
+      return job.path.replace(/^chord:\/\/[^/]+/, "");
+    });
+    await expect(part).toHaveText("Could not move to Juniper");
+    await expect(part).toBeInViewport();
+    await expect(rows.nth(1)).toContainText(ASKED);
+    await expect(line(page)).toHaveCount(0);
+    await row(page).click();
+    await expect(says(page)).toContainText("No space left");
+    await expect(says(page)).toContainText(`cloned to ${folder} on Juniper`);
+    await shoot(page, `missing-failed-${look}`);
+    await page.getByTestId("move-dismiss").click();
+    await expect(part).toHaveCount(0);
+  });
+}
+
+test("a sleeping row opens its composer while the move needs an answer", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [HARBOR], projectIdentities: { [HARBOR]: { identity: IDENTITY } },
+    settings: { integrated: ["claude-code"] },
+  });
+  await page.addInitScript(({ project, relay }) => {
+    localStorage.setItem("fake.relay", JSON.stringify(relay));
+    localStorage.setItem("chord.open", JSON.stringify({
+      active: "front", open: ["front", "sleeping"].map(id => ({
+        project, id, agent: "claude-code", startIn: null, model: null, kind: "integrated", spoken: true,
+      })),
+    }));
+  }, { project: HARBOR, relay: RELAY });
+  await page.goto("/");
+  await page.evaluate(() => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview({
+    signedIn: true, login: "fixture", keys: "held", sync: { state: "running" }, lastSynced: Date.now(), machineName: "Birch",
+  }));
+  await expect(composer(page)).toBeEditable();
+  await set(page, { __takeIn: { [HOST]: { lines: [{ kind: "noAccount", account: "Work", level: "refuse", id: "account", text: "" }] } } });
+  const asleep = page.getByTestId("session-row").filter({ has: page.locator(".dot.dormant") });
+  await asleep.click({ button: "right" });
+  await page.getByTestId("session-menu-move-to").click();
+  await page.getByTestId("session-menu-move-to-d-juniper").click();
+  await page.getByTestId("session-row").filter({ hasText: "Its move needs an answer" }).click();
+  await expect(says(page)).toContainText("Work");
+  await expect(composer(page)).toBeEditable();
+});
+
+test("the fake reports context without a briefing when notes are off", async ({ page }) => {
+  await installFakeCore(page, { open: [HARBOR], settings: { notesOn: false } });
+  await page.goto("/");
+  await set(page, { __goingOn: { context: 120_000, idle: 7200, goesOn: true, briefing: "private" } });
+  const result = await page.evaluate(() =>
+    (window as unknown as { __CHORD_CORE__: { goingOn(options: object): Promise<unknown> } }).__CHORD_CORE__.goingOn({ always: true }));
+  expect(result).toMatchObject({ context: 120_000, goesOn: false, briefing: null });
 });

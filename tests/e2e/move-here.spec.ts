@@ -141,8 +141,9 @@ const setOverview = (page: Page) =>
 
 async function setup(
   page: Page,
-  { state = "online", one = tide, held = heldSession, fake = {}, missing = false }: {
+  { state = "online", one = tide, held = heldSession, fake = {}, missing = false, notesOn = true }: {
     missing?: boolean;
+    notesOn?: boolean;
     state?: Standing;
     one?: Record<string, unknown>;
     held?: SessionHereRow | null;
@@ -154,7 +155,7 @@ async function setup(
     keepIntegrated: true,
     keepWorkspace: true,
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
-    settings: { integrated: ["claude-code"] },
+    settings: { integrated: ["claude-code"], notesOn },
   });
   await page.addInitScript(({ relay, held, fake }) => {
     localStorage.setItem("fake.relay", JSON.stringify(relay));
@@ -378,6 +379,15 @@ test("a session that moved here as the window reloaded has its row", async ({ pa
   await expect(rowOf(page)).toHaveCount(0);
 });
 
+test("notes off before the first start resumes a pending arrival whole", async ({ page }) => {
+  await setup(page, { notesOn: false, fake: {
+    __movedHere: [{ ...movedHere, continued: { ...continued, switchFromNotes: true } }],
+  } });
+  await page.getByTestId("session-row").filter({ hasText: tide.title }).click();
+  await expect(page.getByTestId("moved-here").filter({ visible: true })).toContainText("Whole conversation resumed");
+  await expect(composer(page)).toBeEditable();
+});
+
 test("an open session of another machine closes here or stops there, and does neither while it moves", async ({ page }) => {
   const row = await setup(page);
   await openLive(page);
@@ -445,19 +455,23 @@ test("a file left behind is asked about, and Move without goes on", async ({ pag
 
 test("an account missing here offers to sign in or to use another", async ({ page }) => {
   const line10 = { kind: "noAccount", id: "account", level: "refuse", account: "Harbour", text: "The account Harbour is not on this machine." };
-  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([line10]) } } });
+  await setup(page, { fake: { __goingOn: { context: 99_999 }, __continueChecks: { [tide.token]: checks([line10]) } } });
   await openLive(page);
   await moveFromTag(page);
-  await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on this machine.");
+  await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on this machine. With Default, the whole conversation comes along.");
   await expect(page.getByTestId("move-go")).toHaveText("Sign in…");
   await shoot(page, "10-account");
   await page.getByTestId("move-go").click();
   await expect(page.getByTestId("settings-tab-harnesses")).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("account-add-open")).toBeInViewport();
   await page.keyboard.press("Escape");
-  await set(page, { __continueChecks: { [tide.token]: checks() } });
+  await set(page, {
+    __continueChecks: { [tide.token]: checks() },
+    __continueOutcome: { [tide.token]: { ...continued, switchFromNotes: false } },
+  });
   await page.getByTestId("move-other").click();
-  await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
+  await expect(page.getByTestId("moved-here").filter({ visible: true })).toContainText("Whole conversation resumed");
+  await expect(said(page)).toBeVisible();
   const [, choice] = (await named(page, "continue"))[0] as [string, { account: string }];
   expect(choice.account).not.toBe("Harbour");
 });
@@ -591,4 +605,56 @@ test("Move here clones the missing checkout before holding the source", async ({
   });
   await expect(page.getByTestId("moved-here").filter({visible: true})).toBeVisible();
   expect((await named(page, "continue"))[0][1]).toMatchObject({ folders: expect.arrayContaining([project]) });
+});
+
+test("Move here asks before cloning and sends the notes with the first message on another login", async ({ page }) => {
+  const project = "/home/user/chord";
+  const warm = { context: 100_000, idle: 0, goesOn: false, briefing: null };
+  await setup(page, {
+    missing: true,
+    held: { ...heldSession, harnessAccount: "Work" },
+    fake: {
+      __goingOn: warm,
+      __goingOnAlways: { ...warm, goesOn: true, briefing: "Notes about the tide table" },
+      __continueChecks: { [tide.token]: { ...checks(), project } },
+      __continueOutcome: { [tide.token]: { ...continued, project, folder: project, switchFromNotes: true } },
+    },
+  });
+  await openLive(page);
+  await moveFromTag(page);
+  await expect(says(page)).toContainText("Work, is not on this machine. With Default, the first message starts a new conversation from its notes");
+  expect(await named(page, "sessionHold")).toHaveLength(0);
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);
+  await expect(page.getByTestId("move-other")).toHaveText("Use Default");
+  await page.getByTestId("move-other").click();
+  await expect(says(page)).toContainText("Cloning chord");
+  await page.evaluate(() => {
+    const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
+    (window as unknown as { __clone(job: unknown): void }).__clone({ ...job, state: "complete" });
+  });
+  await expect(page.getByTestId("moved-here").filter({ visible: true })).toContainText("Goes on from notes");
+  await expect(said(page)).toBeVisible();
+  await shoot(page, "switch-arrived");
+  await composer(page).fill("Go on with the tides.");
+  await composer(page).press("Enter");
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __integrated: FakeIntegrated }).__integrated.calls.find(call => call.method === "send")?.text,
+  )).toMatch(/Notes about the tide table[\s\S]*Go on with the tides/);
+});
+
+test("Move here reports a completed clone when placement fails", async ({ page }) => {
+  const project = "/home/user/chord";
+  await setup(page, { missing: true, fake: {
+    __continueChecks: { [tide.token]: { ...checks(), project } },
+    __continueOutcome: { [tide.token]: { outcome: "failed", step: "files", reason: "Disk full", left: null } },
+  } });
+  await openLive(page);
+  await moveFromTag(page);
+  await expect(says(page)).toContainText("Cloning chord");
+  await page.evaluate(() => {
+    const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
+    (window as unknown as { __clone(job: unknown): void }).__clone({ ...job, state: "complete" });
+  });
+  await expect(says(page)).toContainText("Disk full");
+  await expect(says(page)).toContainText("cloned to " + project);
 });

@@ -12,14 +12,14 @@ import type {
   TakenIn,
 } from "$lib/core";
 import { chordAccount } from "$lib/chordAccount.svelte";
-import { answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
+import { followContinuing, dismissMove, answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
 import { closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
 import { bringUnsent, linkFor } from "$lib/integrated.svelte";
 import { relay } from "$lib/relay.svelte";
 import { reopen } from "$lib/reopen.svelte";
 import { askTargets, followSent, moveTo, opensThere, resetSending, sending, sendingAway, sentOf, targetsFor, undoSent, wentOnThere } from "$lib/sending.svelte";
-import { close, create, reset as resetSessions, sessions, type Session } from "$lib/sessions.svelte";
+import { close, create, lastActive, reset as resetSessions, sessions, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 vi.mock("$lib/persist", () => ({ persist: () => {} }));
@@ -48,7 +48,7 @@ const working = (late = false, count: number | null = null): TakenIn => ({
   progress: count === null ? null : { token, step: "conversation", state: "loading", count, total: 11, remote: null },
 });
 const TOO_LARGE = { kind: "leftOut", files: [{ path: "a.mov", reason: "tooLarge", size: 5e7 }], more: 0, level: "warn", text: "a.mov stays.", id: "left:a.mov" } as unknown as ContinueCheckLine;
-const NO_ACCOUNT: ContinueCheckLine = { kind: "noAccount", account: "Side projects", level: "refuse", text: "Not here.", id: "account" };
+const NO_ACCOUNT: ContinueCheckLine = { kind: "noAccount", account: "Work", level: "refuse", text: "Not here.", id: "account" };
 
 /** What the other machine answers to its checks, and to each poll of a
     claim; the last one stays. */
@@ -72,6 +72,9 @@ const claimed = () => calls().filter((request) => request.claim !== undefined &&
 const cancels = () => fake.sessionHold.mock.calls.filter(([, request]) => request.cancel);
 
 const fake = {
+  goingOn: vi.fn(async () => ({ context: 100_000 as number | null, idle: 0, goesOn: false, briefing: null })),
+  setupChecks: async () => ({ checks: [{ id: row.agent, agent: true, path: "/bin/agent", version: "2.0.0" }] }),
+  cloneAvailable: vi.fn(async () => ({ supported: false })),
   relayOpen: vi.fn(async () => ({ host: "chord://m2" })),
   relayMachines: vi.fn(async () => ({ relay: relay.standing, machines: relay.machines })),
   sessionTakeIn: vi.fn(async (_host: string, request: TakeInRequest): Promise<TakenIn> => {
@@ -148,6 +151,101 @@ afterEach(() => {
 });
 
 describe("sending a session to another machine", () => {
+  it.each([true, false])("asks about the missing account before cloning (listed %s)", async (listed) => {
+    row.account = NO_ACCOUNT.account;
+    const reply: TakenIn = listed
+      ? asked([NO_ACCOUNT, { kind: "noProject", level: "refuse", text: "", id: "project" }])
+      : { state: "checks", device: "d2-id", checks: null, prerequisites: [NO_ACCOUNT] };
+    if (reply.state === "checks") reply.notesOn = listed;
+    fake.sessionTakeIn.mockResolvedValueOnce(reply).mockResolvedValueOnce(reply);
+    askTargets(row);
+    await settled();
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(calls()).toEqual(Array(2).fill(expect.objectContaining({
+      harness: row.agent, harnessAccount: row.account, version: { release: "2.0.0" },
+    })));
+    expect(fake.cloneAvailable).not.toHaveBeenCalled();
+    expect(targetsFor(token)[0]).toMatchObject({ why: null, hint: expect.stringContaining(NO_ACCOUNT.account) });
+    expect(move()).toMatchObject({ phase: "asking", question: {
+      other: "Default", text: expect.stringContaining(listed ? "from its notes" : "whole conversation"),
+    } });
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    answerMove(token, "cancel");
+    expect(await went).toBe(false);
+  });
+
+  it("reports a signed-out login without cloning or stopping the session", async () => {
+    row.account = "Work";
+    const reply: TakenIn = { state: "checks", device: "d2-id", checks: null, prerequisites: [], signedOut: true };
+    fake.sessionTakeIn.mockResolvedValueOnce(reply).mockResolvedValueOnce(reply);
+    askTargets(row);
+    await settled();
+    expect(targetsFor(token)[0]).toMatchObject({ why: null, hint: "Claude Code is signed out of Work" });
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(move()).toMatchObject({ phase: "asking", question: { other: "Default", text: expect.stringContaining("signed out") } });
+    expect(fake.cloneAvailable).not.toHaveBeenCalled();
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    expect(move()).toMatchObject({ question: { way: { kind: "accept" } } });
+    answerMove(token, "go");
+    expect(await went).toBe(true);
+  });
+
+  it("promises readable history when the source has no measured size", async () => {
+    fake.goingOn.mockResolvedValueOnce({ context: null, idle: 0, goesOn: false, briefing: null });
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: checks([NO_ACCOUNT]), notesOn: true });
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(move()).toMatchObject({ question: { text: expect.stringContaining("read the earlier messages") } });
+    cancelMove(token);
+    await went;
+  });
+
+  it("does not promise a switch rule to an older destination", async () => {
+    lines = [NO_ACCOUNT];
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(move()).toMatchObject({ question: { text: expect.not.stringContaining("from its notes") } });
+    cancelMove(token);
+    await went;
+  });
+
+  it("restores a question and its destination, then keeps a failure until dismissed", async () => {
+    let stop = followContinuing();
+    lines = [NO_ACCOUNT];
+    void moveTo(token, "d2");
+    await settled();
+    const question = move();
+    const reload = async () => {
+      stop();
+      resetContinuing();
+      stop = followContinuing();
+      await settled();
+    };
+    try {
+      await reload();
+      expect(move()).toMatchObject({ phase: "failed", again: true, text: expect.stringContaining("Work") });
+      expect(continuing.to[token].device).toBe("d2");
+      void moveTo(token, "d2");
+      await settled();
+      expect(move()).toEqual(question);
+      lines = [];
+      answers = [new Error("No room")];
+      where = ["released"];
+      answerMove(token, { account: "Default" });
+      await settled();
+      expect(claimed()[0]).toMatchObject({ account: "Default" });
+      expect(move()?.phase).toBe("failed");
+      await reload();
+      expect(move()?.phase).toBe("failed");
+      dismissMove(token);
+      await settled();
+      await reload();
+      expect(move()).toBeUndefined();
+    } finally { stop(); }
+  });
+
   it.each([true, undefined])("holds the session for what that machine says of phone messages: %s", async (takesMessages) => {
     fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: checks(), takesMessages });
     const went = moveTo(token, "d2");
@@ -332,6 +430,26 @@ describe("sending a session to another machine", () => {
     await settled();
     expect(move()).toBeUndefined();
     expect(claimed()).toHaveLength(0);
+  });
+
+  it("keeps a running terminal in place when a move fails off screen", async () => {
+    row.kind = "terminal";
+    row.id = "conv";
+    row.activeAt = null;
+    row.changedAt = T0 - 5000;
+    sessions.active = null;
+    where = ["released"];
+    answers = [working(), ended({ outcome: "failed", step: "files", reason: "No space left", left: null } as never)];
+    const went = moveTo(token, "d2");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(claimed()).toHaveLength(1);
+    row.status = "exited";
+    row.changedAt = T0;
+    await settled();
+    expect(await went).toBe(false);
+    expect(row.status).toBe("starting");
+    expect(lastActive(row)).toBe(T0 - 5000);
+    expect(move()?.phase).toBe("failed");
   });
 
   it("cancels on its way, and is here once the account said so", async () => {

@@ -98,6 +98,48 @@ beforeEach(() => {
   onWentOn(null);
 });
 
+describe("moving to another login", () => {
+  it("uses the briefing on the first run even while the old login is warm", async () => {
+    const session = row({ switchFromNotes: true });
+    always = { ...COLD, idle: 0, context: 100_000 };
+    expect(await takeUp(session)).toBeNull();
+    expect(session.switchFromNotes).toBeUndefined();
+    expect(wentOn(session.key)).toMatchObject({ from: "old-id", briefing: "BRIEFING" });
+    identified(session.key, "new-id");
+    expect(lineageOf("new-id")).toEqual(["old-id", "new-id"]);
+  });
+
+  it("takes the arrival whole when notes are turned off before starting", async () => {
+    const { switches } = await import("$lib/switches.svelte");
+    const session = row({ switchFromNotes: true });
+    switches.notes = false;
+    try {
+      expect(await takeUp(session)).toBe("old-id");
+      expect(wentOn(session.key)).toBeNull();
+      expect(session.switchFromNotes).toBeUndefined();
+    } finally {
+      switches.notes = true;
+    }
+  });
+
+  it("retains a pending switch when its briefing cannot be read", async () => {
+    const session = row({ switchFromNotes: true });
+    failing.add("old-id");
+    await expect(takeUp(session)).rejects.toThrow();
+    expect(session.switchFromNotes).toBe(true);
+    failing.clear();
+    always = COLD;
+    expect(await takeUp(session)).toBeNull();
+  });
+
+  it("resumes whole when the receiver chose the whole conversation", async () => {
+    const session = row({ switchFromNotes: false });
+    expect(await takeUp(session)).toBe("old-id");
+    expect(wentOn(session.key)).toBeNull();
+    expect(session.switchFromNotes).toBeUndefined();
+  });
+});
+
 describe("core lineage", () => {
   it("keeps more than 500 links in memory while bounding only the legacy copy", async () => {
     for (let i = 0; i < 700; i++) going.lineage[`new-${i}`] = `old-${i}`;

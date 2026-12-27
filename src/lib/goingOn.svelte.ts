@@ -20,6 +20,7 @@
 import type { RunBriefing } from "$lib/coreTypes";
 import { SvelteSet } from "svelte/reactivity";
 import { choseDefault } from "$lib/sessionModels";
+import { switches } from "$lib/switches.svelte";
 import { known } from "$lib/accounts.svelte";
 import { loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { writeContinuation, onContinuationSnapshot } from "$lib/continuationStore";
@@ -28,6 +29,9 @@ import { hostOf } from "$lib/remotePath";
 import { core, type SessionContinuation, type SessionStoreData, type GoingOn } from "$lib/core";
 import { logUsage } from "$lib/usageLog";
 import type { Session } from "$lib/sessions.svelte";
+
+/** The context from which the core treats a cold conversation as large. */
+export const LARGE = 100_000;
 
 /** A row's run that went on from notes: the conversation it went on from,
     that conversation's context in tokens when its transcript said, the
@@ -443,13 +447,23 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
     return await takeUpStored(session, from, judged?.missing === true ? judged : nothing, always, true);
   }
   try {
-    const judged = await judge(session, from, always);
+    if (session.switchFromNotes && !switches.notes) {
+      session.switchFromNotes = false;
+      session.arrivedWhole = true;
+    }
+    const switched = session.switchFromNotes;
+    const judged = await judge(session, from, always || switched === true);
+    if (switched && (!judged.goesOn || !judged.briefing))
+      throw new Error("Could not read the notes for this move. Try again.");
+    delete session.switchFromNotes;
     // Under an account the window does not know, the core looked in the
     // agent's own folder, which says nothing of the account's.
     const missing = judged.missing === true && how.running !== true && known(session.account);
     if (kept !== undefined && !missing) return holding(kept);
     if (kept !== undefined) letGo({ ...kept, id: from });
     if (judged.missing !== true) {
+      if (switched !== undefined && !always)
+        return took(session, from, switched ? judged : { ...judged, goesOn: false }, false, { switched: true });
       const goes = judged.goesOn && judged.briefing !== null;
       if (!always && !goes && how.figure !== undefined && judged.context !== null && judged.context >= how.figure) {
         const atFigure = await judgeAtFigure(session, from).catch(() => null);
@@ -460,7 +474,8 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
     if (missing) return await takeUpStored(session, from, judged, always);
     logUsage(session, "resume", { from, whole: true, missing: true, ...(always ? { afterLimit: true } : {}) });
     return from;
-  } catch {
+  } catch (error) {
+    if (session.switchFromNotes) throw error;
     return kept === undefined ? from : holding(kept);
   }
 }
