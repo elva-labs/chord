@@ -1550,22 +1550,22 @@
         <div class="divider here" data-testid="back-here"><span>Back to here</span></div>
       {/if}
       {#if breaks.has(entry.key)}
-        {@const when = writtenAt(entry)}
+        {const when = $derived(writtenAt(entry))}
         <div class="divider quiet" data-testid="time-divider">
           <time class="num" datetime={when === null ? undefined : new Date(when).toISOString()} title={when === null ? undefined : exactTime(when)}>{breaks.get(entry.key)}</time>
         </div>
       {/if}
       {#if entry.kind === "user"}
-        {@const said = message(entry.message)}
+        {const said = $derived(message(entry.message))}
         {#if said !== null}
           {@render userMessage(said)}
         {/if}
       {:else if entry.kind === "agent" && visible(entry)}
-        {@const turn = conversation.turns[entry.turn]}
-        {@const live = entry.key === liveKey}
-        {@const doing = live ? nowDoing(conversation, entry.parts) : null}
-        {@const as = workedAs.get(entry.turn)}
-        {@const review = lastOfTurn.has(entry.key) ? reviewOf.get(entry.turn) : undefined}
+        {const turn = $derived(conversation.turns[entry.turn])}
+        {const live = $derived(entry.key === liveKey)}
+        {const doing = $derived(live ? nowDoing(conversation, entry.parts) : null)}
+        {const as = $derived(workedAs.get(entry.turn))}
+        {const review = $derived(lastOfTurn.has(entry.key) ? reviewOf.get(entry.turn) : undefined)}
         <article class="msg agent" data-testid="agent-run" data-turn={entry.turn} data-copy-host="message">
           <header class="who" title={entry.at === null ? undefined : exactTime(entry.at)}>
             {#if entry.at !== null}<time class="said-at" datetime={new Date(entry.at).toISOString()}>{exactTime(entry.at)}</time>{/if}<i class="mark"></i>{#if as !== undefined}<b data-testid="agent-run-as"><Plain text={as} /></b><span
@@ -1612,14 +1612,14 @@
         </div>
         {#if stoppedUnderStart(entry)}{@render reviewStopped(entry)}{/if}
       {:else if entry.kind === "command"}
-        {@const command = conversation.commands[entry.command]}
+        {const command = $derived(conversation.commands[entry.command])}
         {#if command !== undefined}
           {@render commandEntry(command)}
         {/if}
       {:else if entry.kind === "note" && entry.key !== endedWith}
         {#if reviewerNotice && entry.reviewerOutage}
-          {@const notice = reviewerNotice}
-          {@const outage = entry.reviewerOutage}
+          {const notice = $derived(reviewerNotice)}
+          {const outage = $derived(entry.reviewerOutage)}
           {#if !notice.dismissed(outage)}
             <div class="fallback" data-testid="reviewer-notice" data-find={entry.key}>
               <span role="status"><strong>Auto is using rules only</strong><br />
@@ -1631,7 +1631,7 @@
             </div>
           {/if}
         {:else}
-        {@const signIn = entry.signIn ?? null}
+        {const signIn = $derived(entry.signIn ?? null)}
         <p class="note {entry.tone}" data-testid="note" data-find={entry.key} data-sign-in={signIn?.state}>
           {#if signIn?.state === "signingIn"}<span class="spin" aria-hidden="true"></span>{:else}<Icon
               name={entry.tone === "info" ? "info" : "warn"}
@@ -1652,7 +1652,7 @@
         </p>
         {/if}
       {:else if entry.kind === "rewound"}
-        {@const place = elsewhere(entry.by)}
+        {const place = $derived(elsewhere(entry.by))}
         <div class="divider" data-testid="rewound">
           <span
             >Rewound here{#if place !== null}&nbsp;from <Plain text={place} />{/if}, <time class="num">{clock(entry.at)}</time></span
@@ -1726,7 +1726,7 @@
 
 <!-- A review the user stopped, in the warm tone, when its turn ended. -->
 {#snippet reviewStopped(review: ReviewEntry)}
-  {@const at = conversation.turns[review.turn]?.endedAt ?? null}
+  {const at = $derived(conversation.turns[review.turn]?.endedAt ?? null)}
   <div class="divider goal w review-stopped" data-testid="review-stopped">
     <Icon name="review-stop" size={13} /><span><b>Review stopped</b></span>{#if at !== null}<time
         class="num tm"
@@ -1736,7 +1736,7 @@
 {/snippet}
 
 {#snippet goalLine(line: GoalLine)}
-  {@const tone = line.line === "met" ? "ok" : line.line === "stuck" || line.line === "stopped" || line.line === "budgetSpent" ? "w" : ""}
+  {const tone = $derived(line.line === "met" ? "ok" : line.line === "stuck" || line.line === "stopped" || line.line === "budgetSpent" ? "w" : "")}
   <div class="divider goal {tone}" data-testid="goal-thread-line" data-line={line.line}>
     <Icon
       name={tone === "ok" ? "goal-met" : tone === "w" ? "goal-warn" : line.line === "paused" ? "goal-pause" : "target"}
@@ -1752,15 +1752,15 @@
   <div class="divider" data-testid="fork-line">
     <span><Plain text={line.text} /></span>
     {#if line.go !== null}
-      {@const go = line.go}
+      {const go = $derived(line.go)}
       <button class="link go" tabindex="-1" data-thread-item onclick={go.to} data-testid="fork-line-go">{go.label}</button>
     {/if}
   </div>
 {/snippet}
 
 {#snippet goalChecksLine(group: GoalChecks)}
-  {@const said = checksSaid(group)}
-  {@const open = checksOpen.has(group.id)}
+  {const said = $derived(checksSaid(group))}
+  {const open = $derived(checksOpen.has(group.id))}
   <div class="chk" class:open data-testid="goal-checks">
     <button class="line" tabindex="-1" data-thread-item onclick={() => toggleChecks(group.id)} aria-expanded={open} data-testid="goal-checks-line">
       <span class="chev"><Icon name="chev" size={12} /></span><span
@@ -1774,8 +1774,8 @@
         {#each group.checks as check, at (at)}
           <li><time class="num tm" datetime={new Date(check.at).toISOString()}>{clock(check.at)}</time>{#if check.reason === null}<span class="ok">Met</span>{:else}<q><Plain text={check.reason} /></q>{/if}</li>
           {#if check.sent !== null}
-            {@const line = sentFolded(check.sent)}
-            {@const whole = sentOpen.has(`${group.id}:${at}`)}
+            {const line = $derived(sentFolded(check.sent))}
+            {const whole = $derived(sentOpen.has(`${group.id}:${at}`))}
             <li data-testid="goal-check-sent">
               <span></span><span class="sent"
                 >Chord sent{#if !whole}: <q><Plain text={line.folded} /></q>{/if}{#if line.more}<button
@@ -1826,14 +1826,14 @@
      or the workbench's own, sent to a session that was idle, which says
      what the sessions it started did, each by the name its row has. -->
 {#snippet drops(id: string)}
-  {@const line = waiting?.drops?.(id) ?? null}
+  {const line = $derived(waiting?.drops?.(id) ?? null)}
   {#if line !== null}<p class="state drops" data-testid="message-drops">{line}</p>{/if}
 {/snippet}
 
 {#snippet userMessage(said: Message)}
-  {@const from = sender?.(said) ?? null}
-  {@const at = said.at ?? timeOf(said.id)}
-  {@const words = from?.workbench
+  {const from = $derived(sender?.(said) ?? null)}
+  {const at = $derived(said.at ?? timeOf(said.id))}
+  {const words = $derived(from?.workbench
     ? {
         text: wakeShown(spoken(said.text).text, sessionName) ?? spoken(said.text).text,
         instructions: null,
@@ -1844,13 +1844,13 @@
       }
     : from?.plugin
       ? pluginWords(said.text)
-      : spoken(said.text, from === null)}
-  {@const putBack = from?.workbench ? undefined : onPutBack}
-  {@const place = from === null ? elsewhere(said.by) : null}
-  {@const images = ownImages(said.text, said.images)}
-  {@const written = from === null ? writtenShown(said, at, "written" in words ? words.written : undefined) : null}
-  {@const failure = (said.state === "dropped" || said.state === "failed") && failures?.get(said.id)}
-  {@const stands = waiting?.standing?.(said.id) ?? null}
+      : spoken(said.text, from === null))}
+  {const putBack = $derived(from?.workbench ? undefined : onPutBack)}
+  {const place = $derived(from === null ? elsewhere(said.by) : null)}
+  {const images = $derived(ownImages(said.text, said.images))}
+  {const written = $derived(from === null ? writtenShown(said, at, "written" in words ? words.written : undefined) : null)}
+  {const failure = $derived((said.state === "dropped" || said.state === "failed") && failures?.get(said.id))}
+  {const stands = $derived(waiting?.standing?.(said.id) ?? null)}
   <article
     class="msg you"
     class:from={from !== null}
@@ -1871,7 +1871,7 @@
           <Copy label="Copy" name="Copy the message" text={() => unsent(words.text, mentionsOf(said.id)).draft} host="message" testid="copy-message" />
         {/if}
         {#if written !== null}
-          {@const day = dayName(written)}
+          {const day = $derived(dayName(written))}
           <span class="when" data-testid="written-at">Written {day === "today" ? "" : day + " "}{clock(written)}</span>
         {/if}
         <b>You</b>
@@ -1912,8 +1912,7 @@
       {#if failure && !images.length && !words.text.trim()}<span>Image unavailable</span>{/if}
       {#if images.length > 0}<SentImages {images} onOpen={from === null ? onImage : undefined} />{/if}
       {#if words.text !== "" && from === null}<Sent text={words.text} mentions={mentionsOf(said.id)} find={said.id} {opener} />{:else if words.text !== ""}<p data-find={said.id}
-          >{#each sentParts(words.text, mentionsOf(said.id)) as part, at (at)}{#if part.path === undefined}<Plain text={part.text} />{:else}{@const open =
-                opener?.(part.path) ?? null}{#if open === null}<span class="mention" data-testid="message-mention"
+          >{#each sentParts(words.text, mentionsOf(said.id)) as part, at (at)}{#if part.path === undefined}<Plain text={part.text} />{:else}{const open = $derived(opener?.(part.path) ?? null)}{#if open === null}<span class="mention" data-testid="message-mention"
                   ><Plain text={part.text} /></span
                 >{:else}<button
                   class="mention link-file"
@@ -1927,8 +1926,8 @@
     </div>
     {/if}
     {#if words.agent !== undefined}
-      {@const shown = `${said.id}:agent`}
-      {@const settings = agentSettings?.(words.agent.title) ?? ""}
+      {const shown = $derived(`${said.id}:agent`)}
+      {const settings = $derived(agentSettings?.(words.agent.title) ?? "")}
       <button
         class="link instructions fold"
         tabindex="-1"
@@ -1959,7 +1958,7 @@
       </p>
     {/if}
     {#if words.filesBack !== null}
-      {@const shown = `${said.id}:files`}
+      {const shown = $derived(`${said.id}:files`)}
       <button
         class="link instructions"
         tabindex="-1"
@@ -1973,7 +1972,7 @@
         >{/if}
     {/if}
     {#if words.briefing !== undefined}
-      {@const shown = `${said.id}:briefing`}
+      {const shown = $derived(`${said.id}:briefing`)}
       <button
         class="link instructions"
         tabindex="-1"
@@ -1994,7 +1993,7 @@
       </p>
     {/if}
     {#if leftOutOf(said.id) !== null}
-      {@const lost = leftOutOf(said.id) ?? 0}
+      {const lost = $derived(leftOutOf(said.id) ?? 0)}
       <p class="state" data-testid="workbench-uncarried">
         {lost === 1
           ? "1 earlier message the usage limit left unanswered could not go with it, since Chord could not tell it was yours: send it again"
@@ -2002,7 +2001,7 @@
       </p>
     {/if}
     {#if words.reports !== null}
-      {@const shown = `${said.id}:reports`}
+      {const shown = $derived(`${said.id}:reports`)}
       <button
         class="link instructions"
         tabindex="-1"
@@ -2027,7 +2026,7 @@
       {#if unfolded[said.id]}<p class="state" data-testid="workbench-instructions-text">{words.instructions}</p>{/if}
     {/if}
     {#if waiting && stands !== null && (!said.placed || stands.read)}
-      {@const send = stands.send && said.id === lastQueued && waiting.canSend}
+      {const send = $derived(stands.send && said.id === lastQueued && waiting.canSend)}
       <p class="state stands" data-testid="message-standing">
         <span class="say"><Icon name={stands.icon} size={14} /><span class="words">{stands.text}</span></span>{#if send || stands.take}<span class="acts"
             >{#if send}<button
@@ -2051,10 +2050,10 @@
       </p>
       {@render drops(said.id)}
     {:else if said.state === "queued"}
-      {@const last = waiting !== undefined && said.id === lastQueued}
-      {@const send = waiting !== undefined && last && waiting.canSend}
-      {@const take = waiting !== undefined && (from === null || from.plugin === true) && place === null && waiting.canTake}
-      {@const remove = waiting?.remove?.(said.id)}
+      {const last = $derived(waiting !== undefined && said.id === lastQueued)}
+      {const send = $derived(waiting !== undefined && last && waiting.canSend)}
+      {const take = $derived(waiting !== undefined && (from === null || from.plugin === true) && place === null && waiting.canTake)}
+      {const remove = $derived(waiting?.remove?.(said.id))}
       <p class="state" data-testid="message-waiting">
         {waiting?.lineFor?.(said.id) ?? (said.waits && waitsLine(said.waits)) ?? waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
             class="acts"
@@ -2119,10 +2118,10 @@
      lines the output shows its last ones, faded in from the top, and opens
      whole in place, as tall as a step's output, to scroll. -->
 {#snippet commandEntry(command: Command)}
-  {@const lines = lineCount(command.output)}
-  {@const long = lines > TAIL}
-  {@const all = long && unfolded[`${command.id}:all`] === true}
-  {@const ended = commandEnd(command)}
+  {const lines = $derived(lineCount(command.output))}
+  {const long = $derived(lines > TAIL)}
+  {const all = $derived(long && unfolded[`${command.id}:all`] === true)}
+  {const ended = $derived(commandEnd(command))}
   <article
     class="msg you sh"
     class:waiting={command.state === "queued"}

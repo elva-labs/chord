@@ -89,17 +89,17 @@
     {:else if segment.kind === "app"}
       <McpApp app={segment.app} {row} result={stepOutput(segment.part)} />
     {:else if segment.kind === "plan"}
-      {@const plan = segment.part}
+      {const plan = $derived(segment.part)}
       {#if steps && plan.listKey}
-        {@const key = plan.listKey}
-        {@const n = plan.steps.length}
-        {@const all = plan.steps.every((step) => step.status === "done")}
+        {const key = $derived(plan.listKey)}
+        {const n = $derived(plan.steps.length)}
+        {const all = $derived(plan.steps.every((step) => step.status === "done"))}
         {#if n > 1}
           <div data-testid="planned">
             {#if steps.line?.plan === plan}
               <span class="planned still">Planned {n} steps</span>
             {:else}
-              {@const open = folds().has(key)}
+              {const open = $derived(folds().has(key))}
               <button class="planned" tabindex="-1" data-thread-item onclick={() => toggle(folds(), key)} aria-expanded={open} data-testid="planned-toggle">
                 <Icon name="chev" size={12} />Planned {n} steps{all ? ", all done" : ""}
               </button>
@@ -128,13 +128,13 @@
         </div>
       {/if}
     {:else if segment.kind === "question"}
-      {@const part = segment.part}
-      {@const place = elsewhere(part.by)}
+      {const part = $derived(segment.part)}
+      {const place = $derived(elsewhere(part.by))}
       <div class="asked" data-testid="asked" data-find={part.key}>
         {#each part.questions as question, at (at)}
           <p class="question"><span class="label" data-find-skip>Asked</span><Plain text={question.question} /></p>
           {#if part.outcome === "answered"}
-            {@const answer = part.answers?.[at] ?? null}
+            {const answer = $derived(part.answers?.[at] ?? null)}
             <p class="answer">
               <span class="label" data-find-skip>You</span>{#if answer === null}<span class="quiet" data-find-skip
                   >answered. The answer is not shown.</span

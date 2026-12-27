@@ -678,7 +678,7 @@
 {/snippet}
 
 {#snippet presentation(call: string)}
-  {@const row = presented?.get(call)}
+  {const row = $derived(presented?.get(call))}
   {#if talk && row}
     <PresentationCard {row} files={talk.files} online={reachable} open={() => selected = row} />
   {/if}

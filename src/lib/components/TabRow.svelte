@@ -176,9 +176,9 @@
     onscroll={measure}
   >
     {#each editor.tabs as tab (tabKey(tab))}
-      {@const key = tabKey(tab)}
-      {@const label = named(tab)}
-      {@const dirty = editor.buffers[key]?.dirty === true}
+      {const key = $derived(tabKey(tab))}
+      {const label = $derived(named(tab))}
+      {const dirty = $derived(editor.buffers[key]?.dirty === true)}
       <!-- The tab index is the app's rule for a tab list: the tab in front
            is the row's one stop. -->
       <!-- svelte-ignore a11y_interactive_supports_focus -->

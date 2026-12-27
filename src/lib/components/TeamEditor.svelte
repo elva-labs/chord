@@ -523,8 +523,8 @@
 </script>
 
 {#snippet stepRow(step: Step, who: string, tip: string | null)}
-  {@const models = modelsOf(step)}
-  {@const said = step === "lead" ? [] : aboutStep(step)}
+  {const models = $derived(modelsOf(step))}
+  {const said = $derived(step === "lead" ? [] : aboutStep(step))}
   <div class="fr" data-testid="team-step" data-step={step}>
     <span class="nd"><i class="dot"></i></span>
     <span class="k">{STEP_NAME[step]}</span>

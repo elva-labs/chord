@@ -577,7 +577,7 @@
         </div>
       {/if}
     {:else if current !== null && moved === null && movingHere(current.token) && !sendingAway(current.token)}
-      {@const token = current.token}
+      {const token = $derived(current.token)}
       <div class="opening" data-testid="move-held">
         <p class="message" role="status">{movedAway.failed[token] ?? "This session is moving to another machine."}</p>
         <button class="quiet" disabled={movedAway.reclaiming !== null} onclick={() => void takeBack(token)}

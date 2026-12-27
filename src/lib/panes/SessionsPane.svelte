@@ -2561,41 +2561,39 @@
      on hover, and a session that started others has a chevron of its own
      at the end of its second line that folds them away. -->
 {#snippet sessionRow(session: Session, tucked: boolean)}
-  {@const kids = childrenOf(session)}
-  {@const news = unheard(session)}
+  {const kids = $derived(childrenOf(session))}
+  {const news = $derived(unheard(session))}
   <!-- The names of the secrets it holds, which its lock says. -->
-  {@const held = heldBy(session.token)}
-  {@const woken = wokenBy(session)}
+  {const held = $derived(heldBy(session.token))}
+  {const woken = $derived(wokenBy(session))}
   <!-- What it has and has not heard of the sessions it started, which is
        its to hear: the pointer alone tells it, resting on its line. -->
-  {@const heardSaid = news.length > 0 ? newsTitle(session, news) : woken !== null ? wokenTitle(session, woken) : null}
-  {@const folded = kids.length > 0 && isCollapsed(session)}
-  {@const drawnSubs = subGroups.get(session.key) ?? []}
+  {const heardSaid = $derived(news.length > 0 ? newsTitle(session, news) : woken !== null ? wokenTitle(session, woken) : null)}
+  {const folded = $derived(kids.length > 0 && isCollapsed(session))}
+  {const drawnSubs = $derived(subGroups.get(session.key) ?? [])}
   <!-- Said of the rows drawn, so the line and the rows agree while they
        hold still. -->
-  {@const subsSaid =
-    folded || session.note !== null || kids.length > 0 || drawnSubs.length === 0
+  {const subsSaid = $derived(folded || session.note !== null || kids.length > 0 || drawnSubs.length === 0
       ? null
-      : subagentWords(drawnSubs)}
+      : subagentWords(drawnSubs))}
   <!-- A row its agent's setting would move and has not, and why, for a
        screen reader: the setting itself says it to the eye. -->
-  {@const stays = holdWords(session)}
+  {const stays = $derived(holdWords(session))}
   <!-- A row the usage limit cut short that goes on by itself: when, on
        its second line unless that says something of the agent's, and
        then where the model stands. -->
-  {@const resumes = resumesWords(session)}
-  {@const resumesSaid =
-    resumes !== null && !folded && session.note === null && kids.length === 0}
+  {const resumes = $derived(resumesWords(session))}
+  {const resumesSaid = $derived(resumes !== null && !folded && session.note === null && kids.length === 0)}
   <!-- A chat's sessions are drawn in their own projects: its row says
        how many run and where. -->
-  {@const chatSaid = isChat(session) && session.note === null ? chatLine(session) : null}
+  {const chatSaid = $derived(isChat(session) && session.note === null ? chatLine(session) : null)}
   <!-- The chat that started a session drawn in its own project. -->
-  {@const byChat = chatOf(session)}
+  {const byChat = $derived(chatOf(session))}
   <!-- A call of its that another computer carries out waits on the user
        there, which says so in place of its note. -->
-  {@const there = waitsThere(session.token)}
-  {@const trust = trustPending(session.key) || asksForTrust(session.token)}
-  {@const line = there !== null
+  {const there = $derived(waitsThere(session.token))}
+  {const trust = $derived(trustPending(session.key) || asksForTrust(session.token))}
+  {const line = $derived(there !== null
     ? `Waiting for you on ${there}`
     : folded
     ? startedWords(kids)
@@ -2605,46 +2603,45 @@
         ? startedWords(kids)
         : resumesSaid
           ? resumes
-          : subsSaid))}
+          : subsSaid)))}
   <!-- A team's running lead says the step its run is on, with the team at
        the line's end and marked where an approval waits for the user, unless
        it or a folded session of its asks, or it has a note unread or waits on
        a limit. -->
-  {@const run = leadRunOf(session)}
-  {@const on = run === null ? null : stepNow(run)}
-  {@const step =
-    run === null ||
+  {const run = $derived(leadRunOf(session))}
+  {const on = $derived(run === null ? null : stepNow(run))}
+  {const step = $derived(run === null ||
     on === null ||
     isAsking(session) ||
     (session.unread && session.note !== null) ||
     resumes !== null ||
     (folded && kids.some(isAsking))
       ? null
-      : rowStep(run, on)}
-  {@const due = step !== null && run !== null && waitingOnYou(run) !== null}
-  {@const owned = step === null && session.note !== null && !folded}
+      : rowStep(run, on))}
+  {const due = $derived(step !== null && run !== null && waitingOnYou(run) !== null)}
+  {const owned = $derived(step === null && session.note !== null && !folded)}
   <!-- What plugins mark the session with, quietly on its second line
        before what stands at its end. -->
-  {@const marks = marksOf(session.token)}
+  {const marks = $derived(marksOf(session.token))}
   <!-- It went on on another machine: a quiet dot and label, that machine
        as a dashed tag, and how its work here stands. -->
-  {@const moved = movedAwayOf(session.token)}
-  {@const went = wentThere(session)}
-  {@const liveThere = moved === null ? null : liveOf(session.token)}
+  {const moved = $derived(movedAwayOf(session.token))}
+  {const went = $derived(wentThere(session))}
+  {const liveThere = $derived(moved === null ? null : liveOf(session.token))}
   <!-- Its move from here, while its line says anything. -->
-  {@const move = continuing.to[session.token] === undefined ? undefined : continuing.moves[session.token]}
+  {const move = $derived(continuing.to[session.token] === undefined ? undefined : continuing.moves[session.token])}
   <!-- Its goal met, or stopped short of it, until the session is read,
        once for each change. -->
-  {@const goalSaid = rowGoalNote(session.key, goalOf(session.project, session.id), session.unread)}
+  {const goalSaid = $derived(rowGoalNote(session.key, goalOf(session.project, session.id), session.unread))}
   <!-- Its machine is out of reach: the row dims and says so in place of
        its own line, its dot as it last was. One that ended while the
        window was away says how. -->
-  {@const off = offFor(session.project)}
-  {@const absence = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : updateNote(session.key)}
+  {const off = $derived(offFor(session.project))}
+  {const absence = $derived(session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : updateNote(session.key))}
   <!-- A review running, and what it reviews. -->
-  {@const reviewNow = reviewingOf(session.key)}
-  {@const tag = picked === ALL ? owner(session.project) : undefined}
-  {@const reviewSaid = reviewNow === null || folded ? null : reviewingSaid(reviewNow)}
+  {const reviewNow = $derived(reviewingOf(session.key))}
+  {const tag = $derived(picked === ALL ? owner(session.project) : undefined)}
+  {const reviewSaid = $derived(reviewNow === null || folded ? null : reviewingSaid(reviewNow))}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
@@ -2723,7 +2720,7 @@
           <span class="note" data-testid="session-away">{absence}</span>
         </span>
       {:else if move !== undefined}
-        {@const part = movePart(session.token, move)}
+        {const part = $derived(movePart(session.token, move))}
         <span class="second">
           {#if tag}<MachineTag name={machineLabel(tag)} />{/if}
           <span class="note" class:asking={part.tone === "warm"} data-testid="session-move">{part.text}</span>
@@ -2897,7 +2894,7 @@
     >
       {#each sessionItems as item, index (item.id)}
         {#if item.destructive && index > 0}<div class="separator" role="separator"></div>{/if}
-        {@const opened = item.children !== undefined && sessionSubOpen && sessionMenuAt === index}
+        {const opened = $derived(item.children !== undefined && sessionSubOpen && sessionMenuAt === index)}
         <button
           role="menuitem"
           tabindex="-1"
@@ -2968,7 +2965,7 @@
      started it. Folded to the narrow column, the rows keep their height
      and show only a dot for each, packed together. -->
 {#snippet subagents(owner: Session, deep: boolean, pass: boolean, more: boolean, done: boolean)}
-  {@const subs = subGroups.get(owner.key) ?? []}
+  {const subs = $derived(subGroups.get(owner.key) ?? [])}
   {#if subs.length > 0}
     <div class="subs" class:deep data-testid="subagent-rail">
       {#if pass}<span class="rail-pass" class:into-done={done} aria-hidden="true"></span>{/if}
@@ -2984,9 +2981,9 @@
           ></span>{/each}</span
       >
       {#each subs as one, index (one.call)}
-        {@const id = subId(owner.key, one.call)}
-        {@const note = subagentNote(one)}
-        {@const over = one.state !== "running" && one.state !== "asking"}
+        {const id = $derived(subId(owner.key, one.call))}
+        {const note = $derived(subagentNote(one))}
+        {const over = $derived(one.state !== "running" && one.state !== "asking")}
         <div
           class="session sub"
           class:on={subagentThread.open?.key === owner.key && subagentThread.open.call === one.call}
@@ -3038,7 +3035,7 @@
 <!-- A session on another machine: a quiet laptop after its name, the
      machine's name in its hover. A session here has none. -->
 {#snippet onMachine(session: Session)}
-  {@const host = hostOf(session.project)}
+  {const host = $derived(hostOf(session.project))}
   {#if host !== null}
     <span class="on-machine" title="On {machineName(host)}" data-testid="session-machine"><Icon name="laptop" size={12} /></span>
   {/if}
@@ -3054,10 +3051,10 @@
      step and round, and asking always stand. Delete does nothing on these
      rows; their own × stops them. -->
 {#snippet rail(parent: Session)}
-  {@const kids = childrenOf(parent)}
-  {@const run = leadRunOf(parent)}
-  {@const runStep = run === null ? null : stepNow(run)}
-  {@const done = finishedBy(parent).length > 0}
+  {const kids = $derived(childrenOf(parent))}
+  {const run = $derived(leadRunOf(parent))}
+  {const runStep = $derived(run === null ? null : stepNow(run))}
+  {const done = $derived(finishedBy(parent).length > 0)}
   {#if kids.length > 0 && !isCollapsed(parent)}
     <div class="kids" class:after-subs={subGroups.has(parent.key)} data-testid="started-rail">
       {#each kids as kid, index (kid.key)}
@@ -3065,13 +3062,12 @@
              its step and round where another shows its model, "Review, 2
              of 4": the step set the model, and the step is what tells the
              rows apart. -->
-        {@const role = placeTextOf(kid.key)?.short ?? null}
-        {@const kidStays = holdWords(kid)}
-        {@const trust = trustPending(kid.key)}
-        {@const does =
-          run === null || runStep === null
+        {const role = $derived(placeTextOf(kid.key)?.short ?? null)}
+        {const kidStays = $derived(holdWords(kid))}
+        {const trust = $derived(trustPending(kid.key))}
+        {const does = $derived(run === null || runStep === null
             ? null
-            : memberWords(run, runStep, kid.token, isLive(kid) && kid.working)}
+            : memberWords(run, runStep, kid.token, isLive(kid) && kid.working))}
         <div
           class="session kid"
           class:first={index === 0}
@@ -3207,8 +3203,8 @@
 <!-- A project's name, with the part of the path that tells it from
      another of the same name dimmed in front of it. -->
 {#snippet projectName(path: string)}
-  {@const full = projectLabelIn(path, visibleProjects)}
-  {@const cut = full.lastIndexOf("/") + 1}
+  {const full = $derived(projectLabelIn(path, visibleProjects))}
+  {const cut = $derived(full.lastIndexOf("/") + 1)}
   {#if cut > 0}<span class="prefix">{full.slice(0, cut)}</span>{/if}{full.slice(cut)}
 {/snippet}
 
@@ -3226,7 +3222,7 @@
       data-testid="project-menu"
     >
       {#if alsoHereOn(path) !== null}
-        {@const alsoHere = alsoHereOn(path)}
+        {const alsoHere = $derived(alsoHereOn(path))}
         <!-- The one place that says another computer is connected. -->
         <p class="who-here" data-testid="project-menu-also"><span class="pc"></span>Also connected from {alsoHere}</p>
         <div class="separator" role="separator"></div>
@@ -3278,8 +3274,8 @@
      menu, which is where closing it is. It stays in view while its rows
      scroll under it. -->
 {#snippet projectRow(project: { path: string; isGit: boolean })}
-  {@const closed = projectFolded(project.path)}
-  {@const summary = closed ? summaryOf(project.path) : null}
+  {const closed = $derived(projectFolded(project.path))}
+  {const summary = $derived(closed ? summaryOf(project.path) : null)}
   <div
     class="project"
     class:on={screenProject !== null && pathsOf(project.path).includes(screenProject)}
@@ -3342,7 +3338,7 @@
 <!-- Under a project on a machine out of reach: what is wrong, that its
      sessions run on, when the next try is, and the one thing to press. -->
 {#snippet reachLine(path: string)}
-  {@const reach = reachOf(path)}
+  {const reach = $derived(reachOf(path))}
   {#if machineLists.ready && hostOf(path) && !owner(path)}
     <div class="reach" data-testid="machine-left">This machine is no longer in the account.</div>
   {:else if reach !== null}
@@ -3385,7 +3381,7 @@
 <!-- A project kept from when Chord reached machines over ssh: its name and
      machine, what to do to have it back, and Remove. Nothing opens it. -->
 {#snippet leftoverProject(path: string)}
-  {@const name = machineName(hostOf(path) ?? path)}
+  {const name = $derived(machineName(hostOf(path) ?? path))}
   <section class="proj" data-testid="leftover-project">
     <div class="project">
       <div class="row project-row leftover" title={path}>
@@ -3416,8 +3412,8 @@
      rather than jump into it. The fold stays where it is while open, its
      chevron down, with the rows it holds under it. -->
 {#snippet projectBody(path: string)}
-  {@const { entries, tail } = bodies.get(path) ?? NO_BODY}
-  {@const open = opened[`more:${path}`] === true}
+  {const { entries, tail } = $derived(bodies.get(path) ?? NO_BODY)}
+  {const open = $derived(opened[`more:${path}`] === true)}
   {#each entries as entry (entry.id)}
     <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
       {@render entryRows(path, entry, false)}
@@ -3428,7 +3424,7 @@
        the sessions this window does not list. Open, the tail stands under
        it, then one row that opens the dialog to resume the rest from. With
        no tail the line opens that dialog itself. -->
-  {@const outside = screenProject === path ? outsideFor(path).length : 0}
+  {const outside = $derived(screenProject === path ? outsideFor(path).length : 0)}
   {#if tail.length > 0 || outside > 0}
     <button
       class="fold tail"
@@ -3475,9 +3471,9 @@
      on the second line, and how it stands there, or the last thing it said
      while it is open live. -->
 {#snippet awayRow(path: string | null, one: ElsewhereSession)}
-  {@const last = lastThere(one)}
-  {@const liveOne = liveOf(one.token)}
-  {@const liveShown = sessions.active}
+  {const last = $derived(lastThere(one))}
+  {const liveOne = $derived(liveOf(one.token))}
+  {const liveShown = $derived(sessions.active)}
   <div
     class="session away-row"
     class:on={away.open === one.token || (away.open === null && liveShown !== null && byKey(liveShown)?.token === one.token)}
@@ -3517,15 +3513,15 @@
 {/snippet}
 
 {#snippet listedRow(item: Listed)}
-  {@const { machine: target, row, id } = item}
-  {@const live = !showStatus(target)}
-  {@const attached = heldSession(item)}
-  {@const at = activeAt(row)}
-  {@const name = row.title || "New session"}
-  {@const request = row.waits === "unknown" ? "Needs you" : row.waitsFor || row.lastLine || (row.waits ? "Needs you" : "")}
-  {@const line = machineView.pending?.id === id ? "Opening…" : request}
-  {@const movingNow = continuing.moves[row.token]}
-  {@const second = picked === ALL || !!line || !!movingNow}
+  {const { machine: target, row, id } = $derived(item)}
+  {const live = $derived(!showStatus(target))}
+  {const attached = $derived(heldSession(item))}
+  {const at = $derived(activeAt(row))}
+  {const name = $derived(row.title || "New session")}
+  {const request = $derived(row.waits === "unknown" ? "Needs you" : row.waitsFor || row.lastLine || (row.waits ? "Needs you" : ""))}
+  {const line = $derived(machineView.pending?.id === id ? "Opening…" : request)}
+  {const movingNow = $derived(continuing.moves[row.token])}
+  {const second = $derived(picked === ALL || !!line || !!movingNow)}
   <div class="session away-row" class:on={isShown(item)} class:off={!live && picked === ALL}
     class:cursor={current === id} data-row={id}>
     <button class="row line" class:two={second} tabindex="-1"
@@ -3569,9 +3565,9 @@
 <!-- One entry under a project: a session with its subagents and the
      sessions it started, or a past session. -->
 {#snippet entryRows(path: string, entry: Entry, tucked: boolean)}
-  {@const done = finishedUnder(entry)}
-  {@const kids = entry.kind === "session" && !isCollapsed(entry.session) ? childrenOf(entry.session) : []}
-  {@const subs = entry.kind === "session" ? (subGroups.get(entry.session.key) ?? []) : []}
+  {const done = $derived(finishedUnder(entry))}
+  {const kids = $derived(entry.kind === "session" && !isCollapsed(entry.session) ? childrenOf(entry.session) : [])}
+  {const subs = $derived(entry.kind === "session" ? (subGroups.get(entry.session.key) ?? []) : [])}
   {#if entry.kind === "listed"}
     {@render listedRow(entry.item)}
   {:else if entry.kind === "session"}
@@ -3582,7 +3578,7 @@
     {@render pastRow(path, entry.transcript)}
   {/if}
   {#if done.length}
-    {@const fold = `done:${entry.id}`}
+    {const fold = $derived(`done:${entry.id}`)}
     <!-- The line into these rows starts where what stands above them
          leaves off: the session's own dot, or the rail of its subagents
          or of the sessions it started. -->
@@ -3600,7 +3596,7 @@
       </button>
       {#if opened[fold]}
         {#each done as child, index}
-          {@const id = `${fold}:${child.id}`}
+          {const id = $derived(`${fold}:${child.id}`)}
           <button class="fold tail done-child" tabindex="-1" class:cursor={current === id} data-row={id}
             data-testid="finished-session" onclick={() => openFinished(child)}>
             <span class="rail-in" aria-hidden="true"></span>
@@ -3860,10 +3856,10 @@
       {/if}
       {#each projectSlots as { project, clone } (clone ? clone.job.id : project!.path)}
         {#if clone}
-          {@const job = clone.job}
-          {@const host = hostOf(job.path)}
-          {@const action = cloneAction(clone)}
-          {@const connection = cloneConnection(job.path)}
+          {const job = $derived(clone.job)}
+          {const host = $derived(hostOf(job.path))}
+          {const action = $derived(cloneAction(clone))}
+          {const connection = $derived(cloneConnection(job.path))}
           <section class="proj cloning" data-testid="clone-row">
             <div class="clone-title">
               <strong title={pathOn(job.project)}>{lastSegment(job.project)}</strong>
@@ -3927,7 +3923,7 @@
           </button>
           {#if opened.inactive}
             {#each idle as project (project.path)}
-              {@const used = view.byPath.get(project.path)?.used || lastUsed(project.path)}
+              {const used = $derived(view.byPath.get(project.path)?.used || lastUsed(project.path))}
               <div
                 class="idle"
                 class:cursor={current === `idle:${project.path}`}

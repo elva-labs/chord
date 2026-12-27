@@ -380,7 +380,7 @@
 >
   {#if heading !== null}<p class="heading" data-testid="{testid}-heading">{heading}</p>{/if}
   {#each shown as choice, at (choice.value)}
-    {@const starts = choice.section !== undefined && shown[at - 1]?.section !== choice.section}
+    {const starts = $derived(choice.section !== undefined && shown[at - 1]?.section !== choice.section)}
     {#if at > 0 && (choice.rule || starts)}<div class="rule" role="separator" data-testid="{testid}-rule"></div>{/if}
     {#if starts}<p class="heading" data-testid="{testid}-section">{choice.section}</p>{/if}
     {@render entry(choice, actions)}
@@ -395,7 +395,7 @@
     {/each}
   {/if}
   {#if foot !== null}
-    {@const turns = foot}
+    {const turns = $derived(foot)}
     <div class="rule" role="separator"></div>
     <button
       class="foot"

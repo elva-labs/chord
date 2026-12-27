@@ -228,7 +228,7 @@
       {:else}
         {#if part.tool === "agent"}
           {#if thread !== null}
-            {@const given = subagentGiven(part)}
+            {const given = $derived(subagentGiven(part))}
             {#if given.length > 0}
               <dl class="block fields" data-testid="step-subagent">
                 {#each given as field (field.name)}

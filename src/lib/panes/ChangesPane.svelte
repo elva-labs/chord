@@ -1338,7 +1338,7 @@
               </div>
               {#if startedShown()}
                 {#if asked?.kind === "stop-all"}
-                  {@const ask = stopAllQuestion(askedRows)}
+                  {const ask = $derived(stopAllQuestion(askedRows))}
                   <div class="board-ask">
                     <ConfirmStrip
                       question={ask.question}
@@ -1421,7 +1421,7 @@
                         />
                       {/if}
                       {#if asked?.kind === "stop-one" && asked.keys[0] === session.key}
-                        {@const ask = stopOneQuestion(session)}
+                        {const ask = $derived(stopOneQuestion(session))}
                         <div class="board-ask row-ask">
                           <ConfirmStrip
                             question={ask.question}
@@ -1456,9 +1456,9 @@
                   {/each}
                   {#if boardTrees.length > 0}
                     {#if asked?.kind === "clean"}
-                      {@const ask = cleanQuestion(
+                      {const ask = $derived(cleanQuestion(
                         boardTrees.filter((left) => asked?.kind === "clean" && (asked.paths.includes(left.path) || removable([left]).length === 0)),
-                      )}
+                      ))}
                       <li class="board-ask">
                         <ConfirmStrip
                           question={ask.question}
@@ -1627,10 +1627,10 @@
                plugin, with the first section on the fold itself and every
                further one a group inside it. -->
           {#each pluginList as group (group.key)}
-            {@const open = sectionOpen(group.key)}
-            {@const notice = noticeOf(group)}
-            {@const page = pluginViewOf(group.key)}
-            {@const head = group.sections[0]}
+            {const open = $derived(sectionOpen(group.key))}
+            {const notice = $derived(noticeOf(group))}
+            {const page = $derived(pluginViewOf(group.key))}
+            {const head = $derived(group.sections[0])}
             <section class="section" class:open data-plugin={group.key} data-testid="plugin-section">
               {#snippet viewButton()}
                 {#if page !== null}
@@ -1668,7 +1668,7 @@
                 <ul class="rows">
                   {@render pluginRows(head, false)}
                   {#each group.sections.slice(1) as section (section.key)}
-                    {@const lineIsOpen = lineOpen(section)}
+                    {const lineIsOpen = $derived(lineOpen(section))}
                     <li
                       id={pluginGroupId(section.key)}
                       class="group-line"
@@ -1887,8 +1887,8 @@
 <!-- One section's rows, on the fold itself or a step in under a group. -->
 {#snippet pluginRows(section: PluginSection, deep: boolean)}
   {#each section.rows as row (row.id)}
-    {@const facts = factsOf(row)}
-    {@const opened = facts.length > 0 && rowOpen(section, row)}
+    {const facts = $derived(factsOf(row))}
+    {const opened = $derived(facts.length > 0 && rowOpen(section, row))}
     <li
       id={pluginRowId(section.key, row)}
       class="plugin"

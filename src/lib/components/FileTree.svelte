@@ -729,7 +729,7 @@
     {/if}
   {/snippet}
   {#each ranges as range, r (r)}
-    {@const gap = range.from - (r === 0 ? 0 : ranges[r - 1].to)}
+    {const gap = $derived(range.from - (r === 0 ? 0 : ranges[r - 1].to))}
     <div
       class="spacer"
       style:height="{gap * rowHeight}px"
@@ -737,11 +737,11 @@
       aria-hidden="true"
     ></div>
     {#each rows.slice(range.from, range.to) as row, at (row.node.path)}
-      {@const index = range.from + at}
-      {@const node = row.node}
-      {@const renaming = field !== null && field.rename === node.path}
-      {@const status = node.entry?.status ?? null}
-      {@const cut = cuts.get(node.path)}
+      {const index = $derived(range.from + at)}
+      {const node = $derived(row.node)}
+      {const renaming = $derived(field !== null && field.rename === node.path)}
+      {const status = $derived(node.entry?.status ?? null)}
+      {const cut = $derived(cuts.get(node.path))}
       <!-- Keyboard handling belongs to the tree, not to each row: that is the
            ARIA tree pattern, and one tab stop is what keeps a few hundred rows
            navigable. -->
@@ -812,7 +812,7 @@
             />
           </span>
         {:else}
-          {@const shown = columnsOf(node)}
+          {const shown = $derived(columnsOf(node))}
           <span
             class="name"
             class:wide={!shown.stat && !shown.letter}
@@ -863,7 +863,7 @@
        files, never make them again. -->
   {#if field !== null && placement !== null}
     {#key field.session}
-      {@const order = FIELD_ORDER}
+      {const order = $derived(FIELD_ORDER)}
       {#if placement.virtual !== null}
         <div
           class="row dir pending"

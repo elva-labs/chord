@@ -343,7 +343,7 @@
             <div class="group" id="palette-group-{section.start}" aria-hidden="true" data-testid="palette-group">{section.group}</div>
           {/if}
           {#each section.rows as item, offset (item.id)}
-            {@const index = section.start + offset}
+            {const index = $derived(section.start + offset)}
             <button
               class="row"
               class:cursor={index === cursor}

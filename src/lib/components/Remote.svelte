@@ -255,7 +255,7 @@
           </p>
           <div class="s-card s-opts" role="listbox" aria-label="Machines" data-testid="relay-machines">
             {#each relay.machines as machine (machine.device)}
-              {@const platform = platformWord(machine.platform)}
+              {const platform = $derived(platformWord(machine.platform))}
               <!-- svelte-ignore a11y_role_has_required_aria_props -->
               <button
                 class="s-opt machine"
@@ -294,7 +294,7 @@
         {/if}
       {:else if remote.step === "browse" && remote.choice !== "open"}
         {#if remote.target !== null && (remote.choice === "clone" ? !clone.supported : !remote.canCreate)}
-          {@const name = machineName(remote.target)}
+          {const name = $derived(machineName(remote.target))}
           <p class="s-say" data-testid="project-update">
             {#if update}
               {update}
@@ -390,7 +390,7 @@
       {/if}
 
       {#if tooOld !== null}
-        {@const name = machineName(tooOld.host)}
+        {const name = $derived(machineName(tooOld.host))}
         <div class="old" data-testid="remote-too-old">
           <p class="error">
             {name} has Chord {tooOld.version}, too old for this app. Run this on {name} to update it, then pick it again:

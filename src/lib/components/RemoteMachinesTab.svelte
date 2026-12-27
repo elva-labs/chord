@@ -530,7 +530,7 @@
               {@render nameField(`This ${kind}'s name`)}
               {@render nameLine()}
             {:else}
-              {@const failed = failedOn(null)}
+              {const failed = $derived(failedOn(null))}
               <span data-testid="this-machine-name">{thisMachineName()}</span>{#if failed !== null}<small
                   class="bad"
                   role="alert"
@@ -650,15 +650,15 @@
           <div class="s-empty" data-testid="machines-reading">Reading the machines</div>
         {/if}
         {#each others as machine (machine.device)}
-          {@const device = byId.get(machine.device)}
-          {@const told = through(machine)}
-          {@const quiet = told.word?.text === "Up to date" && lists.has(machine.device)}
-          {@const detail = connectedRelay && device
+          {const device = $derived(byId.get(machine.device))}
+          {const told = $derived(through(machine))}
+          {const quiet = $derived(told.word?.text === "Up to date" && lists.has(machine.device))}
+          {const detail = $derived(connectedRelay && device
             ? machineLine({ ...device, version: machine.chordVersion || device.version }, now)
-            : [told.line, machine.chordVersion && `Chord ${machine.chordVersion}`].filter(Boolean).join(" · ")}
-          {@const host = relayHost(machine)}
-          {@const name = machine.name === null ? (isPhone(machine.platform) ? "Unnamed phone" : "Unnamed machine") : apart(machine.name)}
-          {@const heard = host === null ? undefined : machines.heard[host]}
+            : [told.line, machine.chordVersion && `Chord ${machine.chordVersion}`].filter(Boolean).join(" · "))}
+          {const host = $derived(relayHost(machine))}
+          {const name = $derived(machine.name === null ? (isPhone(machine.platform) ? "Unnamed phone" : "Unnamed machine") : apart(machine.name))}
+          {const heard = $derived(host === null ? undefined : machines.heard[host])}
           <div
             class="s-wrap"
             class:dim={told.dim}
@@ -679,7 +679,7 @@
                   >{@render nameLine()}</span
                 >
               {:else}
-                {@const failed = failedOn(machine.device)}
+                {const failed = $derived(failedOn(machine.device))}
                 <span class="s-name"
                   ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span><span class="label">{name}</span>
                     <InfoTip text={[name, detail, quiet ? told.word?.text : null].filter(Boolean).join(" · ")} label={`Details for ${name}`} tabindex={0} testid="machine-info" /></span
@@ -698,14 +698,14 @@
                     data-testid="machine-row-rename">Rename</button
                   >
                   {#if device && !device.current}
-                    <button class="s-btn" bind:this={removeButtons[device.id]} onclick={() => askRemove(device.id)} disabled={removing === device.id}
+                    <button class="s-btn" bind:this={removeButtons[machine.device]} onclick={() => askRemove(device.id)} disabled={removing === device.id}
                       aria-label={`Remove ${name}`} data-testid="machine-remove">Remove</button>
                   {/if}
                 </div>
               {/if}
             </div>
             {#if device && removing === device.id}
-              {@const added = phonesToRemoveWith(device, devices)}
+              {const added = $derived(phonesToRemoveWith(device, devices))}
               <div class="s-inset" use:confirmRemoval data-testid="machine-remove-ask">
                 <p>
                   <b>Remove {name}?</b> It is signed out and gets nothing more from your account, and its
@@ -747,7 +747,7 @@
                     >To open it from here, turn it on there: Settings › Your machines › Use this machine from my others.</span
                   >
                 {:else if told.need === "update" || told.need === "behind"}
-                  {@const said = updateSaid[machine.device]}
+                  {const said = $derived(updateSaid[machine.device])}
                   <span
                     >{told.need === "update"
                       ? `It runs Chord ${machine.chordVersion}, too old for this app.`
@@ -786,7 +786,7 @@
                     </div>
                   {/if}
                 {:else if told.need === "desktop"}
-                  {@const tooOld = told.word?.text === "Too old"}
+                  {const tooOld = $derived(told.word?.text === "Too old")}
                   <div class="s-line">
                     <span class="grow" data-testid="machine-desktop"
                       >It runs Chord {machine.chordVersion}, {tooOld ? "too old for this app" : `older than this app's ${machines.app}`}.
@@ -816,7 +816,7 @@
           </div>
         {/each}
         {#each gone as [host, paths] (host)}
-          {@const names = paths.map(projectLabel)}
+          {const names = $derived(paths.map(projectLabel))}
           <div class="s-wrap dim" data-testid="machine-row" data-host={host} data-state="gone">
             <div class="s-row">
               <span class="s-name"
@@ -840,10 +840,10 @@
           </div>
         {/each}
         {#each listed as host (host)}
-          {@const said = word(host)}
-          {@const needs = need(host)}
-          {@const name = machineName(host)}
-          {@const heard = machines.heard[host]}
+          {const said = $derived(word(host))}
+          {const needs = $derived(need(host))}
+          {const name = $derived(machineName(host))}
+          {const heard = $derived(machines.heard[host])}
           <div class="s-wrap" data-testid="machine-row" data-host={host}>
             <div class="s-row">
               <span class="s-name"
@@ -884,7 +884,7 @@
           </div>
         {/each}
         {#if chordAccount.removedUnsigned.length > 0}
-          {@const several = chordAccount.removedUnsigned.length > 1}
+          {const several = $derived(chordAccount.removedUnsigned.length > 1)}
           <div class="s-inset" role="status" data-testid="machine-removed-unsigned">
             <p class="alone">
               <b>{listWords(chordAccount.removedUnsigned.map(deviceName))}</b>

@@ -951,7 +951,7 @@
                       {:else if userStyles.css === ""}
                         None yet in ~/.chord/user.css.
                       {:else}
-                        {@const lines = userStyles.css.trimEnd().split("\n").length}
+                        {const lines = $derived(userStyles.css.trimEnd().split("\n").length)}
                         ~/.chord/user.css has {lines} {lines === 1 ? "line" : "lines"}.
                       {/if}
                     </small></span
@@ -1038,7 +1038,7 @@
                     {#if overridesOpen && hooked.length > 0}
                       <div class="s-subs">
                         {#each hooked as path (path)}
-                          {@const own = overrideOf(path)}
+                          {const own = $derived(overrideOf(path))}
                           <div class="s-row" data-testid="hooks-row" data-project={path}>
                             <span class="s-name" title={path}>{projectLabel(path)}</span>
                             <div class="s-ctl">
@@ -1174,7 +1174,7 @@
                     </div>
                   </div>
                   {#each startAsk.answers as answer}
-                    {@const name = answer.account === null ? null : Object.keys(accounts.list).find(key => startId(key) === answer.account)}
+                    {const name = $derived(answer.account === null ? null : Object.keys(accounts.list).find(key => startId(key) === answer.account))}
                     {#if name !== undefined}
                       <div class="s-row" data-testid="start-answer">
                         <span class="s-name" title={answer.from === answer.to ? answer.from : `${answer.from} to ${answer.to}`}>
@@ -1359,7 +1359,7 @@
                   {#if accountOverridesOpen && workspace.open.length > 0}
                     <div class="s-subs">
                       {#each workspace.open as project (project.path)}
-                        {@const own = accountOverrideOf(project.path)}
+                        {const own = $derived(accountOverrideOf(project.path))}
                         <div class="s-row" data-testid="account-project-row" data-project={project.path}>
                           <span class="s-name" title={project.path}>{projectLabel(project.path)}</span>
                           <div class="s-ctl">
@@ -1453,9 +1453,9 @@
                 {#if source.plugins.length > 0}
                   <div class="s-card">
                     {#each source.plugins as plugin (plugin.name)}
-                      {@const state = rowState(source, plugin)}
-                      {@const hears = listensFor(plugin)}
-                      {@const writes = tellsFor(plugin)}
+                      {const state = $derived(rowState(source, plugin))}
+                      {const hears = $derived(listensFor(plugin))}
+                      {const writes = $derived(tellsFor(plugin))}
                       <div class="s-row top plugin" data-testid="plugin-row" data-plugin={plugin.name}>
                         <div class="s-name">
                           <span class="plugin-name" id="plugin-{source.id}-{plugin.name}"

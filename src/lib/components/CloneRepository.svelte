@@ -93,7 +93,7 @@
       }
       if (e.key === "ArrowDown") document.querySelector<HTMLElement>('[data-testid="clone-option"]:enabled')?.focus();
     }} data-testid="clone-query" />
-  {@const custom = clone.parsed && rows[0]?.identity.remote !== clone.parsed.remote}
+  {const custom = $derived(clone.parsed && rows[0]?.identity.remote !== clone.parsed.remote)}
   {#if clone.parsed && custom}
     <div class="s-card s-opts">
       <button class="s-opt lit" onclick={() => pickClone()} data-testid="clone-option">
@@ -158,7 +158,7 @@
     {@render shell()}{@render retry()}
   </div>
 {:else}
-  {@const blocked = answer?.state === "changedKey" || (answer?.state === "unknownKey" && answer.published === false)}
+  {const blocked = $derived(answer?.state === "changedKey" || (answer?.state === "unknownKey" && answer.published === false))}
   <div class="s-card">
     <div class="picked">
       <span class="s-opt-name">{picked.name}<span class="s-opt-sub">{diagnostic(picked.address.remote)}</span></span>
@@ -176,7 +176,7 @@
         {#if clone.checking}
           <span class="spin"></span>Checking that {machine} can read it
         {:else}
-          {@const ok = answer?.state === "readable" && !same}
+          {const ok = $derived(answer?.state === "readable" && !same)}
           <svg width="14" height="14" viewBox="0 0 16 16" class:ok aria-hidden="true">
             {#if ok}<path d="M3 8.5l3 3L13 5"/>{:else}<circle cx="8" cy="8" r="6"/><path d="M8 5v3.6M8 11v.1"/>{/if}
           </svg>

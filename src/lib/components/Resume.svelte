@@ -125,7 +125,7 @@
       />
       <div class="s-card s-opts list" role="listbox" aria-label="Sessions to resume">
         {#each rows as entry, index (entry.id)}
-          {@const parts = said(entry)}
+          {const parts = $derived(said(entry))}
           <button
             class="s-opt"
             class:lit={index === cursor}

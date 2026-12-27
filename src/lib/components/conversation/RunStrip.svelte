@@ -605,7 +605,7 @@
 <RunFollow {sessionKey} />
 
 {#snippet waiveForm()}
-  {@const working = waiving !== null && waivePending.includes(waiving)}
+  {const working = $derived(waiving !== null && waivePending.includes(waiving))}
   <form class="wpop" onsubmit={submitWaive} data-testid="gate-waive-ask">
     <label for="gate-why-{sessionKey}"><b>Why?</b></label>
     <textarea
@@ -687,7 +687,7 @@
 {/snippet}
 
 {#if picked !== null}
-  {@const summed = teamSummary(picked)}
+  {const summed = $derived(teamSummary(picked))}
   <div class="gbox" class:open={previewOpen} data-testid="team-track">
     <div class="gbar">
       <button
@@ -724,7 +724,7 @@
     {/if}
   </div>
 {:else if run !== null && said !== null}
-  {@const quiet = !open && step === "done" && said.what === ""}
+  {const quiet = $derived(!open && step === "done" && said.what === "")}
   <div class="gbox" class:open class:quiet class:ask={limit !== null} data-part="run" data-tone={limit !== null ? "ask" : undefined} data-testid="gate-line" data-step={step ?? undefined}>
     <div class="gbar">
       <button
@@ -740,10 +740,10 @@
           {#each runStops as stop, index (index)}
             {#if index > 0}<i class="ln" aria-hidden="true"></i>{/if}
             {#if stop.kind === "step"}
-              {@const state = stepState(stop.name)}
+              {const state = $derived(stepState(stop.name))}
               <span class="s {state}" data-state={state}>{#if state === "done"}<Icon name="check" size={11} />{/if}<span>{stop.name}</span></span>
             {:else}
-              {@const at = track(stop.when)}
+              {const at = $derived(track(stop.when))}
               {#if at !== null}
                 <span class="s g {at.state}" data-state={at.state} data-testid="run-approvals-{stop.when}"
                   ><Icon name={at.state === "done" ? "check" : "shield"} size={at.state === "done" ? 11 : 12} /><span>{at.text}</span></span
@@ -933,14 +933,14 @@
         <p class="note" data-testid="gate-record-keep"><b>Kept by the lead, {at(shown.kept.at)}.</b> {sentence(shown.kept.reason)}</p>
       {/if}
       {#if shown.verdict !== null}
-        {@const verdict = shown.verdict}
+        {const verdict = $derived(shown.verdict)}
         <p class="what">
           <Icon name={verdict.plan !== null ? "file" : "branch"} size={13} />
           <b>{reviewed(shown)}</b>
           <span>· {at(verdict.at)}</span>
         </p>
-        {@const allowedAt = shown.allowedAt === undefined ? shown.allowances?.at(-1)?.at : shown.allowedAt}
-        {@const round = allowedRound(shown)}
+        {const allowedAt = $derived(shown.allowedAt === undefined ? shown.allowances?.at(-1)?.at : shown.allowedAt)}
+        {const round = $derived(allowedRound(shown))}
         {#if allowedAt != null && round !== null}
           <p class="note plain" data-testid="gate-record-allowed">
             <b>You allowed a {ordinal(round)} round, {at(allowedAt)}.</b>
@@ -989,9 +989,9 @@
         <p class="vd">{forYou(shown.reason)}</p>
       {/if}
       {#if gateAttempts(run, shown).length > 0}
-        {@const attempts = gateAttempts(run, shown)}
-        {@const current = attempts.at(-1)!}
-        {@const waits = current.state === "limited" || current.state === "held"}
+        {const attempts = $derived(gateAttempts(run, shown))}
+        {const current = $derived(attempts.at(-1)!)}
+        {const waits = $derived(current.state === "limited" || current.state === "held")}
         <section class="review-record" data-testid="gate-attempts">
           {#if waits}
             <p><b>{reviewLine(attempts)}</b></p>

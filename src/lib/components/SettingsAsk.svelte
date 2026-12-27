@@ -138,11 +138,11 @@
               ? "wants to add a harness"
               : "wants to change a harness"}{/snippet}
         {#if ask.harness !== null}
-          {@const shown = ask.harness}
-          {@const changed = Math.max(
+          {const shown = $derived(ask.harness)}
+          {const changed = $derived(Math.max(
             shown.lines.filter((line) => line.kind === "add").length,
             shown.lines.filter((line) => line.kind === "del").length,
-          )}
+          ))}
           <div class="harness" data-testid="settings-ask-harness">
             <div class="head">
               <b><Plain text={shown.checked.product} /></b>
@@ -205,7 +205,7 @@
           <pre class="css" data-testid="settings-ask-css">{ask.css}</pre>
         {/if}
         {#if ask.theme !== null}
-          {@const shown = ask.theme}
+          {const shown = $derived(ask.theme)}
           <div class="previews" data-testid="settings-ask-theme">
             {#each ["light", "dark"] as const as appearance (appearance)}
               <div

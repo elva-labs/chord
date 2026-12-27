@@ -452,7 +452,7 @@
         <p class="bd bad" role="alert" data-testid="account-popover-error">{signInError}</p>
       {/if}
       {#if told.action !== null && told.action !== "signOut"}
-        {@const action = told.action}
+        {const action = $derived(told.action)}
         <div class="ft">
           <button
             class="btn"

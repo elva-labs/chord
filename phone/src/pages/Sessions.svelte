@@ -181,7 +181,7 @@
                 <Chevron open={!group.folded} size={14} />
                 <b>{group.name}</b>{#if group.machine}<MachineTag name={machineName(group.machine)} testid="project-machine" />{/if}
                 {#if group.folded}
-                  {@const summary = summaryOf(group, now)}
+                  {const summary = $derived(summaryOf(group, now))}
                   <span class="sum" role="img" aria-label={status(summary)} data-testid="project-summary">
                     <SessionDot dot={dots[summary.dot]} testid="project-dot" />
                     {#if summary.waiting}{summary.waiting}{/if}
@@ -194,7 +194,7 @@
           {/if}
           {#if !group.folded}
             {#if group.away !== null}
-              {@const away = group.away}
+              {const away = $derived(group.away)}
               <AwayCard {away} onTry={tryNow} onClose={() => putAway(away)} />
             {/if}
             {#each group.trees as node (`${node.session.machine}\n${node.session.token}`)}

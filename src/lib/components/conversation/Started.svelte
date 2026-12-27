@@ -43,8 +43,8 @@
 {#if rows.length > 0}
   <div class="card" class:stepped data-testid="started-sessions">
     {#each rows as session (session.key)}
-      {@const at = placeTextOf(session.key)}
-      {@const model = session.runsOn ?? session.model}
+      {const at = $derived(placeTextOf(session.key))}
+      {const model = $derived(session.runsOn ?? session.model)}
       <div class="row" data-testid="started-session">
         <span
           class="dot"

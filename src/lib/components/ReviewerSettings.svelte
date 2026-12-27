@@ -161,8 +161,8 @@
         <summary bind:this={summary}>Hosted accounts for Automatic</summary>
         <p id="hosted-info">Enabled accounts can receive commands, paths and your latest request when no recommended local model is available.</p>
         {#each hosted as route, index (id(route))}
-          {@const why = explanation(route)}
-          {@const saving = page.saving && !canWithdraw(route)}
+          {const why = $derived(explanation(route))}
+          {const saving = $derived(page.saving && !canWithdraw(route))}
           <div class="line account">
             <span class="s-name">{route.label}</span>
             {#if route.removed}<span class="progress">No longer listed</span>
@@ -184,7 +184,7 @@
           </div>
         {:else}<p>No hosted accounts found.</p>{/each}
         {#each hosted as route, index (id(route))}
-          {@const why = explanation(route)}
+          {const why = $derived(explanation(route))}
           {#if why}
             <p class="reason"><strong>{route.label}</strong> · <span id={"reviewer-reason-" + index}>{why}</span></p>
           {/if}

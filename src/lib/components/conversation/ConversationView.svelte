@@ -777,7 +777,7 @@
     <FindBar bind:open={finding} {conversation} {thread} root={folder} stalled={offLine !== null} {active} host={view} />
     {#snippet recoveredApps()}
       {#each stoppedApps(link.handle) as app (app.token)}
-        {@const recovered = new AppView(app.server, app.name ?? "App", app.token)}
+        {const recovered = $derived(new AppView(app.server, app.name ?? "App", app.token))}
         <McpApp app={recovered} row={app.token} result="" stopped />
       {/each}
     {/snippet}

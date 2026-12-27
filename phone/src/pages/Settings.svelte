@@ -121,7 +121,7 @@
         </span>
       </div>
       {#if offers().notifications && status.data?.notifications !== null}
-        {@const choices = status.data?.notifications?.choices}
+        {const choices = $derived(status.data?.notifications?.choices)}
         <button class="row" data-testid="settings-notifications" disabled={!status.data} onclick={()=>push({screen:"notifications"})}>
           <span>Notifications<small>Questions, permissions, finished turns</small></span>
           <span class="value">{!choices ? "" : !choices.on ? "Off" : blocked ? `Off in ${says.noticesIn}` : "On"}<Chevron open={false} size={14}/></span>

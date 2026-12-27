@@ -108,7 +108,7 @@
       <div class="menu" class:choosing={!!start} bind:this={menu} data-card use:hangMenu={{ gap: 4, start: true }} use:coversBrowser role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
         {#if start}
           {#each choices as choice (choice.id)}
-            {@const reason = choice.why || reasons[choice.id]}
+            {const reason = $derived(choice.why || reasons[choice.id])}
             <button role="menuitem" aria-current={choice.current ? "true" : undefined} class:current={choice.current} disabled={!!reason} tabindex="-1"
               data-testid="start-on-{choice.id}" onclick={() => {
                 shut(false);

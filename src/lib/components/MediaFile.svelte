@@ -189,8 +189,8 @@
   <p class="empty" data-testid="media-error">{loaded.error}</p>
 {:else if "html" in loaded}
   {#if loaded.held.length > 1}
-    {@const all = loaded.held}
-    {@const from = heldFrom(all)}
+    {const all = $derived(loaded.held)}
+    {const from = $derived(heldFrom(all))}
     <p class="held-all" data-testid="held-all">
       <span class="held-head">Not loaded</span>
       <span class="held-from">{from}</span>
@@ -230,7 +230,7 @@
     <embed src={pdf} type="application/pdf" title={alt} />
   {/if}
 {:else}
-  {@const shown = loaded}
+  {const shown = $derived(loaded)}
   <img src={shown.url} {alt} oncontextmenu={(e) => imageMenu(e, shown.url, shown.from ?? path)} data-testid="media-image" />
 {/if}
 

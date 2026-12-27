@@ -75,7 +75,7 @@
     </div>
     <div class="s-card">
       {#each overview.requests as request (request.pairing)}
-        {@const code = codes[request.pairing] ?? ""}
+        {const code = $derived(codes[request.pairing] ?? "")}
         <div class="s-row" data-testid="request-row">
           <span class="who">
             <span class="ic accent"><AccountGlyph name="laptop" size={14} /></span>
@@ -121,7 +121,7 @@
         </div>
       {/each}
       {#each overview.answers as answer (answer.pairing)}
-        {@const told = answerSaid(answer, now)}
+        {const told = $derived(answerSaid(answer, now))}
         <div class="s-row" data-testid="answer-row" data-state={answer.state}>
           <span class="who">
             <span class="ic {told.icon}"

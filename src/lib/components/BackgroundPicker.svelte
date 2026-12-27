@@ -554,7 +554,7 @@
     </div>
     <div class="minis" aria-hidden="true">
       {#each ["light", "dark"] as const as at (at)}
-        {@const m = mini(at)}
+        {const m = $derived(mini(at))}
         <div class="mini-wrap">
           {#if terminal}
             <div class="mini" style:background={layer(m.grounds?.frame, m.gradient, m.colours.bg)}>

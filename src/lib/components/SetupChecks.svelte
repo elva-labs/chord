@@ -97,7 +97,7 @@
 {/snippet}
 
 {#snippet line(row: SetupRow)}
-  {@const steps = row.open || opened.has(row.id)}
+  {const steps = $derived(row.open || opened.has(row.id))}
   <div class="row" class:stale data-check={row.id}>
     {@render icon(stale ? "busy" : row.icon)}
     <span class="name">{row.name}{#if row.binary}<code>{row.binary}</code>{/if}</span>
@@ -177,7 +177,7 @@
 {/snippet}
 
 {#snippet file(row: ManifestRow)}
-  {@const asking = row.remove !== null && row.hash !== null && manifests.asking === row.file}
+  {const asking = $derived(row.remove !== null && row.hash !== null && manifests.asking === row.file)}
   {#if row.kind === "error"}
     <div class="row added" data-manifest={row.file} data-testid="manifest-row">
       {@render icon(row.icon)}

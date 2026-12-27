@@ -110,7 +110,7 @@
         <div class="group" role="group" aria-labelledby={section.label === "" ? undefined : `${id}-group-${section.start}`}>
           {#if section.label !== ""}<p class="head" id="{id}-group-{section.start}" aria-hidden="true">{section.label}</p>{/if}
           {#each section.items as item, offset (key(item))}
-            {@const index = section.start + offset}
+            {const index = $derived(section.start + offset)}
             <button
               class="row"
               class:on={index === active}

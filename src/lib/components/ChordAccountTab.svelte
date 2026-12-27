@@ -334,7 +334,7 @@
       </div>
       <div class="s-card">
         {#each PARTS as { part, tip } (part)}
-          {@const readOnly = newer.includes(part)}
+          {const readOnly = $derived(newer.includes(part))}
           <div class="s-row top" data-testid="sync-part" data-part={part} data-read-only={readOnly ? "true" : null}>
             <span class="s-name">
               <span class="part" id="sync-part-{part}"

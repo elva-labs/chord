@@ -284,7 +284,7 @@
 </script>
 
 {#snippet finishedChats(starter: Session | HistoryEntry)}
-  {@const done = finishedBy(starter)}
+  {const done = $derived(finishedBy(starter))}
   {#if done.length}
     <details data-testid="quick-chat-done">
       <summary>Done · {done.length}</summary>

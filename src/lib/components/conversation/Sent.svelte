@@ -53,8 +53,7 @@
 <!-- What the user typed: drawn as typed when it is plain text, and with
      its quotes, lists, code, emphasis and links drawn when it is not. -->
 {#if html === null}<p class="typed" data-find={find}
-    >{#each parts as part, at (at)}{#if part.path === undefined}{#each placeholderPieces(part.text) as piece, n (n)}{#if piece.secret !== undefined}<SecretPill name={piece.secret} testid="message-secret" />{:else}<Plain text={piece.text} />{/if}{/each}{:else}{@const open =
-          opener?.(part.path) ?? null}{#if open === null}<span class="mention" data-testid="message-mention"
+    >{#each parts as part, at (at)}{#if part.path === undefined}{#each placeholderPieces(part.text) as piece, n (n)}{#if piece.secret !== undefined}<SecretPill name={piece.secret} testid="message-secret" />{:else}<Plain text={piece.text} />{/if}{/each}{:else}{const open = $derived(opener?.(part.path) ?? null)}{#if open === null}<span class="mention" data-testid="message-mention"
             ><Plain text={part.text} /></span
           >{:else}<button
             class="mention link-file"

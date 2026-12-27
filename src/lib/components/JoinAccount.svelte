@@ -157,7 +157,7 @@
       </div>
       <div class="opts" role="radiogroup" aria-labelledby="join-title" data-testid="join-sides">
         {#each [{ value: "account", name: "Use the account's", line: `As on ${others}. This machine's are kept aside here, unused.` }, { value: "thisMachine", name: "Keep this machine's", line: `They become the account's, on ${others} too.` }] as option (option.value)}
-          {@const on = side === option.value}
+          {const on = $derived(side === option.value)}
           <button
             type="button"
             class="opt"
@@ -180,7 +180,7 @@
         both, whichever you pick.
       </p>
     {:else}
-      {@const lede = clashLede(sync.clashes)}
+      {const lede = $derived(clashLede(sync.clashes))}
       <p class="eyebrow">Joining your account</p>
       <h2 id="join-title" class="title">{lede.title}</h2>
       <p class="line">{lede.line}</p>
@@ -203,7 +203,7 @@
             <div class="cf">
               <div class="keeps" role="radiogroup" aria-label="Which {clash.name} to keep">
                 {#each KEEPS as option (option.keep)}
-                  {@const on = keepOf(clash) === option.keep}
+                  {const on = $derived(keepOf(clash) === option.keep)}
                   <button
                     type="button"
                     class="keep"

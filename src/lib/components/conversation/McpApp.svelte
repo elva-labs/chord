@@ -237,7 +237,7 @@
       </div>
       {#if refusal}<p role="status">{refusal}</p>{/if}
       {#if pending}
-        {@const question = pending}
+        {const question = $derived(pending)}
         <div use:focusQuestion data-testid="app-consent">
           <AskCard whatId={questionId} role="alertdialog" aria-modal="false" aria-labelledby={questionId}
             onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); answer(false); } }}>

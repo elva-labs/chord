@@ -2414,7 +2414,7 @@
 <!-- The choices of one setting, over its chip, or over the plus where the
      chip has no room in the row. -->
 {#snippet menuOf(which: "model" | Setting, end: boolean)}
-  {@const setting = ownOf(which)}
+  {const setting = $derived(ownOf(which))}
   {#if setting !== undefined}
     <ChoiceMenu
       label={setting.name}
@@ -2447,7 +2447,7 @@
       asides={(value) => value.startsWith(TEAM)}
     >
       {#snippet aside(value)}
-        {@const team = teamByName(value.slice(TEAM.length), teamsFor(projectPath))}
+        {const team = $derived(teamByName(value.slice(TEAM.length), teamsFor(projectPath)))}
         {#if team !== undefined}<TeamFlow {team} self={!fresh} notes={notesFor(value)} testid="team-preview" />{/if}
       {/snippet}
     </ChoiceMenu>
@@ -2553,8 +2553,8 @@
     >
       {#snippet head()}<p class="back-head">Go back to before</p>{/snippet}
       {#snippet row(row)}
-        {@const files = previewFiles(back.previews[row.message])}
-        {@const preview = back.previews[row.message]}
+        {const files = $derived(previewFiles(back.previews[row.message]))}
+        {const preview = $derived(back.previews[row.message])}
         <span class="back-time num">{row.at === null ? "" : clock(row.at)}<span class="sep">,</span></span>
         <span class="back-line" class:off={!row.conversation}><Plain text={row.line} /></span>
         <span class="back-files" data-testid="back-files"
@@ -2593,7 +2593,7 @@
         <p class="back-quote">“<Plain text={backRow.line} />”</p>
       {/snippet}
       {#snippet row(choice)}
-        {@const at = backChoices.indexOf(choice)}
+        {const at = $derived(backChoices.indexOf(choice))}
         <span class="back-n" aria-hidden="true">{at + 1}</span>
         <span class="back-choice"
           ><b>{choice.label}</b><span class="sep">,</span>
@@ -2643,7 +2643,7 @@
       testid="slash-menu"
     >
       {#snippet row(match)}
-        {@const source = sourceOf(match.item)}
+        {const source = $derived(sourceOf(match.item))}
         <!-- A screen reader hears the parts apart, by commas drawn at no
              size at the end of each. -->
         <span class="cmd-name" data-testid="slash-name"
@@ -2681,8 +2681,8 @@
       testid="file-menu"
     >
       {#snippet row(found)}
-        {@const cut = split(found)}
-        {@const changed = changedBy.get(found.path)}
+        {const cut = $derived(split(found))}
+        {const changed = $derived(changedBy.get(found.path))}
         <!-- A screen reader hears the parts apart, by commas drawn at no
              size at the end of each. -->
         <span class="file-name" data-testid="file-name"
@@ -2761,12 +2761,12 @@
         </span>
       {/each}
       {#each link.files as file (file.path)}
-        {@const about = [
+        {const about = $derived([
           file.dir ? "Folder" : file.size === null ? null : size(file.size),
           file.from === null ? null : `from ${file.from}`,
         ]
           .filter((part) => part !== null)
-          .join(", ")}
+          .join(", "))}
         <span class="card" title={file.path} data-testid="attached-file">
           <Icon name={file.dir ? "folder" : "file"} />
           <span class="card-text"

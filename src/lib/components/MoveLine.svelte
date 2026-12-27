@@ -106,9 +106,9 @@
   </div>
 {/if}
 {#if preparations[token]}
-  {@const line = preparations[token]}
-  {@const change = transfers[sessions.all.find(s => s.token === token)?.key ?? ""]}
-  {@const job = line.job ? cloneRow(line.job)?.job : undefined}
+  {const line = $derived(preparations[token])}
+  {const change = $derived(transfers[sessions.all.find(s => s.token === token)?.key ?? ""])}
+  {const job = $derived(line.job ? cloneRow(line.job)?.job : undefined)}
   <div class="line" data-testid="move-line">
     <div class="say" role="status">{#if line.cancel && !line.waiting}<span class="spin" aria-hidden="true"></span>{/if}<span data-testid="move-text">{change?.send ? `Sends on ${change.name} when it is ready` : line.text}{job ? " " + job.percent + "%" : ""}</span></div>
     <div class="acts"><button data-testid="prepare-cancel" onclick={() => {
@@ -120,7 +120,7 @@
   <div class="line" data-testid="move-line" data-phase={waiting ? "waiting" : (move?.phase ?? "still")}>
     {#if move === null && still !== null}
       <div class="say" role="status"><span data-testid="move-text">{still.text}</span>{@render info(still.tip)}</div>
-      {@const movable = one !== null && still.move}
+      {const movable = $derived(one !== null && still.move)}
       {#if movable}
         <div class="acts">
           <button class="pri" onclick={() => void moveHere(token)} data-testid="move-here">Move here</button>
@@ -147,12 +147,12 @@
         <button onclick={cancel} disabled={move.cancelling || move.late} data-testid="move-cancel">Cancel</button>
       </div>
     {:else if move?.phase === "asking"}
-      {@const question = move.question}
+      {const question = $derived(move.question)}
       <div class="say" role="alert"><span data-testid="move-text">{question.text}</span>{@render info(question.tip)}</div>
       <div class="acts">
         <button onclick={cancel} data-testid="move-cancel">Cancel</button>
         {#if question.other !== null}
-          {@const other = question.other}
+          {const other = $derived(question.other)}
           <button onclick={() => answerMove(token, { account: other })} data-testid="move-other">Use {other}</button>
         {/if}
         {#if question.way !== null}

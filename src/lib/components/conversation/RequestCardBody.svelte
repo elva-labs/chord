@@ -582,10 +582,10 @@
 </script>
 
 {#if request.asked.type === "permissionAsked" && request.asked.page !== undefined}
-  {@const asked = request.asked}
-  {@const page = request.asked.page}
-  {@const server = asked.tool.trim()}
-  {@const choices = pageOffered(asked, page)}
+  {const asked = $derived(request.asked)}
+  {const page = $derived(request.asked.page)}
+  {const server = $derived(asked.tool.trim())}
+  {const choices = $derived(pageOffered(asked, page))}
   {#snippet pageLine()}{@render asking(asked.parent)} asks you to open a page for {#if server === ""}an MCP server{:else}the <b
         ><Plain text={cut(server)} /></b
       >{@render cutOff(server)} MCP server{/if}{/snippet}
@@ -617,9 +617,9 @@
     </div>
   </AskCard>
 {:else if request.asked.type === "permissionAsked" && request.asked.conduct}
-  {@const asked = request.asked}
-  {@const question = request.asked.conduct}
-  {@const caller = question.caller ?? ""}
+  {const asked = $derived(request.asked)}
+  {const question = $derived(request.asked.conduct)}
+  {const caller = $derived(question.caller ?? "")}
   {#snippet prompt()}<Plain text={question.prompt} />{/snippet}
   <AskCard bind:element role="group" aria-label={question.title}
     class="conduct" data-testid="conduct-dock" {aside} error={request.error}
@@ -629,17 +629,17 @@
     {#snippet actions()}<AskChoices choices={offered(asked)} armed={takes(request)} label="Answers" />{/snippet}
   </AskCard>
 {:else if request.asked.type === "permissionAsked"}
-  {@const asked = request.asked}
-  {@const what = asks(asked, asked.call === null ? null : conversation.call(asked.call))}
-  {@const proposal = proposedCommand(asked)}
-  {@const command = proposal === null ? wholeCommand(asked, what.shape) : null}
-  {@const lines_ = change(asked)}
-  {@const full = whole(asked, what)}
-  {@const away = outside(asked)}
-  {@const headAway = what.shape === "path" && what.object !== null && where(asked, what.object).where !== "inside"}
-  {@const cutHead = what.object !== null && what.shape !== "command" && !touch && long(what.object)}
-  {@const choices = offered(asked)}
-  {@const pointedOffer = asked.choices.find((offer) => offer.choice === pointed) ?? asked.choices[0]}
+  {const asked = $derived(request.asked)}
+  {const what = $derived(asks(asked, asked.call === null ? null : conversation.call(asked.call)))}
+  {const proposal = $derived(proposedCommand(asked))}
+  {const command = $derived(proposal === null ? wholeCommand(asked, what.shape) : null)}
+  {const lines_ = $derived(change(asked))}
+  {const full = $derived(whole(asked, what))}
+  {const away = $derived(outside(asked))}
+  {const headAway = $derived(what.shape === "path" && what.object !== null && where(asked, what.object).where !== "inside")}
+  {const cutHead = $derived(what.object !== null && what.shape !== "command" && !touch && long(what.object))}
+  {const choices = $derived(offered(asked))}
+  {const pointedOffer = $derived(asked.choices.find((offer) => offer.choice === pointed) ?? asked.choices[0])}
   {#snippet policyLine()}{#if asked.review}
     <span class="policy-label" data-testid="policy-label">{asked.review.modeLabel}{asked.review.mode === "askFirst" ? "" : " asks"} · {effect[asked.review.rule]}</span>
     {#if proposal !== null}Allow {asked.review.harness} to run this command?{:else}{@render permissionLine()}{/if}
@@ -652,11 +652,11 @@
             ><Plain text={what.shape === "path" ? where(asked, what.object).text : what.object} /></code
           >{/if}{#if what.shape !== "command" && what.shape !== "path" && !what.quoted}{@render leadsTo(what.object)}{/if}{#if what.tail}<span class="tail"
             >{" "}{what.tail}</span
-          >{/if}{@render awayCount(away, headAway)}{@render truncated()}{:else if what.object !== null}{#if what.quoted}“<Plain text={cut(what.object)} />”{@render cutOff(what.object)}{:else if what.shape === "command"}{@const parts = lines(what.object)}<code
+          >{/if}{@render awayCount(away, headAway)}{@render truncated()}{:else if what.object !== null}{#if what.quoted}“<Plain text={cut(what.object)} />”{@render cutOff(what.object)}{:else if what.shape === "command"}{const parts = $derived(lines(what.object))}<code
           class="exact"><Plain text={cut(parts.first)} /></code
         >{@render cutOff(parts.first)}{#if parts.rest > 0}<span class="also" data-testid="permission-more-lines"
             >{" "}and {parts.rest} more {parts.rest === 1 ? "line" : "lines"}</span
-          >{/if}{:else if what.shape === "path"}{@const at = where(asked, what.object)}{#if at.where !== "inside"}<span
+          >{/if}{:else if what.shape === "path"}{const at = $derived(where(asked, what.object))}{#if at.where !== "inside"}<span
             class="warn"
             data-testid="permission-outside">{AWAY[at.where]}</span
           >{" "}{/if}<code class="exact"><Plain text={cut(at.text)} /></code>{@render cutOff(at.text)}{:else}<code
@@ -689,7 +689,7 @@
   {/snippet}
   {#snippet permissionSaid()}{#if touch}{#each kept(asked) as each (each.label)}<span class="keeps" data-testid="choice-keeps"
           ><b>{each.label}</b>: <Plain text={each.means} /></span
-        >{/each}{:else if pointed === "more"}{behindSaid(choices)}{:else if pointedOffer !== undefined}{#if who === null || whoName === null}<Plain text={choiceMeans(pointedOffer)} />{:else}{@const said = choiceMeansIn(pointedOffer, whoName, who.where)}<Plain text={said.join("")} />{/if}{/if}{/snippet}
+        >{/each}{:else if pointed === "more"}{behindSaid(choices)}{:else if pointedOffer !== undefined}{#if who === null || whoName === null}<Plain text={choiceMeans(pointedOffer)} />{:else}{const said = $derived(choiceMeansIn(pointedOffer, whoName, who.where))}<Plain text={said.join("")} />{/if}{/if}{/snippet}
   <AskCard
     bind:element
     role="group"
@@ -725,7 +725,7 @@
       </p>
     {/if}
     {#each KINDS as kind (kind)}
-      {@const these = away.filter((each) => each.where === kind && !(headAway && each.path === what.object))}
+      {const these = $derived(away.filter((each) => each.where === kind && !(headAway && each.path === what.object)))}
       {#if these.length > 0}
         <p class="away" data-testid="permission-outside-list">
           <span class="warn">{kind === "outside" ? "Outside the project:" : "Not plainly in the project:"}</span>
@@ -800,8 +800,8 @@
         >. The request is longer than Chord can show, and its end is hidden</span
       >{/if}{/snippet}
 {:else}
-  {@const asked = request.asked}
-  {@const questions = asked.questions}
+  {const asked = $derived(request.asked)}
+  {const questions = $derived(asked.questions)}
   {#snippet questionLine()}{@render asking(asked.parent)} asks{/snippet}
   {#snippet questionRestarted()}<span data-testid="ask-restarted">{restarted(asked)}</span>{/snippet}
   {#snippet questionAnswers()}
@@ -835,7 +835,7 @@
             </p>
             {#if question.options.length > 0}
               <!-- svelte-ignore a11y_interactive_supports_focus -->
-              {@const now = direct(questions)}
+              {const now = $derived(direct(questions))}
               <div
                 class="options"
                 role={now ? "group" : question.multiple ? "group" : "radiogroup"}
@@ -844,7 +844,7 @@
                 onkeydown={onOptionsKey}
               >
                 {#each question.options as option, index (option.label)}
-                  {@const on = (picked[at] ?? []).includes(option.label)}
+                  {const on = $derived((picked[at] ?? []).includes(option.label))}
                   {#if now}
                     <button
                       class="option answer"
@@ -912,7 +912,7 @@
      start can look like another; the host another reader of it would go to
      when that is another; and what in it could mislead, in the warning
      colour. -->
-{#snippet leadsTo(text: string)}{@const at = address(text)}{#if at !== null}<span data-testid="permission-host"
+{#snippet leadsTo(text: string)}{const at = $derived(address(text))}{#if at !== null}<span data-testid="permission-host"
       >{" "}on <code class="exact"><Plain text={at.host} /></code></span
     >{#if at.other !== null}<span class="warn flow" data-testid="permission-host-other"
         >, or on <code class="exact"><Plain text={at.other} /></code> as some clients read it</span
@@ -923,7 +923,7 @@
 <!-- How many of a request's paths lie outside the project or not plainly
      in it, said on its line whenever the line itself does not already mark
      the one there is. -->
-{#snippet awayCount(away: { where: "outside" | "unknown" }[], marked: boolean)}{@const out = away.filter((each) => each.where === "outside").length}{@const unsure = away.length - out}{#if away.length > (marked ? 1 : 0)}<span
+{#snippet awayCount(away: { where: "outside" | "unknown" }[], marked: boolean)}{const out = $derived(away.filter((each) => each.where === "outside").length)}{const unsure = $derived(away.length - out)}{#if away.length > (marked ? 1 : 0)}<span
       class="warn flow"
       data-testid="permission-away-count"
       >{#if out > 0}, with {out} {out === 1 ? "path" : "paths"} outside the project{/if}{#if unsure > 0}{out > 0 ? " and" : ", with"}
