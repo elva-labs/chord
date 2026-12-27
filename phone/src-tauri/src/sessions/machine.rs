@@ -7,8 +7,7 @@
 //! `sessions_held` is one to update, and its connection is closed.
 //!
 //! Every call goes through [`Machine::call`], which refuses a method that
-//! is not one of [`PHONE_METHODS`]: a phone starts sessions only in open
-//! projects and reads no file or terminal.
+//! is not one of [`PHONE_METHODS`]: a phone reads no arbitrary file or terminal.
 //!
 //! An event may come while the answer to `sessions_held` is on its way, and
 //! the two cannot be ordered. Rows are taken from an answer only when no
@@ -81,6 +80,9 @@ pub fn unheard() -> OnSaid {
 /// What a machine told of its sessions, and whether what changes of it is
 /// said on.
 struct Standing {
+    jobs: Vec<Value>,
+    dirty: bool,
+    refreshing: bool,
     told: Told,
     removed: Vec<String>,
     announced: bool,
@@ -108,6 +110,7 @@ pub struct Machine {
     by_account: AtomicBool,
     conduct: AtomicBool,
     starts: AtomicBool,
+    makes_projects: AtomicBool,
     presentations: AtomicBool,
     composer: AtomicBool,
     composer_harnesses: Mutex<Value>,
@@ -141,6 +144,9 @@ impl Machine {
     ) -> Result<Arc<Machine>, String> {
         let told = Arc::new(Mutex::new(Standing {
             removed: Vec::new(),
+            jobs: Vec::new(),
+            dirty: false,
+            refreshing: false,
             told: Told::Asking(0),
             announced: false,
         }));
@@ -149,6 +155,12 @@ impl Machine {
         let connection = Connection::unopened(Box::new(move |event, payload| match event {
             SESSIONS_HELD => {
                 let mut standing = lock(&events);
+                if payload["projectJobsChanged"] == true {
+                    standing.dirty = true;
+                    drop(standing);
+                    heard(Heard::Changed);
+                    return;
+                }
                 if let Some(removed) = payload["removed"].as_array() {
                     standing
                         .removed
@@ -189,6 +201,7 @@ impl Machine {
             by_account: AtomicBool::new(false),
             conduct: AtomicBool::new(false),
             starts: AtomicBool::new(false),
+            makes_projects: AtomicBool::new(false),
             presentations: AtomicBool::new(false),
             composer: AtomicBool::new(false),
             composer_harnesses: Mutex::new(Value::Null),
@@ -302,6 +315,44 @@ impl Machine {
         self.starts.load(Ordering::SeqCst)
     }
 
+    pub fn makes_projects(&self) -> bool {
+        self.makes_projects.load(Ordering::SeqCst)
+    }
+
+    pub fn project_jobs(&self) -> Vec<Value> {
+        lock(&self.told).jobs.clone()
+    }
+
+    // The broadcast carries no private job data. Coalesce progress events
+    // while the list for this paired device is on the wire.
+    pub fn needs_jobs(&self) -> bool {
+        let mut state = lock(&self.told);
+        if !self.makes_projects() || !state.dirty || state.refreshing {
+            return false;
+        }
+        state.refreshing = true;
+        state.dirty = false;
+        true
+    }
+
+    pub fn refresh_jobs(&self) {
+        let opening = self.connection.opening();
+        let reply = self.call_on(opening, SESSIONS_HELD, json!({"phoneList":true}));
+        let mut state = lock(&self.told);
+        state.refreshing = false;
+        if opening == self.connection.opening() {
+            if let Ok(value) = reply {
+                if let Some(jobs) = value["projectJobs"].as_array() {
+                    state.jobs.clone_from(jobs);
+                }
+            } else {
+                state.dirty = true;
+                drop(state);
+                self.close();
+            }
+        }
+    }
+
     pub fn presentations(&self) -> bool {
         self.presentations.load(Ordering::SeqCst)
     }
@@ -342,6 +393,10 @@ impl Machine {
             );
             self.conduct.store(
                 can(answer, chord_link::protocol::CONDUCT_QUESTIONS),
+                Ordering::SeqCst,
+            );
+            self.makes_projects.store(
+                can(answer, chord_link::protocol::PHONE_MAKE_PROJECTS),
                 Ordering::SeqCst,
             );
             self.starts.store(
@@ -392,6 +447,10 @@ impl Machine {
                 if !matches!(standing.told, Told::Asking(0)) && !last {
                     return false;
                 }
+                standing.jobs = answer["projectJobs"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
                 standing.told = Told::Held(answered(&answer));
                 standing.removed =
                     serde_json::from_value(answer["removed"].clone()).unwrap_or_default();
@@ -685,6 +744,31 @@ pub(crate) mod tests {
 
     fn quiet() -> OnHeard {
         Arc::new(|_| {})
+    }
+
+    #[test]
+    fn project_progress_refreshes_only_the_private_list() {
+        let (carried, far) = FarEnd::start(Box::new(|method, _| match method {
+            "hello" => {
+                let mut answer = hello_ok()?;
+                answer["can"] = json!(["phoneMakeProjects"]);
+                Ok(answer)
+            }
+            "sessions_held" => Ok(json!({"rows":[],"projectJobs":[{"percent":71}]})),
+            _ => Err("unexpected".into()),
+        }));
+        let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
+        assert!(machine.makes_projects());
+        assert_eq!(machine.project_jobs()[0]["percent"], 71);
+        far.event(json!({"projectJobsChanged":true}));
+        until("the list needs a refresh", || lock(&machine.told).dirty);
+        assert!(machine.needs_jobs());
+        assert!(!machine.needs_jobs());
+        machine.refresh_jobs();
+        assert_eq!(
+            *lock(&far.calls),
+            ["hello", "sessions_held", "sessions_held"]
+        );
     }
 
     #[test]

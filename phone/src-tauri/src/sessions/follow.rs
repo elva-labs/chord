@@ -335,6 +335,18 @@ impl Inner {
             }
             connected = up;
             self.reconcile();
+            for slot in lock(&self.slots).values() {
+                if let Slot::Open(machine) = slot {
+                    if machine.needs_jobs() {
+                        let machine = machine.clone();
+                        let inner = self.clone();
+                        self.spawn(move || {
+                            machine.refresh_jobs();
+                            inner.send(Wake::Changed);
+                        });
+                    }
+                }
+            }
             self.publish();
             let now = Instant::now();
             let next = self.next_try().map_or(records_at, |at| at.min(records_at));
@@ -569,6 +581,8 @@ impl Inner {
                 if let Some(Slot::Open(machine)) = slots.get(&row.device) {
                     if matches!(row.follows, super::Follows::Held) {
                         row.phone_start = machine.starts();
+                        row.phone_make_projects = machine.makes_projects();
+                        row.project_jobs = row.phone_make_projects.then(|| machine.project_jobs());
                         row.phone_presentations = machine.presentations();
                         row.notifications = Some(machine.notifications());
                         row.removed = machine.removed();
