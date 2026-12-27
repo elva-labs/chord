@@ -109,6 +109,19 @@ describe("moving to another login", () => {
     expect(lineageOf("new-id")).toEqual(["old-id", "new-id"]);
   });
 
+  it("takes the arrival whole when notes are turned off before starting", async () => {
+    const { switches } = await import("$lib/switches.svelte");
+    const session = row({ switchFromNotes: true });
+    switches.notes = false;
+    try {
+      expect(await takeUp(session)).toBe("old-id");
+      expect(wentOn(session.key)).toBeNull();
+      expect(session.switchFromNotes).toBeUndefined();
+    } finally {
+      switches.notes = true;
+    }
+  });
+
   it("retains a pending switch when its briefing cannot be read", async () => {
     const session = row({ switchFromNotes: true });
     failing.add("old-id");

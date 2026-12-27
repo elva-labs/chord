@@ -48,7 +48,6 @@ import { sayError } from "$lib/flash.svelte";
 import { capsOf, installed } from "$lib/harness.svelte";
 import { LARGE } from "$lib/goingOn.svelte";
 import { arrivedLogin, loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
-import { moveTo } from "$lib/sending.svelte";
 import { switches } from "$lib/switches.svelte";
 import { broughtBack, movedAwayOf } from "$lib/movedAway.svelte";
 import { questionOf, toldLine, type Question } from "$lib/moveWords";
@@ -66,23 +65,15 @@ import { startup } from "$lib/startup.svelte";
 import { handOver } from "$lib/terminals.svelte";
 import { goTo, openProject, workspace } from "$lib/workspace.svelte";
 
-/** Choices needed to repeat the checks after answering a restored question. */
-export interface MoveChoices {
-  account: string | null;
-  accepted: string[];
-  cloned?: string;
-  folder?: string;
-}
-
 /** Where the move of a session stands, as its one line shows it. */
 export type Move =
   /** On its way. `late` once its home is being written, when it is too
       late to cancel, and `reason` why the account has not said yet where a
       session sent from here is. */
   | { phase: "moving"; count: number | null; total: number | null; cancelling: boolean; late: boolean; reason?: string }
-  | { phase: "asking"; question: Question; choices?: MoveChoices }
+  | { phase: "asking"; question: Question }
   /** It stopped, and everything is put back but what `tip` names. */
-  | { phase: "failed"; text: string; tip: string | null; again: boolean }
+  | { phase: "failed"; text: string; tip: string | null; again: boolean; restored?: boolean }
   /** Whether its home moved here is not known yet. */
   | { phase: "unsure"; waiting: ContinueWaiting; acting: boolean; tries: number }
   /** Going back to where it came from. `reason` is why the account's last
@@ -239,8 +230,8 @@ export const cancelled = (token: string) => {
 const givenUp = (token: string) => continuing.moves[token]?.phase === "moving" && cancelled(token);
 
 /** Shows `question` on the line until the user answers it. */
-export function ask(token: string, question: Question, choices?: MoveChoices): Promise<Answer> {
-  continuing.moves[token] = { phase: "asking", question, choices };
+export function ask(token: string, question: Question): Promise<Answer> {
+  continuing.moves[token] = { phase: "asking", question };
   return new Promise((resolve) => answers.set(token, resolve)).then((answer) => {
     answers.delete(token);
     return answer as Answer;
@@ -249,24 +240,7 @@ export function ask(token: string, question: Question, choices?: MoveChoices): P
 
 /** Answers the question of the session `token`. */
 export function answerMove(token: string, answer: Answer) {
-  const resolve = answers.get(token);
-  if (resolve) return resolve(answer);
-  // A restored question has no waiting promise. Recheck the destination
-  // with the same choices, without replaying a hold or claim.
-  const move = continuing.moves[token];
-  if (move?.phase !== "asking" || !move.choices) return;
-  const to = continuing.to[token];
-  if (answer !== "cancel" && !(to ? rowHere(token) : thereOf(token))) return;
-  delete continuing.moves[token];
-  if (answer === "cancel") {
-    delete continuing.to[token];
-    return;
-  }
-  const choices = move.choices;
-  if (typeof answer === "object") choices.account = answer.account;
-  else choices.accepted.push(...move.question.ids);
-  if (to) void moveTo(token, to.device, choices);
-  else void moveHere(token, choices);
+  answers.get(token)?.(answer);
 }
 
 /** Waits while the relay finds out whether the machine of `one` is there. */
@@ -314,14 +288,14 @@ export async function explainSwitch(question: Question, one: ElsewhereSession, n
 }
 
 /** Moves the session here after its machine offers a fresh copy. */
-export async function moveHere(token: string, choices?: MoveChoices): Promise<Session | null> {
+export async function moveHere(token: string): Promise<Session | null> {
   const one = thereOf(token);
   if (one === null || moving(token)) return null;
   const machine = nameOf(one.machine);
   delete continuing.to[token];
-  const accepted = new Set(choices?.accepted);
-  let account = choices?.account ?? null;
-  let cloned = choices?.cloned;
+  const accepted = new Set<string>();
+  let account: string | null = null;
+  let cloned: string | undefined;
   const withClone = (text: string) => cloned ? `${text} The project was cloned to ${cloned}.` : text;
   let rounds = 0;
   const describeClone = () => {
@@ -336,9 +310,7 @@ export async function moveHere(token: string, choices?: MoveChoices): Promise<Se
   /** Asks what stands in the way; whether the move goes on. */
   const settled = async (question: Question): Promise<boolean> => {
     const explained = await explainSwitch(question, one, switches.notes);
-    const answer = cancelled(token) ? "cancel" : await ask(token,
-      { ...explained, text: withClone(explained.text) },
-      { account, accepted: [...accepted], cloned });
+    const answer = cancelled(token) ? "cancel" : await ask(token, { ...explained, text: withClone(explained.text) });
     if (answer === "cancel") {
       delete continuing.moves[token];
       return false;
@@ -693,6 +665,8 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
   for (const [token, one] of Object.entries(continuing.arrived)) if (!can.has(token)) one.undo = false;
   for (const one of list) {
     const { token, at, checkout, worktree, branch, kept, returning, undo } = one;
+    const line = continuing.moves[token];
+    if (line?.phase === "failed" && line.restored) dismissMove(token);
     if (stayed.get(token) === claimOf(one.continued) && !returning) continue;
     const queued = !undo && !returning;
     continuing.arrived[token] = { switchFromNotes: one.continued.switchFromNotes, machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
@@ -1033,13 +1007,25 @@ export function followContinuing(): () => void {
     const saved: [string, Move, { device: string; name: string } | null][] = JSON.parse(localStorage.getItem(key) ?? "[]");
     for (const [token, move, to] of saved) {
       if (move.phase !== "asking" && move.phase !== "failed") continue;
-      continuing.moves[token] = move;
+      continuing.moves[token] = move.phase === "asking"
+        ? { phase: "failed", text: move.question.text, tip: move.question.tip, again: true, restored: true }
+        : { ...move, restored: true };
       if (to) continuing.to[token] = to;
     }
   } catch {
     // A damaged record cannot hold up the sessions.
   }
   return $effect.root(() => {
+    $effect(() => {
+      if (!startup.settled) return;
+      for (const [token, move] of Object.entries(continuing.moves)) {
+        if (move.phase !== "failed" || !move.restored) continue;
+        if (sessions.all.some(row => row.token === token)) continue;
+        if (!continuing.to[token] && (!machineLists.ready || thereOf(token) ||
+          machineLists.machines.some(machine => machine.rows.some(row => row.token === token)))) continue;
+        dismissMove(token);
+      }
+    });
     $effect(() => {
       const lines = Object.entries(continuing.moves)
         .filter(([, move]) => move.phase === "asking" || move.phase === "failed")

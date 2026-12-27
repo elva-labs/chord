@@ -159,6 +159,8 @@ export interface Session {
   resumedFrom: string | null;
   /** How to take up a placed conversation on its first start under another login. */
   switchFromNotes?: boolean;
+  /** Notes were switched off before the first start after arrival. */
+  arrivedWhole?: boolean;
   /** True for an independent earlier row, false when the child resumes it whole. */
   detached?: boolean;
   /** Position among the project's sessions at creation. Stable, unlike the

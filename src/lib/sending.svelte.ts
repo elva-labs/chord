@@ -35,7 +35,6 @@ import {
   STEP_WORDS,
   words,
   type Arrived,
-  type MoveChoices,
 } from "$lib/continuing.svelte";
 import { core, type ContinueChecks, type ContinueOutcome, type ElsewhereSession, type MovedBack, type RelayMachine, type TakenIn } from "$lib/core";
 import { clock, closeElsewhere, leaveHosted } from "$lib/elsewhere.svelte";
@@ -457,21 +456,21 @@ export async function hearUndo(token: string): Promise<void> {
 
 /** Sends the session `token` of this machine to the one of `device`.
     Answers whether it went. */
-export async function moveTo(token: string, device: string, choices?: MoveChoices): Promise<boolean> {
+export async function moveTo(token: string, device: string): Promise<boolean> {
   const row = rowHere(token);
   const machine = relay.machines.find((one) => one.device === device);
   if (row === undefined || moving(token)) return false;
   const name = continuing.to[token]?.device === device ? continuing.to[token].name : nameOf(machine?.name ?? null);
   continuing.to[token] = { device, name };
-  const accepted = new Set(choices?.accepted);
-  let account = choices?.account ?? null;
+  const accepted = new Set<string>();
+  let account: string | null = null;
   const other = (_harness: string, missing: string) =>
     missing.toLowerCase() === OWN_LABEL.toLowerCase() ? null : OWN_LABEL;
   const ways = (checks: ContinueChecks["lines"], stage: "sends" | "held") =>
     questionOf(checks, asListed(row), accepted, stage, other, name);
   // A session at rest here stays at rest when it does not go.
-  let folder = choices?.folder;
-  let cloned = choices?.cloned;
+  let folder: string | undefined;
+  let cloned: string | undefined;
   let notes: boolean | undefined;
   const withClone = (text: string) => cloned ? `${text} The project was cloned to ${cloned} on ${name}.` : text;
   for (let rounds = 1; ; rounds++) {
@@ -569,8 +568,7 @@ export async function moveTo(token: string, device: string, choices?: MoveChoice
         delete continuing.to[token];
         return false;
       }
-      const answer = await ask(token, { ...explained, text: withClone(explained.text) },
-        { account, accepted: [...accepted], folder, cloned });
+      const answer = await ask(token, { ...explained, text: withClone(explained.text) });
       if (answer === "cancel") {
         delete continuing.moves[token];
         delete continuing.to[token];

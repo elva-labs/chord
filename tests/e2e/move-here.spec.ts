@@ -141,8 +141,9 @@ const setOverview = (page: Page) =>
 
 async function setup(
   page: Page,
-  { state = "online", one = tide, held = heldSession, fake = {}, missing = false }: {
+  { state = "online", one = tide, held = heldSession, fake = {}, missing = false, notesOn = true }: {
     missing?: boolean;
+    notesOn?: boolean;
     state?: Standing;
     one?: Record<string, unknown>;
     held?: SessionHereRow | null;
@@ -154,7 +155,7 @@ async function setup(
     keepIntegrated: true,
     keepWorkspace: true,
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
-    settings: { integrated: ["claude-code"] },
+    settings: { integrated: ["claude-code"], notesOn },
   });
   await page.addInitScript(({ relay, held, fake }) => {
     localStorage.setItem("fake.relay", JSON.stringify(relay));
@@ -376,6 +377,15 @@ test("a session that moved here as the window reloaded has its row", async ({ pa
   const row = page.getByTestId("session-row").filter({ hasText: tide.title });
   await expect(row).toHaveCount(1);
   await expect(rowOf(page)).toHaveCount(0);
+});
+
+test("notes off before the first start resumes a pending arrival whole", async ({ page }) => {
+  await setup(page, { notesOn: false, fake: {
+    __movedHere: [{ ...movedHere, continued: { ...continued, switchFromNotes: true } }],
+  } });
+  await page.getByTestId("session-row").filter({ hasText: tide.title }).click();
+  await expect(page.getByTestId("moved-here").filter({ visible: true })).toContainText("Whole conversation resumed");
+  await expect(composer(page)).toBeEditable();
 });
 
 test("an open session of another machine closes here or stops there, and does neither while it moves", async ({ page }) => {

@@ -1521,10 +1521,10 @@ impl Inner {
             self.settle_unsure(token, None);
             return Err("Only letting it go is offered for it".into());
         }
-        let (Some(placed), true) = (unsure.placed.clone(), unsure.whole()) else {
+        if !unsure.whole() {
             self.settle_unsure(token, None);
             return Err("Its undo stopped partway: undo it again".into());
-        };
+        }
         if let Some(outcome) = self.prove(token, &mut unsure, true)? {
             return Ok(outcome);
         }
@@ -1554,7 +1554,7 @@ impl Inner {
             Ok(Claim::Claimed) => {
                 let kept = self
                     .keep_transfer(&unsure.continued)
-                    .and_then(|()| self.claimed(token, &unsure, &placed));
+                    .and_then(|()| self.arrive(token, &unsure));
                 if let Err(reason) = kept {
                     let outcome = unsure.outcome(reason);
                     self.settle_unsure(token, Some(unsure));
@@ -2020,22 +2020,17 @@ impl Inner {
     /// Finishes a move the account has here now. An error says why the move
     /// is not kept yet: its record stays then, and [`Inner::arrive`] is
     /// tried again.
-    fn claimed(
-        &self,
-        token: &str,
-        unsure: &Unsure,
-        (harness, placed): &(String, Placed),
-    ) -> Result<(), String> {
+    fn arrive(&self, token: &str, unsure: &Unsure) -> Result<(), String> {
+        // A transfer can already be taken in when saving the login fails.
+        // Every retry binds the placed copy before making its row available.
+        let harness = &unsure.continued.harness;
+        let placed = &unsure.continued.placed;
         let account = unsure.continued.harness_account.as_deref();
         let registry = self.settings.registry();
-        let directory = account.and_then(|_| {
-            let agent = registry.adapter_for(harness)?;
-            if agent.describe().moves_home() {
-                unsure.account_dir.parent()?.to_str()
-            } else {
-                unsure.account_dir.to_str()
-            }
-        });
+        let settings = self.settings.load().settings;
+        let directory = account
+            .and_then(|name| settings.accounts.list.get(name))
+            .and_then(|account| account.directories.of(harness));
         let login =
             crate::account_logins::resolve_at(&registry, &self.home, harness, directory, account)?;
         crate::session_store::SessionStore::new(&self.home, self.sink.clone()).arrival_login(
@@ -2047,7 +2042,7 @@ impl Inner {
         if let Some(runner) = self.slot().runner.as_ref() {
             runner.wake();
         }
-        let arrived = self.arrive(token, unsure);
+        let arrived = self.record_arrival(token, unsure);
         if arrived.is_err() && unsure.continued.transfer.is_none() {
             // The window that made this move hears how it ended, and gives
             // the session its row. A receipt left behind is only ever read
@@ -2060,7 +2055,7 @@ impl Inner {
 
     /// Lists the session `token` among those that moved here, which is what
     /// gives it a row where no window made the move.
-    fn arrive(&self, token: &str, unsure: &Unsure) -> Result<(), String> {
+    fn record_arrival(&self, token: &str, unsure: &Unsure) -> Result<(), String> {
         // Messages that came along are sent as the session starts, and what
         // was said here is not moved back.
         let queued = unsure
@@ -3254,13 +3249,10 @@ impl Run<'_> {
         }
         let claim = self.claim(carrying.home, &continued);
         if let Ok(Claim::Claimed) = claim {
-            let kept = self.inner.keep_transfer(&continued).and_then(|()| {
-                self.inner.claimed(
-                    &self.token,
-                    &pending,
-                    &(continued.harness.clone(), placed.clone()),
-                )
-            });
+            let kept = self
+                .inner
+                .keep_transfer(&continued)
+                .and_then(|()| self.inner.arrive(&self.token, &pending));
             if let Err(reason) = kept {
                 return Err(Stop::Unsure(reason, carrying.home, Box::new(continued)));
             }

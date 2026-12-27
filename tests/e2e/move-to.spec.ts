@@ -409,6 +409,8 @@ for (const look of ["modern", "terminal"]) {
     await set(page, { ...warning, __takenIn: { state: "ended", outcome: {
       outcome: "failed", step: "files", reason: "Disk full", left: null,
     } } });
+    await expect(page.getByTestId("move-dismiss")).toBeVisible();
+    await page.getByTestId("move-again").click();
     await expect(page.getByTestId("move-go")).toHaveText("Move anyway");
     await shoot(page, `signed-out-${look}`);
     await page.getByTestId("move-go").click();

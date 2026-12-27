@@ -155,9 +155,10 @@ it back until your first message there. See [moving a session to another
 machine](reference/sessions.md#moving-a-session-to-another-machine).
 
 In either direction, Chord asks about a missing account before cloning
-when it can check the account in advance. The question and the arrival
-line say whether the whole conversation comes along or the session goes
-on from its notes. The earlier messages stay readable either way.
+when it can check the account in advance. When known, the question and
+arrival line say whether the whole conversation comes along or the
+session goes on from its notes. The earlier messages stay readable either
+way. After a restart, Try again checks a stopped move afresh.
 
 Both desktops must be awake and reachable. Chord can clone the git
 project on the other computer when needed. The source [holds the

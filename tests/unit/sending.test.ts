@@ -216,7 +216,7 @@ describe("sending a session to another machine", () => {
     lines = [NO_ACCOUNT];
     void moveTo(token, "d2");
     await settled();
-    const question = JSON.stringify(move());
+    const question = move();
     const reload = async () => {
       stop();
       resetContinuing();
@@ -225,7 +225,11 @@ describe("sending a session to another machine", () => {
     };
     try {
       await reload();
-      expect(JSON.stringify(move())).toBe(question);
+      expect(move()).toMatchObject({ phase: "failed", again: true, text: expect.stringContaining("Work") });
+      expect(continuing.to[token].device).toBe("d2");
+      void moveTo(token, "d2");
+      await settled();
+      expect(move()).toEqual(question);
       lines = [];
       answers = [new Error("No room")];
       where = ["released"];

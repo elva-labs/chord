@@ -20,6 +20,7 @@
 import type { RunBriefing } from "$lib/coreTypes";
 import { SvelteSet } from "svelte/reactivity";
 import { choseDefault } from "$lib/sessionModels";
+import { switches } from "$lib/switches.svelte";
 import { known } from "$lib/accounts.svelte";
 import { loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { writeContinuation, onContinuationSnapshot } from "$lib/continuationStore";
@@ -446,6 +447,10 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
     return await takeUpStored(session, from, judged?.missing === true ? judged : nothing, always, true);
   }
   try {
+    if (session.switchFromNotes && !switches.notes) {
+      session.switchFromNotes = false;
+      session.arrivedWhole = true;
+    }
     const switched = session.switchFromNotes;
     const judged = await judge(session, from, always || switched === true);
     if (switched && (!judged.goesOn || !judged.briefing))

@@ -510,7 +510,10 @@
   let onWay = $derived(onItsWay(session.token));
 
   /** It moved here in this window, or can still be moved back. */
-  let arrived = $derived(hostOf(session.project) === null ? (continuing.arrived[session.token] ?? null) : null);
+  let arrived = $derived.by(() => {
+    const arrival = hostOf(session.project) === null ? continuing.arrived[session.token] : null;
+    return arrival && session.arrivedWhole ? { ...arrival, switchFromNotes: false } : arrival ?? null;
+  });
   /** It went there from here, and is open live. */
   let sent = $derived(hostOf(session.project) === null ? null : sentOf(session.token));
   // What was being written here while it waited to go is written on there.

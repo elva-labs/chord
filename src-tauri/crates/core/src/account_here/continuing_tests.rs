@@ -4200,6 +4200,76 @@ fn a_switch_of_login_counts_a_warm_conversation_as_cold_at_the_size_limit() {
 }
 
 #[test]
+fn arrival_retries_the_login_write_after_the_transfer_is_taken_in() {
+    for forget in [false, true] {
+        let two = Two::new("arrival-write");
+        let source = two.claimed_unheard();
+        let inner = two.here.inner();
+        let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+        let keys = [format!("{HARNESS}:resumed"), format!("token:{TOKEN}")];
+        let old = crate::account_logins::resolve_at(
+            &inner.settings.registry(),
+            &inner.home,
+            HARNESS,
+            Some("~/old"),
+            Some("Work"),
+        )
+        .unwrap();
+        store
+            .keep_logins(&keys.clone().map(|key| (key, old.clone())))
+            .unwrap();
+        // Block the staging write but leave the previous logins readable.
+        let blocked = store.path().with_extension("json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        let outcome = two.here.continue_claim(TOKEN).unwrap();
+        assert!(
+            matches!(outcome, ContinueOutcome::Unsure { .. }),
+            "{outcome:?}"
+        );
+        assert!(two.here.continue_waiting()[0].taken_in);
+        fs::remove_dir(&blocked).unwrap();
+        two.reread();
+        if forget {
+            two.here.continue_forget(TOKEN).unwrap();
+        } else {
+            assert!(matches!(
+                two.here.continue_claim(TOKEN).unwrap(),
+                ContinueOutcome::Continued(_)
+            ));
+        }
+        let saved = store.get().unwrap().data;
+        for key in keys {
+            let login = &saved.extra["sessionLogins"][&key];
+            assert_eq!(login["folder"], old.default_folder);
+            assert_eq!(login["directory"], json!(null));
+        }
+        two.only_here(&source);
+    }
+}
+
+#[test]
+fn arrival_keeps_the_agents_own_login_when_the_account_names_no_directory_for_it() {
+    let two = Two::new("arrival-own");
+    let inner = two.here.inner();
+    inner
+        .settings
+        .set(&json!({"accounts":{"list":{"Work":{"codex":"~/.other"}}}}))
+        .unwrap();
+    two.local_conversation();
+    two.publish_bound(true, None, Some("Work".into()));
+    let (outcome, _) = two.go(None);
+    assert!(
+        matches!(outcome, ContinueOutcome::Continued(_)),
+        "{outcome:?}"
+    );
+    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+    let saved = store.get().unwrap().data;
+    let login = &saved.extra["sessionLogins"][format!("token:{TOKEN}")];
+    assert_eq!(login["account"], "Work");
+    assert_eq!(login["directory"], json!(null));
+}
+
+#[test]
 fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
     let two = Two::new("chosen-account");
     let inner = two.here.inner();

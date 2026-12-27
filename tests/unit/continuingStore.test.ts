@@ -673,6 +673,25 @@ describe("moving it back", () => {
 });
 
 describe("a session that moved here while the window reloaded", () => {
+  it("a restored question yields to an arrival and a gone session loses its line", async () => {
+    const question = { phase: "asking", question: { text: "Use Default?", missing: null, tip: null } };
+    localStorage.setItem("chord.moveLines", JSON.stringify([
+      ["t1", question, { device: "d2", name: "Juniper" }],
+      ["gone", question, { device: "d2", name: "Juniper" }],
+    ]));
+    const stop = followContinuing();
+    try {
+      flushSync();
+      await vi.waitFor(() => expect(sessions.all.map(row => row.token)).toEqual(["t1"]));
+      expect(continuing.moves).toEqual({});
+      expect(continuing.to).toEqual({});
+      expect(JSON.parse(localStorage.getItem("chord.moveLines")!)).toEqual([]);
+    } finally {
+      stop();
+      localStorage.removeItem("chord.moveLines");
+    }
+  });
+
   it("gets its row when it brought messages, which its start sends, and is not offered to go back", async () => {
     fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, undo: false }]);
     await refreshArrived(true);

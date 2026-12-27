@@ -2522,8 +2522,10 @@ more, the first message there takes the notes into a fresh conversation.
 An agent that cannot resume across logins uses the notes at any size.
 With notes off, Chord asks the agent to resume the whole conversation.
 The earlier messages remain readable in the thread either way.
-The receiving machine keeps the decision across restarts. When it cannot
-read a required briefing, starting the session waits for a retry.
+The receiving machine keeps the decision across restarts. Turning notes
+off before the first start resumes the whole conversation and the arrival
+line says so. With notes on, Chord asks you to retry when it cannot read
+the briefing.
 
 A Codex conversation is read from the file Codex writes its thread to,
 which stands for its transcript here. Its rest is counted from the end of
@@ -3833,17 +3835,21 @@ why if it could not take the session.
 
 Before cloning the project, Chord asks the other machine about the agent,
 its version and the session's account, even when the session has not yet
-appeared there. The menu names a missing account or a login the machine
-can tell is signed out without asking for access to its keychain. You can
-still pick that machine. The line asks about the account before the clone
-starts. It offers another login there and says whether the conversation
+appeared there. The menu names a missing account. You can still pick that
+machine. The line asks about the account before the clone starts. It
+offers another login there and says whether the conversation
 will resume whole or [go on from its notes](#going-on-from-the-notes).
 When the source cannot read the size or the destination does not report
 its notes setting, the question says only that earlier messages stay
-readable. Move anyway lets you go past a sign-in warning.
-The arrival line says how the session resumed when the destination
+readable. The arrival line says how the session resumed when the destination
 reports it. An older Chord that cannot check an unlisted session checks for
 the agent first and may only find a missing account after cloning.
+
+Move to can warn that Codex appears signed out. The destination checks
+for a Codex configuration, a credentials file and the environment
+variables `OPENAI_API_KEY` and `CODEX_API_KEY`. It warns only when all
+four are absent. It leaves the keychain alone. Move anyway goes past
+the warning.
 
 A move this way is the same move as [one made from the other
 machine](#moving-a-session-here), and the line above the composer says how
@@ -3875,9 +3881,11 @@ when the move fails. Its row keeps its place and says when the move
 needs an answer or failed, even while another conversation is open.
 Select the row to answer, try again or dismiss the message. When a move
 stops after cloning, the line says why and where the clone remains.
-In both directions a question or failure stands across restarts until
-answered or dismissed. Opening the row lets you read and write while
-the question stands.
+Opening the row lets you read and write while a question stands.
+In both directions, a restart brings an unanswered question back as a
+stopped move. The line keeps the question and any clone location. Dismiss
+clears it. Try again checks the move afresh. An arrival or removal of the
+session clears the restored line.
 
 The row of a session that went stays in its place, with the machine's name
 as a tag and what the session is doing there. It is not listed under On
