@@ -1,4 +1,4 @@
-import { accountPhone, type FollowedMachine, type Phone } from "./phone";
+import { accountPhone, type FollowedMachine, type ListedSession, type Phone } from "./phone";
 
 export interface Option { value: string; name: string; unverified?: boolean }
 export interface Project extends Option { agents: Option[]; signedOut?: boolean }
@@ -80,6 +80,23 @@ export function repository(address: string): Repository | undefined {
   const remote = (short ? "github.com/" + address : address.replace(/^\w+:\/\//, "").replace(/^[^/]*@/, "").replace(/:([^0-9])/, "/$1"))
     .replace(/\/$/, "").replace(/\.git$/, "");
   return { name: remote.split("/").at(-1)!, remote, address };
+}
+
+export interface Suggestion extends Repository { computer: string; device: string }
+
+export function suggestions(here: Repository[], elsewhere: Suggestion[], sessions: ListedSession[]) {
+  const seen = new Set(here.map(repo => repo.remote));
+  const recent = new Map<string, number>();
+  for (const row of sessions) {
+    const key = row.machine + "\n" + row.projectName;
+    recent.set(key, Math.max(recent.get(key) ?? 0, row.lastTurn ?? row.started ?? 0));
+  }
+  const time = (repo: Suggestion) => recent.get(repo.device + "\n" + repo.name) ?? 0;
+  return [...elsewhere].sort((a, b) => time(b) - time(a)).filter(repo => {
+    if (seen.has(repo.remote)) return false;
+    seen.add(repo.remote);
+    return true;
+  });
 }
 
 /** A list can lose a machine's jobs when it goes to sleep. Keep the last

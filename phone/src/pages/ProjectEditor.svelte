@@ -8,14 +8,15 @@
   import { covered } from "../route.svelte";
   import { following, machineName } from "../sessions.svelte";
   import { phone, words, type FollowedMachine } from "../phone";
-  import { projectCall, ProjectError, repository, type Choices, type Creation, type Check, type Target, type Repository } from "../projects.svelte";
+  import { projectCall, ProjectError, repository, suggestions, type Suggestion, type Choices, type Creation, type Check, type Target, type Repository } from "../projects.svelte";
 
   let { form, edit = $bindable(), machines, reason, computer }: {
     form: NewSession; edit: Creation; machines: FollowedMachine[]; reason: string | null; computer: string;
   } = $props();
   const creation = $derived(form.creation);
   let choices = $state<Choices>();
-  let others = $state<(Repository & { computer: string })[]>([]);
+  let sources = $state.raw<Suggestion[]>([]);
+  const others = $derived(suggestions(choices?.repositories ?? [], sources, following.list?.sessions ?? []));
   let loadError = $state("");
   let reload = $state(0);
   let refresh = $state(0);
@@ -41,21 +42,25 @@
     if (reason) return;
     let live = true;
     const machine = form.machine;
-    const sources = untrack(() => machines.filter(m => edit.clone && m.device !== machine && m.phoneMakeProjects && !unavailable(m)));
+    const computers = untrack(() => machines.filter(m => edit.clone && m.device !== machine && m.phoneMakeProjects && !unavailable(m)));
     const ask = (device: string) => projectCall<Choices>(phone(), device, { op: "choices" });
     loadError = "";
-    void ask(machine).then(async data => {
+    void ask(machine).then(data => {
       if (!live) return;
       choices = data;
       if (!edit.path || (!edit.pending && !data.places.some(p => p.path === edit.path))) {
         edit.path = data.places[0]?.path ?? "";
       }
-      const seen = new Set(data.repositories.map(r => r.remote));
-      const lists = await Promise.all(sources.map(async m => {
-        const list = await ask(m.device).catch(() => undefined);
-        return (list?.repositories ?? []).map(repo => ({ ...repo, computer: machineName(m) }));
-      }));
-      if (live) others = lists.flat().filter(r => !seen.has(r.remote) && seen.add(r.remote));
+      sources = [];
+      for (const m of computers) {
+        void ask(m.device).then(list => {
+          if (live) sources = [...sources, ...list.repositories.map(repo => ({
+            ...repo, computer: machineName(m), device: m.device,
+          }))];
+        }).catch(() => {
+          // A computer that goes away cannot offer its repositories.
+        });
+      }
     }).catch(e => { if (live) loadError = words(e); });
     return () => live = false;
   });
@@ -99,7 +104,7 @@
   });
 
   function select(repo?: Repository) {
-    edit.repo = repo;
+    edit.repo = repo && { name: repo.name, address: repo.address, remote: repo.remote };
     edit.name = repo?.name ?? "";
   }
 

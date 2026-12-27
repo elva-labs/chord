@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { NewSession } from "../../src/newSession.svelte";
-import { repository, type Job } from "../../src/projects.svelte";
+import { repository, suggestions, type Job } from "../../src/projects.svelte";
 import { fakePhone } from "./fakePhone";
-import { machine, STUDIO } from "../lists";
+import { LAB, machine, session, STUDIO } from "../lists";
 
 const job: Job = {
   id: "job", name: "recipes", path: "/dev", project: "/dev/recipes", state: "cloning", url: "team/recipes",
@@ -55,4 +55,16 @@ test("display addresses omit the SSH user and reject logins and local paths", ()
   expect(repository("git@host.example:team/recipes.git")?.remote).toBe("host.example/team/recipes");
   expect(repository("https://user:pass@host.example/repo")).toBeUndefined();
   expect(repository("/dev/recipes")).toBeUndefined();
+});
+
+test("repository suggestions use the latest copy and omit remotes already here", () => {
+  const here = repository("team/website")!;
+  const one = { ...repository("team/recipes")!, device: LAB, computer: "Lab" };
+  const other = { ...one, device: STUDIO, computer: "Studio" };
+  const notes = { ...one, ...repository("team/notes")! };
+  expect(suggestions([here], [one, notes, { ...one, ...here }, other], [
+    session("a", "One", { machine: LAB, projectName: "recipes", lastTurn: 10 }),
+    session("b", "Two", { machine: LAB, projectName: "notes", lastTurn: 20 }),
+    session("c", "Three", { machine: STUDIO, projectName: "recipes", lastTurn: 30 }),
+  ])).toEqual([other, notes]);
 });
