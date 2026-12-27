@@ -31,6 +31,7 @@ pub struct Desktop {
 
 /// What the desktop hosts with while it lets itself be opened.
 struct Hosting {
+    core: Arc<crate::Core>,
     account: Id,
     /// What a hello is answered with of the account.
     status: Arc<Status>,
@@ -82,8 +83,10 @@ impl Hosts for Desktop {
         } = with;
         let status = Arc::new(Status::default());
         served.host_over_relay(&machine, Arc::clone(&status));
+        let core = served.core.clone();
         let link = Link::new(served, events.clone(), line_event, gone_event);
         self.hosting = Some(Hosting {
+            core,
             account,
             status,
             host: None,
@@ -94,6 +97,7 @@ impl Hosts for Desktop {
 
     fn stop(&mut self) {
         if let Some(mut hosting) = self.hosting.take() {
+            hosting.core.phone_host_closed();
             hosting.link.clear();
         }
     }
@@ -129,6 +133,7 @@ impl Hosts for Desktop {
         };
         // A new identity may reach the runner before the desktop closes the old host.
         if hosting.account != me.account {
+            hosting.core.phone_host_closed();
             hosting.link.clear();
             hosting.host = None;
             return Vec::new();
@@ -145,6 +150,7 @@ impl Hosts for Desktop {
             Host::new(copied(me), peers.clone(), RANGE, env!("CARGO_PKG_VERSION"))
                 .on_shared_connection()
         });
+        hosting.core.phone_peers(peers);
         host.set_aspks(me.aspks.clone());
         out.extend(host.set_peers(peers.clone(), withheld, now));
         out

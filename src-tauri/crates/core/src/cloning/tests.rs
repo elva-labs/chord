@@ -411,7 +411,7 @@ exit 255"#,
                 .decode(line.split_whitespace().nth(1).unwrap())
                 .unwrap(),
         ));
-        let trust = |fingerprint| {
+        let trust = |fingerprint, allowed| {
             m.trust(
                 "git@forge.test:team/demo",
                 ssh::Unknown {
@@ -419,11 +419,13 @@ exit 255"#,
                     port: 22,
                     fingerprint,
                 },
+                || allowed,
             )
         };
-        assert!(trust("wrong".into()).is_err());
+        assert!(trust("wrong".into(), true).is_err());
+        assert!(trust(format!("SHA256:{fp}"), false).is_err());
         assert_eq!(fs::read_to_string(&stored).unwrap(), "previous\n");
-        trust(format!("SHA256:{fp}")).unwrap();
+        trust(format!("SHA256:{fp}"), true).unwrap();
         assert!(fs::read_to_string(stored)
             .unwrap()
             .contains(&format!("alias {line}")));

@@ -1,6 +1,7 @@
 //! Repository work belongs to the machine that owns the checkout.
 pub(crate) mod address;
 mod check;
+pub(crate) use check::unreachable;
 mod jobs;
 mod projects;
 mod run;
@@ -209,10 +210,15 @@ pub(crate) fn with_sink(
                             port,
                             fingerprint,
                         },
+                        || phone.is_none_or(|owner| core.phone_allowed(owner)),
                     )?;
                     Value::Null
                 }
-                _ => return Err("Server key no longer matches the check".into()),
+                check::Check::Unreachable => return Err("unreachable".into()),
+                check::Check::ChangedKey { .. } | check::Check::UnknownKey { .. } => {
+                    return Err("Server key no longer matches the check".into())
+                }
+                _ => return Err("Server did not offer an unknown key".into()),
             }
         }
         Request::Target { path, name, url } => {
@@ -233,7 +239,7 @@ pub(crate) fn with_sink(
                 .map(RelativePath::new)
                 .transpose()
                 .map_err(|e| e.to_string())?;
-            core.clones.start(
+            core.clones.start_for(
                 machine()?,
                 sink,
                 jobs::Plan {
@@ -243,6 +249,7 @@ pub(crate) fn with_sink(
                     remote,
                     subpath,
                 },
+                phone.is_some(),
             )?
         }
         Request::Cancel { id } => core.clones.cancel(&id)?,

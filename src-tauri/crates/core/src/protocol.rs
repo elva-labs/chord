@@ -1877,7 +1877,9 @@ fn run(
             };
             let mut answer = json!({"rows":rows});
             if crate::caller::phone() {
-                answer["projectJobs"] = core.phone_jobs()?;
+                if let Ok(jobs) = core.phone_jobs() {
+                    answer["projectJobs"] = jobs;
+                }
             }
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),

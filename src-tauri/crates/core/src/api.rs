@@ -896,6 +896,7 @@ impl Core {
                 .collect();
             *self.integrated.projects.lock().expect("open projects") = roots;
         }
+        self.phone_adopted(&paths);
         self.plugins()?.set_projects(paths);
         Ok(())
     }
