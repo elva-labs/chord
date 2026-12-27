@@ -1625,7 +1625,7 @@
           {const outage = $derived(entry.reviewerOutage)}
           {#if !notice.dismissed(outage)}
             <div class="fallback" data-testid="reviewer-notice" data-find={entry.key}>
-              <span role="status"><strong>Auto is using rules only</strong><br />
+              <span role="status"><strong>Auto is asking you</strong><br />
                 No reviewer is available on {notice.machine}. Chord will ask about unfamiliar commands.</span>
               <button class="link" data-thread-item onclick={notice.settings}
                 data-testid="review-settings">Review settings</button>

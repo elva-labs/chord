@@ -7,7 +7,6 @@
     | "setup"
     | "harnesses"
     | "chordAccount"
-    | "accounts"
     | "machines"
     | "plugins"
     | "keys"
@@ -174,7 +173,6 @@
     { name: "agents", label: "Agents" },
     { name: "setup", label: "Setup" },
     { name: "harnesses", label: "Harnesses" },
-    { name: "accounts", label: "Harness accounts" },
     { name: "machines", label: "Your machines" },
     { name: "plugins", label: "Plugins" },
     { name: "keys", label: "Keys" },
@@ -213,6 +211,7 @@
     measureList();
     return () => watch.disconnect();
   });
+  let reviewSection = $state<HTMLElement>();
   let reviewerHost = $state(hostOf(settings.reviewerProject ?? ""));
   function reviewerMachine(host: string) {
     const name = machineName(host);
@@ -228,6 +227,7 @@
     if (settings.reviewerProject !== null) {
       remembered = "harnesses";
       settings.reviewerProject = null;
+      reviewSection?.scrollIntoView?.({ block: "nearest" });
     }
   });
   let tab = $state<Tab>(
@@ -237,7 +237,7 @@
         : settings.chordAccount
           ? "chordAccount"
           : settings.accounts
-            ? "accounts"
+            ? "harnesses"
             : settings.machines
               ? "machines"
               : settings.newAgent
@@ -262,7 +262,9 @@
   let agentsTab: AgentsTab | undefined = $state();
 
   /** The tab picked again goes back to its top: the Agents tab to its lists. */
+  let scroll: HTMLElement;
   function show(next: Tab) {
+    scroll.scrollTop = 0;
     if (next === tab && next === "agents") agentsTab?.home();
     if (next === "setup" && next !== tab) void checkSetup();
     tab = next;
@@ -318,11 +320,11 @@
       as they close. */
   onMount(() => forgetAnswered);
 
-  /** Opened on the Harness accounts tab, from a card that needs one. */
+  /** Opened on the Harnesses tab, from a card that needs one. */
   onMount(() => {
     if (!settings.accounts) return;
     settings.accounts = false;
-    remembered = "accounts";
+    remembered = "harnesses";
   });
 
   /** Machine toasts and session footers open Your machines. */
@@ -481,9 +483,6 @@
     workspace.open.filter((project) => accountOverrideOf(project.path) !== undefined).length,
   );
   let accountOverridesOpen = $state(false);
-  $effect(() => {
-    if (accountOverridden > 0) accountOverridesOpen = true;
-  });
 
   /** The harness told where its sessions compact, named over the rows
       that say where: the first that compacts at a figure it is given, or
@@ -645,7 +644,7 @@
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      if (tab === "accounts" && accountForm?.escape()) return;
+      if (tab === "harnesses" && accountForm?.escape()) return;
       closeSettings();
     }
   }
@@ -765,7 +764,7 @@
         </button>
       </div>
 
-      <div class="scroll" data-testid="settings-scroll">
+      <div class="scroll" data-testid="settings-scroll" bind:this={scroll}>
         <div class="col">
           {#if tab === "appearance"}
             <div class="s-grp">
@@ -1281,24 +1280,6 @@
             <ChordAccountTab />
           {:else if tab === "harnesses"}
             <section data-testid="settings-harnesses">
-              <div class="s-head">
-                <h3 class="s-title">Command review</h3>
-                <select class="s-sel machine" aria-label="Reviewer machine" data-testid="reviewer-machine"
-                  value={reviewerHost ?? ""} onchange={e => reviewerHost = e.currentTarget.value || null}>
-                  <option value="">{isMac() ? "This Mac" : "This machine"}</option>
-                  {#each reviewerMachines as host (host)}
-                    <option value={host}>Remote / {reviewerMachine(host)}</option>
-                  {/each}
-                </select>
-              </div>
-              {#key reviewerHost}
-                <ReviewerSettings project={reviewerHost ? reviewerHost + "/" : ""} />
-              {/key}
-            </section>
-          {:else if tab === "machines"}
-            <RemoteMachinesTab />
-          {:else if tab === "accounts"}
-            <section data-testid="settings-accounts">
               <HarnessAccounts bind:this={accountForm} bind:formOpen={accountFormOpen} changed={() => void reapply(hookedProjects())} />
               {#if !accountFormOpen}
               <div class="s-grp">
@@ -1388,8 +1369,28 @@
                   {/if}
                 </div>
               </div>
+              <div class="s-grp" bind:this={reviewSection} data-testid="command-review">
+                <div class="s-head">
+                  <h3 class="s-title">Command review</h3>
+                  {#if reviewerMachines.length}
+                    <select class="s-sel machine" aria-label="Reviewer machine" data-testid="reviewer-machine"
+                      value={reviewerHost ?? ""} onchange={e => reviewerHost = e.currentTarget.value || null}>
+                      <option value="">{isMac() ? "This Mac" : "This machine"}</option>
+                      {#each reviewerMachines as host (host)}
+                        <option value={host}>Remote / {reviewerMachine(host)}</option>
+                      {/each}
+                    </select>
+                  {/if}
+                </div>
+                <p class="s-lede">For harnesses you added, such as OpenCode, in Auto. Chord’s rules settle most commands, and known risks always come to you. Claude Code and Codex handle their own reviews. Antigravity CLI uses its own permissions.</p>
+                {#key reviewerHost}
+                  <ReviewerSettings project={reviewerHost ? reviewerHost + "/" : ""} />
+                {/key}
+              </div>
               {/if}
             </section>
+          {:else if tab === "machines"}
+            <RemoteMachinesTab />
           {:else if tab === "plugins"}
             <p class="s-lede">Plugins run with your privileges. Turn on only ones you trust.</p>
             {#if plugins.error}

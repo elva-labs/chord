@@ -4,11 +4,11 @@ Settings open from the native menu, or with <kbd>Cmd</kbd><kbd>,</kbd>
 (<kbd>Ctrl</kbd> on Windows and Linux), over the window. A choice applies
 at once.
 
-The settings are in eight tabs down the left. Appearance carries the
-appearance, theme, compact mode, word wrap, font, colour, background and custom styles sections; sessions,
-agents, setup, accounts, plugins, keys and notifications each carry
-the section of that name, sessions carries live updates too, and agents
-carries the teams. Opening the settings again lands on the tab last used, for as long as
+The tabs down the left include Appearance, Sessions, Agents, Setup,
+Harnesses, Your machines, Plugins, Keys and Notifications. Sessions
+includes live updates and Agents includes teams. Harnesses holds
+[Accounts](#accounts), [Which account](#which-account) and
+[Command review](#command-review). Opening the settings again lands on the tab last used, for as long as
 the window is open. The dialog follows the look the panes are drawn in. It
 has one size for every tab, so nothing moves when the tab changes.
 
@@ -581,7 +581,7 @@ the handoff, the reset wait and the gate's record.
 Under them, the agents the user installed for the harnesses in the active
 project are listed under where each was found. From Claude Code reads the
 Markdown files in the `agents` folder of the configuration directory of
-the project's [account](#harness-accounts), and From this project those in the
+the project's [account](#accounts), and From this project those in the
 project's `.claude/agents`: a file's frontmatter gives the name, the
 description and the model, and its body how it works; one whose `tools`
 name only tools that read, Read, Grep, Glob, LS, NotebookRead, WebFetch,
@@ -995,13 +995,15 @@ A phone can open this machine only while it lets the account's other machines op
 
 A phone can be removed as a machine can. Removing a machine lists the phones it added, and those added by a machine no longer on the account, each with a box to remove it too; a phone not ticked stays. A phone runs no sessions of its own, so it is not among the machines to open.
 
-## Harness accounts
+## Harnesses
+
+### Accounts
 
 An account chooses a login for each harness. A login holds the harness’s credentials, configuration and conversation history. Accounts can share one harness’s login while using different logins for another. Sharing copies the directory value at the time it is chosen. Editing or removing either account leaves the other account’s directory unchanged.
 
 Default uses the harness’s own directory, including an absolute directory set in its launch environment. Every setup has Default, and no saved account can take that name. A saved account uses at least one login that is not Default’s.
 
-Harness accounts lists Default first and shows the login each harness uses. Edit opens a saved account in the same form as Add account. Each supported harness starts on Use Default’s login when adding an account. The selector offers each distinct login once, names the accounts using it, and offers Separate login. Only Separate login suggests a directory; editing that directory keeps the text while the name changes. Save stays disabled until at least one nondefault login is chosen, with the reason shown in the form. Cancel and Escape ask before discarding changed fields.
+The Accounts section lists Default first and shows the login each harness uses. Edit opens a saved account in the same form as Add account. Each supported harness starts on Use Default’s login when adding an account. The selector offers each distinct login once, names the accounts using it, and offers Separate login. Only Separate login suggests a directory; editing that directory keeps the text while the name changes. Save stays disabled until at least one nondefault login is chosen, with the reason shown in the form. Cancel and Escape ask before discarding changed fields.
 
 Saving a new directory affects new sessions. Running and past sessions keep their launch-directory choice and original account name for context. Default keeps no directory override; a named directory keeps its spelling. Resume uses that choice after an edit, rename or removal. Canonical folders identify equal logins without changing the directory passed to the harness. A folder recorded as existing and later missing stops resume with a useful error. A conversation without a saved login takes its account’s current choice on its first read; a missing directory on that first read keeps its previous resume behavior. Before an account changes, Chord captures the logins of older known conversations in one write. Conversations with no remaining transcript are left out because there is nothing to resume. An unreadable session store refuses the change.
 
@@ -1057,9 +1059,10 @@ account a project is on, since no run has shown where a second login goes
 there. It takes no directory in an account, and the tab says so under the
 list.
 
-Under the list, Which account is chosen the way live updates are: one
-account for every project, and a fold of project overrides where a project
-can name an account of its own, or Default, whatever the rest. A new
+### Which account
+
+Choose one account for every project. Expand By project to give a project
+an account of its own, including Default. A new
 session runs under its project's account, unless another is picked for it;
 in a project that names none, the account last picked there is the one a
 new session starts under, as [sessions](sessions.md#accounts) describes. Under an
@@ -1103,9 +1106,9 @@ Beta.27 reads these accounts and their global choice. It preserves `own` when it
 
 Harness-account directory choices sync as one approval-gated change. The receiving machine applies them only after approval. Paths are interpreted on that machine; `~` names its home. Credentials, configuration and conversations are not copied with those choices. Project overrides and the global account choice stay on the machine. An older or unreachable remote machine uses the account directory without saved-login support, and does not hold up another machine’s history or account edits. An unreadable session store allows a start under the supplied directory but prevents account edits on that machine.
 
-## Permission reviewers
+### Command review
 
-A permission reviewer is a model that is asked whether an action an agent wants to take may go ahead. Besides the models of a signed-in harness, it can be a model behind an HTTP endpoint, on this machine or elsewhere, or a program of your own, called a bridge. Open Harnesses in Settings and select this machine or the machine of an open remote project. The list comes from that machine. Refresh reads it again after you sign in or reconnect.
+A permission reviewer is a model that is asked whether an action an agent wants to take may go ahead. Besides the models of a signed-in harness, it can be a model behind an HTTP endpoint, on this machine or elsewhere, or a program of your own, called a bridge. In Settings, open Harnesses and go to Command review, below Accounts and Which account. It applies to [added harnesses in Auto](../integrated.md#the-reviewer-in-auto). The machine menu appears when an open remote project gives you a choice. Each machine supplies its own list. Expand Your own endpoints and bridges to manage services.
 
 Under Endpoints and bridges, choose Add and enter a name and kind. Give an endpoint its address and optional key, or a bridge its program, arguments and optional model argument. Enter one argument or model id per line. Edit lets you replace a saved key or remove it. The key never appears again.
 
@@ -1139,16 +1142,11 @@ The endpoints and bridges are entries of `reviewerServices` in `settings.json`, 
 
 They belong to the machine and do not sync through the Chord account. A session on another machine is reviewed by that machine's own reviewers, and the same commands change them there.
 
-### Choosing a reviewer
+#### Choosing a reviewer
 
-Auto reviewer lists models by route and account. Choose Enter a route and model
-to use an exact id missing from a list. While you browse the list, Settings shows the saved choice
-and marks the new choice as unsaved. Confirm with Use rules only, Use Automatic or Use this model.
-For a model, check the account, address or program before confirming.
-The status below the picker shows who reviews commands now, including why
-a reviewer is unavailable or paused.
+When the rules can’t tell lists models by route and account. Other model lets you enter a model ID by hand. Ask me saves immediately. For a model, check the account, address or program and confirm with Use this model. Use Automatic confirms the local preference and any enabled hosted accounts. The line under the menu label explains who receives a command or why Chord asks you.
 
-Rules only is the default. Chord asks you about commands the rules cannot
+Ask me is the default. Chord asks you about commands the rules cannot
 settle. Automatic chooses among exact models recommended on their particular
 routes. Chord matches local Ollama models by service kind, model id and
 digest. Rebuilding a model under the same tag invalidates that match.
@@ -1183,9 +1181,9 @@ binds each permission to the route, account and a digest identifying the
 login. Removing an account or changing the login removes its permission.
 When Chord cannot check who is signed in, the switch stays on and the
 account shows why it is not in use. You can still move it or turn it off
-even when its route is missing. Refresh checks the login again.
-While Chord checks the list of reviewers, Settings shows “Checking reviewers…”
-and waits for the list before offering a choice.
+even when its route is missing. Check again retries a failed or uncertain check.
+
+When you open Harnesses, Chord shows the last known choice and models for that machine while it checks again. This list survives a restart. It contains no credentials or login identities. You can browse it while waiting. Chord checks the current destination and permissions before saving. A failed check leaves the last list visible with status Unknown.
 When the permissions have changed elsewhere, Chord shows the current list
 and waits for you to choose again.
 When Chord cannot confirm a change, the switches say Unknown until a
@@ -1197,8 +1195,8 @@ reviewer and leaves the list of hosted permissions alone. A pin takes
 precedence over Automatic. Automatic sets `reviewerAutomatic` to true and
 `reviewer` to null. A version that knows only pins uses rules alone.
 When it rewrites the settings without a pin, the missing `reviewer`
-keeps the choice at Rules only. An unreadable pin also means Rules only.
-Deleting `settings.json` while a window is open resets Automatic to Rules only
+keeps the choice at Ask me. An unreadable pin also means Ask me.
+Deleting `settings.json` while a window is open resets Automatic to Ask me
 when the window restores the settings.
 
 A pin in `reviewer` names a `route`, an `account` and an exact `model`.
@@ -1213,7 +1211,7 @@ bridge. Changing these or removing the entry leaves the pin in place
 and stops reviews until you choose again. Changing the display name or
 the list of models leaves the binding intact.
 
-### Endpoints
+#### Endpoints
 
 `ollama` is a server with Ollama's own API, and its `url` is the server's address. `openai` is a server with OpenAI's chat completions, and its `url` is the address up to `/chat/completions`, usually ending in `/v1`. The address holds no login, query or fragment.
 
@@ -1229,11 +1227,11 @@ Chord asks Ollama to turn off thinking for reviews so the model has time to answ
 
 An answer to a part of the question could allow what the model never saw, so a question that does not fit must be refused, not cut. Chord asks Ollama for a context of 8,192 tokens, which holds the longest question and its answer, and tells it to refuse one that does not fit. Ollama does so from version 0.12.6 on; an earlier one may cut it, so use a model with a context of at least 8,192 tokens there. An `openai` endpoint has no such setting: the server itself has to refuse a prompt longer than its context, and be started with room for 8,192 tokens. Do not use one that cuts or shifts the prompt. Where the server says how many tokens it read, and they are fewer than the question can have or leave no room in Ollama's context, the answer is `malformed`.
 
-### What counts as local
+#### What counts as local
 
 A model counts as local only where Chord has established that it runs on this machine: the endpoint is an `ollama` one on a loopback address, nothing but Ollama itself listens on that port, and Ollama does not say, in any entry it lists for the model, that it hands it on to a server elsewhere. A proxy on a loopback address is not enough. Every `openai` endpoint and every bridge counts as hosted, also where it is on this machine, since nothing tells where its models run.
 
-### A bridge
+#### A bridge
 
 A bridge is a program that takes a review to whatever Chord does not speak to. `program` is its absolute path. It is started with `args` as they are written, then `modelArg` where there is one, then the model, with no shell and nothing filled in, in an empty folder. It gets one JSON object on its standard input:
 
@@ -1261,7 +1259,7 @@ What it writes on its standard error is dropped. At the deadline, and when it en
 
 A bridge is not started from the folder of a project Chord knows, nor when an argument, `modelArg` or the model is the path of a file in one, and on Windows not through a batch file.
 
-### When a reviewer does not answer
+#### When a reviewer does not answer
 
 A review without an answer says which of these it was, and you are asked instead:
 

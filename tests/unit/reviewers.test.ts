@@ -61,7 +61,7 @@ it("reads the remote again even when key cleanup fails after a write", async () 
   expect(reviewerStatus).toHaveBeenCalledWith(remote);
 });
 
-it("a late outage read cannot relabel a machine after choosing Rules only", async () => {
+it("a late outage read cannot relabel a machine after choosing Ask me", async () => {
   let answer!: (result: ReviewerStatus) => void;
   const previous = new Promise<ReviewerStatus>(resolve => answer = resolve);
   const reviewerStatus = vi.fn().mockReturnValueOnce(previous).mockResolvedValue({ ...status, choice: { kind: "rules" } });
@@ -78,7 +78,7 @@ it("Automatic without recommendations has one explanation and no outage label", 
   const automatic = { ...status, choice: { kind: "automatic" as const } };
   window.__CHORD_CORE__ = { reviewerStatus: async () => automatic, reviewerServices: async () => [] } as unknown as Core;
   await new Reviewers("").refresh();
-  expect(current(automatic).detail).toBe("Chord asks about unresolved commands.");
+  expect(current(automatic).detail).toBe("Chord asks you. No model is used.");
   expect(reviewerOutages.has(null)).toBe(false);
 });
 
@@ -189,4 +189,66 @@ it("a pending re-entry keeps the outage and lets the next attach check again", a
   expect(reviewerOutages.get(null)).toEqual(outage.outage);
   await restoreOutage("/two");
   expect(reviewerOutages.has(null)).toBe(false);
+});
+
+it("restores only display data per machine, even across a new core connection", async () => {
+  const project = "chord://preview/";
+  const client = { reviewerStatus: async () => status, reviewerServices: async () => [] };
+  window.__CHORD_CORE__ = client as unknown as Core;
+  await new Reviewers(project).refresh();
+  const memory = new Reviewers(project);
+  expect(memory.preview?.pin?.model).toBe("manual");
+  expect(new Reviewers("chord://elsewhere/").preview).toBeUndefined();
+  window.__CHORD_CORE__ = { ...client } as unknown as Core;
+  const disk = new Reviewers(project);
+  expect(disk.preview).toEqual(memory.preview);
+  expect(JSON.stringify(disk.preview)).not.toMatch(/identity|login|version|binding|grant/);
+  expect(disk.status).toBeNull();
+  expect(disk.rows).toEqual([]);
+});
+
+it("refuses confirmation across a replaced login or a newly enabled hosted account", async () => {
+  const fresh = { ...status, hosted: [route.grant!], routes: [{ ...route, grant: { ...route.grant!, identity: "replacement" } }] };
+  window.__CHORD_CORE__ = { reviewerStatus: async () => fresh } as unknown as Core;
+  const page = new Reviewers("");
+  await expect(page.verify(status, status.choice)).rejects.toThrow("changed");
+  await expect(page.verify(status, { kind: "automatic" })).rejects.toThrow("changed");
+});
+
+it("names the recipient and quota without repeating the selected model", () => {
+  const account = { ...route, route: "codex", name: "Codex", account: "Work" };
+  const page = { ...status, routes: [account], choice: { kind: "pinned" as const, pin: modelPin(account, "small") } };
+  expect(current(page).detail).toBe("Codex · Work sees the command, its paths and your latest message, and its quota is used.");
+  expect(current({ ...page, routes: [{ ...account, failure: "signedOut" }] }).detail)
+    .toBe("Codex · Work is signed out, so Chord asks you.");
+  expect(current({ ...page, routes: [{ ...account, localModels: ["small"] }] }).detail)
+    .toContain("locally");
+});
+
+it("prefers another window’s preview and rejects duplicate route keys", async () => {
+  const project = "chord://shared-preview/";
+  const key = "chord.reviewers.v1:chord://shared-preview";
+  window.__CHORD_CORE__ = { reviewerStatus: async () => status, reviewerServices: async () => [] } as unknown as Core;
+  try {
+    await new Reviewers(project).refresh();
+    const saved = new Reviewers(project).preview!;
+    localStorage.setItem(key, JSON.stringify({ ...saved, kind: "rules", pin: null }));
+    expect(new Reviewers(project).preview?.kind).toBe("rules");
+    localStorage.setItem(key, JSON.stringify({ ...saved, routes: [...saved.routes, ...saved.routes] }));
+    expect(new Reviewers(project).preview?.routes).toHaveLength(1);
+    window.__CHORD_CORE__ = {} as Core;
+    expect(new Reviewers(project).preview).toBeUndefined();
+  } finally {
+    localStorage.removeItem(key);
+  }
+});
+
+it("settles Ask me with the cached catalogue after a successful write", async () => {
+  const reviewerStatus = vi.fn().mockResolvedValue({ ...status, choice: { kind: "rules" } });
+  window.__CHORD_CORE__ = { reviewerStatus } as unknown as Core;
+  const page = new Reviewers("");
+  await page.refresh(async () => {}, "rules");
+  expect(reviewerStatus).toHaveBeenCalledWith("", { cached: true });
+  expect(page.status?.choice.kind).toBe("rules");
+  expect(page.saving).toBe(false);
 });

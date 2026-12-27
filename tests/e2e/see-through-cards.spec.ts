@@ -240,7 +240,7 @@ const SETTINGS_TABS: Record<string, (page: Page) => Promise<void>> = {
   setup: async (page) => {
     await page.getByTestId("setup-check").hover();
   },
-  accounts: async (page) => {
+  harnesses: async (page) => {
     await page.getByTestId("account-add-open").click();
     await expect(page.getByTestId("account-form")).toBeVisible();
   },

@@ -160,7 +160,7 @@ describe("the Chord account tab in the settings", () => {
     render(Settings);
     const list = screen.getByTestId("settings-tab-list");
     expect(within(list).queryByText("Chord account")).toBeNull();
-    expect(within(list).getByText("Harness accounts")).toBeInTheDocument();
+    expect(within(list).getByText("Harnesses")).toBeInTheDocument();
     const foot = screen.getByTestId("settings-foot");
     expect(within(foot).getByTestId("settings-tab-chordAccount")).toHaveTextContent("Chord account");
   });

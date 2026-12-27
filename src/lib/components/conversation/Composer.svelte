@@ -2110,7 +2110,7 @@
       const label = activePolicy?.label ?? "Mode";
       const host = hostOf(row?.project ?? "");
       const fallback = activePolicy?.id === "auto" && reviewerOutages.has(host)
-        ? "Rules only · " + (host ? machineName(host) : isMac() ? "This Mac" : "This machine")
+        ? "Ask me · " + (host ? machineName(host) : isMac() ? "This Mac" : "This machine")
         : null;
       const text = [label, limit ?? fallback].filter(Boolean).join(" · ");
       list.push({ key: "mode", name: "Mode", value: label, text, label: `Mode: ${text}`,
