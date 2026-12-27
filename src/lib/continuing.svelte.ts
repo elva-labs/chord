@@ -665,8 +665,6 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
   for (const [token, one] of Object.entries(continuing.arrived)) if (!can.has(token)) one.undo = false;
   for (const one of list) {
     const { token, at, checkout, worktree, branch, kept, returning, undo } = one;
-    const line = continuing.moves[token];
-    if (line?.phase === "failed" && line.restored) dismissMove(token);
     if (stayed.get(token) === claimOf(one.continued) && !returning) continue;
     const queued = !undo && !returning;
     continuing.arrived[token] = { switchFromNotes: one.continued.switchFromNotes, machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
@@ -698,8 +696,8 @@ async function openArrived({ token, title, continued }: MovedHere): Promise<void
   const open = workspace.open.find((one) => samePath(one.path, continued.project))?.path;
   const project = open ?? (await openProject(continued.project, "background"));
   if (project === null || !wanted()) return;
-  // What an earlier move of it said is over.
-  delete continuing.moves[token];
+  // Only an arrival that still needs its row supersedes a stopped move.
+  dismissMove(token);
   resume(project, title, continued);
 }
 

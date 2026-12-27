@@ -222,7 +222,7 @@ impl AccountHere {
                 let (lines, dir) =
                     self.inner
                         .agent_checks(Some(id), account, asked.version.as_ref());
-                if let (Some(dir), Some(agent)) =
+                if let (Some((dir, _)), Some(agent)) =
                     (dir, self.inner.settings.registry().adapter_for(id))
                 {
                     signed_out = agent.signed_out_for_move(&dir, &crate::env::environment().vars);

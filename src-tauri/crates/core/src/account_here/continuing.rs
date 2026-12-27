@@ -625,6 +625,10 @@ impl super::AccountHere {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Unsure {
     account_dir: PathBuf,
+    /// As in settings, an empty directory means the agent's own login.
+    /// Older pending moves have no record of the launch directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    login_directory: Option<String>,
     #[serde(with = "id_text")]
     home: Id,
     /// What of the work is still laid; `None` once an undo took it all
@@ -882,7 +886,7 @@ struct Read {
     view: Option<OfferView>,
     project: Option<PathBuf>,
     plan: Option<Plan>,
-    account_dir: Option<PathBuf>,
+    placement: Option<(PathBuf, String)>,
 }
 
 fn line(check: Check, level: Level, text: impl Into<String>) -> CheckLine {
@@ -943,7 +947,7 @@ impl Inner {
         id: Option<&str>,
         account: Option<&str>,
         from: Option<&crate::carry::Version>,
-    ) -> (Vec<CheckLine>, Option<PathBuf>) {
+    ) -> (Vec<CheckLine>, Option<(PathBuf, String)>) {
         let registry = self.settings.registry();
         let Some((id, harness)) = id.and_then(|id| Some((id, registry.adapter_for(id)?))) else {
             return (
@@ -977,12 +981,8 @@ impl Inner {
             ));
         }
         let vars = &crate::env::environment().vars;
-        let dir = crate::account::harness_dir(
-            harness.describe(),
-            &self.home,
-            named.and_then(|a| a.directories.of(id)),
-            vars,
-        );
+        let directory = named.and_then(|a| a.directories.of(id));
+        let dir = crate::account::harness_dir(harness.describe(), &self.home, directory, vars);
         let ctx = CarryCtx {
             account_dir: &dir,
             state_dir: &crate::home::dir(&self.home),
@@ -1009,7 +1009,11 @@ impl Inner {
                 CanPlace::No(text) => lines.push(line(check, Level::Refuse, text)),
             }
         }
-        (lines, (account.is_none() || named.is_some()).then_some(dir))
+        (
+            lines,
+            (account.is_none() || named.is_some())
+                .then(|| (dir, directory.unwrap_or_default().to_owned())),
+        )
     }
 
     fn read_checks(
@@ -1040,11 +1044,12 @@ impl Inner {
         let there = machine
             .clone()
             .unwrap_or_else(|| "the other machine".into());
-        let (mut lines, account_dir) = self.agent_checks(
+        let (mut lines, placement) = self.agent_checks(
             carrying.harness.as_deref(),
             account_of(account, &carrying).as_deref(),
             carrying.version.as_ref(),
         );
+        let account_dir = placement.as_ref().map(|(dir, _)| dir);
         let registry = self.settings.registry();
         let harness = carrying
             .harness
@@ -1055,7 +1060,7 @@ impl Inner {
             if let Some((_, _, cost)) = slot
                 .costs
                 .get(token)
-                .filter(|(head, dir, _)| *head == stream.head && account_dir.as_ref() == Some(dir))
+                .filter(|(head, dir, _)| *head == stream.head && account_dir == Some(dir))
             {
                 lines.push(cost.clone());
             }
@@ -1245,7 +1250,7 @@ impl Inner {
             harness.and_then(|harness| harness.carry()),
             carrying.harness.as_deref(),
             carrying.conversation.as_ref(),
-            account_dir.as_ref(),
+            account_dir,
         ) {
             let ctx = CarryCtx {
                 account_dir: dir,
@@ -1364,7 +1369,7 @@ impl Inner {
             view: Some(view),
             project,
             plan,
-            account_dir,
+            placement,
         })
     }
 
@@ -1452,12 +1457,12 @@ impl Inner {
                     .collect(),
             });
         }
-        let (Some(carrying), Some(view), Some(project), Some(plan), Some(account_dir)) = (
+        let (Some(carrying), Some(view), Some(project), Some(plan), Some(placement)) = (
             read.carrying,
             read.view,
             read.project,
             read.plan,
-            read.account_dir,
+            read.placement,
         ) else {
             return Err("That session cannot be continued here".into());
         };
@@ -1481,6 +1486,7 @@ impl Inner {
                 return Err(CHANGED.into());
             }
         }
+        let (account_dir, login_directory) = placement;
         let run = Run {
             transfer: offer,
             transfer_found: choice.claim.is_none(),
@@ -1492,6 +1498,7 @@ impl Inner {
             laid: None,
             placed: None,
             account_dir,
+            login_directory,
             account: account_of(choice.account.as_deref(), &carrying),
             warnings: choice.warnings.clone(),
         };
@@ -2027,10 +2034,16 @@ impl Inner {
         let placed = &unsure.continued.placed;
         let account = unsure.continued.harness_account.as_deref();
         let registry = self.settings.registry();
-        let settings = self.settings.load().settings;
-        let directory = account
-            .and_then(|name| settings.accounts.list.get(name))
-            .and_then(|account| account.directories.of(harness));
+        let settings;
+        let directory = match unsure.login_directory.as_deref() {
+            Some(dir) => Some(dir),
+            None => {
+                settings = self.settings.load().settings;
+                account
+                    .and_then(|name| settings.accounts.list.get(name))
+                    .and_then(|account| account.directories.of(harness))
+            }
+        };
         let login =
             crate::account_logins::resolve_at(&registry, &self.home, harness, directory, account)?;
         crate::session_store::SessionStore::new(&self.home, self.sink.clone()).arrival_login(
@@ -2712,6 +2725,7 @@ struct Run<'a> {
     laid: Option<Laid>,
     placed: Option<(String, Placed)>,
     account_dir: PathBuf,
+    login_directory: String,
     /// The harness account it goes on under here; none for the agent's own.
     account: Option<String>,
     /// The ids of the warnings the user went on past.
@@ -2879,6 +2893,7 @@ impl Run<'_> {
                         .get(&self.token)
                         .is_some_and(|run| run.went_on),
                     account_dir: self.account_dir.clone(),
+                    login_directory: Some(self.login_directory.clone()),
                     home,
                     back_on: laid.was_on(),
                     laid: Some(laid),
@@ -3222,6 +3237,7 @@ impl Run<'_> {
         // information to reopen the exact placement and recover the queue.
         let pending = Unsure {
             account_dir: self.account_dir.clone(),
+            login_directory: Some(self.login_directory.clone()),
             home: carrying.home,
             back_on: laid.was_on(),
             laid: self.laid.clone(),

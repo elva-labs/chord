@@ -3071,6 +3071,7 @@ fn a_claim_whose_record_stayed_is_not_taken_in_twice() {
     let unsure = Unsure {
         went_on: false,
         account_dir: two._home._home.join("account"),
+        login_directory: None,
         home: two.a.this_device().unwrap(),
         laid: None,
         placed: None,
@@ -3281,6 +3282,10 @@ impl Two {
     /// Moves the session here with the answer to the claim lost, as in the
     /// lost reply phase above, and answers the source that held it.
     fn claimed_unheard(&self) -> AccountHere {
+        self.claimed_under(None)
+    }
+
+    fn claimed_under(&self, account: Option<String>) -> AccountHere {
         self.local_conversation();
         let source = self.source();
         let row = self.moving_row();
@@ -3290,6 +3295,7 @@ impl Two {
         self.engine().pull(T0 + 60_000).unwrap();
         let offer = self.engine().carrying(TOKEN).unwrap().unwrap().offer;
         let choice = ContinueChoice {
+            account,
             claim: Some(req.claim.clone()),
             ..self.choice()
         };
@@ -4196,6 +4202,36 @@ fn a_switch_of_login_counts_a_warm_conversation_as_cold_at_the_size_limit() {
         fs::write(folder.join(format!("{TOKEN}.jsonl")), format!("{turn}\n")).unwrap();
         assert_eq!(switched(true), size >= crate::going_on::LARGE);
         assert!(!switched(false));
+    }
+}
+
+#[test]
+fn arrival_uses_the_placement_directory_when_work_changes_before_confirmation() {
+    for accounts in [
+        json!({}),
+        json!({"Work":{"directories":{(HARNESS):"~/after"}}}),
+    ] {
+        let two = Two::new("arrival-directory");
+        let inner = two.here.inner();
+        inner
+            .settings
+            .set(&json!({"accounts":{"list":{"Work":{"directories":{(HARNESS):"~/before"}}}}}))
+            .unwrap();
+        let _source = two.claimed_under(Some("Work".into()));
+        inner
+            .settings
+            .set(&json!({"accounts":{"list":accounts}}))
+            .unwrap();
+        two.reread();
+        assert!(matches!(
+            two.here.continue_claim(TOKEN).unwrap(),
+            ContinueOutcome::Continued(_)
+        ));
+        let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+        let saved = store.get().unwrap().data;
+        for key in [format!("{HARNESS}:resumed"), format!("token:{TOKEN}")] {
+            assert_eq!(saved.extra["sessionLogins"][key]["directory"], "~/before");
+        }
     }
 }
 

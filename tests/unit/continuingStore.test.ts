@@ -748,6 +748,22 @@ describe("an arrival under a claim", () => {
     fake.accountMovedHere.mockResolvedValue([ARRIVED]);
   });
 
+  it("keeps a failed onward move after restarting with the original arrival", async () => {
+    listed({ ...ARRIVED, continued: { ...CONTINUED, transfer: { id: "c1", queue: [] } as never } });
+    const failed = { phase: "failed", text: "The third machine is offline.", again: true, tip: null };
+    const to = { device: "d3", name: "Third" };
+    localStorage.setItem("chord.arrivals", JSON.stringify({ t1: "c1" }));
+    localStorage.setItem("chord.moveLines", JSON.stringify([["t1", failed, to]]));
+    restarts();
+    keepTokenFor("abc", "t1", PROJECT);
+    create(PROJECT, "abc", "claude-code", null, null, null, null, null, "integrated");
+    stop = followContinuing();
+    flushSync();
+    await vi.waitFor(() => expect(continuing.arrived.t1?.undo).toBe(true));
+    expect(continuing.moves.t1).toMatchObject(failed);
+    expect(continuing.to.t1).toEqual(to);
+  });
+
   it("gets its row at the next start when it was cut off before the row was on record", async () => {
     listed(arrival("t1", "c1"));
     await refreshArrived(true);
