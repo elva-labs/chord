@@ -426,6 +426,7 @@ pub struct UsageTranscript<'a> {
 /// was held at then, where it was.
 #[derive(Debug, Clone)]
 struct Undo {
+    briefing: Option<crate::briefings::Briefing>,
     session: String,
     at: Option<String>,
 }
@@ -2790,6 +2791,7 @@ impl Core {
     #[allow(clippy::too_many_arguments)]
     pub fn integrated_start(
         &self,
+        briefing: Option<crate::briefings::Briefing>,
         agent: &str,
         project: &Path,
         cwd: Option<&Path>,
@@ -2892,7 +2894,7 @@ impl Core {
         let explicit = policy.filter(|choice| {
             run.session.is_none() && run.starter.is_none() && choice.selected.is_some()
         });
-        let started = self.start_run(run, at)?;
+        let started = self.start_briefed(run, at, briefing, false)?;
         self.hand_over_left(&started.id);
         if let Some(selected) = explicit.and_then(|choice| {
             let started_run = self.run(&started.id).ok()?;
@@ -3328,8 +3330,18 @@ impl Core {
     /// started for as long as it runs.
     fn start_run(
         &self,
+        run: Run,
+        at: Option<String>,
+    ) -> Result<crate::integrated::Started, String> {
+        self.start_briefed(run, at, None, false)
+    }
+
+    fn start_briefed(
+        &self,
         mut run: Run,
         at: Option<String>,
+        briefing: Option<crate::briefings::Briefing>,
+        restarting: bool,
     ) -> Result<crate::integrated::Started, String> {
         let _gate = self.move_gate.read().map_err(|e| e.to_string())?;
         self.check_move(run.token.as_deref(), run.session.as_deref())?;
@@ -3413,6 +3425,35 @@ impl Core {
         let instructions = instructions.filter(|text| !text.trim().is_empty());
         let orchestrator = instructions.is_some();
         self.hooks_for(agent, project, cwd, config_dir);
+        // An older window can send the briefing without updating the
+        // core's record. Only the conversation itself can confirm that.
+        let mut briefing = if let (Some(home), Some(token), Some(id), None) =
+            (&self.home, token, run.session.as_deref(), &run.fork)
+        {
+            let stored = crate::briefings::load(home, token, id);
+            // Only rewind and undo supply the state at a particular point.
+            // A normal resume can also name an entry held by a prior rewind.
+            if restarting {
+                briefing.or(stored)
+            } else {
+                stored.or(briefing)
+            }
+        } else {
+            briefing
+        };
+        if let (Some(state), Some(id)) = (briefing.as_mut(), run.session.as_deref()) {
+            if state.message.is_none() && at.is_none() {
+                if let Some((records, ctx)) = self.records(&registry, agent, config_dir) {
+                    if let Ok(history) = records.history(&ctx, project, cwd, id) {
+                        // An empty id marks a receipt before the readable
+                        // history. No message can claim that id on retry.
+                        state.message = state
+                            .carrier(&history)
+                            .or_else(|| history.cut.then(String::new));
+                    }
+                }
+            }
+        }
         let project = cwd.unwrap_or(project);
         // A fork starts a new conversation, under the id `run` names where
         // it names one.
@@ -3630,6 +3671,8 @@ impl Core {
             protocol,
             &launch,
             review_account,
+            adapter.describe().caps.commands,
+            briefing,
             Box::new(move |started| {
                 if let (Some(host), Some(token)) = (&notifications, &named) {
                     host.start(
@@ -5098,9 +5141,21 @@ impl Core {
             conversation,
             files.is_some(),
         )?;
+        let original = crate::integrated::run_briefing(&self.integrated, id)?;
         let restart = |again: &crate::integrated::Again| self.again(&run, again, held.as_deref());
-        let went =
-            crate::integrated::rewind(&self.integrated, id, message, back.clone(), files, &restart);
+        let went = crate::integrated::rewind_with_history(
+            &self.integrated,
+            id,
+            message,
+            back.clone(),
+            files,
+            &restart,
+            || {
+                records
+                    .history(&ctx, &run.project, run.cwd.as_deref(), &session)
+                    .ok()
+            },
+        );
         // After the session told of going back, on which a window cuts all
         // it has after the point.
         self.hand_over_left_going_back(&run);
@@ -5116,7 +5171,11 @@ impl Core {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .get_mut(started)
             {
-                started.undo = Some(Undo { session, at: held });
+                started.undo = Some(Undo {
+                    session,
+                    at: held,
+                    briefing: original,
+                });
             }
         }
         Ok(went)
@@ -5133,8 +5192,11 @@ impl Core {
             .undo
             .clone()
             .ok_or("there is no going back to undo in this session")?;
-        let restart =
-            |again: &crate::integrated::Again| self.again(&run, again, undo.at.as_deref());
+        let restart = |again: &crate::integrated::Again| {
+            let mut again = again.clone();
+            again.briefing.clone_from(&undo.briefing);
+            self.again(&run, &again, undo.at.as_deref())
+        };
         let went = crate::integrated::undo(&self.integrated, id, &undo.session, &restart);
         self.hand_over_left_going_back(&run);
         went
@@ -5164,7 +5226,7 @@ impl Core {
             team: None,
             ..run.clone()
         };
-        self.start_run(next, at)
+        self.start_briefed(next, at, again.briefing.clone(), true)
     }
 
     /// The entry a run started again goes on from: the one `again` names,
@@ -5789,6 +5851,7 @@ impl Core {
             .and_then(|dirs| dirs.of(&row.harness))
             .map(str::to_string);
         let started = self.integrated_start(
+            None,
             &row.harness,
             Path::new(&row.project),
             row.cwd.as_deref().map(Path::new),
@@ -8875,6 +8938,7 @@ pub(crate) mod tests {
         let account = home.join("codex-account");
         let refused = core
             .integrated_start(
+                None,
                 "codex",
                 &chats,
                 None,
@@ -9024,6 +9088,7 @@ pub(crate) mod tests {
 
         let told = |compaction| {
             serde_json::to_value(crate::integrated::Started {
+                briefing: None,
                 id: "int-1".into(),
                 session_id: Some("s-1".into()),
                 compaction,
@@ -9808,6 +9873,7 @@ pub(crate) mod tests {
             );
             let refused = core
                 .integrated_start(
+                    None,
                     "codex",
                     &folder,
                     None,
@@ -9910,6 +9976,7 @@ pub(crate) mod tests {
             agent_settings: Default::default(),
         };
         let again = |session: Option<&str>, at: Option<&str>| Again {
+            briefing: None,
             session: session.map(str::to_string),
             at: at.map(str::to_string),
             settings: Settings::default(),
@@ -10640,6 +10707,7 @@ pub(crate) mod tests {
         let home = Scratch::new("api-integrated-workflow");
         for agent in ["claude-code", "codex"] {
             let started = core_at(&home).integrated_start(
+                None,
                 agent,
                 &home,
                 None,
@@ -10696,6 +10764,7 @@ pub(crate) mod tests {
                         team: Option<&str>,
                         joining: Option<crate::run::Joining>| {
             core.integrated_start(
+                None,
                 "antigravity",
                 &folder,
                 None,
@@ -11846,6 +11915,7 @@ pub(crate) mod tests {
         .unwrap();
         let fork = |message: Option<&str>| {
             core.integrated_start(
+                None,
                 "fixed",
                 Path::new("/p/a"),
                 None,
@@ -12419,6 +12489,7 @@ pub(crate) mod tests {
         fork: Option<Forking>,
     ) -> Result<crate::integrated::Started, String> {
         core.integrated_start(
+            None,
             "reforking",
             project,
             None,
@@ -13221,6 +13292,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&project).unwrap();
         let start = |fork: Option<Forking>| {
             core.integrated_start(
+                None,
                 "forking",
                 &project,
                 None,
@@ -13555,6 +13627,7 @@ pub(crate) mod tests {
                 }
             });
             let started = core.integrated_start(
+                None,
                 agent,
                 &project,
                 None,
@@ -14260,6 +14333,7 @@ pub(crate) mod tests {
         let core = core_at_with_registry(&home, registry);
         for agent in ["kept", "moved"] {
             let started = core.integrated_start(
+                None,
                 agent,
                 &home,
                 None,

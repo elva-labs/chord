@@ -1833,7 +1833,7 @@ export class Conversation {
       };
       this.order.push(event.message);
       message = this.messages[event.message];
-    } else if (event.text !== null && message.text === "") {
+    } else if (event.text !== null && (message.text === "" || message.state === "sending" || message.state === "queued")) {
       message.text = event.text;
       message.images = event.images;
     }

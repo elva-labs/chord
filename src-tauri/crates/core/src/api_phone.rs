@@ -365,6 +365,7 @@ impl Core {
         })?;
         let started = self
             .integrated_start(
+                None,
                 &agent,
                 &folder,
                 None,

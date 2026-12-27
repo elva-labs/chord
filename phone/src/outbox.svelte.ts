@@ -92,7 +92,7 @@ import { Attachments, MADE_ROOM } from "./attachments.svelte";
 import { outOfReach, unsure, refused, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import type { MailOnward, MailOrphan, MailStand, MailState } from "./phone";
-import { writtenBefore } from "$lib/instructions";
+import { phoneWords } from "$lib/instructions";
 import { onceOpen } from "./gate.svelte";
 import { dropsAt, forgotten, ranOut } from "./waits";
 import { AWAY, NO_CONVERSATION, NOT_OPEN, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
@@ -316,7 +316,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 function renumbered(event: IntegratedEventBody, message: Unsent) {
   // A transcript may retain the words but omit any or all attachments.
   if (event.type !== "message" || UUID.test(event.message) || event.text === null) return false;
-  return (writtenBefore(event.text)?.rest ?? event.text).trim() === message.text.trim();
+  return phoneWords(event.text).trim() === message.text.trim();
 }
 
 /** Whether the history has `message` under its own id. */
@@ -1539,7 +1539,7 @@ export class Outbox {
   putBack(message: Message) {
     const here = this.#unsent.find((unsent) => unsent.id === message.id);
     this.settle(message.id);
-    this.#intoDraft(message.text, message.images, here);
+    this.#intoDraft(phoneWords(message.text), message.images, here);
     if (!here?.spent && (here?.doubtful || here?.asked)) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
   }
 
@@ -1631,7 +1631,7 @@ export class Outbox {
   withdrawing(message: Pick<Message, "id" | "sender" | "text" | "images">) {
     if (message.sender != null) return true;
     if (!fits(this, message.images, message.id)) return false;
-    this.#withdrawals.set(message.id, { text: message.text, images: message.images });
+    this.#withdrawals.set(message.id, { text: phoneWords(message.text), images: message.images });
     return true;
   }
 

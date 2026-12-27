@@ -110,6 +110,7 @@ import {
 import { readRun } from "$lib/runs.svelte";
 import { logUsage } from "$lib/usageLog";
 import {
+  coreBriefing,
   briefingBack,
   briefingFor,
   briefingGone,
@@ -235,6 +236,8 @@ export type SignInState =
 
 /** What runs behind one row. */
 export class Link {
+  /** Absent on a core that leaves briefing to its window. */
+  briefing?: { message: string | null; returned?: string };
   sendOnArrival = $state(false);
   settlingChoice: Promise<void> | null = null;
   /** The settings of a draft arriving from another machine, until its first start. */
@@ -707,6 +710,18 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "rewound") {
     wentBack(key, link, body);
     return;
+  }
+  if (body.type === "message" && link.briefing) {
+    const pending = wentOn(key)?.briefing;
+    const given = wentOn(key)?.given;
+    const requeued = body.state === "queued" && body.text != null && given && !body.text.includes(given + "\n\n");
+    if (link.briefing.message === body.message && (body.state === "withdrawn" || body.state === "dropped" || requeued)) {
+      link.briefing.message = null;
+      if (given) briefingBack(key, given);
+    } else if (pending && body.text?.includes(pending + "\n\n")) {
+      link.briefing = { message: body.message };
+      briefingFor(key);
+    }
   }
   const before = link.conversation.state;
   const previousPolicy = body.type === "conversationPolicy" ? link.conversation.settings.policy?.effective : undefined;
@@ -1241,6 +1256,10 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
     project: starting.project,
     cwd: starting.startIn ?? undefined,
     session: from,
+    ...(went?.briefing == null ? {} : { briefing: {
+      from: went.from, context: went.context, briefing: went.briefing, spoken: went.spoken,
+      lost: went.lost, alone: went.alone,
+    } }),
     token: starting.token,
     model: starting.model ?? undefined,
     ...(policies ? { policy: { selected: previous?.selected ?? null, parentStanding: previous?.parentStanding ?? null } } : { mode }),
@@ -1300,6 +1319,8 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
     return;
   }
   row.following = false;
+  link.briefing = started.briefing ? { message: started.briefing.message ?? null } : undefined;
+  if (started.briefing) coreBriefing(key, started.briefing, from);
   link.startedHere = started.id;
   link.handle = started.id;
   link.laid = null;
@@ -2370,7 +2391,9 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       if (session.id !== null) rejoinedRun(key, session.id);
       // A fresh run whose briefing had not gone before the reload is
       // briefed with its next message still.
-      if (snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);
+      link.briefing = snapshot.briefing ? { message: snapshot.briefing.message ?? null } : undefined;
+      if (snapshot.briefing) coreBriefing(key, snapshot.briefing, snapshot.ready?.sessionId);
+      else if (snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);
       void rejoined(key);
       kept.delete(key);
       for (const body of after) deliver(key, link, body);
@@ -2724,7 +2747,8 @@ export function send(
   // A run that went on from notes is briefed ahead of its first message
   // that is not a command, whoever sends it, the workbench's own wake
   // among them. It counts as spoken to only once briefed.
-  const briefing = command ? null : briefingFor(key, true, true);
+  const pending = !command && wentOn(key)?.briefing != null;
+  let briefing: string | null = null;
   // The agent picked on the composer is told ahead of the user's own next
   // message, once. While agents are switched off the message goes plain
   // and the pick is let go: the conversation has begun without it.
@@ -2742,7 +2766,7 @@ export function send(
           session.id,
           readsNow(link, session),
           agent === null ? null : agentNoteSaysReadsOnly(agent),
-          briefing !== null,
+          pending,
         )
       : null;
   const turnedLine = turned?.line === true ? readsOnlyLine(readsNow(link, session), commandsGoBy(link, session)) : null;
@@ -2777,7 +2801,7 @@ export function send(
   // A session continued from another machine is told so ahead of the
   // first message the user sends it that reaches the agent.
   const continued = from === null && !command ? takeLine(session.token, id) : null;
-  const text = [continued, briefing, unanswered, agent, turnedLine, told, note?.text ?? null, words]
+  let text = [continued, unanswered, agent, turnedLine, told, note?.text ?? null, words]
     .filter((part) => part !== null)
     .join("\n\n");
   const sent = [...carried.flatMap((said) => said.images), ...images];
@@ -2842,6 +2866,16 @@ export function send(
   // The questions it answers are those open when it goes, which a wait
   // behind a restart may have changed.
   const go = (handle: string) => {
+    // A message can wait for a fresh run before its core has answered.
+    // Only a core that did not accept the briefing needs it in the text.
+    if (!link.briefing && !command) {
+      briefing = briefingFor(key, true, true);
+      if (briefing !== null) {
+        const at = continued === null ? 0 : continued.length + 2;
+        text = text.slice(0, at) + briefing + "\n\n" + text.slice(at);
+        link.conversation.messages[id].text = text;
+      }
+    }
     const answering = from === null && !command ? questionsAMessageAnswers(link) : [];
     // An image of an earlier message that came apart from its history goes
     // whole: it is read from there first, and what is sent after it waits.
@@ -4130,6 +4164,12 @@ function putBackDraft(link: Link) {
     a restart. */
 function wentBack(key: string, link: Link, body: Extract<IntegratedEventBody, { type: "rewound" }>) {
   if (!body.conversation) return;
+  if (link.briefing?.message === (body.briefingReturned ?? body.message)) {
+    link.briefing.returned = link.briefing.message;
+    link.briefing.message = null;
+    const given = wentOn(key)?.given;
+    if (given) briefingBack(key, given);
+  }
   const asked = link.goingBack?.message.id === body.message ? link.goingBack : null;
   const gone = asked?.gone ?? link.conversation.rewound(body.message, clock(), body.by);
   const token = byKey(key)?.token ?? null;
@@ -4174,6 +4214,11 @@ export async function undoGoBack(key: string): Promise<string | null> {
   byHandle.set(went.id, key);
   link.laid = null;
   link.conversation.unrewound();
+  if (link.briefing?.returned) {
+    link.briefing.message = link.briefing.returned;
+    delete link.briefing.returned;
+    if (was === went.sessionId) briefingFor(key);
+  }
   replaceWith(key, was, went.sessionId);
   settleBack(key, link, claim(went.id));
   if (went.sessionId !== null) identify(session, went.sessionId);
