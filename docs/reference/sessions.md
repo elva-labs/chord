@@ -1305,16 +1305,19 @@ under a label that calls it a summary of the agent's thinking, as an agent
 often puts its answer there, or where it stands before a wait, and keeps
 only a closing line, or nothing, for its words.
 
-When Claude Code takes a message from you mid-turn and starts its
-reply with a completed thought followed by a visible tool call, Chord
-shows that thought as the agent's words before the work. Empty thoughts
-do not count. Other thinking stays folded while the run continues.
-Once a run is
-over, which is when its turn ends or a message the user sent mid-turn
-starts the next run, a run that ends on work with no words after it draws
-the thinking its closing work follows under the line that work folds into,
-as the last thing the agent said there. Text before that work is already
-in sight where it was written.
+Claude Code sometimes records a line for you as thinking. When a
+thinking block with text immediately follows an empty thinking block in
+the same message, Chord shows the text as the agent's words where it
+appears. Work before and after the line folds separately. Opus 5.5 and
+5.6 can also omit the empty block. Chord shows an unpaired line from
+those models when it is the first thing the agent says or does after
+taking a message from you mid-turn. The desktop and phone use these
+rules both live and when reading a saved conversation.
+
+Other thinking stays folded while the run continues. A run ends when
+the turn ends or the agent takes another message from you. When a run
+ends on work, Chord shows the last thought before that work below its
+folded line if the agent said nothing after the thought.
 The session's row takes its line by the same rule. While a turn is only waiting, its foot says on what, in the
 wait's own words: waiting on a session by its name, or on the sessions it
 started. A plan is drawn

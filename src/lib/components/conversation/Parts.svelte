@@ -32,16 +32,15 @@
     review?: boolean;
     /** The run is over: nothing more comes into it. */
     over?: boolean;
-    replyHarness?: string;
   }
 
-  let { parts, row = "", root, nested = false, onrun, review = false, over = false, replyHarness }: Props = $props();
+  let { parts, row = "", root, nested = false, onrun, review = false, over = false }: Props = $props();
 
   // A host can show a tool's result in place, outside the work fold.
   const result = getContext<((call: string) => Snippet<[string]> | undefined) | undefined>("thread-tool-result");
   type Inline = { kind: "inline"; call: string; render: Snippet<[string]> };
   const drawn = $derived.by(() => {
-    const all = segments(parts, over, replyHarness);
+    const all = segments(parts, over);
     if (!result || nested) return all;
     const rows: (Segment | Inline)[] = [];
     for (const segment of all) {
@@ -75,7 +74,7 @@
       {@render segment.render(segment.call)}
     {:else if segment.kind === "text"}
       <div class="text" data-testid="agent-text" data-find={segment.part.block}>
-        <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested || segment.part.kind === "thinking" ? undefined : onrun} />
+        <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested ? undefined : onrun} />
         {#if segment.part.gap && segment.part.done}
           <p class="gap" data-find-skip>Some of this did not reach the window.</p>
         {/if}

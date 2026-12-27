@@ -68,7 +68,7 @@ A session runs either in a terminal, with the harness's own interface, or in Cho
 
 In Chord, the agent's questions dock over the composer. A permission offers Allow once, Allow for this session and Don't allow, each answered by its number key, with more behind More. A message you send while Claude Code or Codex waits on a question of its own is your reply to it, and the question closes. With Antigravity the question stays open and the message waits for the turn to end. Its slash commands work, and images and files can go with a message. A turn stopped at the usage limit says when the limit resets, and Claude Code and Codex conversations can Continue when it resets. When it goes on, by itself or because you wrote to it, the agent is given the message the limit cut short and the messages you sent after it that went unanswered, word for word and in order, with their images, also once the app was quit and opened again. The [reference](reference/sessions.md#sessions-in-chord) has the detail, and [sessions in Chord](integrated.md) how the harnesses are driven. The + on the composer picks an [agent](settings.md#agents) for the session to work as.
 
-When you write to Claude Code mid-turn, its first reply before a tool call can be recorded as thinking. Chord shows that reply above the folded work.
+Claude Code sometimes records a reply as thinking. Chord [recognizes these replies](reference/sessions.md#sessions-in-chord) and shows them between the steps of the work, including on the phone.
 
 When an agent works through a list, press [the line above the message box](reference/sessions.md#the-agents-steps) to see all its steps. Once the line leaves, the list opens in the conversation.
 

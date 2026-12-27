@@ -459,7 +459,7 @@
 
   async function openAt(id: string | null) {
     const call = id === null ? null : conversation.call(id);
-    const where = id === null ? null : locate(conversation, id, offLine !== null, session.agent);
+    const where = id === null ? null : locate(conversation, id, offLine !== null);
     if (call === null || where === null || where.entry === null || thread === null) return;
     for (const fold of [...where.folds, foldKey("step", call)]) conversation.opened.add(fold);
     await tick();
@@ -775,7 +775,7 @@
       </div>
     </div>
   {:else}
-    <FindBar harness={session.agent} bind:open={finding} {conversation} {thread} root={folder} stalled={offLine !== null} {active} host={view} />
+    <FindBar bind:open={finding} {conversation} {thread} root={folder} stalled={offLine !== null} {active} host={view} />
     {#snippet recoveredApps()}
       {#each stoppedApps(link.handle) as app (app.token)}
         {const recovered = $derived(new AppView(app.server, app.name ?? "App", app.token))}
@@ -801,7 +801,6 @@
         stalled={offLine !== null}
         root={folder}
         {intro}
-        harness={session.agent}
         agent={name}
         models={caps.turnModels}
         onPutBack={putBack}

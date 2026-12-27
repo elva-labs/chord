@@ -117,7 +117,7 @@
       <p class="failed" role="alert" data-testid="moved-failed">{failed}</p>
     {/if}
   </div>
-  <Thread harness={session.agent} {conversation} root={session.cwd ?? session.project} {intro} agent={harnessLabel(session.agent)} />
+  <Thread {conversation} root={session.cwd ?? session.project} {intro} agent={harnessLabel(session.agent)} />
   <div class="foot">
     <MoveLine token={moved.token} />
     <div class="compose off" aria-disabled="true" data-testid="moved-composer">{movedComposer(moved)}</div>

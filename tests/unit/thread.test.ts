@@ -538,37 +538,17 @@ describe("Chord's wait and notify in a run", () => {
     }
   });
 
-  it("shows Claude's first completed reply before work after a user message, live and from history", () => {
-    const events: IntegratedEventBody[] = [
-      { type: "turnStarted", messages: [] },
-      { type: "message", message: "question", state: "taken", error: null, text: "Did it build?", images: [] },
-      { type: "thinking", block: "a#0", parent: null, text: "", done: true },
-      { type: "thinking", block: "a#1", parent: null, text: "Yes, it built.", done: true },
-      { type: "toolStarted", call: "test", parent: null, name: "Bash", kind: "command" },
-      { type: "thinking", block: "b#0", parent: null, text: "Check exit code.", done: true },
-      { type: "text", block: "b#1", parent: null, text: "Tests passed.", done: true },
-    ];
-    const live = new Conversation(() => 0);
-    for (const event of events) live.apply(event);
-    const read = new Conversation(() => 0);
-    const history = events.filter((event) => event.type !== "thinking" || event.text);
-    read.lay({ items: history.map((event, at) => ({ at: at + 1, event })), cut: false }, null);
-    for (const conversation of [live, read]) {
-      const shown = (harness: string) => held(conversation, { harness })
-        .filter((item) => item.markdown && !item.folds.length).map((item) => item.markdown);
-      expect(shown("claude-code")).toEqual(["Yes, it built.", "Tests passed."]);
-      expect(shown("codex")).toEqual(["Tests passed."]);
-    }
-  });
-
-  it("requires a finished thought immediately before work and draws it only once", () => {
-    const thought = text({ kind: "thinking" });
-    const empty = text({ kind: "thinking", text: "" });
-    const kinds = (parts: Part[]) => segments(parts, true, "claude-code").map((segment) => segment.kind);
-    expect(kinds([thought, empty, call()])).toEqual(["text", "work"]);
-    expect(kinds([thought, text()])).toEqual(["work", "text"]);
-    expect(kinds([{ ...thought, done: false }, call()])).toEqual(["work"]);
-    expect(kinds([call(), thought, call(), text()])).toEqual(["work", "text"]);
+  it("keeps a reply in place when its whole block identifies streamed thinking as text", () => {
+    const conversation = new Conversation(() => 0);
+    conversation.apply({ type: "turnStarted", messages: [] });
+    conversation.apply({ type: "message", message: "question", state: "taken", error: null, text: "Did it build?", images: [] });
+    const thought = { type: "thinking", block: "reply#1", parent: null, text: "Yes", done: false } as const;
+    conversation.apply(thought);
+    conversation.apply({ ...thought, type: "text", text: "Yes, it built.", done: true });
+    conversation.apply({ ...thought, block: "next#0", text: "Consider the exit code.", done: true });
+    conversation.apply({ ...thought, type: "text", block: "last", text: "Tests passed.", done: true });
+    expect(held(conversation).filter((item) => item.markdown && !item.folds.length).map((item) => item.markdown))
+      .toEqual(["Yes, it built.", "Tests passed."]);
   });
 
   it("leave an answer thought before a wait in sight after a message taken mid-turn, however its empty thinking comes", () => {
