@@ -3,22 +3,30 @@
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Choice } from "$lib/runChoices";
   import ChoiceSheet from "../components/ChoiceSheet.svelte";
+  import ProjectEditor from "./ProjectEditor.svelte";
+  import CloneProgress from "../components/CloneProgress.svelte";
   import PushedBar from "../pairing/PushedBar.svelte";
   import { saveStart } from "../outbox.svelte";
   import { draft, unavailable } from "../newSession.svelte";
   import { following, machineName } from "../sessions.svelte";
   import { phone } from "../phone";
-  import { current, replace } from "../route.svelte";
+  import { back, current, replace } from "../route.svelte";
 
   const form = draft.current;
   const machines = $derived(following.list?.machines ?? []);
   const host = $derived(machines.find(m => m.device === form.machine));
   const reason = $derived(form.machine && !host ? "This computer is no longer listed." : unavailable(host));
   const unknown = $derived(reason || form.loading || (form.error && !form.projects.length));
+  const creation = form.creation;
+  const blocked = $derived(reason ?? (!host?.phoneMakeProjects ? "Update Chord on this computer." : null));
+  let trusting = $state(false);
   const options = $derived({
     On: machines.map(m => ({ name: machineName(m), value: m.device, about: unavailable(m), off: !!unavailable(m), on: m === host })),
-    Project: form.projects.map(p => ({ name: p.name, value: p.value, on: p.value === form.project,
-      about: form.projects.some(other => other !== p && other.name === p.name) ? p.value : null })),
+    Project: [...form.available.map(p => ({ name: p.name, value: p.value, on: p.value === form.project,
+      about: form.available.some(other => other !== p && other.name === p.name) ? p.value : null })),
+      { value: "make", name: "New project", icon: "plus", rule: true, off: !!blocked, about: blocked ?? "An empty folder on " + machineName(host) },
+      { value: "clone", name: "Clone a repository", icon: "branch", off: !!blocked, about: blocked ?? "From GitHub or any Git address" },
+    ],
     Agent: form.agents.map(a => ({ ...a, about: a.unverified ? "Sign-in unknown" : null, on: a.value === form.agent })),
   });
   type Field = keyof typeof options;
@@ -31,6 +39,9 @@
 
   function choose(field: Field, value: string) {
     if (field === "On") form.pickMachine(value);
+    else if (field === "Project" && (value === "make" || value === "clone")) {
+      if (!blocked) creation.begin(value === "clone");
+    }
     else if (field === "Project") form.pick(value, following.list?.sessions ?? []);
     else form.agent = value;
     form.error = "";
@@ -45,33 +56,46 @@
     untrack(() => load(machine ? why : "No computers available."));
   });
 
-  async function start() {
-    const result = await form.start(phone(), saveStart);
-    if (result && draft.current === form && current().screen === "new") replace({ screen: "session", ...result });
+  async function start(trust = false) {
+    if (reason || (form.job && blocked)) return;
+    if (form.job?.url && !trust) {
+      trusting = true;
+      return;
+    }
+    const result = await form.start(phone(), saveStart, trust);
+    if (!result || draft.current !== form || current().screen !== "new") return;
+    if (result.queued) back();
+    else replace({ screen: "session", ...result });
   }
 </script>
 
 {#snippet field(title: Field, choices: Choice[], empty: string)}
   {const canPick = $derived(choices.length > 1 || (choices.length === 1 && !choices[0].on))}
-  <button class="field" data-testid="pick-{title}" disabled={!canPick || form.sending} onclick={() => show(title)}>
-    <span>{title}</span><b>{choices.find(c => c.on)?.name ?? empty}</b>
+  <button class="field" data-testid="pick-{title}" disabled={!canPick || form.sending || creation.making} onclick={() => show(title)}>
+    <span>{title}</span><b class:faint={!choices.some(c => c.on)}>{choices.find(c => c.on)?.name ?? empty}</b>
     {#if canPick}<Icon name="chev" size={16} />{/if}
   </button>
 {/snippet}
 
+{#if creation.active && creation.editing}
+  <ProjectEditor {form} edit={creation.editing} {machines} reason={blocked} computer={machineName(host)} />
+{:else}
 <main data-testid="new-session">
   <PushedBar title="New session" />
   <section>
     <div class="picks">
       {@render field("On", options.On, "No computers")}
-      {@render field("Project", options.Project, unknown ? "–" : form.project || "None open")}
+      {@render field("Project", options.Project, unknown ? "–" : form.project || "Choose")}
       {@render field("Agent", options.Agent, unknown || !form.selected ? "–" : form.agent || "None available")}
     </div>
     <textarea aria-label="Message" data-testid="new-message" placeholder="Message" bind:value={form.text} readonly={form.sending}></textarea>
+    {#if form.job?.state === "cloning"}<CloneProgress job={form.job} away={!!reason} />{/if}
     {#if form.uncertain}
       <p role="status">The session may already be running. Changing the message or choices starts a new session.</p>
     {/if}
-    {#if reason || form.error}
+    {#if form.job && blocked}
+      <p role="status">{blocked}</p>
+    {:else if reason || form.error}
       <p role="alert">{reason ?? form.error}
         {#if !reason && !form.projects.length}<button onclick={() => load(reason)}>Try again</button>{/if}
       </p>
@@ -81,19 +105,26 @@
       <p role="status">This project no longer offers the selected agent.</p>
     {:else if form.chosen?.unverified}
       <p role="status">This computer cannot confirm whether you’re signed in to {form.chosen.name}.</p>
-    {:else if !form.loading && !form.agent}
+    {:else if !form.loading && !form.agent && (form.project || blocked)}
       <p role="status">{form.selected?.signedOut ? "Sign in to an agent on this computer." : form.project ? "Install an agent on this computer." : "Open a project on this computer first."}</p>
     {/if}
-    <button class="go" data-testid="start-session" disabled={!!reason || !form.canStart} onclick={start}>
-      {form.sending ? "Starting…" : host ? "Start on " + machineName(host) : "Start"}
+    <button class="go" data-testid="start-session" disabled={!!reason || !!(form.job && blocked) || !form.canStart || creation.making} onclick={() => start()}>
+      {form.sending ? "Starting…" : form.job?.state === "cloning" ? "Start when the clone is done" : host ? "Start on " + machineName(host) : "Start"}
     </button>
   </section>
 </main>
 {#if sheet}
   <ChoiceSheet title={sheet} choices={options[sheet]} testid="new-choices" onClose={() => sheet = null} onPick={pick} />
 {/if}
+{#if trusting && form.job && form.chosen}
+  <ChoiceSheet title={`Trust ${form.job.name} in ${form.chosen.name}?`} choices={[]} testid="trust-project"
+    confirm={{ detail: `Settings in this folder can run hooks and MCP servers on ${machineName(host)}. Trust it if you know who wrote it.`, cancel: "Not now", accept: "Trust and start" }}
+    onClose={() => trusting = false} onPick={() => start(true)} />
+{/if}
+{/if}
 
 <style>
+  .field b.faint { color: var(--quiet-ink); font-weight: 400; }
   main, section { display: flex; flex-direction: column; }
   main { height: 100dvh; padding-bottom: max(var(--inset-bottom), var(--inset-keyboard)); background: var(--deep); color: var(--ink); --bg: var(--deep); }
   section { flex: 1; min-height: 0; gap: 8px; padding: 4px calc(14px + var(--inset-right)) 8px calc(14px + var(--inset-left)); }

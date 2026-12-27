@@ -63,6 +63,8 @@ export type Follows = "held" | "connecting" | "update" | "away";
 export interface FollowedMachine {
   phonePresentations?: boolean;
   phoneStart?: boolean;
+  phoneMakeProjects?: boolean;
+  projectJobs?: import("./projects.svelte").Job[];
   removed?: string[];
   notifications?: boolean|null;
   device: string;
@@ -154,6 +156,7 @@ export const CONVERSATION_CHANGED = "chord-conversation";
     message, the start it needs and reads that check its delivery. Any
     other is refused. */
 export type ConversationMethod =
+  | "phone_project"
   | "phone_projects"
   | "phone_start"
   | "integrated_snapshot"

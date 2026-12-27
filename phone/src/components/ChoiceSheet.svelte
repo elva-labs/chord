@@ -18,9 +18,10 @@
     onPick: (value: string) => void;
     onClose: () => void;
     testid: string;
+    confirm?: { detail: string; cancel: string; accept: string };
   }
 
-  let { title, choices, onPick, onClose, testid }: Props = $props();
+  let { title, choices, onPick, onClose, testid, confirm }: Props = $props();
 
   let sheet = $state<HTMLElement | null>(null);
 
@@ -56,9 +57,20 @@
 <button class="shade" tabindex="-1" aria-label="Close" data-testid="{testid}-shade" onclick={onClose}></button>
 <div bind:this={sheet} class="sheet" role="dialog" aria-modal="true" aria-label={title} tabindex="-1" data-testid={testid}>
   <div class="grip"></div>
+  {#if confirm}
+    <div class="ask">
+      <b>{title}</b>
+      <p>{confirm.detail}</p>
+      <div>
+        <button onclick={onClose}>{confirm.cancel}</button>
+        <button class="accept" data-testid="{testid}-accept" onclick={() => { onClose(); onPick("accept"); }}>{confirm.accept}</button>
+      </div>
+    </div>
+  {:else}
   <div class="head">{title}</div>
   <div class="list" role="listbox" aria-label={title}>
     {#each choices as choice (choice.value)}
+      {#if choice.rule}<hr role="presentation" />{/if}
       <button
         role="option"
         aria-selected={choice.on === true}
@@ -70,6 +82,7 @@
           if (choice.on !== true) onPick(choice.value);
         }}
       >
+        {#if choice.icon}<span class="tick"><Icon name={choice.icon} size={18} /></span>{/if}
         <span class="words">
           <span class="name">{choice.name}</span>
           {#if choice.about !== null}<span class="about">{choice.about}</span>{/if}
@@ -78,9 +91,18 @@
       </button>
     {/each}
   </div>
+  {/if}
 </div>
 
 <style>
+  hr { height: 1px; border: 0; background: var(--rule); margin: 6px 20px; }
+  .words, .ask, .head { overflow-wrap: anywhere; }
+  .ask { overflow: auto; padding: 6px 20px 8px; }
+  .ask b { font-size: 16px; font-weight: 600; }
+  .ask p { margin: 6px 0 16px; color: var(--ink-2); font-size: 14.5px; }
+  .ask div { display: flex; gap: 8px; }
+  .ask button { flex: 1; min-height: 48px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: none; color: inherit; font: inherit; font-weight: 600; }
+  .ask .accept { background: var(--accent); color: var(--surface); border: 0; }
   .shade {
     position: fixed;
     inset: 0;

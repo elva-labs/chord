@@ -1,7 +1,6 @@
 import { accountPhone, refused, words, type FollowedMachine, type ListedSession, type Phone, type SessionsList } from "./phone";
 
-interface Option { value: string; name: string; unverified?: boolean }
-interface Project extends Option { agents: Option[]; signedOut?: boolean }
+import { Projects, projectCall, ProjectError, type Creation, type Job, type Project, type Tracked } from "./projects.svelte";
 
 export function unavailable(machine: FollowedMachine | undefined) {
   if (machine?.follows === "update" || (machine?.follows === "held" && !machine.phoneStart)) return "Update Chord on this computer.";
@@ -24,7 +23,9 @@ interface Attempt {
   at: number;
 }
 
-export interface SavedStart { text: string; machine?: string; project?: string; agent?: string; attempt?: Attempt }
+export interface SavedStart { text: string; machine?: string; project?: string; agent?: string; attempt?: Attempt;
+  editing?: Creation; active?: boolean; jobs?: Tracked[];
+}
 
 export class NewSession {
   machine = $state("");
@@ -35,7 +36,16 @@ export class NewSession {
   error = $state("");
   loading = $state(false);
   sending = $state(false);
-  selected = $derived(this.projects.find(p => p.value === this.project));
+  creation = new Projects();
+  available = $derived.by(() => {
+    const jobs = this.creation.jobs.filter(row => row.machine === this.machine && !row.job.text &&
+      (row.job.state === "ready" || row.job.state === "cloning")).map(row => row.job);
+    return [...jobs.map(job => ({ value: job.project, name: job.name, agents: job.agents, signedOut: job.signedOut })),
+      ...this.projects.filter(p => !jobs.some(job => job.project === p.value))];
+  });
+  job = $derived(this.creation.jobs.find(row => row.machine === this.machine && row.job.project === this.project &&
+    (row.job.state === "ready" || row.job.state === "cloning") && !row.job.text)?.job);
+  selected = $derived(this.available.find(p => p.value === this.project));
   agents = $derived(this.selected?.agents ?? []);
   chosen = $derived(this.agents.find(a => a.value === this.agent));
   canStart = $derived(!this.loading && !this.sending && !!this.chosen && !!this.text.trim());
@@ -44,11 +54,16 @@ export class NewSession {
   uncertain = $derived(!!this.#attempt && !this.sending);
 
   saved(): SavedStart | undefined {
-    return this.text || this.#attempt ? { text: this.text, machine: this.machine, project: this.project, agent: this.agent, attempt: this.#attempt } : undefined;
+    const { editing, active, jobs } = this.creation;
+    return this.text || this.#attempt || editing || jobs.length ? {
+      editing: $state.snapshot(editing), active, jobs, text: this.text, machine: this.machine, project: this.project, agent: this.agent, attempt: this.#attempt } : undefined;
   }
 
   restore(saved?: SavedStart) {
     if (!saved || this.#attempt) return;
+    this.creation.jobs = saved.jobs ?? [];
+    this.creation.editing = saved.editing;
+    this.creation.active = !!saved.active;
     if (!this.text) {
       this.text = saved.text;
       this.machine = saved.machine ?? saved.attempt?.machine ?? "";
@@ -59,13 +74,15 @@ export class NewSession {
   }
 
   open(list: SessionsList, chip: string | null) {
-    if (this.sending || (this.machine && (this.text || this.#attempt || this.project))) return;
+    if (this.sending || this.creation.editing || (this.machine && (this.text || this.#attempt || this.project))) return;
     const latest = recent(list.sessions).find(row => list.machines.some(m => m.device === row.machine));
     this.machine = chip ?? latest?.machine ?? list.machines.find(m => !unavailable(m))?.device ?? list.machines[0]?.device ?? "";
   }
 
   pickMachine(machine: string) {
     if (this.machine === machine) return;
+    this.creation.editing = undefined;
+    this.creation.active = false;
     this.projects = [];
     this.project = this.agent = "";
     this.machine = machine;
@@ -104,9 +121,25 @@ export class NewSession {
     this.agent = last?.harness ?? this.agents[0]?.value ?? "";
   }
 
-  async start(phone: Phone, save: () => Promise<void>) {
+  use(project: Project, rows: ListedSession[]) {
+    if (!this.available.some(p => p.value === project.value)) this.projects.push(project);
+    this.pick(project.value, rows);
+    this.creation.active = false;
+    this.creation.editing = undefined;
+    this.error = "";
+  }
+
+  resume(machine: string, job: Job) {
+    this.pickMachine(machine);
+    this.pick(job.project, []);
+    if (job.agent && this.agents.some(a => a.value === job.agent)) this.agent = job.agent;
+    this.creation.active = false;
+  }
+
+  async start(phone: Phone, save: () => Promise<void>, trust = false) {
     if (!this.canStart) return;
     const { machine, project, agent, text } = this;
+    const job = this.job;
     const retry = this.#attempt;
     const same = retry && retry.machine === machine && retry.project === project && retry.agent === agent && retry.text === text;
     const now = Date.now();
@@ -115,7 +148,7 @@ export class NewSession {
       return;
     }
     const scoped = accountPhone(phone);
-    this.#attempt = same ? retry : { machine, project, agent, text, id: crypto.randomUUID(), at: now };
+    this.#attempt = same ? retry : { machine, project, agent, text, id: job?.id ?? crypto.randomUUID(), at: now };
     const { id } = this.#attempt;
     this.sending = true;
     this.error = "";
@@ -127,16 +160,24 @@ export class NewSession {
         this.error = "Could not save this start on the phone. Nothing was sent. Try again.";
         return;
       }
-      const { token } = await scoped.conversationCall<{ token: string }>(
-        machine, "", "phone_start", { id, project, agent, text },
-      );
+      let token: string | null;
+      if (job) {
+        const result = await projectCall<Job>(scoped, machine, { op: "start", id: job.id, agent, text, trust });
+        this.creation.remember(machine, result);
+        token = result.token;
+      } else {
+        ({ token } = await scoped.conversationCall<{ token: string }>(
+          machine, "", "phone_start", { id, project, agent, text },
+        ));
+      }
       this.#attempt = undefined;
       this.text = "";
       this.pickMachine("");
       await save().catch(() => {});
+      if (!token) return { queued: true as const };
       return { machine, token, first: { id, text } };
     } catch (error) {
-      if (!same && refused(error)) this.#attempt = retry;
+      if (!same && (refused(error) || error instanceof ProjectError)) this.#attempt = retry;
       this.error = words(error);
     } finally {
       this.sending = false;

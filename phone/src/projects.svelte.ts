@@ -1,0 +1,134 @@
+import { accountPhone, type FollowedMachine, type Phone } from "./phone";
+
+export interface Option { value: string; name: string; unverified?: boolean }
+export interface Project extends Option { agents: Option[]; signedOut?: boolean }
+export interface Place { path: string; label: string; count: number; home: boolean }
+export interface Repository { name: string; remote: string; address: string }
+export interface Job {
+  id: string;
+  path: string;
+  name: string;
+  project: string;
+  url: string | null;
+  state: "cloning" | "ready" | "starting" | "started" | "failed" | "cancelled";
+  percent: number;
+  agent: string | null;
+  text: string | null;
+  token: string | null;
+  kind: string | null;
+  agents: Option[];
+  signedOut: boolean;
+}
+
+export interface Choices { places: Place[]; repositories: Repository[]; jobs: Job[] }
+export type Target = { state: "free" } | { state: "project"; project: Project };
+export type Check = { state: "readable"; url: string } | {
+  state: "unknownKey"; url: string; host: string; port: number; fingerprint: string; published: boolean | null;
+};
+export type Make = { op: "make"; name: string; path: string; id: string }
+  | { op: "clone"; name: string; path: string; id: string; url: string };
+export interface Creation {
+  clone: boolean;
+  name: string;
+  path: string;
+  query: string;
+  repo?: Repository;
+  pending?: Make;
+}
+export interface Tracked { machine: string; job: Job; at: number; label?: string }
+
+export class ProjectError extends Error {
+  constructor(public kind: string, message?: string) {
+    super(message || problem(kind));
+  }
+}
+
+export function problem(kind: string) {
+  switch (kind) {
+    case "invalidName": return "Choose a name for one folder.";
+    case "invalidPlace": return "Choose another place.";
+    case "taken": return "Choose another name or place.";
+    case "invalidAddress": return "Enter owner/repo or a Git address.";
+    case "changedKey": return "The server’s key has changed. Someone may be in between.";
+    case "wrongKey": return "This is not the key the server publishes. Someone may be in between.";
+    case "unreachable": return "The computer can’t reach the server.";
+    case "noGit": return "Install Git on this computer.";
+    case "agentUnavailable": return "Choose an available agent.";
+    case "trustRequired": return "Trust this folder before starting.";
+    case "unknownJob": return "This computer no longer has this project request.";
+    case "conflict": return "This request has already been used. Check the session list.";
+    case "interrupted": return "Chord stopped before the clone was done.";
+    case "startFailed": return "The session could not start.";
+    default: return "The request failed. Try again.";
+  }
+}
+
+export async function projectCall<T>(phone: Phone, machine: string, params: Record<string, unknown>) {
+  const result = await accountPhone(phone).conversationCall<T & { state?: string; kind?: string; message?: string }>(
+    machine, "", "phone_project", params,
+  );
+  if (result.state === "error") throw new ProjectError(result.kind ?? "failed", result.message);
+  return result as T;
+}
+
+export function repository(address: string): Repository | undefined {
+  address = address.trim();
+  const short = /^[\w.-]+\/[\w.-]+$/.test(address);
+  if (!short && !/^(?:(?:https?|ssh|git):\/\/[^/\s]+\/|[\w.-]+@[\w.-]+:)[^\s]+$/i.test(address)) return;
+  if (/^https?:\/\/[^/]*@|[?#]/i.test(address)) return;
+  const remote = (short ? "github.com/" + address : address.replace(/^\w+:\/\//, "").replace(/^[^/]*@/, "").replace(/:([^0-9])/, "/$1"))
+    .replace(/\/$/, "").replace(/\.git$/, "");
+  return { name: remote.split("/").at(-1)!, remote, address };
+}
+
+/** A list can lose a machine's jobs when it goes to sleep. Keep the last
+    progress with the sealed draft until the machine answers again. */
+export class Projects {
+  jobs = $state.raw<Tracked[]>([]);
+  editing = $state<Creation>();
+  active = $state(false);
+  making = $state(false);
+
+  begin(clone: boolean) {
+    if (this.editing?.clone !== clone) this.editing = { clone, name: "", path: "", query: "" };
+    this.active = true;
+  }
+
+  remember(machine: string, job: Job, label?: string) {
+    const old = this.jobs.find(row => row.machine === machine && row.job.id === job.id);
+    const rest = this.jobs.filter(row => row !== old);
+    this.jobs = job.state === "started" ? rest : [
+      { machine, job, label: label ?? old?.label, at: old?.at ?? Date.now() }, ...rest,
+    ];
+  }
+
+  follow(host: FollowedMachine) {
+    if (host.follows !== "held" || !host.projectJobs) return;
+    const ids = new Set(host.projectJobs.map(job => job.id));
+    this.jobs = this.jobs.filter(row => row.machine !== host.device || ids.has(row.job.id));
+    for (const job of host.projectJobs) this.remember(host.device, job);
+  }
+
+  async make(phone: Phone, machine: string, save: () => Promise<void>, url?: string, label?: string) {
+    const edit = this.editing;
+    if (!edit || this.making) return;
+    const { name, path } = edit;
+    const id = crypto.randomUUID();
+    edit.pending ??= url ? { op: "clone", name, path, id, url } : { op: "make", name, path, id };
+    this.making = true;
+    const scoped = accountPhone(phone);
+    try {
+      await save();
+      const job = await projectCall<Job>(scoped, machine, $state.snapshot(edit.pending));
+      this.remember(machine, job, label);
+      this.editing = undefined;
+      this.active = false;
+      return job;
+    } catch (error) {
+      if (error instanceof ProjectError) edit.pending = undefined;
+      throw error;
+    } finally {
+      this.making = false;
+    }
+  }
+}
