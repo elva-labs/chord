@@ -53,6 +53,7 @@ pub mod antigravity_models;
 pub mod antigravity_pty;
 pub mod antigravity_records;
 pub mod api;
+pub mod briefings;
 pub mod browser;
 pub mod caller;
 pub mod carry;

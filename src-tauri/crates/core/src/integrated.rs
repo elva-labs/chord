@@ -1181,6 +1181,8 @@ pub struct Image {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Started {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub briefing: Option<crate::briefings::Briefing>,
     pub id: String,
     pub session_id: Option<String>,
     /// Where the session was started to compact, where the core knows.
@@ -1984,6 +1986,8 @@ pub struct Settings {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub briefing: Option<crate::briefings::Briefing>,
     pub state: SessionState,
     pub turn: bool,
     pub settings: Settings,
@@ -2226,6 +2230,7 @@ pub enum Back {
 /// settings given, and otherwise as it was started.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Again {
+    pub briefing: Option<crate::briefings::Briefing>,
     pub session: Option<String>,
     pub at: Option<String>,
     pub settings: Settings,
@@ -3041,6 +3046,7 @@ impl Tracker {
     /// What a window that comes late reads to catch up.
     fn snapshot(&self) -> Snapshot {
         Snapshot {
+            briefing: None,
             state: self.state(),
             turn: self.turn,
             settings: self.settings.clone(),
@@ -3383,6 +3389,8 @@ struct Checking {
 }
 
 struct Machine {
+    briefing: Option<crate::briefings::Briefing>,
+    slash_commands: bool,
     arm: Option<moving::Arm>,
     frozen: bool,
     driver: Box<dyn Driver>,
@@ -3472,6 +3480,72 @@ struct Wrote {
 }
 
 impl Machine {
+    fn keep_briefing(&self) {
+        if let (Some((home, token)), Some(state), Some(id)) = (
+            &self.run,
+            &self.briefing,
+            self.tracker
+                .conversation()
+                .or_else(|| self.launched.clone()),
+        ) {
+            crate::briefings::keep(home, token, &id, state);
+        }
+    }
+
+    fn briefing_for(&self, text: &str, images: &[Image]) -> Option<String> {
+        let state = self
+            .briefing
+            .as_ref()
+            .filter(|state| state.message.is_none())?;
+        if self.slash_commands && images.is_empty() {
+            if let Some(word) = text
+                .split_whitespace()
+                .next()
+                .filter(|_| text.starts_with('/'))
+            {
+                let name = &word[1..];
+                if self.tracker.offers(name).unwrap_or_else(|| {
+                    let mut chars = name.chars();
+                    chars
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && chars.all(|c| c.is_ascii_alphanumeric() || "_:-".contains(c))
+                }) {
+                    return None;
+                }
+            }
+        }
+        Some(state.join(text))
+    }
+
+    // A held message can become the first one when the one before it
+    // was refused or withdrawn. Its original event has already gone out.
+    fn brief_waiting(&mut self, held: &mut Held) -> Option<Event> {
+        // A reply steered as it arrives is still in deliver_as.
+        if !self.tracker.told.contains_key(&held.message) {
+            return None;
+        }
+        held.text = self.briefing_for(&held.text, &held.images)?;
+        self.briefing.as_mut()?.message = Some(held.message.clone());
+        self.keep_briefing();
+        let event = self.tracker.told.get_mut(&held.message)?;
+        if let Event::Message { text, .. } = event {
+            *text = Some(held.text.clone());
+        }
+        Some(event.clone())
+    }
+
+    fn return_briefing(&mut self, message: &str) {
+        if let Some(state) = self
+            .briefing
+            .as_mut()
+            .filter(|state| state.message.as_deref() == Some(message))
+        {
+            state.message = None;
+            self.keep_briefing();
+        }
+    }
+
     /// A queued message replaces the request only as it goes to the driver.
     fn handed_request(&mut self, message: &str) {
         let request = self
@@ -3577,6 +3651,8 @@ impl Machine {
             said: None,
             arm: None,
             frozen: false,
+            briefing: None,
+            slash_commands: false,
             going_back: false,
             holds: 0,
             running: None,
@@ -3885,7 +3961,28 @@ impl Live {
                     taken.push((message.clone(), requests, by));
                 }
             }
+            if let Event::Message {
+                message,
+                state: MessageState::Dropped | MessageState::Withdrawn,
+                ..
+            } = &event
+            {
+                machine.return_briefing(message);
+            }
+            if machine
+                .briefing
+                .as_ref()
+                .is_some_and(|b| b.message.is_none() && !b.spoken)
+                && (matches!(event, Event::ToolStarted { .. })
+                    || matches!(&event, Event::TurnEnded { usage: Some(u), .. } if u.output_tokens > 0 || u.reasoning_tokens > 0))
+            {
+                machine.briefing.as_mut().unwrap().spoken = true;
+                machine.keep_briefing();
+            }
             if let Event::Ready { session_id, .. } = &event {
+                if let (Some((home, token)), Some(state)) = (&machine.run, &machine.briefing) {
+                    crate::briefings::keep(home, token, session_id, state);
+                }
                 if let Some(ready) = machine.ready.take() {
                     let _ = ready.send(());
                 }
@@ -3988,7 +4085,7 @@ impl Live {
             checking.steers = true;
             return Ok(None);
         }
-        while let Some(held) = machine.held.pop_front() {
+        while let Some(mut held) = machine.held.pop_front() {
             if held.command {
                 machine.held.push_front(held);
                 break;
@@ -4002,6 +4099,9 @@ impl Live {
                     self.check(machine, asks, true);
                     return Ok(went);
                 }
+            }
+            if let Some(event) = machine.brief_waiting(&mut held) {
+                self.tell(&[event]);
             }
             let handed = machine.handing(&held.message, &held.text);
             let line = handed.and_then(|text| {
@@ -4267,7 +4367,8 @@ impl Live {
                 self.check(machine, asks, false);
                 return;
             }
-            let held = machine.held.pop_front().expect("held");
+            let mut held = machine.held.pop_front().expect("held");
+            out.extend(machine.brief_waiting(&mut held));
             let handed = machine.handing(&held.message, &held.text);
             match handed.and_then(|text| machine.driver.message(&held.message, &text, &held.images))
             {
@@ -4289,6 +4390,7 @@ impl Live {
                             host.row_not_sent(&row, why);
                         }
                     }
+                    machine.return_briefing(&held.message);
                     machine.tracker.observe(
                         Event::message(&held.message, MessageState::Dropped, Some(error)),
                         out,
@@ -5004,15 +5106,20 @@ pub fn start(
     on_start: Box<dyn FnOnce(&Started) + Send>,
     on_end: Box<dyn FnOnce(&str) + Send>,
 ) -> Result<Started, String> {
-    start_for_account(sink, sessions, protocol, launch, None, on_start, on_end)
+    start_for_account(
+        sink, sessions, protocol, launch, None, false, None, on_start, on_end,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start_for_account(
     sink: Arc<dyn Sink>,
     sessions: Arc<Sessions>,
     protocol: &dyn Protocol,
     launch: &Launch,
     review_account: Option<String>,
+    slash_commands: bool,
+    briefing: Option<crate::briefings::Briefing>,
     on_start: Box<dyn FnOnce(&Started) + Send>,
     on_end: Box<dyn FnOnce(&str) + Send>,
 ) -> Result<Started, String> {
@@ -5060,7 +5167,15 @@ pub(crate) fn start_for_account(
     };
 
     let id = next_id();
+    let briefing = launch
+        .home
+        .zip(launch.token)
+        .zip(launch.session)
+        .filter(|_| launch.resume && launch.fork.is_none())
+        .and_then(|((home, token), id)| crate::briefings::load(home, token, id))
+        .or(briefing);
     let started = Started {
+        briefing: briefing.clone(),
         id: id.clone(),
         session_id: launch.session.map(str::to_string),
         compaction: None,
@@ -5099,6 +5214,9 @@ pub(crate) fn start_for_account(
         .session
         .filter(|_| launch.fork.is_none())
         .map(str::to_string);
+    machine.slash_commands = slash_commands;
+    machine.briefing = briefing;
+    machine.keep_briefing();
     machine.shell = (!machine.driver.runs_commands()).then_some(shell);
     let live = Live::new(id.clone(), machine, Arc::clone(&outbox), lines, kill);
     sessions
@@ -6192,6 +6310,10 @@ fn deliver_as(
             || (holding
                 && (machine.ready.is_some() || machine.tracker.turn || machine.handed.is_some()));
         let queued = machine.tracker.send(message)? || hold;
+        // The run lock orders every sender, including messages arriving
+        // while the window is still waiting for its start to return.
+        let joined = machine.briefing_for(text, images);
+        let text = joined.as_deref().unwrap_or(text);
         let Machine { sent, tracker, .. } = &mut *machine;
         sent.retain(|message, _| tracker.pending.contains(message));
         sent.insert(message.to_string(), now_millis());
@@ -6256,6 +6378,10 @@ fn deliver_as(
                 }
             }
         };
+        if joined.is_some() {
+            machine.briefing.as_mut().expect("pending briefing").message = Some(message.into());
+            machine.keep_briefing();
+        }
         let told = Event::Message {
             // What another client sends is not vouched for here, neither as
             // the user's nor as anyone else's: the window that sent it knows.
@@ -6288,7 +6414,17 @@ fn deliver_as(
         went
     };
     match went {
-        Some(went) => live.written(went),
+        Some(went) => live.written(went).inspect_err(|error| {
+            let mut machine = live.machine.lock().expect("machine lock");
+            if machine.briefing.as_ref().and_then(|b| b.message.as_deref()) == Some(message) {
+                machine.return_briefing(message);
+                live.tell(&[Event::message(
+                    message,
+                    MessageState::Dropped,
+                    Some(error.clone()),
+                )]);
+            }
+        }),
         None => Ok(()),
     }
 }
@@ -7076,6 +7212,7 @@ fn asked(
                     .position(|held| held.message == *message)
                 {
                     let held = machine.held.remove(at).expect("held");
+                    machine.return_briefing(message);
                     let withdrawn = if held.command {
                         Event::command(message, CommandState::Withdrawn, &held.text)
                     } else {
@@ -7188,7 +7325,9 @@ pub fn snapshot(sessions: &Sessions, id: &str) -> Result<Snapshot, String> {
         let machine = live.machine.lock().expect("machine lock");
         let (passed, out) = mpsc::channel();
         live.put(Out::Mark(passed));
-        (machine.tracker.snapshot(), out)
+        let mut snapshot = machine.tracker.snapshot();
+        snapshot.briefing.clone_from(&machine.briefing);
+        (snapshot, out)
     };
     match out.recv_timeout(live.deadlines.control) {
         Ok(seq) => Ok(Snapshot { seq, ..snapshot }),
@@ -7336,7 +7475,7 @@ pub fn rewind(
     if back == Back::Files && files.is_none() {
         return Err("neither the conversation nor the files were asked to go back".into());
     }
-    let (_going, conversation, settings) = going_back(sessions, id)?;
+    let (going, conversation, settings) = going_back(sessions, id)?;
     let put_back = match files {
         Some(shown) => {
             let preview = preview(sessions, id, message)?;
@@ -7375,12 +7514,31 @@ pub fn rewind(
         }
         Back::Turn(turn) => {
             control(sessions, id, &Control::Revert { turn })?;
+            going
+                .0
+                .machine
+                .lock()
+                .expect("machine lock")
+                .return_briefing(message);
             tell(sessions, id, rewound(true));
             return Ok(here(put_back));
         }
         Back::Entry(at) => at,
     };
+    let mut briefing = going
+        .0
+        .machine
+        .lock()
+        .expect("machine lock")
+        .briefing
+        .clone();
+    if let Some(state) = &mut briefing {
+        if at.is_none() {
+            state.reset();
+        }
+    }
     let again = Again {
+        briefing,
         session: at.as_ref().and(conversation.clone()),
         at,
         settings: settings.clone(),
@@ -7406,6 +7564,7 @@ pub fn rewind(
     };
     // It did not come up from there: the conversation goes on whole.
     let whole = Again {
+        briefing: None,
         session: conversation,
         at: None,
         settings,
@@ -7448,6 +7607,7 @@ pub fn undo(
     }
     let (_going, _, settings) = going_back(sessions, id)?;
     let again = Again {
+        briefing: None,
         session: Some(session.to_string()),
         at: None,
         settings,
@@ -8666,7 +8826,7 @@ pub(crate) mod tests {
         }
 
         fn message(&mut self, message: &str, text: &str, _: &[Image]) -> Result<String, String> {
-            if text == "bad" {
+            if text == "bad" || text == "Notes\n\nbad" {
                 return Err("not a message this agent takes".into());
             }
             Ok(format!("send {message} {text} on {}", self.model))
@@ -8942,6 +9102,20 @@ pub(crate) mod tests {
                 .map(|(_, payload)| payload.clone())
                 .collect()
         }
+    }
+
+    #[test]
+    fn a_refusal_leaves_the_briefing_for_the_next_send() {
+        let bench = Bench::new(fake());
+        bench.live.take("ready c1");
+        bench.live.machine.lock().unwrap().briefing = Some(
+            serde_json::from_value(serde_json::json!({"from":"previous", "briefing":"Notes"}))
+                .unwrap(),
+        );
+        assert!(send(&bench.sessions, "int-bench", M1, "bad", &[]).is_err());
+        bench.send(M2, "retry");
+        let line = bench.written.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(line, format!("send {M2} Notes\n\nretry on haiku"));
     }
 
     #[test]

@@ -228,14 +228,14 @@ fn edit(file: &Path, change: impl FnOnce(&mut Kept) -> bool) -> Result<(), Strin
 
 /// Writes `text` into `file` readable by the user alone, through a file
 /// beside it that is renamed into place.
-fn write_own(file: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_own(file: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     let parent = file
         .parent()
         .ok_or_else(|| format!("{} has no folder", file.display()))?;
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-    let beside = parent.join(format!("{FILE}.{}.tmp", std::process::id()));
+    let beside = file.with_extension(format!("{}.tmp", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

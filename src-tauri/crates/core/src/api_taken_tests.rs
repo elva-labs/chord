@@ -28,6 +28,7 @@ static KEEPER: adapter::Description = adapter::Description {
     product: Cow::Borrowed("Keeper"),
     caps: adapter::Caps {
         integrated: true,
+        commands: true,
         ..adapter::Caps::NONE
     },
     ..super::super::tests::FIXED_HARNESS
@@ -1113,6 +1114,7 @@ fn a_fork_started_again_is_handed_what_was_left_too() {
     let core = place.core();
     let started = core
         .integrated_start(
+            None,
             "keeper",
             &place.project,
             None,
@@ -1308,4 +1310,126 @@ fn a_message_that_says_no_time_and_left_in_the_queue_of_a_move_is_not_told_as_dr
     assert!(until(|| state(&core, M2) != Some(State::Held)));
     assert_eq!(state(&core, M2), Some(State::Unknown));
     assert_eq!(state(&core, M1), Some(State::Given));
+}
+
+fn briefed(place: &Place, core: &Core) -> String {
+    let started = crate::protocol::dispatch(
+        core,
+        "integrated_start",
+        serde_json::json!({"project":place.project, "agent":"keeper", "token":"t-1",
+            "briefing":{"from":"earlier","briefing":"The notes","spoken":false}}),
+        |_| unreachable!(),
+    )
+    .unwrap();
+    let id = started["id"].as_str().unwrap();
+    assert!(until(|| core
+        .integrated_snapshot(id)
+        .is_ok_and(|s| s.ready.is_some())));
+    id.into()
+}
+
+#[test]
+fn phone_first_carries_the_briefing() {
+    let place = Place::new("phone-briefing");
+    let core = place.core();
+    let id = &briefed(&place, &core);
+    sends(&core, id, M1, None).unwrap();
+    let read = || std::fs::read_to_string(place.project.join("given")).unwrap_or_default();
+    assert!(until(|| read().contains("Open a PR on ")));
+    stop(&core, id);
+    assert!(read().contains("The notes\n\nOpen a PR"), "{}", read());
+}
+
+#[test]
+fn a_command_leaves_the_briefing_for_a_phone_after_restart() {
+    let place = Place::new("briefing-restart");
+    let core = place.core();
+    let id = briefed(&place, &core);
+    core.integrated_send(&id, M1, "/rename row", &[], &[])
+        .unwrap();
+    let read = || std::fs::read_to_string(place.project.join("given")).unwrap_or_default();
+    assert!(until(|| read().contains("/rename row on ")));
+    stop(&core, &id);
+    drop(core);
+    let core = place.core();
+    let id = start(&core);
+    sends(&core, &id, M2, None).unwrap();
+    assert!(until(|| read().contains("Open a PR on ")));
+    assert_eq!(
+        core.integrated_snapshot(&id)
+            .unwrap()
+            .briefing
+            .unwrap()
+            .message
+            .as_deref(),
+        Some(M2)
+    );
+    stop(&core, &id);
+    assert!(read().contains("The notes\n\nOpen a PR"), "{}", read());
+    assert_eq!(read().matches("The notes").count(), 1);
+    drop(core);
+    let core = place.core();
+    let id = start(&core);
+    assert_eq!(
+        core.integrated_snapshot(&id)
+            .unwrap()
+            .briefing
+            .unwrap()
+            .message
+            .as_deref(),
+        Some(M2)
+    );
+    stop(&core, &id);
+}
+
+#[test]
+fn going_back_before_the_first_message_returns_the_briefing() {
+    let place = Place::new("briefing-back");
+    let core = place.core();
+    let id = briefed(&place, &core);
+    sends(&core, &id, M1, None).unwrap();
+    assert!(until(|| core
+        .integrated_snapshot(&id)
+        .is_ok_and(|s| s.messages.is_empty())));
+    let next = core
+        .integrated_rewind(&id, M1, true, None)
+        .unwrap()
+        .id
+        .unwrap();
+    let state = core.integrated_snapshot(&next).unwrap().briefing.unwrap();
+    assert_eq!(state.message, None);
+    assert!(!state.spoken);
+    core.integrated_send(&next, M2, "retry", &[], &[]).unwrap();
+    assert!(until(|| std::fs::read_to_string(
+        place.project.join("given")
+    )
+    .unwrap_or_default()
+    .contains("The notes\n\nretry on ")));
+    stop(&core, &next);
+}
+
+#[test]
+fn racing_phone_and_window_share_one_briefing() {
+    let place = Place::new("briefing-race");
+    let core = place.core();
+    let id = briefed(&place, &core);
+    std::thread::scope(|scope| {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (other, core, id) = (start.clone(), &core, &id);
+        scope.spawn(move || {
+            other.wait();
+            sends(core, id, M1, None).unwrap();
+        });
+        start.wait();
+        core.integrated_send(id, M2, "Window", &[], &[]).unwrap();
+    });
+    let read = || std::fs::read_to_string(place.project.join("given")).unwrap_or_default();
+    assert!(until(|| {
+        let lines = read();
+        lines.contains("Open a PR on ") && lines.contains("Window on ")
+    }));
+    stop(&core, &id);
+    let lines = read();
+    assert_eq!(lines.matches("The notes").count(), 1);
+    assert!(lines.lines().next().unwrap().ends_with("The notes"));
 }

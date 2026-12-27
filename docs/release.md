@@ -127,6 +127,12 @@ entry at a time, so an entry of a later shape costs that entry and not the
 file. A test holds the settings file as the last releases wrote it, with
 content made up for it, and a change to the shape of a file adds one.
 
+The core keeps briefings separately by session token and conversation.
+An earlier app ignores that record and reads the window's copy of pending
+briefings in its usual format. Once the core records which message
+carried a briefing, reopening a window that still holds a copy does
+not send it again.
+
 A move keeps its hold and queued messages separately from the desktop
 snapshot. Earlier builds ignore those records and cannot enforce a hold.
 They also ignore the optional transfer in the account's session record,

@@ -188,6 +188,7 @@ struct SpawnParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IntegratedStartParams {
+    briefing: Option<crate::briefings::Briefing>,
     policy: Option<crate::conversation_policy::Selection>,
     agent: String,
     project: PathBuf,
@@ -1409,6 +1410,7 @@ fn run(
                 .map(crate::api::Forking::From)
                 .or(p.forked.map(crate::api::Forking::Again));
             let started = core.integrated_start(
+                p.briefing,
                 &p.agent,
                 &p.project,
                 p.cwd.as_deref(),
