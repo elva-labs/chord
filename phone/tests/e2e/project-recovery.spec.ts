@@ -244,3 +244,100 @@ test("retrying a folder start asks when the folder gained instructions", async (
     [failed.id, false, queued.text], [failed.id, true, queued.text],
   ]);
 });
+
+test.describe("draft handoff", () => {
+  const failed: Job = { ...clone, state: "failed", percent: 0, kind: "unreachable" };
+  for (const action of ["Remove", "Try again"]) test(action + " keeps the unsent clone draft", async ({ page }) => {
+    await open(page, [clone]);
+    await by(page, "resume-project").click();
+    await by(page, "new-message").fill("Soup");
+    await setSessions(page, list(failed));
+    await expect(by(page, "start-session")).toBeDisabled();
+    await page.goBack();
+    await page.getByText(action, { exact: true }).click();
+    if (action === "Remove") {
+      await expect(by(page, "project-job")).toHaveCount(0);
+      await by(page, "new-session-button").click();
+      await expect(by(page, "pick-Project")).toContainText("Choose");
+    } else {
+      await expect(by(page, "pick-Project")).toContainText("recipes");
+      await expect(by(page, "start-session")).toBeEnabled();
+    }
+    await expect(by(page, "new-message")).toHaveValue("Soup");
+  });
+
+  for (const action of ["Remove", "Cancel", "Try again"]) test(action + " leaves another draft alone", async ({ page }) => {
+    await open(page, [action === "Cancel" ? clone : failed]);
+    await by(page, "new-session-button").click();
+    await by(page, "new-message").fill("Shop");
+    await page.goBack();
+    if (action === "Cancel") await cancel(page);
+    else await page.getByText(action, { exact: true }).click();
+    if (action === "Try again") await expect(by(page, "clone-progress")).toBeVisible();
+    else await expect(by(page, "project-job")).toHaveCount(0);
+    await by(page, "new-session-button").click();
+    await expect(by(page, "pick-Project")).toContainText("shop");
+    await expect(by(page, "new-message")).toHaveValue("Shop");
+  });
+
+  test("clear an uncertain ordinary start before taking a message", async ({ page }) => {
+    await open(page, [stopped], { lostStart: "tok" });
+    await by(page, "new-session-button").click();
+    await by(page, "new-message").fill("Shop");
+    await by(page, "start-session").click();
+    await expect(page.getByRole("alert")).toContainText("connection closed");
+    await by(page, "new-message").fill("");
+    await page.goBack();
+    await page.getByText("Remove", { exact: true }).click();
+    await expect(by(page, "project-job")).toHaveCount(0);
+    await by(page, "new-session-button").click();
+    await expect(by(page, "new-message")).toHaveValue(queued.text);
+    await expect(page.getByRole("status")).toHaveCount(0);
+  });
+
+  test("late creation cannot replace a clone on the same machine", async ({ page }) => {
+    const made = { ...ready, id: "made", name: "alpha", project: "/dev/alpha" };
+    await open(page, [clone], { projectReplies: { make: ["hold", made] } });
+    await editor(page);
+    await by(page, "project-name").fill("alpha");
+    await by(page, "make-project").click();
+    await expect.poll(async () => (await heard(page)).calls.some(c => c.params.op === "make")).toBe(true);
+    await page.goBack();
+    await expect(by(page, "new-session")).toBeVisible();
+    await page.goBack();
+    await by(page, "resume-project").click();
+    await by(page, "new-message").fill("Soup");
+    await endStarts(page);
+    await expect(by(page, "pick-Project")).toBeEnabled();
+    await expect(by(page, "pick-Project")).toContainText("recipes");
+    await expect(by(page, "new-message")).toHaveValue("Soup");
+  });
+
+  for (const restart of [false, true]) test("old then empty list after lost removal, restart " + restart, async ({ page, context }) => {
+    await open(page, [stopped], { projectReplies: { remove: [restart ? "hold" : "drop"] } });
+    await page.getByText("Remove", { exact: true }).click();
+    if (restart) {
+      await expect.poll(async () => (await heard(page)).calls.some(c => c.params.op === "remove")).toBe(true);
+      const outgoing = (await heard(page)).outgoing!;
+      expect(JSON.parse(outgoing).start.taking.job.text).toBe(queued.text);
+      await page.close();
+      page = await context.newPage();
+      await open(page, [stopped], { outgoing });
+    } else await expect(page.getByRole("alert")).toContainText("connection closed");
+    await setSessions(page, list(stopped));
+    await expect(by(page, "project-job")).toContainText(queued.text);
+    await setSessions(page, { ...list(), sessions: [session("next", "Next list", { machine: STUDIO })] });
+    await expect(page.getByText("Next list")).toBeVisible();
+    await expect(by(page, "project-job")).toContainText(queued.text);
+  });
+
+  test("after empty cancellation plus defaults to the usual project", async ({ page }) => {
+    await open(page, [clone]);
+    await by(page, "resume-project").click();
+    await page.goBack();
+    await cancel(page);
+    await expect(by(page, "project-job")).toHaveCount(0);
+    await by(page, "new-session-button").click();
+    await expect(by(page, "pick-Project")).toContainText("shop");
+  });
+});

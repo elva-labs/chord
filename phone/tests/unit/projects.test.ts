@@ -161,3 +161,83 @@ test("the demo retires an unused job when its project starts elsewhere", async (
     demo.dispose();
   }
 });
+
+// After Cancel confirms a stop, all three actions share this handoff.
+// Job text | draft       | attempt          | Remove / Cancel       | Try again
+// no       | empty       | none or cleared  | normal picker         | open fresh clone
+// no       | own         | none or live     | keep typed text       | carry it to fresh clone
+// no       | unrelated   | none or live     | leave alone           | clone in background
+// yes      | empty       | none or cleared  | take job text         | carry it to fresh clone
+// yes      | own copy    | live, same job   | take once             | carry once
+// yes      | other text  | none or live     | keep on stopped job   | keep on stopped job
+// Cancel opens New session only when returning text. Remove stays in the list.
+const handoffs = [
+  ["empty", "none"], ["empty", "cleared"], ["own", "none"], ["own", "live"],
+  ["unrelated", "none"], ["unrelated", "live"],
+] as const;
+for (const action of ["remove", "cancel", "retry"] as const) for (const message of [false, true]) {
+  for (const [draft, attempt] of handoffs) test(`stopped ${action}, message ${message}, ${draft} draft, ${attempt} attempt`, async () => {
+    const fake = fakePhone();
+    const form = new NewSession();
+    const own = draft === "own";
+    const text = draft === "empty" ? "" : own && attempt === "live" ? "Saved" : "Typed";
+    const stopped: Job = { ...job, state: action === "cancel" ? "cancelled" : "failed", text: message ? "Saved" : null };
+    const machine = own ? STUDIO : LAB;
+    const project = own ? job.project : "/shop";
+    form.restore({ machine, project, agent: "codex", text, attempt: attempt === "none" ? undefined : {
+      id: own ? job.id : "ordinary", machine, project, agent: "codex", at: Date.now(),
+      text: text || "Cleared", job: own ? job : undefined,
+    } });
+    form.creation.remember(STUDIO, stopped);
+    fake.answerCall("phone_project", params => params.op === "clone" ? { ...job, id: params.id } : { state: "removed" });
+    const result = form.takeStopped(fake.phone, form.creation.jobs[0], async () => {}, action);
+    if (message && text && !(own && attempt === "live")) {
+      await expect(result).rejects.toThrow("Finish or clear");
+      expect(fake.calls).toHaveLength(0);
+      expect(form.creation.jobs[0].job.text).toBe("Saved");
+      expect(form.text).toBe(text);
+      return;
+    }
+    const open = await result;
+    expect(form.text).toBe(message ? "Saved" : text);
+    expect(form.creation.jobs.some(r => r.job.id === job.id)).toBe(false);
+    if (draft === "unrelated") {
+      expect([form.machine, form.project, form.uncertain]).toEqual([LAB, project, attempt === "live"]);
+      expect(open).toBe(false);
+      expect(fake.calls.some(c => c.params.op === "clone")).toBe(action === "retry");
+    } else {
+      expect(form.uncertain).toBe(false);
+      expect(open).toBe(action === "retry" || (action === "cancel" && !!form.text));
+      if (own || message) expect(form.project).toBe("");
+    }
+  });
+}
+
+test("a job start cannot replay in the last day of the computer's retention window", async () => {
+  const fake = fakePhone();
+  const form = new NewSession();
+  const old = { ...job, at: Date.now() - 29.5 * 86400_000 };
+  form.creation.remember(STUDIO, old);
+  form.resume(STUDIO, old);
+  form.text = "Hello";
+  fake.answerCall("phone_project", () => { throw new Error("offline"); });
+  await form.start(fake.phone, async () => {}, true);
+  await form.start(fake.phone, async () => {});
+  expect(form.error).toContain("too old");
+  expect(fake.calls).toHaveLength(1);
+});
+
+test("a clone retry finishing after its editor closes is tracked without resuming", async () => {
+  const fake = fakePhone();
+  const form = new NewSession();
+  form.pickMachine(STUDIO);
+  form.creation.begin(true);
+  Object.assign(form.creation.editing!, { name: job.name, path: job.path });
+  fake.answerCall("phone_project", () => {
+    form.resume(STUDIO, { ...job, id: "another", project: "/dev/other" });
+    return job;
+  });
+  const result = await form.creation.make(fake.phone, STUDIO, async () => {}, job.url!);
+  expect(result).toBeUndefined();
+  expect(form.creation.jobs[0].job.id).toBe(job.id);
+});
