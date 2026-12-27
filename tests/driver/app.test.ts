@@ -1014,7 +1014,14 @@ describe("the real app", () => {
     writeFileSync(join(repo, "out", "shots", "under.png"), picture);
     writeFileSync(
       join(repo, "out", "page.html"),
-      '<!doctype html><h1>Shots</h1><img id="beside" src="beside.png"><img id="under" src="shots/under.png"><img id="above" src="../shot.png">',
+      `<!doctype html><script>
+        document.documentElement.dataset.rtc = typeof RTCPeerConnection;
+        onmessage = event => {
+          if (event.source === frames[0]) document.documentElement.dataset.nested = event.data;
+        };
+      </script>
+      <iframe hidden srcdoc="<script>parent.postMessage(typeof RTCPeerConnection, '*')</script>"></iframe>
+      <h1>Shots</h1><img id="beside" src="beside.png"><img id="under" src="shots/under.png"><img id="above" src="../shot.png">`,
     );
     const messages = [
       {
@@ -1056,6 +1063,13 @@ describe("the real app", () => {
     await driver.wait(async () => (await shown("beside")) === "loaded", 10_000, "beside.png never loaded");
     await driver.wait(async () => (await shown("under")) === "loaded", 10_000, "shots/under.png never loaded");
     await driver.wait(async () => (await shown("above")) === "why", 10_000, "../shot.png was not refused");
+    await driver.wait(
+      () => driver.executeScript<boolean>("return document.documentElement.dataset.nested !== undefined"),
+      10_000,
+      "the nested page never reported its WebRTC constructor",
+    );
+    expect(await driver.executeScript("return document.documentElement.dataset.rtc")).toBe("undefined");
+    expect(await driver.executeScript("return document.documentElement.dataset.nested")).toBe("undefined");
     await driver.switchTo().defaultContent();
     expect(await textOf(driver, "[data-testid='media-page-missed']")).toContain(
       "../shot.png is outside the page's folder",

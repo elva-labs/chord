@@ -518,10 +518,12 @@ async fn anyhow_of(app: AppHandle, page: String, root: Option<String>) -> Result
 /// a page it holds, when it holds one.
 #[tauri::command]
 pub async fn page_frame(
+    guard: State<'_, crate::frame_guard::Guard>,
     pages: State<'_, Arc<Pages>>,
     html: String,
     drawing: Option<String>,
 ) -> Result<String, String> {
+    guard.ready().await?;
     Ok(frame_address(&pages.frame(html, drawing.as_deref())))
 }
 

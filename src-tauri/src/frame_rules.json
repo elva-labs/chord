@@ -1,0 +1,1 @@
+[{"trigger":{"url-filter":"^https?://","load-context":["child-frame"]},"action":{"type":"block"}}]
