@@ -715,7 +715,7 @@ dependencies = [
 [[package]]
 name = "chord-account-wire"
 version = "0.13.0"
-source = "git+https://github.com/elva-labs/chord-account?branch=tickets-that-open-only-the-relay#b7e951bba12407bb4cb531b9fff3a06ea8d5de08"
+source = "git+https://github.com/elva-labs/chord-account?tag=wire-v0.13.0#f95fe19d9813193523b61851e6afe90249f84904"
 dependencies = [
  "base64 0.23.1",
  "serde",
