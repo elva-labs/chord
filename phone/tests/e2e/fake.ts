@@ -50,6 +50,7 @@ export const GOOD_CODE = "HX4F9KQ2";
 export interface FakePhone {
   projectReplies?: Record<string, unknown[]>;
   noProjects?: boolean;
+  holdNew?: boolean;
   /** A start whose first answer is lost. */
   lostStart?: string;
   histories?: Record<string, ReadHistory>;
@@ -215,7 +216,9 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           await new Promise<void>(resolve => starts.push(resolve));
           return replies?.shift();
         }
-        if (reply) return reply;
+        if (reply === "drop") throw { message: "The connection closed.", unsure: true };
+        const lose = reply === "lose";
+        if (reply && !lose) return reply;
         if (params.op === "trustKey") return { state: "trusted" };
         if (params.op === "target") return { state: "free" };
         if (params.op === "choices") return {
@@ -229,6 +232,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         if (params.op === "check") return { state: "readable", url: params.address };
         const host = sessions.machines.find(m => m.device === device)!;
         const before = host.projectJobs?.find(j => j.id === params.id);
+        if (!before && ["start","cancel","remove"].includes(String(params.op))) return { state: "error", kind: "unknownJob" };
         if (!before && params.op === "clone" && (host.projectJobs ?? []).filter(j => j.state === "cloning").length >= 3)
           return { state: "error", kind: "tooMany" };
         const job = before ? { ...before } : {
@@ -244,6 +248,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         host.projectJobs = (host.projectJobs ?? []).filter(j => j.id !== job.id);
         if (params.op !== "remove") host.projectJobs.push(job);
         for (const listener of sessionListeners) listener(structuredClone(sessions));
+        if (lose) throw { message: "The connection closed.", unsure: true };
         return params.op === "remove" ? { state: "removed" } : job;
       }
       if (method === "phone_projects") {
@@ -260,6 +265,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         accepted = params.id;
         throw { message: "The connection closed.", unsure: true };
       }
+      if (method === "phone_start" && options.holdNew) { await new Promise<void>(r => starts.push(r)); return { token: "tok" }; }
       if (method === "phone_start") throw { message: "Review folder trust on this computer first.", refused: true };
       const writes = ["integrated_send", "sessions_held_resume", "integrated_snapshot", "integrated_history"].includes(method);
       const destination = JSON.stringify([device, of]);

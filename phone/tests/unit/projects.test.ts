@@ -112,3 +112,17 @@ test("the demo accepts a repeated key and limits distinct active clones", async 
     demo.dispose();
   }
 });
+
+test("a start reply only clears the draft it sent", async () => {
+  const fake = fakePhone();
+  const form = new NewSession();
+  form.creation.remember(STUDIO, job);
+  form.resume(STUDIO, job);
+  form.text = "First";
+  fake.answerCall("phone_project", () => {
+    form.text = "Later";
+    return { ...job, state: "started", token: "first" };
+  });
+  await form.start(fake.phone, async () => {}, true);
+  expect(form.text).toBe("Later");
+});
