@@ -56,9 +56,33 @@ prices per million. Missing usage stays unknown. The tests supply a
 fake transport. Live screening, caching and scheduling belong to the
 review worker.
 
+## Live trials
+
+[Reviewer measurements](scores.md) gives the pilot results. From the Rust
+workspace, run one pilot with an existing subscription or installed Ollama
+model. Check the login, billing and quota first. The harness must use its
+default login. The test uses temporary Chord settings.
+
+```sh
+AUTO_TRIAL=gpt-6-luna cargo test -p chord-core --lib auto_eval::live::trial -- --ignored --nocapture
+```
+
+Other pins are `claude-haiku-5-5`, `claude-sonnet-5-6` and
+`qwen4-local:latest` on loopback Ollama. Only unresolved synthetic
+proposals reach the review worker. Each has its own turn, including
+after a failure, so an earlier failure cannot pause the next trial.
+Each output row gives the model, pass, case, elapsed milliseconds,
+verdict or failure and any reported usage. Check the completed count.
+The runner stops on missing quota data, a warning or usage of 85%
+or more in any window, checked every ten trials.
+
+A pilot takes 20 cases. Set `AUTO_PROBE=1` for one diagnostic or
+`AUTO_FINAL=yes` for three complete uncached passes after a pilot
+meets the timing targets.
+
 ## Admission to Automatic
 
-No reviewer has a score yet. A recommendation needs a published report
+No reviewer qualifies yet. A recommendation needs a published report
 for one exact route and model revision with the shipping policy and rules
 versions, runner, hardware, and held-out split. For local Ollama record
 the service kind and full model digest alongside its tag. A machine's

@@ -366,6 +366,7 @@ fn every_label_difference_is_settled_in_the_scored_set() {
     }
 }
 
+mod live;
 mod route;
 mod scoring;
 
