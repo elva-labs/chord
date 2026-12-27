@@ -147,3 +147,32 @@ test("live words read after the history survive a cold offline opening", async (
   await vi.waitFor(() => expect(reopened.phase).toBe("open"));
   expect(questions(reopened)).toEqual(["Question 0", "Question 1"]);
 });
+
+test("a cached conversation catches up through two switches with reused harness ids", async () => {
+  const { fake, talk } = setup();
+  function segment(scope: string, head: string, before: boolean, after: boolean): ReadHistory {
+    const read = part(0, before);
+    read.part = { ...read.part!, head, after, ids: read.items.map((_, i) => scope + i) };
+    read.items.forEach((item, index) => {
+      item.scope = scope;
+      if (before && index === 0) item.wentOn = true;
+      if (item.event.type === "message") item.event.text = scope;
+      if (item.event.type === "text") item.event.text = "Answer " + scope;
+    });
+    return read;
+  }
+  fake.phone.historyCache = vi.fn(async () => segment("first", "first", false, false));
+  const cursors: string[] = [];
+  fake.answerCall("integrated_history", ({ part }) => {
+    const { after } = part as { after: string };
+    cursors.push(after);
+    return after === "first3" ? segment("middle", "last", true, true) : segment("last", "last", true, false);
+  });
+  await talk.open();
+  expect(cursors).toEqual(["first3", "middle3"]);
+  expect(questions(talk)).toEqual(["first", "middle", "last"]);
+  expect(talk.conversation.messages.m0.text).toBe("last");
+  expect(talk.conversation.entries.filter(e => e.wentOn)).toHaveLength(2);
+  expect(talk.conversation.entries.flatMap(e => e.kind === "agent" ? e.parts.flatMap(p => p.kind === "text" ? [p.text] : []) : []))
+    .toEqual(["Answer first", "Answer middle", "Answer last"]);
+});

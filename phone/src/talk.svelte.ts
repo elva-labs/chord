@@ -1,5 +1,5 @@
 import { cards, Files, isPresent, type Presentation } from "./presentations";
-import { joinHistory, type ReadHistory } from "./historyParts";
+import { forThread, joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -214,6 +214,12 @@ export class Talk {
       models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels),
     }).catch(() => {});
   }
+  #thread(history: ReadHistory, items = history.items) {
+    const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
+    const head = history.part?.head;
+    return { items: items.map(item => withImagesOf(forThread(item, head), of)), cut: history.cut };
+  }
+
   #earlierRetryAt = 0;
   hasEarlier = $state(false);
   readingEarlier = $state(false);
@@ -238,14 +244,14 @@ export class Talk {
       if (this.#closed || this.#history !== kept || read === null) return;
       if (!read.part || read.part.missing) { this.#history = null; await this.#readAgain(); return; }
       this.#history = joinHistory(kept, read, "before");
-      const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
       this.#dropProvisional(provisionalBefore);
       beforeLay?.();
       // The thread tells messages, replies and calls it has from new ones
       // by their names. These have none, and stand there already.
       const known = new Set(kept.items);
       const unnamed = ["plan", "compacted", "notice", "goal", "reviewStarted", "reviewed"];
-      this.conversation.lay({ items: this.#history.items.filter((item) => !known.has(item) || !unnamed.includes(item.event.type)).map((item) => withImagesOf(item, of)), cut: this.#history.cut }, null);
+      const items = this.#history.items.filter(item => !known.has(item) || !unnamed.includes(item.event.type));
+      this.conversation.lay(this.#thread(this.#history, items), null);
       this.#hideRemoved(this.conversation);
       this.#descriptions(this.#history, revision);
       this.hasEarlier = read.part.before;
@@ -385,8 +391,7 @@ export class Talk {
         this.#history = history;
         this.conversation.inheritedModels = cached.models ?? [];
         this.#live = (live ?? []).filter(item => !["compacting", "compacted"].includes(item.event.type));
-        const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
-        this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
+        this.conversation.lay(this.#thread(cached, [...cached.items, ...this.#live]), null);
         this.#pair(history.presentations ?? []);
         placeSteps(this.conversation, cached.plan);
         this.#showUnsent(this.conversation);
@@ -697,11 +702,10 @@ export class Talk {
     fresh.inheritedModels = this.conversation.ready?.models ?? this.conversation.inheritedModels;
     // The images of what was read come apart and are read when drawn, by
     // the session they are of.
-    const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
     if (earlier.read === null && fresh !== this.conversation) fresh.unread(earlier.why);
     else if (earlier.read !== null && (earlier.read.items.length > 0 || reset))
       fresh.lay(
-        { items: earlier.read.items.map((item) => withImagesOf(item, of)), cut: earlier.read.cut },
+        this.#thread(earlier.read),
         snapshot === null ? null : runOf(snapshot),
       );
     this.#lay(fresh, snapshot, earlier.read?.plan);

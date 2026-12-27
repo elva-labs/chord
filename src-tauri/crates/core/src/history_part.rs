@@ -4,6 +4,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+pub(crate) fn hex(bytes: impl IntoIterator<Item = u8>) -> String {
+    use std::fmt::Write;
+    let mut result = String::with_capacity(64);
+    for byte in bytes {
+        let _ = write!(result, "{byte:02x}");
+    }
+    result
+}
+
 /// About one second at 512 kbit/s, including room for record framing.
 pub const COMPRESSED_BYTES: usize = 60 * 1024;
 const PLAIN_BYTES: usize = 512 * 1024;
@@ -67,9 +76,30 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
 }
 
 pub(crate) fn with_presentations(
+    history: History,
+    request: Read,
+    presentations: Option<Value>,
+) -> Result<Value, String> {
+    page(history, request, presentations, None)
+}
+
+/// One conversation in a held row, newest first. A forward read crossing
+/// a boundary starts at the beginning of the next conversation.
+pub(crate) struct Segment<'a> {
+    pub scope: &'a str,
+    pub head: &'a str,
+    pub older: bool,
+    pub first: bool,
+    pub reset: bool,
+    /// A gap in a forward read cannot prove that a message was never taken.
+    pub gap: bool,
+}
+
+pub(crate) fn page(
     mut history: History,
     request: Read,
     presentations: Option<Value>,
+    segment: Option<Segment<'_>>,
 ) -> Result<Value, String> {
     if request.before.is_some() && request.after.is_some() {
         return Err("Ask for history before or after an item, not both.".into());
@@ -104,24 +134,20 @@ pub(crate) fn with_presentations(
                 .remove("durationMs");
         }
         let bytes = serde_json::to_vec(&identity).map_err(|e| e.to_string())?;
-        let mut hash = String::with_capacity(64);
-        for byte in Sha256::digest(&bytes) {
-            use std::fmt::Write;
-            let _ = write!(hash, "{byte:02x}");
-        }
+        let hash = hex(Sha256::digest(&bytes));
         let count = occurrences.entry(hash.clone()).or_insert(0usize);
-        ids.push(format!("{hash}:{count}"));
+        let id = format!("{hash}:{count}");
+        ids.push(match &segment {
+            Some(part) => format!("{}:{id}", part.scope),
+            None => id,
+        });
         *count += 1;
     }
     let stable = ids.clone();
     let mut prefix = Sha256::new();
     for id in &mut ids {
         prefix.update(id.as_bytes());
-        let mut proof = String::with_capacity(64);
-        for byte in prefix.clone().finalize() {
-            use std::fmt::Write;
-            let _ = write!(proof, "{byte:02x}");
-        }
+        let proof = hex(prefix.clone().finalize());
         *id = format!("{id}@{proof}");
     }
     let original_ids = ids.clone();
@@ -217,7 +243,8 @@ pub(crate) fn with_presentations(
     let named = request.before.as_ref().or(request.after.as_ref());
     let found = named.and_then(|id| ids.iter().position(|known| known == id));
     let missing = named.is_some() && found.is_none() && !addition_read;
-    let forward = request.after.is_some() && !missing;
+    let forward =
+        (request.after.is_some() && !missing) || segment.as_ref().is_some_and(|s| s.first);
     let mut start = 0;
     let mut end = len;
     if let Some(at) = found {
@@ -241,11 +268,40 @@ pub(crate) fn with_presentations(
                 "after": range.end < len, "missing": missing, "shortened": shortened,
                 "cursor": cursor, "anchors": ids[range.clone()].iter().map(|id| anchors.get(id)).collect::<Vec<_>>(),
                 "edges": range.clone().map(|at| at == range.start || edges.binary_search(&at).is_ok()).collect::<Vec<_>>()}});
+        if let Some(s) = &segment {
+            let part = &mut answer["part"];
+            part["head"] = json!(s.head);
+            part["missing"] = json!(missing || s.reset);
+            part["shortened"] = json!(shortened || s.gap);
+            part["before"] = json!(range.start > 0 || s.older);
+            part["after"] = json!(range.end < len || (forward && s.scope != s.head));
+            if s.older || s.gap {
+                answer["cut"] = json!(true);
+            }
+            for (at, item) in range.clone().zip(answer["items"].as_array_mut().unwrap()) {
+                item["scope"] = json!(s.scope);
+                if s.older && at == 0 && !addition_read && !history.cut {
+                    item["wentOn"] = json!(true);
+                }
+                if let Some(images) = item["event"]
+                    .get_mut("images")
+                    .and_then(Value::as_array_mut)
+                {
+                    for image in images {
+                        if let Some(reference) = image["ref"].as_str() {
+                            image["ref"] = json!(format!("chord:{}:{reference}", s.scope));
+                        }
+                    }
+                }
+            }
+        }
         if let Some(rows) = &presentations {
             answer["presentations"] = rows.clone();
             answer["earlierPresentations"] = json!(earlier);
         }
-        if let Some(plan) = plan_before(&history.items, range) {
+        if let Some(plan) = plan_before(&history.items, range)
+            .filter(|_| segment.as_ref().is_none_or(|s| s.scope == s.head))
+        {
             answer["plan"] = json!(plan);
         }
         answer
@@ -526,6 +582,43 @@ mod tests {
             }
         }
         history
+    }
+
+    #[test]
+    fn entering_a_long_conversation_reads_its_first_part_within_both_bounds() {
+        let history = transcript(15, 12000);
+        let scope = "a".repeat(64);
+        let head = "b".repeat(64);
+        let segment = |first| {
+            Some(Segment {
+                scope: &scope,
+                head: &head,
+                older: true,
+                first,
+                reset: false,
+                gap: false,
+            })
+        };
+        let mut request = Read::default();
+        let mut count = 0;
+        while count < history.items.len() {
+            let answer = page(history.clone(), request, None, segment(count == 0)).unwrap();
+            let bytes = serde_json::to_vec(&answer).unwrap();
+            assert!(bytes.len() <= PLAIN_BYTES);
+            assert!(zstd::bulk::compress(&bytes, 3).unwrap().len() <= COMPRESSED_BYTES);
+            assert_eq!(answer["part"]["after"], true);
+            assert_eq!(answer["items"][0].get("wentOn").is_some(), count == 0);
+            let items = answer["items"].as_array().unwrap();
+            assert!(!items.is_empty());
+            for item in items {
+                assert_eq!(item["at"], history.items[count].at);
+                count += 1;
+            }
+            request = Read {
+                before: None,
+                after: Some(answer["part"]["cursor"].as_str().unwrap().into()),
+            };
+        }
     }
 
     #[test]

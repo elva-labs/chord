@@ -530,6 +530,13 @@ turns above it while the visible message stays in place. Show earlier
 messages also reads the next part. A desktop without parts returns the
 whole conversation.
 
+When a session [goes on from its notes](sessions.md#going-on-from-the-notes),
+scrolling up or tapping **Show earlier messages** continues into each
+earlier conversation. “Went on from its notes here” marks the start of
+each fresh conversation. Tap **Briefing** under the message that carried
+it to read what the agent was told. Going back leaves out the conversation
+it replaced. A missing transcript does not hide the ones before it.
+
 Compaction uses the same divider as the desktop, with its reason and token
 counts when reported. Earlier items stay above that divider. When a
 compaction ends, the phone reads the transcript again. A live divider is
@@ -594,6 +601,16 @@ cursor returns the tail. A cursor names content, so a rewind cannot reuse
 it for different words. Without a part, the desktop returns the whole
 history as before. A desktop that predates parts ignores the part request
 and returns the whole history.
+
+With `historyContinuations` in the phone’s `can` list, a read by held
+token returns at most one part of one conversation. The computer follows
+the recorded `from` links, stopping at a repeated id. Each item carries
+its conversation’s opaque `scope`, and the first item of a fresh
+conversation carries `wentOn`. The part names the current scope in `head`.
+Cursors and image references belong to their original conversation.
+After a switch the phone keeps what it read, catches up to the end of
+that conversation and reads forward into the next. With an older phone
+or computer the history covers only the current conversation.
 
 History cursors also identify the prefix already read. A changed prefix returns a missing cursor; newly appended subagent events can arrive as additions to that prefix. The phone joins additions by item identity and rebuilds the joined history so that a call and its result belong together across pages. Transcript reuse includes the subagents’ file metadata.
 
@@ -1272,7 +1289,10 @@ The computer supplies a picture id derived from the message reference
 and image contents. A request carries that id, a session token, the
 choice of thumbnail or full image, and an offset. The computer looks up
 the session among the conversations it holds and finds the image in
-that conversation's history. A continuation belongs to the same connection
+that conversation's history. For a picture from a linked conversation
+the phone also sends the scope in its reference. The computer checks
+that the scope still belongs to the row and uses the row’s account.
+A continuation belongs to the same connection
 and session. The phone asks for one part at a time, each at most 32 KiB
 of base64 data. Conversation events and replies go ahead of queued image
 parts. A computer without picture ids uses the whole-image read. An older

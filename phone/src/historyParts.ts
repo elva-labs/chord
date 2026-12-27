@@ -1,7 +1,30 @@
 import type { IntegratedHistory } from "./core";
 
+type Item = IntegratedHistory["items"][number] & { scope?: string; wentOn?: boolean };
+
+/** Harness ids are local to a transcript. Only the current transcript
+    shares its ids with events from the live run. Keep saved items intact
+    so a change of head also scopes the messages already on the phone. */
+export function forThread(item: Item, head?: string): Item {
+  if (!item.scope || item.scope === head) return item;
+  const name = (id: string) => `${item.scope}:${id}`;
+  const event = { ...item.event };
+  if (event.type === "message") event.message = name(event.message);
+  if (event.type === "turnStarted") event.messages = event.messages.map(name);
+  if ("block" in event) event.block = name(event.block);
+  if ("parent" in event && event.parent) event.parent = name(event.parent);
+  if ("call" in event && event.call) event.call = name(event.call);
+  if ("command" in event && event.command) event.command = name(event.command);
+  if ("request" in event) event.request = name(event.request);
+  if ("task" in event) event.task = name(event.task);
+  if (event.type === "answered" && event.inChat) event.inChat = name(event.inChat);
+  return { ...item, event };
+}
+
 /** A whole history from an older desktop, or a turn-aligned part. */
-export type ReadHistory = IntegratedHistory & {
+export type ReadHistory = {
+  items: Item[];
+  cut: boolean;
   media?: import("./presentations").Presentation[];
   presentations?: import("./presentations").Presentation[];
   earlierPresentations?: boolean;
@@ -10,7 +33,7 @@ export type ReadHistory = IntegratedHistory & {
   /** The list of steps made before what this holds, from a computer that
       tells it. */
   plan?: import("./core").CurrentPlan;
-  part?: { cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
+  part?: { head?: string; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
 
 /** Joins only answers from the same cursor chain. A missing cursor replaces it,
@@ -29,7 +52,7 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
     return {
       ...descriptions,
       models: kept.models ?? read.models,
-      items: [...read.items, ...keep.map((at) => kept.items[at])], cut: read.cut, plan: read.plan,
+      items: [...read.items, ...keep.map((at) => kept.items[at])], cut: read.cut, plan: read.items[0]?.scope === kept.part.head ? read.plan : kept.plan,
       part: { ...kept.part,
         keys: [...(read.part.keys ?? read.part.ids), ...keep.map((at) => kept.part!.keys?.[at] ?? kept.part!.ids[at])],
         edges: read.part.edges && kept.part.edges ? [...read.part.edges, ...keep.map((at) => kept.part!.edges![at])] : undefined,
@@ -53,6 +76,6 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
       edges?.splice(slot, 0, read.part!.edges?.[n] ?? false);
     } else { items[at] = read.items[n]; ids[at] = id; }
   });
-  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut, plan: kept.plan ?? read.plan, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
+  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
     shortened: kept.part.shortened || read.part.shortened, before: kept.part.before } };
 }

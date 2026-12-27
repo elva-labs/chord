@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { GOING_ON_HEAD, GOING_ON_END } from "../../../src/lib/instructions";
 import type { ReadHistory } from "../../src/historyParts";
 import { NOW, STUDIO, machine, session } from "../lists";
 import { heard, installFakePhone } from "./fake";
@@ -58,4 +59,47 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.getByText("Answer 74:", { exact: false })).toBeVisible();
     if (process.env.SHOTS) { await page.evaluate(() => document.fonts.ready); await page.screenshot({ scale: "css", path: `${process.env.SHOTS}/earlier-${scheme}.png` }); }
   });
+}
+
+for (const look of ["modern", "terminal"] as const) {
+  for (const scheme of ["light", "dark"] as const) {
+    test(`earlier conversations and their briefings, ${look}, ${scheme}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      const items = history().items.slice(0, 12);
+      const questions = ["How does the phone catch up?", "What happens offline?", "Can I still see pictures?"];
+      const replies = ["It asks for messages after the last one it read.", "The messages you read stay on the phone.", "Pictures you opened are kept too."];
+      for (let i = 0; i < 3; i++) {
+        const item = items[i * 4];
+        const answer = items[i * 4 + 2].event;
+        item.wentOn = i > 0;
+        if (item.event.type === "message") item.event.text = i === 0 ? questions[i] :
+          [GOING_ON_HEAD, "The session is about reading messages on the phone.", GOING_ON_END, "", questions[i]].join("\n");
+        if (answer.type === "text") answer.text = replies[i];
+      }
+      await installFakePhone(page, {
+        sessions: list(), appearance: { look: { look, palette: "teal" }, themes: [] },
+        conversations: { parts: { history: { items, cut: false }, snapshot: null, partItems: 4 } },
+      });
+      await page.goto("/");
+      await page.locator('[data-testid="session-row"][data-token="parts"]').click();
+      const earlier = page.getByTestId("show-earlier-messages");
+      await earlier.click();
+      await expect(page.getByText(questions[1])).toBeVisible();
+      await earlier.click();
+      await expect(earlier).toHaveCount(0);
+      const lines = page.getByTestId("went-on");
+      await expect(lines).toHaveText(["Went on from its notes here", "Went on from its notes here"]);
+      await page.evaluate(() => document.fonts.ready);
+      for (let i = 0; i < 2; i++) {
+        const line = (await lines.nth(i).boundingBox())!;
+        expect(line.y).toBeGreaterThan((await page.getByText(replies[i]).boundingBox())!.y);
+        expect(line.y + line.height).toBeLessThanOrEqual((await page.getByText(questions[i + 1]).boundingBox())!.y);
+      }
+      const folded = page.getByTestId("workbench-briefing-text");
+      await expect(folded).toHaveCount(0);
+      if (process.env.SHOTS) await page.screenshot({ scale: "css", path: `${process.env.SHOTS}/notes-${look}-${scheme}.png` });
+      await page.getByTestId("workbench-briefing").last().click();
+      await expect(folded).toHaveText("The session is about reading messages on the phone.");
+    });
+  }
 }

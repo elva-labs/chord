@@ -116,7 +116,7 @@ export function waitsLine(waits: import("$lib/coreTypes").MessageWaits): string 
 /** What was said before, as it is laid: each item with the agent's id for
     the conversation it was read from, where known. */
 export interface Earlier {
-  items: (IntegratedHistory["items"][number] & { conversationId?: string })[];
+  items: (IntegratedHistory["items"][number] & { conversationId?: string; wentOn?: boolean })[];
   cut: boolean;
 }
 
@@ -353,7 +353,7 @@ export function signInNote(signIn: SignIn): { text: string; tone: "info" | "erro
   }
 }
 
-export type Entry =
+export type Entry = { wentOn?: boolean } & (
   | { kind: "user"; key: string; message: string }
   | { kind: "command"; key: string; command: string }
   | { kind: "agent"; key: string; turn: number; parts: Part[]; at: number | null }
@@ -401,7 +401,7 @@ export type Entry =
       asked: ReviewTarget | null;
       review: string | null;
       reviewedAt: number | null;
-    };
+    });
 
 type Asked = Extract<IntegratedEventBody, { type: "permissionAsked" | "questionAsked" }>;
 export type Ready = Extract<IntegratedEventBody, { type: "ready" }>;
@@ -1202,14 +1202,27 @@ export class Conversation {
     const stoppedAt = this.stoppedAt;
     const limitHeard = this.#limitHeard;
     this.#laying = true;
+    let wentOn = false;
     for (const item of history.items) {
+      if (item.wentOn) {
+        if (this.current !== null) {
+          this.#endRead(this.current, "stopped");
+          this.current = null;
+        }
+        wentOn = true;
+      }
       const main = !("parent" in item.event) || item.event.parent === null;
       for (; main && line < lines.length && lines[line].at <= item.at; line++)
         this.#push({ kind: "team", key: "", at: lines[line].at, text: lines[line].text });
       if (after === undefined && run !== null && run.since !== null && main && item.at >= run.since)
         after = this.entries[this.entries.length - 1]?.key ?? null;
       this.#layingIn = item.conversationId ?? null;
+      const start = this.entries.length;
       this.apply(item.event, item.at);
+      if (wentOn && this.entries.length > start) {
+        this.entries[start].wentOn = true;
+        wentOn = false;
+      }
       if (item.event.type === "turnStarted" && item.model !== undefined) {
         const turn = this.turn;
         if (turn !== null) turn.model = item.model;

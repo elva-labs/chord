@@ -157,6 +157,7 @@ fn thumbnail(data: &str) -> Option<String> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
     token: String,
+    scope: Option<String>,
     picture: String,
     full: bool,
     offset: usize,
@@ -189,6 +190,7 @@ impl Transfers {
     pub(crate) fn read(&self, core: &Core, request: Request) -> Result<Value, String> {
         let Request {
             token,
+            scope,
             picture,
             full,
             offset,
@@ -209,6 +211,10 @@ impl Transfers {
         };
         let Some(session) = row.conversation else {
             return Err("The conversation is unavailable.".into());
+        };
+        let session = match scope {
+            Some(scope) => crate::history_chain::picture_session(core, &session, &scope)?,
+            None => session,
         };
         let source = Source {
             connection: crate::caller::current(),
