@@ -106,18 +106,20 @@ export async function holdOn(
   const source = sources[token];
   let uploading = false;
   let failed = 0;
+  let uploadErrors = 0;
   while (!cancelled() && !source.cancelled) {
     let result;
     try {
       result = await core().sessionHold(host, { ...named(token, source), now: source.now });
     } catch (error) {
       // A lost poll can be retried under the same claim.
-      failed += 1;
+      const errors = uploading ? ++uploadErrors : ++failed;
       if (!uploading && !source.waiting) throw error;
-      if (failed >= POLL_ERRORS) throw new HoldFailure(error instanceof Error ? error.message : String(error));
+      if (errors >= POLL_ERRORS) throw new HoldFailure(error instanceof Error ? error.message : String(error));
       await nextPoll(token);
       continue;
     }
+    failed = 0;
     if (result.state === "failed") throw new HoldFailure(result.reason);
     if (result.state === "legacy") {
       delete sources[token];

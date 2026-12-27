@@ -104,3 +104,17 @@ it("bounds alternating uploads and errors from an older source", async () => {
   await vi.advanceTimersByTimeAsync(6000);
   expect(await result).toBe("Account full");
 });
+
+it("waits through scattered lost polls while a turn runs", async () => {
+  install();
+  vi.useFakeTimers();
+  hold.mockImplementation(async () => {
+    const poll = hold.mock.calls.length;
+    if (poll > 12) return { state: "held" };
+    if (poll % 2 === 0) throw new Error("lost");
+    return { state: "waiting" };
+  });
+  const result = holdSource(one, () => false).catch(() => null);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(await result).toBe(hold.mock.calls[0][1].claim);
+});
