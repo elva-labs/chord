@@ -198,19 +198,25 @@ impl Hosts for Desktop {
         self.with_host(|host| host.announce(&line, now))
     }
 
-    fn poll(&mut self, now: Instant) -> Vec<Out> {
-        self.with_host(|host| host.poll(now))
+    fn poll(&mut self, now: Instant, drained: Instant) -> Vec<Out> {
+        self.with_host(|host| host.poll_through(now, drained))
     }
 
     fn deadline(&mut self, now: Instant) -> Option<Instant> {
         self.host().and_then(|host| host.deadline(now))
     }
 
-    fn waiting(&self) -> Option<usize> {
+    fn disconnected(&mut self, now: Instant) {
+        if let Some(host) = self.host() {
+            host.disconnected(now);
+        }
+    }
+
+    fn waiting(&self, now: Instant) -> Option<usize> {
         self.hosting
             .as_ref()
             .and_then(|h| h.host.as_ref())
-            .and_then(Host::waiting)
+            .and_then(|host| host.waiting(now))
     }
 
     fn take_waiting(&mut self, now: Instant) -> Option<(Option<Id>, Vec<u8>)> {

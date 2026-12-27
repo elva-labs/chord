@@ -58,3 +58,25 @@ fn a_check_waits_for_the_writer_and_progress_never_exceeds_its_hard_bound() {
         now + super::CONNECT_TIMEOUT
     );
 }
+
+#[test]
+fn receipts_and_gap_requests_pass_upload_parts_in_counter_order() {
+    use super::{enqueue, FrameHeader, FrameKind, NO_SESSION};
+    let mut queue = std::collections::VecDeque::new();
+    let control = 1 << 63;
+    for counter in [1, 2, control + 1, 3, control + 2] {
+        let frame = FrameHeader {
+            kind: FrameKind::Data,
+            session: NO_SESSION,
+            counter,
+        }
+        .frame(&[])
+        .unwrap();
+        assert_eq!(enqueue(&mut queue, NO_SESSION, frame), counter >= control);
+    }
+    let sent: Vec<_> = queue
+        .iter()
+        .map(|(_, f)| FrameHeader::parse(f).unwrap().0.counter)
+        .collect();
+    assert_eq!(sent, [control + 1, control + 2, 1, 2, 3]);
+}

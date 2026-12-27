@@ -55,6 +55,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub type Carriers = Vec<Carrier>;
 
 enum Event {
+    Poll,
     Heard(u64, Heard),
     Line(Id, String),
     Gone(Id),
@@ -87,6 +88,11 @@ pub struct Handle {
 }
 
 impl Handle {
+    #[cfg(test)]
+    pub(crate) fn line_for_test(&self, session: Id, line: String) {
+        self.events.send(Event::Line(session, line)).unwrap();
+    }
+
     #[cfg(test)]
     pub(crate) fn unknown_here(&self) -> usize {
         let (send, receive) = mpsc::channel();
@@ -283,7 +289,10 @@ impl Running {
                 }
             };
             if let Some(host) = &mut self.host {
-                host.disconnected();
+                let now = Instant::now();
+                host.disconnected(now);
+                let out = host.poll(now);
+                self.apply(out);
             }
             if self.idle(wait) {
                 self.quit();
@@ -484,6 +493,7 @@ impl Running {
 
     /// Serves the connection that is up until it drops or the runner stops.
     fn serve(&mut self) -> Ended {
+        let mut marker = None;
         loop {
             if self.up.is_none() {
                 return Ended::Dropped(Ending::Disconnected);
@@ -495,6 +505,12 @@ impl Running {
             }
             if let Some(due) = self.host.as_mut().and_then(|host| host.deadline(now)) {
                 deadline = deadline.min(due);
+            }
+            // A marker lets receipts already waiting run before expiry while
+            // bounding how many later events can delay the timer.
+            if now >= deadline && marker.is_none() {
+                let _ = self.events.send(Event::Poll);
+                marker = Some(now);
             }
             let event = self
                 .receiver
@@ -528,20 +544,21 @@ impl Running {
                     }
                     return Ended::Stop;
                 }
-                Ok(other) => {
-                    if self.event(other) {
-                        self.quit();
-                        return Ended::Stop;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let out = self.host_mut().poll(now);
+                Ok(Event::Poll) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let drained = marker.take().unwrap_or(now);
+                    let out = self.host_mut().poll_through(now, drained);
                     self.apply(out);
                     if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
                         self.renew();
                     }
                     if now >= self.peers_read + PEERS_EVERY {
                         self.reread(None);
+                    }
+                }
+                Ok(other) => {
+                    if self.event(other) {
+                        self.quit();
+                        return Ended::Stop;
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
@@ -587,6 +604,7 @@ impl Running {
                 self.record(chord_link::relay::journal::Event::Dropped);
                 self.replaced.retain(|(of, _)| *of != seq);
             }
+            Event::Poll => {}
             Event::Stop => return true,
             #[cfg(test)]
             Event::Die => return true,
@@ -609,17 +627,28 @@ impl Running {
     fn idle(&mut self, period: Duration) -> bool {
         let until = Instant::now() + period;
         loop {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let now = Instant::now();
+            if now >= until {
                 return false;
             }
+            let due = self
+                .host
+                .as_mut()
+                .and_then(|host| host.deadline(now))
+                .unwrap_or(until);
+            if now >= due {
+                let out = self.host_mut().poll(now);
+                self.apply(out);
+                continue;
+            }
+            let left = due.min(until) - now;
             match self.receiver.recv_timeout(left) {
                 Ok(event) => {
                     if self.event(event) {
                         return true;
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => return false,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return true,
             }
         }

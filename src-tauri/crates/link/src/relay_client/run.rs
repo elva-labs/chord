@@ -126,8 +126,7 @@ pub enum Event<H: Hosts> {
     /// The app came to the front: the broker is asked for a sign of life,
     /// and a connection that gives none is replaced.
     Check,
-    /// The window entered or left the foreground.
-    Foreground(bool),
+    Poll,
     /// The machine is on another network.
     Network,
     /// Say `here` under the next connection number without connecting
@@ -137,7 +136,9 @@ pub enum Event<H: Hosts> {
     #[cfg(any(test, feature = "test-support"))]
     PaceForTest(usize, mpsc::Sender<()>),
     #[cfg(any(test, feature = "test-support"))]
-    QuietForTest(Duration),
+    QuietForTest(Duration, mpsc::Sender<Duration>),
+    #[cfg(any(test, feature = "test-support"))]
+    SessionsForTest(mpsc::Sender<Vec<Id>>),
     #[cfg(any(test, feature = "test-support"))]
     PollHostForTest(Duration),
     Stop,
@@ -651,9 +652,16 @@ impl<H: Hosts> Running<H> {
 
     /// Serves the connection that is up until it drops or the runner stops.
     fn serve(&mut self) -> Ended {
+        let mut marker = None;
         loop {
             let now = Instant::now();
             let deadline = self.deadline(now);
+            // A marker lets receipts already waiting run before expiry while
+            // bounding how many later events can delay the timer.
+            if now >= deadline && marker.is_none() {
+                let _ = self.events.send(Event::Poll);
+                marker = Some(now);
+            }
             let event = self
                 .receiver
                 .recv_timeout(deadline.saturating_duration_since(now));
@@ -747,15 +755,16 @@ impl<H: Hosts> Running<H> {
                         return Ended::Reconnect("the network changed");
                     }
                 }
-                Ok(Event::Foreground(true)) => {
-                    self.journal.record(Recorded::Foreground);
-                    self.probe_all(now);
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::SessionsForTest(reply)) => {
+                    let _ = reply.send(self.sessions.keys().copied().collect());
                 }
-                Ok(Event::Foreground(false)) => self.journal.record(Recorded::Background),
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PollHostForTest(offset)) => self.host_poll(Instant::now() + offset),
                 #[cfg(any(test, feature = "test-support"))]
-                Ok(Event::QuietForTest(interval)) => self.quiet_interval = interval,
+                Ok(Event::QuietForTest(interval, reply)) => {
+                    let _ = reply.send(std::mem::replace(&mut self.quiet_interval, interval));
+                }
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PaceForTest(frames, done)) => {
                     self.pace = Turns::limited(frames);
@@ -781,8 +790,9 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Open(device, reply)) => self.open(device, reply, now),
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
                 Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    self.host_poll(now);
+                Ok(Event::Poll) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let drained = marker.take().unwrap_or(now);
+                    self.host_poll_through(now, drained);
                     if self.up.as_ref().is_some_and(|up| {
                         up.upload_progress()
                             .is_some_and(|at| now >= at + CONNECT_TIMEOUT)
@@ -881,7 +891,7 @@ impl<H: Hosts> Running<H> {
         }
         if !self.waiting_for_broker() {
             let waiting = self.outbox.front().map(|(_, frame)| frame.len());
-            if let Some(paced) = self.pace.due(now, waiting, self.host.waiting()) {
+            if let Some(paced) = self.pace.due(now, waiting, self.host.waiting(now)) {
                 deadline = deadline.min(paced);
             }
         }
@@ -899,21 +909,22 @@ impl<H: Hosts> Running<H> {
     fn idle(&mut self, period: Duration, backoff: &mut Backoff) -> bool {
         let until = Instant::now() + period;
         loop {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let now = Instant::now();
+            if now >= until {
                 return false;
             }
+            let due = self.host_deadline(now).unwrap_or(until);
+            if now >= due {
+                self.host_poll(now);
+                continue;
+            }
+            let left = due.min(until) - now;
             match self.receiver.recv_timeout(left) {
                 Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
                 Ok(Event::Quit(done)) => {
                     self.quitting = Some(done);
                     return true;
                 }
-                Ok(Event::Foreground(foreground)) => self.journal.record(if foreground {
-                    Recorded::Foreground
-                } else {
-                    Recorded::Background
-                }),
                 Ok(Event::Look | Event::Woke | Event::Check | Event::Network) => {
                     backoff.reset();
                     return false;
@@ -921,7 +932,9 @@ impl<H: Hosts> Running<H> {
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PollHostForTest(offset)) => self.host_poll(Instant::now() + offset),
                 #[cfg(any(test, feature = "test-support"))]
-                Ok(Event::QuietForTest(interval)) => self.quiet_interval = interval,
+                Ok(Event::QuietForTest(interval, reply)) => {
+                    let _ = reply.send(std::mem::replace(&mut self.quiet_interval, interval));
+                }
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PaceForTest(frames, done)) => {
                     self.pace = Turns::limited(frames);
@@ -965,7 +978,7 @@ impl<H: Hosts> Running<H> {
                     self.replaced.retain(|(of, _)| *of != seq);
                 }
                 Ok(_) => {}
-                Err(mpsc::RecvTimeoutError::Timeout) => return false,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
             }
         }
     }
@@ -1430,17 +1443,12 @@ impl<H: Hosts> Running<H> {
             match held.session.poll(now) {
                 Ok(frames) => {
                     for frame in frames {
-                        if control(&frame) {
-                            // Preserve control counter order even during a long upload.
-                            let index = self.outbox.iter().take_while(|(_, f)| control(f)).count();
-                            self.outbox.insert(index, (peer, frame));
+                        if enqueue(&mut self.outbox, peer, frame) {
                             for session in self.sessions.values_mut() {
                                 if let Some(Probe::Queued(left)) = &mut session.probed {
                                     *left += 1;
                                 }
                             }
-                        } else {
-                            self.outbox.push_back((peer, frame));
                         }
                     }
                 }
@@ -1482,6 +1490,9 @@ impl<H: Hosts> Running<H> {
 
     /// The connection dropped: every session and every open with it.
     fn dropped(&mut self, why: &str) {
+        let now = Instant::now();
+        self.host.disconnected(now);
+        self.host_poll(now);
         self.journal.record(Recorded::Dropped);
         self.discovery = None;
         lock(&self.shared).discovering = false;
@@ -1529,7 +1540,7 @@ impl<H: Hosts> Running<H> {
                 .front()
                 .filter(|_| self.up.is_some())
                 .map(|(_, frame)| frame.len());
-            match self.pace.take(now, client, self.host.waiting()) {
+            match self.pace.take(now, client, self.host.waiting(now)) {
                 Some(Side::Client) => {
                     let (to, frame) = self.outbox.pop_front().expect("there is a front");
                     self.published += 1;
@@ -1565,7 +1576,7 @@ impl<H: Hosts> Running<H> {
                 up.upload_stalled = false;
                 up.connection.check();
             }
-        } else if self.outbox.is_empty() && self.host.waiting().is_none() {
+        } else if self.outbox.is_empty() && self.host.waiting(now).is_none() {
             if let Some(up) = self.up.as_mut() {
                 if let Some(check) = up.check_due.as_mut().filter(|check| !check.issued) {
                     check.hard = check.hard.max(up.connection.last_write() + CONNECT_TIMEOUT);
@@ -1924,6 +1935,17 @@ fn random() -> u32 {
     let mut bytes = [0u8; 4];
     let _ = getrandom::fill(&mut bytes);
     u32::from_le_bytes(bytes)
+}
+
+/// Returns whether a control passed the ordered queue, delaying queued probes.
+fn enqueue(outbox: &mut VecDeque<(Id, Vec<u8>)>, peer: Id, frame: Vec<u8>) -> bool {
+    if !control(&frame) {
+        outbox.push_back((peer, frame));
+        return false;
+    }
+    let index = outbox.iter().take_while(|(_, f)| control(f)).count();
+    outbox.insert(index, (peer, frame));
+    true
 }
 
 fn control(frame: &[u8]) -> bool {

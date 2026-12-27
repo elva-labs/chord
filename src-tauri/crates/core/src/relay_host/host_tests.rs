@@ -884,7 +884,7 @@ fn closing_every_session_on_a_shared_connection_publishes_the_closes_ahead_of_wh
     while world.host.take_waiting(now).is_some() {}
     let line = format!(r#"{{"id":1,"ok":"{}"}}"#, "x".repeat(200_000));
     world.host.send(session_id, &line, now);
-    let waited = world.host.waiting();
+    let waited = world.host.waiting(now);
     assert!(waited.is_some());
 
     let out = world.host.close_all(CloseReason::NotAllowed, now);
@@ -893,7 +893,7 @@ fn closing_every_session_on_a_shared_connection_publishes_the_closes_ahead_of_wh
         .map(|(to, header, _)| (to, header.kind))
         .collect();
     assert_eq!(sent, [(Some(world.client.id), FrameKind::Close)]);
-    assert_eq!(world.host.waiting(), waited);
+    assert_eq!(world.host.waiting(now), waited);
 }
 
 #[test]
@@ -1149,7 +1149,7 @@ fn host_traffic_cannot_keep_an_abandoned_probe_or_update_alive() {
         let (_, frame) = world.host.take_waiting(due).unwrap();
         let (header, _) = FrameHeader::parse(&frame).unwrap();
         assert_eq!((header.kind, header.session), (FrameKind::Close, id(n)));
-        assert!(world.host.waiting().is_none());
+        assert!(world.host.waiting(due).is_none());
     }
     assert!(world.host.attached().is_empty());
 }
@@ -1324,9 +1324,9 @@ fn queued_receipts_and_an_offline_host_survive_a_stall() {
             .unwrap();
         let now = w.t0 + Duration::from_secs(32);
         if offline {
-            w.host.disconnected();
+            w.host.disconnected(now - Duration::from_secs(12));
             assert!(w.host.send(id(7), r#"{"result":1}"#, now).is_empty());
-            assert!(w.host.waiting().is_none());
+            assert!(w.host.waiting(now).is_none());
             let out = w.host.connected(2, UNIX, false, now);
             assert_eq!(deliver(&mut phone, &out, now).len(), 1);
         } else {
@@ -1408,4 +1408,146 @@ fn twelve_seconds_without_coverage_allows_switch_foreground_and_the_next_call() 
                 }));
         }
     }
+}
+
+#[test]
+fn a_live_sibling_does_not_repeat_a_close_and_a_new_greeting_retires_it() {
+    let mut w = world();
+    let topic = to_host(&w.client, &w.host_machine);
+    let mut watch = repairing(&mut w, id(8), true, false);
+    w.t0 += Duration::from_secs(1);
+    let ack = watch.poll(w.t0).unwrap().pop().unwrap();
+    w.host.heard(&topic, &ack, w.t0, UNIX);
+    let _phone = repairing(&mut w, id(7), false, true);
+    w.t0 += Duration::from_secs(21);
+    assert_eq!(w.host.poll(w.t0), [Out::Silent(id(7))]);
+    let ping = watch.send(&outgoing(r#"{"method":"ping"}"#), w.t0).unwrap();
+    let out = w.host.heard(&topic, &ping[0], w.t0, UNIX);
+    assert!(published(&out).is_empty());
+    let here = client_here(&w, 2);
+    assert_eq!(published(&w.host.heard(&topic, &here, w.t0, UNIX)).len(), 1);
+    let _new = repairing(&mut w, id(9), false, true);
+    w.t0 += Duration::from_secs(31);
+    assert!(published(&w.host.heard(&topic, &here, w.t0, UNIX)).is_empty());
+}
+
+#[test]
+fn unanswered_closes_are_bounded_in_number_and_attempts() {
+    let mut w = world();
+    let topic = to_host(&w.client, &w.host_machine);
+    for n in 1..=65 {
+        opened(&mut w, id(n));
+        w.t0 += Duration::from_millis(100);
+    }
+    w.host.disconnected(w.t0);
+    w.t0 += Duration::from_secs(20);
+    assert_eq!(w.host.poll(w.t0).len(), 65);
+    w.host.connected(1, UNIX, false, w.t0);
+    let here = client_here(&w, 2);
+    for count in [64, 64, 64, 0] {
+        let sent = published(&w.host.heard(&topic, &here, w.t0, UNIX));
+        assert_eq!(sent.len(), count);
+        assert!(sent.iter().all(|(_, h, _)| h.kind == FrameKind::Close));
+        w.t0 += Duration::from_secs(31);
+    }
+}
+
+#[test]
+fn removal_and_sign_out_forget_closes_even_for_authenticated_late_input() {
+    for removal in [true, false] {
+        let mut w = world();
+        let topic = to_host(&w.client, &w.host_machine);
+        let mut phone = repairing(&mut w, id(7), false, true);
+        let now = w.t0 + Duration::from_secs(21);
+        assert_eq!(w.host.poll(now), [Out::Silent(id(7))]);
+        if removal {
+            let list = listed(&[&w.host_machine]);
+            w.host
+                .set_peers(peers(&w.ask, &list, RemovalLog::default()), false, now);
+        } else {
+            w.host.close_all(CloseReason::Removed, now);
+        }
+        let ping = phone.send(&outgoing(r#"{"method":"ping"}"#), now).unwrap();
+        assert!(published(&w.host.heard(&topic, &ping[0], now, UNIX)).is_empty());
+    }
+}
+
+#[test]
+fn offline_queue_ends_at_the_frame_byte_or_time_limit_and_only_the_close_returns() {
+    for limit in ["frames", "bytes", "time", "reconnect"] {
+        let mut w = world();
+        let topic = to_host(&w.client, &w.host_machine);
+        w.host.connected(1, UNIX, false, w.t0);
+        let mut phone = repairing(&mut w, id(7), false, true);
+        w.host.disconnected(w.t0);
+        let mut now = w.t0;
+        let mut out = Vec::new();
+        if limit == "bytes" {
+            use base64::Engine;
+            let mut data = vec![0; 90_000];
+            getrandom::fill(&mut data).unwrap();
+            let text = base64::engine::general_purpose::STANDARD.encode(data);
+            let line = format!(r#"{{"result":"{text}"}}"#);
+            for _ in 0..50 {
+                out.extend(w.host.send(id(7), &line, now));
+            }
+        } else {
+            for _ in 0..256 {
+                assert!(w.host.send(id(7), r#"{"result":1}"#, now).is_empty());
+            }
+            if limit == "frames" {
+                out = w.host.send(id(7), r#"{"result":1}"#, now);
+            } else {
+                now += Duration::from_secs(19);
+                w.host.disconnected(now);
+                assert!(w.host.poll(now).is_empty());
+                now += Duration::from_secs(1);
+                if limit == "time" {
+                    out = w.host.poll(now);
+                }
+            }
+        }
+        if limit != "reconnect" {
+            assert_eq!(out, [Out::Silent(id(7))]);
+        }
+        out.extend(w.host.connected(2, UNIX, false, now));
+        assert!(out.contains(&Out::Silent(id(7))));
+        assert_eq!(published(&out).len(), 1);
+        assert_eq!(published(&out)[0].1.kind, FrameKind::Here);
+        let out = w.host.heard(&topic, &client_here(&w, 2), now, UNIX);
+        let sent = published(&out);
+        assert_eq!(sent.len(), 1);
+        let (_, header, body) = &sent[0];
+        assert_eq!(header.kind, FrameKind::Close);
+        // The authenticated close follows the discarded counters. It exposes
+        // the gap even to a client that never probes.
+        let received = phone.receive(header, body, now);
+        assert!(received.opened && received.incoming.is_empty());
+        assert_eq!(
+            phone.poll(now + crate::relay::order::HOLD_TIME),
+            Err(End::Close(CloseReason::Gap))
+        );
+    }
+}
+
+#[test]
+fn overdue_head_does_not_block_a_healthy_watch_before_poll() {
+    let mut w = world();
+    let topic = to_host(&w.client, &w.host_machine);
+    let mut watch = repairing(&mut w, id(8), true, false);
+    w.t0 += Duration::from_secs(1);
+    let ack = watch.poll(w.t0).unwrap().pop().unwrap();
+    w.host.heard(&topic, &ack, w.t0, UNIX);
+    repairing(&mut w, id(7), false, true);
+    w.host = w.host.on_shared_connection();
+    for session in [id(7), id(8)] {
+        w.host.send(session, r#"{"result":1}"#, w.t0);
+    }
+    let due = w.t0 + Duration::from_secs(20);
+    let (_, frame) = w.host.take_waiting(due).unwrap();
+    assert_eq!(FrameHeader::parse(&frame).unwrap().0.session, id(8));
+    assert!(w.host.waiting(due).is_none());
+    let marker = due - Duration::from_millis(1);
+    assert!(w.host.poll_through(due, marker).is_empty());
+    assert_eq!(w.host.poll(due), [Out::Silent(id(7))]);
 }

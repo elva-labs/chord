@@ -1879,6 +1879,46 @@ mod through_the_broker {
     }
 
     #[test]
+    fn renewing_the_client_probes_its_own_session() {
+        let world = desktops();
+        world.host();
+        let (_live, _) = world.open();
+        world.opening.network_changed();
+        let path = world._scratch.path().join("there/remote/relay-events.log");
+        until("a probe after renewal", || {
+            std::fs::read_to_string(&path).is_ok_and(|log| {
+                log.split_once("renewed 1")
+                    .is_some_and(|(_, tail)| tail.contains("probe-queued"))
+            })
+        });
+    }
+
+    #[test]
+    fn offline_desktop_holds_output_until_the_repair_queue_overflows() {
+        let world = desktops();
+        world.host();
+        let (_live, _) = world.open();
+        let (reply, wait) = std::sync::mpsc::channel();
+        world.opening.tell(Event::SessionsForTest(reply));
+        let sessions = wait.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(world.served.hub.attached(), 1);
+        world._broker.allow(account(), world.here.id, "disabled");
+        world._broker.refuse(world.here.id);
+        until("the host disconnects", || {
+            world.hosting.standing() != Standing::Connected
+        });
+        for _ in 0..257 {
+            world
+                .hosting
+                .tell(Event::HostLine(sessions[0], r#"{"result":1}"#.into()));
+        }
+        // A round trip through the runner puts the assertion after every line.
+        world.hosting.pace_for_test(80);
+        assert!(world.hosting.attached().is_empty());
+    }
+
+    #[test]
     fn renewal_logs_only_the_number_of_sessions_in_each_direction() {
         let world = desktops();
         world.host();
@@ -1969,10 +2009,13 @@ mod through_the_broker {
             until("host cut", || world.served.hub.attached() == 0);
             drop(pause);
             if foreground {
-                world.opening.foreground(true);
+                world.opening.check();
                 world.opening.look();
             } else {
-                world.opening.quiet_for_test(Duration::from_millis(100));
+                assert_eq!(
+                    world.opening.quiet_for_test(Duration::from_millis(100)),
+                    Duration::from_secs(900)
+                );
             }
             until("missing session is detected", || !connection.is_alive());
             let journal = world._scratch.path().join("here/remote/relay-events.log");
@@ -2231,8 +2274,6 @@ mod through_the_broker {
                     .iter()
                     .any(|(_, size)| *size > 64 * 1024)
             });
-            world.opening.foreground(false);
-            world.opening.foreground(true);
             world.opening.check();
             world.opening.look();
             if pause.is_some() {

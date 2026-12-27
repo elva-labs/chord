@@ -227,8 +227,11 @@ impl<H: Hosts> RelayClient<H> {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn quiet_for_test(&self, interval: Duration) {
-        self.tell(Event::QuietForTest(interval));
+    pub fn quiet_for_test(&self, interval: Duration) -> Duration {
+        let (reply, wait) = mpsc::channel();
+        self.tell(Event::QuietForTest(interval, reply));
+        wait.recv_timeout(Duration::from_secs(30))
+            .expect("the quiet interval is applied")
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -376,11 +379,6 @@ impl<H: Hosts> RelayClient<H> {
     /// Replaces the old network socket and starts connecting immediately.
     pub fn network_changed(&self) {
         self.tell(Event::Network);
-    }
-
-    /// Records a window foreground transition.
-    pub fn foreground(&self, foreground: bool) {
-        self.tell(Event::Foreground(foreground));
     }
 
     /// Checks broker liveness without closing live connections.

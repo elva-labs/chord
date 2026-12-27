@@ -1034,7 +1034,9 @@ Fresh authenticated frames on another session of that device can extend
 the deadline up to one minute from the last progress on this session.
 Confirmation of all outstanding data stops the timer. The host processes
 waiting frames before cutting a reader. A new host connection gives
-outstanding data a fresh window for replay.
+outstanding data a fresh window for replay. While disconnected the host
+holds each session for up to 20 seconds. It ends the session sooner if
+more than 256 frames or 4,096,000 bytes are waiting for that session.
 
 Each unanswered interval allows at most 800 units, counting each frame
 in blocks of 5 KiB rounded up, including repairs and replays. The host
@@ -1044,9 +1046,12 @@ queued upload parts after the current batch clears.
 
 On expiry the host drops that reader and its queued frames. The agent
 continues locally. The host remembers up to 64 sealed closes until the
-original sessions reach their 24-hour limit. When the device announces
-itself or sends a session frame, the host can return each close at most
-once per 30 seconds. Removal and sign-out clear the relevant records.
+original sessions reach their 24-hour limit. The host can resend a close
+when the device announces itself, opens a session or sends an authenticated
+frame on a cut session. Each close goes at most once per 30 seconds and
+at most three times in total. The host forgets the device’s closes when
+it answers on a new session. Removal, identity changes and sign-out clear
+the relevant records.
 
 A client using repair also probes after 15 minutes without session data.
 It waits ten seconds from publication for a reply before reopening and
