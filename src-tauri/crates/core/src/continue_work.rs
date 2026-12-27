@@ -339,12 +339,7 @@ pub fn remote_name(dir: &Path) -> Option<String> {
     }
     let remotes = repo.remotes().ok()?;
     match remotes.len() {
-        1 => remotes
-            .iter()
-            .flatten()
-            .flatten()
-            .next()
-            .map(str::to_string),
+        1 => remotes.iter().flatten().next().map(str::to_string),
         _ => None,
     }
 }

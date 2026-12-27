@@ -1,5 +1,5 @@
 use super::*;
-use git2::{Repository, Status, StatusOptions};
+use git2::{Repository, Status};
 // Restrict the revision grammar to operands before Git's path separator.
 // A leading parent traversal must always go through path resolution.
 fn revision(word: &str) -> bool {
@@ -501,6 +501,7 @@ impl Scan<'_> {
             Err(e) => return Err(e),
         };
         if op == "diff" {
+            let mut options = crate::git::read_diff_options();
             let diff = match revisions.as_slice() {
                 [a, b] if !cached => {
                     repo.diff_tree_to_tree(Some(&a.tree()?), Some(&b.tree()?), None)?
@@ -513,8 +514,10 @@ impl Scan<'_> {
                         .transpose()?;
                     repo.diff_tree_to_index(base.as_ref(), None, None)?
                 }
-                [a] => repo.diff_tree_to_workdir_with_index(Some(&a.tree()?), None)?,
-                [] => repo.diff_index_to_workdir(None, None)?,
+                [a] => {
+                    repo.diff_tree_to_workdir_with_index(Some(&a.tree()?), Some(&mut options))?
+                }
+                [] => repo.diff_index_to_workdir(None, Some(&mut options))?,
                 _ => return Ok(true),
             };
             return Ok(self.protected_diff(diff));
@@ -1304,7 +1307,7 @@ impl Scan<'_> {
             }
         }
         if add || commit || stash || checkout {
-            let mut opts = StatusOptions::new();
+            let mut opts = crate::git::read_status_options();
             // libgit2 can classify an unregistered embedded repository
             // as ignored. Git add can stage that directory as a gitlink.
             let stages_new = add && !update_only;
@@ -1315,7 +1318,10 @@ impl Scan<'_> {
             {
                 opts.disable_pathspec_match(true);
                 for p in &specs {
-                    opts.pathspec(p.strip_prefix(root).unwrap());
+                    if opts.pathspec(p.strip_prefix(root).unwrap()).is_err() {
+                        self.opaque("invalid git path");
+                        return;
+                    }
                 }
             }
             opts.include_untracked(add || include_untracked)

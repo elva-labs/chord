@@ -422,7 +422,7 @@ fn tips_named(repo: &Repository, branch: &str) -> Vec<Oid> {
     let Ok(remotes) = repo.remotes() else {
         return Vec::new();
     };
-    let named = remotes.iter().flatten().flatten();
+    let named = remotes.iter().flatten();
     named
         .filter_map(|remote| {
             repo.find_reference(&format!("refs/remotes/{remote}/{branch}"))
@@ -437,7 +437,7 @@ fn tips_named(repo: &Repository, branch: &str) -> Vec<Oid> {
 fn named_now(followed: &Followed, folder: &Path) -> Option<String> {
     let repo = git::open(folder).ok()?;
     let remotes = repo.remotes().ok()?;
-    let found = remotes.iter().flatten().flatten().find(|name| {
+    let found = remotes.iter().flatten().find(|name| {
         *name != followed.remote
             && repo
                 .find_remote(name)
@@ -756,7 +756,7 @@ fn pushed_in(
 ) -> Option<Oid> {
     let branch = &followed.branch;
     let remotes = repo.remotes().ok()?;
-    let named = remotes.iter().flatten().flatten();
+    let named = remotes.iter().flatten();
     let found = named.chain([followed.remote.as_str()]).find_map(|remote| {
         let log = repo.commondir().join("logs/refs/remotes").join(remote);
         let log = std::fs::read(log.join(branch)).ok()?;

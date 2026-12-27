@@ -224,7 +224,7 @@ fn chosen_remote_url(repo: &Repository) -> Result<String, IdentityWhy> {
     let names = repo.remotes().map_err(|_| IdentityWhy::NoRemote)?;
     let mut urls: Vec<String> = Vec::new();
     for name in names.iter() {
-        let Some(name) = name.ok().flatten() else {
+        let Ok(name) = name else {
             continue;
         };
         if let Ok(remote) = repo.find_remote(name) {

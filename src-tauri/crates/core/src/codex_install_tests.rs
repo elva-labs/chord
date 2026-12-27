@@ -221,7 +221,7 @@ fn codex_takes_a_repository_root_only_from_a_worktree_s_main_checkout() {
     let inside = sep.join("inside");
     std::fs::create_dir_all(&store).unwrap();
     let mut options = git2::RepositoryInitOptions::new();
-    options.workdir_path(&sep);
+    options.workdir_path(&sep).unwrap();
     git2::Repository::init_opts(store.join("sep.git"), &options).unwrap();
     assert!(sep.join(".git").is_file());
     std::fs::create_dir_all(&inside).unwrap();

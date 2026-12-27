@@ -144,7 +144,8 @@ fn repository(root: &Path, case: &Case) {
         root,
         git2::RepositoryInitOptions::new()
             .external_template(false)
-            .initial_head("main"),
+            .initial_head("main")
+            .unwrap(),
     )
     .unwrap();
     let mut index = repo.index().unwrap();

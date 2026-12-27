@@ -90,6 +90,19 @@ fn is_directory(path: &str) -> bool {
     path.ends_with('/')
 }
 
+// A background read must never contend with a writer for index.lock.
+pub(crate) fn read_status_options() -> StatusOptions {
+    let mut options = StatusOptions::new();
+    options.update_index(false);
+    options
+}
+
+pub(crate) fn read_diff_options() -> DiffOptions {
+    let mut options = DiffOptions::new();
+    options.update_index(false);
+    options
+}
+
 pub fn status(root: &Path) -> Result<Vec<ChangedFile>, String> {
     status_until(root, &|| false)
 }
@@ -238,7 +251,7 @@ fn entries(repo: &Repository, recurse: bool) -> Result<Entries, String> {
     if recurse {
         WALKS.with(|walks| walks.set(walks.get() + 1));
     }
-    let mut options = StatusOptions::new();
+    let mut options = read_status_options();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(recurse)
@@ -331,7 +344,7 @@ fn line_counts<'a>(
     repo: &Repository,
     paths: impl Iterator<Item = &'a str>,
 ) -> HashMap<String, (u32, u32, bool)> {
-    let mut options = DiffOptions::new();
+    let mut options = read_diff_options();
     // include_untracked lists a new file; show_untracked_content is what makes
     // its lines appear. Without the second, a file the agent just created shows
     // up with an empty diff, which is the common case rather than an edge one.
@@ -347,8 +360,7 @@ fn line_counts<'a>(
         .disable_pathspec_match(true);
     let mut any = false;
     for path in paths {
-        options.pathspec(path);
-        any = true;
+        any |= options.pathspec(path).is_ok();
     }
 
     let mut counts = HashMap::new();
@@ -660,9 +672,10 @@ fn added_lines(mut reader: impl Read, probe: bool) -> Option<u32> {
 pub fn diff(root: &Path, file: &str) -> Result<FileDiff, String> {
     let repo = open(root)?;
 
-    let mut options = DiffOptions::new();
+    let mut options = read_diff_options();
     options
         .pathspec(file)
+        .map_err(|e| e.to_string())?
         .disable_pathspec_match(true)
         .include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -837,10 +850,12 @@ fn range_diff_of<'r>(
     paths: &[&str],
 ) -> Result<git2::Diff<'r>, String> {
     let (old, new) = range_trees(repo, range)?;
-    let mut options = DiffOptions::new();
+    let mut options = read_diff_options();
     options.context_lines(3).disable_pathspec_match(true);
     for path in paths {
-        options.pathspec(inside_worktree(path)?);
+        options
+            .pathspec(inside_worktree(path)?)
+            .map_err(|e| e.to_string())?;
     }
     let mut diff = match new {
         Some(new) => repo.diff_tree_to_tree(old.as_ref(), Some(&new), Some(&mut options)),
@@ -1011,7 +1026,7 @@ pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
 
     let mut paths = tracked_paths(&repo)?;
 
-    let mut options = StatusOptions::new();
+    let mut options = read_status_options();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -1259,7 +1274,17 @@ fn printed(command: &mut std::process::Command) -> Result<String, String> {
 /// after it, at most [`DIFF_STAT_UNTRACKED`] of them. None where git
 /// cannot say, as in a folder with no commit.
 pub fn diff_stat(dir: &Path) -> Option<String> {
-    let stat = run(dir, &["diff", "--stat", "HEAD"]).ok()?;
+    let stat = run(
+        dir,
+        &[
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "diff",
+            "--stat",
+            "HEAD",
+        ],
+    )
+    .ok()?;
     let untracked = run(dir, &["ls-files", "--others", "--exclude-standard"]).ok()?;
     let untracked: Vec<&str> = untracked.lines().collect();
     let mut said = stat;
@@ -1369,7 +1394,7 @@ pub(crate) fn starting_checkouts<'a>(
             roots.extend(main.workdir().map(canonical));
         }
         if let Ok(names) = repo.worktrees() {
-            for name in names.iter().flatten().flatten() {
+            for name in names.iter().flatten() {
                 if Instant::now() >= until {
                     break;
                 }
@@ -2309,7 +2334,7 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
             .map_err(|e| e.message().to_string())?
             .flatten()
         {
-            let Some(name) = branch.name().ok().flatten().map(str::to_string) else {
+            let Some(name) = branch.name().ok().map(str::to_string) else {
                 continue;
             };
             if Some(&name) == current.as_ref() {
@@ -3155,9 +3180,9 @@ pub fn without_landed(
                 }
             }
             if old.exists() {
-                update.upsert(path, old.id(), old.mode());
+                update.upsert(path, old.id(), old.mode()).ok()?;
             } else {
-                update.remove(path);
+                update.remove(path).ok()?;
             }
             any = true;
         }
@@ -3824,6 +3849,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn status_and_diffs_leave_stale_index_entries_untouched() {
+        let dir = repo("read-only-index");
+        write(&dir, "tracked", "same contents");
+        commit(&dir);
+        // Only the stat cache is stale. A refresh would rewrite the index.
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("tracked"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+            .unwrap();
+        let index = dir.join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+        assert!(status(&dir).unwrap().is_empty());
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+        assert!(!ignored(&dir, "tracked"));
+        diff(&dir, "tracked").unwrap();
+        let base = Range::Base {
+            branch: "main".into(),
+        };
+        assert!(range_status(&dir, &base).unwrap().is_empty());
+        assert_eq!(list_files(&dir).unwrap(), ["tracked"]);
+        assert_eq!(diff_stat(&dir).unwrap(), "");
+        assert_eq!(std::fs::read(index).unwrap(), before);
+    }
+
+    #[test]
     fn reports_a_modified_file_with_its_line_counts() {
         let dir = repo("modified");
         write(&dir, "a.txt", "one\ntwo\nthree\n");
@@ -3946,7 +3998,7 @@ pub(crate) mod tests {
 
         std::fs::rename(dir.join("moved.txt"), dir.join("v2/f0/moved.txt")).unwrap();
         let repo = Repository::open(&*dir).unwrap();
-        let mut options = StatusOptions::new();
+        let mut options = read_status_options();
         options
             .include_untracked(true)
             .recurse_untracked_dirs(true)

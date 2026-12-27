@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use git2::{Repository, Status, StatusOptions};
+use git2::{Repository, Status};
 use serde::{Deserialize, Serialize};
 
 /// The most changed files named by path; the rest are counted.
@@ -201,7 +201,7 @@ fn unpushed(repo: &Repository, head: &str) -> Option<u64> {
 }
 
 fn changed(repo: &Repository) -> Option<Changed> {
-    let mut options = StatusOptions::new();
+    let mut options = crate::git::read_status_options();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(false)
