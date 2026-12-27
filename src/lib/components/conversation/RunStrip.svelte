@@ -7,7 +7,7 @@
   import type { Conversation } from "$lib/conversation.svelte";
   import { core, type GateStanding, type RunGateState, type RunSeen, type Team } from "$lib/core";
   import { clock } from "$lib/limits.svelte";
-  import { allowRound, endRun, hadRun, leadGone, readRun, rereading, runs, seenOf, stepNow, unread, waive, workingOf } from "$lib/runs.svelte";
+  import { allowRound, endRun, hadRun, leadGone, readRun, rereading, runs, runSheet, seenOf, stepNow, unread, waive, workingOf } from "$lib/runs.svelte";
   import {
     allowedRound,
     approvals,
@@ -879,7 +879,7 @@
 {#if planOpen && run?.plan}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="scrim" onclick={closePlan} {@attach fromAction(coversBrowser)}>
+  <div class="scrim" {@attach runSheet} onclick={closePlan} {@attach fromAction(coversBrowser)}>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       class="sheet"
@@ -904,7 +904,7 @@
 {#if shown !== null}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="scrim" onclick={closeRecord} {@attach fromAction(coversBrowser)}>
+  <div class="scrim" {@attach runSheet} onclick={closeRecord} {@attach fromAction(coversBrowser)}>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       class="sheet"

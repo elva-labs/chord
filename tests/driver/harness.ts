@@ -18,7 +18,7 @@ import {
 } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { Builder, Key, type WebDriver } from "selenium-webdriver";
+import { Builder, error, Key, type WebDriver } from "selenium-webdriver";
 
 /**
  * The real app under WebDriver.
@@ -680,7 +680,7 @@ async function attach(home: string, bin: string): Promise<App> {
       .build();
 
     return {
-      driver,
+      driver: steadyLookups(driver),
       home,
       bin,
       stop: async () => {
@@ -694,6 +694,26 @@ async function attach(home: string, bin: string): Promise<App> {
     await stopAll();
     throw failure;
   }
+}
+
+/** Looks elements up again when one leaves the page during the lookup.
+
+    WebKitWebDriver finds the nodes first and makes their handles after, and
+    fails the whole lookup as stale when a node went away in between. The
+    caller holds no element yet, so asking again is always right. */
+export function steadyLookups(driver: WebDriver): WebDriver {
+  const find = driver.findElements.bind(driver);
+  driver.findElements = async (locator) => {
+    for (let left = 5; ; left--) {
+      try {
+        return await find(locator);
+      } catch (failure) {
+        if (left === 0 || !(failure instanceof error.StaleElementReferenceError))
+          throw failure;
+      }
+    }
+  };
+  return driver;
 }
 
 /** Linux: `tauri-driver` starts the binary through WebKitWebDriver.
@@ -726,7 +746,7 @@ async function bridge(home: string, bin: string): Promise<App> {
       .build();
 
     return {
-      driver,
+      driver: steadyLookups(driver),
       home,
       bin,
       stop: async () => {

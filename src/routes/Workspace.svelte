@@ -18,6 +18,7 @@
   import { closePalette, openCommands, openGoTo, palette } from "$lib/palette.svelte";
   import AsksSaid from "$lib/components/AsksSaid.svelte";
   import ConductAsk from "$lib/components/ConductAsk.svelte";
+  import MoveAsk from "$lib/components/MoveAsk.svelte";
   import LeaveAsk from "$lib/components/LeaveAsk.svelte";
   import StopSessionsAsk from "$lib/components/StopSessionsAsk.svelte";
   import RestartAsk from "$lib/components/RestartAsk.svelte";
@@ -75,6 +76,7 @@
     closeTabInFront,
     findInFile,
     flipMode,
+    editor,
     focusFiles,
     followOwner,
     loadEditorSize,
@@ -162,16 +164,16 @@
   import { followMachineLists } from "$lib/machineLists.svelte";
   import { followSessionsHere } from "$lib/elsewhere.svelte";
   import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
-  import { followContinuing } from "$lib/continuing.svelte";
+  import { followContinuing, nextMoveQuestion } from "$lib/continuing.svelte";
   import { followSent } from "$lib/sending.svelte";
   import { primeChime } from "$lib/chime";
   import { announce, clicked, seen } from "$lib/notify.svelte";
   import { heedAsks, openAsks } from "$lib/askNotices.svelte";
   import { PANE_MOTION, reduced } from "$lib/motion";
   import { startup } from "$lib/startup.svelte";
-  import { hearRuns } from "$lib/runs.svelte";
-  import { followReconnect, idleOn } from "$lib/reconnect.svelte";
-  import { followMachines } from "$lib/machines.svelte";
+  import { hearRuns, runSheets } from "$lib/runs.svelte";
+  import { followReconnect, idleOn, reconnect } from "$lib/reconnect.svelte";
+  import { followMachines, machines } from "$lib/machines.svelte";
   import { followRelay } from "$lib/relay.svelte";
   import { followHosting } from "$lib/hosting.svelte";
   import {
@@ -863,7 +865,7 @@
   /** Whether a modal dialog other than the palette is on screen: the
       settings, the remote and resume lists, an action's input, or a prompt
       for the user's say. */
-  function dialogUp(): boolean {
+  function otherDialogUp(): boolean {
     return (
       settings.open ||
       remote.open ||
@@ -873,6 +875,16 @@
       settingsAsk.asking !== null ||
       secrets.asks.some((ask) => secretDockedIn(ask) === null)
     );
+  }
+
+  const moveAsk = $derived(nextMoveQuestion());
+  const showMove = $derived(moveAsk !== null && !otherDialogUp() && !palette.open && !palette.leaving &&
+    !joiningShown(chordAccount.overview) && !setUpShown(chordAccount.overview, Date.now()) &&
+    !(leaving.deleteOpen && chordAccount.overview.signedIn) && !editor.savingAs && editor.asking?.kind !== "leave" && !machines.asking && !reconnect.stopping &&
+    runSheets.size === 0);
+
+  function dialogUp(): boolean {
+    return otherDialogUp() || showMove;
   }
 
   /** Whether a dialog, or a question in a strip, holds the keyboard where
@@ -1439,6 +1451,9 @@
 {/if}
 {#if leaving.deleteOpen && chordAccount.overview.signedIn}
   <AccountDelete />
+{/if}
+{#if showMove && moveAsk}
+  <MoveAsk {...moveAsk} />
 {/if}
 <SettingsAsk />
 <AsksSaid />

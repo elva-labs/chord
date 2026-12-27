@@ -12,7 +12,7 @@ import type {
   TakenIn,
 } from "$lib/core";
 import { chordAccount } from "$lib/chordAccount.svelte";
-import { followContinuing, dismissMove, answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
+import { followContinuing, nextMoveQuestion, dismissMove, answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
 import { closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
 import { bringUnsent, linkFor } from "$lib/integrated.svelte";
@@ -168,11 +168,32 @@ describe("sending a session to another machine", () => {
     expect(fake.cloneAvailable).not.toHaveBeenCalled();
     expect(targetsFor(token)[0]).toMatchObject({ why: null, hint: expect.stringContaining(NO_ACCOUNT.account) });
     expect(move()).toMatchObject({ phase: "asking", question: {
-      other: "Default", text: expect.stringContaining(listed ? "from its notes" : "whole conversation"),
+      other: "Default", consequence: expect.stringContaining(listed ? "from its notes" : "whole conversation"),
     } });
     expect(fake.sessionHold).not.toHaveBeenCalled();
     answerMove(token, "cancel");
     expect(await went).toBe(false);
+  });
+
+  it.each(["checking", "asking"])("drops the question when the local row closes while %s", async phase => {
+    const stop = followContinuing();
+    try {
+      lines = [NO_ACCOUNT];
+      const went = moveTo(token, "d2");
+      if (phase === "asking") {
+        await settled();
+        expect(nextMoveQuestion()?.token).toBe(token);
+      }
+      close(row.key);
+      await settled();
+      expect(nextMoveQuestion()).toBeNull();
+      expect(move()).toBeUndefined();
+      expect(await went).toBe(false);
+      expect(fake.sessionHold).not.toHaveBeenCalled();
+      expect(claimed()).toHaveLength(0);
+    } finally {
+      stop();
+    }
   });
 
   it("reports a signed-out login without cloning or stopping the session", async () => {
@@ -184,7 +205,8 @@ describe("sending a session to another machine", () => {
     expect(targetsFor(token)[0]).toMatchObject({ why: null, hint: "Claude Code is signed out of Work" });
     const went = moveTo(token, "d2");
     await settled();
-    expect(move()).toMatchObject({ phase: "asking", question: { other: "Default", text: expect.stringContaining("signed out") } });
+    expect(move()).toMatchObject({ phase: "asking", question: { other: "Default", text: expect.stringContaining("signed out"),
+      title: "Move to Juniper with the Default account?", consequence: expect.stringMatching(/^With Default, /) } });
     expect(fake.cloneAvailable).not.toHaveBeenCalled();
     expect(fake.sessionHold).not.toHaveBeenCalled();
     expect(move()).toMatchObject({ question: { way: { kind: "accept" } } });
@@ -197,7 +219,7 @@ describe("sending a session to another machine", () => {
     fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: checks([NO_ACCOUNT]), notesOn: true });
     const went = moveTo(token, "d2");
     await settled();
-    expect(move()).toMatchObject({ question: { text: expect.stringContaining("read the earlier messages") } });
+    expect(move()).toMatchObject({ question: { consequence: expect.stringContaining("read the earlier messages") } });
     cancelMove(token);
     await went;
   });
@@ -206,7 +228,7 @@ describe("sending a session to another machine", () => {
     lines = [NO_ACCOUNT];
     const went = moveTo(token, "d2");
     await settled();
-    expect(move()).toMatchObject({ question: { text: expect.not.stringContaining("from its notes") } });
+    expect(move()).toMatchObject({ question: { consequence: expect.not.stringContaining("from its notes") } });
     cancelMove(token);
     await went;
   });

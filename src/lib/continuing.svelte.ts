@@ -6,8 +6,8 @@
  * the conversation under the session's own token, with the one line of
  * what came ahead of the first message the user sends it.
  *
- * All of it is one state per session, drawn as one line above the
- * composer. Nothing is asked in the ordinary case. A question comes when
+ * Each session has its own progress line. Questions share a dialog.
+ * Nothing is asked in the ordinary case. A question comes when
  * work would stay behind, or when the agent or account is missing, which
  * once it is there lets the move go on by itself. The machine is let go
  * while a question stands, so the session can still be used there.
@@ -26,6 +26,7 @@
  * machine. Where the account cannot be asked, the user can start it here all
  * the same, once they confirmed it.
  */
+import { SvelteMap } from "svelte/reactivity";
 import { untrack } from "svelte";
 import { accounts, known, OWN_LABEL } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
@@ -43,9 +44,9 @@ import {
   type MovedBack,
   type MovedHere,
 } from "$lib/core";
-import { closeElsewhere, elsewhere, leaveHosted, samePath, showElsewhere } from "$lib/elsewhere.svelte";
+import { closeElsewhere, elsewhere, leaveHosted, machineName, samePath, showElsewhere } from "$lib/elsewhere.svelte";
 import { sayError } from "$lib/flash.svelte";
-import { capsOf, installed } from "$lib/harness.svelte";
+import { applyDetect, capsOf, installed } from "$lib/harness.svelte";
 import { LARGE } from "$lib/goingOn.svelte";
 import { arrivedLogin, loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { switches } from "$lib/switches.svelte";
@@ -59,7 +60,7 @@ import { machineLists } from "$lib/machineLists.svelte";
 import { hostFor } from "$lib/machineGroups";
 import { besideProject, hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
-import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
+import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, toldName, type Session } from "$lib/sessions.svelte";
 import { cancelHold, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
 import { startup } from "$lib/startup.svelte";
 import { handOver } from "$lib/terminals.svelte";
@@ -71,7 +72,7 @@ export type Move =
       late to cancel, and `reason` why the account has not said yet where a
       session sent from here is. */
   | { phase: "moving"; count: number | null; total: number | null; cancelling: boolean; late: boolean; reason?: string }
-  | { phase: "asking"; question: Question }
+  | { phase: "asking"; question: Question; waitingForSetup?: boolean }
   /** It stopped, and everything is put back but what `tip` names. */
   | { phase: "failed"; text: string; tip: string | null; again: boolean; restored?: boolean }
   /** Whether its home moved here is not known yet. */
@@ -139,7 +140,13 @@ export function moveDrafts(from: string[], to: string) {
 /** How the user answers a question: go on past it, give the move up, or
     move under another account. */
 export type Answer = "go" | "cancel" | { account: string };
-const answers = new Map<string, (answer: Answer) => void>();
+const answers = new SvelteMap<string, {
+  resolve: (answer: Answer) => void;
+  name: string;
+  project: string;
+  source: string;
+  machineId?: string;
+}>();
 
 /** The attempt of each move whose request has gone to the core, by token:
     a cancel names it. */
@@ -229,18 +236,37 @@ export const cancelled = (token: string) => {
 /** Whether the user cancelled the move of `token` on its way. */
 const givenUp = (token: string) => continuing.moves[token]?.phase === "moving" && cancelled(token);
 
-/** Shows `question` on the line until the user answers it. */
-export function ask(token: string, question: Question): Promise<Answer> {
+/** The oldest unanswered question, even when another move started first. */
+export function nextMoveQuestion() {
+  for (const [token, { name, project, source }] of answers) {
+    const move = continuing.moves[token];
+    if (move?.phase !== "asking" || move.waitingForSetup) continue;
+    if (continuing.to[token] && !rowHere(token)) continue;
+    return { token, question: move.question, name, project, source };
+  }
+  return null;
+}
+
+export function waitForSetup(token: string, waiting: boolean) {
+  const move = continuing.moves[token];
+  if (move?.phase === "asking") move.waitingForSetup = waiting;
+}
+
+export function ask(token: string, question: Question, one?: ElsewhereSession): Promise<Answer> {
+  const row = sessions.all.find(session => session.token === token);
+  const name = row ? toldName(row) : one?.title || "New session";
+  const project = row?.project ?? (elsewhere.listed?.session.token === token ? elsewhere.listed.project : one?.project ?? "");
+  const source = one ? machineName(one) : chordAccount.overview.machineName || "this machine";
   continuing.moves[token] = { phase: "asking", question };
-  return new Promise((resolve) => answers.set(token, resolve)).then((answer) => {
+  return new Promise<Answer>(resolve => answers.set(token, { resolve, name, project, source, machineId: one?.machineId })).then((answer) => {
     answers.delete(token);
-    return answer as Answer;
+    return answer;
   });
 }
 
 /** Answers the question of the session `token`. */
 export function answerMove(token: string, answer: Answer) {
-  answers.get(token)?.(answer);
+  answers.get(token)?.resolve(answer);
 }
 
 /** Waits while the relay finds out whether the machine of `one` is there. */
@@ -279,12 +305,16 @@ export async function explainSwitch(question: Question, one: ElsewhereSession, n
       }
     }
   }
-  const action = fromNotes === undefined
-    ? "you can still read the earlier messages there."
+  const at = local ? "there" : "here";
+  const consequence = fromNotes === undefined
+    ? `You can still read the earlier messages ${at}.`
     : fromNotes
-    ? "the first message starts a new conversation from its notes. You can still read the earlier messages."
-    : "the whole conversation comes along.";
-  return { ...question, text: `${question.text} With ${question.other}, ${action}` };
+    ? `Your first message ${at} starts a new conversation from its notes. You can still read the earlier messages.`
+    : "The whole conversation comes along.";
+  return {
+    ...question,
+    consequence: question.way ? `With ${question.other}, ${consequence[0].toLowerCase()}${consequence.slice(1)}` : consequence,
+  };
 }
 
 /** Moves the session here after its machine offers a fresh copy. */
@@ -310,7 +340,7 @@ export async function moveHere(token: string): Promise<Session | null> {
   /** Asks what stands in the way; whether the move goes on. */
   const settled = async (question: Question): Promise<boolean> => {
     const explained = await explainSwitch(question, one, switches.notes);
-    const answer = cancelled(token) ? "cancel" : await ask(token, { ...explained, text: withClone(explained.text) });
+    const answer = cancelled(token) ? "cancel" : await ask(token, { ...explained, clone: cloned && withClone("").trim() }, one);
     if (answer === "cancel") {
       delete continuing.moves[token];
       return false;
@@ -1006,7 +1036,7 @@ export function followContinuing(): () => void {
     for (const [token, move, to] of saved) {
       if (move.phase !== "asking" && move.phase !== "failed") continue;
       continuing.moves[token] = move.phase === "asking"
-        ? { phase: "failed", text: move.question.text, tip: move.question.tip, again: true, restored: true }
+        ? { phase: "failed", text: [move.question.text, move.question.clone].filter(Boolean).join(" "), tip: move.question.tip, again: true, restored: true }
         : { ...move, restored: true };
       if (to) continuing.to[token] = to;
     }
@@ -1051,8 +1081,46 @@ export function followContinuing(): () => void {
       if (startup.settled) untrack(() => Object.keys(continuing.moves).forEach(askNow));
     });
     $effect(() => {
-      for (const [token, move] of Object.entries(continuing.moves))
-        if (move.phase === "asking" && there(move.question)) untrack(() => answerMove(token, "go"));
+      for (const [token, move] of Object.entries(continuing.moves)) {
+        if (move.phase !== "asking") continue;
+        if (move.waitingForSetup && machineLists.ready) {
+          const id = answers.get(token)?.machineId;
+          const machine = machineLists.machines.find(m => m.machine === id);
+          if (machine?.state === "online" && !machine.rows.some(row => row.token === token)) {
+            untrack(() => cancelMove(token));
+            continue;
+          }
+        }
+        if (continuing.to[token] && !rowHere(token)) untrack(() => cancelMove(token));
+        else if (there(move.question)) untrack(() => answerMove(token, "go"));
+      }
+    });
+    // An install in a terminal can finish without another visit to Setup.
+    $effect(() => {
+      const agents = new Set<string>();
+      for (const move of Object.values(continuing.moves)) {
+        if (move.phase !== "asking" || !move.waitingForSetup) continue;
+        const missing = move.question.missing;
+        if (missing?.account === null && !installed().includes(missing.harness)) agents.add(missing.harness);
+      }
+      if (!agents.size) return;
+      let stopped = false;
+      const check = async () => {
+        await Promise.all([...agents].map(async id => {
+          try {
+            const report = await core().detect(id);
+            if (!stopped && report.path !== null) applyDetect(report, true);
+          } catch {
+            // A later check can still find the agent.
+          }
+        }));
+        if (!stopped) timer = setTimeout(check, 5000);
+      };
+      let timer = setTimeout(check, 5000);
+      return () => {
+        stopped = true;
+        clearTimeout(timer);
+      };
     });
     // A terminal does not say when something is first written in it, so a
     // session reopened in one has gone on here.

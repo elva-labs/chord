@@ -323,14 +323,20 @@ export function applyDetect(report: DetectReport, hasCore: boolean) {
       ? HARNESSES.filter((known) => known === id || harnesses.integrable.includes(known))
       : harnesses.integrable.filter((known) => known !== id);
   if (report.path !== null) {
-    harnesses.paths[id] = report.path;
-    if (!harnesses.installed.includes(id)) {
-      harnesses.installed = HARNESSES.filter((known) => known === id || harnesses.installed.includes(known));
-    }
+    return foundHarness(id, report.path, hasCore);
   } else {
     delete harnesses.paths[id];
     harnesses.installed = harnesses.installed.filter((known) => known !== id);
   }
+  settle(hasCore);
+}
+
+/** Setup knows the executable path but does not check integration capabilities. */
+export function foundHarness(id: HarnessId, path: string, hasCore = true) {
+  if (!HARNESSES.includes(id)) return;
+  harnesses.paths[id] = path;
+  if (!harnesses.installed.includes(id))
+    harnesses.installed = HARNESSES.filter(known => known === id || harnesses.installed.includes(known));
   settle(hasCore);
 }
 

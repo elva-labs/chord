@@ -1,4 +1,4 @@
-import { flushSync } from "svelte";
+import { flushSync, tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ContinueCheckLine,
@@ -13,10 +13,16 @@ import type {
   MovedBack,
   MovedHere,
 } from "$lib/core";
+import { checkSetup, setup } from "$lib/setup.svelte";
+import { machineLists } from "$lib/machineLists.svelte";
+import { moveCommand } from "$lib/moveCommands";
 import { accounts } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import {
   answerMove,
+  ask,
+  nextMoveQuestion,
+  waitForSetup,
   cancelMove,
   continuing,
   dismissMove,
@@ -260,6 +266,19 @@ describe("moving a session here", () => {
     expect(fake.sessionHold.mock.calls.some(([, request]) => request.now)).toBe(true);
   });
 
+  it("shows questions in the order they arrive and drops answered ones", async () => {
+    const question = { text: "Missing agent", tip: null, way: null, other: null, missing: null, ids: [] };
+    const first = ask("2", question);
+    const second = ask("1", question);
+    expect(nextMoveQuestion()?.token).toBe("2");
+    cancelMove("2");
+    expect(await first).toBe("cancel");
+    expect(nextMoveQuestion()?.token).toBe("1");
+    cancelMove("1");
+    expect(await second).toBe("cancel");
+    expect(nextMoveQuestion()).toBeNull();
+  });
+
   it("asks about a file left behind after releasing the machine, and goes on past it", async () => {
     fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
     const going = moveHere("t1");
@@ -268,6 +287,27 @@ describe("moving a session here", () => {
     answerMove("t1", "go");
     expect(await going).not.toBeNull();
     expect(fake.accountContinue.mock.calls[0][0].warnings).toContain(TOO_LARGE.id);
+    fake.accountContinueChecks.mockResolvedValue(checks());
+  });
+
+  it("omits Move here in the palette for a session another one started", () => {
+    showElsewhere(ONE.token);
+    expect(moveCommand()).toMatchObject({ command: "moveHere" });
+    vi.spyOn(machineLists, "machines", "get").mockReturnValue([{
+      machine: ONE.machineId, rows: [{ token: ONE.token, starter: "parent" }],
+    } as never]);
+    expect(moveCommand()).toBeNull();
+  });
+
+  it("keeps the session and source on the question after the live listing goes", async () => {
+    fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
+    const going = moveHere("t1");
+    await vi.waitFor(() => expect(nextMoveQuestion()?.token).toBe("t1"));
+    closeElsewhere();
+    relay.machines = [];
+    expect(nextMoveQuestion()).toMatchObject({ name: ONE.title, project: PROJECT, source: "Juniper" });
+    cancelMove("t1");
+    expect(await going).toBeNull();
     fake.accountContinueChecks.mockResolvedValue(checks());
   });
 
@@ -299,6 +339,64 @@ describe("moving a session here", () => {
       request.cancel ? { state: "released" } : request.now ? { state: "held" } : (heldAs.shift() ?? { state: "held" }),
     );
     fake.accountContinueChecks.mockResolvedValue(checks());
+  });
+
+  it.each(["Setup", "detect"])("resumes when %s finds the missing agent and stops checking", async (via) => {
+    const id = "claude-code";
+    const path = "/bin/claude";
+    const detect = vi.fn(async () => ({ id, path, fromLoginShell: true, caps: { integrated: true } }));
+    const setupChecks = async () => ({ checks: [{ id, path, agent: true }] });
+    Object.assign(window, { __CHORD_CORE__: { ...fake, detect, setupChecks } });
+    harnesses.installed = [];
+    fake.accountContinueChecks.mockResolvedValueOnce(checks([
+      { kind: "noHarness", harness: id, level: "refuse", id: "agent", text: "Install it." },
+    ]));
+    const stop = followContinuing();
+    try {
+      const going = moveHere("t1");
+      await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
+      vi.useFakeTimers();
+      waitForSetup("t1", true);
+      flushSync();
+      if (via === "Setup") await checkSetup(true);
+      else await vi.advanceTimersByTimeAsync(5000);
+      flushSync();
+      expect(await going).not.toBeNull();
+      expect(harnesses.paths[id]).toBe(path);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(detect).toHaveBeenCalledTimes(via === "Setup" ? 0 : 1);
+    } finally {
+      stop();
+      setup.found = null;
+      harnesses.installed = [];
+      delete harnesses.paths[id];
+    }
+  });
+
+  it.each(["online", "offline", "unlisted"])("checks the source before cancelling a setup wait (%s)", async state => {
+    vi.spyOn(machineLists, "ready", "get").mockReturnValue(true);
+    vi.spyOn(machineLists, "machines", "get").mockReturnValue(state === "unlisted" ? [] : [
+      { machine: ONE.machineId, state, rows: [] } as never,
+    ]);
+    fake.accountContinueChecks.mockResolvedValueOnce(checks([NO_ACCOUNT]));
+    const stop = followContinuing();
+    try {
+      const going = moveHere("t1");
+      await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
+      closeElsewhere();
+      waitForSetup("t1", true);
+      flushSync();
+      if (state !== "online") {
+        await tick();
+        expect(move()).toMatchObject({ phase: "asking", waitingForSetup: true });
+        cancelMove("t1");
+      }
+      expect(await going).toBeNull();
+      expect(move()).toBeUndefined();
+      expect(fake.accountContinue).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
   });
 
   it("goes on by itself once the missing account is here, or under the one picked", async () => {
@@ -880,6 +978,8 @@ describe("a move whose home is not known", () => {
     const stop = followContinuing();
     const going = moveHere("t1");
     await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
+    waitForSetup("t1", true);
+    expect(nextMoveQuestion()).toBeNull();
     accounts.list = { "Side projects": { "claude-code": "/a" } };
     flushSync();
     expect(await going).not.toBeNull();
