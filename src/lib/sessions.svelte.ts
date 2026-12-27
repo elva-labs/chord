@@ -186,6 +186,8 @@ export interface Session {
   /** The first prompt, when the session was started with one: another
       session's, given to the agent on its command line. */
   prompt: string | null;
+  /** The core's one-use message id for a plugin prompt or wake. */
+  pluginPrompt?: string;
   /** The model the session was started on, when one was chosen for it:
       given to the agent on its command line, so it holds from the first
       turn. Null for the agent's own default. */

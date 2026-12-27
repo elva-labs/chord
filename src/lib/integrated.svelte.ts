@@ -1353,7 +1353,9 @@ function sendWaiting(row: Session, link: Link) {
   const key = row.key;
   if (row.prompt !== null && !link.prompted && link.handle !== null) {
     link.prompted = true;
-    link.promptMessage = send(key, row.prompt, [], starterOf(key) ?? pluginMarkFor(key));
+    const message = row.pluginPrompt;
+    delete row.pluginPrompt;
+    link.promptMessage = send(key, row.prompt, [], starterOf(key) ?? pluginMarkFor(key), [], undefined, message);
   }
   // A run refused as it came up has ended already: the next is sent them.
   if (link.handle !== null) for (const one of link.owed.splice(0)) send(key, one.text, one.images, one.from);

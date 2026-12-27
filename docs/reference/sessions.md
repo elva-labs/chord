@@ -1260,7 +1260,9 @@ transport constructors before app scripts run.
 Chord removes embedded documents from the page and from shadow roots
 created with `attachShadow`. In Chromium and WebKit, an iframe inside a
 declarative shadow root (`<template shadowrootmode="…">`) can still run
-scripts and create an `RTCPeerConnection` without a click.
+scripts without a click. Chord applies the same
+[WebRTC and network restrictions](../hooks.md) to that frame as to
+other frames in a presented page.
 
 Apps can use inline scripts and add script elements at runtime. Event
 attributes such as `onclick` work in the supplied HTML and in markup
@@ -2231,6 +2233,14 @@ phones and windows on other computers. This is separate from the computer
 recorded as `by`. Names are plain text, at most 100 characters, with control
 and invisible formatting characters removed.
 
+For a plugin's start, send or tell, the core gives the window a one-use
+message id. It remembers up to 2,000 deliveries for an hour. When the id,
+project, session and exact text match, including the lead on a tell, the
+core names the plugin itself. The delivery report can arrive before the
+message. A window that adds instructions to the text or an older window
+that chooses its own message id keeps the author locally. A first prompt
+sent again after sign-in also has a new id and keeps its author locally.
+
 The first message event and waiting snapshots carry the author. The core
 loads a separate author file in Chord's folder once and holds the newest
 2,000 authored messages in memory. It keeps no entry for the user's own
@@ -2249,9 +2259,9 @@ the cache, including after a persistence failure.
 
 An explicit null author marks a message the core knows is the user's own
 and overrides the desktop's saved sender. A message another client sent
-carries no author at all, so the window that sent it goes on naming its
-author from what it saved, and others read it as the user's. A structured core author also
-wins over the desktop's storage. When the field is absent, as with an older
+without a matching delivery carries no author. The sending window uses
+its saved author and others read the message as the user's. A structured
+core author also wins over the desktop's storage. When the field is absent, as with an older
 core, a message sent before core authors, or history with no cached author,
 the desktop uses its saved sender by message id. Without either source the
 message is the user's. The phone has no legacy sender storage. Older peers

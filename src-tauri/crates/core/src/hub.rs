@@ -386,14 +386,20 @@ struct Logged {
     /// A call that names its conductor, which only clients that conduct
     /// are told of.
     withheld: bool,
-    /// The one client told of it, where it is one client's to act on.
-    only: Option<String>,
+    /// One-shot plugin events can be claimed by one replay only.
+    delivery: Delivery,
 }
 
-/// Whether an event for `only` goes to the client `who`. A client without
-/// an id is never the one, and neither is any where `only` is empty.
-fn meant_for(only: Option<&str>, who: &By) -> bool {
-    only.is_none_or(|only| !who.client.is_empty() && who.client == only)
+#[derive(Clone)]
+enum Delivery {
+    All,
+    One {
+        connection: ClientId,
+        client: String,
+        until: Option<Instant>,
+    },
+    Waiting,
+    Done,
 }
 
 impl Hub {
@@ -931,7 +937,7 @@ impl Hub {
         self.trim(&mut state, Instant::now());
         let (replay, lines) = match after {
             None => (Replay::Fresh, Vec::new()),
-            Some(after) => match state.tail(after, &who, conducts, phone_list, watch) {
+            Some(after) => match state.tail(after, &who.client, conducts, phone_list, watch) {
                 Some(lines) => (
                     Replay::Tail {
                         events: lines.len(),
@@ -1208,13 +1214,15 @@ impl Hub {
                 self.who(client)
             };
             let named = who.clone();
-            let result = dispatch_by(
-                core,
-                &request.method,
-                request.params,
-                Some(who),
-                make_output,
-            );
+            let result = crate::caller::connected(client, || {
+                dispatch_by(
+                    core,
+                    &request.method,
+                    request.params,
+                    Some(who),
+                    make_output,
+                )
+            });
             if request.method == "phone_presented_file" {
                 let transfers = core.presentations.clone();
                 let mut state = self.lock();
@@ -1669,9 +1677,9 @@ impl State {
     /// One that does not conduct is not given the calls that name their
     /// conductor.
     fn tail(
-        &self,
+        &mut self,
         after: u64,
-        who: &By,
+        client: &str,
         conducts: bool,
         phone_list: bool,
         watch: bool,
@@ -1689,21 +1697,39 @@ impl State {
         }
         // The log's numbers run on with no gaps, so position is number.
         let skip = (next - first) as usize;
+        let now = Instant::now();
+        let desktop = !watch && !phone_list;
         Some(
             self.log
-                .iter()
+                .iter_mut()
                 .skip(skip)
                 .filter(|logged| logged.audience.takes(watch))
                 .filter(|logged| conducts || !logged.withheld)
-                .filter(|logged| meant_for(logged.only.as_deref(), who))
-                .map(|logged| {
-                    Arc::clone(
+                .filter_map(|logged| {
+                    match &logged.delivery {
+                        Delivery::All => {}
+                        Delivery::Waiting if desktop => logged.delivery = Delivery::Done,
+                        Delivery::One {
+                            connection,
+                            client: owner,
+                            until,
+                        } if desktop
+                            && !client.is_empty()
+                            && client == owner
+                            && !self.clients.contains_key(connection)
+                            && until.is_none_or(|end| now < end) =>
+                        {
+                            logged.delivery = Delivery::Done;
+                        }
+                        _ => return None,
+                    }
+                    Some(Arc::clone(
                         logged
                             .phone
                             .as_ref()
                             .filter(|_| phone_list)
                             .unwrap_or(&logged.line),
-                    )
+                    ))
                 })
                 .collect(),
         )
@@ -1722,12 +1748,24 @@ impl Drop for Hub {
 }
 
 impl Sink for Hub {
+    fn plugin_reply(
+        &self,
+        origin: Option<&crate::events::PluginOrigin>,
+        event: &str,
+        payload: Value,
+    ) {
+        if origin.is_some() {
+            self.publish_with_phone(event, payload, None, origin);
+        }
+    }
+
     fn held(&self, changes: &crate::sessions_held::Changes, phone: &crate::sessions_held::Changes) {
         let alternate = (changes != phone).then(|| serde_json::json!(phone).to_string());
         self.publish_with_phone(
             crate::sessions_held::SESSIONS_HELD,
             serde_json::json!(changes),
             alternate,
+            None,
         );
     }
 
@@ -1740,11 +1778,17 @@ impl Sink for Hub {
 impl Hub {
     /// Numbers an event, logs it and sends it to its audience.
     fn publish(&self, event: &str, payload: Value) {
-        self.publish_with_phone(event, payload, None);
+        self.publish_with_phone(event, payload, None, None);
     }
 
     /// Both views have the same sequence, including an empty phone delta.
-    fn publish_with_phone(&self, event: &str, payload: Value, phone: Option<String>) {
+    fn publish_with_phone(
+        &self,
+        event: &str,
+        payload: Value,
+        phone: Option<String>,
+        origin: Option<&crate::events::PluginOrigin>,
+    ) {
         let (Ok(name), Ok(body)) = (
             serde_json::to_string(event),
             serde_json::to_string(&payload),
@@ -1772,15 +1816,48 @@ impl Hub {
                 .get("conductor")
                 .and_then(Value::as_str)
                 .is_some_and(|conductor| !conductor.is_empty());
-        // A plugin's line is delivered by whoever is told of it, so one
-        // client is: none beside a desktop's own window. While nobody is
-        // there it waits in the log.
-        let only = (event == crate::plugins::PLUGIN_TELL)
-            .then(|| match self.here_id() {
-                Some(_) => Some(String::new()),
-                None => self.conductor_for(&mut state, None, now),
-            })
-            .flatten();
+        // A gesture belongs to one connection. A tell has no gesture.
+        // Prefer the local window, then a conductor, then a legacy desktop.
+        // Phone lists include watches and cannot deliver a plugin line.
+        use crate::plugins::{PLUGIN_OPEN_URL, PLUGIN_SEND, PLUGIN_START, PLUGIN_TELL};
+        let delivery = match event {
+            PLUGIN_OPEN_URL | PLUGIN_SEND | PLUGIN_START => {
+                origin
+                    .filter(|origin| now < origin.until)
+                    .map_or(Delivery::Done, |origin| {
+                        // The desktop may already have rejoined while the plugin
+                        // was answering. Prefer the actual socket while it lives.
+                        let connection = state.clients.get(&origin.connection).or_else(|| {
+                            state
+                                .clients
+                                .values()
+                                .filter(|c| {
+                                    !c.phone_list
+                                        && !origin.client.is_empty()
+                                        && c.who.client == origin.client
+                                })
+                                .max_by_key(|c| c.id)
+                        });
+                        Delivery::One {
+                            connection: connection.map_or(origin.connection, |c| c.id),
+                            client: origin.client.clone(),
+                            until: Some(origin.until),
+                        }
+                    })
+            }
+            PLUGIN_TELL if self.here_id().is_some() => Delivery::Done,
+            PLUGIN_TELL => state
+                .clients
+                .values()
+                .filter(|client| !client.phone_list)
+                .min_by_key(|client| (!client.conducts, client.id))
+                .map_or(Delivery::Waiting, |client| Delivery::One {
+                    connection: client.id,
+                    client: client.who.client.clone(),
+                    until: None,
+                }),
+            _ => Delivery::All,
+        };
         if event == crate::pty::SESSION_ENDED {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
                 let id = id.to_string();
@@ -1797,7 +1874,7 @@ impl Hub {
                 at: now,
                 line: Arc::clone(&line),
                 withheld,
-                only: only.clone(),
+                delivery: delivery.clone(),
             });
         } else {
             // A replay from before this event would leave it out, so none
@@ -1810,7 +1887,11 @@ impl Hub {
             .clients
             .iter()
             .filter(|(_, client)| audience.takes(client.watch) && (client.conducts || !withheld))
-            .filter(|(_, client)| meant_for(only.as_deref(), &client.who))
+            .filter(|(id, _)| match delivery {
+                Delivery::All => true,
+                Delivery::One { connection, .. } => **id == connection,
+                _ => false,
+            })
             .filter(|(_, client)| {
                 let sent = phone
                     .as_ref()
@@ -3837,6 +3918,202 @@ mod tests {
             .filter(|l| l["event"] == crate::plugins::PLUGIN_TELL)
             .map(|l| l["payload"]["request"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    fn gesture(id: ClientId, client: &str) -> crate::events::PluginOrigin {
+        crate::events::PluginOrigin {
+            connection: id,
+            client: client.into(),
+            until: Instant::now() + Duration::from_secs(30),
+        }
+    }
+
+    fn replay_plugin(hub: &Hub, label: &str, after: u64) -> Vec<String> {
+        let lines = Lines::default();
+        let (id, _) = hub.join(
+            lines.writer(),
+            None,
+            Some(after),
+            Hello {
+                who: named(label),
+                conducts: true,
+                ..Hello::default()
+            },
+            |_| None,
+        );
+        let heard = lines.until(|lines| events(lines).iter().any(|l| l["event"] == "after"));
+        hub.leave(id);
+        events(&heard)
+            .into_iter()
+            .filter_map(|line| line["payload"]["request"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn plugin_reconnect_recovers_a_tell_once_for_the_same_desktop() {
+        let hub = Hub::new(Limits::default());
+        let (id, _) = join_as(&hub, &Lines::default(), "laptop");
+        let before = hub.latest();
+        hub.emit(crate::plugins::PLUGIN_TELL, json!({"request":"missed"}));
+        hub.emit("after", json!({}));
+        assert!(replay_plugin(&hub, "laptop", before).is_empty());
+        hub.leave(id);
+        assert!(replay_plugin(&hub, "other", before).is_empty());
+        assert_eq!(replay_plugin(&hub, "laptop", before), ["missed"]);
+        assert!(replay_plugin(&hub, "laptop", before).is_empty());
+    }
+
+    #[test]
+    fn plugin_reconnect_recovers_the_acting_desktops_replies_once() {
+        let hub = Hub::new(Limits::default());
+        let (id, _) = join_as(&hub, &Lines::default(), "laptop");
+        let before = hub.latest();
+        let replies = [
+            crate::plugins::PLUGIN_START,
+            crate::plugins::PLUGIN_SEND,
+            crate::plugins::PLUGIN_OPEN_URL,
+        ];
+        for event in replies {
+            hub.plugin_reply(
+                Some(&gesture(id, &named("laptop").client)),
+                event,
+                json!({"request":event}),
+            );
+        }
+        hub.emit("after", json!({}));
+        assert!(replay_plugin(&hub, "laptop", before).is_empty());
+        hub.leave(id);
+        assert!(replay_plugin(&hub, "other", before).is_empty());
+        assert_eq!(replay_plugin(&hub, "laptop", before), replies);
+        assert!(replay_plugin(&hub, "laptop", before).is_empty());
+    }
+
+    #[test]
+    fn plugin_reconnect_respects_the_original_deadline_and_anonymous_connections() {
+        let hub = Hub::new(Limits::default());
+        let (id, _) = join_as(&hub, &Lines::default(), "laptop");
+        let before = hub.latest();
+        let origin = gesture(id, &named("laptop").client);
+        hub.leave(id);
+        for request in ["expired", "fresh"] {
+            hub.plugin_reply(
+                Some(&origin),
+                crate::plugins::PLUGIN_START,
+                json!({"request":request}),
+            );
+            if request == "expired" {
+                for logged in &mut hub.lock().log {
+                    if let Delivery::One { until, .. } = &mut logged.delivery {
+                        *until = Some(Instant::now());
+                    }
+                }
+            }
+        }
+        let (old, _) = hub.connect(Lines::default().writer(), None, None);
+        hub.plugin_reply(
+            Some(&gesture(old, "")),
+            crate::plugins::PLUGIN_SEND,
+            json!({"request":"anonymous"}),
+        );
+        hub.leave(old);
+        hub.emit("after", json!({}));
+        assert_eq!(replay_plugin(&hub, "laptop", before), ["fresh"]);
+    }
+
+    #[test]
+    fn plugin_reconnect_legacy_desktop_gets_live_tells_without_conducting() {
+        let hub = Hub::new(Limits::default());
+        let phone = Lines::default();
+        hub.join(
+            phone.writer(),
+            None,
+            None,
+            Hello {
+                phone_list: true,
+                ..Hello::default()
+            },
+            |_| None,
+        );
+        let old = Lines::default();
+        hub.join(
+            old.writer(),
+            None,
+            None,
+            Hello {
+                who: named("older"),
+                ..Hello::default()
+            },
+            |_| None,
+        );
+        hub.emit(crate::plugins::PLUGIN_TELL, json!({"request":"line"}));
+        hub.emit("after", json!({}));
+        assert!(tells(&phone, "after").is_empty());
+        assert_eq!(tells(&old, "after"), ["line"]);
+    }
+
+    #[test]
+    fn plugin_replies_go_to_the_acting_connection_only() {
+        let (hub, _core, window) = desktop();
+        let both = crate::events::Both {
+            first: hub.clone(),
+            second: window.clone(),
+        };
+        let (other, acting, old) = (Lines::default(), Lines::default(), Lines::default());
+        join_as(&hub, &other, "same");
+        let (client, _) = join_as(&hub, &acting, "same");
+        let (anonymous, _) = hub.connect(old.writer(), None, None);
+        for event in [
+            crate::plugins::PLUGIN_START,
+            crate::plugins::PLUGIN_SEND,
+            crate::plugins::PLUGIN_OPEN_URL,
+        ] {
+            both.plugin_reply(None, event, json!("local"));
+            both.plugin_reply(
+                Some(&gesture(client, &named("same").client)),
+                event,
+                json!("acting"),
+            );
+            both.plugin_reply(Some(&gesture(anonymous, "")), event, json!("old"));
+            assert_eq!(window_heard(&window, event), [json!("local")]);
+        }
+        hub.emit("after", json!({}));
+        let received = |lines: &Lines| {
+            let heard = lines.until(|lines| events(lines).iter().any(|l| l["event"] == "after"));
+            events(&heard)
+                .into_iter()
+                .filter_map(|line| line["payload"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        assert!(received(&other).is_empty());
+        assert_eq!(received(&acting), ["acting"; 3]);
+        assert_eq!(received(&old), ["old"; 3]);
+        let replay = Lines::default();
+        hub.connect(replay.writer(), None, Some(0));
+        assert!(received(&replay).is_empty());
+    }
+
+    #[test]
+    fn only_one_desktop_replays_an_unclaimed_tell() {
+        let hub = Hub::new(Limits::default());
+        hub.emit(crate::plugins::PLUGIN_TELL, json!({"request":"waiting"}));
+        hub.emit("after", json!({}));
+        for (label, expected) in [("one", vec!["waiting"]), ("two", vec![])] {
+            let lines = Lines::default();
+            hub.join(
+                lines.writer(),
+                None,
+                Some(0),
+                Hello {
+                    phone_list: false,
+                    watch: false,
+                    protocol: 1,
+                    who: named(label),
+                    conducts: true,
+                },
+                |_| None,
+            );
+            assert_eq!(tells(&lines, "after"), expected);
+        }
     }
 
     #[test]
