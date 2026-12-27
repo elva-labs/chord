@@ -79,6 +79,7 @@ import { keepMode } from "$lib/sessionModes";
 import {
   core,
   type SessionHereRow,
+  type PutAway,
   type ConductRequest,
   type ProjectInfo,
   type TakeUncommitted,
@@ -159,6 +160,7 @@ import {
   effortScale,
   handleOf,
   runIdOf,
+  stopIfIdle,
   waitsOn,
   linkOf,
   modeNow,
@@ -355,10 +357,10 @@ export function stopStarted(key: string, byCaller = false): void {
   const owner = startedFor(key);
   // What the caller's reports said of it keeps its name.
   keepName(session);
-  if (byCaller && owner !== null && id !== null && hostOf(project) !== null) {
-    closeHere(key);
-    stopThere(project, id, owner, session.token);
-  } else stopAndClose(key);
+  const decision = decisionFor(session);
+  stopAndClose(key);
+  if (byCaller && owner && sharedStarter(owner) && id && hostOf(project))
+    stopThere(project, id, owner, decision, session.token);
   // Stopped for good, it does not go on from its notes.
   forgetNotes([{ project, token: session.token }]);
   if (id === null) return;
@@ -413,6 +415,12 @@ function putAway(key: string) {
   const mode = !kept ? null : unknown ? session.modeGiven : (modeNow(session) ?? session.modeNamed);
   if (id !== null && (mode !== null || unknown)) keepMode(id, mode, mode !== null);
   const remote = hostOf(project) !== null && id !== null && owner !== null && sharedStarter(owner) !== "";
+  const handle = runIdOf(session);
+  const decision = decisionFor(session, handle);
+  // Only this window knows it started this exact handle on an older host.
+  const fallback = decision.run && handle
+    ? () => session.kind === "integrated" ? core().integratedStop(handle) : core().kill(handle)
+    : undefined;
   if (remote) closeHere(key);
   else close(key);
   if (id === null) return;
@@ -421,16 +429,26 @@ function putAway(key: string) {
   const entry = remembered(owner, id);
   if (entry === null) return;
   entry.left = "done";
-  if (remote) entry.heldToken = session.token;
+  if (remote) {
+    entry.heldToken = session.token;
+    entry.decision = decision;
+    delete entry.hostClosed;
+  }
   remember(owner, entry);
-  if (remote) void retryPutAways(hostOf(project), id);
+  if (remote) void retryPutAways(hostOf(project), id, fallback);
+}
+
+function decisionFor(session: Session, handle = runIdOf(session)): PutAway {
+  const prefix = hostOf(session.project) + "#";
+  const run = session.status === "running" && !session.following && handle?.startsWith(prefix) ? handle.slice(prefix.length) : undefined;
+  return { at: Date.now(), turn: session.hostTurn, run };
 }
 
 /** A stop removes the start from the caller's list. Keep the delivery
     separately until the host confirms the child has gone. Older versions
     ignore this key and the optional fields on a put-away start. */
 const STOP_THERE = "chord.stoppedElsewhere";
-type RemoteStop = { project: string; id: string; starter: string; token?: string };
+type RemoteStop = { project: string; id: string; starter: string; token?: string; decision?: PutAway };
 let stoppedThere: RemoteStop[] = [];
 const delivering = new Set<string>();
 
@@ -455,21 +473,21 @@ function loadStops() {
   }
 }
 
-function stopThere(project: string, id: string, starter: string, token?: string) {
-  stoppedThere.push({ project, id, starter, token });
+function stopThere(project: string, id: string, starter: string, decision?: PutAway, token?: string) {
+  stoppedThere.push({ project, id, starter, token, decision });
   saveStops();
   void retryPutAways(hostOf(project), id);
 }
 
 /** Only an explicit stop or a completed start authorizes cleanup. A
     missing row alone can also mean the user closed a follower. */
-export async function retryPutAways(host: string | null = null, only?: string) {
+export async function retryPutAways(host: string | null = null, only?: string, fallback?: () => Promise<void>) {
   const pending: (RemoteStop & { entry?: Started })[] = [...stoppedThere];
   const listings = new Map<string, Promise<{ rows: SessionHereRow[] }>>();
   for (const [starter, list] of Object.entries(conductor.started))
     for (const entry of list)
       if (entry.left === "done" && entry.hostClosed !== true && hostOf(entry.project) !== null)
-        pending.push({ starter, project: entry.project, id: entry.id, token: entry.heldToken, entry });
+        pending.push({ starter, project: entry.project, id: entry.id, token: entry.heldToken, decision: entry.decision, entry });
 
   for (const item of pending) {
     const { starter, project, id, entry } = item;
@@ -481,7 +499,7 @@ export async function retryPutAways(host: string | null = null, only?: string) {
     if (sessions.quarantined.includes(id) || (kept && kept.project !== project)) continue;
     if (item.token && kept && item.token !== kept.token) continue;
     const pendingStill = () => entry
-      ? remembered(starter, id) === entry && entry.left === "done" && !entry.hostClosed
+      ? remembered(starter, id) === entry && entry.decision === item.decision && entry.left === "done" && !entry.hostClosed
       : stoppedThere.includes(item);
     if (!pendingStill()) continue;
     delivering.add(id);
@@ -497,7 +515,14 @@ export async function retryPutAways(host: string | null = null, only?: string) {
         token = children[0].token;
       }
       if (sessions.all.some(row => row.token === token || row.id === id) || (entry && calledFor(id))) continue;
-      if (!pendingStill() || !await core().sessionsHeldPutAway(project, token, id, owner)) continue;
+      if (!pendingStill()) continue;
+      try {
+        if (!await core().sessionsHeldPutAway(project, token, id, owner, { ...item.decision, stop: !entry })) continue;
+      } catch (error) {
+        if (!entry || !fallback || !String(error).includes("no such method: sessions_held_put_away") ||
+            !pendingStill() || sessions.all.some(row => row.token === token || row.id === id)) continue;
+        await fallback();
+      }
       if (!pendingStill()) continue;
       if (entry) {
         entry.hostClosed = true;
@@ -516,15 +541,22 @@ export async function retryPutAways(host: string | null = null, only?: string) {
 
 /** The host window owns the selection, unsent words and live handle.
     A delayed request cannot close a different run or a later turn. */
-export function putAwayHere(request: SessionHereRow & { host?: string }) {
+export async function putAwayHere(request: SessionHereRow & { host?: string; stop?: boolean }) {
   if (request.host !== undefined || hostOf(request.project) !== null || !request.starter) return;
   const row = byToken(request.token);
   if (!row || row.project !== request.project || !row.id || row.id !== request.conversation) return;
   if (rowStarter(row) !== request.starter || row.detached || runIdOf(row) !== request.run) return;
   if (lastActive(row) !== request.lastTurn || row.status === "starting" || reopeningRow(row.key)) return;
-  if (row.working || row.needs !== null || waitsOn(row) !== null || openToUser(row) || calledFor(row.id)) return;
-  if (isLive(row) && (request.run === null || restWay(row).way !== "done")) return;
-  if (startedBy(row.token).some(kid => atWork(kid) || untold(kid))) return;
+  if (row.openedAt !== request.opened) return;
+  if (!request.stop) {
+    if (row.working || row.needs !== null || waitsOn(row) !== null || openToUser(row) || calledFor(row.id)) return;
+    if (isLive(row) && (request.run === null || restWay(row).way !== "done")) return;
+    if (startedBy(row.token).some(kid => atWork(kid) || untold(kid))) return;
+  }
+  if (!request.stop && row.kind === "integrated" && request.run !== null) {
+    if (!await stopIfIdle(row.key, request.run, row.id)) return;
+    if (byKey(row.key) !== row || row.openedAt !== request.opened || row.id !== request.conversation) return;
+  }
   keepName(row);
   stopAndClose(row.key);
   disown(row.project, row.id, false);
@@ -890,6 +922,7 @@ export interface Started {
   /** The child token while its machine may still hold the run, and
       whether that machine confirmed the row is gone. */
   heldToken?: string;
+  decision?: PutAway;
   hostClosed?: boolean;
   /** It was started in its caller's own project without the user being
       asked, so it takes no command but /compact from its caller. A version
@@ -2559,6 +2592,7 @@ function cameBack(caller: string, id: string) {
   delete entry.left;
   delete entry.hostClosed;
   delete entry.heldToken;
+  delete entry.decision;
   saveStarted();
 }
 
@@ -4424,11 +4458,7 @@ async function resumeSession(
     }
     conductor.startedBy[session.key] = caller;
     // It has a row again, so why the last one went is past.
-    const kept = remembered(caller, id);
-    if (kept?.left !== undefined) {
-      delete kept.left;
-      saveStarted();
-    }
+    cameBack(caller, id);
     if (goesOn !== null) {
       conductor.places[session.key] = goesOn;
       hold();
@@ -4756,21 +4786,19 @@ function stopSession(request: Placed): Answered {
     const entry = remembered(callerOf(request), id);
     if (entry === null) return refused(`Chord has no session ${id}.`);
     const remote = hostOf(entry.project) !== null;
-    if (remote) stopThere(entry.project, id, callerOf(request), entry.heldToken ?? sessions.tokens[id]?.token);
+    if (remote) {
+      const decision = entry.left === "done" ? entry.decision : { at: Date.now() };
+      stopThere(entry.project, id, callerOf(request), decision, entry.heldToken ?? sessions.tokens[id]?.token);
+    }
     forget(callerOf(request), entry.project, id);
     forgetNotes([{ project: entry.project, token: sessions.tokens[entry.id]?.token ?? "" }]);
-    if (remote) return said(`Session ${idText(id)} is off your list. Its machine will close it when it is idle and read.`);
+    if (remote) return said(`Session ${idText(id)} is off your list. The stop was requested on its machine.`);
     return said(
       `Session ${idText(id)} was not running: ${goneWhy(entry)}. It is off your list now, and not offered to resume.`,
     );
   }
   if (!mine(request, session)) return notMine(id);
-  if (hostOf(session.project) !== null && (openToUser(session) || session.working || session.needs !== null ||
-      waitsOn(session) !== null || session.status === "starting"))
-    return refused("The session is still in use.");
   stopStarted(session.key, true);
-  if (hostOf(session.project) !== null)
-    return said(`Session ${idText(id)} is off your list. Its machine will close it when it is idle and read.`);
   return said(`Stopped session ${id}. It is off your list now, and not offered to resume.`);
 }
 

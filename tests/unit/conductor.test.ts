@@ -235,7 +235,7 @@ let accountsHere: string[] | "unknown" | null = null;
 let accountsAsked = 0;
 let remoteHarnesses: () => Promise<import("$lib/core").HarnessDescriptor[]>;
 const listHeld = vi.fn(async (_host: string): Promise<{ rows: Partial<import("$lib/core").SessionHereRow>[] }> => ({ rows: [] }));
-const retire = vi.fn(async (_project: string, _token: string, _id: string, _starter: string) => false);
+const retire = vi.fn(async (_project: string, _token: string, _id: string, _starter: string, _decision: import("$lib/core").PutAway) => false);
 let setupAsked = false;
 
 vi.mock("$lib/core", () => ({
@@ -8123,17 +8123,19 @@ describe("a session the user closed or the app lost", () => {
     sessions.tokens["sid-1"] = { project, token: "kid" };
     const row = reopened(project, "sid-1", "claude-code", null, null, null);
     row.following = true;
+    row.hostTurn = 42;
     cameBackOver(row.key);
     flushSync();
     retire.mockClear();
     await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
     expect(forProject(project)).toEqual([]);
-    expect(retire).toHaveBeenCalledWith(project, "kid", "sid-1", "caller-1");
+    const decision = { at: Date.now(), turn: 42, stop: false };
+    expect(retire).toHaveBeenCalledWith(project, "kid", "sid-1", "caller-1", decision);
     retire.mockClear();
     restarted();
     flushSync();
     await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
-    expect(retire).toHaveBeenCalled();
+    expect(retire).toHaveBeenCalledWith(project, "kid", "sid-1", "caller-1", decision);
   });
 
   it("reconciles only old put-aways and delivers a stop even after its list entry is gone", async () => {
@@ -8148,7 +8150,7 @@ describe("a session the user closed or the app lost", () => {
     retire.mockClear();
     retire.mockRejectedValueOnce(new Error("offline"));
     await retryPutAways();
-    expect(retire.mock.calls).toEqual([[project, "kid-0", "child-0", owner]]);
+    expect(retire.mock.calls).toEqual([[project, "kid-0", "child-0", owner, { stop: false }]]);
     await handle(call("stop", { session: "child-0" }, as));
     expect(last().content).toContain("off your list");
     expect(retire).toHaveBeenCalledTimes(2);
@@ -8175,7 +8177,7 @@ describe("a session the user closed or the app lost", () => {
     listHeld.mockResolvedValueOnce({ rows: [row] });
     retire.mockResolvedValueOnce(true);
     await retryPutAways();
-    expect(retire.mock.calls).toEqual([[project, "kid", "child", "lead"]]);
+    expect(retire.mock.calls).toEqual([[project, "kid", "child", "lead", { stop: false }]]);
     restarted();
     listHeld.mockClear();
     await retryPutAways();
@@ -9231,12 +9233,67 @@ describe("a session whose work is over", () => {
     expect(byKey(row.key)).not.toBeNull();
   });
 
+  it("sends a second remote put-away after an acknowledged one and a resume", async () => {
+    const project = "chord://lab" + A;
+    workspace.open.push(repo(project));
+    const row = await told("chord://lab#pty-1", "sid-1", { project });
+    row.following = true;
+    retire.mockClear();
+    retire.mockResolvedValueOnce(true);
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    const back = await resumed(call("send", { session: "sid-1", text: "One more" }), "chord://lab#pty-2");
+    expect(conductor.started[callerKey(ME)][0].heldToken).toBeUndefined();
+    back.working = true;
+    flushSync();
+    back.working = false;
+    flushSync();
+    await handle(call("wait", { session: "sid-1" }));
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(retire).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops a working remote child even on screen, unread and asking", async () => {
+    const project = "chord://lab" + A;
+    workspace.open.push(repo(project));
+    const row = await rested("chord://lab#pty-1", "sid-1", { project });
+    row.following = true;
+    row.working = row.unread = true;
+    row.needs = "permission";
+    sessions.active = row.key;
+    await handle(call("stop", { session: "sid-1" }));
+    expect(killed).toContain("chord://lab#pty-1");
+    expect(byKey(row.key)).toBeNull();
+  });
+
+  it("stops a remote child started from an outside folder without sharing the folder", async () => {
+    const project = "chord://lab" + A;
+    workspace.open.push(repo(project));
+    const row = await startAllowed(raw("start", { project, prompt: "Fix it" }, { cwd: A }), "chord://lab#pty-1", "sid-1");
+    sessions.active = null;
+    row.working = false;
+    retire.mockClear();
+    await handle(raw("stop", { session: "sid-1" }, { cwd: A }));
+    expect(killed).toContain("chord://lab#pty-1");
+    expect(retire).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("uses the old host stop only for its own finished terminal (following %s)", async following => {
+    const project = "chord://lab" + A;
+    workspace.open.push(repo(project));
+    const row = await told("chord://lab#pty-1", "sid-1", { project });
+    row.following = following;
+    retire.mockRejectedValueOnce("no such method: sessions_held_put_away");
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(killed.includes("chord://lab#pty-1")).toBe(!following);
+  });
+
   it("resumes a remote child on a line and stops retrying its old put-away", async () => {
     const project = "chord://lab" + A;
     workspace.open.push(repo(project));
     const row = await told("chord://lab#pty-1", "sid-1", { project });
     row.following = true;
     retire.mockClear();
+    row.hostTurn = 123;
     row.unread = true;
     flushSync();
     await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
@@ -9245,7 +9302,7 @@ describe("a session whose work is over", () => {
     flushSync();
     await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
     expect(byKey(row.key)).toBeNull();
-    expect(retire).toHaveBeenCalledWith(project, row.token, "sid-1", callerKey(ME));
+    expect(retire).toHaveBeenCalledWith(project, row.token, "sid-1", callerKey(ME), expect.objectContaining({ turn: 123 }));
     const back = await resumed(call("send", { session: "sid-1", text: "Check the docs" }), "chord://lab#pty-2");
     expect(back.project).toBe(project);
     expect(back.resumedFrom).toBe("sid-1");

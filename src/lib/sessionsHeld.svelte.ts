@@ -54,6 +54,7 @@ export function heldRowOf(session: Session): SessionHereRow {
   return {
     ...row,
     ...(session.note || session.notice ? { lastLine: session.note ?? session.notice } : {}),
+    opened: session.openedAt,
     detached: session.detached,
     starter: owner === null ? null : sharedStarter(row.starter ?? owner),
     run: runIdOf(session),
@@ -162,6 +163,8 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     const session = sessions.all.find(
       (candidate) => candidate.token === row.token && hostOf(candidate.project) === (host ?? null),
     );
+    if (host && session && session.project === row.project && session.id === row.conversation)
+      session.hostTurn = row.lastTurn ?? undefined;
     if (host && !row.terminal && row.run && hostOf(row.run) === host &&
         session?.kind === "integrated" && session.project === row.project && !linkOf(session.key)?.busy) {
       void followHeldRun(session, row.run, row.conversation);

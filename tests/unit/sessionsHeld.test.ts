@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { startup } from "$lib/startup.svelte";
+import { followSessionsHere } from "$lib/elsewhere.svelte";
 import { flushSync } from "svelte";
 import { linkFor, handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
 import { reopened, rememberStart, leftOnLine, loadWaiting, byKey, create, lastActive, reset as resetSessions, sessions, started, type Session } from "$lib/sessions.svelte";
@@ -14,7 +16,7 @@ import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 const A = "/home/ada/dev/one";
 const B = "chord://box/srv/api";
 
-let putAway: (row: SessionHereRow & { host?: string }) => void;
+let putAway: (row: SessionHereRow & { host?: string; stop?: boolean }) => void;
 let fake: FakeIntegrated;
 let stop = () => {};
 let unreadMark: (event: { token: string; host?: string }) => void = () => {};
@@ -86,6 +88,42 @@ afterEach(() => {
   delete (window as unknown as { __CHORD_CORE__?: unknown }).__CHORD_CORE__;
 });
 
+it("withholds the empty host list while local rows are restoring", () => {
+  const reports: SessionHereRow[][] = [];
+  window.__CHORD_CORE__!.accountSessionsHere = async rows => { reports.push(rows); };
+  const was = startup.settled;
+  startup.settled = false;
+  const end = followSessionsHere(heldRowOf);
+  try {
+    flushSync();
+    expect(reports).toEqual([]);
+    terminal();
+    startup.settled = true;
+    flushSync();
+    expect(reports[0]).toHaveLength(1);
+  } finally {
+    end();
+    startup.settled = was;
+  }
+});
+
+it("leaves the host row when a line wins the idle check under the core lock", async () => {
+  const end = await followReadMarks();
+  const row = await integrated();
+  sessions.active = null;
+  rememberStart(A, row.id!, "lead");
+  const calls: unknown[][] = [];
+  window.__CHORD_CORE__!.integratedStop = async (...args) => {
+    calls.push(args);
+    throw new Error("busy");
+  };
+  const request = heldRowOf(row);
+  await putAway(request);
+  expect(calls).toEqual([[request.run, row.id]]);
+  expect(byKey(row.key)).toBe(row);
+  end();
+});
+
 it("checks the host window again before stopping the matching child", async () => {
   const end = await followReadMarks();
   const row = await integrated();
@@ -109,9 +147,25 @@ it("checks the host window again before stopping the matching child", async () =
   putAway(request);
   row.needs = null;
   expect(byKey(row.key)).toBe(row);
-  putAway(request);
+  await putAway(request);
   expect(byKey(row.key)).toBeNull();
   expect(fake.calls).toContainEqual({ method: "stop", id: request.run });
+  end();
+});
+
+it("honors stop on a busy host row unless the user has since opened it", async () => {
+  const end = await followReadMarks();
+  const row = terminal();
+  rememberStart(A, row.id!, "lead");
+  sessions.active = row.key;
+  row.working = row.unread = true;
+  row.needs = "permission";
+  const request = { ...heldRowOf(row), stop: true };
+  row.openedAt = Date.now();
+  await putAway(request);
+  expect(byKey(row.key)).toBe(row);
+  await putAway({ ...heldRowOf(row), stop: true });
+  expect(byKey(row.key)).toBeNull();
   end();
 });
 
@@ -125,7 +179,7 @@ it("keeps a host child until its composer is clear", async () => {
   putAway(heldRowOf(row));
   expect(byKey(row.key)).toBe(row);
   link.draft = "";
-  putAway(heldRowOf(row));
+  await putAway(heldRowOf(row));
   expect(byKey(row.key)).toBeNull();
   end();
 });
@@ -295,6 +349,7 @@ describe("read marks sent to the machine a session runs on", () => {
     there.unread = false;
     flushSync();
     await Promise.resolve();
+    expect(there.hostTurn).toBe(1_234);
     expect(sent).toEqual([{ project: B, token: there.token, turn: 1_234 }]);
     stopReads();
     stopShare();

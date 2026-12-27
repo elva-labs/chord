@@ -359,7 +359,7 @@ const tauriCore: Core = {
     }),
   integratedRewindUndo: (id) => invoke<IntegratedWentBack>("integrated_rewind_undo", { id }),
   integratedHeld: (options) => invoke<boolean>("integrated_held", { ...options }),
-  integratedStop: (id) => invoke<void>("integrated_stop", { id }),
+  integratedStop: (id, idleIn) => invoke<void>("integrated_stop", { id, idleIn }),
   async onIntegratedEvent(handler) {
     return listen<IntegratedEvent>("integrated_event", (event) =>
       handler(event.payload),
@@ -692,8 +692,8 @@ const tauriCore: Core = {
   accountSessionsHere: (rows, projects) => invoke<void>("account_sessions_here", { rows, projects }),
   notificationPresent: (project) => invoke<boolean | null>("notification_present", { project }),
   sessionsHeld: (host) => invoke("sessions_held", { host }),
-  sessionsHeldPutAway: (project, token, conversation, starter) =>
-    invoke<boolean>("sessions_held_put_away", { project, token, conversation, starter }),
+  sessionsHeldPutAway: (project, token, conversation, starter, decision) =>
+    invoke<boolean>("sessions_held_put_away", { project, token, conversation, starter, decision }),
   async onSessionsHeldPutAway(handler) {
     return listen<SessionHereRow & { host?: string }>("sessions_held_put_away", event => handler(event.payload));
   },

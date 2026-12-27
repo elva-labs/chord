@@ -1726,7 +1726,19 @@ async fn integrated_stop(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
+    idle_in: Option<String>,
 ) -> Result<Value, String> {
+    if let Some(conversation) = idle_in {
+        let Route::Local(id) = route(&id) else {
+            return Err("only the host can close an idle run".into());
+        };
+        let core = Arc::clone(&core);
+        return blocking(move || {
+            core.integrated_stop_idle(&id, &conversation)
+                .and_then(value)
+        })
+        .await;
+    }
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
@@ -4286,8 +4298,12 @@ async fn sessions_held_put_away(
     token: String,
     conversation: String,
     starter: String,
+    decision: chord_core::sessions_held::PutAway,
 ) -> Result<Value, String> {
-    let mut params = json!({ "token": token, "conversation": conversation, "starter": starter });
+    let mut params = json!(decision);
+    params["token"] = json!(token);
+    params["conversation"] = json!(conversation);
+    params["starter"] = json!(starter);
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
@@ -4297,7 +4313,9 @@ async fn sessions_held_put_away(
             params["project"] = Value::String(path);
             params
         },
-        move |core, path| core.sessions_held_put_away(path, &token, &conversation, &starter),
+        move |core, path| {
+            core.sessions_held_put_away(path, &token, &conversation, &starter, &decision)
+        },
     )
     .await
 }

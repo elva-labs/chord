@@ -2326,6 +2326,7 @@ struct Tracker {
     /// starts, so that what was said of the session at one value is known
     /// to be all there is while it holds.
     activity: u64,
+    last_activity: Option<u64>,
     /// Where the requests the conversation waits on are kept so that they
     /// outlive the process; None where the core has no home.
     keeping: Option<Keeping>,
@@ -2415,6 +2416,7 @@ impl Tracker {
     fn send(&mut self, message: &str) -> Result<bool, String> {
         self.claim(message, "message")?;
         self.activity += 1;
+        self.last_activity = Some(now_millis());
         let queued = self.turn || !self.pending.is_empty();
         self.pending.push(message.to_string());
         Ok(queued)
@@ -2638,6 +2640,7 @@ impl Tracker {
                 self.turn = true;
                 self.turned = true;
                 self.activity += 1;
+                self.last_activity = Some(now_millis());
                 self.reporting = false;
                 self.pending.retain(|m| !messages.contains(m));
                 self.told.retain(|m, _| !messages.contains(m));
@@ -6366,6 +6369,7 @@ pub fn run(
     }
     machine.tracker.claim(command, "command")?;
     machine.tracker.activity += 1;
+    machine.tracker.last_activity = Some(now_millis());
     machine.hold(command, text, &[], true);
     if let Some(held) = machine.held.back_mut() {
         held.offered = offered;
@@ -7635,10 +7639,10 @@ impl Machine {
     }
 }
 
-pub(crate) fn idle_in(sessions: &Sessions, id: &str, conversation: &str) -> Result<bool, String> {
-    let live = sessions.get(id)?;
+pub(crate) fn last_activity(sessions: &Sessions, id: &str) -> Option<u64> {
+    let live = sessions.get(id).ok()?;
     let machine = live.machine.lock().expect("machine lock");
-    Ok(machine.idle_in(conversation))
+    machine.tracker.last_activity
 }
 
 /// Reserve an idle conversation for shutdown under the same lock as delivery.

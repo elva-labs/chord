@@ -430,16 +430,20 @@ it away. The other computer checks the project, conversation, child and
 starter before closing its run and filing the row with the finished
 sessions. A question, work in progress, an unread result, words waiting
 to be sent or a session on screen on either computer keeps it open.
-A computer running a terminal without a window cannot tell whether it
-is at work and leaves it alone.
+For a terminal on a computer without a window, or a computer too old
+to handle the request, the starting window can close the run it started
+once it knows the work is over.
 
-Chord tries again when the computers reconnect and every five minutes,
-including after a restart. This also covers a session already recorded as
-put away. Closing a row by hand gives no such instruction. A starter's
-`stop` can reach a session that has left its list of open rows. It removes
-the session from the starter's list and keeps the request until the other
-computer confirms the session is gone. A conversation opened separately
-by hand stays open.
+Closing a row by hand gives no such instruction. A starter's `stop`
+removes the session from its list and ends the work, even while the
+session is busy, asking, unread or on screen. It can reach a session
+whose row has already left the starting window.
+
+Chord retries both requests when the computers reconnect and every five
+minutes, including after a restart. The other computer waits until its
+rows are restored. A later turn or a user opening the session ends the
+request and leaves the session open. When a record lacks the host's turn
+time, the last turn must predate the recorded decision.
 
 A line its starter sends brings it back under the account it ran under and
 in the permission mode it ran in, whatever mode the starter runs in by
