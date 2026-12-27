@@ -24,6 +24,7 @@ export async function pictureOf(phone: Phone, image: IntegratedImage, full: bool
   if (!apart(image) || !image.picture) return null;
   const { project: machine, session: token } = image.from;
   const { id } = image.picture;
+  const scope = /^chord:([a-f0-9]{64}):/.exec(image.ref)?.[1];
   const cached = await phone.pictureCache?.(machine, token, id, full).catch(() => null);
   if (cached) return cached;
   if (!online) return null;
@@ -33,7 +34,7 @@ export async function pictureOf(phone: Phone, image: IntegratedImage, full: bool
   do {
     const part = await next(async () => {
       signal.throwIfAborted();
-      return phone.conversationCall<Part | null>(machine, token, "history_images", { picture: id, full, offset: data.length });
+      return phone.conversationCall<Part | null>(machine, token, "history_images", { picture: id, full, offset: data.length, ...(scope && { scope }) });
     });
     signal.throwIfAborted();
     if (!part) throw new MissingHistoryImage();

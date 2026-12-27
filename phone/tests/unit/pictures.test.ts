@@ -44,3 +44,12 @@ test("one thumbnail may not start a full transfer, and missing pictures are fina
   await expect(read()).rejects.toBeInstanceOf(MissingHistoryImage);
   expect(fake.calls).toHaveLength(2);
 });
+
+test("each part of an earlier picture names the transcript that holds it", async () => {
+  const fake = fakePhone();
+  await fake.phone.conversationFollow("host", "s");
+  fake.answerCall("history_images", ({ offset }) => offset === 0 ? part : { ...part, data: "AAAA" });
+  const scope = "a".repeat(64);
+  await pictureOf(fake.phone, { ...image, ref: `chord:${scope}:m/0` }, true, true, new AbortController().signal);
+  expect(fake.calls.map(c => c.params.scope)).toEqual([scope, scope]);
+});
