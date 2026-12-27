@@ -171,7 +171,7 @@
   import { heedAsks, openAsks } from "$lib/askNotices.svelte";
   import { PANE_MOTION, reduced } from "$lib/motion";
   import { startup } from "$lib/startup.svelte";
-  import { hearRuns } from "$lib/runs.svelte";
+  import { hearRuns, runSheets } from "$lib/runs.svelte";
   import { followReconnect, idleOn, reconnect } from "$lib/reconnect.svelte";
   import { followMachines, machines } from "$lib/machines.svelte";
   import { followRelay } from "$lib/relay.svelte";
@@ -880,8 +880,8 @@
   const moveAsk = $derived(nextMoveQuestion());
   const showMove = $derived(moveAsk !== null && !otherDialogUp() && !palette.open && !palette.leaving &&
     !joiningShown(chordAccount.overview) && !setUpShown(chordAccount.overview, Date.now()) &&
-    !leaving.deleteOpen && !editor.savingAs && editor.asking?.kind !== "leave" && !machines.asking && !reconnect.stopping &&
-    !(browser.covered && document.querySelector('[role="dialog"][aria-modal="true"]')));
+    !(leaving.deleteOpen && chordAccount.overview.signedIn) && !editor.savingAs && editor.asking?.kind !== "leave" && !machines.asking && !reconnect.stopping &&
+    runSheets.size === 0);
 
   function dialogUp(): boolean {
     return otherDialogUp() || showMove;
