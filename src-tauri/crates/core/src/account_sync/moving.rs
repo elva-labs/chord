@@ -65,6 +65,9 @@ pub struct Carrying {
 /// Placement metadata lives only inside the outstanding offer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Details {
+    /// The inputs to a pending briefing, rebuilt against the placed transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<crate::notes::Listed>,
     pub identity: crate::project::ProjectIdentity,
     pub harness: String,
     pub account: Option<String>,

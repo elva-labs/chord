@@ -156,7 +156,11 @@ machine and opens the session live there. Undo brings
 it back until your first message there. See [moving a session to another
 machine](reference/sessions.md#moving-a-session-to-another-machine).
 
-In either direction, Chord asks about a missing account before cloning
+In either direction, a fresh conversation waiting for its first message
+moves with the latest stored conversation and the notes used at restart.
+Without a stored conversation the session stays where it is.
+
+Chord asks about a missing account before cloning
 when it can check the account in advance. When known, the question and
 arrival line say whether the whole conversation comes along or the
 session goes on from its notes. The earlier messages stay readable either

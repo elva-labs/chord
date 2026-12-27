@@ -47,7 +47,7 @@ import { machineLists } from "$lib/machineLists.svelte";
 import { destinationHint, cloneHint, identityOf, prepareProject, projectAt } from "$lib/sessionProject.svelte";
 import { hostOf, pathOn } from "$lib/remotePath";
 import { byKey, close, isLive, lastActive, leftToStart, sessions, wake, type Session } from "$lib/sessions.svelte";
-import { askedWhere, endHold, holdOn } from "$lib/sourceHold.svelte";
+import { askedWhere, checkSource, endHold, HoldFailure, holdOn } from "$lib/sourceHold.svelte";
 import { goTo } from "$lib/workspace.svelte";
 
 /** A session sent from here, as the line says where it went. */
@@ -479,6 +479,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
     let question: Question | null = null;
     let outcome: ContinueOutcome | null = null;
     let trouble: string | null = null;
+    let holdFailed = false;
     let held = false;
     let holding = false;
     let offered = { claim: "", target: "" };
@@ -506,6 +507,8 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         const target = machineLists.machines.find(m => m.device === device) ??
           (machine && { ...machine, state: "online" as const, projects: [], rows: [] });
         if (!target || host !== "chord://" + target.machine) throw new Error("The machine changed. Pick it again.");
+        await checkSource(token, row.project, first.device);
+        if (cancelled(token)) throw new Error("Cancelled");
         const path = await prepareProject(token, identity, target, undefined, path => { cloned = pathOn(path); });
         if (!path) {
           cancelMove(token);
@@ -535,6 +538,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         }
       }
     } catch (error) {
+      holdFailed = error instanceof HoldFailure;
       trouble = words(error);
     }
     const stopped = cancelled(token);
@@ -585,6 +589,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       ? (outcome?.lines.map(line => line.text).join(" ") ?? null)
       : whyStopped(outcome, name));
     if (cloned) fail(token, null, true, withClone(`The session is still here. ${reason || "The move stopped."}`));
+    else if (holdFailed && reason) fail(token, null, true, reason);
     else fail(token, reason);
     return false;
   }

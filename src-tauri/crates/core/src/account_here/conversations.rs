@@ -21,14 +21,13 @@ pub(super) struct Upload<'a> {
     pub active: &'a dyn Fn() -> bool,
 }
 
-pub(super) fn for_move(
+/// Only an absent transcript lets the move look further back. A damaged
+/// or inaccessible conversation must not silently lose its latest turns.
+fn with_conversation<T>(
     inner: &Inner,
-    engine: &Engine,
     row: &super::SessionRow,
-    identity: crate::project::ProjectIdentity,
-    worktree: Option<String>,
-    upload: Upload<'_>,
-) -> Result<(serde_json::Value, crate::account_sync::moving::Details), String> {
+    use_found: impl FnOnce(&dyn carry::Carry, &CarryCtx, carry::Conversation, bool) -> Result<T, String>,
+) -> Result<T, String> {
     let registry = inner.settings.registry();
     let harness = registry.adapter_for(&row.harness).ok_or("Unknown agent.")?;
     let carry = harness
@@ -59,14 +58,52 @@ pub(super) fn for_move(
         state_dir: &crate::home::dir(&inner.home),
         vars,
     };
+    let folder = Path::new(row.cwd.as_deref().unwrap_or(&row.project));
+    let find = |id: &str| match carry.conversation(&ctx, id, folder) {
+        Ok(found) => Ok(Some(found)),
+        Err(carry::Error::NotFound(_)) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    };
+    if let Some(found) = find(session)? {
+        return use_found(carry, &ctx, found, false);
+    }
+    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+    let links = store.get()?.data.continuations;
+    let mut seen = BTreeSet::from([session]);
+    let mut id = session;
+    while let Some(from) = links.get(id).and_then(|link| link.from.as_deref()) {
+        if !seen.insert(from) {
+            break;
+        }
+        if let Some(found) = find(from)? {
+            return use_found(carry, &ctx, found, true);
+        }
+        id = from;
+    }
+    Err("This machine has no stored conversation for this session.".into())
+}
+
+pub(super) fn check(inner: &Inner, row: &super::SessionRow) -> Result<(), String> {
+    with_conversation(inner, row, |_, _, _, _| Ok(()))
+}
+
+pub(super) fn for_move(
+    inner: &Inner,
+    engine: &Engine,
+    row: &super::SessionRow,
+    identity: crate::project::ProjectIdentity,
+    worktree: Option<String>,
+    upload: Upload<'_>,
+) -> Result<(serde_json::Value, crate::account_sync::moving::Details), String> {
+    let (conversation, taken, version, earlier) =
+        with_conversation(inner, row, |carry, ctx, conversation, earlier| {
+            let taken = carry
+                .take_out(ctx, &conversation)
+                .map_err(|e| e.to_string())?;
+            let version = carry.version(ctx).map_err(|e| e.to_string())?;
+            Ok((conversation, taken, version, earlier))
+        })?;
     let folder = row.cwd.clone().unwrap_or_else(|| row.project.clone());
-    let conversation = carry
-        .conversation(&ctx, session, Path::new(&folder))
-        .map_err(|e| e.to_string())?;
-    let taken = carry
-        .take_out(&ctx, &conversation)
-        .map_err(|e| e.to_string())?;
-    let version = carry.version(&ctx).map_err(|e| e.to_string())?;
     let origin = Origin {
         project_root: row.project.clone(),
         folder,
@@ -82,6 +119,13 @@ pub(super) fn for_move(
             )
         })?;
     let details = crate::account_sync::moving::Details {
+        notes: if earlier {
+            crate::notes::Notes::existing(&inner.home)?
+                .map(|notes| notes.listed(&row.token))
+                .transpose()?
+        } else {
+            None
+        },
         identity,
         worktree,
         harness: row.harness.clone(),

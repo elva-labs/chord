@@ -60,7 +60,7 @@ import { hostFor } from "$lib/machineGroups";
 import { besideProject, hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
 import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
-import { cancelHold, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
+import { cancelHold, checkSource, HoldFailure, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
 import { startup } from "$lib/startup.svelte";
 import { handOver } from "$lib/terminals.svelte";
 import { goTo, openProject, workspace } from "$lib/workspace.svelte";
@@ -340,6 +340,9 @@ export async function moveHere(token: string): Promise<Session | null> {
         const identity = sourceOf(token, one.machineId) ??
           identityOf(one.project);
         if (identity && !projectAt(identity, null)) {
+          const { host } = await core().relayOpen(access.device);
+          await checkSource(token, host);
+          if (cancelled(token)) break;
           if (!await prepareProject(token, identity, undefined, undefined, path => { cloned = path; })) break;
         } else if (!identity && (elsewhere.listed?.session.token === token || hostOf(one.project) !== null)) {
           throw new Error("This project has no git remote.");
@@ -395,6 +398,7 @@ export async function moveHere(token: string): Promise<Session | null> {
       }
     } catch (error) {
       if (cancelled(token)) delete continuing.moves[token];
+      else if (error instanceof HoldFailure) continuing.moves[token] = { phase: "failed", again: true, text: error.message, tip: null };
       else fail(token, machine, words(error));
       describeClone();
       void reattach(one);

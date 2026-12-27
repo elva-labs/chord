@@ -133,6 +133,9 @@ impl Carry for Carrier {
         id: &str,
         folder: &Path,
     ) -> Result<Conversation, CarryError> {
+        if id.starts_with("unwritten") {
+            return Err(CarryError::NotFound(id.into()));
+        }
         // A conversation unplaced since is no longer here.
         if self.unplaced.load(Ordering::SeqCst) > 0 && !self.placed.exists() {
             return Err(CarryError::NotFound(id.into()));
@@ -690,6 +693,7 @@ impl Two {
             queue: vec![],
             asks: self.asks.lock().unwrap().clone(),
             details: Some(crate::account_sync::moving::Details {
+                notes: None,
                 identity: identity(),
                 worktree: None,
                 harness: harness.into(),
@@ -2733,6 +2737,7 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
             now: false,
             cancel: false,
             renew: false,
+            check: false,
             takes_messages: true,
         };
         let answer = source.hold(&req, &row, |save| {
@@ -2885,6 +2890,7 @@ impl Two {
             now: false,
             cancel: false,
             renew: false,
+            check: false,
             takes_messages: true,
         }
     }
@@ -4147,11 +4153,116 @@ fn a_move_checks_both_streams_before_upload_and_reports_the_account_error() {
                 Ok(true)
             })
             .unwrap();
-        let error = offered(&source, &req, &row).unwrap_err();
+        let Status::Failed { reason: error } = offered(&source, &req, &row).unwrap() else {
+            panic!("expected failed upload")
+        };
         assert!(error.contains(reason), "{error}");
         assert!(two.server.state().transcripts.is_empty());
         assert!(crate::held_moves::check(two._a_home.path(), TOKEN).is_ok());
     }
+}
+
+#[test]
+fn a_move_places_the_stored_conversation_before_unwritten_runs() {
+    let two = Two::new("unwritten");
+    two.local_conversation();
+    let source = two.source();
+    let inner = source.inner();
+    inner
+        .settings
+        .set(&json!({"accounts":{"list":{"Work":{"directories":{(HARNESS):"~/work"}}}}}))
+        .unwrap();
+    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+    store.hand_over(Default::default()).unwrap();
+    for (id, from) in [("unwritten1", "c0ffee"), ("unwritten2", "unwritten1")] {
+        store
+            .update(
+                &crate::session_store::Change::Continuation {
+                    id: id.into(),
+                    from: Some(from.into()),
+                    back: None,
+                    took: None,
+                    legacy: false,
+                    also: Default::default(),
+                },
+                None,
+            )
+            .unwrap();
+    }
+    let notes = crate::notes::Notes::open(&inner.home).unwrap();
+    notes.set_brief(TOKEN, "The project brief", 1).unwrap();
+    notes
+        .change_items(TOKEN, &["Check the map"], &[], 2)
+        .unwrap();
+    notes
+        .add(
+            TOKEN,
+            &crate::notes::NewNote {
+                title: "Map",
+                summary: "Check labels",
+                ..Default::default()
+            },
+            3,
+        )
+        .unwrap();
+    let mut row = two.moving_row();
+    row.conversation = Some("unwritten2".into());
+    row.harness_account = Some("Work".into());
+    let req = two.request(two.engine().this_device().unwrap());
+    source
+        .hold(&req, &row, |save| {
+            save(vec![], &[])?;
+            Ok(true)
+        })
+        .unwrap();
+    assert!(matches!(
+        offered(&source, &req, &row).unwrap(),
+        Status::Held
+    ));
+    two.engine().pull(T0 + 60_000).unwrap();
+    let carrying = two.engine().carrying(TOKEN).unwrap().unwrap();
+    assert_eq!(carrying.conversation.unwrap().data()["id"], "c0ffee");
+    let choice = ContinueChoice {
+        account: Some("Default".into()),
+        claim: Some(req.claim),
+        ..two.choice()
+    };
+    let outcome = two
+        .here
+        .continue_here(&choice, |_| {}, &Cancel::default())
+        .unwrap();
+    let ContinueOutcome::Continued(continued) = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(continued.harness_account, None);
+    assert_eq!(continued.switch_from_notes, Some(true));
+    assert!(two.carrier.placed.join("session.jsonl").exists());
+    let here = crate::notes::Notes::open(&two.here.inner().home).unwrap();
+    let list = notes.listed(TOKEN).unwrap();
+    assert_eq!(here.listed(TOKEN).unwrap(), list);
+    here.take_in(TOKEN, &list).unwrap();
+    assert_eq!(here.listed(TOKEN).unwrap(), list);
+    assert_eq!(two.undo().unwrap(), GONE_BACK);
+    assert_eq!(two.home_now(), two.a.this_device().unwrap());
+}
+
+#[test]
+fn a_missing_conversation_refuses_the_check_and_hold_before_stopping() {
+    let two = Two::new("gone");
+    let source = two.source();
+    let mut row = two.moving_row();
+    row.conversation = Some("unwritten".into());
+    let mut req = two.request(id(9));
+    for check in [true, false] {
+        req.check = check;
+        req.renew = check;
+        let Status::Failed { reason } = source.hold(&req, &row, |_| panic!("stopped")).unwrap()
+        else {
+            panic!("expected refusal")
+        };
+        assert!(reason.contains("no stored conversation"));
+    }
+    assert!(two.a.pending_delete_streams().unwrap().is_empty());
 }
 
 #[test]
@@ -4169,7 +4280,18 @@ fn an_upload_that_fails_says_so_and_releases_the_session() {
             Ok(true)
         })
         .unwrap();
-    assert!(offered(&source, &req, &row).is_err());
+    until("upload failed", || {
+        super::super::holding::held(&source.inner().moves.uploads).is_empty()
+    });
+    source.inner().recover_moves();
+    for _ in 0..3 {
+        let Status::Failed { reason } = source.hold(&req, &row, |_| panic!("held twice")).unwrap()
+        else {
+            panic!("expected failure")
+        };
+        assert_eq!(reason, "nothing here");
+        assert_eq!(two.a.pending_delete_streams().unwrap().len(), 2);
+    }
     assert!(crate::held_moves::check(there, TOKEN).is_ok());
     assert_eq!(queued_in(there), ["next"]);
 }

@@ -25,6 +25,8 @@ pub struct Request {
     pub cancel: bool,
     #[serde(default)]
     pub renew: bool,
+    #[serde(default)]
+    pub check: bool,
     /// The destination takes in the messages of other devices as such. An
     /// earlier Chord does not say so.
     #[serde(default)]
@@ -34,6 +36,10 @@ pub struct Request {
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
+    Ready,
+    Failed {
+        reason: String,
+    },
     Waiting,
     /// The session is stopped and its last copy is on its way to the
     /// account.
@@ -61,6 +67,9 @@ pub(super) struct Moves {
     /// One lock for each session, so that no move waits for another's.
     sessions: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     active: Mutex<HashMap<String, Active>>,
+    /// The last failed claim per session survives release, including a
+    /// release by background recovery before the first poll.
+    failed: Mutex<HashMap<String, (String, String)>>,
     waiting: Mutex<HashMap<String, Waiting>>,
     /// The sessions whose copy is being uploaded, also after the move it
     /// was for was taken back.
@@ -255,6 +264,12 @@ impl AccountHere {
         let _guard = held(&lock);
         let engine = inner.engine_now()?;
         let source = engine.this_device().map_err(|e| e.to_string())?;
+        if req.check {
+            return Ok(match conversations::check(inner, &SessionRow::from(row)) {
+                Ok(()) => Status::Ready,
+                Err(reason) => Status::Failed { reason },
+            });
+        }
         if let Some(mark) = held_moves::read(&inner.home, &req.token)? {
             if mark.claim != req.claim || mark.target != req.target {
                 return Err("This session is already moving.".into());
@@ -272,7 +287,7 @@ impl AccountHere {
                     // Released now where the account answers, and else
                     // once it does.
                     let _ = inner.resolve(&mark, true);
-                    return Err(why);
+                    return Ok(Status::Failed { reason: why });
                 }
                 None => {}
             }
@@ -281,6 +296,14 @@ impl AccountHere {
         if req.cancel {
             held(&inner.moves.waiting).remove(&req.token);
             return settled(&engine, &req.token, inner.time.now());
+        }
+        if let Some((_, reason)) = held(&inner.moves.failed)
+            .get(&req.token)
+            .filter(|(claim, _)| claim == &req.claim)
+        {
+            return Ok(Status::Failed {
+                reason: reason.clone(),
+            });
         }
         if req.renew {
             return Err("The session is no longer held.".into());
@@ -321,6 +344,9 @@ impl AccountHere {
                     && one.engine.ptr_eq(&Arc::downgrade(&engine))
             });
         if !checked {
+            if let Err(reason) = conversations::check(inner, &SessionRow::from(row)) {
+                return Ok(Status::Failed { reason });
+            }
             engine
                 .prepare_move(&req.token, None, inner.time.now())
                 .map_err(|e| e.to_string())?;
@@ -820,7 +846,14 @@ impl Inner {
 
     fn unmark(&self, token: &str) -> Result<(), String> {
         held_moves::remove(&self.home, token)?;
-        held(&self.moves.active).remove(token);
+        if let Some(Active {
+            claim,
+            stage: Stage::Failed(reason),
+            ..
+        }) = held(&self.moves.active).remove(token)
+        {
+            held(&self.moves.failed).insert(token.into(), (claim, reason));
+        }
         // What waits in the account goes to the session or is refused now.
         if let Some(taken) = self.taken.get() {
             taken.waits_outside();

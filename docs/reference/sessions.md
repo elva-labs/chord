@@ -3932,9 +3932,17 @@ ends the wait. Chord saves the request and ends the process without
 answering it. A message the agent has been given and has not started on
 counts as a running turn.
 
+Before cloning or stopping the session, Chord checks for a stored
+conversation on the source. When a fresh conversation has no transcript,
+Chord looks back through the session’s earlier conversations and sends
+the newest stored one with the brief, open items and notes used at
+restart. The destination decides whether to resume it whole or build a
+briefing there. With no stored conversation the session stays put.
+
 The source checks the home when the move starts and again when the
 session is ready to stop. While waiting it retries lost replies under
-the same claim. Cancelling during the wait creates no session record.
+the same claim. A failed upload ends the move and the line says why.
+Cancelling during the wait creates no session record.
 
 The source records the session, the destination, the claim and queued
 messages on disk, those of an earlier move that were not sent yet

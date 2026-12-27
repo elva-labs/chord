@@ -5349,8 +5349,8 @@ export interface Core {
   accountStayHere(token: string): Promise<void>;
   /** Holds a session for a move: one on the host of `project` for this
       machine, or this machine's own for the device `target`. */
-  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean; takesMessages?: boolean }):
-    Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" }>;
+  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean; check?: boolean; takesMessages?: boolean }):
+    Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" | "ready" } | { state: "failed"; reason: string }>;
   /** Asks the machine `host` to take in a session of this one, or how far
       it is. */
   sessionTakeIn(host: string, request: TakeInRequest): Promise<TakenIn>;

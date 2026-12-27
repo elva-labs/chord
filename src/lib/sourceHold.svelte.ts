@@ -45,8 +45,22 @@ export function cancelHold(token: string): void {
   wake.get(token)?.();
 }
 
-/** How many polls in a row can fail while waiting for the turn or upload. */
+/** Older sources report upload failures like lost polls and start again
+    on the next poll. Count errors across uploads under one claim. */
 const POLL_ERRORS = 5;
+
+export class HoldFailure extends Error {}
+
+/** Check before a clone. A renewal of a new claim cannot start a hold
+    on an older source, which rejects the request. */
+export async function checkSource(token: string, host: string, target?: string): Promise<void> {
+  const reply = await core().sessionHold(host, { token, target, claim: crypto.randomUUID(), check: true, renew: true })
+    .catch(error => {
+      if (target !== undefined) throw error;
+      return null;
+    });
+  if (reply?.state === "failed") throw new HoldFailure(reply.reason);
+}
 
 function nextPoll(token: string): Promise<void> {
   return new Promise((resolve) => {
@@ -96,14 +110,15 @@ export async function holdOn(
     let result;
     try {
       result = await core().sessionHold(host, { ...named(token, source), now: source.now });
-      failed = 0;
     } catch (error) {
       // A lost poll can be retried under the same claim.
       failed += 1;
-      if ((!uploading && !source.waiting) || failed >= POLL_ERRORS) throw error;
+      if (!uploading && !source.waiting) throw error;
+      if (failed >= POLL_ERRORS) throw new HoldFailure(error instanceof Error ? error.message : String(error));
       await nextPoll(token);
       continue;
     }
+    if (result.state === "failed") throw new HoldFailure(result.reason);
     if (result.state === "legacy") {
       delete sources[token];
       throw new Error("The other machine needs a newer Chord.");

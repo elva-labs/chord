@@ -658,3 +658,13 @@ test("Move here reports a completed clone when placement fails", async ({ page }
   await expect(says(page)).toContainText("Disk full");
   await expect(says(page)).toContainText("cloned to " + project);
 });
+
+test("Move here refuses a missing conversation before cloning or holding", async ({ page }) => {
+  const reason = "This machine has no stored conversation for this session.";
+  await setup(page, { missing: true, fake: { __missingConversation: reason } });
+  await openLive(page);
+  await moveFromTag(page);
+  await expect(says(page)).toHaveText(reason);
+  expect(await named(page, "sessionHold")).toHaveLength(0);
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);
+});

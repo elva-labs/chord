@@ -4609,7 +4609,11 @@ export async function installFakeCore(
           const w = window as unknown as { __movedHere?: { token: string }[] };
           w.__movedHere = (w.__movedHere ?? []).filter((one) => one.token !== token);
         },
-        sessionHold: async (project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean }) => {
+        sessionHold: async (project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; check?: boolean }) => {
+          if (request.check) {
+            const reason = (window as unknown as { __missingConversation?: string }).__missingConversation;
+            return reason ? { state: "failed", reason } : { state: "ready" };
+          }
           accountCalls.push(["sessionHold", project, request]);
           const sends = window as unknown as { __goesTo?: { row: object; held: SessionHereRow } | null };
           const listing = (heldAccount.overview.moving ?? []) as string[];
@@ -4633,6 +4637,12 @@ export async function installFakeCore(
             return { state: "moved" };
           }
           if (request.cancel) return { state: "released" };
+          const upload = window as unknown as { __uploadFailure?: string; __uploading?: boolean };
+          if (upload.__uploadFailure) {
+            if (upload.__uploading) return { state: "failed", reason: upload.__uploadFailure };
+            upload.__uploading = true;
+            return { state: "uploading" };
+          }
           // `__holdLegacy` answers as a Chord that knows no hold does.
           if ((window as unknown as { __holdLegacy?: boolean }).__holdLegacy) return { state: "legacy" };
           const polling = window as unknown as { __loseMoveNow?: boolean };

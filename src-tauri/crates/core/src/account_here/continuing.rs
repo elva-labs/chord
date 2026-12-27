@@ -2014,6 +2014,13 @@ impl Inner {
     fn keep_transfer(&self, continued: &Continued) -> Result<(), String> {
         self.came_back(&continued.token)?;
         if let Some(ticket) = &continued.transfer {
+            if let Some(notes) = ticket
+                .details
+                .as_ref()
+                .and_then(|details| details.notes.as_ref())
+            {
+                crate::notes::Notes::open(&self.home)?.take_in(&continued.token, notes)?;
+            }
             crate::kept_asks::take_in(
                 &crate::kept_asks::path(&self.home),
                 &continued.placed.session,

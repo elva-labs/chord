@@ -513,3 +513,26 @@ test("the fake reports context without a briefing when notes are off", async ({ 
     (window as unknown as { __CHORD_CORE__: { goingOn(options: object): Promise<unknown> } }).__CHORD_CORE__.goingOn({ always: true }));
   expect(result).toMatchObject({ context: 120_000, goesOn: false, briefing: null });
 });
+
+test("a failed upload says why on the line and leaves the session here", async ({ page }) => {
+  await setup(page);
+  await set(page, { __uploadFailure: "The account is full." });
+  await moveToJuniper(page);
+  await expect(says(page)).toContainText("The account is full.");
+  await expect(composer(page)).toBeEditable();
+  expect((await calls(page, "sessionHold")).filter(([, , request]) => !(request as { cancel?: boolean }).cancel)).toHaveLength(2);
+});
+
+test("Move to refuses a missing conversation before cloning or holding", async ({ page }) => {
+  await setup(page, "over", false);
+  const reason = "This machine has no stored conversation for this session.";
+  await set(page, {
+    __missingConversation: reason,
+    __takeIn: { [HOST]: { lines: [{ kind: "noProject", level: "refuse", id: "p", text: "" }] } },
+  });
+  await moveToJuniper(page);
+  await expect(says(page)).toHaveText(reason);
+  await expect(composer(page)).toBeEditable();
+  expect(await calls(page, "sessionHold")).toHaveLength(0);
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);
+});

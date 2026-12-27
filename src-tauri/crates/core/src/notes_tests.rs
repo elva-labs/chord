@@ -520,3 +520,24 @@ fn a_page_path_keeps_to_the_folder() {
             .join(PAGE_NAME)
     );
 }
+
+#[test]
+fn a_returning_briefing_can_replace_a_full_list_without_duplicating_it() {
+    let home = Scratch::new("returning-briefing");
+    let store = Notes::open(home.path()).unwrap();
+    store
+        .change_items("here", &["Earlier"; ITEMS_MOST], &[], 1)
+        .unwrap();
+    store
+        .change_items("there", &["Next"; ITEMS_MOST], &[], 2)
+        .unwrap();
+    store.add("there", &note("Title", "Summary"), 3).unwrap();
+    let list = store.listed("there").unwrap();
+    store.take_in("here", &list).unwrap();
+    let first = store.listed("here").unwrap();
+    assert_eq!(first.items.len(), ITEMS_MOST);
+    assert!(first.items.iter().all(|item| item.text == "Next"));
+    assert_eq!(first.notes.len(), 1);
+    store.take_in("here", &list).unwrap();
+    assert_eq!(store.listed("here").unwrap(), first);
+}

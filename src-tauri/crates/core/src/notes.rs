@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::stores::{make_own, NOTES};
 
@@ -78,7 +78,7 @@ pub const ITEMS_MOST: usize = 12;
 pub const ITEM_MOST: usize = 200;
 
 /// One note as it is kept.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Note {
     pub id: i64,
     pub title: String,
@@ -92,14 +92,14 @@ pub struct Note {
 }
 
 /// The brief as it is kept.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Brief {
     pub text: String,
     pub at: i64,
 }
 
 /// One item: what is owed, and to whom or what it waits on, in a line.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Item {
     pub id: i64,
     pub text: String,
@@ -112,7 +112,7 @@ pub struct Item {
 /// What the list given at a restart holds: the open items, oldest first,
 /// the brief, the notes it names, newest first, and how many standing
 /// notes it leaves out.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Listed {
     pub items: Vec<Item>,
     pub brief: Option<Brief>,
@@ -378,6 +378,64 @@ impl Notes {
             brief: self.brief(owner)?,
             notes: chosen,
             more,
+        })
+    }
+
+    /// Rebuilds the briefing with local note and item numbers. A recovered
+    /// arrival can bring the same list again, as can a move back here.
+    pub fn take_in(&self, owner: &str, list: &Listed) -> Result<(), String> {
+        self.at_once(|store| {
+            if let Some(brief) = &list.brief {
+                store.set_brief(owner, &brief.text, brief.at)?;
+            }
+            let kept = store.all(owner)?;
+            for note in list.notes.iter().rev() {
+                if kept.iter().any(|here| {
+                    here.at == note.at
+                        && here.title == note.title
+                        && here.summary == note.summary
+                        && here.body == note.body
+                }) {
+                    continue;
+                }
+                let id = store.add(
+                    owner,
+                    &NewNote {
+                        title: &note.title,
+                        summary: &note.summary,
+                        body: &note.body,
+                        replaces: None,
+                    },
+                    note.at,
+                )?;
+                store
+                    .conn
+                    .execute(
+                        "UPDATE notes SET reads = ?1 WHERE owner = ?2 AND id = ?3",
+                        params![note.reads, owner, id],
+                    )
+                    .map_err(failed)?;
+            }
+            // The source is the current home. Its open items replace
+            // those still open here from an earlier stay.
+            let mut kept = store.open_items(owner)?;
+            let mut missing = Vec::new();
+            for item in &list.items {
+                if let Some(index) = kept
+                    .iter()
+                    .position(|here| here.at == item.at && here.text == item.text)
+                {
+                    kept.swap_remove(index);
+                } else {
+                    missing.push(item);
+                }
+            }
+            let close: Vec<_> = kept.iter().map(|item| item.id).collect();
+            store.change_items(owner, &[], &close, now())?;
+            for item in missing {
+                store.change_items(owner, &[&item.text], &[], item.at)?;
+            }
+            Ok(())
         })
     }
 
