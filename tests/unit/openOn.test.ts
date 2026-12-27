@@ -35,8 +35,6 @@ vi.mock("$lib/core", async (actual) => ({
     },
     relayMachines: async () => ({ relay: { state: "connected" }, machines: [machine()] }),
     setWindowTitle: async () => {},
-    sessionsHeldPutAway: async () => false,
-    onSessionsHeldPutAway: async () => () => {},
     onSessionsHeldRead: async () => () => {},
     onSessionsHeldUnread: async () => () => {},
     onSessionsHeld: async (listener: typeof heldChanged) => {

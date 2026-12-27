@@ -457,8 +457,6 @@ open as it was at the quit, and a line sent to it, by the user or by its
 starter, starts it in its row. One Chord had put away before the
 quit stays put away, one whose work was over at the quit is put away after
 the same five minutes as before it, once its starter has heard the result.
-For a session on another computer the starter keeps the request across
-restarts until that computer can close the session safely.
 One the quit cut off at work stays until its starter lists its end, it is
 woken, closed or stopped; see
 [orchestrator](../orchestrator.md#when-the-work-is-over).

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { SESSION_STORE_FILE, installFakeCore, sessionRowOf, startNew } from "./fake";
+import { installFakeCore, sessionRowOf, startNew } from "./fake";
 
 // The window tells the core every session it holds, with what another
 // device that follows them needs: its run, whether it is a terminal,
@@ -161,29 +161,4 @@ test("hiding the document closes the visible conversation even without a blur", 
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await expect.poll(last).toEqual({ token, open: true });
-});
-
-test("a host keeps a child on screen and puts it away when the starter retries", async ({ page }) => {
-  await two(page);
-  const first = sessionRowOf(page, 1);
-  await first.click();
-  await page.evaluate(key => {
-    const data = JSON.parse(localStorage.getItem(key)!);
-    data.revision = (data.revision ?? 0) + 1;
-    data.usageStarters = ["session-1"];
-    data.usageOwners = { "session-1": "lead" };
-    (window as unknown as { __sessionStoreChanged: (event: { data: unknown }) => void })
-      .__sessionStoreChanged({ data });
-  }, SESSION_STORE_FILE);
-  const child = async () => (await lastTold(page)).find(row => row.run === "pty-1");
-  await expect.poll(child).toMatchObject({ starter: "lead", unread: false });
-  const putAway = async () => page.evaluate(row => {
-    (window as unknown as { __sessionsHeldPutAway: (row: unknown) => void }).__sessionsHeldPutAway(row);
-  }, await child());
-  await putAway();
-  await expect(first).toBeVisible();
-  await sessionRowOf(page, 2).click();
-  await putAway();
-  await expect(first).toBeHidden();
-  await expect(sessionRowOf(page, 2)).toBeVisible();
 });

@@ -122,9 +122,6 @@ export type SessionStatus =
   "dormant" | "starting" | "running" | "exited" | "crashed" | "failed";
 
 export interface Session {
-  openedAt?: number;
-  /** Last turn reported by the machine hosting this session, on its clock. */
-  hostTurn?: number;
   /** Stable for the lifetime of the row, unlike the pty id which only exists
       once the process is actually up. */
   key: string;
@@ -4984,7 +4981,6 @@ export function viewed(key: string) {
   if (markedOnScreen === key) return;
   const session = byKey(key);
   if (session === null) return;
-  session.openedAt = Date.now();
   read(session);
   if (atRest(session)) rested.add(key);
 }

@@ -1726,19 +1726,7 @@ async fn integrated_stop(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
-    idle_in: Option<String>,
 ) -> Result<Value, String> {
-    if let Some(conversation) = idle_in {
-        let Route::Local(id) = route(&id) else {
-            return Err("only the host can close an idle run".into());
-        };
-        let core = Arc::clone(&core);
-        return blocking(move || {
-            core.integrated_stop_idle(&id, &conversation)
-                .and_then(value)
-        })
-        .await;
-    }
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
@@ -4290,36 +4278,6 @@ async fn sessions_held_resume(
     .await
 }
 
-#[tauri::command]
-async fn sessions_held_put_away(
-    core: State<'_, Arc<Core>>,
-    remotes: State<'_, Arc<Remotes>>,
-    project: String,
-    token: String,
-    conversation: String,
-    starter: String,
-    decision: chord_core::sessions_held::PutAway,
-) -> Result<Value, String> {
-    let mut params = json!(decision);
-    params["token"] = json!(token);
-    params["conversation"] = json!(conversation);
-    params["starter"] = json!(starter);
-    routed(
-        Arc::clone(&core),
-        Arc::clone(&remotes),
-        route(&project),
-        "sessions_held_put_away",
-        move |path| {
-            params["project"] = Value::String(path);
-            params
-        },
-        move |core, path| {
-            core.sessions_held_put_away(path, &token, &conversation, &starter, &decision)
-        },
-    )
-    .await
-}
-
 /// Marks the session `token` of `project` read as of its turn at `turn`
 /// on the machine that holds it, this one or another.
 #[tauri::command]
@@ -6050,7 +6008,6 @@ pub fn run() {
             session_move_back,
             session_take_back,
             session_start_here_anyway,
-            sessions_held_put_away,
             sessions_held_read,
             sessions_held_unread,
             sessions_held_seen,

@@ -25,7 +25,6 @@ import { playChime } from "$lib/chime";
 export * from "$lib/coreTypes";
 import {
   ACCOUNT_CHANGED,
-  type SessionHereRow,
   type SessionsHeldChanges,
   type SessionsHeldRead,
   type AboutInfo,
@@ -359,7 +358,7 @@ const tauriCore: Core = {
     }),
   integratedRewindUndo: (id) => invoke<IntegratedWentBack>("integrated_rewind_undo", { id }),
   integratedHeld: (options) => invoke<boolean>("integrated_held", { ...options }),
-  integratedStop: (id, idleIn) => invoke<void>("integrated_stop", { id, idleIn }),
+  integratedStop: (id) => invoke<void>("integrated_stop", { id }),
   async onIntegratedEvent(handler) {
     return listen<IntegratedEvent>("integrated_event", (event) =>
       handler(event.payload),
@@ -692,11 +691,6 @@ const tauriCore: Core = {
   accountSessionsHere: (rows, projects) => invoke<void>("account_sessions_here", { rows, projects }),
   notificationPresent: (project) => invoke<boolean | null>("notification_present", { project }),
   sessionsHeld: (host) => invoke("sessions_held", { host }),
-  sessionsHeldPutAway: (project, token, conversation, starter, decision) =>
-    invoke<boolean>("sessions_held_put_away", { project, token, conversation, starter, decision }),
-  async onSessionsHeldPutAway(handler) {
-    return listen<SessionHereRow & { host?: string }>("sessions_held_put_away", event => handler(event.payload));
-  },
   sessionsHeldResume: (project, token) => invoke("sessions_held_resume", { project, token }),
   sessionsHeldOpen: (project, token, open) => invoke("sessions_held_open", { project, token, open }),
   sessionsHeldSeen: (project, token, turn, requests) => invoke<void>("sessions_held_seen", { project, token, turn, requests }),
@@ -1488,8 +1482,6 @@ const detachedCore: Core = {
   async accountSessionsGone() {},
   async notificationPresent() { return null; },
   async sessionsHeld() { return { rows: [] }; },
-  async sessionsHeldPutAway() { return false; },
-  async onSessionsHeldPutAway() { return () => {}; },
   async sessionsHeldResume() { throw new Error("not connected to Chord's core"); },
   async sessionsHeldOpen() { return null; },
   async sessionsHeldSeen() {},

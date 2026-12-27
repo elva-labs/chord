@@ -964,15 +964,6 @@ struct OpenParams {
     open: bool,
 }
 #[derive(Deserialize)]
-struct PutAwayParams {
-    #[serde(flatten)]
-    decision: crate::sessions_held::PutAway,
-    project: String,
-    token: String,
-    conversation: String,
-    starter: String,
-}
-#[derive(Deserialize)]
 struct ReadParams {
     token: String,
     /// When the last turn the reader saw was, in milliseconds.
@@ -1853,16 +1844,6 @@ fn run(
         "phone_presentations" => crate::presentations::list(core, parse(params)?),
         "phone_presented_file" => core.presentations.read(core, parse(params)?),
         "phone_start" => core.phone_start(parse(params)?),
-        "sessions_held_put_away" => {
-            let p: PutAwayParams = parse(params)?;
-            value(core.sessions_held_put_away(
-                &p.project,
-                &p.token,
-                &p.conversation,
-                &p.starter,
-                &p.decision,
-            )?)
-        }
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;
             value(core.sessions_held_resume(&p.token)?)
@@ -4827,106 +4808,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(text.contains("marker-42"), "{text}");
-    }
-
-    #[test]
-    fn put_away_expires_on_a_later_turn_or_open_even_for_a_stop() {
-        let home = crate::scratch::Scratch::new("put-away-age");
-        let heard = Arc::new(Recorder::default());
-        let core = Core::in_home(heard.clone(), home.path().to_path_buf());
-        for stop in [false, true] {
-            for (turn, at, last, started, opened) in [
-                (Some(8), Some(30), 9, 1, 0),
-                (Some(8), Some(10), 8, 11, 0),
-                (Some(8), Some(10), 8, 1, 11),
-                (None, Some(10), 10, 1, 0),
-                (None, None, 1, 1, 0),
-            ] {
-                let row = json!({"project":"/work","token":"child","conversation":"c","starter":"parent",
-                    "harness":"claude","run":"int-1","running":false,"lastTurn":last,"started":started,"opened":opened});
-                core.sessions_held_here(vec![serde_json::from_value(row).unwrap()]);
-                let request = json!({"project":"/work","token":"child","conversation":"c","starter":"parent",
-                    "turn":turn,"at":at,"stop":stop});
-                assert_eq!(
-                    dispatch(&core, "sessions_held_put_away", request, no_output).unwrap(),
-                    true
-                );
-            }
-        }
-        assert!(!heard
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(event, _)| event == crate::sessions_held::PUT_AWAY));
-    }
-
-    #[test]
-    fn put_away_stop_reaches_a_busy_window_but_cleanup_waits() {
-        let home = crate::scratch::Scratch::new("put-away-stop");
-        let heard = Arc::new(Recorder::default());
-        let core = Core::in_home(heard.clone(), home.path().to_path_buf());
-        let mut request = json!({"project":"/work","token":"child","conversation":"c","starter":"parent","turn":8,"at":10});
-        let row = json!({"project":"/work","token":"child","conversation":"c","starter":"parent",
-            "harness":"claude","run":"int-1","running":true,"unread":true,"waits":"permission","lastTurn":8});
-        core.sessions_held_here(vec![serde_json::from_value(row).unwrap()]);
-        core.sessions_held_open("child", true, false).unwrap();
-        for stop in [false, true] {
-            request["stop"] = json!(stop);
-            dispatch(&core, "sessions_held_put_away", request.clone(), no_output).unwrap();
-        }
-        let events = heard.events.lock().unwrap();
-        let requests: Vec<_> = events
-            .iter()
-            .filter(|(event, _)| event == crate::sessions_held::PUT_AWAY)
-            .collect();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].1["stop"], true);
-    }
-
-    #[test]
-    fn sessions_held_put_away_names_only_a_matching_idle_child() {
-        let home = crate::scratch::Scratch::new("put-away");
-        let heard = Arc::new(Recorder::default());
-        let core = Core::in_home(heard.clone(), home.path().to_path_buf());
-        let request = json!({"project":"/work","token":"child","conversation":"c","starter":"parent","at":10});
-        let ask = || dispatch(&core, "sessions_held_put_away", request.clone(), no_output).unwrap();
-        let row = json!({
-            "project": "/work", "token": "child", "conversation": "c", "starter": "parent",
-            "harness": "claude", "run": "int-1", "lastTurn": 1, "running": false, "unread": false, "terminal": false
-        });
-        core.sessions_held_here(vec![serde_json::from_value(row.clone()).unwrap()]);
-        core.sessions_held_open("child", true, false).unwrap();
-        assert_eq!(ask(), false);
-        core.sessions_held_open("child", false, false).unwrap();
-        for change in [
-            json!({"starter":"other"}),
-            json!({"token":"other"}),
-            json!({"conversation":"other"}),
-            json!({"project":"/elsewhere"}),
-            json!({"running":true}),
-            json!({"waits":"permission"}),
-            json!({"unread":true}),
-            json!({"detached":true}),
-            json!({}),
-        ] {
-            let mut item = row.clone();
-            item.as_object_mut()
-                .unwrap()
-                .extend(change.as_object().unwrap().clone());
-            core.sessions_held_here(vec![serde_json::from_value(item).unwrap()]);
-            ask();
-        }
-        let events = heard.events.lock().unwrap();
-        let requests: Vec<_> = events
-            .iter()
-            .filter(|(event, _)| event == crate::sessions_held::PUT_AWAY)
-            .collect();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].1["run"], "int-1");
-        drop(events);
-        core.sessions_held_here(vec![]);
-        assert_eq!(ask(), true);
     }
 
     #[test]

@@ -3818,15 +3818,7 @@ export interface HeldSessionFields {
   starter?: string | null;
 }
 
-export interface PutAway {
-  at?: number;
-  turn?: number;
-  run?: string;
-  stop?: boolean;
-}
-
 export interface SessionHereRow extends HeldSessionFields {
-  opened?: number;
   lastLine?: string | null;
   detached?: boolean;
   seenTurn?: number;
@@ -4813,7 +4805,7 @@ export interface Core {
       session running. */
   integratedHeld(options: IntegratedHistoryOptions): Promise<boolean>;
   /** Ends the session. Resolves at once; `ended` follows. */
-  integratedStop(id: string, idleIn?: string): Promise<void>;
+  integratedStop(id: string): Promise<void>;
   /** Every integrated session's news, each event naming its session. */
   onIntegratedEvent(
     handler: (event: IntegratedEvent) => void,
@@ -5273,9 +5265,6 @@ export interface Core {
   accountSessionsGone(tokens: string[]): Promise<void>;
   /** The rows held by the machine, including the run each window follows. */
   sessionsHeld(host: string): Promise<{ rows: SessionHereRow[] }>;
-  /** True when the child is gone or the request has expired. */
-  sessionsHeldPutAway(project: string, token: string, conversation: string, starter: string, decision: PutAway): Promise<boolean>;
-  onSessionsHeldPutAway(handler: (row: SessionHereRow & { host?: string; stop?: boolean }) => void): Promise<() => void>;
   /** Asks the machine to start a held conversation only if it has no run. */
   sessionsHeldResume(project: string, token: string): Promise<IntegratedStarted>;
   /** Marks the session `token` of `project` read as of its turn at

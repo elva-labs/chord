@@ -1,4 +1,3 @@
-import { startup } from "$lib/startup.svelte";
 import { apart } from "$lib/relay.svelte";
 import {
   chordAccount,
@@ -382,7 +381,6 @@ export function followSessionsHere(rowFor: (session: Session) => SessionHereRow)
   const tick = setInterval(() => (elsewhere.now = Date.now()), TICK_MS);
   const stop = $effect.root(() => {
     $effect(() => {
-      if (!startup.settled) return;
       const rows = sessions.all.filter((session) => session.status !== "failed").map(rowFor);
       const current = onScreen();
       const projects = workspace.open.map(({ path, name, identity }) => ({

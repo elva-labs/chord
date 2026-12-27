@@ -4610,23 +4610,6 @@ export async function stopForSwitch(key: string) {
   }
 }
 
-/** A line accepted first keeps the run and its row. Once the core accepts
-    the stop, closing the row must not stop the handle a second time. */
-export async function stopIfIdle(key: string, handle: string, conversation: string): Promise<boolean> {
-  try {
-    await core().integratedStop(handle, conversation);
-  } catch {
-    return false;
-  }
-  const link = links.get(key);
-  if (link?.handle === handle) {
-    link.handle = null;
-    byHandle.delete(handle);
-    stopped.add(handle);
-  }
-  return !link?.handle;
-}
-
 /** Closing detaches a follower. Only the window that started the run
     stops it on close, unless the user explicitly chose Stop. */
 async function stop(session: Session): Promise<void> {

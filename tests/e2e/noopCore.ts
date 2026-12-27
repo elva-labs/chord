@@ -212,8 +212,6 @@ export const noopCore = (): Core => {
     accountSessionsGone: nothing,
     notificationPresent: nothing,
     sessionsHeld: nothing,
-    sessionsHeldPutAway: nothing,
-    onSessionsHeldPutAway: listening,
     sessionsHeldResume: nothing,
     sessionsHeldOpen: nothing,
     sessionsHeldSeen: nothing,

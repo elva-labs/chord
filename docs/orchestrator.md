@@ -425,26 +425,6 @@ so a reload starts it over too. A start that would pass the cap, or a work
 step's room, puts away at once the caller's sessions whose work is over,
 never one the user has not read.
 
-For a session on another computer, the starter keeps the decision to put
-it away. The other computer checks the project, conversation, child and
-starter before closing its run and filing the row with the finished
-sessions. A question, work in progress, an unread result, words waiting
-to be sent or a session on screen on either computer keeps it open.
-For a terminal on a computer without a window, or a computer too old
-to handle the request, the starting window can close the run it started
-once it knows the work is over.
-
-Closing a row by hand gives no such instruction. A starter's `stop`
-removes the session from its list and ends the work, even while the
-session is busy, asking, unread or on screen. It can reach a session
-whose row has already left the starting window.
-
-Chord retries both requests when the computers reconnect and every five
-minutes, including after a restart. The other computer waits until its
-rows are restored. A later turn or a user opening the session ends the
-request and leaves the session open. When a record lacks the host's turn
-time, the last turn must predate the recorded decision.
-
 A line its starter sends brings it back under the account it ran under and
 in the permission mode it ran in, whatever mode the starter runs in by
 then. Lines that arrive while it comes back wait for it, and then go to it

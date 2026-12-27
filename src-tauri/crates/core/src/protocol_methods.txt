@@ -145,7 +145,6 @@ session_take_in
 session_title
 sessions_held
 sessions_held_open
-sessions_held_put_away
 sessions_held_read
 sessions_held_resume
 sessions_held_seen

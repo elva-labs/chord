@@ -41,9 +41,6 @@ pub const SESSIONS_HELD_UNREAD: &str = "sessions_held_unread";
 /// Another device marked a session read.
 pub const SESSIONS_HELD_READ: &str = "sessions_held_read";
 
-/// The host window checks its drafts and selection before closing this row.
-pub const PUT_AWAY: &str = "sessions_held_put_away";
-
 /// How often a machine with no window looks whether what it holds
 /// changed, in milliseconds.
 pub const CHECK_EVERY_MS: u64 = 2_000;
@@ -68,16 +65,6 @@ pub struct HeldProject {
     pub inactive: bool,
 }
 
-/// The original decision survives retries. Only the host dates its turns.
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PutAway {
-    pub at: Option<u64>,
-    pub turn: Option<u64>,
-    pub run: Option<String>,
-    pub stop: bool,
-}
-
 /// One session a machine holds, as the window reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,8 +82,6 @@ pub struct HeldRow {
     pub harness_account: Option<String>,
     /// In milliseconds.
     pub started: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opened: Option<u64>,
     pub last_turn: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requests: Vec<String>,
@@ -258,7 +243,6 @@ pub fn headless(
                 conversation,
                 harness_account: run.account,
                 started: run.started,
-                opened: None,
                 last_turn: None,
                 seen_turn: None,
                 running: (!run.terminal).then_some(run.working),
@@ -308,7 +292,6 @@ pub fn headless(
                 conversation: Some(id.clone()),
                 harness_account: conversation.account.clone(),
                 started: None,
-                opened: None,
                 last_turn: conversation.last_turn,
                 seen_turn: None,
                 running: Some(false),
@@ -680,7 +663,6 @@ mod tests {
             conversation: None,
             harness_account: None,
             started: None,
-            opened: None,
             last_turn: None,
             seen_turn: None,
             running: Some(false),

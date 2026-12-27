@@ -2326,7 +2326,6 @@ struct Tracker {
     /// starts, so that what was said of the session at one value is known
     /// to be all there is while it holds.
     activity: u64,
-    last_activity: Option<u64>,
     /// Where the requests the conversation waits on are kept so that they
     /// outlive the process; None where the core has no home.
     keeping: Option<Keeping>,
@@ -2416,7 +2415,6 @@ impl Tracker {
     fn send(&mut self, message: &str) -> Result<bool, String> {
         self.claim(message, "message")?;
         self.activity += 1;
-        self.last_activity = Some(now_millis());
         let queued = self.turn || !self.pending.is_empty();
         self.pending.push(message.to_string());
         Ok(queued)
@@ -2640,7 +2638,6 @@ impl Tracker {
                 self.turn = true;
                 self.turned = true;
                 self.activity += 1;
-                self.last_activity = Some(now_millis());
                 self.reporting = false;
                 self.pending.retain(|m| !messages.contains(m));
                 self.told.retain(|m, _| !messages.contains(m));
@@ -6162,9 +6159,6 @@ fn deliver_as(
         if machine.going_back {
             return Err(GOING_BACK.into());
         }
-        if live.stopping.load(Ordering::SeqCst) {
-            return Err("the session is stopping".into());
-        }
         if let Some((conversation, activity)) = idle_in {
             match &machine.tracker.ready {
                 Some(Event::Ready { session_id, .. }) if session_id == conversation => {}
@@ -6369,7 +6363,6 @@ pub fn run(
     }
     machine.tracker.claim(command, "command")?;
     machine.tracker.activity += 1;
-    machine.tracker.last_activity = Some(now_millis());
     machine.hold(command, text, &[], true);
     if let Some(held) = machine.held.back_mut() {
         held.offered = offered;
@@ -7623,46 +7616,6 @@ fn tell(sessions: &Sessions, id: &str, event: Event) {
         gone_out
     };
     let _ = gone_out.recv_timeout(live.deadlines.control);
-}
-
-impl Machine {
-    fn idle_in(&self, conversation: &str) -> bool {
-        matches!(&self.tracker.ready, Some(Event::Ready { session_id, .. }) if session_id == conversation)
-            && self.tracker.state() == SessionState::Idle
-            && self.tracker.commands.is_empty()
-            && self.running.is_none()
-            && self.held.is_empty()
-            && self.handed.is_none()
-            && !self.moving()
-            && !self.going_back
-            && self.arm.is_none()
-    }
-}
-
-pub(crate) fn last_activity(sessions: &Sessions, id: &str) -> Option<u64> {
-    let live = sessions.get(id).ok()?;
-    let machine = live.machine.lock().expect("machine lock");
-    machine.tracker.last_activity
-}
-
-/// Reserve an idle conversation for shutdown under the same lock as delivery.
-pub(crate) fn stop_idle(
-    sessions: &Arc<Sessions>,
-    id: &str,
-    conversation: &str,
-) -> Result<bool, String> {
-    let live = sessions.get(id)?;
-    {
-        let machine = live.machine.lock().expect("machine lock");
-        if !machine.idle_in(conversation) {
-            return Ok(false);
-        }
-        if !live.stopping.swap(true, Ordering::SeqCst) {
-            *live.stopped_by.lock().expect("stopped lock") = crate::caller::current();
-        }
-    }
-    stop(sessions, id)?;
-    Ok(true)
 }
 
 /// Ends a session: its stdin closes, which the agent takes as the end of
@@ -9244,21 +9197,6 @@ pub(crate) mod tests {
 
     /// Chord's own line goes only to the conversation it names, on a
     /// session that is idle, checked in the step it is written.
-    #[test]
-    fn put_away_only_stops_the_idle_conversation() {
-        let bench = Bench::new(fake());
-        let close = |id| stop_idle(&bench.sessions, "int-bench", id).unwrap();
-        assert!(!close("c1"));
-        bench.live.take("ready c1");
-        assert!(!close("c2"));
-        bench.send(M2, "work");
-        assert!(!close("c1"));
-        let idle = Bench::new(fake());
-        idle.live.take("ready c1");
-        assert!(stop_idle(&idle.sessions, "int-bench", "c1").unwrap());
-        assert!(idle.live.stopping.load(Ordering::SeqCst));
-    }
-
     #[test]
     fn a_line_sent_when_idle_goes_only_to_its_conversation_when_idle() {
         let bench = Bench::new(fake());

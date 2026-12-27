@@ -10,7 +10,6 @@
  */
 
 import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
-import { putAwayHere, retryPutAways } from "$lib/conductor.svelte";
 import { inEarlier } from "$lib/earlier.svelte";
 import { drawnIn, isActive } from "$lib/projects.svelte";
 import { onScreen } from "$lib/workspace.svelte";
@@ -54,7 +53,6 @@ export function heldRowOf(session: Session): SessionHereRow {
   return {
     ...row,
     ...(session.note || session.notice ? { lastLine: session.note ?? session.notice } : {}),
-    opened: session.openedAt,
     detached: session.detached,
     starter: owner === null ? null : sharedStarter(row.starter ?? owner),
     run: runIdOf(session),
@@ -97,13 +95,9 @@ export async function followReadMarks(): Promise<() => void> {
     stops.push(await core().onSessionsHeld(heardFrom));
     stops.push(
       await core().onRemoteState((news) => {
-        if (news.state === "connected") {
-          if (!news.resumed) forget(news.host);
-          void retryPutAways(news.host);
-        }
+        if (news.state === "connected" && !news.resumed) forget(news.host);
       }),
     );
-    stops.push(await core().onSessionsHeldPutAway(putAwayHere));
   } catch {
     // A core that cannot tell leaves the marks unshared.
   }
@@ -163,8 +157,6 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     const session = sessions.all.find(
       (candidate) => candidate.token === row.token && hostOf(candidate.project) === (host ?? null),
     );
-    if (host && session && session.project === row.project && session.id === row.conversation)
-      session.hostTurn = row.lastTurn ?? undefined;
     if (host && !row.terminal && row.run && hostOf(row.run) === host &&
         session?.kind === "integrated" && session.project === row.project && !linkOf(session.key)?.busy) {
       void followHeldRun(session, row.run, row.conversation);

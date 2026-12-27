@@ -144,12 +144,6 @@ versions preserve. A recovered starter uses the account record's
 existing starter field. An empty starter string marks an outside
 agent and carries no folder name. Older readers accept the string.
 
-A starter can keep the child token, decision time, host's last turn,
-run it started and host confirmation with a session put away. Pending
-stops have a separate record because stopping removes the child from
-the list. Older desktops ignore these additions. Without a recorded
-decision time, Chord leaves the host's row alone.
-
 The optional `remoteDetached` field in a desktop snapshot records
 manual reopens by remote project, conversation id and token. An older
 desktop ignores the field and can replace the snapshot without it.

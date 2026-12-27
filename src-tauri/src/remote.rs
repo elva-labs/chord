@@ -270,8 +270,7 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
             }
             payload["host"] = Value::String(host.to_string());
         }
-        chord_core::sessions_held::PUT_AWAY
-        | chord_core::sessions_held::SESSIONS_HELD_READ
+        chord_core::sessions_held::SESSIONS_HELD_READ
         | chord_core::sessions_held::SESSIONS_HELD_UNREAD => {
             payload["host"] = Value::String(host.to_string());
         }
@@ -1983,12 +1982,6 @@ mod tests {
         );
         assert_eq!(resumed["id"], "chord://box#int-5");
         assert_eq!(resumed["sessionId"], "conversation");
-        let request = homeward(
-            "chord://box",
-            chord_core::sessions_held::PUT_AWAY,
-            json!({ "token": "t-1" }),
-        );
-        assert_eq!(request["host"], "chord://box");
         let read = homeward(
             "chord://box",
             chord_core::sessions_held::SESSIONS_HELD_READ,
