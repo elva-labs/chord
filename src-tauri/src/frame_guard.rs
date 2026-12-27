@@ -26,18 +26,59 @@ pub fn create_main(app: &tauri::App) -> tauri::Result<()> {
         .build()?;
     #[cfg(target_os = "linux")]
     let path = app.path().app_cache_dir()?.join("frame-filters");
-    main.with_webview(move |view| {
-        #[cfg(target_os = "macos")]
-        install(view, installed);
-        #[cfg(target_os = "linux")]
-        install(view, path, installed);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            // WebView2 has no child-frame filter for speculative connects.
-            let _ = view;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    tauri::async_runtime::spawn(async move {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+        let success = try_install(std::time::Duration::from_secs(10), |attempt| {
+            #[cfg(target_os = "linux")]
+            let path = path.clone();
+            if let Err(error) = main.with_webview(move |view| {
+                #[cfg(target_os = "macos")]
+                install(view, attempt);
+                #[cfg(target_os = "linux")]
+                install(view, path, attempt);
+            }) {
+                eprintln!("frame network rules: {error}");
+            }
+        })
+        .await;
+        if success {
             let _ = installed.send(true);
+        } else {
+            drop(installed);
+            main.dialog()
+                .message("Chord could not install its network rules. Pages, diagrams and app views are disabled. Restart Chord to try again.")
+                .kind(MessageDialogKind::Error)
+                .show(|_| {});
         }
-    })
+    });
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        // WebView2 has no child-frame filter for speculative connects.
+        let _ = main;
+        let _ = installed.send(true);
+    }
+    Ok(())
+}
+
+// Each attempt has its own channel so a late callback cannot unlock frames
+// after the deadline. The caller publishes a single result for the window.
+#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+async fn try_install(
+    limit: std::time::Duration,
+    mut start: impl FnMut(watch::Sender<bool>),
+) -> bool {
+    for _ in 0..2 {
+        let (attempt, receiver) = watch::channel(false);
+        start(attempt);
+        match tokio::time::timeout(limit, Guard(receiver).ready()).await {
+            Ok(Ok(())) => return true,
+            Ok(Err(_)) => (),
+            Err(_) => eprintln!("frame network rules: installation timed out"),
+        }
+    }
+    false
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -94,13 +135,16 @@ fn install(
         data: *mut std::ffi::c_void,
     ) {
         let (manager, installed) = *Box::from_raw(data.cast::<Pending>());
-        let filter = ffi::webkit_user_content_filter_store_save_finish(
-            store.cast(),
-            result,
-            ptr::null_mut(),
-        );
+        let mut error = ptr::null_mut();
+        let filter =
+            ffi::webkit_user_content_filter_store_save_finish(store.cast(), result, &mut error);
+        if !error.is_null() {
+            let error: webkit2gtk::glib::Error = webkit2gtk::glib::translate::from_glib_full(error);
+            eprintln!("frame network rules: {error}");
+            return;
+        }
         if filter.is_null() {
-            eprintln!("could not compile frame network rules");
+            eprintln!("frame network rules: no filter returned");
             return;
         }
         ffi::webkit_user_content_manager_add_filter(manager.to_glib_none().0, filter);
@@ -139,6 +183,29 @@ mod tests {
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
     use tauri::async_runtime::block_on;
+
+    #[test]
+    fn retries_once_and_ignores_late_callbacks() {
+        use std::time::Duration;
+        block_on(async {
+            let mut attempts = 0;
+            assert!(
+                try_install(Duration::from_secs(10), |sender| {
+                    attempts += 1;
+                    if attempts == 2 {
+                        sender.send(true).unwrap();
+                    }
+                })
+                .await
+            );
+            assert_eq!(attempts, 2);
+
+            let mut stalled = Vec::new();
+            assert!(!try_install(Duration::ZERO, |sender| stalled.push(sender)).await);
+            assert_eq!(stalled.len(), 2);
+            assert!(stalled.into_iter().all(|sender| sender.send(true).is_err()));
+        });
+    }
 
     #[test]
     fn waits_for_installation_and_refuses_frames_on_failure() {

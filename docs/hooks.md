@@ -455,11 +455,18 @@ origin, storage, forms or popups and cannot navigate its frame or anything
 above it. A content security policy blocks network requests for scripts,
 images, stylesheets and fonts, as well as requests made by scripts.
 
-On all three desktops Chord removes WebRTC connection constructors at
-the start of each subframe document, including frames the page creates.
+Chord removes WebRTC connection constructors when a subframe document
+starts, including in frames the page creates. Some webviews skip the
+initial empty document. Where the browser enforces Trusted Types, Chord
+blocks JavaScript URLs from running there. On engines that skip both
+protections, that document may still have access to WebRTC.
+
 On macOS and Linux, Chord waits for WebKit to install a rule blocking
-HTTP and HTTPS in child frames before serving the page. This covers
-preconnect hints on WebKit versions that check them against content
+HTTP and HTTPS in child frames before serving the page. Chord tries
+twice, allowing ten seconds each time. If both attempts fail, Chord
+shows an error and keeps frames disabled until restart.
+
+The rule covers preconnect hints on WebKit versions that check them against content
 rules. On Windows, WebView2 can still open a connection when a page
 asks it to preconnect. Its request filter handles HTTP requests, and
 a speculative connection can open without sending one.

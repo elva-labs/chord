@@ -36,7 +36,7 @@ zeroize = "1.9.2"
 tauri-plugin-notification = "2"
 tauri-plugin-clipboard-manager = "2"
 uuid = { version = "1", features = ["v4"] }
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
 
 # The user's local data folder, which Tauri keeps the web view's storage
 # under, found as Tauri finds it. On macOS WebKit has its own place for it.

@@ -1260,7 +1260,9 @@ transport constructors before app scripts run.
 Chord removes embedded documents from the page and from shadow roots
 created with `attachShadow`. In Chromium and WebKit, an iframe inside a
 declarative shadow root (`<template shadowrootmode="…">`) can still run
-scripts and create an `RTCPeerConnection` without a click.
+scripts without a click. Chord applies the same
+[WebRTC and network restrictions](../hooks.md) to that frame as to
+other frames in a presented page.
 
 Apps can use inline scripts and add script elements at runtime. Event
 attributes such as `onclick` work in the supplied HTML and in markup

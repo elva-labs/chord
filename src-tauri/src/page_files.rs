@@ -877,6 +877,7 @@ mod tests {
         assert!(policy.starts_with("default-src 'none';"));
         assert!(policy.contains("connect-src 'none'"));
         assert!(policy.contains("frame-src 'none'"));
+        assert!(policy.contains("require-trusted-types-for 'script'"));
         assert!(policy.ends_with("sandbox allow-scripts"));
         assert!(!policy.contains("https:"));
         assert!(!policy.contains("PAGES"));
