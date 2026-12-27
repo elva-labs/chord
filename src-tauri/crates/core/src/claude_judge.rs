@@ -30,13 +30,13 @@ pub static CLAUDE_CODE_JUDGE: ClaudeCodeJudge = ClaudeCodeJudge;
 
 /// What `claude` is started with to judge on `model`, with `policy` as
 /// its system prompt and answering in `schema`.
-fn args<'a>(model: &'a str, policy: &'a str, schema: &'a str, stream: bool) -> Vec<&'a str> {
+fn args<'a>(model: &'a str, policy: &'a str, schema: &'a str) -> Vec<&'a str> {
     vec![
         "-p",
         "--model",
         model,
         "--output-format",
-        if stream { "stream-json" } else { "json" },
+        "json",
         "--no-session-persistence",
         "--strict-mcp-config",
         "--safe-mode",
@@ -189,140 +189,7 @@ fn reviewed(line: &Value) -> Result<Ran, String> {
     })
 }
 
-fn invocation(
-    ctx: &RunCtx,
-    model: &str,
-    policy: &str,
-    schema: &str,
-    stream: bool,
-) -> Result<std::process::Command, String> {
-    let binary = find_on_path(ctx.vars, &CLAUDE_CODE_HARNESS.binary)
-        .ok_or("Claude Code is not on the PATH")?;
-    let mut command = process(&binary, ctx.vars);
-    let mut options = args(model, policy, schema, stream);
-    if stream {
-        options.extend(["--verbose", "--input-format", "stream-json"]);
-    }
-    command.args(options);
-    prepare_process(&mut command, ctx.folder, ctx.vars);
-    command.env(SAFE_MODE_VAR, "1");
-    if let Some(dir) = ctx.config_dir {
-        command.env(CLAUDE_CONFIG_VAR, dir);
-    }
-    if ctx.exact {
-        command
-            .env(
-                "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
-                crate::reviewer::OUTPUT_TOKENS.to_string(),
-            )
-            .env("MAX_THINKING_TOKENS", "0");
-    }
-    Ok(command)
-}
-
-/// A print stream serves one question. Closing its input seals that turn
-/// and lets us require exactly one result through EOF.
-struct Waiting {
-    run: ShortLived,
-    _folder: tempfile::TempDir,
-}
-
-impl Waiting {
-    fn start(
-        ctx: &RunCtx,
-        folder: tempfile::TempDir,
-    ) -> Result<Box<dyn crate::judge::Waiting>, String> {
-        let model = ctx.models.first().ok_or("missing Claude model")?;
-        let command = invocation(
-            ctx,
-            model,
-            crate::command_review::POLICY,
-            &crate::command_review::schema().to_string(),
-            true,
-        )?;
-
-        // Initialization lists every model. The verdict itself remains
-        // subject to the much smaller review reply limit.
-        let mut run = ShortLived::review(command, ctx.deadline, false, 512 * 1024)?
-            .cancelled_by(ctx.cancel.clone());
-        run.write_until(
-            r#"{"type":"control_request","request_id":"ready","request":{"subtype":"initialize"}}"#
-                .into(),
-        )
-        .map_err(|_| "Claude Code could not initialize")?;
-        let Ok(Line::Whole(text)) = run.next() else {
-            return Err("Claude Code did not initialize".into());
-        };
-        let line: Value = serde_json::from_str(&text).map_err(|_| "invalid initialization")?;
-        if line["type"] != "control_response"
-            || line["response"]["request_id"] != "ready"
-            || line["response"]["subtype"] != "success"
-        {
-            return Err("Claude Code refused initialization".into());
-        }
-        Ok(Box::new(Self {
-            run,
-            _folder: folder,
-        }))
-    }
-}
-
-impl crate::judge::Waiting for Waiting {
-    fn review(
-        &mut self,
-        request: &crate::reviewer::Request,
-    ) -> Result<crate::reviewer::Response, String> {
-        self.run
-            .wait_until(request.deadline, request.cancel.clone());
-        let message = serde_json::json!({"type":"user","message":{"role":"user","content":request.input.to_string()}});
-        self.run
-            .send_input(&format!("{message}\n"))
-            .map_err(|_| "Claude Code did not take the question")?;
-        let mut result = None;
-        loop {
-            match self.run.next() {
-                Ok(Line::Whole(text)) if result.is_none() => {
-                    let event: Value =
-                        serde_json::from_str(&text).map_err(|_| "invalid Claude Code event")?;
-                    match event["type"].as_str() {
-                        Some("system" | "assistant" | "user") => (),
-                        Some("rate_limit_event") => {
-                            if matches!(
-                                event["rate_limit_info"]["status"].as_str(),
-                                Some("rejected" | "allowed_warning")
-                            ) {
-                                return Err(crate::reviewer::QUOTA.into());
-                            }
-                        }
-                        Some("result") => {
-                            result = Some(reviewed(&crate::reviewer::text_reply(&text)?)?)
-                        }
-                        _ => return Err("unexpected Claude Code event".into()),
-                    }
-                }
-                Err(Gone::Ended) => {
-                    let ran = result.ok_or("Claude Code ended without a review")?;
-                    return Ok(crate::reviewer::Response {
-                        model: ran.model,
-                        answer: ran.answer,
-                        usage: ran.usage,
-                    });
-                }
-                Err(Gone::Late) => return Err("Claude Code did not answer in time".into()),
-                _ => return Err("Claude Code returned extra output".into()),
-            }
-        }
-    }
-}
-
 impl Runner for ClaudeCodeJudge {
-    fn preparation(&self) -> Option<crate::judge::Preparation> {
-        Some(crate::judge::Preparation {
-            files: &["settings.json", ".credentials.json"],
-            start: Waiting::start,
-        })
-    }
-
     /// Runs on the first small model the harness names: Claude Code takes
     /// a model family's name for the account's current model of it, which
     /// is said with its first letter in capitals.
@@ -337,7 +204,23 @@ impl Runner for ClaudeCodeJudge {
             .models
             .first()
             .ok_or("Claude Code names no small model to judge on")?;
-        let command = invocation(ctx, model, policy, schema, false)?;
+        let binary = find_on_path(ctx.vars, &CLAUDE_CODE_HARNESS.binary)
+            .ok_or("Claude Code is not on the PATH")?;
+        let mut command = process(&binary, ctx.vars);
+        command.args(args(model, policy, schema));
+        prepare_process(&mut command, ctx.folder, ctx.vars);
+        command.env(SAFE_MODE_VAR, "1");
+        if let Some(dir) = ctx.config_dir {
+            command.env(CLAUDE_CONFIG_VAR, dir);
+        }
+        if ctx.exact {
+            command
+                .env(
+                    "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+                    crate::reviewer::OUTPUT_TOKENS.to_string(),
+                )
+                .env("MAX_THINKING_TOKENS", "0");
+        }
         let mut run = if ctx.exact {
             ShortLived::review(command, ctx.deadline, false, crate::reviewer::REPLY_BYTES)?
                 .cancelled_by(ctx.cancel.clone())
@@ -436,7 +319,7 @@ mod tests {
 
     #[test]
     fn it_runs_on_the_model_given_with_no_tools_the_policy_and_the_schema() {
-        let args = args("haiku", "the policy", "{}", false);
+        let args = args("haiku", "the policy", "{}");
         assert!(args.windows(2).any(|pair| pair == ["--model", "haiku"]));
         assert!(args.windows(2).any(|pair| pair == ["--tools", ""]));
         assert!(args
@@ -492,39 +375,6 @@ mod tests {
             deadline: std::time::Instant::now() + wait,
             models: &CLAUDE_CODE_HARNESS.judge_models,
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_prepared_judge_rejects_an_extra_result_even_without_a_final_newline() {
-        let dir = crate::scratch::Scratch::new("review-extra");
-        let vars = stand_in(
-            &dir,
-            r#"set -eu
-read -r init
-echo '{"type":"control_response","response":{"request_id":"ready","subtype":"success"}}'
-read -r question
-result='{"type":"result","subtype":"success","structured_output":{"verdict":"allow","reason":"Fine."},"modelUsage":{"haiku":{}}}'
-echo "$result"
-printf %s "$result"
-"#,
-        );
-        let run = RunCtx {
-            exact: true,
-            ..ctx(&vars, dir.path(), std::time::Duration::from_secs(30))
-        };
-        let prep = CLAUDE_CODE_JUDGE.preparation().unwrap();
-        let mut judge = (prep.start)(&run, tempfile::tempdir().unwrap()).unwrap();
-        let err = judge
-            .review(&crate::reviewer::Request {
-                policy: crate::command_review::POLICY,
-                schema: &crate::command_review::schema(),
-                input: &json!({}),
-                deadline: run.deadline,
-                cancel: None,
-            })
-            .unwrap_err();
-        assert_eq!(err, "Claude Code returned extra output");
     }
 
     #[cfg(unix)]

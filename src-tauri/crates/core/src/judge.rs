@@ -285,33 +285,12 @@ pub struct Ran {
     pub model: String,
 }
 
-/// A process initialized with the command review policy and schema.
-/// The pool consumes it once and prepares a fresh one for the next command.
-pub trait Waiting: Send {
-    fn review(
-        &mut self,
-        request: &crate::reviewer::Request,
-    ) -> Result<crate::reviewer::Response, String>;
-}
-
-pub type StartReview = fn(&RunCtx, tempfile::TempDir) -> Result<Box<dyn Waiting>, String>;
-
-pub struct Preparation {
-    /// Files in the account directory read at startup.
-    pub files: &'static [&'static str],
-    pub start: StartReview,
-}
-
 /// How a harness answers the judge's question in one run on a small
 /// model of its own: started on its own with `policy` as the system's
 /// instructions and no tool, given `prompt`, and ended once it answered
 /// with JSON held to `schema`, which it hands back with the model it ran
 /// on.
 pub trait Runner: Send + Sync {
-    fn preparation(&self) -> Option<Preparation> {
-        None
-    }
-
     fn answer(&self, ctx: &RunCtx, policy: &str, prompt: &str, schema: &str)
         -> Result<Ran, String>;
 

@@ -31,10 +31,6 @@ pub(crate) type Key = [u8; 32];
 
 pub(crate) trait Agent: Send + 'static {
     fn review(&mut self, request: &Request) -> Result<Response, String>;
-    /// A one-shot process needs a fresh launch even after success.
-    fn reusable(&self) -> bool {
-        true
-    }
     /// Makes ready for the next review, with nothing left of the last.
     fn renew(&mut self, deadline: Instant, cancel: Cancel) -> Result<(), String>;
 }
@@ -212,25 +208,12 @@ impl<A: Agent> Pool<A> {
         let (mut agent, id, _working) = self.take(pin, key, request)?;
         match agent.review(request) {
             Ok(response) => {
-                if request.is_over() {
-                    self.forget(pin, id);
-                    return Err("review cancelled".into());
-                }
-                if agent.reusable() {
-                    self.renew(pin, id, agent);
-                } else {
-                    drop(agent);
-                    self.replace(pin, key, id);
-                }
+                self.renew(pin, id, agent);
                 Ok(response)
             }
             Err(why) => {
                 drop(agent);
-                if request.is_over() {
-                    self.forget(pin, id);
-                } else {
-                    self.replace(pin, key, id);
-                }
+                self.replace(pin, key, id);
                 Err(why)
             }
         }
@@ -354,19 +337,6 @@ impl<A: Agent> Pool<A> {
         self.0.starts(pin, key, id, cancel);
     }
 
-    #[cfg(all(test, unix))]
-    pub(crate) fn wait_ready(&self, pin: &Pin) {
-        let (state, _) = self
-            .0
-            .moved
-            .wait_timeout_while(self.0.state(), START, |state| state.working > 0)
-            .unwrap();
-        assert!(matches!(
-            state.slots.get(&name(pin)).map(|slot| &slot.stand),
-            Some(Stand::Idle(..))
-        ));
-    }
-
     pub(crate) fn holds_any(&self) -> bool {
         !self.0.state().slots.is_empty()
     }
@@ -469,14 +439,6 @@ mod tests {
     impl Agent for Fake {
         fn review(&mut self, request: &Request) -> Result<Response, String> {
             assert!(std::mem::take(&mut self.fresh), "a session was used twice");
-            if request.input == "cancel" {
-                request
-                    .cancel
-                    .as_ref()
-                    .unwrap()
-                    .store(true, Ordering::SeqCst);
-                return Err("review cancelled".into());
-            }
             if request.input == "wait" {
                 let cancel = request.cancel.as_ref().unwrap();
                 while !cancel.load(Ordering::SeqCst) {
@@ -698,23 +660,6 @@ mod tests {
             assert!(review(&pool, 1, json!("x"), LONG).is_err());
             assert_eq!(world.0.lock().unwrap().started, started);
         }
-    }
-
-    #[test]
-    fn cancellation_drops_the_reviewing_agent_without_a_replacement() {
-        let (pool, world, _) = pool();
-        let request = Request {
-            policy: "",
-            input: &json!("cancel"),
-            schema: &Value::Null,
-            deadline: Instant::now() + LONG,
-            cancel: Some(Cancel::default()),
-        };
-        assert!(pool.review(&pin("small"), [1; 32], &request).is_err());
-        until_idle(&pool);
-        assert!(!pool.holds_any());
-        let state = world.0.lock().unwrap();
-        assert_eq!((state.started, state.alive), (1, 0));
     }
 
     #[test]

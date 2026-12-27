@@ -3,8 +3,9 @@
 //! The settings, the accounts and the harnesses are read for each review,
 //! so a change of any of them holds from the next one on. Which reviewer is
 //! chosen is kept in memory as well, for the thread that reads an agent,
-//! which must not wait on a file. Claude Code waits for one review per process.
-//! An added harness opens a new session per review in the same process.
+//! which must not wait on a file. Built-in harnesses, endpoints and bridges
+//! are asked anew each time. An added harness is kept running between
+//! reviews, in [`crate::reviewer_pool`].
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -19,7 +20,7 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    acp::reviewer::Kept as Added,
+    acp::reviewer::Kept,
     adapter::SharedRegistry,
     command_review::POLICY,
     review_worker::Reviewers,
@@ -29,38 +30,13 @@ use crate::{
         services::{self, Keys, Service, Services},
         AskUser, Harnesses, Pin, Request, Response, Route, Transport,
     },
-    reviewer_pool::{Agent, Key, Pool},
+    reviewer_pool::{Key, Pool},
     settings::{Settings, Store},
     short_lived::Cancel,
 };
 
 /// How often the agents kept are held against the settings and the clock.
 const TIDY: Duration = Duration::from_secs(60);
-
-enum Kept {
-    Added(Box<Added>),
-    Once(Box<dyn crate::judge::Waiting>),
-}
-
-impl Agent for Kept {
-    fn review(&mut self, request: &Request) -> Result<Response, String> {
-        match self {
-            Self::Added(agent) => agent.review(request),
-            Self::Once(agent) => agent.review(request),
-        }
-    }
-
-    fn reusable(&self) -> bool {
-        matches!(self, Self::Added(_))
-    }
-
-    fn renew(&mut self, deadline: Instant, cancel: Cancel) -> Result<(), String> {
-        match self {
-            Self::Added(agent) => agent.renew(deadline, cancel),
-            Self::Once(_) => Err("this reviewer requires a new process".into()),
-        }
-    }
-}
 
 type Vars = dyn Fn() -> &'static HashMap<String, String> + Send + Sync;
 
@@ -121,7 +97,7 @@ impl Machine {
     }
 
     fn identity(&self, settings: &Settings, pin: &Pin) -> Option<String> {
-        if self.added(pin) {
+        if self.keeps(pin) {
             return self.reviewers(settings, |m| {
                 let mut group = pin.clone();
                 group.model.clear();
@@ -180,29 +156,16 @@ impl Machine {
             .collect()
     }
 
-    fn added(&self, pin: &Pin) -> bool {
+    /// Whether a route's reviewer is kept running.
+    fn keeps(&self, pin: &Pin) -> bool {
         self.registry
             .snapshot()
             .adapter_for(&pin.route)
-            .is_some_and(|h| h.source().is_some())
-    }
-
-    fn prepares_judge(&self, pin: &Pin) -> bool {
-        self.registry
-            .snapshot()
-            .adapter_for(&pin.route)
-            .and_then(|h| h.judge())
-            .and_then(|runner| runner.preparation())
-            .is_some()
+            .is_some_and(|harness| harness.source().is_some())
     }
 
     fn key(&self, settings: &Settings, pin: &Pin) -> Result<Key, String> {
         self.reviewers(settings, |machine| {
-            if self.prepares_judge(pin) {
-                use sha2::{Digest, Sha256};
-                let standing = machine.harnesses.standing(pin).map_err(|why| why.reason)?;
-                return Ok(Sha256::digest(standing).into());
-            }
             let place = Path::new("scratch");
             let request = question(Instant::now() + Duration::from_secs(5), None);
             let isolated = machine.harnesses.isolated(pin, place, place, &request)?;
@@ -217,19 +180,7 @@ impl Machine {
         deadline: Instant,
         cancel: Cancel,
     ) -> Result<Kept, String> {
-        let settings = self.settings();
-        if self.prepares_judge(pin) {
-            if self.key(&settings, pin)? != *key || cancel.load(Ordering::SeqCst) {
-                return Err("the reviewer changed as it started".into());
-            }
-            return self.reviewers(&settings, |machine| {
-                machine
-                    .harnesses
-                    .prepare_judge(pin, deadline, cancel)
-                    .map(Kept::Once)
-            });
-        }
-        self.reviewers(&settings, |machine| {
+        self.reviewers(&self.settings(), |machine| {
             let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
             let cwd = scratch.path().join("work");
             std::fs::create_dir(&cwd).map_err(|e| e.to_string())?;
@@ -241,7 +192,7 @@ impl Machine {
                 return Err("the reviewer's configuration changed as it started".into());
             }
             let launch: opencode::Launch = isolated.verified()?;
-            Added::start(
+            Kept::start(
                 launch.command,
                 scratch,
                 cwd,
@@ -249,7 +200,6 @@ impl Machine {
                 deadline,
                 Some(cancel),
             )
-            .map(|agent| Kept::Added(Box::new(agent)))
         })
     }
 }
@@ -555,7 +505,6 @@ impl Reviewers for Here {
     }
 
     fn signed_in(&self, route: &str) {
-        self.pool.sweep(|pin, _| pin.route != route);
         {
             let _reading = open(&self.reading);
             self.changes.fetch_add(1, Ordering::SeqCst);
@@ -606,14 +555,16 @@ impl Reviewers for Here {
         changed
     }
 
-    fn load(&self, pin: &Pin, cancel: &Cancel) -> bool {
+    fn load(&self, pin: &Pin, cancel: &Cancel) -> Option<bool> {
         let settings = self.machine.settings();
-        self.authorized(
+        if !self.authorized(
             &settings,
             pin,
             Some(Instant::now() + crate::reviewer_pool::START),
-        ) && self
-            .machine
+        ) {
+            return Some(false);
+        }
+        self.machine
             .reviewers(&settings, |m| m.services.load(pin, cancel))
     }
 
@@ -623,7 +574,7 @@ impl Reviewers for Here {
             return;
         }
         if let Some(key) = Some(pin)
-            .filter(|pin| self.machine.added(pin) || self.machine.prepares_judge(pin))
+            .filter(|pin| self.machine.keeps(pin))
             .and_then(|pin| self.machine.key(&self.machine.settings(), pin).ok())
         {
             self.pool.prepare(pin, key, cancel);
@@ -653,7 +604,7 @@ impl Reviewers for Here {
             self.read();
             return Err("another reviewer was chosen".into());
         }
-        if self.machine.added(pin) {
+        if self.machine.keeps(pin) {
             let key = self.machine.key(&settings, pin)?;
             return Ok(format!("{key:02x?}"));
         }
@@ -668,11 +619,7 @@ impl Reviewers for Here {
             return Err("another reviewer was chosen".into());
         }
         self.machine.reviewers(&settings, |machine| {
-            if request.policy == POLICY
-                && (self.machine.added(pin)
-                    || self.machine.prepares_judge(pin)
-                        && request.schema == &crate::command_review::schema())
-            {
+            if self.machine.keeps(pin) && request.policy == POLICY {
                 let warm = Warm {
                     here: self,
                     settings: &settings,
@@ -694,7 +641,8 @@ impl Reviewers for Here {
     }
 }
 
-/// Sends a screened review to the process prepared for this exact configuration.
+/// The machine's reviewers, with an added harness's review given to the
+/// agent kept.
 struct Warm<'a> {
     here: &'a Here,
     settings: &'a Settings,

@@ -199,14 +199,13 @@ fn trial() {
             if calls.is_multiple_of(10) && !quota(route, vars, dir.path()) {
                 break 'runs;
             }
-            if calls == 0 {
+            if calls == 0 && route == "service:local" {
                 let preparing = Instant::now();
-                let cancel = Default::default();
-                if route == "service:local" {
-                    assert!(here.load(&pin, &cancel), "local load failed");
-                } else {
-                    here.prepare(&pin, &cancel);
-                }
+                assert_eq!(
+                    here.load(&pin, &Default::default()),
+                    Some(true),
+                    "local load failed"
+                );
                 println!("preparation {:?}", preparing.elapsed());
             }
             let start = Instant::now() - setup;

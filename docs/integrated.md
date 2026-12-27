@@ -1077,15 +1077,20 @@ A reviewer may write 1,024 tokens, what it thinks before it answers
 included. Codex has no setting for it, so only the time and the size of the
 reply bound a review there.
 
-When a session enters Auto, Chord prepares its selected reviewer.
-Claude Code waits in a fresh process for each review. An added harness
-keeps one process running and opens a new conversation for each review.
-A waiting process ends after ten minutes without a review, when the
-reviewer, its configuration or its login changes, and when Chord quits.
+An added harness that serves as the reviewer keeps one process running
+between reviews, with a new conversation for each. The process ends after
+ten minutes without a review, when the reviewer, its configuration or its
+login changes, and when Chord quits.
 
-For a local Ollama model, Chord requests a load without sending a question
-and renews it while an Auto session uses that reviewer. Loading can continue
-after a review times out. A failed load does not count as a failed review.
+When an Auto turn starts, Chord asks a verified local Ollama server to
+load the selected local model without sending a question. Chord renews
+the load every 90 seconds during the turn and for ten minutes after the
+last turn ends. A failed load is retried after 15 seconds. Loading can
+continue after a review times out and does not count as a review.
+
+Each load and review asks Ollama to keep the model for three minutes.
+Leaving Auto, changing reviewers or quitting stops renewals. Chord lets
+the timer expire so another application can keep using the model.
 
 The conversation's record keeps the outcome, the reviewer, its reason, the
 time and the tokens, not the command or your message.
