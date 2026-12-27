@@ -144,7 +144,7 @@ pub const PHONE_START: &str = "phoneStart";
 pub const PHONE_MAKE_PROJECTS: &str = "phoneMakeProjects";
 /// Held history includes presentations and the phone can read their files.
 pub const PHONE_PRESENTATIONS: &str = "phonePresentations";
-/// The phone can request 384 KiB parts of presented files.
+/// The phone can request 96 KiB parts of presented files.
 pub const PHONE_PRESENTED_LARGE_PARTS: &str = "phonePresentedLargeParts";
 /// A phone and host exchange marked start questions on held sessions.
 pub const CONDUCT_QUESTIONS: &str = "conductQuestions";

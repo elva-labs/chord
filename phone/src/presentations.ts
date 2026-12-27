@@ -116,7 +116,7 @@ export function cards(conversation: Conversation, rows: Presentation[]) {
 }
 
 const PART = 24 * 1024;
-const LARGE = 16 * PART;
+const LARGE = 4 * PART;
 const MAX = 8 * 1024 * 1024;
 const image = /^image\/(png|jpeg|gif|webp|avif|x-icon|svg\+xml|bmp)$/;
 /** A document can only ask the computer for decoded names below it. */
@@ -160,11 +160,16 @@ async function within<T>(signal: AbortSignal, ms: number, call: (active: AbortSi
 
 // A cancelled native request may still own the computer's transfer slot.
 // Retry only an explicit busy refusal, within the same part deadline.
-function readPart(signal: AbortSignal, request: () => Promise<Part>) {
+function readPart(signal: AbortSignal, request: () => Promise<Part>, cached?: Promise<Copy | null>) {
   return within(signal, READ_TIMEOUT, async active => {
     for (let delay = 100; ; delay = Math.min(1000, delay * 2)) {
       active.throwIfAborted();
-      try { return await request(); }
+      try {
+        const response = request().then(part => ({ part }));
+        if (!cached) return await response;
+        const result = await Promise.race([response, cached.then(copy => copy && { copy })]);
+        return result ?? await response;
+      }
       catch (error) {
         if ((error as { message?: string })?.message !== "Another presentation is still transferring.") throw error;
         await new Promise(resolve => setTimeout(resolve, delay));
@@ -209,7 +214,7 @@ export class Files {
   constructor(private phone: Phone, private machine: string, private token: string) {}
 
   async open(id: string, file: Presented, online: boolean, signal: AbortSignal,
-    show: (copy: Copy, placeholder?: boolean) => void, preview = false, path?: string) {
+    show: (copy: Copy, placeholder?: boolean) => void, preview = false, path?: string, smallParts = false) {
     const { phone, machine, token } = this;
     const key = JSON.stringify([id, file.index, path]);
     const memory = this.previews.get(key);
@@ -220,17 +225,20 @@ export class Files {
       return;
     }
     if (memory && online) show(memory, still);
-    const saved = !phone.presentedCache || (preview && still && online) ? null
-      : await within(signal, online ? 500 : READ_TIMEOUT,
-          () => phone.presentedCache!(machine, token, key, preview)).catch(() => null);
-    const known = saved ?? (still ? undefined : memory);
+    // A slow cache lookup can still spare the remaining parts once the
+    // computer supplies the digest. A late result never paints on its own.
+    const cache: { copy?: Copy | null } = {};
+    const lookup = !phone.presentedCache || (preview && still && online) ? null
+      : phone.presentedCache(machine, token, key, preview).catch(() => null).then(value => cache.copy = value);
+    const saved = lookup && await within(signal, online ? 500 : READ_TIMEOUT, () => lookup).catch(() => null);
     signal.throwIfAborted();
     if (saved) {
       if (preview || (!path && file.kind === "page")) this.remember(key, saved);
       show(saved);
     }
     if (!online || (preview && (saved || !still && file.size > 1024 * 1024))) return;
-    if (still && !preview && !memory && !saved) {
+    if (still && !preview && !memory && !saved && file.size > (smallParts ? PART : LARGE)
+        && !/\.svg$/i.test(file.name ?? "")) {
       // The card may only have fetched the first two images.
       try {
         await this.open(id, file, online, signal, value => show(value, true), true);
@@ -242,12 +250,17 @@ export class Files {
     }
     const copy = await serial(machine, async () => {
       let first: Part | undefined;
+      let matching: Promise<Copy | null> | undefined;
       let data = "";
       for (let offset = 0; ;) {
         signal.throwIfAborted();
-        const part = await readPart(signal, () => phone.conversationCall<Part>(machine, token, "phone_presented_file", {
-          id, index: file.index, path, offset, ...(preview && still ? { preview: true } : {}), knownDigest: offset === 0 ? known?.digest : undefined,
-        }));
+        const known = cache.copy ?? (still ? undefined : memory);
+        const result = await readPart(signal, () => phone.conversationCall<Part>(machine, token, "phone_presented_file", {
+          id, index: file.index, path, offset, ...(smallParts ? { smallParts: true } : {}),
+          ...(preview && still ? { preview: true } : {}), knownDigest: offset === 0 ? known?.digest : undefined,
+        }), matching);
+        if ("copy" in result) return result.copy;
+        const { part } = result;
         first ??= part;
         const size = part.large === true ? LARGE : PART;
         const mime = part.mime;
@@ -264,13 +277,25 @@ export class Files {
         if (part.unchanged && !offset && known && known.digest === part.digest) return { ...known, changed: part.changed };
         if (typeof part.data !== "string" || part.data.length > size / 3 * 4 ||
             atob(part.data).length !== Math.min(size, part.total - offset)) throw new Error("Invalid file part.");
+        if (!offset && lookup) {
+          const match = (value: Copy | null) => value?.digest === part.digest && value.mime === mime
+            ? { data: value.data, digest: part.digest, mime, changed: part.changed } : null;
+          if (cache.copy === undefined) matching = lookup.then(match);
+          else {
+            const hit = match(cache.copy);
+            if (hit) return hit;
+          }
+        }
         data += part.data;
         offset += size;
         if (offset >= part.total) return { mime, data, digest: first.digest, changed: first.changed };
       }
     });
     signal.throwIfAborted();
-    if (saved?.digest === copy.digest && saved.changed === copy.changed) return;
+    if (cache.copy?.digest === copy.digest && cache.copy.changed === copy.changed) {
+      if (!saved) show(copy);
+      return;
+    }
     if (preview) this.remember(key, copy);
     else if (!path && !still && (memory || file.kind === "page")) this.remember(key, copy);
     show(copy);

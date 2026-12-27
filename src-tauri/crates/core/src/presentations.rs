@@ -423,7 +423,7 @@ pub(crate) fn history(core: &Core, token: &str) -> Result<Value, String> {
 }
 
 const PART: usize = 24 * 1024;
-const LARGE_PART: usize = PART * 16;
+const LARGE_PART: usize = PART * 4;
 pub(crate) const BUSY: &str = "Another presentation is still transferring.";
 const EXPIRED: &str = "This transfer expired. Open the file again.";
 

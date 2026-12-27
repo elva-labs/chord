@@ -548,6 +548,8 @@ impl Machine {
             return Err(Failure::new(format!("the phone does not call {method}")));
         }
         if method == "phone_presented_file"
+            && params.as_object_mut().and_then(|p| p.remove("smallParts"))
+                != Some(Value::Bool(true))
             && params["preview"] != true
             && self.large_parts.load(Ordering::SeqCst)
         {
@@ -1041,18 +1043,19 @@ pub(crate) mod tests {
                 Ok(json!({"rows":[]}))
             }));
             let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
-            for preview in [false, true] {
+            for (preview, small) in [(false, false), (true, false), (false, true)] {
                 machine
                     .call_for_phone(
                         machine.connection.opening(),
                         "phone_presented_file",
-                        json!({"preview":preview}),
+                        json!({"preview":preview,"smallParts":small}),
                     )
                     .unwrap();
                 let params = lock(&far.params);
+                assert!(params.last().unwrap().get("smallParts").is_none());
                 assert_eq!(
                     params.last().unwrap().get("large"),
-                    (supported && !preview).then_some(&Value::Bool(true))
+                    (supported && !preview && !small).then_some(&Value::Bool(true))
                 );
             }
         }
