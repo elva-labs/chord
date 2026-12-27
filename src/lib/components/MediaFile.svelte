@@ -189,6 +189,7 @@
 {:else if "error" in loaded}
   <p class="empty" data-testid="media-error">{loaded.error}</p>
 {:else if "html" in loaded}
+  {const html = $derived(loaded.html)}
   {#if loaded.held.length > 1}
     {const all = $derived(loaded.held)}
     {const from = $derived(heldFrom(all))}
@@ -211,10 +212,10 @@
     bind:this={documentElement}
     tabindex="-1"
     onclick={onDocumentClick}
-    {@attach fromAction(fences, () => loaded.html)}
+    {@attach fromAction(fences, () => html)}
     data-testid="media-document"
   >
-    {@html loaded.html}
+    {@html html}
   </div>
 {:else if "page" in loaded}
   <MediaPage html={loaded.page} title={alt} page={loaded.from ?? path} {again} {root} />
