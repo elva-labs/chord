@@ -18,7 +18,7 @@
  * does: its `frame-src` lets a frame load only what the app serves, where
  * an address names a document by a random token and a page's file comes
  * with a policy that runs and loads nothing. A diagram's text also never becomes markup
- * or script there: Mermaid's strict mode makes labels text, and only
+ * or script there: Mermaid renders labels as SVG text, and only
  * scripts with the nonce run.
  *
  * The SVG the frame hands back is shown in the window as an image from a
@@ -28,7 +28,7 @@
  * to each frame.
  */
 
-import type { MermaidConfig } from "mermaid";
+import type { InitializeConfig } from "mermaid";
 import { serveFrame } from "$lib/pageFrame";
 import { resolvedTheme } from "$lib/theme.svelte";
 
@@ -51,11 +51,9 @@ export function framePolicy(nonce: string): string {
 /** Runs in the frame. Takes Mermaid's code from the window and runs it
     under its own nonce, then draws each diagram asked for, one at a time,
     in the fonts the window gives, and posts back its SVG or why it could
-    not be drawn. An image that cannot load decodes as an empty one, so a
-    diagram that names one is drawn without it rather than not at all. */
+    not be drawn. */
 const BOOT = String.raw`(function(){
-var nonce=document.currentScript.nonce,queue=Promise.resolve(),decode=HTMLImageElement.prototype.decode;
-HTMLImageElement.prototype.decode=function(){return decode.call(this).catch(function(){})};
+var nonce=document.currentScript.nonce,queue=Promise.resolve();
 function say(m){parent.postMessage(m,"*")}
 function draw(d){document.getElementById("faces").textContent=d.faces;document.body.style.fontFamily=d.font;
 var loads=[];document.fonts.forEach(function(f){loads.push(f.load().catch(function(){}))});
@@ -213,28 +211,21 @@ export async function renderDiagram(code: string): Promise<Diagram> {
 
 /** What Mermaid is set up with for each diagram. A diagram's own
     directives and front matter cannot change what is on `secure`. */
-function config(font: string): MermaidConfig {
+function config(font: string): InitializeConfig {
   return {
     startOnLoad: false,
-    // Labels are text: the diagram is the agent's.
-    securityLevel: "strict",
-    theme: resolvedTheme() === "dark" ? "dark" : "neutral",
+    securityLevel: "stricter",
+    imageLabels: false,
+    limits: { maxSourceLength: 50_000, maxEdges: 500, maxOutputLength: MOST },
+    theme: resolvedTheme() === "dark" ? "classic-dark" : "neutral",
     // Named, for a picture inherits no font from the page.
     fontFamily: font,
     layout: "dagre",
-    look: "classic",
-    secure: [
-      "secure",
-      "securityLevel",
-      "startOnLoad",
-      "maxTextSize",
-      "suppressErrorRendering",
-      "maxEdges",
-      "fontFamily",
-      "themeCSS",
-      "themeVariables",
-      "htmlLabels",
-    ],
+    // A picture has no page styles and must work without relative CSS colours.
+    output: { cssVariables: false },
+    flowchart: { curve: "basis" },
+    // Mermaid always protects securityLevel and limits. Also keep the app's typography and colours.
+    secure: ["fontFamily", "theme", "themeVariables", "htmlLabels"],
   };
 }
 
