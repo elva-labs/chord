@@ -1,5 +1,6 @@
 import { question } from "../conduct";
-import { session } from "../lists";
+import { journal, turn } from "../presentationTurn";
+import { machine as listedMachine, session } from "../lists";
 import { flushSync } from "svelte";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedSnapshot } from "../../src/core";
 import { followGate, lock } from "../../src/gate.svelte";
@@ -1474,6 +1475,52 @@ test("an uncertain start answer checks the held question and never repeats it", 
     await vi.waitFor(() => expect(talk.answerNotice).toContain("did not get there"));
     expect(fake.calls.filter(call => call.method === "integrated_answer")).toHaveLength(1);
   } finally { talk.close(); following.list = null; }
+});
+
+test("presentations heard during a history read survive an offline restart", async () => {
+  const { following } = await import("../../src/sessions.svelte");
+  const fake = machine(null);
+  following.list = { inAccount: true, relay: { state: "connected" }, sessions: [],
+    machines: [listedMachine(MACHINE, "Studio", { phonePresentations: true })] };
+  let saved: import("../../src/historyParts").ReadHistory | null = null;
+  fake.phone.historyCache = async (_, __, history) => {
+    if (history) saved = structuredClone(history);
+    return saved;
+  };
+  fake.answerCall("integrated_history", () => {
+    for (const event of turn(true)) fake.tellItem({ event: { ...event, id: "run" } });
+    return { ...HISTORY, presentations: [] };
+  });
+  fake.answerCall("phone_presentations", () => journal);
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    await vi.waitFor(() => expect(talk.presented.size).toBe(2));
+    await talk.close();
+    following.list = { ...following.list, machines: [] };
+    const offline = new Talk(fake.phone, MACHINE, TOKEN);
+    try {
+      await offline.open();
+      expect([...offline.presented.values()]).toEqual(journal);
+    } finally { await offline.close(); }
+  } finally { await talk.close(); following.list = null; }
+});
+
+test("a pending journal read cannot erase a newer card from complete history", async () => {
+  const fake = machine(null);
+  const items = turn(false).map(event => ({ at: 1, event }));
+  let release!: () => void;
+  fake.answerCall("phone_presentations", () => new Promise(done => { release = () => done([]); }));
+  fake.answerCall("integrated_history", () => ({ ...HISTORY, earlierPresentations: true, presentations: [] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  fake.answerCall("integrated_history", () => ({ items, cut: false, presentations: journal }));
+  fake.tellItem({ again: "missed" });
+  await vi.waitFor(() => expect(talk.presented.get("0")).toEqual(journal[0]));
+  release();
+  await settle();
+  expect(talk.presented.get("0")).toEqual(journal[0]);
+  talk.close();
 });
 
 test("late history cannot replace a completed presentation refresh", async () => {
