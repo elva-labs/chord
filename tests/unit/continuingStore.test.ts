@@ -399,6 +399,38 @@ describe("moving a session here", () => {
     }
   });
 
+  it.each(["failed", "cancelled"])("keeps another dialog open when the hold after setup is %s", async (result) => {
+    harnesses.installed = ["claude-code"];
+    fake.accountContinueChecks.mockResolvedValueOnce(checks([NO_ACCOUNT]));
+    const stop = followContinuing();
+    try {
+      const going = moveHere("t1");
+      await vi.waitFor(() => expect(nextMoveQuestion()?.token).toBe("t1"));
+      waitForSetup("t1", true);
+      const other = ask("t2", { text: "Missing agent", tip: null, way: null, other: null, missing: null, ids: [] });
+      expect(nextMoveQuestion()?.token).toBe("t2");
+      fake.sessionHold.mockImplementationOnce(async () => {
+        if (result === "cancelled") cancelMove("t1");
+        return { state: "failed", reason: "Account full." };
+      });
+      accounts.list = { "Side projects": { "claude-code": "/a" } };
+      flushSync();
+      expect(await going).toBeNull();
+      expect(fake.sessionHold.mock.calls.at(-1)?.[1].cancel).toBe(true);
+      expect(fake.accountContinue).not.toHaveBeenCalled();
+      if (result === "cancelled") expect(move()).toBeUndefined();
+      else expect(move()).toMatchObject({
+        phase: "failed", text: "It could not move here, so it is still on Juniper. Account full.",
+      });
+      expect(nextMoveQuestion()?.token).toBe("t2");
+      cancelMove("t2");
+      expect(await other).toBe("cancel");
+      expect(nextMoveQuestion()).toBeNull();
+    } finally {
+      stop();
+    }
+  });
+
   it("goes on by itself once the missing account is here, or under the one picked", async () => {
     harnesses.installed = ["claude-code"];
     fake.accountContinueChecks.mockImplementation(async (_t, _f, _i, account) =>

@@ -71,6 +71,8 @@ pub struct HeldProject {
 pub struct HeldRow {
     #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub conduct: Vec<crate::conduct_questions::Open>,
+    #[serde(default, skip_serializing)]
+    pub briefing_from: Option<String>,
     pub token: String,
     /// The project's folder.
     pub project: String,
@@ -231,6 +233,7 @@ pub fn headless(
                 .cloned();
             Some(HeldRow {
                 conduct: vec![],
+                briefing_from: None,
                 last_line: None,
                 requests: vec![],
                 seen_requests: vec![],
@@ -280,6 +283,7 @@ pub fn headless(
             }
             rows.push(HeldRow {
                 conduct: vec![],
+                briefing_from: None,
                 last_line: None,
                 requests: vec![],
                 seen_requests: vec![],
@@ -651,6 +655,7 @@ mod tests {
     fn row(token: &str, project: &str) -> HeldRow {
         HeldRow {
             conduct: vec![],
+            briefing_from: None,
             last_line: None,
             requests: vec![],
             seen_requests: vec![],

@@ -18,6 +18,7 @@ pub struct SessionRow {
     pub title: Option<String>,
     pub harness: String,
     pub conversation: Option<String>,
+    pub briefing_from: Option<String>,
     pub harness_account: Option<String>,
     pub running: bool,
     /// The folder it works in, when it is not the project's.
@@ -37,6 +38,7 @@ impl From<&crate::sessions_held::HeldRow> for SessionRow {
             title: row.title.clone(),
             harness: row.harness.clone(),
             conversation: row.conversation.clone(),
+            briefing_from: row.briefing_from.clone(),
             harness_account: row.harness_account.clone(),
             running: row.running.unwrap_or(false),
             cwd: row.cwd.clone(),

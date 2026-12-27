@@ -25,6 +25,12 @@ pub struct Request {
     pub cancel: bool,
     #[serde(default)]
     pub renew: bool,
+    #[serde(default)]
+    pub check: bool,
+    #[serde(default)]
+    pub reports_failure: bool,
+    /// Absent for destinations which compare an older offer shape.
+    pub takes_notes: Option<bool>,
     /// The destination takes in the messages of other devices as such. An
     /// earlier Chord does not say so.
     #[serde(default)]
@@ -34,10 +40,17 @@ pub struct Request {
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
+    Ready,
+    Failed {
+        reason: String,
+    },
     Waiting,
     /// The session is stopped and its last copy is on its way to the
     /// account.
-    Uploading,
+    Uploading {
+        #[serde(rename = "reportsFailure")]
+        reports_failure: bool,
+    },
     /// The account holds the offer for the claim that asked.
     Held,
     Released,
@@ -61,6 +74,9 @@ pub(super) struct Moves {
     /// One lock for each session, so that no move waits for another's.
     sessions: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     active: Mutex<HashMap<String, Active>>,
+    /// The last failed claim per session survives release, including a
+    /// release by background recovery before the first poll.
+    failed: Mutex<HashMap<String, (String, String)>>,
     waiting: Mutex<HashMap<String, Waiting>>,
     /// The sessions whose copy is being uploaded, also after the move it
     /// was for was taken back.
@@ -255,6 +271,19 @@ impl AccountHere {
         let _guard = held(&lock);
         let engine = inner.engine_now()?;
         let source = engine.this_device().map_err(|e| e.to_string())?;
+        let fail = |reason| {
+            if req.reports_failure {
+                Ok(Status::Failed { reason })
+            } else {
+                Err(reason)
+            }
+        };
+        if req.check {
+            return match conversations::check(inner, &SessionRow::from(row)) {
+                Ok(()) => Ok(Status::Ready),
+                Err(reason) => fail(reason),
+            };
+        }
         if let Some(mark) = held_moves::read(&inner.home, &req.token)? {
             if mark.claim != req.claim || mark.target != req.target {
                 return Err("This session is already moving.".into());
@@ -266,13 +295,17 @@ impl AccountHere {
                 return inner.resolve(&mark, true);
             }
             match inner.moves.renew(&req.token, &req.claim, inner.time.now()) {
-                Some(Stage::Uploading) => return Ok(Status::Uploading),
+                Some(Stage::Uploading) => {
+                    return Ok(Status::Uploading {
+                        reports_failure: req.reports_failure,
+                    })
+                }
                 Some(Stage::Offered) => return Ok(Status::Held),
                 Some(Stage::Failed(why)) => {
                     // Released now where the account answers, and else
                     // once it does.
                     let _ = inner.resolve(&mark, true);
-                    return Err(why);
+                    return fail(why);
                 }
                 None => {}
             }
@@ -281,6 +314,12 @@ impl AccountHere {
         if req.cancel {
             held(&inner.moves.waiting).remove(&req.token);
             return settled(&engine, &req.token, inner.time.now());
+        }
+        if let Some((_, reason)) = held(&inner.moves.failed)
+            .get(&req.token)
+            .filter(|(claim, _)| claim == &req.claim)
+        {
+            return fail(reason.clone());
         }
         if req.renew {
             return Err("The session is no longer held.".into());
@@ -321,6 +360,9 @@ impl AccountHere {
                     && one.engine.ptr_eq(&Arc::downgrade(&engine))
             });
         if !checked {
+            if let Err(reason) = conversations::check(inner, &SessionRow::from(row)) {
+                return fail(reason);
+            }
             engine
                 .prepare_move(&req.token, None, inner.time.now())
                 .map_err(|e| e.to_string())?;
@@ -354,6 +396,23 @@ impl AccountHere {
         // Messages kept from an earlier move that was taken back, or that
         // came with the session and were not sent yet, wait in a file.
         let waiting = held_moves::queued(&inner.home, &req.token)?;
+        let mut extra =
+            serde_json::Map::from_iter([("moveStreams".into(), serde_json::json!(streams))]);
+        if let Some(enabled) = req.takes_notes {
+            extra.insert("arrivalDetails".into(), Value::Bool(true));
+            if enabled
+                && inner.settings.load().settings.notes_on
+                && crate::notes::folder(&inner.home)
+                    .join(crate::notes::FILE)
+                    .try_exists()
+                    .unwrap_or(true)
+            {
+                extra.insert(
+                    "notesStream".into(),
+                    serde_json::json!(super::streams::random_id()),
+                );
+            }
+        }
         let save_mark = |queue: Vec<Value>, requests: &[crate::integrated::Event]| {
             let mut queue = held_moves::joined(&waiting, &queue);
             if let Some(taken) = inner.taken.get() {
@@ -392,10 +451,7 @@ impl AccountHere {
                     queue,
                     left: None,
                     deleted: false,
-                    extra: serde_json::Map::from_iter([(
-                        "moveStreams".into(),
-                        serde_json::json!(streams),
-                    )]),
+                    extra: extra.clone(),
                 },
             )
         };
@@ -428,7 +484,9 @@ impl AccountHere {
             .name("account-move".into())
             .spawn(move || upload.run(&engine, &row))
             .map_err(|e| e.to_string())?;
-        Ok(Status::Uploading)
+        Ok(Status::Uploading {
+            reports_failure: req.reports_failure,
+        })
     }
 }
 
@@ -444,7 +502,11 @@ fn move_streams(mark: &Mark) -> Result<Option<[crate::account_crypto::wire::Id; 
         .transpose()
 }
 
-/// The mark remains the journal until both ids are on the durable retry list.
+fn notes_stream(mark: &Mark) -> Option<crate::account_crypto::wire::Id> {
+    mark.extra.get("notesStream")?.as_str()?.parse().ok()
+}
+
+/// The mark remains the journal until all ids are on the durable retry list.
 fn retire(home: &std::path::Path, engine: &Engine, mark: &Mark) -> Result<(), String> {
     if let Some(streams) = move_streams(mark)? {
         // Even a partial handoff to the deletion journal must fence an
@@ -452,13 +514,35 @@ fn retire(home: &std::path::Path, engine: &Engine, mark: &Mark) -> Result<(), St
         let mut retired = mark.clone();
         retired.extra.insert("retiring".into(), Value::Bool(true));
         held_moves::save(home, &retired)?;
-        for id in streams {
+        for id in streams.into_iter().chain(notes_stream(mark)) {
             engine
                 .add_pending_delete_stream(id)
                 .map_err(|e| e.to_string())?;
         }
     }
     Ok(())
+}
+
+/// A full queue may leave no room for even the notes stream reference.
+pub(super) fn offer_session(
+    ticket: &mut Transfer,
+    offer: impl Fn(&Transfer) -> Result<Claim, crate::account_sync::Error>,
+) -> Result<Claim, crate::account_sync::Error> {
+    use crate::account_sync::moving::MoveNotes;
+
+    let mut claim = offer(ticket);
+    while matches!(claim, Err(crate::account_sync::Error::TooLarge(_))) {
+        let Some(details) = ticket.details.as_mut() else {
+            break;
+        };
+        details.notes = match details.notes {
+            None => break,
+            Some(MoveNotes::TooLarge) => None,
+            Some(_) => Some(MoveNotes::TooLarge),
+        };
+        claim = offer(ticket);
+    }
+    claim
 }
 
 impl Inner {
@@ -500,6 +584,8 @@ impl Inner {
             worktree,
             conversations::Upload {
                 stream: conversation,
+                notes: notes_stream(mark),
+                arrival_details: mark.extra.contains_key("arrivalDetails"),
                 work_bytes,
                 active: &active,
             },
@@ -508,7 +594,7 @@ impl Inner {
             crate::kept_asks::carried(&crate::kept_asks::path(&self.home), &mark.conversation);
         let snapshot = snapshots::for_move(engine, built, now, files, &active)?;
         let queue = self.still_goes(&mark.queue)?;
-        let ticket = Transfer {
+        let mut ticket = Transfer {
             id: mark.claim.clone(),
             from: mark.source.clone(),
             target: mark.target.clone(),
@@ -527,11 +613,10 @@ impl Inner {
         }) {
             return Err("The move was taken back.".into());
         }
-        if engine
-            .change_home(&mark.token, from, Change::Offer(&ticket), self.time.now())
-            .map_err(|e| e.to_string())?
-            != Claim::Claimed
-        {
+        let claim = offer_session(&mut ticket, |ticket| {
+            engine.change_home(&mark.token, from, Change::Offer(ticket), self.time.now())
+        });
+        if claim.map_err(|e| e.to_string())? != Claim::Claimed {
             return Err("The session changed during the move.".into());
         }
         Ok(())
@@ -820,7 +905,14 @@ impl Inner {
 
     fn unmark(&self, token: &str) -> Result<(), String> {
         held_moves::remove(&self.home, token)?;
-        held(&self.moves.active).remove(token);
+        if let Some(Active {
+            claim,
+            stage: Stage::Failed(reason),
+            ..
+        }) = held(&self.moves.active).remove(token)
+        {
+            held(&self.moves.failed).insert(token.into(), (claim, reason));
+        }
         // What waits in the account goes to the session or is refused now.
         if let Some(taken) = self.taken.get() {
             taken.waits_outside();

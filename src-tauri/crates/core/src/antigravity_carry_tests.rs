@@ -755,3 +755,21 @@ fn keeping_a_placing_removes_the_earlier_copies_it_kept_for_an_undo() {
     );
     Antigravity.keep(&ctx, &placed).unwrap();
 }
+
+#[test]
+fn a_database_without_a_readable_log_leaves_the_previous_conversation_for_a_move() {
+    let a = Machine::new("logless");
+    a.conversation(ID, 2, 2);
+    write_database(&a.database(OTHER), OTHER, 0, CONVERSATION_LAYOUT);
+    let (account, state, vars) = a.ctx();
+    let ctx = CarryCtx {
+        account_dir: &account,
+        state_dir: state,
+        vars,
+    };
+    assert!(matches!(
+        Antigravity.conversation(&ctx, OTHER, &a.project),
+        Err(Error::NotFound(_))
+    ));
+    assert!(Antigravity.conversation(&ctx, ID, &a.project).is_ok());
+}
