@@ -52,6 +52,8 @@ impl Job {
 
 type Shared = Arc<Mutex<Job>>;
 pub(crate) struct Jobs {
+    #[cfg(all(test, unix))]
+    pub test_env: OnceLock<std::collections::HashMap<String, String>>,
     deadline: Arc<OnceLock<Instant>>,
     entries: Mutex<Vec<Shared>>,
     workers: Mutex<Option<Vec<std::thread::JoinHandle<()>>>>,
@@ -72,6 +74,8 @@ impl crate::Core {
 impl Default for Jobs {
     fn default() -> Self {
         Self {
+            #[cfg(all(test, unix))]
+            test_env: OnceLock::new(),
             deadline: Arc::default(),
             entries: Mutex::default(),
             workers: Mutex::new(Some(Vec::new())),

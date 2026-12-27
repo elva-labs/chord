@@ -1,4 +1,7 @@
-//! A phone chooses among open projects. All launch settings belong to the host.
+//! A phone chooses an open project or a job it owns. The host sets launch options.
+#[path = "phone_project.rs"]
+mod project_jobs;
+
 use super::{Core, LastChosen};
 use crate::{account, caller, settings::Settings};
 use serde_json::{json, Value};
@@ -9,7 +12,9 @@ use std::sync::Mutex;
 #[derive(Default)]
 pub(super) struct Starts {
     daemon: bool,
+    host: std::sync::OnceLock<std::sync::Weak<Core>>,
     picks: Mutex<Picks>,
+    awaiting_window: Mutex<std::collections::HashSet<String>>,
 }
 
 #[derive(Default)]
@@ -157,6 +162,32 @@ impl Receipts {
 }
 
 impl Core {
+    // A window adopts runs only in projects it has open. Until it reports
+    // this token, the core supplies the same row a server would supply.
+    pub(super) fn include_phone_projects(&self, rows: &mut Vec<crate::sessions_held::HeldRow>) {
+        let pending = {
+            let mut pending = self
+                .phone_starts
+                .awaiting_window
+                .lock()
+                .expect("project starts");
+            if pending.is_empty() {
+                return;
+            }
+            for row in rows.iter() {
+                pending.remove(&row.token);
+            }
+            pending.clone()
+        };
+        if !pending.is_empty() {
+            rows.extend(
+                self.sessions_held_headless()
+                    .into_iter()
+                    .filter(|row| pending.contains(&row.token)),
+            );
+        }
+    }
+
     /// Last account and profile choices known only to the window.
     pub fn phone_picks(
         &self,
@@ -234,12 +265,16 @@ impl Core {
 
     pub(crate) fn phone_projects(&self) -> Result<Value, String> {
         device()?;
+        Ok(Value::Array(self.project_choices(self.phone_folders()?)?))
+    }
+
+    fn project_choices(&self, folders: Vec<PathBuf>) -> Result<Vec<Value>, String> {
         let settings = self.phone_defaults()?;
         let registry = self.registry.snapshot();
         let home = self.home().ok_or("No home directory.")?;
         let mut projects = Vec::new();
         let mut by_account = HashMap::new();
-        for folder in self.phone_folders()? {
+        for folder in folders {
             let path = folder.to_string_lossy();
             let (name, dirs) = self.phone_account(&settings, &path)?;
             let (agents, signed_out) = by_account.entry(name).or_insert_with(|| {
@@ -262,17 +297,26 @@ impl Core {
                 "agents": agents, "signedOut": signed_out
             }));
         }
-        Ok(json!(projects))
+        Ok(projects)
     }
 
     pub(crate) fn phone_start(&self, request: Request) -> Result<Value, String> {
+        self.launch_phone(device()?, request, None)
+    }
+
+    fn launch_phone(
+        &self,
+        device: String,
+        request: Request,
+        created: Option<&project_jobs::Job>,
+    ) -> Result<Value, String> {
         let Request {
             id,
             project,
             agent,
             text,
         } = request;
-        let device = device()?;
+
         if uuid::Uuid::parse_str(&id).is_err() || text.trim().is_empty() {
             return Err("Give the session a message and a valid start id.".into());
         }
@@ -281,11 +325,14 @@ impl Core {
         if let Some(answer) = receipts.lookup(&device, &id)? {
             return Ok(answer);
         }
-        let folder = self
-            .phone_folders()?
-            .into_iter()
-            .find(|p| p.to_str() == Some(&project))
-            .ok_or("Open this project on the computer first.")?;
+        let folder = if created.is_some() {
+            PathBuf::from(&project)
+        } else {
+            self.phone_folders()?
+                .into_iter()
+                .find(|p| p.to_str() == Some(&project))
+                .ok_or("Open this project on the computer first.")?
+        };
         let settings = self.phone_defaults()?;
         let (name, dirs) = self.phone_account(&settings, &project)?;
         let registry = self.registry.snapshot();
@@ -299,7 +346,9 @@ impl Core {
             Availability::Offered { .. } => (),
         }
         let config = dirs.of(&agent).map(str::to_owned);
-        if self.integrated_trust_status(&agent, &folder, config.as_deref())?["trusted"] != true {
+        let needs_trust =
+            self.integrated_trust_status(&agent, &folder, config.as_deref())?["trusted"] != true;
+        if needs_trust && created.is_none() {
             return Err("Review folder trust on this computer first.".into());
         }
         let mut chosen = settings
@@ -363,6 +412,16 @@ impl Core {
             at: now,
             sent: false,
         })?;
+        if let Some(job) = created {
+            if !job.matches_folder(&folder) {
+                receipts.release();
+                return Err("The project folder changed.".into());
+            }
+            if needs_trust {
+                self.integrated_trust(&agent, &folder, config.as_deref(), Some(&folder))
+                    .inspect_err(|_| receipts.release())?;
+            }
+        }
         let started = self
             .integrated_start(
                 None,
@@ -422,6 +481,13 @@ impl Core {
                 }),
             )
         });
+        if created.is_some() && !self.phone_starts.daemon {
+            self.phone_starts
+                .awaiting_window
+                .lock()
+                .expect("project starts")
+                .insert(token.clone());
+        }
         self.tell_sessions_held();
         receipts.entries.last_mut().expect("reserved start").sent = true;
         receipts.save().map_err(|_| {

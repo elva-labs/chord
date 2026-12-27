@@ -5639,11 +5639,14 @@ impl Core {
     }
 
     /// The sessions this machine holds, as other devices are told of them:
-    /// the rows of its own projects the window last told, or with no
-    /// window, what runs here and the conversations its store keeps.
+    /// the window's local rows and new phone projects it has yet to adopt.
+    /// Without a window the core lists runs and stored conversations.
     pub fn sessions_held(&self) -> Vec<crate::sessions_held::HeldRow> {
         let mut rows = match self.sessions_held.told_by_window() {
-            Some(rows) => rows,
+            Some(mut rows) => {
+                self.include_phone_projects(&mut rows);
+                rows
+            }
             None => self.sessions_held_headless(),
         };
         if let Some(host) = &self.integrated.notifications {
@@ -12404,12 +12407,7 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn phone_start_checks_the_open_project_and_replays_a_headless_run() {
-        use crate::account_crypto::wire::Platform;
-        use crate::caller::{from_device, RelayDevice};
-        use serde_json::json;
-
+    pub(crate) fn phone_test_registry() -> adapter::Registry {
         struct Installed;
         impl crate::profiles::Profiles for Installed {
             fn list(&self, _: &Path) -> Vec<crate::profiles::Profile> {
@@ -12453,13 +12451,23 @@ pub(crate) mod tests {
                 Some(&Launching)
             }
         }
+        adapter::Registry::for_test(vec![Arc::new(Installed)])
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn phone_start_checks_the_open_project_and_replays_a_headless_run() {
+        use crate::account_crypto::wire::Platform;
+        use crate::caller::{from_device, RelayDevice};
+        use serde_json::json;
+
         let home = Scratch::new("phone-start");
         let project = home.join("empty");
         let chats = crate::chats::path(&home);
         for path in [&project, &chats] {
             std::fs::create_dir_all(path).unwrap();
         }
-        let registry = adapter::Registry::for_test(vec![Arc::new(Installed)]);
+        let registry = phone_test_registry();
         let recorder = Arc::new(Recorder::default());
         let core =
             Core::at_home_with_registry(recorder.clone(), Some(home.to_path_buf()), registry);
@@ -12537,6 +12545,54 @@ pub(crate) mod tests {
             1
         );
         core.integrated_stop(run).unwrap();
+        let parent = dunce::canonicalize(home.path()).unwrap();
+        let create = |id: &str, name: &str| {
+            let made = call(
+                "phone_project",
+                json!({"op":"make","path":parent,"id":id,"name":name}),
+            )
+            .unwrap();
+            assert_eq!(made["state"], "ready", "{made}");
+        };
+        let begin = |id: &str| {
+            call(
+                "phone_project",
+                json!({"op":"start","id":id,"agent":"reforking","text":"First","trust":false}),
+            )
+            .unwrap()
+        };
+        let made = new_session_id();
+        core.sessions_held_here(Vec::new());
+        create(&made, "fresh");
+        let answer = begin(&made);
+        assert_eq!(answer["state"], "started", "{answer}");
+        assert_eq!(begin(&made), answer);
+        let fresh = parent.join("fresh");
+        assert_eq!(
+            std::fs::read_to_string(fresh.join("launched"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        let running = core
+            .sessions_held()
+            .into_iter()
+            .find(|r| r.token == answer["token"])
+            .unwrap();
+        core.sessions_held_here(vec![running.clone()]);
+        assert_eq!(core.sessions_held().len(), 1);
+        core.sessions_held_here(Vec::new());
+        assert!(core.sessions_held().is_empty());
+        core.integrated_stop(running.run.as_deref().unwrap())
+            .unwrap();
+        let swapped = new_session_id();
+        create(&swapped, "swapped");
+        let dest = parent.join("swapped");
+        std::fs::rename(&dest, parent.join("original")).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        assert_eq!(begin(&swapped)["kind"], "invalidPlace");
+        assert!(!dest.join("launched").exists());
         drop(core);
         let reopened = Core::in_home(recorder, home.to_path_buf());
         let replay = from_device(
