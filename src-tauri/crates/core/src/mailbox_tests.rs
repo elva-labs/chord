@@ -3074,3 +3074,35 @@ fn each_part_of_an_image_has_its_own_time_to_be_found() {
     assert_eq!(place.given(1).len(), 1);
     end(core);
 }
+
+#[test]
+fn a_phone_message_set_aside_gets_the_briefing_when_released() {
+    let place = Place::new("mail-briefing-retry");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    visit(&core);
+    place.keeps_busy();
+    let id = briefed(&place, &core);
+    core.integrated_send(&id, M1, "/review", &[], &[]).unwrap();
+    assert!(until(|| works(&core, &id)));
+    let second = account.deposit(M2, "Open a PR", None);
+    direct(&core, &id, M2, &second).unwrap();
+    account.now().down = true;
+    place.rests();
+    assert!(until(
+        || seen(&core, &id, M2).is_some_and(|event| event["waits"] == "account")
+    ));
+    assert_eq!(
+        core.integrated_snapshot(&id)
+            .unwrap()
+            .briefing
+            .unwrap()
+            .message,
+        None
+    );
+    account.now().down = false;
+    visit(&core);
+    let lines = wait_for_line(&place, "Open a PR on ");
+    end(core);
+    assert!(lines.contains("The notes\n\nOpen a PR"), "{lines}");
+}

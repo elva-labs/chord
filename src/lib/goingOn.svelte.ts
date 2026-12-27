@@ -17,6 +17,7 @@
  * its row draws the old conversation's messages above its own after a
  * restart too, and what the window keeps by the old id follows it.
  */
+import type { RunBriefing } from "$lib/coreTypes";
 import { SvelteSet } from "svelte/reactivity";
 import { choseDefault } from "$lib/sessionModels";
 import { known } from "$lib/accounts.svelte";
@@ -613,6 +614,23 @@ export function wentOn(key: string): Went | null {
 export function wholeOf(session: { key: string }): Went | null {
   const went = going.runs[session.key];
   return went === undefined || went.spoken || went.lost === true ? null : went;
+}
+
+/** The run's state supersedes a window copy, which may predate a send
+    on a different device. Keep the copy readable by earlier windows. */
+export function coreBriefing(key: string, state: RunBriefing, id?: string) {
+  const given = state.message != null;
+  const went: Went = {
+    from: state.from, context: state.context, id,
+    briefing: given ? null : state.briefing,
+    spoken: given || state.spoken,
+    ...(given ? { given: state.briefing } : {}),
+    ...(state.spoken ? { heard: true } : {}),
+    ...(state.lost ? { lost: true } : {}),
+    ...(state.alone ? { alone: true } : {}),
+  };
+  going.runs[key] = went;
+  hold(went);
 }
 
 /** The briefing to send ahead of the run's first message that is not a

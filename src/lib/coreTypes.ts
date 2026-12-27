@@ -619,6 +619,18 @@ export interface Spawned {
   sessionId: string | null;
 }
 
+/** The briefing a core keeps with a conversation. A message id marks
+    the one that carried it, even after the run has stopped. */
+export interface RunBriefing {
+  from: string;
+  context: number | null;
+  briefing: string;
+  spoken: boolean;
+  lost?: boolean;
+  alone?: boolean;
+  message?: string | null;
+}
+
 /** An integrated session: the agent run as a process the core talks to in
     messages, with no terminal. Started like a pty session, except that the
     window draws the conversation from `onIntegratedEvent`.
@@ -628,6 +640,7 @@ export interface Spawned {
     the events of an id it does not know yet and plays them once it does.
     A message's id is the caller's own, chosen before it sends. */
 export interface IntegratedStartOptions {
+  briefing?: RunBriefing;
   policy?: { selected: Policy | null; parentStanding: number | null };
   /** What another computer's window needs to show it. */
   about?: About;
@@ -748,6 +761,7 @@ export interface Joining {
     agent that makes its own ids has none yet: `ready` carries the agent's
     id either way, and that is the one resuming takes. */
 export interface IntegratedStarted {
+  briefing?: RunBriefing;
   id: string;
   sessionId: string | null;
   /** The context the agent was given to compact at, null for none, where
@@ -1421,7 +1435,7 @@ export type IntegratedEventBody =
       conversation; `files` are those put back as they were before it, none
       where only the conversation went back. Told on the session that goes
       on, after its `ready` where it was started again. */
-  | { type: "rewound"; message: string; conversation: boolean; files: string[]; by?: By };
+  | { type: "rewound"; message: string; briefingReturned?: string; conversation: boolean; files: string[]; by?: By };
 
 /** A computer connected to a machine's daemon: the id its app keeps and
     the computer's name. */
@@ -1506,6 +1520,7 @@ export interface CurrentPlan {
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
 export interface IntegratedSnapshot {
+  briefing?: RunBriefing;
   instance?: string | null;
   /** The run shown, when supplied by the phone. */
   run?: string;
