@@ -21,12 +21,14 @@ for (const look of ["modern", "terminal"] as const) for (const scheme of ["dark"
   test(`an idle open child folds under Done in ${look} ${scheme}`, async ({ page }) => {
     await page.clock.install({ time: NOW });
     const list = fixture();
+    Object.assign(list.sessions[2], { running: null, terminal: true, live: true });
     Object.assign(list.sessions[1], { running: false, lastTurn: NOW - 12 * 86_400_000 });
     await installFakePhone(page, { sessions: list, appearance: { look: { look, appearance: scheme, palette: "indigo" }, themes: [] } });
     await page.goto("/");
     const fold = page.locator('[data-testid="session-branch"][data-token="parent"]').getByTestId("sub-sessions-fold").first();
-    await expect(fold).toHaveText("7 done");
+    await expect(fold).toHaveText("1 open, 6 done");
     await fold.click();
+    await expect(page.locator('[data-testid="session-row"][data-token="kid-1"]')).toBeVisible();
     const child = page.locator('[data-testid="session-row"][data-token="kid-0"]');
     await expect(child).toBeHidden();
     await page.getByTestId("done-fold").click();

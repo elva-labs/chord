@@ -676,6 +676,8 @@ Sessions started by another session fold beneath it. The starter's row
 counts each child once. A question or an unread result counts as
 **needs you**. Of the rest, only a child at work counts as **running**.
 An open child at rest counts as **done** and has a grey dot.
+A live terminal whose computer cannot report whether it is working
+counts as **open** and stays above **Done**.
 Opening the count shows current children first. A child with a descendant
 at work or needing you stays with them. **Done** opens the
 finished children below them. Children can have folds of their own.
