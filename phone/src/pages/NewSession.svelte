@@ -58,7 +58,7 @@
 
   async function start(trust = false) {
     if (reason || (form.job && blocked)) return;
-    if (form.job?.url && !trust) {
+    if (form.job?.url && !form.retryJob && !trust) {
       trusting = true;
       return;
     }
@@ -72,13 +72,13 @@
 {#snippet field(title: Field, choices: Choice[], empty: string)}
   {const canPick = $derived(choices.length > 1 || (choices.length === 1 && !choices[0].on))}
   <button class="field" data-testid="pick-{title}" disabled={!canPick || form.sending || creation.making} onclick={() => show(title)}>
-    <span>{title}</span><b class:faint={!choices.some(c => c.on)}>{choices.find(c => c.on)?.name ?? empty}</b>
+    <span>{title}</span><b class={{ faint: !choices.some(c => c.on) }}>{choices.find(c => c.on)?.name ?? empty}</b>
     {#if canPick}<Icon name="chev" size={16} />{/if}
   </button>
 {/snippet}
 
 {#if creation.active && creation.editing}
-  <ProjectEditor {form} edit={creation.editing} {machines} reason={blocked} computer={machineName(host)} />
+  <ProjectEditor {form} bind:edit={creation.editing} {machines} reason={blocked} computer={machineName(host)} />
 {:else}
 <main data-testid="new-session">
   <PushedBar title="New session" />

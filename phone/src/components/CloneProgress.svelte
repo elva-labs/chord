@@ -3,7 +3,7 @@
   let { job, away = false, cancel }: { job: Job; away?: boolean; cancel?: () => void } = $props();
 </script>
 
-<button data-testid="clone-progress" class:away class:listed={!!cancel} disabled={away || !cancel} onclick={cancel}>
+<button data-testid="clone-progress" class={{ away, listed: !!cancel }} disabled={away || !cancel} onclick={cancel}>
   Cloning{cancel ? "" : " " + job.name}, {job.percent}%{away ? " when last seen" : ""}
   <span><i style:width={job.percent + "%"}></i></span>
 </button>

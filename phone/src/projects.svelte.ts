@@ -75,6 +75,7 @@ export function repository(address: string): Repository | undefined {
   address = address.trim();
   const short = /^[\w.-]+\/[\w.-]+$/.test(address);
   if (!short && !/^(?:(?:https?|ssh|git):\/\/[^/\s]+\/|[\w.-]+@[\w.-]+:)[^\s]+$/i.test(address)) return;
+  if (/^(?:\.{1,2}|-.*)\//.test(address) || /^ssh:\/\/[^/]*:[^/]*@/i.test(address)) return;
   if (/^https?:\/\/[^/]*@|[?#]/i.test(address)) return;
   const remote = (short ? "github.com/" + address : address.replace(/^\w+:\/\//, "").replace(/^[^/]*@/, "").replace(/:([^0-9])/, "/$1"))
     .replace(/\/$/, "").replace(/\.git$/, "");
@@ -103,7 +104,12 @@ export class Projects {
   }
 
   follow(host: FollowedMachine) {
-    if (host.follows !== "held" || !host.projectJobs) return;
+    if (host.state === "closed") {
+      this.jobs = this.jobs.filter(row => row.machine !== host.device);
+      return;
+    }
+    if (!host.projectJobs) return;
+    if (host.follows !== "held" && this.jobs.some(row => row.machine === host.device)) return;
     const ids = new Set(host.projectJobs.map(job => job.id));
     this.jobs = this.jobs.filter(row => row.machine !== host.device || ids.has(row.job.id));
     for (const job of host.projectJobs) this.remember(host.device, job);
@@ -113,12 +119,18 @@ export class Projects {
     const edit = this.editing;
     if (!edit || this.making) return;
     const { name, path } = edit;
-    const id = crypto.randomUUID();
+    const previous = edit.pending;
+    const id = previous?.id ?? crypto.randomUUID();
     edit.pending ??= url ? { op: "clone", name, path, id, url } : { op: "make", name, path, id };
     this.making = true;
     const scoped = accountPhone(phone);
     try {
-      await save();
+      try {
+        await save();
+      } catch {
+        edit.pending = previous;
+        throw new Error("Could not save this request on the phone. Nothing was sent. Try again.");
+      }
       const job = await projectCall<Job>(scoped, machine, $state.snapshot(edit.pending));
       this.remember(machine, job, label);
       this.editing = undefined;

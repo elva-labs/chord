@@ -10,19 +10,21 @@
   import { phone, words, type FollowedMachine } from "../phone";
   import { projectCall, ProjectError, repository, type Choices, type Creation, type Check, type Target, type Repository } from "../projects.svelte";
 
-  let { form, edit, machines, reason, computer }: {
+  let { form, edit = $bindable(), machines, reason, computer }: {
     form: NewSession; edit: Creation; machines: FollowedMachine[]; reason: string | null; computer: string;
   } = $props();
   const creation = $derived(form.creation);
   let choices = $state<Choices>();
   let others = $state<(Repository & { computer: string })[]>([]);
   let loadError = $state("");
+  let reload = $state(0);
   let refresh = $state(0);
   let places = $state(false);
   let target = $state<Target>();
   let check = $state<Check>();
   let refusal = $state.raw<ProjectError>();
   let error = $state("");
+  let makeError = $state("");
   let accepting = $state(false);
   let diagnostic = $state(false);
   const place = $derived(choices?.places.find(p => p.path === edit.path));
@@ -35,7 +37,7 @@
   const busy = $derived(creation.making || accepting);
   onMount(() => covered(() => creation.active = false));
   $effect(() => {
-    void refresh;
+    void reload;
     if (reason) return;
     let live = true;
     const machine = form.machine;
@@ -45,7 +47,9 @@
     void ask(machine).then(async data => {
       if (!live) return;
       choices = data;
-      if (!edit.path) edit.path = data.places[0]?.path ?? "";
+      if (!edit.path || (!edit.pending && !data.places.some(p => p.path === edit.path))) {
+        edit.path = data.places[0]?.path ?? "";
+      }
       const seen = new Set(data.repositories.map(r => r.remote));
       const lists = await Promise.all(sources.map(async m => {
         const list = await ask(m.device).catch(() => undefined);
@@ -88,6 +92,12 @@
     return () => { live = false; clearTimeout(timer); };
   });
 
+  $effect(() => {
+    void edit.name;
+    void edit.path;
+    makeError = "";
+  });
+
   function select(repo?: Repository) {
     edit.repo = repo;
     edit.name = repo?.name ?? "";
@@ -111,11 +121,12 @@
   async function make() {
     if (reason || busy) return;
     if (existing) return form.use(existing, following.list?.sessions ?? []);
+    makeError = "";
     try {
       const job = await creation.make(phone(), form.machine, saveStart, check?.url, place?.label);
       if (job) form.resume(form.machine, job);
     } catch (e) {
-      error = words(e);
+      makeError = words(e);
     }
   }
 </script>
@@ -155,7 +166,7 @@
             {#if !key && !wrong && !edit.pending}<button onclick={() => select()}>Change</button>{/if}
           </div>
           {#if !reason && !edit.pending && !loadError}
-            <div class="line" class:ok={readable} role="status">
+            <div class={["line", { ok: readable }]} role="status">
               {#if readable}
                 <Icon name="check" size={16} /> {computer} can read it
               {:else if key || refusal}
@@ -198,7 +209,7 @@
             <span>In</span><b>{place?.label ?? "Choose"}</b><Icon name="chev" size={16} />
           </button>
         </div>
-        {#if error}<p class="bad" role="alert">{error}</p>
+        {#if makeError || error}<p class="bad" role="alert">{makeError || error}</p>
         {:else if edit.pending}<p>Check whether the computer received this request.</p>
         {:else if existing}<p>{edit.name} is already a project on {computer}.</p>
         {:else if !reason && !edit.clone && !places}<p>Makes an empty folder on {computer}.</p>{/if}
@@ -210,7 +221,7 @@
       <p role="alert">{loadError}</p>
     {/if}
     {#if loadError && !reason}
-      <button class="go" onclick={() => refresh++}>Try again</button>
+      <button class="go" onclick={() => reload++}>Try again</button>
     {:else if wrong}
       <button class="go" onclick={() => select()}>Back</button>
     {:else if key}

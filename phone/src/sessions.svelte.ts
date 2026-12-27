@@ -28,6 +28,7 @@ import { projectSummary, type ProjectActivity } from "$lib/projectSummary";
 import { sessionForest, type SessionTree as Tree } from "$lib/sessionForest";
 import { splitEarlier } from "$lib/sessionFold";
 import { Display } from "./recovery.svelte";
+import type { Tracked } from "./projects.svelte";
 import type { FollowedMachine, ListedSession, Phone, SessionsList } from "./phone";
 
 export const display = new Display();
@@ -228,7 +229,7 @@ export function dotOf(session: ListedSession, now: number): string {
 }
 
 /** The time a row shows: now while a turn runs, else how long ago. */
-export function timeWords(session: ListedSession, now: number): string {
+export function timeWords(session: Pick<ListedSession, "running" | "lastTurn" | "started">, now: number): string {
   if (session.running === true) return "now";
   const at = session.lastTurn ?? session.started;
   if (at === null) return "";
@@ -336,6 +337,7 @@ export function relayLine(list: SessionsList): { text: string; tryNow: boolean }
 
 /** A project of one machine, as the list draws it. */
 export interface ProjectGroup {
+  jobs?: Tracked[];
   key: string;
   name: string;
   machine: FollowedMachine | undefined;
@@ -367,6 +369,7 @@ export function drawn(
   shown: Pick<typeof view, "group" | "order" | "machine" | "query" | "putAway"> & Partial<Pick<typeof view, "folded" | "searchFolds">>,
   now: number,
   recovery?: Display,
+  jobs: Tracked[] = [],
 ): Drawn {
   const machines = new Map(list.machines.map((machine) => [machine.device, machine]));
   const relay = relayLine(list);
@@ -421,6 +424,25 @@ export function drawn(
     }
     group.activeAt = Math.max(group.activeAt, activeAt(session, now));
     if (!(pinned && needsYou(session))) group.sessions.push(session);
+  }
+  for (const row of jobs) {
+    const { job, at } = row;
+    const machine = machines.get(row.machine);
+    if (!machine || (shown.machine !== null && shown.machine !== row.machine)) continue;
+    if (query && ![job.name, job.text].some(s => s?.toLowerCase().includes(query))) continue;
+    const key = row.machine + "\n" + job.project;
+    const group: ProjectGroup = groups.get(key) ?? {
+      key, name: job.name, machine, sessions: [], trees: [], earlier: [],
+      folded: (query ? shown.searchFolds : shown.folded)?.[projectId(key)] === true,
+      away: away(machine), dim: machine.follows !== "held", activeAt: at,
+    };
+    (group.jobs ??= []).push(row);
+    group.activeAt = Math.max(group.activeAt, at);
+    if (group.away && machine.state === "asleep" && job.state === "cloning") {
+      group.away = { ...group.away, closable: false, text: machineName(machine) +
+        (job.text ? " is asleep. The clone and your message wait there." : " is asleep. The clone waits there.") };
+    }
+    groups.set(key, group);
   }
   // A machine away whose card would stand under none of its projects has
   // it under its own name, while no search narrows the list.
@@ -482,16 +504,16 @@ export function drawn(
   }
   needsTrees.sort((a, b) => byActivity(now)(a.session, b.session));
   const ordered = [...groups.values()]
-    .filter((group) => group.trees.length > 0 || group.earlier.length > 0 || group.away !== null)
+    .filter((group) => group.jobs || group.trees.length > 0 || group.earlier.length > 0 || group.away !== null)
     .sort((a, b) =>
       shown.order === "name"
         ? a.name.localeCompare(b.name) || machineName(a.machine).localeCompare(machineName(b.machine))
         : b.activeAt - a.activeAt || a.key.localeCompare(b.key),
     );
   // Prefer a project with rows over one left empty by pinning.
-  const populated = new Set(ordered.filter(g => g.trees.length || g.earlier.length).map(g => g.machine?.device));
+  const populated = new Set(ordered.filter(g => g.jobs || g.trees.length || g.earlier.length).map(g => g.machine?.device));
   const inUse = (group: ProjectGroup) => {
-    if (query !== "" || wanting.has(group.key)) return true;
+    if (group.jobs || query !== "" || wanting.has(group.key)) return true;
     const inactive = inactiveThere.get(group.key);
     if (inactive !== undefined) return !inactive;
     return busy.has(group.key) || now - group.activeAt <= INACTIVE_AFTER;
@@ -502,7 +524,7 @@ export function drawn(
   for (const group of ordered) {
     if (!group.away) continue;
     const device = group.away.device;
-    const empty = !group.trees.length && !group.earlier.length;
+    const empty = !group.jobs && !group.trees.length && !group.earlier.length;
     if (empty) group.folded = false;
     if (reported.has(device) || (empty && populated.has(device))) {
       group.away = null;
@@ -517,7 +539,7 @@ export function drawn(
       reported.add(device);
     }
   }
-  const filled = ordered.filter(group => group.trees.length || group.earlier.length || group.away);
+  const filled = ordered.filter(group => group.jobs || group.trees.length || group.earlier.length || group.away);
   const aboveInactive = (group: ProjectGroup) => activeFirst.has(group) || inUse(group);
   return {
     needs,

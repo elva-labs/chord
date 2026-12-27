@@ -24,7 +24,9 @@ greeting lacks `phoneStart` needs an update.
 used first, including projects with no sessions. A server without a
 window also offers projects named by the sessions it holds or has
 saved, even after a restart with no desktop connected. The folder
-must still exist. Chats stay off the list.
+must still exist. Chats stay off the list. Below the projects you can
+[make an empty folder or clone a repository](#making-projects-from-a-phone).
+These choices are available even on a computer with no projects.
 
 **Agent** offers installed conversation agents for that project. The
 computer leaves out agents it knows are signed out. When it cannot check
@@ -49,7 +51,7 @@ Changing the message or a choice starts a separate session.
 The phone asks for choices with `phone_projects`. It sends `phone_start`
 over the live connection with a fresh id, project, agent and text.
 The computer checks the paired device, listed project, agent, sign-in and
-folder trust. Settle a trust question or a known missing sign-in on
+folder trust. For an existing folder, settle trust and sign-in on
 the computer first. The computer supplies the account, model, permission
 mode, effort and compaction setting. A desktop window shares the last
 Codex profile picked for the project. The computer uses it when the
@@ -78,7 +80,8 @@ shows its own sessions and an unpaired phone shows the pairing screen.
 
 The demo runs offline on Android and iPhone. **Sample computer** has five
 sessions across two projects. Tap **+** to start another with a prepared
-reply. Open the two backgrounds in **Add a dark theme**, swipe between
+reply. Under **Project** you can also make a sample folder or simulate
+a clone. The demo contacts no Git server. Open the two backgrounds in **Add a dark theme**, swipe between
 them and close the viewer to answer the question. You can also
 allow or refuse the request in **Update the packages**, or stop the work
 in **Make the start page faster**. Replies are prepared. No agent reads
@@ -185,6 +188,14 @@ There is no appearance timer in the page. The painted look stays in memory
 through a lock. Signing out, removal or a different account clears it.
 
 ## Privacy
+
+A paired phone can [make projects](#making-projects-from-a-phone) on a
+computer with **Use this machine from my others** on. It receives project
+repository addresses and the names of the folders where it can make a
+project. The computer uses its own Git access. The phone cannot browse
+the disk, open arbitrary folders, send a login or make or read SSH keys.
+The computer keeps the first message you send while a clone is running.
+The phone keeps project drafts with its other sealed drafts.
 
 Android WebView and iPhone WKWebView run a presented page’s inline
 scripts in a sandboxed frame with an opaque origin. The page can see
@@ -1856,6 +1867,37 @@ show as the largest of the ordinary ones. The page names Face ID, Touch ID, the
 passcode and Settings where the Android app names Android's own.
 
 ## Making projects from a phone
+
+In **New session**, choose the computer under **On**, then tap **Project**.
+On an older computer you can still choose an existing project. Update
+Chord there to make or clone one.
+
+**New project** makes an empty folder. Enter a name and tap **In** to
+change where it goes. The computer offers the folders that hold its
+projects and its home folder. The most recent project’s parent comes
+first. When a project already has that name there, you can use it.
+
+**Clone a repository** lists repositories on other connected computers
+that this one lacks. You can also type a GitHub owner and repository
+separated by a slash, or paste a Git address. Tap the repository to
+check access. For a server the computer has never met over SSH, verify
+its fingerprint before trusting its key. The computer remembers it
+for Git and SSH. A changed or wrong key cannot be accepted here.
+
+Choose the name and place and tap **Clone**. You can write the first
+message while the clone runs. Starting in a clone asks whether you
+trust the folder for the selected agent. Creating an empty folder
+counts as trusting it. The computer starts the agent when the clone
+finishes, even with the phone disconnected.
+
+In the sessions list, tap the percentage to cancel. A sleeping computer
+shows its last known progress. A stopped clone keeps the message.
+**Try again** starts a fresh clone and asks for trust again when you
+start. Cancelling or removing the clone returns the message to New
+session. Back leaves a name or address available when you choose the
+same action again.
+
+### Project calls
 
 The hello capability is `phoneMakeProjects`. The phone list exposes it
 as `machine.phoneMakeProjects` and includes `machine.projectJobs` (an

@@ -48,6 +48,8 @@ export const GOOD_CODE = "HX4F9KQ2";
 
 /** What a spec sets of the fake phone before the page loads. */
 export interface FakePhone {
+  projectReplies?: Record<string, unknown[]>;
+  noProjects?: boolean;
   /** A start whose first answer is lost. */
   lostStart?: string;
   histories?: Record<string, ReadHistory>;
@@ -206,7 +208,41 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     let accepted: unknown;
     const admitted = new Set<string>();
     const answer = async (device: string, of: string, method: string, params: Record<string, unknown>, listed = false): Promise<unknown> => {
-      if (method === "phone_projects") return ["shop", "empty"].map(name => ({
+      if (method === "phone_project") {
+        const replies = options.projectReplies?.[String(params.op)];
+        const reply = replies?.shift();
+        if (reply === "hold") {
+          await new Promise<void>(resolve => starts.push(resolve));
+          return replies?.shift();
+        }
+        if (reply) return reply;
+        if (params.op === "trustKey") return { state: "trusted" };
+        if (params.op === "target") return { state: "free" };
+        if (params.op === "choices") return {
+          places: [{ path: "/dev", label: "~/dev", count: 1, home: false }, { path: "/work", label: "~/work", count: 2, home: false },
+            { path: "/home", label: "~", count: 0, home: true }],
+          repositories: device === sessions.machines[0].device ? [] : [
+            { name: "recipes", remote: "github.com/team/recipes", address: "team/recipes" },
+            { name: "invoices", remote: "git.harbor.example/team/invoices", address: "git@git.harbor.example:team/invoices" },
+          ], jobs: [],
+        };
+        if (params.op === "check") return { state: "readable", url: params.address };
+        const host = sessions.machines.find(m => m.device === device)!;
+        const before = host.projectJobs?.find(j => j.id === params.id);
+        const job = before ? { ...before } : {
+          id: String(params.id), path: String(params.path), project: params.path + "/" + params.name,
+          name: String(params.name), url: params.url ? String(params.url) : null,
+          state: params.url ? "cloning" as const : "ready" as const, percent: 64,
+          agent: null, text: null, kind: null, token: null, signedOut: false, agents: [{ value: "claude-code", name: "Claude Code" }],
+        };
+        if (params.op === "cancel") Object.assign(job, { state: "cancelled" });
+        if (params.op === "start") Object.assign(job, { text: params.text, agent: params.agent });
+        host.projectJobs = (host.projectJobs ?? []).filter(j => j.id !== job.id);
+        if (params.op !== "remove") host.projectJobs.push(job);
+        for (const listener of sessionListeners) listener(structuredClone(sessions));
+        return params.op === "remove" ? { state: "removed" } : job;
+      }
+      if (method === "phone_projects") return (options.noProjects ? [] : ["shop", "empty"]).map(name => ({
         name, value: "/" + name, agents: [{ value: "codex", name: "Codex" }, { value: "claude-code", name: "Claude Code" }],
       }));
       if (method === "phone_start" && options.lostStart) {

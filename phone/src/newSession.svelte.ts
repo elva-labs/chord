@@ -21,10 +21,18 @@ interface Attempt {
   text: string;
   id: string;
   at: number;
+  job?: Job;
 }
 
-export interface SavedStart { text: string; machine?: string; project?: string; agent?: string; attempt?: Attempt;
-  editing?: Creation; active?: boolean; jobs?: Tracked[];
+export interface SavedStart {
+  text: string;
+  machine?: string;
+  project?: string;
+  agent?: string;
+  attempt?: Attempt;
+  editing?: Creation;
+  active?: boolean;
+  jobs?: Tracked[];
 }
 
 export class NewSession {
@@ -43,20 +51,25 @@ export class NewSession {
     return [...jobs.map(job => ({ value: job.project, name: job.name, agents: job.agents, signedOut: job.signedOut })),
       ...this.projects.filter(p => !jobs.some(job => job.project === p.value))];
   });
-  job = $derived(this.creation.jobs.find(row => row.machine === this.machine && row.job.project === this.project &&
+  #attempt = $state.raw<Attempt>();
+  retryJob = $derived(this.#attempt?.machine === this.machine && this.#attempt.project === this.project &&
+    this.#attempt.agent === this.agent && this.#attempt.text === this.text ? this.#attempt.job : undefined);
+  job = $derived(this.retryJob ?? this.creation.jobs.find(row => row.machine === this.machine && row.job.project === this.project &&
     (row.job.state === "ready" || row.job.state === "cloning") && !row.job.text)?.job);
   selected = $derived(this.available.find(p => p.value === this.project));
   agents = $derived(this.selected?.agents ?? []);
   chosen = $derived(this.agents.find(a => a.value === this.agent));
-  canStart = $derived(!this.loading && !this.sending && !!this.chosen && !!this.text.trim());
+  canStart = $derived(!this.loading && !this.sending && (!!this.chosen || !!this.retryJob) && !!this.text.trim());
   #load = 0;
-  #attempt = $state.raw<Attempt>();
   uncertain = $derived(!!this.#attempt && !this.sending);
 
   saved(): SavedStart | undefined {
     const { editing, active, jobs } = this.creation;
-    return this.text || this.#attempt || editing || jobs.length ? {
-      editing: $state.snapshot(editing), active, jobs, text: this.text, machine: this.machine, project: this.project, agent: this.agent, attempt: this.#attempt } : undefined;
+    if (!this.text && !this.#attempt && !editing && !jobs.length) return;
+    return {
+      editing: $state.snapshot(editing), active, jobs, text: this.text,
+      machine: this.machine, project: this.project, agent: this.agent, attempt: this.#attempt,
+    };
   }
 
   restore(saved?: SavedStart) {
@@ -131,6 +144,7 @@ export class NewSession {
 
   resume(machine: string, job: Job) {
     this.pickMachine(machine);
+    this.error = "";
     this.pick(job.project, []);
     if (job.agent && this.agents.some(a => a.value === job.agent)) this.agent = job.agent;
     this.creation.active = false;
@@ -140,6 +154,7 @@ export class NewSession {
     if (!this.canStart) return;
     const { machine, project, agent, text } = this;
     const job = this.job;
+    if (job?.url && !trust && !this.retryJob) return;
     const retry = this.#attempt;
     const same = retry && retry.machine === machine && retry.project === project && retry.agent === agent && retry.text === text;
     const now = Date.now();
@@ -148,7 +163,7 @@ export class NewSession {
       return;
     }
     const scoped = accountPhone(phone);
-    this.#attempt = same ? retry : { machine, project, agent, text, id: job?.id ?? crypto.randomUUID(), at: now };
+    this.#attempt = same ? retry : { machine, project, agent, text, job, id: job?.id ?? crypto.randomUUID(), at: now };
     const { id } = this.#attempt;
     this.sending = true;
     this.error = "";
@@ -162,7 +177,7 @@ export class NewSession {
       }
       let token: string | null;
       if (job) {
-        const result = await projectCall<Job>(scoped, machine, { op: "start", id: job.id, agent, text, trust });
+        const result = await projectCall<Job>(scoped, machine, { op: "start", id: job.id, agent, text, trust: !!job.url });
         this.creation.remember(machine, result);
         token = result.token;
       } else {

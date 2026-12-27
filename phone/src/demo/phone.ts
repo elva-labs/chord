@@ -1,4 +1,5 @@
 import type { IntegratedEventBody as Event, IntegratedImage, PermissionChoice } from "../core";
+import type { Job } from "../projects.svelte";
 import type { ConversationItem, ConversationMethod, Phone, SessionsList } from "../phone";
 import { backgrounds, end, finish, firstReply, machine, nextReply, outcome, sample, session as fresh, text, tool } from "./sample";
 
@@ -16,20 +17,90 @@ export function demoPhone(): Phone & { dispose(): void } {
   let items: ConversationItem[] = [];
   let closed = false;
 
+  const projects = new Set(["recipes", "website"]);
+  const agents = [{ value: "claude-code", name: "Claude Code" }];
+  const jobs = new Map<string, Job>();
+  const timers = new Map<string, ReturnType<typeof setInterval>>();
+
+  function publish() {
+    lists.forEach(hear => hear(list()));
+  }
+
+  function advance(job: Job) {
+    if (job.state === "cloning") {
+      job.percent = Math.min(100, job.percent + 5);
+      if (job.percent < 100) return publish();
+      clearInterval(timers.get(job.id));
+      timers.delete(job.id);
+      job.state = "ready";
+    }
+    projects.add(job.name);
+    if (job.text) {
+      job.state = "started";
+      job.token = job.id;
+      call("", "phone_start", { id: job.id, agent: job.agent, project: job.name, text: job.text });
+    }
+    publish();
+  }
+
+  function project(params: Record<string, unknown>) {
+    const { op, url, address, text } = params;
+    const id = String(params.id);
+    const name = String(params.name);
+    const path = String(params.path);
+    if (op === "choices") return {
+      places: [{ label: "~/dev", path: "~/dev", count: projects.size, home: false }, { label: "~", path: "~", count: 0, home: true }],
+      repositories: [], jobs: [...jobs.values()],
+    };
+    if (op === "check") return { state: "readable", url: address };
+    if (op === "target") {
+      if (/[/\\]/.test(name) || name === "." || name === "..") return { state: "error", kind: "invalidName" };
+      return projects.has(name) ? { state: "project", project: { name, value: name, agents } } : { state: "free" };
+    }
+    let job = jobs.get(id);
+    if (!job && (op === "clone" || op === "make")) {
+      job = { id, name, project: name, path, url: url ? String(url) : null, agents, signedOut: false, state: url ? "cloning" : "ready",
+        agent: null, text: null, percent: 0, token: null, kind: null };
+      jobs.set(id, job);
+      const created = job;
+      if (url) timers.set(id, setInterval(() => advance(created), 750));
+      else projects.add(name);
+    }
+    if (!job) return { state: "error", kind: "unknownJob" };
+    if (op === "cancel") {
+      clearInterval(timers.get(id));
+      timers.delete(id);
+      job.state = "cancelled";
+    }
+    if (op === "remove") {
+      jobs.delete(id);
+      publish();
+      return { state: "removed" };
+    }
+    if (op === "start") {
+      if (job.url && !params.trust) return { state: "error", kind: "trustRequired" };
+      job.agent = String(params.agent);
+      job.text = String(text);
+      if (job.state === "ready") advance(job);
+    }
+    publish();
+    return { ...job };
+  }
+
   function list(): SessionsList {
     return {
       inAccount: true, relay: { state: "connected" },
-      machines: [{ phonePresentations: true, phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
+      machines: [{ phoneMakeProjects: true, projectJobs: [...jobs.values()].filter(j => j.state !== "started").map(j => ({ ...j })),
+        phonePresentations: true, phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
         lastSeen: Math.floor(Date.now() / 1000), follows: "held" }],
       sessions: sessions.map(({ row }) => ({ ...row })),
     };
   }
 
   function call(token: string, method: ConversationMethod | "sessions_held_unread", params: Record<string, unknown> = {}) {
+    if (method === "phone_project") return project(params);
     if (method === "phone_projects") {
-      return ["recipes", "website"].map(value => ({
-        value, name: value, agents: [{ value: "claude-code", name: "Claude Code" }],
-      }));
+      return [...projects].map(value => ({ value, name: value, agents }));
     }
     if (method === "phone_start") {
       const id = String(params.id);
@@ -160,6 +231,7 @@ export function demoPhone(): Phone & { dispose(): void } {
   return {
     dispose() {
       closed = true;
+      timers.forEach(timer => clearInterval(timer));
       pending.forEach(({ timer }) => clearTimeout(timer));
       pending.clear();
       listeners.clear();
