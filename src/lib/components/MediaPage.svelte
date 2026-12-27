@@ -74,7 +74,7 @@
     why: string;
   }
 
-  let frame = $state<HTMLIFrameElement>();
+  let frame = $state<HTMLIFrameElement | null>(null);
   /** The page's height as it last reported it. */
   let reported = $state<number | null>(null);
   /** The tallest frame the pane shows whole. */
@@ -82,7 +82,7 @@
   let height = $derived(frameHeight(reported, room));
 
   $effect(() => {
-    if (frame !== undefined) return watchRoom(frame, (tall) => (room = tall));
+    if (frame !== null) return watchRoom(frame, (tall) => (room = tall));
   });
 
   /** One drawing of the page: its HTML and the base address the app gave
@@ -266,7 +266,10 @@
 
   /** The page's own window, inside the frame that holds it. */
   function inner(): Window | null {
-    return frame?.contentWindow?.frames[0] ?? null;
+    // While the outer frame loads, index 0 is an absent cross-origin
+    // property, which WebKit refuses to read.
+    const outerWindow = frame?.contentWindow;
+    return outerWindow && outerWindow.length > 0 ? outerWindow.frames[0] : null;
   }
 
   function reasonOf(error: unknown): string {
