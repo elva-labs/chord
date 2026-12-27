@@ -60,7 +60,28 @@ pub struct FileContent {
 }
 
 pub(crate) fn open(path: &Path) -> Result<Repository, String> {
-    Repository::discover(path).map_err(|e| format!("not a git repository: {}", e.message()))
+    let failed = |e: git2::Error| format!("not a git repository: {}", e.message());
+    let repo = Repository::discover(path).map_err(failed)?;
+    // Comparisons parse SHA-1 object names and read file-backed reflogs.
+    if repo.object_format() != git2::ObjectFormat::Sha1 {
+        return Err(
+            "not a git repository: unsupported extension name extensions.objectformat".into(),
+        );
+    }
+    match repo
+        .config()
+        .and_then(|config| config.open_level(git2::ConfigLevel::Local))
+        .and_then(|local| local.get_string("extensions.refstorage"))
+    {
+        Ok(storage) if storage.eq_ignore_ascii_case("reftable") => {
+            return Err(
+                "not a git repository: unsupported extension name extensions.refstorage".into(),
+            );
+        }
+        Err(error) if error.code() != git2::ErrorCode::NotFound => return Err(failed(error)),
+        _ => {}
+    }
+    Ok(repo)
 }
 
 /// Letters chosen to match `git status --short`, and the order of the checks
@@ -4378,6 +4399,36 @@ pub(crate) mod tests {
         let inside = status(Path::new(&tree)).unwrap();
         assert_eq!(inside.len(), 1);
         assert_eq!(inside[0].path, "b.txt");
+    }
+
+    #[test]
+    fn status_refuses_formats_that_comparisons_cannot_read() {
+        for (objects, refs, extension) in [
+            (
+                git2::ObjectFormat::Sha256,
+                git2::RefFormat::Files,
+                "objectformat",
+            ),
+            (
+                git2::ObjectFormat::Sha1,
+                git2::RefFormat::Reftable,
+                "refstorage",
+            ),
+        ] {
+            let dir = Scratch::new("unsupported-format");
+            let mut options = git2::RepositoryInitOptions::new();
+            options
+                .external_template(false)
+                .object_format(objects)
+                .ref_format(refs);
+            Repository::init_opts(&*dir, &options).unwrap();
+            let nested = dir.join("nested");
+            std::fs::create_dir(&nested).unwrap();
+            assert_eq!(
+                status(&nested).unwrap_err(),
+                format!("not a git repository: unsupported extension name extensions.{extension}")
+            );
+        }
     }
 
     #[test]
