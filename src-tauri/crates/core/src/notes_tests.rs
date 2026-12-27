@@ -561,3 +561,64 @@ fn moving_again_merges_both_histories_and_remaps_replacements() {
         assert_eq!(store.open_items(owner).unwrap().len(), 2);
     }
 }
+
+#[test]
+fn successive_briefs_survive_clock_skew_without_conflict_notes() {
+    let home = Scratch::new("brief-clock");
+    let store = Notes::open(home.path()).unwrap();
+    for at in [40, 100] {
+        let a = format!("source-{at}");
+        let b = format!("destination-{at}");
+        store.set_brief(&a, "first", 100).unwrap();
+        store.take_in(&b, &store.snapshot(&a).unwrap()).unwrap();
+        store.set_brief(&b, "next", at).unwrap();
+        store.set_brief(&b, "last", at).unwrap();
+        store.take_in(&a, &store.snapshot(&b).unwrap()).unwrap();
+        assert_eq!(
+            store.brief(&a).unwrap().unwrap(),
+            Brief {
+                text: "last".into(),
+                at: 102
+            }
+        );
+        assert!(store.all(&a).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn separately_written_briefs_keep_the_loser_once_across_moves() {
+    let home = Scratch::new("brief-fork");
+    let store = Notes::open(home.path()).unwrap();
+    let send = |a, b| store.take_in(b, &store.snapshot(a).unwrap()).unwrap();
+    store.set_brief("a", "common", 1).unwrap();
+    send("a", "b");
+    store.set_brief("a", "earlier", 2).unwrap();
+    store.set_brief("b", "later", 3).unwrap();
+    let old = store.snapshot("a").unwrap();
+    send("b", "a");
+    send("a", "b");
+    store.take_in("b", &old).unwrap();
+    send("b", "a");
+    for id in ["a", "b"] {
+        assert_eq!(store.brief(id).unwrap().unwrap().text, "later");
+        let all = store.all(id).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].body, "earlier");
+    }
+}
+
+#[test]
+fn older_imports_do_not_hide_recent_notes_or_reorder_open_items() {
+    let home = Scratch::new("notes-order");
+    let store = Notes::open(home.path()).unwrap();
+    store.add("a", &note("Latest", "Latest"), 500).unwrap();
+    store.change_items("a", &["later"], &[], 500).unwrap();
+    store.change_items("b", &["first"], &[], 1).unwrap();
+    for at in 1..=31 {
+        store.add("b", &note("Old", "Earlier"), at).unwrap();
+    }
+    store.take_in("a", &store.snapshot("b").unwrap()).unwrap();
+    let list = store.listed("a").unwrap();
+    assert_eq!(list.notes[0].title, "Latest");
+    assert_eq!(list.items[0].text, "first");
+}

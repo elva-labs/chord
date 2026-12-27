@@ -10,6 +10,7 @@
 //! session's token, written by the tool server the agent starts and read
 //! by the window. Nothing of them is in the project.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -98,6 +99,15 @@ pub struct Brief {
     pub at: i64,
 }
 
+impl Brief {
+    fn version(&self) -> String {
+        use sha2::{Digest, Sha256};
+        use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
+        let digest = STANDARD_NO_PAD.encode(Sha256::digest(self.text.as_bytes()));
+        format!("{}:{digest}", self.at)
+    }
+}
+
 /// One item: what is owed, and to whom or what it waits on, in a line.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Item {
@@ -122,6 +132,8 @@ pub struct Listed {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub history: BTreeSet<String>,
     pub brief: Option<Brief>,
     pub notes: Vec<Note>,
     pub items: Vec<Item>,
@@ -233,6 +245,74 @@ impl Notes {
             return Err("The brief is empty.".to_string());
         }
         too_long("brief", text, BRIEF_MOST)?;
+        self.at_once(|store| {
+            let at = if let Some(old) = store.brief(owner)? {
+                store.remember(owner, &old.version())?;
+                at.max(old.at.saturating_add(1))
+            } else {
+                at
+            };
+            store.write_brief(owner, text, at)
+        })
+    }
+
+    fn remember(&self, owner: &str, version: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO brief_history (owner, version) VALUES (?1, ?2)",
+                params![owner, version],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    fn history(&self, owner: &str) -> Result<BTreeSet<String>, String> {
+        let mut query = self
+            .conn
+            .prepare("SELECT version FROM brief_history WHERE owner = ?1")
+            .map_err(failed)?;
+        let rows = query.query_map([owner], |row| row.get(0)).map_err(failed)?;
+        rows.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    /// The two histories distinguish an ordinary successor from independent edits.
+    fn merge_brief(&self, owner: &str, snapshot: &Snapshot) -> Result<(), String> {
+        let Some(incoming) = &snapshot.brief else {
+            return Ok(());
+        };
+        let history = self.history(owner)?;
+        for version in snapshot.history.difference(&history) {
+            self.remember(owner, version)?;
+        }
+        let Some(local) = self.brief(owner)? else {
+            return self.write_brief(owner, &incoming.text, incoming.at);
+        };
+        if local == *incoming || history.contains(&incoming.version()) {
+            return Ok(());
+        }
+        let concurrent = !snapshot.history.contains(&local.version());
+        let newer = (incoming.at, &incoming.text) > (local.at, &local.text);
+        let other = if newer { &local } else { incoming };
+        if concurrent && incoming.text != local.text {
+            self.add(
+                owner,
+                &NewNote {
+                    title: "Another session brief",
+                    summary: "Both machines edited the brief before the move.",
+                    body: &other.text,
+                    replaces: None,
+                },
+                other.at,
+            )?;
+        }
+        self.remember(owner, &other.version())?;
+        if newer {
+            self.write_brief(owner, &incoming.text, incoming.at)?;
+        }
+        Ok(())
+    }
+
+    fn write_brief(&self, owner: &str, text: &str, at: i64) -> Result<(), String> {
         self.conn
             .execute(
                 "INSERT INTO briefs (owner, text, at) VALUES (?1, ?2, ?3)
@@ -340,7 +420,7 @@ impl Notes {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT {NOTE_COLUMNS} FROM notes WHERE owner = ?1 ORDER BY id DESC"
+                "SELECT {NOTE_COLUMNS} FROM notes WHERE owner = ?1 ORDER BY at DESC, id DESC"
             ))
             .map_err(failed)?;
         let rows = statement
@@ -376,9 +456,9 @@ impl Notes {
             .skip(NEWEST)
             .filter(|note| note.reads > 0)
             .collect();
-        rest.sort_by(|a, b| b.reads.cmp(&a.reads).then(b.id.cmp(&a.id)));
+        rest.sort_by(|a, b| (b.reads, b.at, b.id).cmp(&(a.reads, a.at, a.id)));
         chosen.extend(rest.into_iter().take(LISTED - NEWEST).cloned());
-        chosen.sort_by_key(|note| std::cmp::Reverse(note.id));
+        chosen.sort_by_key(|note| std::cmp::Reverse((note.at, note.id)));
         let more = standing.len() - chosen.len();
         Ok(Listed {
             items: self.open_items(owner)?,
@@ -392,6 +472,7 @@ impl Notes {
     pub fn snapshot(&self, owner: &str) -> Result<Snapshot, String> {
         self.at_once(|store| {
             Ok(Snapshot {
+                history: store.history(owner)?,
                 brief: store.brief(owner)?,
                 notes: store.all(owner)?,
                 items: store.items(owner)?,
@@ -403,14 +484,13 @@ impl Notes {
     /// oldest first, so replacements can refer to their local predecessors.
     pub fn take_in(&self, owner: &str, list: &Snapshot) -> Result<(), String> {
         self.at_once(|store| {
-            if let Some(brief) = &list.brief {
-                if store.brief(owner)?.is_none_or(|here| here.at < brief.at) {
-                    store.set_brief(owner, &brief.text, brief.at)?;
-                }
-            }
+            store.merge_brief(owner, list)?;
             let mut ids = std::collections::HashMap::new();
             let mut kept = store.all(owner)?;
-            for note in list.notes.iter().rev() {
+            // Replacement order follows creation numbers even across clock changes.
+            let mut ordered: Vec<_> = list.notes.iter().collect();
+            ordered.sort_by_key(|note| note.id);
+            for note in ordered {
                 let parent = note.replaces.map(|id| ids.get(&id).copied().ok_or("Missing replaced note.")).transpose()?;
                 let id = if let Some(index) = kept.iter().rposition(|here| {
                     here.at == note.at && here.title == note.title && here.summary == note.summary
@@ -508,7 +588,7 @@ impl Notes {
     pub fn items(&self, owner: &str) -> Result<Vec<Item>, String> {
         let mut statement = self
             .conn
-            .prepare("SELECT id, text, at, closed FROM items WHERE owner = ?1 ORDER BY id")
+            .prepare("SELECT id, text, at, closed FROM items WHERE owner = ?1 ORDER BY at, id")
             .map_err(failed)?;
         let rows = statement
             .query_map(params![owner], |row| {
@@ -634,6 +714,9 @@ impl Notes {
                 .map_err(failed)?;
             self.conn
                 .execute("DELETE FROM notes WHERE owner = ?1", params![owner])
+                .map_err(failed)?;
+            self.conn
+                .execute("DELETE FROM brief_history WHERE owner = ?1", params![owner])
                 .map_err(failed)?;
             self.conn
                 .execute("DELETE FROM briefs WHERE owner = ?1", params![owner])
