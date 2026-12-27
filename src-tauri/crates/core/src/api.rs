@@ -2561,6 +2561,7 @@ impl Core {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(pty_id.clone(), agent.to_string());
+        self.retire_phone_project(project);
         Ok(Spawned { pty_id, session_id })
     }
 
@@ -3738,6 +3739,7 @@ impl Core {
             }),
         )
         .inspect(|started| {
+            self.retire_phone_project(&run.project);
             if let (Some(home), Some(token)) = (self.home(), token) {
                 self.deliver_queue(home, token, &started.id);
             }
