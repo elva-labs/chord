@@ -160,7 +160,7 @@
   {/snippet}
   {#snippet fact()}
     {#if ask.trust}
-      {@const trust = ask.trust}
+      {const trust = $derived(ask.trust)}
       Trust <Plain text={trust.folder} /> in <Plain text={harnessLabel(trust.agent)} />{#if trust.account !== null}{" under "}<Plain text={trust.account} />{/if}?
       {#if trust.foreign !== null}
         Every chat reads these files Chord did not write. <Plain text={trust.foreign.join(", ")} />. This lets only this start through.

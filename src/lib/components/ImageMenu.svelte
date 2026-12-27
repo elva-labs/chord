@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   /**
    * The menu a right-click on an image file in the viewer opens, drawn like
    * the tree's. The arrows walk it, Enter picks, Escape puts it away and
@@ -99,7 +100,7 @@
     onkeydown={keys}
     style:left="{place.left}px"
     style:top="{place.top}px"
-    use:coversBrowser
+    {@attach fromAction(coversBrowser)}
     data-testid="image-menu"
   >
     {#each groups as group, g (g)}
@@ -107,7 +108,7 @@
       {#each group as item (item.id)}
         <button
           role="menuitem"
-          class:on={items[cursor] === item}
+          class={{ on: items[cursor] === item }}
           tabindex="-1"
           onpointerenter={() => (cursor = items.indexOf(item))}
           onclick={() => pick(item)}

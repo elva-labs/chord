@@ -1525,6 +1525,11 @@ export async function installFakeCore(
         window as unknown as { __CHORD_CORE__: unknown }
       ).__CHORD_CORE__ = {
         ...window.__NOOP_CORE__,
+        reviewerStatus: async () => ({
+          supported: true, pending: false, hosted: [], inactive: [], routes: [], choice: { kind: "rules" },
+          automatic: { pin: null, reason: "No model is recommended yet." }, outage: null,
+        }),
+        reviewerServices: async () => [],
         harnesses: async () => {
           const base = integrated().harnesses().map(harness => accountHomes && harness.id === "antigravity" ? { ...harness, dirVar: "HOME" } : harness);
           const rows = (window as unknown as { __manifests?: { id?: string; product?: string; binary?: string; running?: boolean; pending?: boolean; integrated?: boolean; heard?: boolean }[] }).__manifests ?? [];

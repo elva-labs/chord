@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onDestroy, untrack } from "svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
   import AskCard from "$lib/components/AskCard.svelte";
@@ -118,7 +119,7 @@
 
 {#if ask !== null}
   {#key ask}
-    <div class="over" data-card use:coversBrowser use:aboveFoot>
+    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
       <AskCard
         class="floating"
         role="alertdialog"
@@ -138,11 +139,11 @@
               ? "wants to add a harness"
               : "wants to change a harness"}{/snippet}
         {#if ask.harness !== null}
-          {@const shown = ask.harness}
-          {@const changed = Math.max(
+          {const shown = $derived(ask.harness)}
+          {const changed = $derived(Math.max(
             shown.lines.filter((line) => line.kind === "add").length,
             shown.lines.filter((line) => line.kind === "del").length,
-          )}
+          ))}
           <div class="harness" data-testid="settings-ask-harness">
             <div class="head">
               <b><Plain text={shown.checked.product} /></b>
@@ -156,14 +157,14 @@
                   {#if run.was !== null}
                     <code class="was" data-testid="settings-ask-harness-was"
                       ><span class="p" aria-hidden="true">−</span><span class="sr">was </span>{#each pieces(run.was) as piece, at (at)}<span
-                          class:ph={piece.placeholder}>{piece.text}</span
+                          class={{ ph: piece.placeholder }}>{piece.text}</span
                         >{/each}</code
                     >
                   {/if}
                   <code class="now"
                     ><span class="p" aria-hidden="true">{run.was === null ? "$" : "+"}</span>{#if run.was !== null}<span
                         class="sr">now </span
-                      >{/if}{#each pieces(run.now) as piece, at (at)}<span class:ph={piece.placeholder}>{piece.text}</span
+                      >{/if}{#each pieces(run.now) as piece, at (at)}<span class={{ ph: piece.placeholder }}>{piece.text}</span
                       >{/each}</code
                   >
                 </dd>
@@ -181,7 +182,7 @@
               role="region"
               aria-label="The whole file"
               data-testid="settings-ask-harness-text"
-              use:toFirstChange>{#each shown.lines as line, at (at)}<span
+              {@attach fromAction(toFirstChange)}>{#each shown.lines as line, at (at)}<span
                   class="line"
                   data-kind={line.kind}
                   data-line={line.new ?? line.old}
@@ -205,7 +206,7 @@
           <pre class="css" data-testid="settings-ask-css">{ask.css}</pre>
         {/if}
         {#if ask.theme !== null}
-          {@const shown = ask.theme}
+          {const shown = $derived(ask.theme)}
           <div class="previews" data-testid="settings-ask-theme">
             {#each ["light", "dark"] as const as appearance (appearance)}
               <div
@@ -264,7 +265,7 @@
 <!-- The asks and the undo share a place: an ask there hides the undo until
      it is answered. -->
 {#if undo !== null && settingsAsk.asking === null && !floating}
-  <div class="over undo-over" data-card use:coversBrowser use:aboveFoot>
+  <div class="over undo-over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
     <div class="undo" role="status" data-testid="settings-undo">
       <span class="said">
         <Plain text={undo.caller} />

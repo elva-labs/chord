@@ -101,17 +101,17 @@
     </div>
     <div class="s-card" bind:this={list}>
       {#each rows as row (row.key)}
-        {@const item = row.item}
-        {@const error = errorOn(row.key)}
+        {const item = $derived(row.item)}
+        {const error = $derived(errorOn(row.key))}
         {#if row.answered !== null}
-          {@const done = row.answered}
-          {@const used = done.used && done.applied}
-          {@const told = answeredWords(item, done.used, done.applied)}
+          {const done = $derived(row.answered)}
+          {const used = $derived(done.used && done.applied)}
+          {const told = $derived(answeredWords(item, done.used, done.applied))}
           <div class="wrap" data-key={row.key}>
             <div class="s-row done" data-testid="waiting-answered" data-used={used}>
               <span class="s-name">
                 <span class="line"
-                  ><span class="mk" class:used
+                  ><span class={["mk", { used }]}
                     >{#if used}<AccountGlyph name="check" size={13} />{:else}<span class="dash"></span>{/if}</span
                   >{told.line}</span
                 >
@@ -131,8 +131,8 @@
             {#if error !== null}<p class="bad" role="alert" data-testid="waiting-error">{error}</p>{/if}
           </div>
         {:else}
-          {@const opened = open === row.key}
-          <div class="wrap" class:opened data-testid="waiting-row" data-key={row.key} data-kind={item.kind}>
+          {const opened = $derived(open === row.key)}
+          <div class={["wrap", { opened }]} data-testid="waiting-row" data-key={row.key} data-kind={item.kind}>
             <div class="s-row">
               <span class="s-name">
                 <span class="line"
@@ -153,8 +153,8 @@
               </div>
             </div>
             {#if opened}
-              {@const change = shown(item)}
-              {@const answers = answerWords(item)}
+              {const change = $derived(shown(item))}
+              {const answers = $derived(answerWords(item))}
               <div class="change" data-testid="waiting-change">
                 {#if change.lines.length > 0}
                   <div class="diff" data-testid="waiting-diff">
@@ -217,15 +217,15 @@
         {/if}
       {/each}
       {#each kept as row (row.key)}
-        {@const item = row.item}
-        {@const error = errorOn(row.key)}
+        {const item = $derived(row.item)}
+        {const error = $derived(errorOn(row.key))}
         {#if row.answered !== null}
-          {@const removed = row.answered.removed}
+          {const removed = $derived(row.answered.removed)}
           <div class="wrap" data-key={row.key}>
             <div class="s-row done" data-testid="kept-answered" data-removed={removed}>
               <span class="s-name">
                 <span class="line"
-                  ><span class="mk" class:used={!removed}
+                  ><span class={["mk", { used: !removed }]}
                     >{#if removed}<span class="dash"></span>{:else}<AccountGlyph name="check" size={13} />{/if}</span
                   >{keptAnsweredWords(item, removed)}</span
                 >

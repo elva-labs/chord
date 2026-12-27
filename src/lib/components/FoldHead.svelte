@@ -156,11 +156,10 @@
   }
 </script>
 
-<div class="head" class:group bind:this={head}>
+<div class={["head", { group }]} bind:this={head}>
   <button
     id={foldId}
-    class="fold"
-    class:cursor
+    class={["fold", { cursor }]}
     tabindex="-1"
     bind:this={fold}
     onpointerdown={(e) => e.preventDefault()}

@@ -38,8 +38,7 @@
 </script>
 
 <button
-  class="me"
-  class:on
+  class={["me", { on }]}
   aria-current={on ? "page" : undefined}
   {tabindex}
   {onclick}

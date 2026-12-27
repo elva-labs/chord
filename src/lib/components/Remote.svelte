@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount, tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { returnFocus } from "$lib/layout.svelte";
@@ -203,7 +204,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="s-scrim" onclick={closeRemote} use:coversBrowser data-testid="remote-scrim">
+<div class="s-scrim" onclick={closeRemote} {@attach fromAction(coversBrowser)} data-testid="remote-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
@@ -240,7 +241,7 @@
             <button
               role="radio"
               aria-checked={remote.choice === option.id}
-              class:on={remote.choice === option.id}
+              class={{ on: remote.choice === option.id }}
               disabled={remote.busy || updating}
               onclick={() => switchChoice(option.id)}
               data-testid="project-choice-{option.id}">{option.label}</button
@@ -255,18 +256,19 @@
           </p>
           <div class="s-card s-opts" role="listbox" aria-label="Machines" data-testid="relay-machines">
             {#each relay.machines as machine (machine.device)}
-              {@const platform = platformWord(machine.platform)}
+              {const platform = $derived(platformWord(machine.platform))}
               <!-- svelte-ignore a11y_role_has_required_aria_props -->
               <button
-                class="s-opt machine"
-                class:off={!machine.choosable}
+                class={["s-opt machine", { off: !machine.choosable }]}
                 role="option"
                 disabled={!machine.choosable || remote.busy}
                 onclick={() => openMachine(machine.device)}
                 data-testid="relay-machine"
                 data-state={machine.state}
               >
-                <span class="dot" class:on={machine.state !== "asleep" && machine.state !== "offline" && machine.state !== "closed"}></span>
+                <span class={["dot", {
+                  on: machine.state !== "asleep" && machine.state !== "offline" && machine.state !== "closed",
+                }]}></span>
                 <span class="s-opt-name"
                   ><span class="name">{machine.name === null ? "Unnamed machine" : apart(machine.name)}</span>{#if platform !== null}<span class="s-opt-sub"
                       >{platform}</span
@@ -294,7 +296,7 @@
         {/if}
       {:else if remote.step === "browse" && remote.choice !== "open"}
         {#if remote.target !== null && (remote.choice === "clone" ? !clone.supported : !remote.canCreate)}
-          {@const name = machineName(remote.target)}
+          {const name = $derived(machineName(remote.target))}
           <p class="s-say" data-testid="project-update">
             {#if update}
               {update}
@@ -390,7 +392,7 @@
       {/if}
 
       {#if tooOld !== null}
-        {@const name = machineName(tooOld.host)}
+        {const name = $derived(machineName(tooOld.host))}
         <div class="old" data-testid="remote-too-old">
           <p class="error">
             {name} has Chord {tooOld.version}, too old for this app. Run this on {name} to update it, then pick it again:

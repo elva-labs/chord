@@ -328,7 +328,7 @@ it is a home of its own: a conversation under the account runs `agy acp`
 with `HOME` set to it, reads its mode from the settings there, and lists
 its models, reads its limits and its past conversations under it. Its
 commands get the user's home back through a zsh startup folder of Chord's,
-as [accounts](reference/settings.md#harness-accounts) describes with what an
+as [accounts](reference/settings.md#accounts) describes with what an
 account does and does not share. Elsewhere every project runs on the one
 login of the user's own home, whatever account it is on. The user signs in
 by running `agy`, or `HOME=<directory> agy` for an account, in a terminal;
@@ -982,10 +982,14 @@ approval.
 
 #### The reviewer in Auto
 
-Each machine starts with Rules only. You can pin a reviewer or choose
+Command review on the Harnesses tab applies to conversations with added
+harnesses such as OpenCode in Auto. Claude Code and Codex handle their own
+reviews. Antigravity CLI uses its own permission modes.
+
+Each machine starts with Ask me. You can pin a reviewer or choose
 Automatic. Automatic prefers recommended local models. A hosted account
 can receive a command only with your permission for that account.
-[Reviewer settings](reference/settings.md#permission-reviewers) describes
+[Reviewer settings](reference/settings.md#command-review) describes
 the order and what goes to each account. No model is recommended yet,
 so Automatic uses rules alone.
 
@@ -1057,9 +1061,9 @@ for the next command. It never moves to another subscription to get
 past a quota, a hosted timeout or an unexplained hosted failure.
 When Automatic loses its last reviewer, Chord says so once for the
 affected account across sessions on that machine. The notice can
-appear again after recovery. Review settings opens Harnesses on that
-machine. Rules only appears beside Auto while the machine reports an
-outage. Choosing Rules only or waiting for the first recommended model
+appear again after recovery. Review settings opens Command review on the Harnesses tab for that
+machine. Ask me appears beside Auto while the machine reports an
+outage. Choosing Ask me or waiting for the first recommended model
 does not show this label. A dismissed notice stays hidden in the window
 when the conversation is read again. Dismissing it returns focus to the
 composer. When the window restores Auto sessions, it checks the outage

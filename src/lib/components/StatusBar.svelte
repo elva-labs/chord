@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { savedLogin, sessionDir, loginLabel, loginAccounts, loginCount, resolveChoices } from "$lib/logins.svelte";
 
   import { compact } from "$lib/compact.svelte";
@@ -423,9 +424,9 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<footer style:padding-left={compact.on ? "40px" : null} class="status no-select" bind:this={bar} use:fits={STEPS} onkeydown={onBarKey} data-testid="status-bar" data-focus={layout.focus} data-state={doing}>
+<footer style:padding-left={compact.on ? "40px" : null} class="status no-select" bind:this={bar} {@attach fromAction(fits, () => STEPS)} onkeydown={onBarKey} data-testid="status-bar" data-focus={layout.focus} data-state={doing}>
   {#if session !== null}
-    <span class="place" class:away={machine !== null} data-testid="session-place">
+    <span class={["place", { away: machine !== null }]} data-testid="session-place">
       <span class="sr" aria-live="polite" data-testid="state-said">{asked}</span>
       {#if machine !== null}
         <span class="where machine" title="Runs on {machine}, through {through}" data-testid="machine-readout"
@@ -457,8 +458,7 @@
     {/snippet}
     {#if figures.length > 0 || mark !== null}
       <button
-        class="acct"
-        class:open={open === "allowance"}
+        class={["acct", { open: open === "allowance" }]}
         tabindex="0"
         onpointerdown={keep}
         onclick={(e) => toggle("allowance", e)}
@@ -475,10 +475,7 @@
         <span class="lims" data-testid="limits-readout">
           {#each figures as figure (figure.kind + figure.label)}
             <span
-              class="lim"
-              class:top={figure === top}
-              class:warn={figure.tone === "warn"}
-              class:error={figure.tone === "error"}
+              class={["lim", { top: figure === top, warn: figure.tone === "warn", error: figure.tone === "error" }]}
               data-kind={figure.kind}
               data-tone={figure.tone}
               data-testid="limit-figure"
@@ -498,7 +495,7 @@
   {/if}
 
   <span class="grow">
-    <span class="flash" class:on={(flash.text ?? flash.held ?? "") !== ""} role="status" data-testid="flash-readout">{flash.text ?? flash.held ?? ""}</span>
+    <span class={["flash", { on: (flash.text ?? flash.held ?? "") !== "" }]} role="status" data-testid="flash-readout">{flash.text ?? flash.held ?? ""}</span>
   </span>
 
   {#if unreadCount() > 0 && !sessionsDrawnOpen()}
@@ -533,9 +530,7 @@
         <div class="rows">
           {#each figures as figure (figure.kind + figure.label)}
             <div
-              class="row"
-              class:warn={figure.tone === "warn"}
-              class:error={figure.tone === "error"}
+              class={["row", { warn: figure.tone === "warn", error: figure.tone === "error" }]}
               data-kind={figure.kind}
               data-tone={figure.tone}
               data-testid="allowance-row"

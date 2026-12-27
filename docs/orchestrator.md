@@ -321,7 +321,7 @@ login may not be, and when the account is no longer in the settings. On
 another machine the account's folder for the harness must be there, and
 the answer says the account a start gave way to where it was not; what a
 start does there is in [harness
-accounts](reference/settings.md#harness-accounts). An
+accounts](reference/settings.md#accounts). An
 account handed on that keeps no directory for the harness being started runs
 that harness on its own directory, as a blank directory does anywhere. A
 session resumed comes back under the account it ran under. An explicit account

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { harnessTag, installed } from "$lib/harness.svelte";
@@ -93,7 +94,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="s-scrim" onclick={closeResume} use:coversBrowser data-testid="resume-scrim">
+<div class="s-scrim" onclick={closeResume} {@attach fromAction(coversBrowser)} data-testid="resume-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
@@ -125,10 +126,9 @@
       />
       <div class="s-card s-opts list" role="listbox" aria-label="Sessions to resume">
         {#each rows as entry, index (entry.id)}
-          {@const parts = said(entry)}
+          {const parts = $derived(said(entry))}
           <button
-            class="s-opt"
-            class:lit={index === cursor}
+            class={["s-opt", { lit: index === cursor }]}
             role="option"
             aria-selected={index === cursor}
             tabindex="-1"
@@ -137,7 +137,7 @@
             data-testid="resume-row"
           >
             <span class="s-opt-name"
-              ><span class="label" class:unnamed={!hasName(entry)}>{historyLabel(entry)}</span
+              ><span class={["label", { unnamed: !hasName(entry) }]}>{historyLabel(entry)}</span
               >{#if parts.length > 0}<span class="s-opt-sub"
                   >{#each parts as part, at (part.testid)}{#if at > 0}<span aria-hidden="true">{" · "}</span>{/if}<span
                       class="where"

@@ -151,8 +151,7 @@
      panel, the pointer takes both at once. Each divider is reached by the
      keyboard on its own, so this is for the pointer alone. -->
 <div
-  class="junction"
-  class:off={box === null}
+  class={["junction", { off: box === null }]}
   style:left="{box?.left ?? 0}px"
   style:top="{box?.top ?? 0}px"
   style:width="{box?.width ?? 0}px"

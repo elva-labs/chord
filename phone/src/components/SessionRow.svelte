@@ -48,10 +48,7 @@
 <div class="session-item">
 <button
   bind:this={element}
-  class="row"
-  class:held={menu}
-  class:muted={session.terminal}
-  class:dim
+  class={["row", { held: menu, muted: session.terminal, dim }]}
   data-testid="session-row"
   data-token={session.token}
   aria-haspopup="dialog"
@@ -69,19 +66,19 @@
   <span class="txt">
     <span id={`${id}-status`} class="sr-only">{[session.projectName, machine, asks, session.terminal ? "Read on the desktop" : null].filter(Boolean).join(". ")}</span>
     <span class="first">
-      <span class="name" class:strong class:quiet={!session.live && !strong}>{name}</span>
+      <span class={["name", { strong, quiet: !session.live && !strong }]}>{name}</span>
       <time>{timeWords(session, now)}</time>
     </span>
     {#if pinned}
       <span class="second">
         <MachineTag name={session.projectName} />
         {#if machine}<MachineTag name={machine} />{/if}
-        {#if asks}<em class:asks={session.waits !== null}>{asks}</em>{/if}
+        {#if asks}<em class={{ asks: session.waits !== null }}>{asks}</em>{/if}
       </span>
     {:else if session.terminal}
       <span class="second"><MachineTag name="Terminal" /><em>Read on the desktop</em></span>
     {:else if asks}
-      <span class="second"><em class:asks={session.waits !== null}>{asks}</em></span>
+      <span class="second"><em class={{ asks: session.waits !== null }}>{asks}</em></span>
     {/if}
   </span>
 </button>

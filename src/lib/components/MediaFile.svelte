@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { untrack } from "svelte";
   import { blobOf, load, type Loaded } from "$lib/media.svelte";
   import { heldFrom } from "$lib/markdown";
@@ -188,9 +189,10 @@
 {:else if "error" in loaded}
   <p class="empty" data-testid="media-error">{loaded.error}</p>
 {:else if "html" in loaded}
+  {const html = $derived(loaded.html)}
   {#if loaded.held.length > 1}
-    {@const all = loaded.held}
-    {@const from = heldFrom(all)}
+    {const all = $derived(loaded.held)}
+    {const from = $derived(heldFrom(all))}
     <p class="held-all" data-testid="held-all">
       <span class="held-head">Not loaded</span>
       <span class="held-from">{from}</span>
@@ -210,10 +212,10 @@
     bind:this={documentElement}
     tabindex="-1"
     onclick={onDocumentClick}
-    use:fences={loaded.html}
+    {@attach fromAction(fences, () => html)}
     data-testid="media-document"
   >
-    {@html loaded.html}
+    {@html html}
   </div>
 {:else if "page" in loaded}
   <MediaPage html={loaded.page} title={alt} page={loaded.from ?? path} {again} {root} />
@@ -230,7 +232,7 @@
     <embed src={pdf} type="application/pdf" title={alt} />
   {/if}
 {:else}
-  {@const shown = loaded}
+  {const shown = $derived(loaded)}
   <img src={shown.url} {alt} oncontextmenu={(e) => imageMenu(e, shown.url, shown.from ?? path)} data-testid="media-image" />
 {/if}
 

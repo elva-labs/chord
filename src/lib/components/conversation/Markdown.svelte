@@ -164,7 +164,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="md" class:streaming {onclick} bind:this={box} data-testid="markdown">
+<div class={["md", { streaming }]} {onclick} bind:this={box} data-testid="markdown">
   {#each blocks as block, at (at)}
     {@html block}
   {/each}

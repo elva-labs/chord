@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onDestroy, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { aboveFoot } from "$lib/aboveFoot.svelte";
@@ -45,7 +46,7 @@
 
 {#if shown !== null}
   {#key shown.request.id}
-    <div class="over" data-card use:coversBrowser use:aboveFoot>
+    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
       <SecretCard
         ask={shown}
         who={askerName(shown)}

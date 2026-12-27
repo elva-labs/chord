@@ -56,8 +56,7 @@
 
 <span
   bind:this={frame}
-  class:frame={shown === null}
-  class:loaded={shown !== null}
+  class={{ frame: shown === null, loaded: shown !== null }}
   role={shown === null ? "img" : undefined}
   aria-label={shown !== null ? undefined : away ?? (unread === image ? (policy ? failureText : alt === "" ? "Could not be read" : `${alt} could not be read`) : alt)}
   aria-busy={shown === null && away === null && unread !== image ? "true" : undefined}

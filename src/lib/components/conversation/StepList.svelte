@@ -13,9 +13,9 @@
   });
 </script>
 
-<ol data-find={history ? undefined : plan.listKey} bind:this={list} class:history tabindex="-1" aria-label="The agent’s steps" data-testid="step-list">
+<ol data-find={history ? undefined : plan.listKey} bind:this={list} class={{ history }} tabindex="-1" aria-label="The agent’s steps" data-testid="step-list">
   {#each plan.steps as step}
-    {@const part = still && step.status === "active"}
+    {const part = $derived(still && step.status === "active")}
     <li class={part ? "part" : step.status}>
       <span class="mark">{#if step.status === "done"}<Icon name="check" size={13} />{:else}<i></i>{/if}</span>
       <span><Plain text={step.text} />{#if !part}<span class="sr" data-find-skip>, {step.status === "done" ? "done" : step.status === "active" ? "under way" : "not started"}</span>{/if}</span>

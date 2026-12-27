@@ -117,11 +117,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-  class="splitter"
-  class:dragging
-  class:keyed
-  class:inner
-  class:horizontal={!vertical}
+  class={["splitter", { dragging, keyed, inner, horizontal: !vertical }]}
   role="separator"
   aria-orientation={orientation}
   aria-label={label}

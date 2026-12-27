@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   /**
    * The question before a machine's sessions are stopped there: how many
    * sessions and shells stop, how many are working or waiting on the user,
@@ -46,7 +47,7 @@
 
 {#if asked !== null}
   <div class="scrim" aria-hidden="true"></div>
-  <div class="stop" data-card use:coversBrowser use:cancelFirst data-testid="stop-sessions-ask">
+  <div class="stop" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(cancelFirst)} data-testid="stop-sessions-ask">
     <AskCard
       variant="sheet"
       role="alertdialog"

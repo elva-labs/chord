@@ -66,7 +66,7 @@
       <span class="count">{group.hits.length}</span>
     </div>
     {#each group.hits as hit (hit.line)}
-      {@const p = parts(hit.text)}
+      {const p = $derived(parts(hit.text))}
       <!-- No hit is ever chosen, so none says it is not, which a screen
            reader would read out on each. -->
       <!-- svelte-ignore a11y_role_has_required_aria_props -->

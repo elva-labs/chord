@@ -351,8 +351,7 @@
       />
     </label>
     <span
-      class="count"
-      class:none
+      class={["count", { none }]}
       id="{id}-count"
       data-testid="conversation-find-count">{label}</span
     >

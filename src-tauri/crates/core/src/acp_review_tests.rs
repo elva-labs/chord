@@ -713,6 +713,10 @@ fn an_outage_keeps_its_notice_id_across_reads_and_recovery_gets_a_new_one() {
     let first = serde_json::to_value(&notice).unwrap();
     assert_eq!(first["type"], "notice");
     assert!(first["reviewerOutage"].is_string());
+    assert!(first["message"]
+        .as_str()
+        .unwrap()
+        .contains("Chord asks you"));
     assert_eq!(first, serde_json::to_value(&notice).unwrap());
     let next = serde_json::to_value(reviewer_outage()).unwrap();
     assert_ne!(first["reviewerOutage"], next["reviewerOutage"]);

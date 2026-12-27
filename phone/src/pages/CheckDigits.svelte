@@ -49,7 +49,7 @@
       <p>This phone's key is on its way to your desktop. The six digits to compare show here once the desktop has them.</p>
     {/if}
   </div>
-  <div class="code6" class:waiting={digits === null} data-testid="digits" aria-hidden="true">{digits ?? "··· ···"}</div>
+  <div class={["code6", { waiting: digits === null }]} data-testid="digits" aria-hidden="true">{digits ?? "··· ···"}</div>
   <p class="sr" role="status" aria-live="polite" data-testid="digits-said">{said}</p>
   <p class="pair-fine" data-testid="check-fine">
     {#if trouble}

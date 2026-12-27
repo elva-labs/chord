@@ -18,7 +18,7 @@
   let { open, size = 12, turns = true }: Props = $props();
 </script>
 
-<span class="chevron" class:open class:turns style:width="{size}px" aria-hidden="true"
+<span class={["chevron", { open, turns }]} style:width="{size}px" aria-hidden="true"
   ><Icon name="chev" {size} /></span
 >
 

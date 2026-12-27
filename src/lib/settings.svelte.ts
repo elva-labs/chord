@@ -7,7 +7,7 @@
  * The composer's agent list opens them on a new agent, on the Agents tab,
  * "Check setup" in the palette opens them on the Setup tab, and the
  * status bar's account mark on the Chord account tab; a session card
- * that needs a harness account on the Harness accounts tab; a machine's
+ * that needs a harness account on the Harnesses tab; a machine's
  * update toast or a session's foot on the Your machines tab.
  */
 export const settings = $state({
@@ -19,7 +19,7 @@ export const settings = $state({
   reviewerProject: null as string | null,
   /** The settings open on the Chord account tab. */
   chordAccount: false,
-  /** The settings open on the Harness accounts tab. */
+  /** The settings open on the Harnesses tab. */
   accounts: false,
   /** The settings open on the Your machines tab. */
   machines: false,

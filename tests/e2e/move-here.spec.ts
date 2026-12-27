@@ -461,6 +461,10 @@ test("an account missing here offers to sign in or to use another", async ({ pag
   await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on this machine. With Default, the whole conversation comes along.");
   await expect(page.getByTestId("move-go")).toHaveText("Sign in…");
   await shoot(page, "10-account");
+  await page.getByTestId("move-go").click();
+  await expect(page.getByTestId("settings-tab-harnesses")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("account-add-open")).toBeInViewport();
+  await page.keyboard.press("Escape");
   await set(page, {
     __continueChecks: { [tide.token]: checks() },
     __continueOutcome: { [tide.token]: { ...continued, switchFromNotes: false } },

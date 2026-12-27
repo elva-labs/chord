@@ -57,7 +57,7 @@
 {#if steps.line}
   <!-- A press leaves the focus where it is, so the keyboard stays as it is. -->
   <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-  <div class="steps" class:leaving={steps.leaving} bind:this={box} {onclick} {onkeydown} onmousedown={(event) => event.preventDefault()} data-testid="steps-box">
+  <div class={["steps", { leaving: steps.leaving }]} bind:this={box} {onclick} {onkeydown} onmousedown={(event) => event.preventDefault()} data-testid="steps-box">
     {#if steps.open}<StepList plan={steps.line.plan} still={steps.line.still} />{/if}
     <StepLine {steps} />
   </div>

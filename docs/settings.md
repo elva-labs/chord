@@ -76,13 +76,19 @@ An optional account, signed in with GitHub, that keeps your look, agents and pre
 
 [Your machines](reference/settings.md#your-machines) lists the computers, servers and phones on your Chord account. Rename one, remove another, see what is running or [add a phone](reference/settings.md#adding-a-phone). **Use this machine from my others** lets them see sessions and run commands here. Access starts off for each account. Signing out closes it until you sign back in to that account.
 
-## Harness accounts
+## Harnesses
 
-An account chooses a login for each harness. Work and Personal can use separate Claude Code logins and share Codex’s Default login, or the other way round. Sharing copies the directory choice; later edits leave the other account unchanged. Add starts on Default for every harness, and a saved account uses at least one nondefault login. Edit changes new sessions; running and past sessions keep their login. Removing an account deletes no logins or conversations. Directory choices from another machine need approval before they apply. See [harness accounts](reference/settings.md#harness-accounts).
+### Accounts
 
-## Permission reviewers
+An account chooses a login for each harness. Work and Personal can use separate Claude Code logins and share Codex’s Default login, or the other way round. Sharing copies the directory choice; later edits leave the other account unchanged. Add starts on Default for every harness, and a saved account uses at least one nondefault login. Edit changes new sessions; running and past sessions keep their login. Removing an account deletes no logins or conversations. Directory choices from another machine need approval before they apply. See [harness accounts](reference/settings.md#accounts).
 
-In Settings, open Harnesses and choose the machine that runs the session. Auto reviewer starts on Rules only. Choose a model to review unfamiliar commands, or choose Automatic. Chord is still evaluating models, so Automatic uses rules alone. The same page lists hosted accounts, endpoints and bridges. See [permission reviewers](reference/settings.md#permission-reviewers).
+### Which account
+
+Choose one account for every project and expand By project to give a project its own. See [Which account](reference/settings.md#which-account).
+
+### Command review
+
+Command review applies to conversations with added harnesses in Auto. Choose the machine when several are available. Ask me sends no command to a model. Choose a model or Automatic to review commands the rules cannot settle. Automatic asks you until a model is recommended. See [command review](reference/settings.md#command-review).
 
 ## Plugins
 

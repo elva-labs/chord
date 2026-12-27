@@ -95,6 +95,22 @@ return_to_app() {
   test "$(simctl 60 launch "$device" "$bundle")" = "$launch"
 }
 
+# Waits for the prompt. iOS gives up on showing one that takes it more than
+# five seconds, which a busy virtual Mac can need, and the app asks again only
+# once it is returned to.
+prompted() {
+  local status=0
+  check_screen "$prompt" "$open" || status=$?
+  if [ "$status" -eq 2 ]; then
+    echo "No prompt came, so the app is left and returned to once."
+    leave
+    return_to_app
+    status=0
+    check_screen "$prompt" "$open" || status=$?
+  fi
+  return "$status"
+}
+
 # The prompt's title is a line of its own. Chord's lock page names Face ID too,
 # in a sentence, and shows before the prompt does.
 prompt="=Face ID"
@@ -115,14 +131,14 @@ launch=$(simctl 300 launch "$device" "$bundle")
 echo "$launch"
 
 echo "It starts locked, and the page is covered while the scene is inactive."
-check_screen "$prompt" "$open"
+prompted
 check_screen "$prompt" "$open" "$locked"
 
 echo "A face that is not recognised, and a prompt put away, leave it closed."
 answer nomatch "Face Not Recognized" "$open"
 leave
 return_to_app
-check_screen "$prompt" "$open"
+prompted
 
 echo "A face that matches opens it."
 answer match "$open"
@@ -130,7 +146,7 @@ answer match "$open"
 echo "Leaving locks it, and it shows nothing on the way back."
 leave
 return_to_app
-check_screen "$prompt" "$open"
+prompted
 answer match "$open"
 if [ -n "${1:-}" ]; then
   cp "$screen/page.png" "$1"
@@ -140,5 +156,5 @@ echo "A pairing code reaches the app, which refuses it as it talks to no account
 # Nothing can type on a simulator, so the app's debug build enters the code.
 simctl 60 terminate "$device" "$bundle"
 SIMCTL_CHILD_CHORD_PROBE_CODE=HX4F9KQ2 simctl 60 launch "$device" "$bundle"
-check_screen "$prompt" "$open"
+prompted
 answer match "Refused: This build of Chord talks to no account"

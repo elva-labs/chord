@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onDestroy } from "svelte";
   import {
     MOST_STYLE_KIB,
@@ -314,7 +315,7 @@
   {#if overview.signedIn}
     <AccountRequests {now} />
     {#if live && overview.phone && !["open", "expired", "unsupported"].includes(overview.phone.status)}
-      <div class="s-grp" use:revealRequest><div class="s-card"><AccountPhoneAsks {now} /></div></div>
+      <div class="s-grp" {@attach fromAction(revealRequest)}><div class="s-card"><AccountPhoneAsks {now} /></div></div>
     {/if}
     <AccountWaitingList {now} />
   {/if}
@@ -334,7 +335,7 @@
       </div>
       <div class="s-card">
         {#each PARTS as { part, tip } (part)}
-          {@const readOnly = newer.includes(part)}
+          {const readOnly = $derived(newer.includes(part))}
           <div class="s-row top" data-testid="sync-part" data-part={part} data-read-only={readOnly ? "true" : null}>
             <span class="s-name">
               <span class="part" id="sync-part-{part}"

@@ -35,10 +35,10 @@
   });
 </script>
 
-<div class="fold" class:open data-testid="work">
+<div class={["fold", { open }]} data-testid="work">
   <button class="line" tabindex="-1" data-thread-item onclick={() => toggle(folds(), fold)} aria-expanded={open} data-testid="work-line">
     <span class="chev"><Icon name="chev" size={12} /></span>
-    <span class="head" class:running={summary.running}>{summary.head}{summary.detail ? "," : ""}</span>
+    <span class={["head", { running: summary.running }]}>{summary.head}{summary.detail ? "," : ""}</span>
     {#if summary.detail}<span class="detail">{summary.detail}</span>{/if}
   </button>
   {#if open}

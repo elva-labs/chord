@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import ZoomImage from "./ZoomImage.svelte";
   import MediaScreen from "./MediaScreen.svelte";
   import { drawFences } from "../drawFences";
@@ -104,7 +105,7 @@
   }
 </script>
 
-<article bind:this={article} use:links data-testid="presented-document" class:diagram class:hidden={!!standalone}>
+<article bind:this={article} {@attach fromAction(links)} data-testid="presented-document" class={{ diagram, hidden: !!standalone }}>
   {#key dark}
     {#if diagram}{#key text}<pre><code class="language-mermaid">{text}</code></pre>{/key}
     {:else if html !== null}{#key html}<div>{@html html}</div>{/key}

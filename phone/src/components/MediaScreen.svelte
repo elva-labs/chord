@@ -30,7 +30,7 @@
   oncancel={event => { event.preventDefault(); close(); }}>
   {#if demo()}<Strip leave={endDemo} />{/if}
   <header>
-    <button class:back={list} onclick={close} aria-label={list ? "Back" : "Close"} data-testid="media-close">
+    <button class={{ back: list }} onclick={close} aria-label={list ? "Back" : "Close"} data-testid="media-close">
       <Icon name={list ? "up" : "x"} size={20} />
     </button>
     <div>{#if list}<b>{title}</b>{:else}<button class="caption" aria-expanded={expanded} onclick={() => expanded = !expanded}><b dir="auto">{title}</b></button>{/if}<small>{subtitle}</small></div>
