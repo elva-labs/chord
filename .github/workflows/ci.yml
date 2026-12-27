@@ -822,6 +822,8 @@ jobs:
   # image's platform android-0, and an emulator started from such an AVD
   # never comes online, so the snapshot is made with the latest tools and
   # each run checks the AVD's platform before it starts the emulator.
+  # Android 11 reuses both APKs on a fresh device with no permission
+  # grant. Only the notification checks run there.
   phone-emulator:
     name: Phone on an emulator
     runs-on: ubuntu-24.04
@@ -949,6 +951,36 @@ jobs:
             adb shell am instrument -w com.elvalabs.chord.dev.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt
             grep -E '^OK \([1-9][0-9]* tests?\)' instrumentation.txt
             node phone/tests/device/check.mjs
+      - name: Make the notification deliveries from the fake inbox
+        if: needs.gate.outputs.warm != 'true'
+        working-directory: src-tauri
+        run: |
+          cargo test -p chord-link android_notification_wakes -- --nocapture > "$RUNNER_TEMP/wakes.log"
+          sed -n 's/^.*android-notifications //p' "$RUNNER_TEMP/wakes.log" > "$RUNNER_TEMP/inbox.json"
+          test -s "$RUNNER_TEMP/inbox.json"
+      - name: Notifications on Android 11
+        if: needs.gate.outputs.warm != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          CHORD_SCREENSHOTS: ${{ github.workspace }}/phone-screenshots
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          avd-name: notifications
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install -r phone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+            adb install -r phone/src-tauri/gen/android/app/build/outputs/apk/androidTest/universal/debug/app-universal-debug-androidTest.apk
+            node phone/tests/device/notifications.mjs "$RUNNER_TEMP/inbox.json" "$RUNNER_TEMP/notices.json"
+      - name: Follow the Android 11 tap and show the blocked settings
+        if: needs.gate.outputs.warm != 'true'
+        env:
+          CHORD_ANDROID_NOTICES: ${{ runner.temp }}/notices.json
+        run: |
+          npx playwright install --only-shell chromium
+          npm run phone:test:e2e -- notifications.spec.ts --project=phone --workers=2 --grep 'cold tap waits|Android 11 settings'
       - uses: actions/upload-artifact@v7
         if: always() && needs.gate.outputs.warm != 'true'
         with:

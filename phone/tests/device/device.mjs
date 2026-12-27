@@ -3,6 +3,8 @@
 // build opens. Nothing here talks to a service of Chord's.
 
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT;
@@ -150,4 +152,36 @@ export class Page {
   close() {
     this.#socket?.close();
   }
+}
+
+/** Leaves in `folder` what the device and the page showed when the check
+    failed, and what the app, its WebView and the system's prompt logged.
+    Each part is left out when it cannot be had. */
+export async function leaveTrace(folder, page, focus) {
+  mkdirSync(folder, { recursive: true });
+  const keep = (name, take) => {
+    try {
+      writeFileSync(join(folder, name), take());
+      console.log(`  left ${join(folder, name)}`);
+    } catch (error) {
+      console.log(`  no ${name}: ${error.message}`);
+    }
+  };
+  keep("focus.txt", () => `${focus()}\n`);
+  keep("device.png", () => execFileSync(ADB, ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }));
+  try {
+    // A page that has stopped answering must not hold the trace up.
+    const within = (promise) => Promise.race([promise, sleep(5000, undefined, { ref: false }).then(() => Promise.reject(new Error("the page did not answer")))]);
+    writeFileSync(join(folder, "page.txt"), `${await within(page.eval("document.body.innerText"))}\n`);
+    writeFileSync(join(folder, "page.png"), await within(page.screenshot()));
+    console.log(`  left the page in ${folder}`);
+  } catch (error) {
+    console.log(`  no page: ${error?.message}`);
+  }
+  // The app's process holds the app's own lines, its WebView's and Rust's.
+  keep("app.log", () => adb("logcat", "-d", "-v", "threadtime", `--pid=${pid()}`));
+  keep("system.log", () => adb("logcat", "-d", "-v", "threadtime", "-s",
+    "BiometricService", "BiometricPrompt", "AuthController", "AuthService", "ActivityTaskManager", "WindowManager",
+    "InputDispatcher", "AndroidRuntime",
+    "Tauri/Console", "chromium", "RustStdoutStderr"));
 }
