@@ -1323,6 +1323,11 @@ impl AcpDriver {
         self.policy = Some(selection);
         self.reads_only = on;
         self.reassess();
+        if state.effective != crate::conversation_policy::Policy::Auto || self.turn.is_some() {
+            self.desk
+                .get_mut()
+                .auto_turn(state.effective == crate::conversation_policy::Policy::Auto);
+        }
         self.prepare_review();
         Ok(match request {
             Some((line, id)) => Sending::Request {
@@ -2205,6 +2210,10 @@ impl AcpDriver {
         if let Some((home, token)) = &self.run {
             crate::run::turn_began(home, token);
         }
+        let auto = self
+            .policy_state()
+            .is_some_and(|state| state.effective == crate::conversation_policy::Policy::Auto);
+        self.desk.get_mut().auto_turn(auto);
         self.prepare_review();
         let (line, id) = self.rpc.request(
             "session/prompt",

@@ -698,8 +698,13 @@ Search includes folded rows. Clearing it restores the folds as you left
 them. The phone keeps Earlier, Done and starter folds for the life of the app.
 
 Sessions started by another session fold beneath it. The starter's row
-counts running sessions, sessions that need you and done sessions.
-Opening the count shows current children first. **Done** opens the
+counts each child once. A question or an unread result counts as
+**needs you**. Of the rest, only a child at work counts as **running**.
+An open child at rest counts as **done** and has a grey dot.
+A live terminal whose computer cannot report whether it is working
+counts as **open** and stays above **Done**.
+Opening the count shows current children first. A child with a descendant
+at work or needing you stays with them. **Done** opens the
 finished children below them. Children can have folds of their own.
 A rounded line joins the starter's dot to its count and continues to the
 children when the count is open.
@@ -710,7 +715,7 @@ By project keeps a highlighted request beneath a folded starter. Tapping
 the request opens the child.
 
 A child whose starter is missing or on a machine excluded by the filter
-stands on its own while it runs, asks or is unread. A finished child
+stands on its own while open, asking or unread. A closed, read child
 appears only through a listed starter, including in search. A session
 without a known starter appears as a main session. A cycle in the
 starter records leaves its sessions reachable.

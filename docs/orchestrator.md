@@ -425,6 +425,25 @@ so a reload starts it over too. A start that would pass the cap, or a work
 step's room, puts away at once the caller's sessions whose work is over,
 never one the user has not read.
 
+Once the window has decided which sessions to resume and once an hour
+thereafter, it checks children whose starter is neither running nor due
+to resume on this computer. It puts away those whose last activity here
+was at least 12 hours ago, starting with the deepest children. A restart
+preserves the activity time. A computer without a window skips this check.
+
+Work, an interrupted turn, a pending resume, a question or permission
+request, unsent words, a waiting message or call, a wake-up or an open
+view on any device keeps the session open. An unread result also keeps
+the session and its parent open, even after the run ends. When the starter
+is on another computer, the result can stay unread and the host can still
+put the session away.
+
+When a starter calls `stop` for a remote session whose row has gone,
+Chord removes it from the starter's list and asks the host immediately.
+The host checks for a run even without a window. The answer says when
+nothing was running. When the computer cannot be reached or is too old
+to handle the request, the answer warns that the session may still run.
+
 A line its starter sends brings it back under the account it ran under and
 in the permission mode it ran in, whatever mode the starter runs in by
 then. Lines that arrive while it comes back wait for it, and then go to it

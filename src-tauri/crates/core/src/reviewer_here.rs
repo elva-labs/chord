@@ -555,6 +555,19 @@ impl Reviewers for Here {
         changed
     }
 
+    fn load(&self, pin: &Pin, cancel: &Cancel) -> Option<bool> {
+        let settings = self.machine.settings();
+        if !self.authorized(
+            &settings,
+            pin,
+            Some(Instant::now() + crate::reviewer_pool::START),
+        ) {
+            return Some(false);
+        }
+        self.machine
+            .reviewers(&settings, |m| m.services.load(pin, cancel))
+    }
+
     fn prepare(&self, pin: &Pin, cancel: &Cancel) {
         // What keeps an agent from starting is said by the review it fails.
         if cancel.load(Ordering::SeqCst) {

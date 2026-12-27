@@ -38,6 +38,7 @@ import { lineFor, rereadLines } from "$lib/continuedLines";
 import { elsewhere, closeElsewhere, showElsewhere } from "$lib/elsewhere.svelte";
 import { flash, resetFlash } from "$lib/flash.svelte";
 import { harnesses } from "$lib/harness.svelte";
+import { readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { heldAway, heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { relay } from "$lib/relay.svelte";
 import { reopen } from "$lib/reopen.svelte";
@@ -207,6 +208,16 @@ afterEach(() => {
 });
 
 describe("moving a session here", () => {
+  it("reads the arrival from Default before the first run captures its login", async () => {
+    const login = { harness: "claude-code", directory: "/old", folder: "/old", defaultFolder: "/own", account: "Work" };
+    const sessionLogins = { "claude-code:abc": login, "token:t1": login };
+    Object.assign(window, { __CHORD_CORE__: { ...fake, sessionStoreGet: async () => ({ data: { sessionLogins } }) } });
+    await readLoginStore(PROJECT);
+    fake.accountContinue.mockResolvedValueOnce({ ...DONE, switchFromNotes: false });
+    const row = (await moveHere("t1"))!;
+    expect(sessionDir(row)).toBeUndefined();
+  });
+
   it("holds its machine, reads what it sent, and goes on under its token with nothing asked", async () => {
     showElsewhere("t1");
     const session = (await moveHere("t1"))!;
@@ -662,6 +673,25 @@ describe("moving it back", () => {
 });
 
 describe("a session that moved here while the window reloaded", () => {
+  it("a restored question yields to an arrival and a gone session loses its line", async () => {
+    const question = { phase: "asking", question: { text: "Use Default?", missing: null, tip: null } };
+    localStorage.setItem("chord.moveLines", JSON.stringify([
+      ["t1", question, { device: "d2", name: "Juniper" }],
+      ["gone", question, { device: "d2", name: "Juniper" }],
+    ]));
+    const stop = followContinuing();
+    try {
+      flushSync();
+      await vi.waitFor(() => expect(sessions.all.map(row => row.token)).toEqual(["t1"]));
+      expect(continuing.moves).toEqual({});
+      expect(continuing.to).toEqual({});
+      expect(JSON.parse(localStorage.getItem("chord.moveLines")!)).toEqual([]);
+    } finally {
+      stop();
+      localStorage.removeItem("chord.moveLines");
+    }
+  });
+
   it("gets its row when it brought messages, which its start sends, and is not offered to go back", async () => {
     fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, undo: false }]);
     await refreshArrived(true);
@@ -716,6 +746,22 @@ describe("an arrival under a claim", () => {
     stop = () => {};
     localStorage.clear();
     fake.accountMovedHere.mockResolvedValue([ARRIVED]);
+  });
+
+  it("keeps a failed onward move after restarting with the original arrival", async () => {
+    listed({ ...ARRIVED, continued: { ...CONTINUED, transfer: { id: "c1", queue: [] } as never } });
+    const failed = { phase: "failed", text: "The third machine is offline.", again: true, tip: null };
+    const to = { device: "d3", name: "Third" };
+    localStorage.setItem("chord.arrivals", JSON.stringify({ t1: "c1" }));
+    localStorage.setItem("chord.moveLines", JSON.stringify([["t1", failed, to]]));
+    restarts();
+    keepTokenFor("abc", "t1", PROJECT);
+    create(PROJECT, "abc", "claude-code", null, null, null, null, null, "integrated");
+    stop = followContinuing();
+    flushSync();
+    await vi.waitFor(() => expect(continuing.arrived.t1?.undo).toBe(true));
+    expect(continuing.moves.t1).toMatchObject(failed);
+    expect(continuing.to.t1).toEqual(to);
   });
 
   it("gets its row at the next start when it was cut off before the row was on record", async () => {

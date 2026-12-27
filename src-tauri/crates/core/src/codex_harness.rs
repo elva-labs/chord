@@ -145,6 +145,7 @@ pub const CODEX_HARNESS: Description = Description {
         restarts_on_going_back: false,
         goes_on_after_limit: true,
         goes_on_from_notes: true,
+        resumes_across_accounts: true,
         has_profiles: true,
         lists_models: true,
         default_model_only: true,

@@ -1493,6 +1493,31 @@ impl SessionStore {
         &self,
         proposed: &[(String, crate::account_logins::Login)],
     ) -> Result<BTreeMap<String, crate::account_logins::Login>, String> {
+        self.write_logins(proposed, false)
+    }
+
+    /// The placed conversation supersedes any older local copy.
+    pub(crate) fn arrival_login(
+        &self,
+        id: &str,
+        token: &str,
+        login: crate::account_logins::Login,
+    ) -> Result<(), String> {
+        self.write_logins(
+            &[
+                (format!("{}:{id}", login.harness), login.clone()),
+                (format!("token:{token}"), login),
+            ],
+            true,
+        )
+        .map(|_| ())
+    }
+
+    fn write_logins(
+        &self,
+        proposed: &[(String, crate::account_logins::Login)],
+        replace: bool,
+    ) -> Result<BTreeMap<String, crate::account_logins::Login>, String> {
         if proposed.is_empty() {
             return Ok(BTreeMap::new());
         }
@@ -1517,7 +1542,7 @@ impl SessionStore {
         let mut result = BTreeMap::new();
         let mut changed = false;
         for (key, login) in proposed {
-            let mut kept = match logins.get(key) {
+            let mut kept = match logins.get(key).filter(|_| !replace) {
                 Some(value) => {
                     serde_json::from_value::<crate::account_logins::Login>(value.clone())
                         .map_err(|error| format!("the saved login cannot be read: {error}"))?

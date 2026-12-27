@@ -254,10 +254,10 @@ let attempt = 0;
 let targetRequest = 0;
 let parsing: Promise<void> | undefined;
 
-let pendingProject: ((path: string | null) => void) | undefined;
+let pendingProject: ((path: string | null, cloned?: string) => void) | undefined;
 
 export function finishCloneInDialog(machine: MachineList | undefined, parent: string, pick: Picked,
-  answer: CloneCheck, target: CloneTarget, signal: AbortSignal) {
+  answer: CloneCheck, target: CloneTarget, signal: AbortSignal, onCloned?: (path: string) => void) {
   if (remote.open) throw new Error("Finish the open project dialog first.");
   reset();
   Object.assign(remote, { open: true, step: "browse", choice: "clone", target: hostOf(parent),
@@ -272,7 +272,8 @@ export function finishCloneInDialog(machine: MachineList | undefined, parent: st
         finish(null);
       }
     };
-    const finish = (path: string | null) => {
+    const finish = (path: string | null, cloned?: string) => {
+      if (cloned) onCloned?.(cloned);
       if (pendingProject === finish) pendingProject = undefined;
       signal.removeEventListener("abort", cancel);
       resolve(path);
@@ -582,7 +583,7 @@ export function cloneFinished(job: CloneJob, openError?: string) {
     clone.error = openError;
   } else if (job.state === "complete") {
     const resume = pendingProject;
-    resume?.(job.project);
+    resume?.(job.project, job.path);
     closeRemote();
     if (!resume) activate(job.project);
   } else if (job.state === "failed") {

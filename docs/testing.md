@@ -509,6 +509,15 @@ the phone app, its crate or the workspace's lock file. A pull request does
 not run it. The emulator boots from a snapshot kept in CI's cache, and the
 lock screen's pictures are kept for a week.
 
+A second emulator runs the notification checks on Android 11, the oldest
+supported version. The worker receives event ids without Firebase. A fake
+account service on the runner supplies the inbox results for muted,
+allowed and repeated requests. The check taps the notice after the worker
+process exits, verifies that the app is locked and blocks a channel and
+then the whole app in Android Settings. The browser check uses the tap,
+its destination and the two settings states to check the request behind
+App lock and the links back to Android Settings.
+
 ## The placement probe
 
 A native view's place on screen cannot be read from the page it sits over,

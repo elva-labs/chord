@@ -55,6 +55,7 @@ export interface HarnessCaps {
       goes on from its notes, so the window asks before the next message.
       One whose records cannot is always taken up whole. */
   goesOnFromNotes: boolean;
+  resumesAcrossAccounts?: boolean;
   /** A session can run under one of the named profiles in its configuration. */
   hasProfiles: boolean;
   /** It lists its models at run time, and they go by that list's names. */
@@ -3695,7 +3696,7 @@ export type MovedBack =
     device id an offer to it names, before it is given a claim; then how
     far it is, and how it ended. `older` and `server` cannot take one in. */
 export type TakenIn =
-  | { state: "checks"; device: string; checks: ContinueChecks | null; takesMessages?: boolean }
+  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; signedOut?: boolean; notesOn?: boolean; takesMessages?: boolean }
   | { state: "working"; progress: ContinueProgress | null; late: boolean }
   | { state: "ended"; outcome: ContinueOutcome }
   | { state: "failed"; reason: string }
@@ -3706,6 +3707,9 @@ export type TakenIn =
   | { state: "server" };
 
 export interface TakeInRequest {
+  harness?: string;
+  harnessAccount?: string | null;
+  version?: { release: string };
   token: string;
   folder?: string;
   /** The claim this machine holds the session under. */
@@ -3778,6 +3782,8 @@ export interface ContinueProgress {
 
 /** The session continued here: what resuming it needs. */
 export interface Continued {
+  /** Present only for a change of login. */
+  switchFromNotes?: boolean;
   token: string;
   harness: string;
   harnessAccount: string | null;
@@ -5290,6 +5296,9 @@ export interface Core {
   sessionsHeldResume(project: string, token: string): Promise<IntegratedStarted>;
   /** Marks the session `token` of `project` read as of its turn at
       `turn` on the machine that holds it. */
+  closeIdleChild(token: string, conversation: string, run: string | null, remoteStarter: boolean): Promise<boolean>;
+  stopChild(project: string, conversation: string, starter: string): Promise<boolean>;
+  onChildStopped(handler: (row: SessionHereRow & { host?: string }) => void): Promise<() => void>;
   sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;
   sessionsHeldUnread(project: string, token: string): Promise<void>;
   onSessionsHeldUnread(handler: (event: { token: string; host?: string }) => void): Promise<() => void>;

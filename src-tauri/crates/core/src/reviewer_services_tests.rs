@@ -317,6 +317,7 @@ fn ollama_reviews_and_only_its_own_models_here_are_local() {
     assert_eq!(body["options"]["num_ctx"], 8192);
     assert_eq!(body["think"], false);
     assert_eq!(body["truncate"], false);
+    assert!(body.get("keep_alive").is_none());
 
     // What listens there is not Ollama, so it may hand requests on.
     let route = machine.services().routes().remove(0);
@@ -328,6 +329,22 @@ fn ollama_reviews_and_only_its_own_models_here_are_local() {
     assert_eq!(route.local_models, ["m-1"]);
     assert_eq!(route.ollama.unwrap()["m-1"], "a".repeat(64));
     assert_eq!((route.name.as_str(), route.unavailable), ("Mine", None));
+
+    machine.review().unwrap();
+    let local = held(&seen).pop().unwrap();
+    assert!(local.contains(r#""keep_alive":"3m""#));
+    let cloud = Pin {
+        route: "service:one".into(),
+        account: None,
+        model: "big".into(),
+        binding: Some(machine.list["one"].binding()),
+    };
+    assert_eq!(machine.services().load(&cloud, &Default::default()), None);
+    assert!(held(&seen).pop().unwrap().starts_with("GET /api/tags "));
+    let _ = machine.review_with("big");
+    let remote = held(&seen).pop().unwrap();
+    assert!(remote.starts_with("POST /api/chat "));
+    assert!(!remote.contains("keep_alive"));
 
     // No other API says where its models run.
     machine
@@ -1267,4 +1284,48 @@ fn consent_boundary_reordering_and_withdrawing_never_contact_a_provider() {
     save(json!([a, b]), json!([b, a]));
     save(json!([b, a]), json!([]));
     assert!(held(&seen).is_empty());
+}
+
+#[test]
+fn a_local_load_has_no_question_and_outlives_the_review_deadline() {
+    let (started, waiting) = mpsc::channel();
+    let (finish, release) = mpsc::channel();
+    let (url, seen) = serve(move |line| {
+        if line.starts_with("GET /api/tags ") {
+            return (200, json!({"models":[{"name":"m-1"}]}).to_string());
+        }
+        assert!(line.starts_with("POST /api/chat "));
+        started.send(()).unwrap();
+        release.recv_timeout(Duration::from_secs(30)).unwrap();
+        (200, json!({"model":"m-1","done":true}).to_string())
+    });
+    let mut machine = Machine::new(ollama(&url));
+    let pin = Pin {
+        route: "service:one".into(),
+        account: None,
+        model: "m-1".into(),
+        binding: Some(machine.list["one"].binding()),
+    };
+    assert_eq!(
+        machine.services().load(&pin, &Default::default()),
+        Some(false)
+    );
+    assert!(held(&seen).is_empty());
+    machine.runs_here = |_| true;
+    std::thread::scope(|scope| {
+        let load = scope.spawn(|| machine.services().load(&pin, &Default::default()));
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(
+            machine.review_within(Duration::ZERO).unwrap_err().failure,
+            Failure::TimedOut
+        );
+        finish.send(()).unwrap();
+        assert_eq!(load.join().unwrap(), Some(true));
+    });
+    let requests = held(&seen);
+    assert_eq!(requests.len(), 2);
+    let load: Value = serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(load["messages"], json!([]));
+    assert_eq!(load["options"]["num_ctx"], 8192);
+    assert_eq!(load["keep_alive"], "3m");
 }

@@ -28,9 +28,9 @@ export default defineConfig({
   optimizeDeps: { rolldownOptions: { tsconfig } },
   plugins: [svelte()],
   resolve: { alias: phoneAliases },
-  // Android's WebView speaks ES2022, as the desktop's webviews do.
+  // The Android 11 Google APIs x86_64 image ships WebView 83.
   build: {
-    target: "es2022",
+    target: process.env.TAURI_ENV_PLATFORM === "android" ? "chrome83" : "es2022",
     outDir: "dist",
     emptyOutDir: true,
   },

@@ -21,6 +21,7 @@ import {
   ended,
   exact,
   markUnread,
+  rememberStart,
   forProject,
   identified,
   isLive,
@@ -88,6 +89,7 @@ const takenUp = vi.hoisted(() => ({
 vi.mock("$lib/core", async (actual) => ({
   ...(await actual<typeof import("$lib/core")>()),
   core: () => withLoginCore({
+    closeIdleChild: async () => true,
     sessionStoreGet: installed.read,
     sessionStoreUpdate: installed.write,
     spawn: async (options: SpawnOptions) => {
@@ -232,6 +234,16 @@ describe("keeping the record", () => {
     delete going.lineage.fresh;
     expect(record().open).toMatchObject([{ id: "earlier", token: forProject(A)[0].token, detached: true }]);
     expect(heldRowOf(forProject(A)[0]).detached).toBe(true);
+  });
+
+  it("keeps an arrival decision until the first start", () => {
+    localStorage.setItem(KEY, JSON.stringify({ open: [
+      { project: A, id: "arrived", agent: "claude-code", startIn: null, model: null, switchFromNotes: true },
+    ] }));
+    stop = reopen();
+    flushSync();
+    expect(forProject(A)[0].switchFromNotes).toBe(true);
+    expect(record().open).toMatchObject([{ switchFromNotes: true }]);
   });
 
   it("records the live sessions and the one on screen", () => {
@@ -814,6 +826,47 @@ describe("coming back", () => {
     agent: "claude-code",
     startIn: null,
     model: null,
+  });
+
+  it("waits for resume decisions and keeps interrupted, queued and waiting rows", async () => {
+    startup.settled = false;
+    const unwatch = watchStops();
+    try {
+      const active = Date.now() - 13 * 3_600_000;
+      const rows = ["a", "b", "c", "queued", "lead"].map(id => ({ ...entry(B, id), active, ran: true }));
+      onRecord([entry(A, "front"), ...rows,
+        { ...entry(B, "child"), active },
+        { ...entry(B, "cut"), active, cut: true },
+        { ...entry(B, "waiting"), active, waiting: ["send me"] },
+        { ...entry(B, "done"), active },
+      ], "front");
+      for (const id of ["queued", "cut", "waiting", "done"]) rememberStart(B, id, "away");
+      rememberStart(B, "child", "lead");
+      stop = reopen();
+      flushSync();
+      await decided();
+      await vi.waitFor(() => expect(forProject(B).some(row => row.id === "done")).toBe(false));
+      expect(forProject(B).map(row => row.id)).toEqual(["a", "b", "c", "queued", "lead", "child", "cut", "waiting"]);
+      expect(waitingFor(forProject(B).at(-1)!.key)).toEqual(["send me"]);
+    } finally {
+      unwatch();
+    }
+  });
+
+  it("uses the saved activity of an old child on the first sweep after restart", async () => {
+    startup.settled = false;
+    const unwatch = watchStops();
+    try {
+      onRecord([entry(A, "front"), { ...entry(B, "old"), active: Date.now() - 12 * 3_600_000 }], "front");
+      rememberStart(B, "old", "away");
+      stop = reopen();
+      expect(forProject(B)).toHaveLength(1);
+      flushSync();
+      await vi.waitFor(() => expect(forProject(B)).toHaveLength(0));
+      expect(forProject(A)).toHaveLength(1);
+    } finally {
+      unwatch();
+    }
   });
 
   it("brings each back as a row with nothing running behind it", () => {

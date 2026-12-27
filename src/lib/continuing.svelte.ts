@@ -27,7 +27,7 @@
  * the same, once they confirmed it.
  */
 import { untrack } from "svelte";
-import { accounts, OWN_LABEL } from "$lib/accounts.svelte";
+import { accounts, known, OWN_LABEL } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { keepLine } from "$lib/continuedLines";
 import {
@@ -45,7 +45,10 @@ import {
 } from "$lib/core";
 import { closeElsewhere, elsewhere, leaveHosted, samePath, showElsewhere } from "$lib/elsewhere.svelte";
 import { sayError } from "$lib/flash.svelte";
-import { installed } from "$lib/harness.svelte";
+import { capsOf, installed } from "$lib/harness.svelte";
+import { LARGE } from "$lib/goingOn.svelte";
+import { arrivedLogin, loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
+import { switches } from "$lib/switches.svelte";
 import { broughtBack, movedAwayOf } from "$lib/movedAway.svelte";
 import { questionOf, toldLine, type Question } from "$lib/moveWords";
 import { openOnOf } from "$lib/openable";
@@ -70,7 +73,7 @@ export type Move =
   | { phase: "moving"; count: number | null; total: number | null; cancelling: boolean; late: boolean; reason?: string }
   | { phase: "asking"; question: Question }
   /** It stopped, and everything is put back but what `tip` names. */
-  | { phase: "failed"; text: string; tip: string | null; again: boolean }
+  | { phase: "failed"; text: string; tip: string | null; again: boolean; restored?: boolean }
   /** Whether its home moved here is not known yet. */
   | { phase: "unsure"; waiting: ContinueWaiting; acting: boolean; tries: number }
   /** Going back to where it came from. `reason` is why the account's last
@@ -80,6 +83,7 @@ export type Move =
 
 /** Where a session that moved here came from, for the line that says so. */
 export interface Arrived {
+  switchFromNotes?: boolean;
   machineId: string;
   machine: string;
   at: number;
@@ -245,6 +249,44 @@ async function found(one: ElsewhereSession): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 250));
 }
 
+/** Preview the change from the source transcript. The receiving core
+    checks the final copy again after any outstanding turn finishes. */
+export async function explainSwitch(question: Question, one: ElsewhereSession, notes: boolean | undefined, local?: Session) {
+  if (!question.other || !one.harness) return question;
+  const agent = one.harness;
+  let fromNotes: boolean | undefined;
+  if (notes === false) fromNotes = false;
+  else if (notes && capsOf(agent).resumesAcrossAccounts === false) fromNotes = true;
+  if (notes && !fromNotes) {
+    const machine = machineLists.machines.find(m => m.machine === one.machineId);
+    const listed = machine?.rows.find(r => r.token === one.token);
+    const live = local ?? sessions.all.find(r => r.token === one.token && hostOf(r.project) !== null);
+    const row = live ?? (machine && listed && {
+      agent, token: one.token, id: listed.conversation, account: listed.harnessAccount,
+      project: besideProject(hostFor(machine), listed.project),
+      startIn: listed.cwd ? besideProject(hostFor(machine), listed.cwd) : null,
+    });
+    if (row?.id) {
+      try {
+        if (loginUnread(row)) await readLoginStore(row.project);
+        const { context } = await core().goingOn({
+          agent, project: row.project, cwd: row.startIn ?? undefined, session: row.id,
+          token: one.token, configDir: sessionDir(row),
+        });
+        if (context != null) fromNotes = context >= LARGE;
+      } catch {
+        // The destination checks the final copy.
+      }
+    }
+  }
+  const action = fromNotes === undefined
+    ? "you can still read the earlier messages there."
+    : fromNotes
+    ? "the first message starts a new conversation from its notes. You can still read the earlier messages."
+    : "the whole conversation comes along.";
+  return { ...question, text: `${question.text} With ${question.other}, ${action}` };
+}
+
 /** Moves the session here after its machine offers a fresh copy. */
 export async function moveHere(token: string): Promise<Session | null> {
   const one = thereOf(token);
@@ -253,13 +295,22 @@ export async function moveHere(token: string): Promise<Session | null> {
   delete continuing.to[token];
   const accepted = new Set<string>();
   let account: string | null = null;
+  let cloned: string | undefined;
+  const withClone = (text: string) => cloned ? `${text} The project was cloned to ${cloned}.` : text;
   let rounds = 0;
+  const describeClone = () => {
+    const move = continuing.moves[token];
+    if (!cloned || move?.phase !== "failed") return;
+    move.text = withClone([move.text, move.tip].filter(Boolean).join(" "));
+    move.tip = null;
+  };
   const begin = () => {
     continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: false };
   };
   /** Asks what stands in the way; whether the move goes on. */
   const settled = async (question: Question): Promise<boolean> => {
-    const answer = await ask(token, question);
+    const explained = await explainSwitch(question, one, switches.notes);
+    const answer = cancelled(token) ? "cancel" : await ask(token, { ...explained, text: withClone(explained.text) });
     if (answer === "cancel") {
       delete continuing.moves[token];
       return false;
@@ -280,19 +331,24 @@ export async function moveHere(token: string): Promise<Session | null> {
       const ways = (lines: ContinueChecks["lines"], stage: "sends" | "held") =>
         questionOf(lines, one, accepted, stage, otherAccount);
       const access = openOnOf(one);
-      if (access?.kind === "open") {
+      const source = machineLists.machines.find(m => m.machine === one.machineId)?.rows.find(r => r.token === token);
+      const login = source ? source.harnessAccount : one.harnessAccount;
+      if (access?.kind === "open" && account === null && login && !known(login)) {
+        question = ways([{ kind: "noAccount", account: login, id: "account", level: "refuse", text: "" }], "sends");
+      }
+      if (access?.kind === "open" && !question) {
         const identity = sourceOf(token, one.machineId) ??
           identityOf(one.project);
         if (identity && !projectAt(identity, null)) {
-          if (!await prepareProject(token, identity)) break;
+          if (!await prepareProject(token, identity, undefined, undefined, path => { cloned = path; })) break;
         } else if (!identity && (elsewhere.listed?.session.token === token || hostOf(one.project) !== null)) {
           throw new Error("This project has no git remote.");
         }
       }
       if (access?.kind !== "open") {
         continuing.moves[token] = { phase: "failed", again: true, tip: null,
-          text: access?.kind === "off" && access.line.includes("newer Chord")
-            ? access.line : `${machine} must be awake and reachable to move this session.` };
+          text: withClone(access?.kind === "off" && access.line.includes("newer Chord")
+            ? access.line : `${machine} must be awake and reachable to move this session.`) };
         return null;
       }
       if (question === null) {
@@ -324,7 +380,11 @@ export async function moveHere(token: string): Promise<Session | null> {
             invoked.get(token)!,
           );
           release = outcome.outcome !== "continued" && outcome.outcome !== "unsure";
-          if (outcome.outcome !== "refused") return settle(token, checks.project ?? "", one.title, machine, outcome);
+          if (outcome.outcome !== "refused") {
+            const session = settle(token, checks.project ?? "", one.title, machine, outcome);
+            describeClone();
+            return session;
+          }
           question = ways(outcome.lines, "held");
           // What changed is nothing to ask about: the next round reads it.
           if (question === null) {
@@ -336,6 +396,7 @@ export async function moveHere(token: string): Promise<Session | null> {
     } catch (error) {
       if (cancelled(token)) delete continuing.moves[token];
       else fail(token, machine, words(error));
+      describeClone();
       void reattach(one);
       return null;
     } finally {
@@ -374,7 +435,9 @@ export function cancelMove(token: string) {
 
 /** Takes the line of a stopped move away. */
 export function dismissMove(token: string) {
-  if (continuing.moves[token]?.phase === "failed") delete continuing.moves[token];
+  if (continuing.moves[token]?.phase !== "failed") return;
+  delete continuing.moves[token];
+  delete continuing.to[token];
 }
 
 export const STEP_WORDS: Record<ContinueStep, string> = {
@@ -473,6 +536,8 @@ function resume(project: string, title: string | null, continued: Continued): Se
     undefined,
     integrated ? "integrated" : undefined,
   );
+  arrivedLogin(session);
+  if (continued.switchFromNotes !== undefined) session.switchFromNotes = continued.switchFromNotes;
   if (claim !== null) unrecorded.set(token, { claim, key: session.key });
   if (integrated) drafts.put(session.key, unsent);
   if (held !== undefined && at >= 0) {
@@ -481,6 +546,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
   }
   if (title !== null && title.trim() !== "") named(session.key, title.trim());
   continuing.arrived[token] = {
+    switchFromNotes: continued.switchFromNotes,
     machineId: continued.machineId,
     machine: nameOf(continued.machine),
     at: Date.now(),
@@ -601,7 +667,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
     const { token, at, checkout, worktree, branch, kept, returning, undo } = one;
     if (stayed.get(token) === claimOf(one.continued) && !returning) continue;
     const queued = !undo && !returning;
-    continuing.arrived[token] = { machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
+    continuing.arrived[token] = { switchFromNotes: one.continued.switchFromNotes, machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
     if (returning && !moving(token)) {
       continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0, anyway: null };
       askBack(token);
@@ -630,8 +696,8 @@ async function openArrived({ token, title, continued }: MovedHere): Promise<void
   const open = workspace.open.find((one) => samePath(one.path, continued.project))?.path;
   const project = open ?? (await openProject(continued.project, "background"));
   if (project === null || !wanted()) return;
-  // What an earlier move of it said is over.
-  delete continuing.moves[token];
+  // Only an arrival that still needs its row supersedes a stopped move.
+  dismissMove(token);
   resume(project, title, continued);
 }
 
@@ -934,7 +1000,40 @@ export function resetContinuing() {
     when this machine signs out, in, or in to another account. Answers the
     way to stop. */
 export function followContinuing(): () => void {
+  const key = "chord.moveLines";
+  try {
+    const saved: [string, Move, { device: string; name: string } | null][] = JSON.parse(localStorage.getItem(key) ?? "[]");
+    for (const [token, move, to] of saved) {
+      if (move.phase !== "asking" && move.phase !== "failed") continue;
+      continuing.moves[token] = move.phase === "asking"
+        ? { phase: "failed", text: move.question.text, tip: move.question.tip, again: true, restored: true }
+        : { ...move, restored: true };
+      if (to) continuing.to[token] = to;
+    }
+  } catch {
+    // A damaged record cannot hold up the sessions.
+  }
   return $effect.root(() => {
+    $effect(() => {
+      if (!startup.settled) return;
+      for (const [token, move] of Object.entries(continuing.moves)) {
+        if (move.phase !== "failed" || !move.restored) continue;
+        if (sessions.all.some(row => row.token === token)) continue;
+        if (!continuing.to[token] && (!machineLists.ready || thereOf(token) ||
+          machineLists.machines.some(machine => machine.rows.some(row => row.token === token)))) continue;
+        dismissMove(token);
+      }
+    });
+    $effect(() => {
+      const lines = Object.entries(continuing.moves)
+        .filter(([, move]) => move.phase === "asking" || move.phase === "failed")
+        .map(([token, move]) => [token, move, continuing.to[token]]);
+      try {
+        localStorage.setItem(key, JSON.stringify(lines));
+      } catch {
+        // The lines last while the window does.
+      }
+    });
     $effect(() => {
       void chordAccount.overview;
       const back = startup.settled;

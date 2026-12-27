@@ -868,3 +868,42 @@ fn sealed_names_reach_both_notice_and_destination() {
         json!({})
     );
 }
+
+/// The emulator replays these answers at the worker's delivery boundary.
+/// Only the in-memory service knows the events and the phone's choices.
+#[test]
+fn android_notification_wakes() {
+    let b = ready();
+    let mut wakes = Vec::new();
+    let mut wake = |id| {
+        let d = receive(&cold(&b), Some(id));
+        wakes.push(json!({
+            "id": id, "show": d.show, "cachedKind": d.cached_kind, "details": d.details,
+            "update": d.details.as_ref().map(|_| id), "cancel": d.cancel, "clear": d.clear,
+        }));
+        d.show.is_some()
+    };
+    for (n, fields) in [
+        (4, json!({"permission":false})),
+        (5, json!({"machines":[id(2)]})),
+        (
+            6,
+            json!({"projects":{(id(2).to_string()):[b.ids().notification_project("/private")]}}),
+        ),
+        (7, json!({})),
+    ] {
+        let mut fields = fields;
+        fields["on"] = json!(true);
+        choices(&b, fields);
+        let event = event_with(&b, n, |body| {
+            body.kind = NotificationKind::Permission;
+            body.session = "relay".into();
+            body.request = Some("r1".into());
+        });
+        assert_eq!(wake(event.id), n == 7);
+    }
+    assert!(!wake(id(7)));
+    let tap = destination(&b.client, id(7));
+    assert_eq!(tap["request"], "r1");
+    println!("android-notifications {}", json!({"wakes":wakes,"tap":tap}));
+}

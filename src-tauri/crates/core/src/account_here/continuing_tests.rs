@@ -446,6 +446,7 @@ impl Two {
             description: {
                 let mut description = crate::claude_harness::CLAUDE_CODE_HARNESS.clone();
                 description.id = HARNESS.into();
+                description.caps.resumes_across_accounts = false;
                 description
             },
             placed: home.join("placed"),
@@ -3070,6 +3071,7 @@ fn a_claim_whose_record_stayed_is_not_taken_in_twice() {
     let unsure = Unsure {
         went_on: false,
         account_dir: two._home._home.join("account"),
+        login_directory: None,
         home: two.a.this_device().unwrap(),
         laid: None,
         placed: None,
@@ -3280,6 +3282,10 @@ impl Two {
     /// Moves the session here with the answer to the claim lost, as in the
     /// lost reply phase above, and answers the source that held it.
     fn claimed_unheard(&self) -> AccountHere {
+        self.claimed_under(None)
+    }
+
+    fn claimed_under(&self, account: Option<String>) -> AccountHere {
         self.local_conversation();
         let source = self.source();
         let row = self.moving_row();
@@ -3289,6 +3295,7 @@ impl Two {
         self.engine().pull(T0 + 60_000).unwrap();
         let offer = self.engine().carrying(TOKEN).unwrap().unwrap().offer;
         let choice = ContinueChoice {
+            account,
             claim: Some(req.claim.clone()),
             ..self.choice()
         };
@@ -4168,8 +4175,156 @@ fn an_upload_that_fails_says_so_and_releases_the_session() {
 }
 
 #[test]
+fn a_switch_of_login_counts_a_warm_conversation_as_cold_at_the_size_limit() {
+    let home = Scratch::new("switched-login");
+    let registry = crate::adapter::test_registry();
+    let claude = registry.adapter_for("claude-code").unwrap();
+    let codex = registry.adapter_for("codex").unwrap();
+    assert!(codex.caps().resumes_across_accounts);
+    let account = home.join("login");
+    let project = home.join("repo");
+    let target = Target {
+        project_root: project.clone(),
+        folder: project.clone(),
+        home: home.path().to_owned(),
+        platform: Platform::current(),
+        agreed: Default::default(),
+    };
+    let folder = account
+        .join("projects")
+        .join(crate::claude_records::writing_name(&project));
+    fs::create_dir_all(&folder).unwrap();
+    let switched = |on| switch_from_notes(on, registry, claude, &account, &target, TOKEN);
+    for size in [crate::going_on::LARGE - 1, crate::going_on::LARGE] {
+        let turn = json!({"type":"assistant", "timestamp":"2026-11-19T08:00:00.000Z",
+            "message":{"role":"assistant", "content":[], "usage":{"input_tokens":size, "output_tokens":0,
+            "cache_creation_input_tokens":0, "cache_read_input_tokens":0}}});
+        fs::write(folder.join(format!("{TOKEN}.jsonl")), format!("{turn}\n")).unwrap();
+        assert_eq!(switched(true), size >= crate::going_on::LARGE);
+        assert!(!switched(false));
+    }
+}
+
+#[test]
+fn arrival_uses_the_placement_directory_when_work_changes_before_confirmation() {
+    for accounts in [
+        json!({}),
+        json!({"Work":{"directories":{(HARNESS):"~/after"}}}),
+    ] {
+        let two = Two::new("arrival-directory");
+        let inner = two.here.inner();
+        inner
+            .settings
+            .set(&json!({"accounts":{"list":{"Work":{"directories":{(HARNESS):"~/before"}}}}}))
+            .unwrap();
+        let _source = two.claimed_under(Some("Work".into()));
+        inner
+            .settings
+            .set(&json!({"accounts":{"list":accounts}}))
+            .unwrap();
+        two.reread();
+        assert!(matches!(
+            two.here.continue_claim(TOKEN).unwrap(),
+            ContinueOutcome::Continued(_)
+        ));
+        let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+        let saved = store.get().unwrap().data;
+        for key in [format!("{HARNESS}:resumed"), format!("token:{TOKEN}")] {
+            assert_eq!(saved.extra["sessionLogins"][key]["directory"], "~/before");
+        }
+    }
+}
+
+#[test]
+fn arrival_retries_the_login_write_after_the_transfer_is_taken_in() {
+    for forget in [false, true] {
+        let two = Two::new("arrival-write");
+        let source = two.claimed_unheard();
+        let inner = two.here.inner();
+        let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+        let keys = [format!("{HARNESS}:resumed"), format!("token:{TOKEN}")];
+        let old = crate::account_logins::resolve_at(
+            &inner.settings.registry(),
+            &inner.home,
+            HARNESS,
+            Some("~/old"),
+            Some("Work"),
+        )
+        .unwrap();
+        store
+            .keep_logins(&keys.clone().map(|key| (key, old.clone())))
+            .unwrap();
+        // Block the staging write but leave the previous logins readable.
+        let blocked = store.path().with_extension("json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        let outcome = two.here.continue_claim(TOKEN).unwrap();
+        assert!(
+            matches!(outcome, ContinueOutcome::Unsure { .. }),
+            "{outcome:?}"
+        );
+        assert!(two.here.continue_waiting()[0].taken_in);
+        fs::remove_dir(&blocked).unwrap();
+        two.reread();
+        if forget {
+            two.here.continue_forget(TOKEN).unwrap();
+        } else {
+            assert!(matches!(
+                two.here.continue_claim(TOKEN).unwrap(),
+                ContinueOutcome::Continued(_)
+            ));
+        }
+        let saved = store.get().unwrap().data;
+        for key in keys {
+            let login = &saved.extra["sessionLogins"][&key];
+            assert_eq!(login["folder"], old.default_folder);
+            assert_eq!(login["directory"], json!(null));
+        }
+        two.only_here(&source);
+    }
+}
+
+#[test]
+fn arrival_keeps_the_agents_own_login_when_the_account_names_no_directory_for_it() {
+    let two = Two::new("arrival-own");
+    let inner = two.here.inner();
+    inner
+        .settings
+        .set(&json!({"accounts":{"list":{"Work":{"codex":"~/.other"}}}}))
+        .unwrap();
+    two.local_conversation();
+    two.publish_bound(true, None, Some("Work".into()));
+    let (outcome, _) = two.go(None);
+    assert!(
+        matches!(outcome, ContinueOutcome::Continued(_)),
+        "{outcome:?}"
+    );
+    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+    let saved = store.get().unwrap().data;
+    let login = &saved.extra["sessionLogins"][format!("token:{TOKEN}")];
+    assert_eq!(login["account"], "Work");
+    assert_eq!(login["directory"], json!(null));
+}
+
+#[test]
 fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
     let two = Two::new("chosen-account");
+    let inner = two.here.inner();
+    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+    let old = inner.home.join("old-login");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("session.jsonl"), b"{\"turn\":1}\n").unwrap();
+    let keys = [format!("{HARNESS}:resumed"), format!("token:{TOKEN}")];
+    let login = crate::account_logins::Login {
+        harness: HARNESS.into(),
+        folder: old.to_string_lossy().into_owned(),
+        directory: Some(old.to_string_lossy().into_owned()),
+        account: Some("Work".into()),
+        default_folder: String::new(),
+        existed: true,
+    };
+    store
+        .keep_logins(&keys.clone().map(|key| (key, login.clone())))
+        .unwrap();
     two.local_conversation();
     two.publish_bound(true, None, Some("Side projects".into()));
     assert!(kinds(&two.checks(None)).contains(&("no-account", Level::Refuse)));
@@ -4195,9 +4350,69 @@ fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
         panic!("not continued: {outcome:?}");
     };
     assert_eq!(continued.harness_account, None);
+    let saved = store.get().unwrap().data;
+    for key in keys {
+        let login = &saved.extra["sessionLogins"][&key];
+        assert_eq!(login["account"], json!(null));
+        assert_eq!(login["directory"], json!(null));
+        assert!(login["folder"].is_string());
+        assert_eq!(login["folder"], login["defaultFolder"]);
+        assert_ne!(login["folder"], json!(old));
+    }
+    assert!(fs::read_to_string(two.carrier.placed.join("session.jsonl"))
+        .unwrap()
+        .contains("\"turn\":2"));
+    // This carrier does not support a whole resume across logins.
+    assert_eq!(continued.switch_from_notes, Some(true));
+    let mut legacy = serde_json::to_value(&continued).unwrap();
+    assert_eq!(
+        legacy.as_object_mut().unwrap().remove("switchFromNotes"),
+        Some(json!(true))
+    );
+    assert_eq!(
+        serde_json::from_value::<Continued>(legacy)
+            .unwrap()
+            .switch_from_notes,
+        None
+    );
 }
 
 use crate::account_here::taking::{TakeIn, TakenIn};
+
+#[test]
+fn an_unlisted_session_checks_the_agent_version_and_account_before_a_hold() {
+    let two = Two::new("before-hold");
+    let mut request = TakeIn {
+        token: TOKEN.into(),
+        harness: Some(CODEX.into()),
+        harness_account: Some("Work".into()),
+        version: Some(Version::new("99.0.0")),
+        ..Default::default()
+    };
+    let check = |request: &TakeIn| {
+        let TakenIn::Checks {
+            checks: None,
+            prerequisites: Some(lines),
+            ..
+        } = two.asks(request)
+        else {
+            panic!("expected only agent checks");
+        };
+        lines
+    };
+    let lines = check(&request);
+    assert!(lines
+        .iter()
+        .any(|line| matches!(&line.check, Check::NoAccount { account } if account == "Work")));
+    assert!(lines
+        .iter()
+        .any(|line| matches!(line.check, Check::Version { .. })));
+    request.account = Some("Default".into());
+    request.version = Some(codex_version());
+    assert!(check(&request).is_empty());
+    request.harness = Some("unknown".into());
+    assert!(matches!(check(&request)[0].check, Check::NoHarness { .. }));
+}
 
 impl Two {
     /// Holds the session on its machine for this one, as sending it does.

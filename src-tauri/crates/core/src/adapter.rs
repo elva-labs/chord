@@ -84,6 +84,8 @@ pub struct Caps {
     /// goes on from its notes, so the window asks before the next message.
     /// One whose records cannot is always taken up whole.
     pub goes_on_from_notes: bool,
+    /// A conversation placed in a different login can resume there whole.
+    pub resumes_across_accounts: bool,
     /// A session can run under one of the named profiles in its
     /// configuration.
     pub has_profiles: bool,
@@ -192,6 +194,7 @@ impl Caps {
         restarts_on_going_back: false,
         goes_on_after_limit: false,
         goes_on_from_notes: false,
+        resumes_across_accounts: false,
         has_profiles: false,
         lists_models: false,
         default_model_only: false,
@@ -981,6 +984,12 @@ pub trait Harness: Send + Sync {
     /// Whether local credentials are present, or unknown where not inspectable.
     fn signed_in(&self, _ctx: &AccountCtx<'_>) -> Option<bool> {
         None
+    }
+
+    /// A move can warn only when the login is known to be absent without
+    /// prompting. A project can supply credentials, as with apiKeyHelper.
+    fn signed_out_for_move(&self, _dir: &Path, _vars: &HashMap<String, String>) -> bool {
+        false
     }
 
     /// Starts a fresh conversation under an id the workbench chose. Owning the
@@ -2233,6 +2242,14 @@ impl Harness for Codex {
         codex_signed_in(ctx.home, ctx.vars)
     }
 
+    fn signed_out_for_move(&self, dir: &Path, vars: &HashMap<String, String>) -> bool {
+        // A config can select another provider, profile or credential store.
+        !vars.contains_key("OPENAI_API_KEY")
+            && !vars.contains_key("CODEX_API_KEY")
+            && matches!(dir.join("config.toml").try_exists(), Ok(false))
+            && matches!(dir.join("auth.json").try_exists(), Ok(false))
+    }
+
     fn describe(&self) -> &Description {
         &CODEX_HARNESS
     }
@@ -2909,6 +2926,21 @@ mod tests {
     use super::*;
     use crate::scratch::Scratch;
     use serde_json::json;
+
+    #[test]
+    fn alternative_credentials_do_not_mean_signed_out_for_a_move() {
+        let home = Scratch::new("other-provider");
+        let empty = HashMap::new();
+        assert!(Codex.signed_out_for_move(home.path(), &empty));
+        for key in ["OPENAI_API_KEY", "CODEX_API_KEY"] {
+            let vars = HashMap::from([(key.into(), "fixture".into())]);
+            assert!(!Codex.signed_out_for_move(home.path(), &vars));
+        }
+        std::fs::write(home.join("config.toml"), "model_provider = 'local'").unwrap();
+        assert!(!Codex.signed_out_for_move(home.path(), &empty));
+        std::fs::write(home.join("settings.json"), r#"{"apiKeyHelper":"fixture"}"#).unwrap();
+        assert!(!ClaudeCode.signed_out_for_move(home.path(), &empty));
+    }
 
     #[test]
     fn a_harness_names_its_profiles_exactly_when_it_has_them() {

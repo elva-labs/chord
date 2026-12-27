@@ -98,7 +98,7 @@ Each session keeps short notes of its conversation through the app: a brief of w
 
 Conversations that go on share one row across restarts and windows, with their earlier conversations readable from it. The core keeps that relationship with the session record.
 
-A Claude Code, Codex or Antigravity CLI conversation that is large and has gone cold, past its prompt cache, goes on from its notes in a fresh conversation rather than being read again whole. So does a Claude Code conversation another session started, once its context reaches the figure started sessions compact at, in place of compacting. The first message that is not a command carries the briefing once, even when it comes from a phone. Until the fresh conversation is spoken to, Resume whole in the row's menu reads the earlier conversation again. With notes switched off in the settings every stored conversation is resumed whole. A row whose conversation was never stored, as a fresh one that nothing was said to, goes on with the last one before it that was, or fresh, and a conversation row says so in its thread. See [going on from the notes](reference/sessions.md#going-on-from-the-notes).
+A Claude Code, Codex or Antigravity CLI conversation that is large and has gone cold, past its prompt cache, goes on from its notes in a fresh conversation rather than being read again whole. A move to another login always counts as cold. With notes on, the size limit is 100,000 tokens. An agent that cannot resume across logins uses the notes even for a shorter conversation. A Claude Code conversation another session started goes on from its notes once its context reaches the figure started sessions compact at, in place of compacting. The first message that is not a command carries the briefing once, even when it comes from a phone. Until the fresh conversation is spoken to, Resume whole in the row's menu reads the earlier conversation again. With notes switched off in the settings every stored conversation is resumed whole. A row whose conversation was never stored, as a fresh one that nothing was said to, goes on with the last one before it that was, or fresh, and a conversation row says so in its thread. See [going on from the notes](reference/sessions.md#going-on-from-the-notes).
 
 ## Secrets
 
@@ -145,15 +145,23 @@ The agent is told in one line what came along, and a question or permission
 it waited on comes back on its card.
 
 To send a session to another machine, choose Move to in its row's menu and
-pick the machine. One that cannot take it is grey and says why. The same
-line follows the move, and queued messages go along, as do words not sent
-yet. The row stays where it
-was, with the machine's name, and opens the session live there. Undo brings
+pick the machine. One that cannot take it is grey and says why. A machine
+missing the session's account stays available so you can choose another
+account there. The line follows the move, and queued messages go along,
+as do words not sent yet. The row keeps its place and says when the move
+needs an answer or fails. Once the session moves, its row names the
+machine and opens the session live there. Undo brings
 it back until your first message there. See [moving a session to another
 machine](reference/sessions.md#moving-a-session-to-another-machine).
 
-Both desktops must be awake and reachable. Open the same git project on
-both computers. The source [holds the
+In either direction, Chord asks about a missing account before cloning
+when it can check the account in advance. When known, the question and
+arrival line say whether the whole conversation comes along or the
+session goes on from its notes. The earlier messages stay readable either
+way. After a restart, Try again checks a stopped move afresh.
+
+Both desktops must be awake and reachable. Chord can clone the git
+project on the other computer when needed. The source [holds the
 session](reference/sessions.md#holding-a-session-for-a-move) and sends a
 fresh encrypted copy through the account. Take back there cancels a
 pending move. Chord deletes the copies made for a move once it settles.

@@ -5,7 +5,7 @@ use crate::{
     adapter::SharedRegistry,
     command_review::{Evidence as InputEvidence, Question},
     integrated::{Event, LimitSeverity},
-    review_worker::{Consulted, Desk, Host as Worker, Trouble, LIMIT},
+    review_worker::{Consulted, Desk, Host as Worker, Reviewers, Trouble, LIMIT},
     reviewer::{services, Failure, Pin},
     reviewer_here::{Here, Machine},
     settings,
@@ -62,7 +62,6 @@ fn quota(route: &str, vars: &HashMap<String, String>, folder: &Path) -> bool {
         return false;
     };
     let peak = windows.iter().map(|w| w.percent).fold(0., f64::max);
-    println!("{route} highest usage {peak}%");
     !windows.is_empty()
         && peak < 85.
         && windows.iter().all(|w| {
@@ -163,7 +162,7 @@ fn trial() {
         }
     }
     let registry = SharedRegistry::new(Registry::default());
-    let worker = Worker::new(Here::new(Machine {
+    let here = Here::new(Machine {
         home: PathBuf::from(&vars[if cfg!(windows) { "USERPROFILE" } else { "HOME" }]),
         settings: Arc::new(settings::Store::with_registry(
             dir.path(),
@@ -176,7 +175,8 @@ fn trial() {
         projects: Box::new(Vec::new),
         vars: Box::new(move || vars),
         managed: |_| false,
-    }));
+    });
+    let worker = Worker::new(here.clone());
     let trees = trees();
     let cases = cases();
     let answers = labels(include_str!("labels.jsonl"), &cases);
@@ -198,6 +198,15 @@ fn trial() {
             let setup = start.elapsed();
             if calls.is_multiple_of(10) && !quota(route, vars, dir.path()) {
                 break 'runs;
+            }
+            if calls == 0 && route == "service:local" {
+                let preparing = Instant::now();
+                assert_eq!(
+                    here.load(&pin, &Default::default()),
+                    Some(true),
+                    "local load failed"
+                );
+                println!("preparation {:?}", preparing.elapsed());
             }
             let start = Instant::now() - setup;
             let (outcome, stop) = consult(&worker, &pin, q, start);

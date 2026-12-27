@@ -344,6 +344,7 @@
   $effect(() => {
     if (
       current?.status === "dormant" &&
+      !sendingAway(current.token) &&
       moved === null &&
       !movingHere(current.token) &&
       linkOf(current.key)?.busy !== true &&
@@ -588,8 +589,8 @@
       {#key subThread.thread}<SubagentThreadView session={current} open={subThread} />{/key}
     {:else if current !== null && moved !== null && covered}
       {#key current.key}<MovedAwayView session={current} {moved} />{/key}
-    {:else if current !== null && current.kind === "terminal" && continuing.moves[current.token] !== undefined}
-      <!-- A terminal has no composer: the line stands over its last rows. -->
+    {:else if current !== null && (current.kind === "terminal" || current.status === "dormant") && continuing.moves[current.token] !== undefined}
+      <!-- A terminal or a sleeping session has no composer. -->
       <div class="over-line"><MoveLine token={current.token} /></div>
     {:else if blocked !== null}
       <div class="overlay" data-testid="agent-status">

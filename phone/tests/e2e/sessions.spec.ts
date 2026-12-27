@@ -524,7 +524,7 @@ for (const resume of ["visibility", "unlock"]) {
 test("cold discovery keeps nested rows and chips quiet", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "away" })];
-  list.sessions = [session("one", "Parent", { held: false }), session("two", "Nested", { starter: "one", held: false })];
+  list.sessions = [session("one", "Parent", { held: false }), session("two", "Nested", { starter: "one", held: false, running: true })];
   await open(page, list);
   await page.getByTestId("sub-sessions-fold").click();
   await expect(rowNamed(page, "Nested")).toHaveCSS("opacity", "1");

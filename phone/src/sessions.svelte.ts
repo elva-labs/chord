@@ -223,7 +223,7 @@ export function dotOf(session: ListedSession, now: number): string {
   if (session.unread) return "unread";
   if (!session.held) return session.running ? "away working" : "away";
   if (session.running) return "live working";
-  if (!session.live) return "";
+  if (!session.live || (session.starter != null && session.running === false)) return "";
   return now - activeAt(session, now) <= GREEN_FOR ? "live" : "stale";
 }
 
@@ -580,6 +580,13 @@ export function liveTree(node: SessionTree): boolean {
   return needsYou(node.session) || live(node.session) || node.children.some(liveTree);
 }
 
+/** An idle run keeps its project reachable but belongs under Done unless
+    it has attention or work below it. */
+export function currentChild(node: SessionTree): boolean {
+  const { session, children } = node;
+  return needsYou(session) || session.running === true || (session.live && session.running === null) || children.some(currentChild);
+}
+
 /** Follow the displayed tree after pinning, including folded starters.
     Finished children belong to Done, even when it is open. */
 export function summaryOf(group: ProjectGroup, now: number) {
@@ -591,7 +598,7 @@ export function summaryOf(group: ProjectGroup, now: number) {
         working: session.running === true,
         recent: now - activeAt(session, now) <= GREEN_FOR,
       };
-      yield* activities(children.filter(liveTree));
+      yield* activities(children.filter(currentChild));
     }
   }
   const roots = [...group.trees, ...group.earlier];
@@ -604,11 +611,13 @@ export type SessionTree = Tree<ListedSession>;
 export { sessionForest };
 export function startedWords(children: ListedSession[]): string {
   const asking = children.filter(needsYou).length;
-  const running = children.filter((session) => !needsYou(session) && live(session)).length;
-  const done = children.length - asking - running;
+  const running = children.filter((session) => !needsYou(session) && session.running === true).length;
+  const open = children.filter(session => !needsYou(session) && session.live && session.running === null).length;
+  const done = children.length - asking - running - open;
   return [
     running ? `${running} running` : "",
     asking ? `${asking} needs you` : "",
+    open ? `${open} open` : "",
     done ? `${done} done` : "",
   ].filter(Boolean).join(", ");
 }
