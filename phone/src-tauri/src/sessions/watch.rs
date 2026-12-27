@@ -55,6 +55,8 @@ pub const EARLY_BYTES: usize = 4 << 20;
 pub enum Again {
     /// Something that came was not told.
     Missed,
+    /// Renew the journal only. Ordinary events were replayed.
+    Journal,
     /// The session runs another run, or none.
     Run,
 }
@@ -70,6 +72,8 @@ pub struct Item {
     /// One of its events.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Value>,
     /// Read the conversation again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub again: Option<Again>,
@@ -245,12 +249,39 @@ impl Watch {
             let mut state = self.state();
             match said {
                 Said::Event(event) => state.event(device, event),
+                Said::Presentation(mut payload) => {
+                    let token = payload["token"].as_str();
+                    if state
+                        .followed
+                        .as_ref()
+                        .is_some_and(|s| s.machine == device && Some(s.token.as_str()) == token)
+                        && payload["row"].is_object()
+                    {
+                        state.keep(None, None, Some(payload["row"].take()))
+                    } else {
+                        None
+                    }
+                }
                 Said::Rows(rows) => state.rows(device, &rows, None),
-                Said::Opened { resumed, rows } => {
+                Said::Opened {
+                    resumed,
+                    rows,
+                    presentation_events,
+                } => {
                     if !resumed {
                         state.started.retain(|(machine, _), _| machine != device);
                     }
-                    state.rows(device, &rows, (!resumed).then_some(Again::Missed))
+                    // A replay covers runs, but a journal subscription ends
+                    // with its connection. Refollow and read the gap.
+                    state.rows(
+                        device,
+                        &rows,
+                        if !resumed {
+                            Some(Again::Missed)
+                        } else {
+                            presentation_events.then_some(Again::Journal)
+                        },
+                    )
                 }
             }
         };
@@ -398,14 +429,27 @@ impl State {
 
     /// Numbers and keeps an item of the followed session.
     fn push(&mut self, event: Option<Value>, again: Option<Again>) -> Option<Item> {
+        self.keep(event, again, None)
+    }
+
+    fn keep(
+        &mut self,
+        event: Option<Value>,
+        again: Option<Again>,
+        presentation: Option<Value>,
+    ) -> Option<Item> {
         let followed = self.followed.as_ref()?;
         self.last += 1;
-        let size = event.as_ref().map_or(16, |event| event.to_string().len());
+        let size = event
+            .as_ref()
+            .or(presentation.as_ref())
+            .map_or(16, |event| event.to_string().len());
         let item = Item {
             n: self.last,
             machine: followed.machine.clone(),
             token: followed.token.clone(),
             event,
+            presentation,
             again,
         };
         self.kept.push_back((item.clone(), size));
@@ -433,7 +477,28 @@ mod tests {
     }
 
     fn opened(resumed: bool, rows: Vec<HeldRow>) -> Said {
-        Said::Opened { resumed, rows }
+        Said::Opened {
+            resumed,
+            rows,
+            presentation_events: false,
+        }
+    }
+
+    #[test]
+    fn replay_does_not_cover_a_gap_in_the_followed_journal() {
+        let watch = Watch::default();
+        let from = watch.follow("desk", "a", None);
+        for device in ["other", "desk"] {
+            watch.heard(
+                device,
+                Said::Opened {
+                    resumed: true,
+                    presentation_events: true,
+                    rows: vec![row("a", None)],
+                },
+            );
+        }
+        assert_eq!(texts(&watch.since(from).unwrap()), ["Journal"]);
     }
 
     fn texts(items: &[Item]) -> Vec<String> {

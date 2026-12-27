@@ -23,3 +23,26 @@ export function turn(live: boolean): IntegratedEventBody[] {
   }
   return [...events, text("closing", live ? "Both files are ready." : "Saved reply."), end()];
 }
+
+export const images: Presentation = {
+  id: "pictures", at: NOW, caption: null,
+  files: [0, 1, 2].map(index => ({ index, name: index + ".png", size: 40, kind: "image" })),
+};
+
+export function pictures(shape: "nested" | "changed" | "direct" | "absent") {
+  const parent = shape === "nested" ? "helper" : null;
+  const events: IntegratedEventBody[] = [{ type: "turnStarted", messages: [] }];
+  events.push(text("first", "Preparing pictures."));
+  if (parent) events.push({ type: "toolStarted", parent: null, call: parent, name: "Agent", kind: "agent" });
+  if (shape !== "absent") {
+    const call = "pictures-call";
+    const input = { files: images.files.map(file => "/gallery/" + file.name) };
+    events.push({ type: "toolStarted", parent, call, kind: "mcp", name: shape === "changed" ? "present" : "mcp__chord__present" },
+      { type: "toolInput", parent, call, input: shape === "changed" ? { arguments: input } : input, delta: null, truncated: false });
+    const done = finish(call);
+    if (done.type === "toolFinished") done.parent = parent;
+    events.push(done);
+  }
+  if (parent) events.push(finish(parent));
+  return [...events, text("last", "Pictures ready."), end()].map((event, i) => ({ event, at: NOW + 2 * i - (shape === "absent" ? 3 : 6) }));
+}

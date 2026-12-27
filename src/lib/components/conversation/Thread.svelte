@@ -3,7 +3,7 @@
   import { setContext, tick, untrack } from "svelte";
   import { windowFrames, appFrames } from "$lib/mcpApp";
   import { waitsForTurn, waitsLine, type Command, type Conversation, type Entry, type Message } from "$lib/conversation.svelte";
-  import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, QUIET_MS, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
+  import { placeResults, type TimedResult, clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, QUIET_MS, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
@@ -65,6 +65,7 @@
   interface Props {
     autoEarlier?: boolean;
     recoveredApps?: import("svelte").Snippet;
+    results?: TimedResult[];
     chatCards?: import("svelte").Snippet<[number]>;
     conversation: Conversation;
     reviewerNotice?: {
@@ -188,6 +189,7 @@
     arrived = null,
     autoEarlier = false,
     recoveredApps,
+    results = [],
     chatCards,
     conversation,
     stalled = false,
@@ -812,7 +814,7 @@
 
   /** The entries that draw something, in order: what the thread draws a
       window of. */
-  let rows = $derived.by(() => {
+  let transcript = $derived.by(() => {
     const entries = conversation.entries.filter(draws);
     if (!failures?.size) return entries;
     // Refusals have no place in the transcript. Merge the local rows by
@@ -836,6 +838,12 @@
     }
     return joined.concat(local.slice(next).map(row => row.entry));
   });
+  function runEnd(entry: Extract<Entry, { kind: "agent" }>) {
+    if (!lastOfTurn.has(entry.key)) return null;
+    return entry.turn === conversation.current ? Infinity : conversation.turns[entry.turn]?.endedAt ?? null;
+  }
+  const placed = $derived(placeResults(transcript, results, writtenAt, runEnd, !!conversation.earlierMore));
+  const rows = $derived(placed.rows);
   let rowAt = $derived(new Map(rows.map((entry, at) => [entry.key, at])));
 
   /** A thread of no more rows than this is drawn whole, as it costs
@@ -1248,19 +1256,33 @@
   /** Reads the messages before the first ones drawn and lays them above,
       with what was on screen where it stood. */
   async function showEarlier() {
-    const key = rows[0]?.key;
-    const find = () => box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(key ?? "")}"]`) ?? null;
-    // Its foot, since a date drawn over the first row goes to the new first.
-    let was = find()?.getBoundingClientRect().bottom;
-    const count = rows.length;
     const host = scroller;
-    // Scrolling while the request is in flight changes the place to keep.
-    const moved = () => { was = find()?.getBoundingClientRect().bottom ?? was; };
+    let key: string | undefined;
+    let was: number | undefined;
+    // Timed cards can move into a newly loaded turn. Follow the first
+    // visible transcript row by its foot, below any changing date break.
+    const moved = () => {
+      const view = host?.getBoundingClientRect();
+      if (!view) return;
+      for (const node of rowNodes()) {
+        const id = node.dataset.row!;
+        const index = rowAt.get(id);
+        if (index === undefined || rows[index].kind === "result") continue;
+        const bounds = node.getBoundingClientRect();
+        if (bounds.bottom <= view.top || bounds.top >= view.bottom) continue;
+        key = id;
+        was = bounds.bottom;
+        break;
+      }
+    };
+    moved();
+    const first = rows[0]?.key;
+    const count = rows.length;
     host?.addEventListener("scroll", moved);
     try { await conversation.earlierMore?.(moved); }
     finally { host?.removeEventListener("scroll", moved); }
     await tick();
-    if (key === undefined || was === undefined || rows.length === count) return;
+    if (key === undefined || was === undefined || (rows.length === count && rows[0]?.key === first)) return;
     const row = await reveal(key, "start");
     if (row === null || scroller === null) return;
     scroller.scrollTop += row.getBoundingClientRect().bottom - was;
@@ -1447,7 +1469,8 @@
   );
 
   /** When each row was written. */
-  function writtenAt(entry: Entry): number | null {
+  function writtenAt(entry: Entry | (TimedResult & { kind: "result" })): number | null {
+    if (entry.kind === "result") return entry.at;
     if (entry.kind === "user") {
       const said = conversation.messages[entry.message];
       return said === undefined ? null : (said.at ?? timeOf(said.id));
@@ -1558,7 +1581,9 @@
           <time class="num" datetime={when === null ? undefined : new Date(when).toISOString()} title={when === null ? undefined : exactTime(when)}>{breaks.get(entry.key)}</time>
         </div>
       {/if}
-      {#if entry.kind === "user"}
+      {#if entry.kind === "result"}
+        {@render entry.render(entry.id)}
+      {:else if entry.kind === "user"}
         {const said = $derived(message(entry.message))}
         {#if said !== null}
           {@render userMessage(said)}
@@ -1578,7 +1603,7 @@
               <Copy label="Copy as Markdown" text={() => replyMarkdown(entry.parts)} host="message" place="end" testid="copy-reply" />
             {/if}
           </header>
-          <Parts row={entry.key} parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
+          <Parts row={entry.key} results={placed.within.get(entry.key)} parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
           {#if lastOfTurn.has(entry.key)}{@render chatCards?.(entry.turn)}{/if}
           {#if Started !== null}<Started ids={startedIds(entry.parts)} />{/if}
           {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}

@@ -1662,7 +1662,14 @@ fn call(
         "diff" => diff_call(home, cwd, session, &arguments),
         "present_app" if conversation_here() => crate::mcp_apps::present(&arguments),
         "present_app" => Err("MCP apps require a conversation in Chord".into()),
-        "present" => present_call(home, cwd, session, &arguments),
+        // The JSON-RPC request id is local to this MCP connection.
+        "present" => present_call(
+            home,
+            cwd,
+            session,
+            &arguments,
+            params["_meta"]["claudecode/toolUseId"].as_str(),
+        ),
         "selection" => selection_call(home, cwd),
         "terminal" => terminal_call(home, cwd, session, &arguments),
         "notify" => notify_call(home, cwd, session, &arguments),
@@ -2280,6 +2287,7 @@ fn present_call(
     cwd: &Path,
     session: Option<&str>,
     arguments: &Value,
+    call: Option<&str>,
 ) -> Result<Value, String> {
     let given: Vec<String> = arguments
         .get("files")
@@ -2327,7 +2335,7 @@ fn present_call(
         cwd: cwd.to_string_lossy().to_string(),
         session: session.map(str::to_string),
     };
-    crate::presentations::present(home, &request)?;
+    crate::presentations::present_from(home, &request, call)?;
     let noun = if count == 1 { "file" } else { "files" };
     Ok(json!({ "content": [{ "type": "text", "text": format!("Presented {count} {noun}.") }] }))
 }
