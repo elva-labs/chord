@@ -87,6 +87,7 @@
     intro: string | null;
     /** The agent's own name, for a run on its default model. */
     agent: string;
+    harness?: string;
     /** Whether each run goes under the model its turn ran on; else under
         the agent's name. */
     models?: boolean;
@@ -195,6 +196,7 @@
     reviewerNotice,
     intro,
     agent,
+    harness,
     models = true,
     onPutBack,
     failures,
@@ -1578,7 +1580,7 @@
               <Copy label="Copy as Markdown" text={() => replyMarkdown(entry.parts)} host="message" place="end" testid="copy-reply" />
             {/if}
           </header>
-          <Parts row={entry.key} parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
+          <Parts row={entry.key} parts={entry.parts} replyHarness={entry.afterUser ? harness : undefined} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
           {#if lastOfTurn.has(entry.key)}{@render chatCards?.(entry.turn)}{/if}
           {#if Started !== null}<Started ids={startedIds(entry.parts)} />{/if}
           {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}

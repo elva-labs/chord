@@ -25,6 +25,7 @@
    */
   interface Props {
     conversation: Conversation;
+    harness?: string;
     thread: Thread | null;
     /** The folder paths in the thread are shown from. */
     root: string | null;
@@ -38,7 +39,7 @@
     open?: boolean;
   }
 
-  let { conversation, thread, root, stalled = false, active, host, open = $bindable(false) }: Props = $props();
+  let { conversation, harness, thread, root, stalled = false, active, host, open = $bindable(false) }: Props = $props();
   const id = $props.id();
 
   /** A message's words as its bubble shows them. */
@@ -50,7 +51,7 @@
 
   const finder = new Finder(
     () => conversation,
-    () => ({ root, stalled, words }),
+    () => ({ root, stalled, words, harness }),
   );
 
   let field = $state<HTMLInputElement | null>(null);

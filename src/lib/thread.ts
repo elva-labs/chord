@@ -49,17 +49,22 @@ export type Segment =
     agent's answer may be there and nowhere else. A run that is over and
     ends on work with no words after it draws the thinking its closing work
     follows under that work's line, as the last thing it said. */
-export function segments(parts: Part[], over = false): Segment[] {
+export function segments(parts: Part[], over = false, replyHarness?: string): Segment[] {
+  const reply = replyHarness === "claude-code" ? replyBeforeWork(parts) : null;
   const out: Segment[] = [];
   const thoughts = thoughtAnswers(parts);
   const said = over ? lastBeforeWork(parts) : null;
-  const closing = said !== null && !thoughts.has(said) ? said : null;
+  const closing = said !== null && said !== reply && !thoughts.has(said) ? said : null;
   // A work line is keyed by the part it starts with while the run goes
   // on, the closing thinking included, so it keeps its key, and so stays
   // open or shut, once that thinking moves under it.
   let start: TextPart | null = null;
   for (const part of parts) {
-    if (!drawnPart(part)) continue;
+    if (!drawnPart(part) || (reply !== null && blank(part))) continue;
+    if (part === reply) {
+      out.push({ kind: "text", part });
+      continue;
+    }
     if (part === closing) {
       if (out[out.length - 1]?.kind !== "work") start = part;
       continue;
@@ -80,6 +85,20 @@ export function segments(parts: Part[], over = false): Segment[] {
   }
   if (closing !== null) out.push({ kind: "thought", part: closing });
   return out;
+}
+
+/** Claude Code can record a reply to a message taken mid-turn as thinking
+    before the first tool call. Empty signature blocks can arrive on either
+    side of it live and are absent from history. */
+function replyBeforeWork(parts: Part[]): TextPart | null {
+  let reply: TextPart | null = null;
+  for (const part of parts) {
+    if (blank(part)) continue;
+    if (reply !== null) return part.kind === "tool" && drawnPart(part) ? reply : null;
+    if (part.kind !== "thinking" || !part.done) return null;
+    reply = part;
+  }
+  return null;
 }
 
 /** The workbench's own calls the thread does not draw: a wait on the
@@ -1551,6 +1570,7 @@ export interface Held {
 }
 
 export interface HeldOptions {
+  harness?: string;
   /** The folder paths in the thread are shown from. */
   root?: string | null;
   /** The session's machine is out of reach, so no run is live. */
@@ -1621,8 +1641,8 @@ export function heldIn(
       .filter((piece): piece is string => typeof piece === "string" && piece !== "")
       .map(shown)
       .join("\n");
-  const walk = (parts: Part[], around: string[], over = false) => {
-    for (const segment of segments(parts, over)) {
+  const walk = (parts: Part[], around: string[], over = false, afterUser = false) => {
+    for (const segment of segments(parts, over, afterUser ? options.harness : undefined)) {
       if (segment.kind === "text" || segment.kind === "thought") add(segment.part.block, around, "", segment.part.text);
       else if (segment.kind === "plan") {
         const plan = segment.part;
@@ -1666,7 +1686,7 @@ export function heldIn(
   } else if (entry.kind === "command") {
     const command = conversation.commands[entry.command];
     if (command !== undefined) out.push(...heldCommand(command, entry.key));
-  } else if (entry.kind === "agent") walk(entry.parts, [], entry.key !== live);
+  } else if (entry.kind === "agent") walk(entry.parts, [], entry.key !== live, entry.afterUser);
   else if (entry.kind === "note") add(entry.key, [], shown(entry.text));
   return out;
 }
@@ -1739,6 +1759,6 @@ export function entryPrint(
 
 /** Where the thread holds a message, block or call: its entry and the
     folds around it. */
-export function locate(conversation: Conversation, id: string, stalled = false): Held | null {
-  return held(conversation, { stalled }).find((one) => one.id === id) ?? null;
+export function locate(conversation: Conversation, id: string, stalled = false, harness?: string): Held | null {
+  return held(conversation, { stalled, harness }).find((one) => one.id === id) ?? null;
 }

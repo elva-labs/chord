@@ -356,7 +356,7 @@ export function signInNote(signIn: SignIn): { text: string; tone: "info" | "erro
 export type Entry = { wentOn?: boolean; startCut?: boolean } & (
   | { kind: "user"; key: string; message: string }
   | { kind: "command"; key: string; command: string }
-  | { kind: "agent"; key: string; turn: number; parts: Part[]; at: number | null }
+  | { kind: "agent"; key: string; turn: number; afterUser?: boolean; parts: Part[]; at: number | null }
   | {
       kind: "note";
       key: string;
@@ -1868,7 +1868,7 @@ export class Conversation {
           if (turn !== null) {
             if (!turn.messages.includes(message.id)) turn.messages.push(message.id);
             // What the agent says after it took the message follows it.
-            this.#push({ kind: "agent", key: "", turn: turn.id, parts: [], at: now });
+            this.#push({ kind: "agent", key: "", turn: turn.id, parts: [], at: now, afterUser: message.sender == null && !message.goal });
           }
         }
         break;
