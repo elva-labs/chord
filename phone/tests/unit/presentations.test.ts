@@ -23,6 +23,24 @@ function transcript(...calls: { id: string; at: number; name?: string; input?: u
 }
 
 describe("presentations", () => {
+  it("matches complete streamed arguments when the whole input is absent or shortened", () => {
+    const conversation = transcript({ id: "work", name: "Read", at: 1 });
+    const input = { files: ["/work/test.md"], caption: "Results" };
+    const source = JSON.stringify(input);
+    for (const [call, pieces] of [["whole", source], ["shortened", source], ["partial", source.slice(0, -1)]]) {
+      conversation.apply({ type: "toolStarted", parent: null, call, kind: "mcp", name: "mcp__chord__present" }, 2);
+      for (const delta of [pieces.slice(0, 10), pieces.slice(10)])
+        conversation.apply({ type: "toolInput", parent: null, call, input: null, delta, truncated: false }, 2);
+      if (call === "shortened")
+        conversation.apply({ type: "toolInput", parent: null, call, input: { files: ["/wo"] }, delta: null, truncated: true }, 2);
+      conversation.apply(finish(call), 3);
+    }
+    conversation.apply(text("closing", "Here are the results."), 4);
+    conversation.apply(end(), 5);
+    const record = { ...row, caption: input.caption, at: 2 };
+    expect([...cards(conversation, [record, { ...record, id: "two" }]).keys()].sort()).toEqual(["shortened", "whole"]);
+  });
+
   it("limits closing words to the presented turn even after the next turn ends", () => {
     const c = transcript({id:"first",at:1});
     const shown = cards(c,[row]);

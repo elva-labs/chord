@@ -126,7 +126,14 @@ export class Talk {
   presentations = $state.raw<Presentation[]>([]);
   presented = $state.raw(new Map<string, Presentation>());
   media = $state.raw<Presentation[] | null>(null);
-  #revision = 0;
+  // A journal received during a history read wins. A complete history
+  // invalidates older pending requests, but never a newer live refresh.
+  #requested = 0;
+  #applied = 0;
+
+  #readingDescriptions() {
+    return { requested: ++this.#requested, applied: this.#applied };
+  }
 
   /** A verified tap can supply a marked request before the first live snapshot. */
   fromNotice(request: string, shown: import("./notifications.svelte").PresentedNotice) {
@@ -162,25 +169,25 @@ export class Talk {
     this.presented = cards(this.conversation, rows);
   }
 
-  #descriptions(history: ReadHistory, revision: number) {
-    if (revision !== this.#revision) {
+  #descriptions(history: ReadHistory, revision: { requested: number; applied: number }) {
+    if (revision.applied !== this.#applied) {
       history.presentations = this.presentations;
       history.earlierPresentations = false;
-    }
+    } else if (history.presentations) this.#applied = revision.requested;
     this.#pair(history.presentations ?? []);
     if (history.earlierPresentations) void this.#refreshPresentations();
   }
 
   async #refreshPresentations() {
-    const revision = ++this.#revision;
+    const revision = ++this.#requested;
     const rows = await this.#call<Presentation[]>("phone_presentations", { history: true }).catch(() => null);
-    if (!rows || this.#closed || revision !== this.#revision) return;
-    this.#revision++;
+    if (!rows || this.#closed || revision < this.#applied) return;
+    this.#applied = revision;
     this.#pair(rows);
     this.#history ??= { items: [], cut: false };
     this.#history.presentations = rows;
     this.#history.earlierPresentations = false;
-    this.#keepHistory();
+    this.#saveNow();
     if (this.media) void this.readMedia().catch(() => {});
   }
 
@@ -246,9 +253,9 @@ export class Talk {
 
   /** Rebuilds the joined history with its visible entry anchored. */
   async earlier(beforeLay?: () => void) {
-    const revision = this.#revision;
     const kept = this.#history;
     if (Date.now() < this.#earlierRetryAt || !kept?.part || !this.hasEarlier || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
+    const revision = this.#readingDescriptions();
     const provisionalBefore = new Set(this.#provisional);
     this.readingEarlier = true;
     this.conversation.earlierMoreWhy = null;
@@ -509,7 +516,7 @@ export class Talk {
     if (readAfterTurn) void this.#readAgain();
   }
 
-  #apply(conversation: Conversation, event: FollowedEvent) {
+  #apply(conversation: Conversation, event: FollowedEvent, live = this.#live) {
     // What it says of a message counts also where the snapshot has it.
     const { id: _run, ...body } = event;
     if (body.type === "message") {
@@ -551,9 +558,11 @@ export class Talk {
         following.list?.machines.some(m => m.device === this.machine && m.phonePresentations)) {
       void this.#refreshPresentations();
     }
-    if ((conversation === this.conversation || body.type === "compacted") && ["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "plan", "compacting", "compacted", "compactFailed"].includes(body.type)) {
-      if (!["compacted", "compacting"].includes(body.type)) this.#live.push({ at: Date.now(), event: body });
-      if (body.type === "turnEnded") this.#saveNow(); else this.#keepHistory();
+    if (["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "plan", "compacting", "compacted", "compactFailed"].includes(body.type)) {
+      if (!["compacted", "compacting"].includes(body.type)) live.push({ at: Date.now(), event: body });
+      if (live === this.#live) {
+        if (body.type === "turnEnded") this.#saveNow(); else this.#keepHistory();
+      }
     }
     if (body.type === "compacted" || (wasCompacting && (body.type === "turnEnded" || (body.type === "state" && body.state === "idle")))) {
       this.#saveNow();
@@ -672,7 +681,7 @@ export class Talk {
       if (words(error) === NOT_RUNNING) return null;
       throw error;
     });
-    const presentationRevision = this.#revision;
+    const presentationRevision = this.#readingDescriptions();
     const keptHistory = this.#history;
     const reading = () =>
       this.#call<ReadHistory | null>("integrated_history", { part: keptHistory?.part?.ids.length ? { after: (keptHistory.part.cursor ?? keptHistory.part.ids.at(-1)) } : {} }).then(
@@ -744,7 +753,10 @@ export class Talk {
       fresh.beganHere(snapshot?.resumedAt ?? Date.now());
       fresh.wentOn = true;
     }
-    this.#lay(fresh, snapshot, earlier.read?.plan);
+    // Events held during the read belong with the transcript they replay
+    // over, including calls needed to pair cards on an offline start.
+    const live: IntegratedHistory["items"] = earlier.read !== null && !stays ? [] : this.#live;
+    this.#lay(fresh, snapshot, earlier.read?.plan, live);
     // A session with nothing said in it has an empty history.
     const none = earlier.why === null || earlier.why === NO_CONVERSATION;
     const covered = completeSince ? [...this.#sentAfterCursor].filter(([id, cursor]) =>
@@ -776,7 +788,7 @@ export class Talk {
     if (!incomplete) this.#emptyTries = 0;
     this.catchingUp = false;
     this.#retryDelay = 1000;
-    if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = []; }
+    if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = live; }
     this.hasEarlier = this.#history?.part?.before ?? false;
     if (fresh !== this.conversation) carrySteps(this.conversation, fresh);
     this.conversation = fresh;
@@ -830,7 +842,7 @@ export class Talk {
       say where the snapshot stands among them, what the events say the
       session waits on counts over it. `plan` is the list of steps told
       with the history. */
-  #lay(conversation: Conversation, snapshot: IntegratedSnapshot | null, plan?: CurrentPlan) {
+  #lay(conversation: Conversation, snapshot: IntegratedSnapshot | null, plan?: CurrentPlan, live = this.#live) {
     this.harnessControls = (snapshot as (IntegratedSnapshot & { phoneHarness?: HarnessControls }) | null)?.phoneHarness ?? null;
     this.controlsAvailable = (snapshot as (IntegratedSnapshot & { phoneComposer?: boolean }) | null)?.phoneComposer === true;
     this.instance = snapshot?.instance ?? null;
@@ -840,11 +852,11 @@ export class Talk {
     this.#laid = undefined;
     if (snapshot === null) {
       placeSteps(conversation, plan);
-      for (const event of held) this.#apply(conversation, event);
+      for (const event of held) this.#apply(conversation, event, live);
       return;
     }
     const { before, after, marked } = aroundSnapshot(held, snapshot);
-    for (const event of before) this.#apply(conversation, event);
+    for (const event of before) this.#apply(conversation, event, live);
     conversation.restore(snapshot, marked ? [] : held);
     for (const message of snapshot.messages) this.#briefed(conversation, message.message, message.text);
     this.syncConduct(this.#listed(), conversation);
@@ -853,7 +865,7 @@ export class Talk {
     this.#hideRemoved(conversation);
     conversation.late = conversation.earlier !== "read";
     this.#laid = snapshotSeq(snapshot);
-    for (const event of after) this.#apply(conversation, event);
+    for (const event of after) this.#apply(conversation, event, live);
   }
 
   #listed() {

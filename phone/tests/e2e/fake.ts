@@ -18,6 +18,7 @@ export interface FakeConversation {
   imageError?: string;
   snapshot: IntegratedSnapshot | null;
   history: ReadHistory | null;
+  journal?: ReadHistory["presentations"];
   media?: import("../../src/presentations").Presentation[];
   presented?: Record<string, import("../../src/presentations").Copy>;
   mediaError?: boolean;
@@ -227,7 +228,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           return null;
         case "phone_presentations":
           if (followed.mediaError) throw Error();
-          return params.history ? followed.history?.presentations : followed.media ?? [];
+          return params.history ? followed.journal ?? followed.history?.presentations : followed.media ?? [];
         case "phone_presented_file": {
           if (followed.holdPreview && params.preview) {
             await new Promise<void>(resolve => window.addEventListener("release-preview", () => resolve(), { once: true }));

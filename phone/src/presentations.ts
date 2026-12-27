@@ -47,8 +47,14 @@ export function isPresent(call: ToolCall | null): call is ToolCall {
 }
 
 function callKey(call: ToolCall) {
-  const input = call.input as { files?: unknown; caption?: unknown } | null;
-  if (call.inputTruncated || !Array.isArray(input?.files) || !input.files.length ||
+  // Only a complete JSON value can stand in for missing or cut arguments.
+  let value = call.inputTruncated || call.input == null ? call.inputText : call.input;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); }
+    catch { return null; }
+  }
+  const input = value as { files?: unknown; caption?: unknown } | null;
+  if (!Array.isArray(input?.files) || !input.files.length ||
       !input.files.every(path => typeof path === "string" && path.trim())) return null;
   const names = input.files.map(path => path.trim().split(/[\\/]/).at(-1));
   const caption = typeof input.caption === "string" ? Array.from(input.caption.trim()).slice(0, 512).join("") : "";
