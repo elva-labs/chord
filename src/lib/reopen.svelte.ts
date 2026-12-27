@@ -137,7 +137,6 @@ interface Open {
       were tokens its id. */
   token?: string;
   detached?: boolean;
-  takenUp?: boolean;
   /** Whether the session had been spoken to, so a session taken up again
       says it has earlier messages only when it has. A record from before
       says nothing, which reads as spoken to. */
@@ -309,7 +308,6 @@ function record(session: Session): Open {
     ...(session.profile !== null ? { profile: session.profile } : {}),
     ...(session.accountNamed ? { named: true } : {}),
     kind: session.kind,
-    ...(session.takenUp ? { takenUp: true } : {}),
     ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
     ...(session.following ? { following: true, token: session.token } : {}),
     ...(session.ownWay ? { own: true } : {}),
@@ -835,7 +833,6 @@ export function reopen(
     }
     // An older window can leave an independently opened earlier
     // conversation on record without saying how it was opened.
-    if (entry.takenUp) row.takenUp = true;
     if (typeof entry.detached === "boolean") {
       row.detached = entry.detached;
     } else if (

@@ -84,6 +84,7 @@ import {
   type TakenWork,
   type WorkMark,
 } from "$lib/core";
+import { startup } from "$lib/startup.svelte";
 import { seenOf } from "$lib/runs.svelte";
 import { holds as gateHolds } from "$lib/runSteps";
 import { HOLD } from "$lib/hold";
@@ -94,8 +95,7 @@ import {
   byKey,
   byToken,
   rowStarter,
-  restIsTold,
-  closeHere,
+  lastActive,
   close,
   stopAndClose,
   accountSettled,
@@ -300,7 +300,7 @@ export async function typeWhole(
 /** The line being typed into each session's terminal, by the row's key:
     one line goes in whole, its Enter after it, before the next begins, so
     a line `send` types and a wake never run into each other. */
-const typing = new SvelteMap<string, Promise<void>>();
+const typing = new Map<string, Promise<void>>();
 
 /** Whether a line is being typed into the session's terminal. */
 export function typingInto(key: string): boolean {
@@ -503,46 +503,38 @@ function calledFor(id: string): boolean {
   return false;
 }
 
-/** Only a child held here whose caller lives elsewhere. Local starts
-    have their own reporting and put-away rules. */
-function hostedAtRest(row: Session): boolean {
-  const owner = rowStarter(row);
-  return !!owner && !!row.id && !hostOf(row.project) && !startedFor(row.key) &&
-    !byToken(owner) && !row.takenUp && !row.detached && !openToUser(row) &&
+const HOUR = 60 * 60_000;
+
+/** A live local starter looks after its own children. Visit an old
+    branch from the leaves up before filing its starter. */
+async function sweepChildren() {
+  const cutoff = Date.now() - 12 * HOUR;
+  const visited = new Set<string>();
+  const ready = (row: Session) => lastActive(row) <= cutoff && !openToUser(row) &&
     !row.working && !row.needs && !waitsOn(row) && !reopeningRow(row.key) &&
-    row.status !== "starting" && (!isLive(row) || (restIsTold(row) && !!runIdOf(row) && restWay(row).way === "done")) &&
-    !calledFor(row.id) && !sessions.all.some(kid => rowStarter(kid) === row.token && isLive(kid));
-}
+    !!row.id && !calledFor(row.id) && !wakesItself(row) && row.status !== "starting" &&
+    (!isLive(row) || (!!runIdOf(row) && restWay(row).way === "done"));
 
-const hosted = new Map<string, { run: string | null; timer: ReturnType<typeof setInterval> }>();
-
-/** Sample at the start of each uninterrupted rest and while it lasts.
-    Only the local core measures the interval and stops the exact run. */
-function watchHostedChildren() {
-  const resting = sessions.all.filter(hostedAtRest);
-  for (const [key, watch] of hosted) {
-    if (resting.some(row => row.key === key && runIdOf(row) === watch.run)) continue;
-    clearInterval(watch.timer);
-    hosted.delete(key);
-  }
-  for (const row of resting) {
-    if (hosted.has(row.key)) continue;
+  async function visit(row: Session) {
+    if (!row.id || hostOf(row.project) || visited.has(row.key) || !ready(row)) return;
+    visited.add(row.key);
+    for (const kid of sessions.all.filter(kid => rowStarter(kid) === row.token || rowStarter(kid) === row.id)) {
+      await visit(kid);
+      if (byKey(kid.key) && (isLive(kid) || kid.working || kid.needs)) return;
+    }
     const run = runIdOf(row);
-    const id = row.id!;
-    const sample = async (begin: boolean) => {
-      if (!hostedAtRest(row) || runIdOf(row) !== run) return;
-      try {
-        if (!await core().restChild(row.token, id, run, begin)) return;
-      } catch {
-        return;
-      }
-      if (byKey(row.key) !== row || row.id !== id || (runIdOf(row) && runIdOf(row) !== run)) return;
-      keepName(row);
-      closeHere(row.key);
-      disown(row.project, id, false);
-    };
-    hosted.set(row.key, { run, timer: setInterval(() => void sample(false), 30_000) });
-    void sample(true);
+    if (byKey(row.key) !== row || !ready(row)) return;
+    if (!await core().closeIdleChild(row.token, row.id, run).catch(() => false)) return;
+    if (byKey(row.key) !== row || (runIdOf(row) && runIdOf(row) !== run)) return;
+    row.following = true;
+    putAway(row.key);
+  }
+
+  for (const row of [...sessions.all]) {
+    const owner = rowStarter(row);
+    if (owner === null) continue;
+    const starter = byToken(owner) ?? byId(owner);
+    if (!starter || !isLive(starter) || hostOf(starter.project)) await visit(row);
   }
 }
 
@@ -1461,7 +1453,7 @@ function remembered(caller: string, id: string): Started | null {
 }
 
 /** The calls being answered, by id. */
-const calling = new SvelteMap<string, ConductRequest>();
+const calling = new Map<string, ConductRequest>();
 
 /** The ids of the calls handled lately, so a call delivered twice is
     handled once. */
@@ -2536,7 +2528,12 @@ export function watchStops(): () => void {
     $effect(forgetWoken);
     $effect(withdrawGone);
     $effect(planPutAways);
-    $effect(watchHostedChildren);
+    $effect(() => {
+      if (!startup.settled) return;
+      untrack(() => void sweepChildren());
+      const timer = setInterval(sweepChildren, HOUR);
+      return () => clearInterval(timer);
+    });
   });
   return () => {
     stop();
@@ -2546,8 +2543,6 @@ export function watchStops(): () => void {
     answeredAt.clear();
     for (const timer of puttingAway.values()) clearTimeout(timer);
     puttingAway.clear();
-    for (const watch of hosted.values()) clearInterval(watch.timer);
-    hosted.clear();
   };
 }
 

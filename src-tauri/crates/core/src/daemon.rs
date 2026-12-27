@@ -502,12 +502,7 @@ impl Served {
         let every = Duration::from_millis(crate::sessions_held::CHECK_EVERY_MS);
         let mut clients = crate::sessions_held::Recheck::default();
         let mut alone = crate::sessions_held::Recheck::default();
-        let mut checked = None;
         while !self.ended_within(every) {
-            if checked.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(30)) {
-                self.core.rest_daemon_children();
-                checked = Some(Instant::now());
-            }
             self.check_sessions_held(&mut clients, &mut alone);
         }
     }

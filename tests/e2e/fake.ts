@@ -4420,7 +4420,7 @@ export async function installFakeCore(
         // The read marks sent to the machine a session runs on are kept in
         // `__readMarksSent`.
         sessionsHeldUnread: async (project: string, token: string) => changeMark(project, token, true),
-        restChild: async () => false,
+        closeIdleChild: async () => false,
         stopChild: async () => {},
         onChildStopped: async (handler: (row: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__childStopped = handler;

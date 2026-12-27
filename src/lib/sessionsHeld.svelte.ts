@@ -101,7 +101,7 @@ export async function followReadMarks(): Promise<() => void> {
     stops.push(await core().onChildStopped(request => {
       const row = byToken(request.token);
       if (!request.host && row && !hostOf(row.project) && row.project === request.project &&
-          row.id === request.conversation && rowStarter(row) === request.starter &&
+          row.id === request.conversation && rowStarter(row) !== null && sharedStarter(rowStarter(row)!) === request.starter &&
           (!runIdOf(row) || runIdOf(row) === request.run)) closeHere(row.key);
     }));
   } catch {

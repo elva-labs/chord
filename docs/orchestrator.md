@@ -425,22 +425,17 @@ so a reload starts it over too. A start that would pass the cap, or a work
 step's room, puts away at once the caller's sessions whose work is over,
 never one the user has not read.
 
-When the starter runs on another computer, the computer holding the
-session puts its own row away after 30 uninterrupted minutes of rest.
-It counts from the beginning after a restart, including for rows saved by
-older versions. It need not wait for the starter to hear the result.
+Once the window has restored its sessions and once an hour thereafter,
+it checks children whose starter is no longer running on this computer.
+It puts away those whose last activity here was at least 12 hours ago,
+starting with the deepest children. A restart preserves the activity time.
+Work, a question, unread results, unsent words, a pending line or call,
+a wake-up, work below the session or an open view on any device keeps
+the session open. A computer without a window skips this check.
 
-The session must be idle and read, with no question, work running below
-it, unsent words or message on the way. It must be off screen there and
-closed on the phone. Opening the conversation again by hand or writing
-in it on that computer or the phone keeps it out of automatic cleanup.
-Without a window, Chord leaves terminals open and needs a read receipt
-for the latest turn of a session in Chord.
-
-A starter can still use `stop` after its own row has gone. Chord asks
-the other computer immediately. If it is offline or too old to stop
-the session, the call reports that and leaves the session on the list.
-The starter can try again when the computer is ready.
+When a starter calls `stop` for a remote session whose row has gone,
+Chord asks the host immediately. The call reports a missing session,
+an unreachable computer or a host too old to handle the request.
 
 A line its starter sends brings it back under the account it ran under and
 in the permission mode it ran in, whatever mode the starter runs in by

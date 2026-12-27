@@ -450,7 +450,6 @@ type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
 /// each with the thread that starts it.
 #[derive(Default)]
 pub struct Kept {
-    pub(crate) resting: Mutex<BTreeMap<String, Rest>>,
     pub(crate) projects: Mutex<Vec<HeldProject>>,
     marks: Mutex<BTreeMap<String, Mark>>,
     window: Mutex<Option<Vec<HeldRow>>>,
@@ -460,12 +459,6 @@ pub struct Kept {
     told: Mutex<Option<Vec<HeldRow>>>,
     stored: Mutex<Option<(StoredKey, StoredRead)>>,
     resuming: Mutex<BTreeMap<String, ThreadId>>,
-}
-
-pub(crate) struct Rest {
-    pub run: Option<String>,
-    pub activity: u64,
-    pub since: std::time::Instant,
 }
 
 /// A held session being started again, by its token, for as long as the

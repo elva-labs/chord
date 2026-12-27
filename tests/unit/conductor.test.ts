@@ -1,3 +1,5 @@
+import { startup } from "$lib/startup.svelte";
+import { linkFor } from "$lib/integrated.svelte";
 import { withLoginCore } from "../fakeLogins";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { isStartedFolded, resetStartedFolds, setStartedFolded } from "$lib/startedFolds.svelte";
@@ -96,7 +98,6 @@ import {
   historyFor,
   takeRemoteStarts,
   rememberStart,
-  userWrote,
   leftOnLine,
   outsideFor,
   identified,
@@ -238,12 +239,13 @@ let accountsAsked = 0;
 let remoteHarnesses: () => Promise<import("$lib/core").HarnessDescriptor[]>;
 let setupAsked = false;
 
-const restChild = vi.fn(async (_token: string, _id: string, _run: string | null, _begin: boolean) => false);
+const closeIdleChild = vi.fn(async (_token: string, _id: string, _run: string | null) => false);
 const stopChild = vi.fn(async (_project: string, _id: string, _owner: string) => {});
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
-    restChild, stopChild,
+    closeIdleChild, stopChild,
+    async ptyDetach() {},
     harnesses: () => remoteHarnesses(),
     setupChecks: () => { setupAsked = true; return new Promise(() => {}); },
     async accountsHere(_agent: string, _project: string, given: Record<string, unknown>) {
@@ -558,73 +560,89 @@ afterEach(() => {
 });
 
 describe("children with a starter on another machine", () => {
-  function leftover() {
-    restChild.mockClear();
-    const row = reopened(A, "old", "claude-code", null, null, null);
-    rememberStart(A, "old", "elsewhere");
+  const hour = 3_600_000;
+  beforeEach(() => {
+    const previous = startup.settled;
+    startup.settled = false;
+    flushSync();
+    onTestFinished(() => { startup.settled = previous; });
+    closeIdleChild.mockClear().mockResolvedValue(true);
+  });
+
+  function leftover(id = "old", owner = "elsewhere", age = 12) {
+    const row = reopened(A, id, "claude-code", null, null, null);
+    row.activeAt = Date.now() - age * hour;
+    rememberStart(A, id, owner);
     sessions.active = null;
     return row;
   }
 
-  it("files an old leftover only after the core accepts it, counting afresh after restart", async () => {
-    const row = leftover();
+  async function settleWindow() {
+    startup.settled = true;
     flushSync();
-    expect(restChild).toHaveBeenCalledWith(row.token, "old", null, true);
-    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    await settle();
+  }
+
+  it("keeps eleven hours, then files at twelve on the hourly check", async () => {
+    const row = leftover("old", "away", 11);
+    await settleWindow();
+    await vi.advanceTimersByTimeAsync(hour - 1);
     expect(byKey(row.key)).toBe(row);
-    restarted();
-    flushSync();
-    const back = leftover();
-    flushSync();
-    expect(restChild).toHaveBeenCalledWith(back.token, "old", null, true);
-    await vi.advanceTimersByTimeAsync(29 * 60_000);
-    expect(byKey(back.key)).toBe(back);
-    restChild.mockResolvedValueOnce(true);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(byKey(back.key)).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(byKey(row.key)).toBeNull();
+    expect(closeIdleChild).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["working", "asking", "unread", "draft", "active", "written", "manual", "child", "local"])(
-    "keeps a %s row out of cleanup", async reason => {
+  it("files an old grandchild before its parent", async () => {
+    const parent = leftover();
+    parent.status = "running";
+    parent.ptyId = "pty-parent";
+    const kid = leftover("nested", parent.token);
+    kid.status = "running";
+    kid.ptyId = "pty-kid";
+    await settleWindow();
+    expect(closeIdleChild.mock.calls.map(call => call[1])).toEqual(["nested", "old"]);
+    expect(forProject(A)).toHaveLength(0);
+  });
+
+  it.each(["working", "asking", "unread", "draft", "active", "child", "local", "core", "wake", "call"])(
+    "keeps a %s row", async reason => {
       const row = leftover();
       if (reason === "working") row.working = true;
       if (reason === "asking") row.needs = "permission";
       if (reason === "unread") row.unread = true;
       if (reason === "draft") leftOnLine(row.key);
       if (reason === "active") sessions.active = row.key;
-      if (reason === "written") userWrote(row.key);
-      if (reason === "manual") row.detached = true;
-      if (reason === "local") conductor.startedBy[row.key] = "local";
-      if (reason === "child") {
-        const kid = create(A, null, "claude-code", null, null, null);
-        started(kid.key, "pty-2", "nested");
-        rememberStart(A, "nested", row.token);
+      if (reason === "local") rememberStart(A, "old", live(B,"pty-2","lead").token);
+      if (reason === "core") closeIdleChild.mockResolvedValueOnce(false);
+      if (reason === "child") leftover("nested", row.token).working = true;
+      if (reason === "wake") {
+        row.kind = "integrated";
+        linkFor(row.key).conversation.entries.push({
+          kind: "agent", turn: 1, key: "wake", at: null,
+          parts: [{ kind: "tool", name: "ScheduleWakeup" } as import("$lib/conversation.svelte").ToolCall],
+        });
       }
-      flushSync();
-      await vi.advanceTimersByTimeAsync(31 * 60_000);
-      expect(restChild).not.toHaveBeenCalled();
+      if (reason === "call") conductor.later.lead = [{ call: "send", what: "send", outcome: null, same: "old" }];
+      await settleWindow();
       expect(byKey(row.key)).toBe(row);
     });
 
-  it("starts counting again after a line on its way", async () => {
+  it("keeps a line on its way", async () => {
     const row = leftover();
-    flushSync();
     const sent = typeLine(row.key, "pty-1", "another line");
-    flushSync();
+    await settleWindow();
+    expect(closeIdleChild).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2000);
     await sent;
-    flushSync();
-    expect(restChild.mock.calls.map(call => call[3])).toEqual([true, true]);
   });
 
-  it("begins a new interval once an unread result is read", () => {
-    const row = leftover();
-    flushSync();
-    row.unread = true;
-    flushSync();
-    row.unread = false;
-    flushSync();
-    expect(restChild.mock.calls.map(call => call[3])).toEqual([true, true]);
+  it("sends an outside caller's stop without sending its folder", async () => {
+    const project = "chord://lab" + A;
+    conductor.started[outsideCaller(B)] = [{project, id:"old", agent:"claude-code", worktree:null, name:null}];
+    stopChild.mockClear();
+    await handle(raw("stop", { session:"old" }, {cwd:B}));
+    expect(stopChild).toHaveBeenCalledWith(project,"old","");
   });
 
   it("stops a rowless child live and keeps it listed on failure", async () => {
@@ -632,17 +650,17 @@ describe("children with a starter on another machine", () => {
     const owner = callerKey(ME);
     conductor.started[owner] = [{ project, id: "old", agent: "claude-code", worktree: null, name: null, left: "done" }];
     stopChild.mockClear();
-    for (const failure of ["offline", "no such method: stop_child"]) {
+    for (const failure of ["offline", "no such method: stop_child", "The host has no session with id old."]) {
       stopChild.mockRejectedValueOnce(failure);
       await handle(call("stop", { session: "old" }));
-      expect(last().error).toContain(failure === "offline" ? "offline" : "Update Chord");
+      expect(last().error).toContain(failure.startsWith("no such method") ? "Update Chord" : failure);
       expect(conductor.started[owner]).toHaveLength(1);
     }
     await handle(call("stop", { session: "old" }));
     expect(stopChild).toHaveBeenCalledWith(project, "old", owner);
     expect(conductor.started[owner] ?? []).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(60 * 60_000);
-    expect(stopChild).toHaveBeenCalledTimes(3);
+    expect(stopChild).toHaveBeenCalledTimes(4);
   });
 });
 

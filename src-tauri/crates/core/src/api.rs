@@ -4416,11 +4416,6 @@ impl Core {
         request: Option<&str>,
     ) -> Result<(), String> {
         let request = request.filter(|_| sender.is_none());
-        if self.home().is_some() && (crate::caller::phone() || written.is_some()) {
-            if let Some(token) = crate::integrated::token(&self.integrated, id) {
-                self.session_store_update(&crate::session_store::Change::Written { token }, None)?;
-            }
-        }
         let sender = sender.and_then(crate::integrated::MessageSender::trusted);
         if crate::integrated::given(&self.integrated, id, message) {
             return Err("that message was sent already".into());
@@ -5690,142 +5685,32 @@ impl Core {
             .ok_or_else(|| "notification store unavailable".into())
     }
 
-    fn reset_rest(&self, token: &str) {
-        self.sessions_held.resting.lock().unwrap().remove(token);
-    }
-
-    /// The window starts a fresh interval after any local interruption.
-    pub fn rest_child(
-        &self,
-        token: &str,
-        conversation: &str,
-        run: Option<&str>,
-        begin: bool,
-    ) -> bool {
-        if begin {
-            self.reset_rest(token);
-        }
-        let rows = self.sessions_held();
-        let Some(row) = rows.iter().find(|r| {
-            r.token == token
-                && r.conversation.as_deref() == Some(conversation)
-                && r.run.as_deref() == run
-        }) else {
-            self.reset_rest(token);
-            return false;
-        };
-        self.resting_child(row, &rows, std::time::Instant::now())
-    }
-
-    fn resting_child(
-        &self,
-        row: &crate::sessions_held::HeldRow,
-        rows: &[crate::sessions_held::HeldRow],
-        now: std::time::Instant,
-    ) -> bool {
-        use crate::sessions_held::Rest;
-        let token = &row.token;
-        let window = self.sessions_held.window_tells();
-        let Some(id) = row.conversation.as_deref() else {
-            return false;
-        };
-        let activity = || {
-            let host = self.integrated.notifications.as_ref()?;
-            if row.unread
-                || row.running != Some(false)
-                || row.waits.is_some()
-                || !row.requests.is_empty()
-                || row.detached == Some(true)
-                || host.on_screen(token)
-                || rows
-                    .iter()
-                    .any(|kid| kid.starter.as_ref() == Some(token) && kid.run.is_some())
-            {
-                return None;
-            }
-            let store = self.session_store_get().ok()?.data;
-            if store.written.contains(token)
-                || self.integrated.taken.as_ref().is_some_and(
-                    |taken| !matches!(taken.waiting(token), Ok(lines) if lines.is_empty()),
-                )
-            {
-                return None;
-            }
-            let owner = if window {
-                row.starter.clone()?
-            } else {
-                if row.terminal
-                    || row.run.is_none()
-                    || row.event_turn.is_none()
-                    || row.seen_event_turn != row.event_turn
-                {
-                    return None;
-                }
-                let owners = self.session_store().ok()?.held_starters(&store);
-                if rows.iter().any(|kid| {
-                    kid.run.is_some()
-                        && kid.conversation.as_ref().and_then(|id| owners.get(id)) == Some(token)
-                }) {
-                    return None;
-                }
-                owners.get(id)?.clone()
-            };
-            if owner.is_empty()
-                || rows.iter().any(|r| r.token == owner)
-                || store.tokens.values().any(|t| t.token == owner)
-            {
-                return None;
-            }
-            match row.run.as_deref() {
-                Some(run) if !row.terminal => {
-                    crate::integrated::idle_child(&self.integrated, run, id, None)
-                }
-                Some(run) => (self.sessions.holding(token).as_deref() == Some(run)).then_some(0),
-                None => (!self.token_live(token)).then_some(0),
-            }
-        };
-        let Some(activity) = activity() else {
-            self.reset_rest(token);
-            return false;
-        };
-        let mut resting = self.sessions_held.resting.lock().unwrap();
-        let rest = resting.entry(token.clone()).or_insert_with(|| Rest {
-            run: row.run.clone(),
-            activity,
-            since: now,
-        });
-        if rest.run != row.run || rest.activity != activity {
-            *rest = Rest {
-                run: row.run.clone(),
-                activity,
-                since: now,
-            };
-        }
-        if now.duration_since(rest.since).as_secs() < 30 * 60 {
+    /// The local window has checked the age, drafts and selection.
+    pub fn close_idle_child(&self, token: &str, conversation: &str, run: Option<&str>) -> bool {
+        if self
+            .integrated
+            .notifications
+            .as_ref()
+            .is_some_and(|host| host.on_screen(token))
+            || self
+                .integrated
+                .taken
+                .as_ref()
+                .is_some_and(|taken| !matches!(taken.waiting(token), Ok(lines) if lines.is_empty()))
+            || self.sessions_held().iter().any(|r| {
+                r.token == token && (r.unread || r.waits.is_some() || !r.requests.is_empty())
+            })
+        {
             return false;
         }
-        let since = rest.since;
-        resting.remove(token);
-        drop(resting);
-        match row.run.as_deref() {
-            Some(run) if row.terminal => pty::kill_idle(&self.sessions, run, since),
-            Some(run) => {
-                crate::integrated::idle_child(&self.integrated, run, id, Some(activity)).is_some()
-            }
-            None => !self.token_live(token),
+        let Some(run) = run else {
+            return !self.token_live(token);
+        };
+        if self.sessions.holding(token).as_deref() == Some(run) {
+            return pty::kill_idle(&self.sessions, run);
         }
-    }
-
-    pub(crate) fn rest_daemon_children(&self) {
-        if self.sessions_held.window_tells() || self.integrated_standings().is_empty() {
-            return;
-        }
-        let rows = self.sessions_held();
-        for row in &rows {
-            if !row.terminal && row.run.is_some() {
-                self.resting_child(row, &rows, std::time::Instant::now());
-            }
-        }
+        self.live_run(token).as_deref() == Some(run)
+            && crate::integrated::stop_idle(&self.integrated, run, conversation)
     }
 
     pub fn stop_child(
@@ -5834,30 +5719,15 @@ impl Core {
         conversation: &str,
         starter: &str,
     ) -> Result<(), String> {
-        if !self.sessions_held.window_tells()
-            && !self
-                .integrated
-                .notifications
-                .as_ref()
-                .is_some_and(|h| h.daemon)
-        {
-            return Err("the other window is still restoring its sessions".into());
-        }
-        let rows = self.sessions_held();
-        let Some(row) = rows
+        let rows = self
+            .sessions_held
+            .told_by_window()
+            .ok_or("The host has no window ready.")?;
+        let row = rows
             .iter()
             .find(|r| r.project == project && r.conversation.as_deref() == Some(conversation))
-        else {
-            return Ok(());
-        };
-        let owner = if self.sessions_held.window_tells() {
-            row.starter.clone()
-        } else {
-            self.session_store()?
-                .held_starters(&self.session_store_get()?.data)
-                .remove(conversation)
-        };
-        if starter.is_empty() || owner.as_deref() != Some(starter) || row.detached == Some(true) {
+            .ok_or_else(|| format!("The host has no session with id {conversation}."))?;
+        if row.starter.as_deref() != Some(starter) || row.detached == Some(true) {
             return Err("session belongs to another starter".into());
         }
         if let Some(run) = &row.run {
@@ -5913,9 +5783,6 @@ impl Core {
     ) -> Result<serde_json::Value, String> {
         let host = self.notification_host(token)?;
         let client = crate::caller::current().unwrap_or_default().client;
-        if open {
-            self.reset_rest(token);
-        }
         host.report_open(token, client, open)
             .map_err(|e| e.to_string())?;
         if open && snapshot {
@@ -5927,7 +5794,6 @@ impl Core {
 
     /// Marks a held session unread and tells its windows and followers.
     pub fn sessions_held_unread(&self, token: &str) -> Result<(), String> {
-        self.reset_rest(token);
         if !self.sessions_held().iter().any(|row| row.token == token) {
             return Err(format!("no session held here has the token {token}"));
         }
@@ -12775,97 +12641,37 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn idle_terminal_keeps_a_line_being_typed() {
+    fn idle_child_checks_device_presence_and_a_terminal_line() {
         let (core, _, _home, project) = held_by_a_window("idle-pty");
+        let close = |run| core.close_idle_child("t-held", "c-1", run);
+        core.sessions_held_open("t-held", true, false).unwrap();
+        assert!(!close(None));
+        core.sessions_held_open("t-held", false, false).unwrap();
+        assert!(close(None));
         let run = held_in_a_terminal(&core, &project);
-        let since = std::time::Instant::now() - std::time::Duration::from_secs(1800);
         core.pty_write(&run, b"unfinished").unwrap();
-        assert!(!pty::kill_idle(&core.sessions, &run, since));
+        assert!(!close(Some(&run)));
         assert!(core.sessions.holding("t-held").is_some());
         core.pty_kill(&run).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
-    fn idle_child_counts_from_the_last_interruption_and_stops_live() {
-        let (core, _, _home, project) = held_by_a_window("idle-child");
-        let mut row = held_row(&project, None);
-        row.starter = Some("away".into());
-        core.sessions_held_here(vec![row.clone()]);
-        let now = std::time::Instant::now();
-        let check = |seconds| {
-            core.resting_child(
-                &row,
-                std::slice::from_ref(&row),
-                now + std::time::Duration::from_secs(seconds),
-            )
-        };
-        assert!(!check(0));
-        assert!(!check(1799));
-        core.sessions_held_open("t-held", true, false).unwrap();
-        assert!(!check(1800));
-        core.sessions_held_open("t-held", false, false).unwrap();
-        assert!(!check(1801));
-        assert!(check(3601));
-        core.session_store_update(
-            &crate::session_store::Change::Written {
-                token: "t-held".into(),
-            },
-            None,
-        )
-        .unwrap();
-        assert!(!check(3602));
-        assert!(!check(7202));
+    fn idle_child_stop_matches_an_outside_start_and_reports_a_missing_id() {
+        let (core, _, _home, project) = held_by_a_window("outside-stop");
         let started = window_starts_it(&core, &project).unwrap();
-        crate::integrated::tests::ready(&core.integrated, &started.id, "c-1");
-        row.run = Some(started.id.clone());
+        let mut row = held_row(&project, Some(&started.id));
+        row.starter = Some(String::new());
         core.sessions_held_here(vec![row]);
-        let stop = |starter| core.stop_child(project.to_str().unwrap(), "c-1", starter);
-        assert!(stop("other").is_err());
-        assert!(core.integrated.running(&started.id));
-        stop("away").unwrap();
-        assert!(!core.integrated.running(&started.id));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn idle_child_without_a_window_requires_a_read_turn_and_no_user_message() {
-        let home = Scratch::new("idle-daemon");
-        let mut registry = crate::adapter::Registry::default();
-        registry
-            .register(Arc::new(Reforking(&REFORKING_HARNESS)))
-            .unwrap();
-        let core = Core::with_store(
-            Arc::new(Recorder::default()),
-            Some(home.to_path_buf()),
-            registry,
-            true,
-        );
-        let project = home.join("project");
-        std::fs::create_dir_all(&project).unwrap();
-        core.session_store_hand_over(
-            serde_json::from_value(serde_json::json!({
-                "desktop":{"starters":{"c-1":"lead"}},
-                "tokens":{"c-1":{"project":project,"token":"t-held"}}
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let started = window_starts_it(&core, &project).unwrap();
-        crate::integrated::tests::ready(&core.integrated, &started.id, "c-1");
-        let mut row = core.sessions_held().remove(0);
-        let now = std::time::Instant::now();
-        let check = |row: &crate::sessions_held::HeldRow, seconds| {
-            core.resting_child(row, &[], now + std::time::Duration::from_secs(seconds))
+        let stop = |conversation, starter| {
+            core.stop_child(project.to_str().unwrap(), conversation, starter)
         };
-        row.event_turn = Some(3);
-        assert!(!check(&row, 0));
-        row.seen_event_turn = Some(3);
-        row.terminal = true;
-        assert!(!check(&row, 1800));
-        row.terminal = false;
-        assert!(!check(&row, 3600));
-        assert!(check(&row, 5400));
+        assert!(stop("gone", "")
+            .unwrap_err()
+            .contains("no session with id gone"));
+        assert!(stop("c-1", "other").is_err());
+        assert!(core.integrated.running(&started.id));
+        stop("c-1", "").unwrap();
         assert!(!core.integrated.running(&started.id));
     }
 

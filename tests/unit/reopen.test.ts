@@ -21,7 +21,7 @@ import {
   ended,
   exact,
   markUnread,
-  userWrote,
+  rememberStart,
   forProject,
   identified,
   isLive,
@@ -89,6 +89,7 @@ const takenUp = vi.hoisted(() => ({
 vi.mock("$lib/core", async (actual) => ({
   ...(await actual<typeof import("$lib/core")>()),
   core: () => withLoginCore({
+    closeIdleChild: async () => true,
     sessionStoreGet: installed.read,
     sessionStoreUpdate: installed.write,
     spawn: async (options: SpawnOptions) => {
@@ -195,20 +196,6 @@ describe("settling the start", () => {
 });
 
 describe("keeping the record", () => {
-  it("keeps a user's claim on a child through a restart", () => {
-    localStorage.setItem(KEY, JSON.stringify({ open: [
-      { project: A, id: "child", agent: "claude-code", startIn: null, model: null },
-    ] }));
-    stop = reopen();
-    userWrote(forProject(A)[0].key);
-    flushSync();
-    expect(record().open[0]).toMatchObject({ takenUp: true });
-    stop();
-    resetSessions();
-    stop = reopen();
-    expect(forProject(A)[0].takenUp).toBe(true);
-  });
-
   it("recovers a manual reopen only for a legacy earlier row without a starter", async () => {
     const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
     const { emptySessionStore } = await import("$lib/sessionStore");
@@ -829,6 +816,22 @@ describe("coming back", () => {
     agent: "claude-code",
     startIn: null,
     model: null,
+  });
+
+  it("uses the saved activity of an old child on the first sweep after restart", async () => {
+    startup.settled = false;
+    const unwatch = watchStops();
+    try {
+      onRecord([entry(A, "front"), { ...entry(B, "old"), active: Date.now() - 12 * 3_600_000 }], "front");
+      rememberStart(B, "old", "away");
+      stop = reopen();
+      expect(forProject(B)).toHaveLength(1);
+      flushSync();
+      await vi.waitFor(() => expect(forProject(B)).toHaveLength(0));
+      expect(forProject(A)).toHaveLength(1);
+    } finally {
+      unwatch();
+    }
   });
 
   it("brings each back as a row with nothing running behind it", () => {

@@ -159,7 +159,6 @@ export interface Session {
   resumedFrom: string | null;
   /** True for an independent earlier row, false when the child resumes it whole. */
   detached?: boolean;
-  takenUp?: boolean;
   /** Position among the project's sessions at creation. Stable, unlike the
       index in a list that closing another row would renumber. */
   ordinal: number;
@@ -2717,7 +2716,6 @@ export function create(
     Resuming a whole conversation in its existing row keeps its starter. */
 export function openPast(project: string, entry: HistoryEntry, startIn = entry.cwd ?? null): Session {
   const session = create(project, entry.id, entry.agent, startIn, null, null, entry.account);
-  session.takenUp = true;
   if (wentOnFromConversation(project, entry.id)) session.detached = true;
   return session;
 }
@@ -5049,10 +5047,7 @@ export function lineComing(key: string) {
 /** The user wrote to the session: it is read, and a mark on it ends. */
 export function userWrote(key: string) {
   const session = byKey(key);
-  if (session !== null) {
-    session.takenUp = true;
-    read(session);
-  }
+  if (session !== null) read(session);
 }
 
 /** The session on screen is now this one, or none: a mark held on

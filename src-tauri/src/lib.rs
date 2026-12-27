@@ -4261,15 +4261,14 @@ async fn session_start_here_anyway(
 }
 
 #[tauri::command]
-async fn rest_child(
+async fn close_idle_child(
     core: State<'_, Arc<Core>>,
     token: String,
     conversation: String,
     run: Option<String>,
-    begin: bool,
 ) -> Result<bool, String> {
     let core = Arc::clone(&core);
-    blocking(move || Ok(core.rest_child(&token, &conversation, run.as_deref(), begin))).await
+    blocking(move || Ok(core.close_idle_child(&token, &conversation, run.as_deref()))).await
 }
 
 #[tauri::command]
@@ -6047,7 +6046,7 @@ pub fn run() {
             session_move_back,
             session_take_back,
             session_start_here_anyway,
-            rest_child,
+            close_idle_child,
             stop_child,
             sessions_held_read,
             sessions_held_unread,
