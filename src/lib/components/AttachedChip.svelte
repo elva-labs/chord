@@ -71,8 +71,7 @@
 {#if words !== null}
   <button
     bind:this={button}
-    class="chip"
-    class:open
+    class={["chip", { open }]}
     onclick={toggle}
     {onfocusout}
     aria-haspopup="dialog"

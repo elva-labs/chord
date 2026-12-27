@@ -201,9 +201,9 @@
 </script>
 
 {#snippet groupRows(group: Shell[], name: (shell: Shell) => string)}
-  <div class="group" class:on={group[0].group === shown} role="group" data-testid="terminal-group">
+  <div class={["group", { on: group[0].group === shown }]} role="group" data-testid="terminal-group">
     {#each group as shell, i (shell.key)}
-      <div class="row" class:beside={i > 0} class:on={shell.key === terminals.active}>
+      <div class={["row", { beside: i > 0, on: shell.key === terminals.active }]}>
         <button
           class="name"
           role="option"
@@ -252,7 +252,7 @@
          keeps Tab, so the panel's own controls are reached first. -->
     <nav class="list" style:width="{layout.terminalListDrawn}px" aria-label="Terminals">
       <div class="top" data-tauri-drag-region>
-        <span class="title" class:on={focused} data-tauri-drag-region>Terminal</span>
+        <span class={["title", { on: focused }]} data-tauri-drag-region>Terminal</span>
         <button
           class="tool"
           onclick={another}
@@ -319,12 +319,13 @@
           />
         {/if}
         <div
-          class="slot"
-          class:on={shell.group === shown}
-          class:focused={shell.key === terminals.active && groupOf(shell.key).length > 1}
-          class:beside={shell.group === shown && shell.key !== terminals.active && groupOf(shell.key).length > 1}
-          class:first={groupOf(shell.key)[0] === shell}
-          class:last={groupOf(shell.key).at(-1) === shell}
+          class={["slot", {
+            on: shell.group === shown,
+            focused: shell.key === terminals.active && groupOf(shell.key).length > 1,
+            beside: shell.group === shown && shell.key !== terminals.active && groupOf(shell.key).length > 1,
+            first: groupOf(shell.key)[0] === shell,
+            last: groupOf(shell.key).at(-1) === shell,
+          }]}
           style:flex="{share(shell)} 1 0px"
           role="presentation"
           onpointerdown={() => select(shell.key)}

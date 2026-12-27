@@ -66,8 +66,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="corner" data-testid="corner" onfocusin={(e) => e.stopPropagation()} bind:this={corner}>
   <button
-    class="right"
-    class:off={!rightShown}
+    class={["right", { off: !rightShown }]}
     onpointerdown={chrome}
     onclick={() => act(toggleRight)}
     aria-pressed={rightShown}
@@ -81,7 +80,7 @@
     <button
       role="radio"
       aria-checked={!editing}
-      class:on={!editing}
+      class={{ on: !editing }}
       onpointerdown={chrome}
       onclick={() => pick(false)}
       data-testid="mode-agent">Agent</button
@@ -89,7 +88,7 @@
     <button
       role="radio"
       aria-checked={editing}
-      class:on={editing}
+      class={{ on: editing }}
       onpointerdown={chrome}
       onclick={() => pick(true)}
       data-testid="mode-editor">Editor</button

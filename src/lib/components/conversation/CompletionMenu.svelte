@@ -112,8 +112,7 @@
           {#each section.items as item, offset (key(item))}
             {const index = $derived(section.start + offset)}
             <button
-              class="row"
-              class:on={index === active}
+              class={["row", { on: index === active }]}
               id={rowId(id, index)}
               role="option"
               tabindex="-1"

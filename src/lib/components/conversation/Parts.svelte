@@ -68,7 +68,7 @@
   const STEP = { done: "check", active: "chev", pending: "" } as const;
 </script>
 
-<div class="parts" class:nested>
+<div class={["parts", { nested }]}>
   {#each drawn as segment (segment.kind === "inline" ? `inline-${segment.call}` : segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.key : segment.kind === "app" ? segment.app : segment.part.listKey ?? `plan-${segment.part.at}`)}
     {#if segment.kind === "inline"}
       {@render segment.render(segment.call)}

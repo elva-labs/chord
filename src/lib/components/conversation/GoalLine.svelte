@@ -311,7 +311,7 @@
             aria-describedby="goal-budget-hint-{sessionKey}"
             data-testid="goal-budget"
           />
-          <span id="goal-budget-hint-{sessionKey}" class="hint" class:bad={budgetRefused !== null} data-testid="goal-budget-hint"
+          <span id="goal-budget-hint-{sessionKey}" class={["hint", { bad: budgetRefused !== null }]} data-testid="goal-budget-hint"
             >{budgetRefused ?? budgetHint}</span
           >
         </div>
@@ -335,9 +335,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={box}
-    class="gbox"
-    class:open
-    class:wbox={warm}
+    class={["gbox", { open, wbox: warm }]}
     role="group"
     aria-label="Goal"
     tabindex="-1"
@@ -360,10 +358,10 @@
         {#if stands.word === null}
           <span class="gk">Goal</span>
         {:else}
-          <span class="gst {stands.tone}" class:long={stands.kind === "pausing"} data-testid="goal-state">{stands.word}</span>
+          <span class={["gst", stands.tone, { long: stands.kind === "pausing" }]} data-testid="goal-state">{stands.word}</span>
         {/if}
         {#if stands.kind !== "pausing"}
-          <span class="gobj" class:done={stands.kind === "paused" || stands.kind === "met" || stands.kind === "limit"} title={goal.objective} data-testid="goal-objective-line"
+          <span class={["gobj", { done: stands.kind === "paused" || stands.kind === "met" || stands.kind === "limit" }]} title={goal.objective} data-testid="goal-objective-line"
             ><Plain text={goal.objective} /></span
           >
         {/if}
@@ -400,7 +398,7 @@
             {#if share !== null}
               <dt>Budget</dt>
               <dd class="metered" data-testid="goal-budget-used">
-                <span class="meter wide" class:ok={stands.kind === "met"} class:w={warm}><i style:width="{share * 100}%"></i></span>{tokens(
+                <span class={["meter wide", { ok: stands.kind === "met", w: warm }]}><i style:width="{share * 100}%"></i></span>{tokens(
                   goal.tokensUsed,
                 )} of {tokens(goal.budget ?? 0)} tokens
               </dd>

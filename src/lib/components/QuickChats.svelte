@@ -307,8 +307,8 @@
 {/snippet}
 
 {#if chats.dir !== null}
-  <div class="launcher" data-drop="" class:window-open={quickChats.open} class:compact={compact.on} style:bottom={`${bubbleBottom}px`} style:max-width={`${compact.on ? 400 : Math.max(34, paneWidth - 24)}px`}>
-    <button bind:this={bubble} class="bubble" class:asking class:pressed={quickChats.open}
+  <div class={["launcher", { "window-open": quickChats.open, compact: compact.on }]} data-drop="" style:bottom={`${bubbleBottom}px`} style:max-width={`${compact.on ? 400 : Math.max(34, paneWidth - 24)}px`}>
+    <button bind:this={bubble} class={["bubble", { asking, pressed: quickChats.open }]}
       aria-label={`${title}${asking ? ", asking" : target?.unread ? ", unread" : ""}`} aria-expanded={quickChats.open}
       aria-describedby="quick-chats-tip" data-testid="quick-chats-bubble"
       onclick={() => quickChats.open && !asking ? close() : toggleQuickChats()}>
@@ -321,13 +321,13 @@
 {/if}
 {#if quickChats.open}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div tabindex="-1" bind:this={panel} class="window" style:left={`${left}px`} style:bottom={`${moved ? movedBottom : bottom}px`} style:width={`${Math.min(width, innerWidth - 16)}px`} style:height={`${Math.max(height, askingHeight)}px`} out:fade={{ duration: 110 }}
+  <div tabindex="-1" bind:this={panel} class={["window", { target: drops.over === dropId }]} style:left={`${left}px`} style:bottom={`${moved ? movedBottom : bottom}px`} style:width={`${Math.min(width, innerWidth - 16)}px`} style:height={`${Math.max(height, askingHeight)}px`} out:fade={{ duration: 110 }}
     style:max-height={`calc(100dvh - ${(moved ? movedBottom : bottom) + 8}px)`} role="dialog" aria-label="Quick chats"
-    data-drop={dropId} class:target={drops.over === dropId}
+    data-drop={dropId}
     data-testid="quick-chats-window" onfocusin={() => quickChats.focused = true} onfocusout={(e) => { if (!panel?.contains(e.relatedTarget as Node)) quickChats.focused = false; }} onkeydown={keys}>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <header data-testid="quick-chats-header" onpointerdown={drag} ondblclick={resetGeometry}>
-      <button class="title" class:list title={`Chats · ${describe({ key: "k", shift: listShift, alt: false })}`} onclick={showList} data-testid="quick-chats-title">
+      <button class={["title", { list }]} title={`Chats · ${describe({ key: "k", shift: listShift, alt: false })}`} onclick={showList} data-testid="quick-chats-title">
         <span class="title-icon"><Icon name={list ? "back" : "chat"} size={14}/></span>
         <span class="title-text">{list ? "Chats" : current ? shownName(current) : "New chat"}</span>
         {#if !list}<span class="title-chevron"><Icon name="down" size={12}/></span>{/if}
@@ -342,8 +342,8 @@
         <div class="history-scroll">
           {#if rows.length > 0}<p class="group-heading">Open</p>{/if}
           {#each rows as row, at}
-            <button class="chat-row" class:selected={at === selected} data-testid="quick-chat-row" onclick={() => choose(row)}>
-              <span class="mark-slot"><SessionDot session={row} {now} current={row.key === current?.key}/></span><span class="chat-name" class:strong={row.needs === "permission" || row.unread}>{shownName(row)}</span>
+            <button class={["chat-row", { selected: at === selected }]} data-testid="quick-chat-row" onclick={() => choose(row)}>
+              <span class="mark-slot"><SessionDot session={row} {now} current={row.key === current?.key}/></span><span class={["chat-name", { strong: row.needs === "permission" || row.unread }]}>{shownName(row)}</span>
               {#if chats.dir && row.account !== accountOf(chats.dir)}<span class="account-tag">{accountLabel(row.account)}</span>{/if}
               {#if row.needs === "permission"}<span class="asking-word">asks</span>{/if}
               <span class="when">{row.key === current?.key ? "on screen" : since(activeShown(row, now), now)}</span>
@@ -352,7 +352,7 @@
           {/each}
           {#if past.length > 0}<p class="group-heading">Earlier</p>{/if}
           {#each past as entry, at}
-            <button class="chat-row" class:selected={rows.length + at === selected} data-testid="quick-chat-past" onclick={() => resume(entry)}>
+            <button class={["chat-row", { selected: rows.length + at === selected }]} data-testid="quick-chat-past" onclick={() => resume(entry)}>
               <span class="mark-slot"></span><span class="chat-name">{historyLabel(entry)}</span>
               {#if chats.dir && (entry.account ?? null) !== accountOf(chats.dir)}<span class="account-tag">{accountLabel(entry.account ?? null)}</span>{/if}
               <span class="when">{since(turnAt(entry), now)}</span>

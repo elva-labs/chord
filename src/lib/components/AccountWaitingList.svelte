@@ -111,7 +111,7 @@
             <div class="s-row done" data-testid="waiting-answered" data-used={used}>
               <span class="s-name">
                 <span class="line"
-                  ><span class="mk" class:used
+                  ><span class={["mk", { used }]}
                     >{#if used}<AccountGlyph name="check" size={13} />{:else}<span class="dash"></span>{/if}</span
                   >{told.line}</span
                 >
@@ -132,7 +132,7 @@
           </div>
         {:else}
           {const opened = $derived(open === row.key)}
-          <div class="wrap" class:opened data-testid="waiting-row" data-key={row.key} data-kind={item.kind}>
+          <div class={["wrap", { opened }]} data-testid="waiting-row" data-key={row.key} data-kind={item.kind}>
             <div class="s-row">
               <span class="s-name">
                 <span class="line"
@@ -225,7 +225,7 @@
             <div class="s-row done" data-testid="kept-answered" data-removed={removed}>
               <span class="s-name">
                 <span class="line"
-                  ><span class="mk" class:used={!removed}
+                  ><span class={["mk", { used: !removed }]}
                     >{#if removed}<span class="dash"></span>{:else}<AccountGlyph name="check" size={13} />{/if}</span
                   >{keptAnsweredWords(item, removed)}</span
                 >

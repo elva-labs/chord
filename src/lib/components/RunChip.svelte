@@ -133,9 +133,7 @@
 >
   <button
     bind:this={button}
-    class="chip"
-    class:open
-    class:waits={run.waits}
+    class={["chip", { open, waits: run.waits }]}
     onclick={toggle}
     aria-expanded={open}
     aria-controls={open ? id : undefined}
@@ -165,7 +163,7 @@
     >
       <p class="head">{run.workflow}</p>
       {#each run.steps as step, index (index)}
-        <div class="step" class:todo={step.pip === "todo" && step.sessions.length === 0} data-testid="run-step">
+        <div class={["step", { todo: step.pip === "todo" && step.sessions.length === 0 }]} data-testid="run-step">
           <span class="pip {step.pip}" aria-hidden="true"></span>
           <b>{step.name}</b>
           <span class="standing">
@@ -173,7 +171,7 @@
               <span class="piece" data-testid="run-piece"
                 ><span class="words-of"
                   >{#if session.round !== null}<span class="round">{session.round}</span>{", "}{/if}<span
-                    class:asking={session.doing === "asking"}>{session.state}</span
+                    class={{ asking: session.doing === "asking" }}>{session.state}</span
                   ></span
                 >
                 ·

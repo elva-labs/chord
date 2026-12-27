@@ -137,8 +137,7 @@
             <div class="s-ctl">
               {#each told.buttons as button (button)}
                 <button
-                  class="s-btn"
-                  class:pri={button === "makeNewKey"}
+                  class={["s-btn", { pri: button === "makeNewKey" }]}
                   onclick={() => press(answer, button)}
                   data-testid="answer-row-button"
                   data-button={button}>{BUTTONS[button]}</button

@@ -84,8 +84,7 @@
 </script>
 
 <section
-  class="pane"
-  class:focused
+  class={["pane", { focused }]}
   data-pane={id}
   aria-label={title}
   onpointerdown={() => focusPane(id)}
@@ -93,13 +92,15 @@
 >
   {#if !bare}
     <header
-      class:inset
-      class:beside
-      class:leads={appMenu}
-      class:controlled={controls}
-      class:cornered={corner}
-      class:lone={!head && !meta}
-      class:columns={titleWidth !== null}
+      class={{
+        inset,
+        beside,
+        leads: appMenu,
+        controlled: controls,
+        cornered: corner,
+        lone: !head && !meta,
+        columns: titleWidth !== null,
+      }}
       style:--title-w={titleWidth}
       style:--sessions-col={inset && beside ? sessionsTrack() : null}
       style:--controls-w={controls ? `${WINDOW_CONTROLS}px` : null}

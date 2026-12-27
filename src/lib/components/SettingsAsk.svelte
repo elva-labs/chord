@@ -157,14 +157,14 @@
                   {#if run.was !== null}
                     <code class="was" data-testid="settings-ask-harness-was"
                       ><span class="p" aria-hidden="true">−</span><span class="sr">was </span>{#each pieces(run.was) as piece, at (at)}<span
-                          class:ph={piece.placeholder}>{piece.text}</span
+                          class={{ ph: piece.placeholder }}>{piece.text}</span
                         >{/each}</code
                     >
                   {/if}
                   <code class="now"
                     ><span class="p" aria-hidden="true">{run.was === null ? "$" : "+"}</span>{#if run.was !== null}<span
                         class="sr">now </span
-                      >{/if}{#each pieces(run.now) as piece, at (at)}<span class:ph={piece.placeholder}>{piece.text}</span
+                      >{/if}{#each pieces(run.now) as piece, at (at)}<span class={{ ph: piece.placeholder }}>{piece.text}</span
                       >{/each}</code
                   >
                 </dd>

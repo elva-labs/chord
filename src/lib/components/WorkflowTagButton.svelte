@@ -103,8 +103,7 @@
 <span class="holder" onpointerenter={pointerIn} onpointerleave={pointerOut}>
   <button
     bind:this={button}
-    class="tag"
-    class:open
+    class={["tag", { open }]}
     onclick={toggle}
     onblur={() => (held = false)}
     aria-expanded={open}

@@ -138,8 +138,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={dialog}
-    class="join s-dialog"
-    class:wide={current === "names"}
+    class={["join s-dialog", { wide: current === "names" }]}
     role="dialog"
     aria-modal="true"
     aria-labelledby="join-title"
@@ -161,8 +160,7 @@
           {const on = $derived(side === option.value)}
           <button
             type="button"
-            class="opt"
-            class:on
+            class={["opt", { on }]}
             role="radio"
             aria-checked={on}
             tabindex={on ? 0 : -1}
@@ -207,8 +205,7 @@
                   {const on = $derived(keepOf(clash) === option.keep)}
                   <button
                     type="button"
-                    class="keep"
-                    class:on
+                    class={["keep", { on }]}
                     role="radio"
                     aria-checked={on}
                     tabindex={on ? 0 : -1}

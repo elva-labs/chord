@@ -485,8 +485,7 @@
 
 {#snippet nameField(label: string)}
   <input
-    class="s-field name-field"
-    class:refused={renaming.error !== null}
+    class={["s-field name-field", { refused: renaming.error !== null }]}
     type="text"
     bind:value={renaming.draft}
     oninput={() => (renaming.error = null)}
@@ -526,7 +525,7 @@
       </div>
       <div class="s-card">
         <div class="s-row" data-testid="this-machine-row">
-          <span class="s-name" class:naming={renamingOn(null)}>
+          <span class={["s-name", { naming: renamingOn(null) }]}>
             {#if renamingOn(null)}
               {@render nameField(`This ${kind}'s name`)}
               {@render nameLine()}
@@ -661,8 +660,7 @@
           {const name = $derived(machine.name === null ? (isPhone(machine.platform) ? "Unnamed phone" : "Unnamed machine") : apart(machine.name))}
           {const heard = $derived(host === null ? undefined : machines.heard[host])}
           <div
-            class="s-wrap"
-            class:dim={told.dim}
+            class={["s-wrap", { dim: told.dim }]}
             data-testid="machine-row"
             data-device={machine.device}
             data-machine={machine.device}
@@ -670,11 +668,11 @@
             data-host={host}
             data-state={machine.state}
           >
-            <div class="s-row" class:device={!renamingOn(machine.device)}>
+            <div class={["s-row", { device: !renamingOn(machine.device) }]}>
               {#if renamingOn(machine.device)}
                 <span class="s-name naming"
                   ><span class="nm"
-                    ><span class="dot" class:live={told.live} aria-hidden="true"></span>{@render nameField(
+                    ><span class={["dot", { live: told.live }]} aria-hidden="true"></span>{@render nameField(
                       `${name}'s name`,
                     )}</span
                   >{@render nameLine()}</span
@@ -682,7 +680,7 @@
               {:else}
                 {const failed = $derived(failedOn(machine.device))}
                 <span class="s-name"
-                  ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span><span class="label">{name}</span>
+                  ><span class="nm"><span class={["dot", { live: told.live }]} aria-hidden="true"></span><span class="label">{name}</span>
                     <InfoTip text={[name, detail, quiet ? told.word?.text : null].filter(Boolean).join(" · ")} label={`Details for ${name}`} tabindex={0} testid="machine-info" /></span
                   >{#if failed !== null}<small class="bad" role="alert" data-testid="machine-row-error">{failed}</small
                     >{:else}<small data-testid="machine-line">{lineOf(machine, told)}</small>{/if}</span
@@ -774,7 +772,7 @@
                     </div>
                   {:else}
                     <div class="s-line">
-                      <span class="grow" class:bad={said?.bad} role={said?.bad ? "alert" : undefined} data-testid="machine-update-said"
+                      <span class={["grow", { bad: said?.bad }]} role={said?.bad ? "alert" : undefined} data-testid="machine-update-said"
                         >{updatingOn === machine.device ? `Updating ${name}…` : (said?.text ?? "")}</span
                       >
                       <button
@@ -849,7 +847,7 @@
             <div class="s-row">
               <span class="s-name"
                 ><span class="nm"
-                  ><span class="dot" class:live={connected(host)} aria-hidden="true"></span>{name}</span
+                  ><span class={["dot", { live: connected(host) }]} aria-hidden="true"></span>{name}</span
                 ><small data-testid="machine-line">{line(host)}</small></span
               >
               <div class="s-ctl">

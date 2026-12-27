@@ -98,7 +98,7 @@
 
 {#snippet line(row: SetupRow)}
   {const steps = $derived(row.open || opened.has(row.id))}
-  <div class="row" class:stale data-check={row.id}>
+  <div class={["row", { stale }]} data-check={row.id}>
     {@render icon(stale ? "busy" : row.icon)}
     <span class="name">{row.name}{#if row.binary}<code>{row.binary}</code>{/if}</span>
     <span class="meta">
@@ -109,7 +109,7 @@
       {/if}
       {#if row.extra}
         {#if row.version || row.status}<i class="dotsep"></i>{/if}
-        <span class:w={row.extra.tone === "warn"}>{row.extra.text}</span>
+        <span class={{ w: row.extra.tone === "warn" }}>{row.extra.text}</span>
       {/if}
       {#if row.command && !steps}
         <button type="button" class="more" onclick={() => opened.add(row.id)}>Install</button>
@@ -146,8 +146,7 @@
 {#snippet removeButton(file: string)}
   <button
     type="button"
-    class="more remove"
-    class:asking={manifests.asking === file}
+    class={["more remove", { asking: manifests.asking === file }]}
     aria-expanded={manifests.asking === file}
     disabled={manifests.removing !== null}
     onclick={() => (manifests.asking = manifests.asking === file ? null : file)}

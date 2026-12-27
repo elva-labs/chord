@@ -78,11 +78,11 @@
 
 <main data-testid="settings" class="settings">
   <PushedBar title="Settings" />
-  <div class="set" class:noted={failed}>
+  <div class={["set", { noted: failed }]}>
     <h3>Chord account</h3>
     <section data-card>
       <div class="row">
-        <span class="avatar" class:waiting={!status.data} data-testid="settings-avatar">
+        <span class={["avatar", { waiting: !status.data }]} data-testid="settings-avatar">
           <ProfilePicture {picture}>
             {#snippet fallback()}{status.data ? (who ?? 'C').slice(0, 1) : ''}{/snippet}
           </ProfilePicture>

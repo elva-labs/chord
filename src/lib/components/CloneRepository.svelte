@@ -108,7 +108,7 @@
       <div class="s-card s-opts" role="listbox" aria-label="Repositories">
         {#each rows as row}
           <!-- svelte-ignore a11y_role_has_required_aria_props -->
-          <button class="s-opt" class:lit={!custom && row === rows.find(r => r.address)} role="option" disabled={!row.address} onclick={() => pickClone(row)} data-testid="clone-option">
+          <button class={["s-opt", { lit: !custom && row === rows.find(r => r.address) }]} role="option" disabled={!row.address} onclick={() => pickClone(row)} data-testid="clone-option">
             <span class="s-opt-name">{row.name}<span class="s-opt-sub">{row.address ? diagnostic(row.address.remote) : "Give the repository address"}</span></span>
             {#if row.machine !== null}<span class="s-opt-aside">On {location(row.machine)}</span>{/if}
           </button>
@@ -177,7 +177,7 @@
           <span class="spin"></span>Checking that {machine} can read it
         {:else}
           {const ok = $derived(answer?.state === "readable" && !same)}
-          <svg width="14" height="14" viewBox="0 0 16 16" class:ok aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" class={{ ok }} aria-hidden="true">
             {#if ok}<path d="M3 8.5l3 3L13 5"/>{:else}<circle cx="8" cy="8" r="6"/><path d="M8 5v3.6M8 11v.1"/>{/if}
           </svg>
           <span>

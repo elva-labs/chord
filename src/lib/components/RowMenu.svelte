@@ -122,8 +122,7 @@
       {#each group as item (item.id)}
         <button
           role="menuitem"
-          class:on={items[cursor] === item}
-          class:danger={item.danger}
+          class={{ on: items[cursor] === item, danger: item.danger }}
           tabindex="-1"
           onpointerenter={() => (cursor = items.indexOf(item))}
           onclick={() => pick(item)}

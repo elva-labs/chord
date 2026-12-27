@@ -192,9 +192,7 @@
       <tbody>
         {#each diff!.lines as line, i (i)}
           <tr
-            class={line.kind}
-            class:target={marked(line.new)}
-            class:picked={inPick(line.new)}
+            class={[line.kind, { target: marked(line.new), picked: inPick(line.new) }]}
             data-line={line.new ?? undefined}
           >
             <td class="num">{line.old ?? ""}</td>
@@ -209,7 +207,7 @@
     <table class="lines">
       <tbody>
         {#each content!.lines as line, i (i)}
-          <tr class:target={marked(i + 1)} class:picked={inPick(i + 1)} data-line={i + 1}>
+          <tr class={{ target: marked(i + 1), picked: inPick(i + 1) }} data-line={i + 1}>
             <td class="num">{i + 1}</td>
             <td class="text">{line}</td>
           </tr>

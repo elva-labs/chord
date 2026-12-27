@@ -153,9 +153,7 @@
 </script>
 
 <div
-  class="step"
-  class:open
-  class:marked={part.kind === "tool" && markedCall.call === part.call}
+  class={["step", { open, marked: part.kind === "tool" && markedCall.call === part.call }]}
   data-testid="step"
   data-tool={part.kind === "tool" ? part.tool : "thinking"}
   data-call={part.kind === "tool" ? part.call : undefined}
@@ -186,7 +184,7 @@
       {#if part.kind === "tool" && part.decisions?.length}
         <span class="permissions">
           {#each part.decisions as decision, index (index)}
-            <span class:refused={decision.outcome === "refused"} data-testid="tool-permission-line">{decision.modeLabel} <Plain text={decided(decision)} /></span>
+            <span class={{ refused: decision.outcome === "refused" }} data-testid="tool-permission-line">{decision.modeLabel} <Plain text={decided(decision)} /></span>
           {/each}
         </span>
       {/if}
@@ -296,7 +294,7 @@
         {/if}
         {#if showsOutput(part)}
           <div class="copyable" data-copy-host="output">
-            <pre class="block output" class:bad={part.error} data-testid="step-output">{#each outputPieces as piece, at (at)}{#if piece.secret !== undefined}<SecretPill name={piece.secret} testid="step-output-secret" />{:else}<Plain text={piece.text} />{/if}{/each}</pre>
+            <pre class={["block output", { bad: part.error }]} data-testid="step-output">{#each outputPieces as piece, at (at)}{#if piece.secret !== undefined}<SecretPill name={piece.secret} testid="step-output-secret" />{:else}<Plain text={piece.text} />{/if}{/each}</pre>
             <Copy label="Copy output" text={() => output} host="output" place="corner" testid="copy-output" />
           </div>
         {/if}

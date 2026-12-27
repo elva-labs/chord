@@ -2378,12 +2378,13 @@
 {#snippet whereFace()}<Icon name="folder" size={12} />{whereName}{/snippet}
 
 {#snippet picker(chip: Chip)}
-  <div class="picker" class:short={(chip.key === "model" && fitted.short) || (chip.brief !== undefined && fitted.cut)}
+  <div class={["picker", {
+    short: (chip.key === "model" && fitted.short) || (chip.brief !== undefined && fitted.cut),
+  }]}
     style:min-width={chip.key === "model" && fitted.cut ? `${wide("least")}px` : undefined}>
     {#if chip.held !== undefined}
       <button
-        class="chip"
-        class:lit={chip.lit}
+        class={["chip", { lit: chip.lit }]}
         tabindex="0"
         aria-disabled="true"
         aria-label={chip.label}
@@ -2394,9 +2395,7 @@
       >
     {:else}
       <button
-        class="chip"
-        class:lit={chip.lit}
-        class:dim={chip.idle !== undefined}
+        class={["chip", { lit: chip.lit, dim: chip.idle !== undefined }]}
         tabindex="0"
         onclick={(e) => openMenu(chip.key, e)}
         disabled={chip.disabled}
@@ -2526,7 +2525,7 @@
   {/if}
 {/snippet}
 
-<div class="composer" class:sh={shell !== null} class:forking class:away={onWay} bind:this={box} data-drop={dropId} class:target={drops.over === dropId} data-testid="composer">
+<div class={["composer", { sh: shell !== null, forking, away: onWay, target: drops.over === dropId }]} bind:this={box} data-drop={dropId} data-testid="composer">
   {#if reviewing !== null}
     <ReviewPicker
       id="review-{sessionKey.replace(/[^\w-]/g, '_')}"
@@ -2557,7 +2556,7 @@
         {const files = $derived(previewFiles(back.previews[row.message]))}
         {const preview = $derived(back.previews[row.message])}
         <span class="back-time num">{row.at === null ? "" : clock(row.at)}<span class="sep">,</span></span>
-        <span class="back-line" class:off={!row.conversation}><Plain text={row.line} /></span>
+        <span class={["back-line", { off: !row.conversation }]}><Plain text={row.line} /></span>
         <span class="back-files" data-testid="back-files"
           >{#if capsOf(harness).filesBack}{#if preview === "reading"}…{:else if files.length > 0}<span class="sep">,</span>{files.length === 1
                 ? "1 file"
@@ -2610,7 +2609,7 @@
       {/snippet}
       {#snippet foot()}
         {#if backCostOf(sessionKey) !== ""}
-          <p class="back-said" class:warn={capsOf(harness).filesBack} data-testid="back-cost"><Plain text={backCostOf(sessionKey)} /></p>
+          <p class={["back-said", { warn: capsOf(harness).filesBack }]} data-testid="back-cost"><Plain text={backCostOf(sessionKey)} /></p>
         {/if}
       {/snippet}
       {#snippet keys()}
@@ -2803,7 +2802,7 @@
     <textarea
       bind:this={field}
       bind:value={link.draft}
-      class:drawn
+      class={{ drawn }}
       {onkeydown}
       {onpaste}
       onscroll={scrolled}
@@ -2900,7 +2899,7 @@
   {:else if link.compactAsked && running && !conversation.compacting}
     <p class="hint" data-testid="composer-compact">Compacts once {agent} is done with this turn.</p>
   {:else if nowHint !== null}
-    <p class="hint" class:bad={link.nowError !== null} data-testid="composer-now"><Plain text={nowHint} /></p>
+    <p class={["hint", { bad: link.nowError !== null }]} data-testid="composer-now"><Plain text={nowHint} /></p>
   {/if}
   <!-- Why a message could not be sent now, or taken back, said aloud. -->
   <p class="sr" aria-live="polite" data-testid="composer-now-said">{link.nowError ?? ""}</p>
@@ -2945,7 +2944,7 @@
     {#if chat}
       <!-- A long account can shrink immediately on resize, before the row
            is measured. Once fitted, the model gives up its room first. -->
-      <div class="picker chat-start" class:short={!fitted.short || fitted.cut}>
+      <div class={["picker chat-start", { short: !fitted.short || fitted.cut }]}>
         <ChatStartChip session={chat} within={box}>{@render accountFace(accountLabel(chat.account))}</ChatStartChip>
       </div>
     {/if}

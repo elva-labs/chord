@@ -167,9 +167,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="row" onmousedown={onRowDown} ondblclick={onRowDouble} data-testid="tab-row">
   <div
-    class="tabs"
-    class:fade-start={fadeStart}
-    class:fade-end={fadeEnd}
+    class={["tabs", { "fade-start": fadeStart, "fade-end": fadeEnd }]}
     role="tablist"
     aria-label="Open files"
     bind:this={strip}
@@ -183,10 +181,7 @@
            is the row's one stop. -->
       <!-- svelte-ignore a11y_interactive_supports_focus -->
       <div
-        class="tab"
-        class:on={!other && editor.active === key}
-        class:preview={tab.preview}
-        class:dirty
+        class={["tab", { on: !other && editor.active === key, preview: tab.preview, dirty }]}
         role="tab"
         aria-selected={!other && editor.active === key}
         title={tab.root === UNTITLED ? `${tab.path}, not saved yet` : tab.path}
@@ -231,7 +226,7 @@
         <button
           role="radio"
           aria-checked={front.view === option}
-          class:on={front.view === option}
+          class={{ on: front.view === option }}
           disabled={!views.includes(option)}
           onpointerdown={(e) => e.preventDefault()}
           onclick={() => setTabView(option)}

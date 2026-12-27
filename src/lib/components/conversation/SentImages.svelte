@@ -19,7 +19,7 @@
   let sources = $state<(string | null)[]>([]);
 </script>
 
-<div class="images" class:desktop={!Tile}>
+<div class={["images", { desktop: !Tile }]}>
   {#each images as image, at (at)}
     {const name = $derived(`Open image ${at + 1} of ${images.length}`)}
     {#if image.data === "" && image.ref === undefined}

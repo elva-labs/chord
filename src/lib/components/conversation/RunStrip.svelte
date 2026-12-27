@@ -636,7 +636,7 @@
 {/snippet}
 
 {#snippet gateRow(gate: RunGateState)}
-  <li class="fr gt {gate.standing}" class:todo={later(gate)} class:current={current === gate.gate.id} aria-current={current === gate.gate.id ? "step" : undefined} data-testid="gate-row" data-standing={gate.standing}>
+  <li class={["fr gt", gate.standing, { todo: later(gate), current: current === gate.gate.id }]} aria-current={current === gate.gate.id ? "step" : undefined} data-testid="gate-row" data-standing={gate.standing}>
     <span class="nd">
       {#if current === gate.gate.id}<i class="dot"></i>{:else}<Icon name={nodeIcon(gate)} size={13} />{/if}
     </span>
@@ -649,7 +649,7 @@
       {#if holds(gate)}
         <button type="button" class="wv" disabled={waivePending.includes(gate.gate.id)} onclick={(event) => void askWhy(gate.gate.id, event)} data-testid="gate-waive">{waivePending.includes(gate.gate.id) ? "Waiving…" : "Waive"}</button>
       {/if}
-      <span class="gv" class:due={reading(gate)} data-testid="gate-standing">{standing(gate)}</span>
+      <span class={["gv", { due: reading(gate) }]} data-testid="gate-standing">{standing(gate)}</span>
       {#if step !== null && standing(gate) === ""}<span class="sr">not yet</span>{/if}
       <button
         type="button"
@@ -684,12 +684,12 @@
 {/snippet}
 
 {#snippet node(state: "done" | "live" | "todo")}
-  <span class="nd">{#if state === "done"}<Icon name="check" size={13} />{:else}<i class="dot" class:open={state === "todo"}></i>{/if}</span>
+  <span class="nd">{#if state === "done"}<Icon name="check" size={13} />{:else}<i class={["dot", { open: state === "todo" }]}></i>{/if}</span>
 {/snippet}
 
 {#if picked !== null}
   {const summed = $derived(teamSummary(picked))}
-  <div class="gbox" class:open={previewOpen} data-testid="team-track">
+  <div class={["gbox", { open: previewOpen }]} data-testid="team-track">
     <div class="gbar">
       <button
         type="button"
@@ -701,7 +701,7 @@
         data-testid="team-track-toggle"
       >
         <span class="room" bind:this={room}>
-          <span class="trk" class:cramped bind:this={stops}>
+          <span class={["trk", { cramped }]} bind:this={stops}>
             {#each trackOf(picked) as stop, index (index)}
               {#if index > 0}<i class="ln" aria-hidden="true"></i>{/if}
               {#if stop.kind === "step"}
@@ -726,7 +726,7 @@
   </div>
 {:else if run !== null && said !== null}
   {const quiet = $derived(!open && step === "done" && said.what === "")}
-  <div class="gbox" class:open class:quiet class:ask={limit !== null} data-part="run" data-tone={limit !== null ? "ask" : undefined} data-testid="gate-line" data-step={step ?? undefined}>
+  <div class={["gbox", { open, quiet, ask: limit !== null }]} data-part="run" data-tone={limit !== null ? "ask" : undefined} data-testid="gate-line" data-step={step ?? undefined}>
     <div class="gbar">
       <button
         type="button"
@@ -805,7 +805,7 @@
         <div class="detail">{fullLine}</div>
       {/if}
       <ol class="flow" aria-label="The run's steps" data-testid="gate-rows">
-        <li class="fr" class:todo={step !== null && mark("plan") === "todo"} aria-current={mark("plan") === "live" ? "step" : undefined} data-testid="run-step-plan">
+        <li class={["fr", { todo: step !== null && mark("plan") === "todo" }]} aria-current={mark("plan") === "live" ? "step" : undefined} data-testid="run-step-plan">
           {@render node(mark("plan"))}
           <span class="k">{STEP_NAMES.plan}{@render stateSaid(mark("plan"))}</span>
           <span class="w"><b>{planner(run) ?? "Lead"}</b>{#if run.plan?.version}<span>v{run.plan.version}</span>{/if}</span>
@@ -814,7 +814,7 @@
           </span>
         </li>
         {#each run.gates.filter((gate) => gate.gate.when === "plan") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
-        <li class="fr" class:todo={step !== null && mark("build") === "todo"} aria-current={mark("build") === "live" ? "step" : undefined} data-testid="run-step-build">
+        <li class={["fr", { todo: step !== null && mark("build") === "todo" }]} aria-current={mark("build") === "live" ? "step" : undefined} data-testid="run-step-build">
           {@render node(mark("build"))}
           <span class="k">{STEP_NAMES.build}{@render stateSaid(mark("build"))}</span>
           <span class="w"><b>{builder(run) ?? "Lead"}</b>{#if buildModel !== null}<span>{buildModel}</span>{/if}</span>
@@ -824,7 +824,7 @@
             >{/if}
         </li>
         {#each run.gates.filter((gate) => gate.gate.when === "change") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
-        <li class="fr" class:todo={step !== null && step !== "done" && mark("handOver") === "todo"} aria-current={step === "handOver" ? "step" : undefined} data-testid="run-step-hand-over">
+        <li class={["fr", { todo: step !== null && step !== "done" && mark("handOver") === "todo" }]} aria-current={step === "handOver" ? "step" : undefined} data-testid="run-step-hand-over">
           {@render node(step === "done" ? "done" : mark("handOver"))}
           <span class="k">{STEP_NAMES.hand}{@render stateSaid(step === "done" ? "done" : mark("handOver"))}</span>
           <span class="w">{#if run.handedOver}<b>Lead</b><span>{at(run.handedOver.at)}</span>{/if}</span>
@@ -835,7 +835,7 @@
     {/if}
   </div>
 {:else if unreadWhy !== null}
-  <div class="gbox" class:open={whyOpen} data-testid="gate-line-unread">
+  <div class={["gbox", { open: whyOpen }]} data-testid="gate-line-unread">
     <div class="gbar">
       <button
         type="button"
@@ -965,7 +965,7 @@
           <p class="find" data-testid="gate-record-follow-ups">{verdict.followUps.trim()}</p>
         {/if}
         <button type="button" class="fold" aria-expanded={details} onclick={() => (details = !details)} data-testid="gate-record-details">
-          <span class="chev" class:turned={details}><Icon name="chev" size={12} /></span>Details
+          <span class={["chev", { turned: details }]}><Icon name="chev" size={12} /></span>Details
         </button>
         {#if details}
           <table class="rec">

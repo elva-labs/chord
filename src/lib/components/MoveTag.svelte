@@ -95,8 +95,7 @@
     }}
   >
     <button
-      class="tag"
-      class:open
+      class={["tag", { open }]}
       bind:this={button}
       disabled={moving(token) || empty || !!target || !!preparations[token]?.cancel}
       onclick={() => void toggle()}
@@ -106,11 +105,11 @@
       data-testid={testid}>{target || name}{#if !empty}<span class="chev" aria-hidden="true"><Icon name="chev" size={10} /></span>{/if}</button
     >
     {#if open && !empty}
-      <div class="menu" class:choosing={!!start} bind:this={menu} data-card {@attach fromAction(hangMenu, () => ({ gap: 4, start: true }))} {@attach fromAction(coversBrowser)} role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
+      <div class={["menu", { choosing: !!start }]} bind:this={menu} data-card {@attach fromAction(hangMenu, () => ({ gap: 4, start: true }))} {@attach fromAction(coversBrowser)} role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
         {#if start}
           {#each choices as choice (choice.id)}
             {const reason = $derived(choice.why || reasons[choice.id])}
-            <button role="menuitem" aria-current={choice.current ? "true" : undefined} class:current={choice.current} disabled={!!reason} tabindex="-1"
+            <button role="menuitem" aria-current={choice.current ? "true" : undefined} class={{ current: choice.current }} disabled={!!reason} tabindex="-1"
               data-testid="start-on-{choice.id}" onclick={() => {
                 shut(false);
                 focusPane("agent");

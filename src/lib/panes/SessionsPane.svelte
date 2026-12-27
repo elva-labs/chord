@@ -2551,7 +2551,7 @@
 <!-- The one glyph for a row that opens: pointing at what it holds while
      closed, and down at what it let out once open. -->
 {#snippet chevron(open: boolean)}
-  <svg class="chev" class:open viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
+  <svg class={["chev", { open }]} viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
 {/snippet}
 
 <!-- A session's row. Its first line is its name and, at the end, when it
@@ -2645,26 +2645,28 @@
   {const reviewSaid = $derived(reviewNow === null || folded ? null : reviewingSaid(reviewNow))}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
-    class="session"
-    class:on={away.open === null && (sessions.active === session.key || (liveThere !== null && sessions.active === liveThere.key)) &&
-      openThreadOf(session.key) === null}
-    class:cursor={current === `session:${session.key}`}
-    class:starter={kids.length > 0}
-    class:off={off !== null}
+    class={["session", {
+      on: away.open === null && (sessions.active === session.key || (liveThere !== null && sessions.active === liveThere.key)) &&
+        openThreadOf(session.key) === null,
+      cursor: current === `session:${session.key}`,
+      starter: kids.length > 0,
+      off: off !== null,
+    }]}
     data-row="session:{session.key}"
     data-ordinal={session.ordinal}
   >
     <button
-      class="row line"
-      class:two={!!tag || off !== null ||
-        absence !== null ||
-        moved !== null ||
-        move !== undefined ||
-        step !== null ||
-        line !== null ||
-        marks.length > 0 ||
-        goalSaid !== null ||
-        reviewSaid !== null}
+      class={["row line", {
+        two: !!tag || off !== null ||
+          absence !== null ||
+          moved !== null ||
+          move !== undefined ||
+          step !== null ||
+          line !== null ||
+          marks.length > 0 ||
+          goalSaid !== null ||
+          reviewSaid !== null,
+      }]}
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
@@ -2673,29 +2675,31 @@
       data-testid="session-row"
     >
       <span
-        class="dot"
-        class:away={went !== null}
-        class:live={went === null && isLive(session)}
-        class:dormant={session.status === "dormant"}
-        class:recent={dotAge(session, now) === "recent"}
-        class:stale={dotAge(session, now) === "stale"}
-        class:working={went === null ? conducting(session) : went.turn === "running"}
-        class:cut={went?.turn === "cutOff"}
-        class:unread={went === null && session.unread}
-        class:permission={trust || session.needs === "permission" || secretWaits(session.token)}
-        class:moved={moved !== null && went === null}
+        class={["dot", {
+          away: went !== null,
+          live: went === null && isLive(session),
+          dormant: session.status === "dormant",
+          recent: dotAge(session, now) === "recent",
+          stale: dotAge(session, now) === "stale",
+          working: went === null ? conducting(session) : went.turn === "running",
+          cut: went?.turn === "cutOff",
+          unread: went === null && session.unread,
+          permission: trust || session.needs === "permission" || secretWaits(session.token),
+          moved: moved !== null && went === null,
+        }]}
         title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
-      <span class="first" class:away={moved === null && hostOf(session.project) !== null}>
+      <span class={["first", { away: moved === null && hostOf(session.project) !== null }]}>
         {#if isFork(session)}
           <span class="fork-glyph" title={forkGlyphTitle(session)} data-testid="fork-glyph"><Icon name="fork" size={11} /></span>
         {/if}
         <span
-          class="label"
-          class:strong={went !== null || session.status !== "dormant"}
-          class:unread={liveThere === null ? session.unread || isAsking(session) : liveThere.unread || isAsking(liveThere)}
-          class:unnamed={rowName(session) === null}
-          class:gone={moved !== null && went === null}>{shownName(session)}</span
+          class={["label", {
+            strong: went !== null || session.status !== "dormant",
+            unread: liveThere === null ? session.unread || isAsking(session) : liveThere.unread || isAsking(liveThere),
+            unnamed: rowName(session) === null,
+            gone: moved !== null && went === null,
+          }]}>{shownName(session)}</span
         >
         {#if moved === null && !owner(session.project)}{@render onMachine(session)}{/if}
         {#if byChat !== null}
@@ -2724,15 +2728,14 @@
         {const part = $derived(movePart(session.token, move))}
         <span class="second">
           {#if tag}<MachineTag name={machineLabel(tag)} />{/if}
-          <span class="note" class:asking={part.tone === "warm"} data-testid="session-move">{part.text}</span>
+          <span class={["note", { asking: part.tone === "warm" }]} data-testid="session-move">{part.text}</span>
         </span>
       {:else if moved !== null && went !== null}
         <span class="second">
           {#if moved.machine !== null}<MachineTag name={apart(moved.machine)} testid="session-moved" />{/if}
           <span class="note" data-testid="session-moved-note"
             >{#if moved.kept !== null}{movedNote(moved)}{:else}{#each partsThere(went, liveThere?.note ?? (went.turn === "idle" ? session.note : null)) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
-                  class:warm={part.tone === "warm"}
-                  class:live={part.tone === "live"}>{part.text}</span
+                  class={{ warm: part.tone === "warm", live: part.tone === "live" }}>{part.text}</span
                 >{/each}{/if}</span
           >
         </span>
@@ -2751,22 +2754,23 @@
           {:else if reviewSaid !== null}
             <span class="note" title={reviewSaid} data-testid="session-review">{reviewSaid}</span>
           {:else if step !== null}
-            <span class="note run-step" class:asking={due} title={heardSaid} data-testid="session-step"
+            <span class={["note run-step", { asking: due }]} title={heardSaid} data-testid="session-step"
               >{due ? "Waits for you" : step.name}{#if !due && step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
             >
           {:else if line === null}
             <span class="note"></span>
           {:else}
           <span
-            class="note"
-            class:asking={there !== null ||
-              (owned
-              ? session.needs === "permission"
-              : chatSaid !== null
-                ? chatStarted(session).some(isAsking)
-                : subsSaid !== null
-                ? drawnSubs.some((one) => one.state === "asking")
-                : kids.some(isAsking))}
+            class={["note", {
+              asking: there !== null ||
+                (owned
+                  ? session.needs === "permission"
+                  : chatSaid !== null
+                    ? chatStarted(session).some(isAsking)
+                    : subsSaid !== null
+                    ? drawnSubs.some((one) => one.state === "asking")
+                    : kids.some(isAsking)),
+            }]}
             title={resumesSaid
               ? "Goes on by itself when the usage limit resets"
               : heardSaid === null
@@ -2804,24 +2808,26 @@
                  stands otherwise. -->
             <span class="meta" data-testid="started-dots">
               {#each kids as kid (kid.key)}<span
-                  class="dot mini"
-                  class:live={isLive(kid)}
-                  class:recent={dotAge(kid, now) === "recent"}
-                  class:stale={dotAge(kid, now) === "stale"}
-                  class:working={conducting(kid)}
-                  class:permission={kid.needs === "permission" || trustPending(kid.key)}
+                  class={["dot mini", {
+                    live: isLive(kid),
+                    recent: dotAge(kid, now) === "recent",
+                    stale: dotAge(kid, now) === "stale",
+                    working: conducting(kid),
+                    permission: kid.needs === "permission" || trustPending(kid.key),
+                  }]}
                 ></span>{/each}
             </span>
           {:else if chatSaid !== null}
             <span class="meta" data-testid="started-dots">
               {#each chatStarted(session) as kid (kid.key)}<span
-                  class="dot mini"
-                  class:live={isLive(kid)}
-                  class:recent={dotAge(kid, now) === "recent"}
-                  class:stale={dotAge(kid, now) === "stale"}
-                  class:working={conducting(kid)}
-                  class:unread={kid.unread}
-                  class:permission={kid.needs === "permission" || trustPending(kid.key)}
+                  class={["dot mini", {
+                    live: isLive(kid),
+                    recent: dotAge(kid, now) === "recent",
+                    stale: dotAge(kid, now) === "stale",
+                    working: conducting(kid),
+                    unread: kid.unread,
+                    permission: kid.needs === "permission" || trustPending(kid.key),
+                  }]}
                 ></span>{/each}
             </span>
           {:else if resumes !== null && !resumesSaid}
@@ -2885,9 +2891,8 @@
 {#snippet sessionMenuFor(id: string)}
   {#if sessionMenu?.id === id}
     <div
-      class="menu session-menu"
+      class={["menu session-menu", { up: sessionMenu.up }]}
       data-card
-      class:up={sessionMenu.up}
       {@attach fromAction(hangMenu)}
       {@attach fromAction(coversBrowser)}
       role="menu"
@@ -2899,13 +2904,15 @@
         <button
           role="menuitem"
           tabindex="-1"
-          class:at={sessionMenuAt === index && (item.children === undefined || !item.children.some((child) => child.id === sessionSubId))}
-          class:open={opened}
-          class:destructive={item.destructive}
+          class={{
+            at: sessionMenuAt === index && (item.children === undefined || !item.children.some((child) => child.id === sessionSubId)),
+            open: opened,
+            destructive: item.destructive,
+            told: item.detail !== undefined,
+          }}
           onclick={() => fromSessionMenu(item)}
           onpointerenter={() => pointSessionItem(item, index)}
           disabled={item.disabled}
-          class:told={item.detail !== undefined}
           title={item.title}
           aria-label={item.detail === undefined ? undefined : item.label}
           aria-describedby={item.detail === undefined ? undefined : `${item.id}-detail`}
@@ -2920,10 +2927,8 @@
         {#if opened && item.children !== undefined}
           <!-- Beside the item, the items it opens. -->
           <div
-            class="menu sub"
-            class:destinations={item.id === "session-menu-move-to"}
+            class={["menu sub", { destinations: item.id === "session-menu-move-to", up: sessionMenu?.up === true }]}
             data-card
-            class:up={sessionMenu?.up === true}
             {@attach fromAction(hangBeside)}
             {@attach fromAction(coversBrowser)}
             role="menu"
@@ -2934,8 +2939,7 @@
               <button
                 role="menuitem"
                 tabindex="-1"
-                class:at={sessionSubId === child.id}
-                class:told={child.detail !== undefined}
+                class={{ at: sessionSubId === child.id, told: child.detail !== undefined }}
                 aria-label={child.detail === undefined ? undefined : child.label}
                 aria-describedby={child.detail === undefined ? undefined : `${child.id}-detail`}
                 onclick={() => fromSessionMenu(child)}
@@ -2968,17 +2972,18 @@
 {#snippet subagents(owner: Session, deep: boolean, pass: boolean, more: boolean, done: boolean)}
   {const subs = $derived(subGroups.get(owner.key) ?? [])}
   {#if subs.length > 0}
-    <div class="subs" class:deep data-testid="subagent-rail">
-      {#if pass}<span class="rail-pass" class:into-done={done} aria-hidden="true"></span>{/if}
+    <div class={["subs", { deep }]} data-testid="subagent-rail">
+      {#if pass}<span class={["rail-pass", { "into-done": done }]} aria-hidden="true"></span>{/if}
       {#if more}<span class="rail-through" aria-hidden="true"></span>{/if}
       <span class="sub-dots" aria-hidden="true" data-testid="subagent-dots"
         >{#each subs as one (one.call)}<span
-            class="dot mini"
-            class:live={one.state === "running" || one.state === "asking"}
-            class:working={one.state === "running"}
-            class:permission={one.state === "asking"}
-            class:over={one.state === "done" || one.state === "stopped"}
-            class:bad={one.state === "failed"}
+            class={["dot mini", {
+              live: one.state === "running" || one.state === "asking",
+              working: one.state === "running",
+              permission: one.state === "asking",
+              over: one.state === "done" || one.state === "stopped",
+              bad: one.state === "failed",
+            }]}
           ></span>{/each}</span
       >
       {#each subs as one, index (one.call)}
@@ -2986,11 +2991,12 @@
         {const note = $derived(subagentNote(one))}
         {const over = $derived(one.state !== "running" && one.state !== "asking")}
         <div
-          class="session sub"
-          class:on={subagentThread.open?.key === owner.key && subagentThread.open.call === one.call}
-          class:first={index === 0}
-          class:over
-          class:cursor={current === id}
+          class={["session sub", {
+            on: subagentThread.open?.key === owner.key && subagentThread.open.call === one.call,
+            first: index === 0,
+            over,
+            cursor: current === id,
+          }]}
           data-row={id}
           in:rowFade|local
           out:rowFade|local
@@ -3007,11 +3013,12 @@
             data-state={one.state}
           >
             <span
-              class="dot"
-              class:live={!over}
-              class:working={one.state === "running"}
-              class:permission={one.state === "asking"}
-              class:bad={one.state === "failed"}
+              class={["dot", {
+                live: !over,
+                working: one.state === "running",
+                permission: one.state === "asking",
+                bad: one.state === "failed",
+              }]}
             ></span>
             <span class="sub-glyph"><Icon name="agent" size={11} /></span>
             <span class="label sub-label" data-testid="subagent-about"
@@ -3019,9 +3026,7 @@
             >
             {#if note !== null}
               <span
-                class="sub-note"
-                class:asking={one.state === "asking"}
-                class:bad={one.state === "failed"}
+                class={["sub-note", { asking: one.state === "asking", bad: one.state === "failed" }]}
                 data-testid="subagent-note">{#if one.state === "running"}<Plain text={note} />{:else}{note}{/if}</span
               >
             {/if}
@@ -3057,7 +3062,7 @@
   {const runStep = $derived(run === null ? null : stepNow(run))}
   {const done = $derived(finishedBy(parent).length > 0)}
   {#if kids.length > 0 && !isCollapsed(parent)}
-    <div class="kids" class:after-subs={subGroups.has(parent.key)} data-testid="started-rail">
+    <div class={["kids", { "after-subs": subGroups.has(parent.key) }]} data-testid="started-rail">
       {#each kids as kid, index (kid.key)}
         <!-- A session started for a step of its starter's workflow shows
              its step and round where another shows its model, "Review, 2
@@ -3070,10 +3075,11 @@
             ? null
             : memberWords(run, runStep, kid.token, isLive(kid) && kid.working))}
         <div
-          class="session kid"
-          class:first={index === 0}
-          class:on={sessions.active === kid.key}
-          class:cursor={current === `session:${kid.key}`}
+          class={["session kid", {
+            first: index === 0,
+            on: sessions.active === kid.key,
+            cursor: current === `session:${kid.key}`,
+          }]}
           data-row="session:{kid.key}"
           data-ordinal={kid.ordinal}
           in:rowFade|local
@@ -3081,8 +3087,7 @@
         >
           <span class="rail-in" aria-hidden="true"></span>
           {#if index < kids.length - 1 || done}<span
-              class="rail-on"
-              class:into-done={index === kids.length - 1}
+              class={["rail-on", { "into-done": index === kids.length - 1 }]}
               aria-hidden="true"
             ></span>{/if}
           <button
@@ -3093,19 +3098,20 @@
             data-testid="started-session"
           >
             <span
-              class="dot"
-              class:live={isLive(kid)}
-              class:dormant={kid.status === "dormant"}
-              class:recent={dotAge(kid, now) === "recent"}
-              class:stale={dotAge(kid, now) === "stale"}
-              class:working={conducting(kid)}
-              class:unread={kid.unread}
-              class:permission={kid.needs === "permission" || trustPending(kid.key)}
+              class={["dot", {
+                live: isLive(kid),
+                dormant: kid.status === "dormant",
+                recent: dotAge(kid, now) === "recent",
+                stale: dotAge(kid, now) === "stale",
+                working: conducting(kid),
+                unread: kid.unread,
+                permission: kid.needs === "permission" || trustPending(kid.key),
+              }]}
               title={kidStays === null ? stateWord(kid) : `${stateWord(kid)}, ${kidStays.line}`}
             ></span>
             <span class="fit">
               {#snippet kidLabel()}
-                <span class="label" class:unread={kid.unread || isAsking(kid)} class:unnamed={rowName(kid) === null}
+                <span class={["label", { unread: kid.unread || isAsking(kid), unnamed: rowName(kid) === null }]}
                   >{rowName(kid) ?? "New session"}</span
                 >
               {/snippet}
@@ -3169,7 +3175,7 @@
 <!-- A past session of the project on screen, to resume where it ran: one
      line, like a row left from the last quit, with its time. -->
 {#snippet pastRow(path: string, transcript: HistoryEntry)}
-  <div class="session past-row" class:cursor={current === `past:${transcript.id}`} data-row="past:{transcript.id}">
+  <div class={["session past-row", { cursor: current === `past:${transcript.id}` }]} data-row="past:{transcript.id}">
     <button
       class="row past"
       tabindex="-1"
@@ -3179,7 +3185,7 @@
       data-testid="past-session"
     >
       <span class="dot"></span>
-      <span class="label" class:unnamed={!hasName(transcript)}>{historyLabel(transcript)}</span>
+      <span class={["label", { unnamed: !hasName(transcript) }]}>{historyLabel(transcript)}</span>
       {#if transcript.cwd}<span class="tag where" title={transcript.cwd} data-testid="session-where"
           >{lastSegment(transcript.cwd)}</span
         >{/if}
@@ -3214,9 +3220,8 @@
 {#snippet projectMenuFor(path: string)}
   {#if projectMenu?.path === path}
     <div
-      class="menu project-menu"
+      class={["menu project-menu", { up: projectMenu.up }]}
       data-card
-      class:up={projectMenu.up}
       {@attach fromAction(hangMenu)}
       {@attach fromAction(coversBrowser)}
       role="menu"
@@ -3233,9 +3238,11 @@
           <button
             role="menuitem"
             tabindex="-1"
-            class:at={projectMenuAt === index}
-            class:destructive={item.destructive}
-            class:told={item.detail !== undefined}
+            class={{
+              at: projectMenuAt === index,
+              destructive: item.destructive,
+              told: item.detail !== undefined,
+            }}
             onclick={() => fromProjectMenu(item)}
             disabled={item.disabled}
             aria-label={item.detail === undefined ? undefined : item.label}
@@ -3254,8 +3261,7 @@
      row. -->
 {#snippet moreButton(path: string)}
   <button
-    class="add-here more"
-    class:open={projectMenu?.path === path}
+    class={["add-here more", { open: projectMenu?.path === path }]}
     tabindex="-1"
     onclick={(e) => openProjectMenu(path, e)}
     aria-haspopup="menu"
@@ -3278,9 +3284,10 @@
   {const closed = $derived(projectFolded(project.path))}
   {const summary = $derived(closed ? summaryOf(project.path) : null)}
   <div
-    class="project"
-    class:on={screenProject !== null && pathsOf(project.path).includes(screenProject)}
-    class:cursor={current === `project:${project.path}`}
+    class={["project", {
+      on: screenProject !== null && pathsOf(project.path).includes(screenProject),
+      cursor: current === `project:${project.path}`,
+    }]}
     data-row="project:{project.path}"
     data-testid="project-head"
   >
@@ -3312,9 +3319,15 @@
         {#if !project.isGit}<span class="flag" title="Not a git repository">no git</span>{/if}
         {#if summary}
           <span class="project-summary" title={summary.title} aria-label={summary.title} data-testid="project-summary">
-            <span class="dot" class:live={summary.dot === "working"} class:working={!summary.offline && summary.dot === "working"} class:offline={summary.offline}
-              class:permission={summary.dot === "asking"} class:unread={summary.dot === "unread"}
-              class:recent={summary.dot === "recent"} class:stale={summary.dot === "stale"}></span>
+            <span class={["dot", {
+              live: summary.dot === "working",
+              working: !summary.offline && summary.dot === "working",
+              offline: summary.offline,
+              permission: summary.dot === "asking",
+              unread: summary.dot === "unread",
+              recent: summary.dot === "recent",
+              stale: summary.dot === "stale",
+            }]}></span>
             {#if summary.waiting}<span>{summary.waiting}</span>{/if}
           </span>
         {/if}
@@ -3344,9 +3357,7 @@
     <div class="reach" data-testid="machine-left">This machine is no longer in the account.</div>
   {:else if reach !== null}
     <div
-      class="reach"
-      class:closable={reach.closable}
-      class:cursor={current === `reach:${path}`}
+      class={["reach", { closable: reach.closable, cursor: current === `reach:${path}` }]}
       data-row="reach:{path}"
       data-testid="reach-line"
     >
@@ -3390,7 +3401,7 @@
         <span class="host" data-testid="project-host">{name}</span>
       </div>
     </div>
-    <div class="reach" class:cursor={current === `leftover:${path}`} data-row="leftover:{path}">
+    <div class={["reach", { cursor: current === `leftover:${path}` }]} data-row="leftover:{path}">
       <p class="reach-text">
         Chord no longer uses ssh. Run <code>chord-remote sign-in</code> on {name}, then pick its machine and open the project again.
       </p>
@@ -3428,8 +3439,7 @@
   {const outside = $derived(screenProject === path ? outsideFor(path).length : 0)}
   {#if tail.length > 0 || outside > 0}
     <button
-      class="fold tail"
-      class:cursor={current === `more:${path}`}
+      class={["fold tail", { cursor: current === `more:${path}` }]}
       tabindex="-1"
       onclick={() => (tail.length > 0 ? toggle(`more:${path}`) : openResume(path))}
       aria-expanded={tail.length > 0 ? open : undefined}
@@ -3447,8 +3457,7 @@
       {/each}
       {#if outside > 0}
         <button
-          class="fold tail"
-          class:cursor={current === `earlier:${path}`}
+          class={["fold tail", { cursor: current === `earlier:${path}` }]}
           tabindex="-1"
           onclick={() => openResume(path)}
           data-row="earlier:{path}"
@@ -3476,9 +3485,10 @@
   {const liveOne = $derived(liveOf(one.token))}
   {const liveShown = $derived(sessions.active)}
   <div
-    class="session away-row"
-    class:on={away.open === one.token || (away.open === null && liveShown !== null && byKey(liveShown)?.token === one.token)}
-    class:cursor={current === `away:${one.token}`}
+    class={["session away-row", {
+      on: away.open === one.token || (away.open === null && liveShown !== null && byKey(liveShown)?.token === one.token),
+      cursor: current === `away:${one.token}`,
+    }]}
     data-row="away:{one.token}"
   >
     <button
@@ -3490,21 +3500,18 @@
       data-testid="elsewhere-row"
     >
       <span
-        class="dot away"
-        class:working={one.turn === "running"}
-        class:cut={one.turn === "cutOff"}
+        class={["dot away", { working: one.turn === "running", cut: one.turn === "cutOff" }]}
         data-turn={one.turn}
       ></span>
       <span class="first">
-        <span class="label strong" class:unread={liveOne !== null && (liveOne.unread || isAsking(liveOne))}>{elsewhereName(one)}</span>
+        <span class={["label strong", { unread: liveOne !== null && (liveOne.unread || isAsking(liveOne)) }]}>{elsewhereName(one)}</span>
         {#if last !== null}<span class="when">{one.turn === "running" ? "now" : since(last, now)}</span>{/if}
       </span>
       <span class="second">
         {#if one.machine !== null}<MachineTag name={apart(one.machine)} testid="elsewhere-row-machine" />{/if}
         <span class="note" data-testid="elsewhere-row-state"
           >{#each rowParts(one, liveOne?.note ?? null) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
-              class:warm={part.tone === "warm"}
-              class:live={part.tone === "live"}>{part.text}</span
+              class={{ warm: part.tone === "warm", live: part.tone === "live" }}>{part.text}</span
             >{/each}</span
         >
       </span>
@@ -3523,24 +3530,26 @@
   {const line = $derived(machineView.pending?.id === id ? "Opening…" : request)}
   {const movingNow = $derived(continuing.moves[row.token])}
   {const second = $derived(picked === ALL || !!line || !!movingNow)}
-  <div class="session away-row" class:on={isShown(item)} class:off={!live && picked === ALL}
-    class:cursor={current === id} data-row={id}>
-    <button class="row line" class:two={second} tabindex="-1"
+  <div class={["session away-row", { on: isShown(item), off: !live && picked === ALL, cursor: current === id }]} data-row={id}>
+    <button class={["row line", { two: second }]} tabindex="-1"
       onclick={() => openListed(item)} oncontextmenu={e => openSessionMenu(id, e)}
       title={name} data-testid="elsewhere-row">
-      <span class="dot" class:away={!live}
-        class:recent={live && recency(at, now) === "recent"}
-        class:stale={live && recency(at, now) === "stale"}
-        class:working={live && !!row.running} class:unread={live && needs(row)}
-        class:permission={live && !!row.waits}></span>
+      <span class={["dot", {
+        away: !live,
+        recent: live && recency(at, now) === "recent",
+        stale: live && recency(at, now) === "stale",
+        working: live && !!row.running,
+        unread: live && needs(row),
+        permission: live && !!row.waits,
+      }]}></span>
       <span class="first">
-        <span class="label" class:strong={runsThere(row)} class:unread={live && needs(row)}>{name}</span>
+        <span class={["label", { strong: runsThere(row), unread: live && needs(row) }]}>{name}</span>
         {#if at}<span class="when">{live && row.running ? "now" : since(at, now)}</span>{/if}
       </span>
       {#if second}
         <span class="second">
           {#if picked === ALL}<MachineTag name={machineLabel(target)} testid="elsewhere-row-machine" />{/if}
-          <span class="note" class:asking={live && !!row.waits} data-testid="elsewhere-row-state">{movingNow ? movePart(row.token, movingNow).text : line ?? ""}</span>
+          <span class={["note", { asking: live && !!row.waits }]} data-testid="elsewhere-row-state">{movingNow ? movePart(row.token, movingNow).text : line ?? ""}</span>
         </span>
       {/if}
     </button>
@@ -3584,12 +3593,13 @@
          leaves off: the session's own dot, or the rail of its subagents
          or of the sessions it started. -->
     <div
-      class="finished"
-      class:from-dot={kids.length === 0 && subs.length === 0}
-      class:after-subs={kids.length === 0 && subs.length > 0}
-      class:after-kids={kids.length > 0}
+      class={["finished", {
+        "from-dot": kids.length === 0 && subs.length === 0,
+        "after-subs": kids.length === 0 && subs.length > 0,
+        "after-kids": kids.length > 0,
+      }]}
     >
-      <button class="fold tail done-fold" tabindex="-1" class:cursor={current === fold} data-row={fold}
+      <button class={["fold tail done-fold", { cursor: current === fold }]} tabindex="-1" data-row={fold}
         data-testid="finished-fold" aria-expanded={!!opened[fold]} onclick={() => toggle(fold)}>
         <span class="rail-in" aria-hidden="true"></span>
         {@render chevron(!!opened[fold])}
@@ -3598,7 +3608,7 @@
       {#if opened[fold]}
         {#each done as child, index}
           {const id = $derived(`${fold}:${child.id}`)}
-          <button class="fold tail done-child" tabindex="-1" class:cursor={current === id} data-row={id}
+          <button class={["fold tail done-child", { cursor: current === id }]} tabindex="-1" data-row={id}
             data-testid="finished-session" onclick={() => openFinished(child)}>
             <span class="rail-in" aria-hidden="true"></span>
             {#if index < done.length - 1}<span class="rail-on" aria-hidden="true"></span>{/if}
@@ -3615,11 +3625,9 @@
      the menu with the ways to open a project and the settings. Both are on
      the cursor path, and the arrows walk a menu's items while it is open. -->
 {#snippet titleTools()}
-  <div class="tools" class:folded={drawnFolded} inert={folded}>
+  <div class={["tools", { folded: drawnFolded }]} inert={folded}>
     <button
-      class="sort"
-      class:cursor={current === "sort"}
-      class:open={sortOpen}
+      class={["sort", { cursor: current === "sort", open: sortOpen }]}
       tabindex="-1"
       onclick={openSort}
       aria-haspopup="menu"
@@ -3637,7 +3645,7 @@
             role="menuitemradio"
             tabindex="-1"
             aria-checked={layout.projectSort === choice.sort}
-            class:at={sortAt === index}
+            class={{ at: sortAt === index }}
             onclick={() => pickSort(choice.sort)}
             data-testid="project-sort-{choice.sort}"
           >
@@ -3650,8 +3658,7 @@
       </div>
     {/if}
     <button
-      class="tool"
-      class:cursor={current === "menu"}
+      class={["tool", { cursor: current === "menu" }]}
       tabindex="-1"
       onclick={openMenu}
       aria-haspopup="menu"
@@ -3678,7 +3685,7 @@
           <button
             role="menuitem"
             tabindex="-1"
-            class:at={menuAt === index}
+            class={{ at: menuAt === index }}
             onclick={() => fromMenu(item)}
             disabled={item.disabled}
             title={item.title}
@@ -3710,7 +3717,7 @@
          unsaved edits, or whose shells are busy, asks first, here where it
          was closed; so does reopening a session the other way in the
          middle of a turn. -->
-    <div class="closing" class:folded={drawnFolded} inert={folded} bind:this={closingStrip}>
+    <div class={["closing", { folded: drawnFolded }]} inert={folded} bind:this={closingStrip}>
       {#if reopenQuestion !== null}
         <ConfirmStrip
           question={reopenQuestion.question}
@@ -3747,7 +3754,7 @@
   {/if}
 
   {#if reopenError !== null}
-    <div class="error-row" class:folded={drawnFolded} inert={folded}>
+    <div class={["error-row", { folded: drawnFolded }]} inert={folded}>
       <p class="error" data-testid="reopen-error">{reopenError}</p>
       <button
         class="dismiss"
@@ -3761,7 +3768,7 @@
   {/if}
 
   {#if workspace.error}
-    <div class="error-row" class:folded={drawnFolded} inert={folded}>
+    <div class={["error-row", { folded: drawnFolded }]} inert={folded}>
       <p class="error" data-testid="project-error">{workspace.error}</p>
       <button
         class="dismiss"
@@ -3802,9 +3809,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="nav"
-    class:folded={drawnFolded}
-    class:wide
+    class={["nav", { folded: drawnFolded, wide }]}
     inert={folded}
     tabindex="0"
     aria-label="Projects and sessions"
@@ -3820,14 +3825,13 @@
      a new session, asked for in the palette, on the same cursor as the
      rows. -->
   <div class="head">
-    <button class="go" class:cursor={current === "go"} tabindex="-1" onclick={openGoTo} data-row="go" data-testid="go-to">
+    <button class={["go", { cursor: current === "go" }]} tabindex="-1" onclick={openGoTo} data-row="go" data-testid="go-to">
       <svg class="glyph" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2" /><path d="m10.2 10.2 3 3" /></svg>
       <span class="go-text">Go to a session or project</span>
       <kbd>{describe(chordFor("goto"))}</kbd>
     </button>
     <button
-      class="add"
-      class:cursor={current === "new"}
+      class={["add", { cursor: current === "new" }]}
       tabindex="-1"
       onclick={newFromHead}
       disabled={!startPaths.length || !isReady()}
@@ -3877,17 +3881,17 @@
             {/if}
             <div class="clone-actions">
               {#if action}
-                <button tabindex="-1" class:cursor={current === `clone:${job.id}`} data-row="clone:{job.id}"
+                <button tabindex="-1" class={{ cursor: current === `clone:${job.id}` }} data-row="clone:{job.id}"
                   onclick={action.run} data-testid="clone-action">{action.label}</button>
               {/if}
               {#if job.state === "failed" || (job.state === "complete" && clone.error)}
-                <button tabindex="-1" class:cursor={current === `dismiss:${job.id}`} data-row="dismiss:{job.id}"
+                <button tabindex="-1" class={{ cursor: current === `dismiss:${job.id}` }} data-row="dismiss:{job.id}"
                   onclick={() => dismissClone(job.id)} data-testid="clone-dismiss">Dismiss</button>
               {/if}
             </div>
           </section>
         {:else if project}
-        <section class="proj" class:dimmed={machine && showStatus(machine)} data-testid="project-section">
+        <section class={["proj", { dimmed: machine && showStatus(machine) }]} data-testid="project-section">
           {@render projectRow(project)}
           {#if !projectFolded(project.path)}
             {@render reachLine(project.path)}
@@ -3908,8 +3912,7 @@
       {#if split.inactive.length > 0}
         <div class="inactive" data-testid="inactive">
           <button
-            class="inactive-head"
-            class:cursor={current === "inactive"}
+            class={["inactive-head", { cursor: current === "inactive" }]}
             tabindex="-1"
             onclick={() => toggle("inactive")}
             aria-expanded={opened.inactive === true}
@@ -3926,8 +3929,7 @@
             {#each idle as project (project.path)}
               {const used = $derived(view.byPath.get(project.path)?.used || lastUsed(project.path))}
               <div
-                class="idle"
-                class:cursor={current === `idle:${project.path}`}
+                class={["idle", { cursor: current === `idle:${project.path}` }]}
                 data-row="idle:{project.path}"
                 in:rowFade|local
                 out:rowFade|local
@@ -3951,8 +3953,7 @@
             {/each}
             {#if idle.length < split.inactive.length}
               <button
-                class="fold idle-more"
-                class:cursor={current === "idle-more"}
+                class={["fold idle-more", { cursor: current === "idle-more" }]}
                 tabindex="-1"
                 onclick={() => toggle("idle-more")}
                 data-row="idle-more"
@@ -3971,8 +3972,7 @@
   {#if alone.length > 0}
     <div class="waits" data-testid="waits-on-you">
       <button
-        class="fold tail"
-        class:cursor={current === "waits"}
+        class={["fold tail", { cursor: current === "waits" }]}
         tabindex="-1"
         onclick={() => (opened.waits = !waitsOpen)}
         aria-expanded={waitsOpen}

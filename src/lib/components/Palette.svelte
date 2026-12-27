@@ -277,8 +277,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="scrim"
-  class:leaving={!palette.open}
+  class={["scrim", { leaving: !palette.open }]}
   onclick={closePalette}
   {@attach fromAction(coversBrowser)}
   data-testid="palette-scrim"
@@ -332,7 +331,7 @@
         data-testid="palette-field"
       />
     </div>
-    <div class="body" class:split>
+    <div class={["body", { split }]}>
     <div class="list" id="palette-list" role="listbox" aria-label={heading} bind:this={list}>
       {#each sections as section (section.group ?? "")}
         <div
@@ -346,9 +345,7 @@
           {#each section.rows as item, offset (item.id)}
             {const index = $derived(section.start + offset)}
             <button
-              class="row"
-              class:cursor={index === cursor}
-              class:off={!pickable(item)}
+              class={["row", { cursor: index === cursor, off: !pickable(item) }]}
               id={optionId(item)}
               role="option"
               aria-selected={index === cursor}
@@ -364,16 +361,17 @@
             >
               {#if item.kind === "session"}
                 <span
-                  class="dot"
-                  class:recent={dotAge(item.session, now) === "recent"}
-                  class:stale={dotAge(item.session, now) === "stale"}
-                  class:working={isLive(item.session) && conducting(item.session)}
-                  class:unread={item.session.unread}
-                  class:permission={item.session.needs === "permission"}
+                  class={["dot", {
+                    recent: dotAge(item.session, now) === "recent",
+                    stale: dotAge(item.session, now) === "stale",
+                    working: isLive(item.session) && conducting(item.session),
+                    unread: item.session.unread,
+                    permission: item.session.needs === "permission",
+                  }]}
                   data-testid="palette-dot"
                 ></span>
               {:else if item.kind === "listed"}
-                <span class="dot" class:unread={item.waiting}></span>
+                <span class={["dot", { unread: item.waiting }]}></span>
               {:else if item.kind === "past"}
                 <span class="dot" data-testid="palette-dot"></span>
               {:else if item.kind === "project" || (item.kind === "choice" && item.step.kind === "project")}
@@ -388,8 +386,7 @@
                 <span class="glyph" data-testid="palette-icon" data-icon={item.icon}><Icon name={item.icon} size={14} /></span>
               {/if}
               <span
-                class="label"
-                class:unnamed={(item.kind === "session" || item.kind === "past") && item.unnamed}
+                class={["label", { unnamed: (item.kind === "session" || item.kind === "past") && item.unnamed }]}
                 data-testid="palette-label">{item.label}</span
               >
               {#if item.kind === "ready"}

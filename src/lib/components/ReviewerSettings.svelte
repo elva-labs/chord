@@ -169,7 +169,7 @@
             {:else if unknown}<span class="progress">{page.busy ? "Checking…" : "Unknown"}</span>
             {:else}
               {#if saving}<span class="progress">Saving…</span>{/if}
-              <div class="controls" class:concealed={saving}>
+              <div class={["controls", { concealed: saving }]}>
                 {#if route.order !== null}
                   {#each [-1, 1] as step}
                     <button class="s-btn" aria-label="Move {route.label} {step < 0 ? 'up' : 'down'}"
@@ -229,10 +229,10 @@
     {/if}
     <div class="state" role="status" data-testid="reviewer-state">
       <div class="line">
-        <strong><i class:active={now?.active}></i>{now ? now.active && automatic ? "Automatic · " + now.name : stored : progress}</strong>
+        <strong><i class={{ active: now?.active }}></i>{now ? now.active && automatic ? "Automatic · " + now.name : stored : progress}</strong>
         {#if now}<span>{now.active ? now.local ? "Local · No account usage" : "Uses quota" : "No model calls"}</span>{/if}
       </div>
-      <p class:reserve={automatic && !unknown}>{now?.detail ?? ""}</p>
+      <p class={{ reserve: automatic && !unknown }}>{now?.detail ?? ""}</p>
     </div>
     {#if !manual && !pending && !mode && now?.route && now.pin && choice?.kind === "pinned" && !now.active}
       <button class="s-btn" disabled={page.busy || !!page.readError} data-testid="reviewer-retry"

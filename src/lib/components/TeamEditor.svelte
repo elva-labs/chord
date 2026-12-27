@@ -636,8 +636,7 @@
         <span class="picker">
           <button
             type="button"
-            class="pick"
-            class:m={roundsIn(gate.rounds) === null}
+            class={["pick", { m: roundsIn(gate.rounds) === null }]}
             aria-haspopup="menu"
             aria-expanded={menu?.kind === "rounds" && menu.gate === at}
             aria-label="Rounds of {gate.who}'s approval of the {when === 'plan' ? 'plan' : 'change'}: {roundsText(gateRounds(draft, gate))}{roundsIn(gate.rounds) === null ? ', as the team' : ''}"

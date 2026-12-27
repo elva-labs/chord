@@ -5,9 +5,14 @@
   let { session, now = Date.now(), current = false }: { session: Session; now?: number; current?: boolean } = $props();
   let quiet = $derived(current && !conducting(session) && !session.unread && session.needs !== "permission" && !secretWaits(session.token));
 </script>
-<span class="dot" class:live={!quiet && isLive(session)} class:recent={!quiet && dotAge(session, now) === "recent"}
-  class:stale={!quiet && dotAge(session, now) === "stale"} class:working={conducting(session)} class:unread={session.unread}
-  class:permission={session.needs === "permission" || secretWaits(session.token)} title={stateWord(session)} data-testid="chat-state-mark"></span>
+<span class={["dot", {
+  live: !quiet && isLive(session),
+  recent: !quiet && dotAge(session, now) === "recent",
+  stale: !quiet && dotAge(session, now) === "stale",
+  working: conducting(session),
+  unread: session.unread,
+  permission: session.needs === "permission" || secretWaits(session.token),
+}]} title={stateWord(session)} data-testid="chat-state-mark"></span>
 <style>
   .dot { width: var(--dot, 7px); height: var(--dot, 7px); flex: none; box-sizing: border-box; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--ink-3) 60%, transparent); background: color-mix(in srgb, var(--ink-3) 60%, transparent); }
   .live, .recent { background: var(--add); border-color: var(--add); }

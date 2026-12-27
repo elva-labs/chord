@@ -73,8 +73,8 @@
   }
 </script>
 
-<section bind:this={sheet} style:height={height === undefined ? undefined : height+"px"} class:typing={!!activeQuestion} class:compact={fits && !!activeQuestion} data-testid="presentation-sheet" aria-label="Answer">
-  <button class:folded data-testid="sheet-toggle" aria-expanded={!folded}
+<section bind:this={sheet} style:height={height === undefined ? undefined : height+"px"} class={{ typing: !!activeQuestion, compact: fits && !!activeQuestion }} data-testid="presentation-sheet" aria-label="Answer">
+  <button class={{ folded }} data-testid="sheet-toggle" aria-expanded={!folded}
     aria-label={folded ? `Answer: ${line}` : "Collapse answer"}
     onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}
     onclick={event => { if (!dragged || !event.detail) folded = !folded; dragged = false; }}

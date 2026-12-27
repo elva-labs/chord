@@ -32,15 +32,12 @@
   } = $props();
 </script>
 
-{#if drawn}<span class="switch" class:on class:compact class:disabled aria-hidden="true" data-testid={testid}><span class="knob"></span></span
+{#if drawn}<span class={["switch", { on, compact, disabled }]} aria-hidden="true" data-testid={testid}><span class="knob"></span></span
 >{:else}<button
   type="button"
   role="switch"
   {tabindex}
-  class="switch"
-  class:on
-  class:compact
-  class:busy
+  class={["switch", { on, compact, busy }]}
   aria-checked={on}
   aria-busy={busy ? "true" : undefined}
   aria-label={label}

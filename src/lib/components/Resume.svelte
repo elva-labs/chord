@@ -128,8 +128,7 @@
         {#each rows as entry, index (entry.id)}
           {const parts = $derived(said(entry))}
           <button
-            class="s-opt"
-            class:lit={index === cursor}
+            class={["s-opt", { lit: index === cursor }]}
             role="option"
             aria-selected={index === cursor}
             tabindex="-1"
@@ -138,7 +137,7 @@
             data-testid="resume-row"
           >
             <span class="s-opt-name"
-              ><span class="label" class:unnamed={!hasName(entry)}>{historyLabel(entry)}</span
+              ><span class={["label", { unnamed: !hasName(entry) }]}>{historyLabel(entry)}</span
               >{#if parts.length > 0}<span class="s-opt-sub"
                   >{#each parts as part, at (part.testid)}{#if at > 0}<span aria-hidden="true">{" · "}</span>{/if}<span
                       class="where"

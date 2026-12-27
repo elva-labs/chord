@@ -1157,13 +1157,14 @@
        to itself; reviewing, it becomes the left column and keeps its scroll
        position, its open folders and its selection. -->
   <div
-    class="split"
-    class:off={offFor(workspace.active) !== null}
+    class={["split", {
+      off: offFor(workspace.active) !== null,
+      reviewing,
+      editing,
+      treeless: editing && !editTreeVisible(),
+      full: fullView,
+    }]}
     data-off={offFor(workspace.active) ?? undefined}
-    class:reviewing
-    class:editing
-    class:treeless={editing && !editTreeVisible()}
-    class:full={fullView}
     style:--tree-w="{editing ? layout.editTreeDrawn : layout.treeDrawn}px"
     style:width={changesHeld() === 0 ? null : `calc(100% + ${changesHeld()}px)`}
   >
@@ -1245,18 +1246,15 @@
              Tab does not stop on each of them. Two sections share the
              height when both are open. -->
         <div
-          class="sections"
-          class:open={anyOpen}
-          class:keyed={layout.focus === "changes"}
+          class={["sections", { open: anyOpen, keyed: layout.focus === "changes" }]}
           style:--sections-h="{Math.round(layout.mediaShare * 100)}%"
           data-testid="sections"
         >
           {#if presented.length > 0}
-            <section class="section" class:open={layout.mediaOpen} data-testid="media-section">
+            <section class={["section", { open: layout.mediaOpen }]} data-testid="media-section">
               <button
                 id={FOLD_ID}
-                class="fold"
-                class:cursor={cursorId === FOLD_ID}
+                class={["fold", { cursor: cursorId === FOLD_ID }]}
                 tabindex="-1"
                 onpointerdown={(e) => e.preventDefault()}
                 onclick={() => {
@@ -1275,9 +1273,7 @@
                     <li>
                       <button
                         id={rowIdOf(item.id)}
-                        class="media-row"
-                        class:on={files.media?.id === item.id}
-                        class:cursor={cursorId === rowIdOf(item.id)}
+                        class={["media-row", { on: files.media?.id === item.id, cursor: cursorId === rowIdOf(item.id) }]}
                         tabindex="-1"
                         onpointerdown={(e) => e.preventDefault()}
                         onclick={() => {
@@ -1306,12 +1302,11 @@
                session that row shows, and stopping them all or cleaning
                up asks first. -->
           {#if board !== null}
-            <section class="section board-section" class:open={startedShown()} data-testid="board-section">
+            <section class={["section board-section", { open: startedShown() }]} data-testid="board-section">
               <div class="section-head">
                 <button
                   id={STARTED_FOLD_ID}
-                  class="fold strong"
-                  class:cursor={cursorId === STARTED_FOLD_ID}
+                  class={["fold strong", { cursor: cursorId === STARTED_FOLD_ID }]}
                   tabindex="-1"
                   onpointerdown={(e) => e.preventDefault()}
                   onclick={() => {
@@ -1360,8 +1355,7 @@
                   {#each started as session (session.key)}
                     <li
                       id={startedRowId(session.key)}
-                      class="started"
-                      class:cursor={cursorId === startedRowId(session.key)}
+                      class={["started", { cursor: cursorId === startedRowId(session.key) }]}
                       data-row={session.key}
                       data-testid="board-row"
                     >
@@ -1439,7 +1433,7 @@
                   {#each allowedHere as project (project)}
                     <li class="board-line" data-testid="board-allowed">
                       <span>Starts allowed from {projectLabel(board.project)} in</span>
-                      <span id={allowedId(project)} class="allowed" class:cursor={cursorId === allowedId(project)}
+                      <span id={allowedId(project)} class={["allowed", { cursor: cursorId === allowedId(project) }]}
                         ><span data-testid="board-allowed-project">{projectLabel(project)}</span><button
                           class="revoke"
                           tabindex="-1"
@@ -1473,8 +1467,7 @@
                     {:else}
                       <li
                         id={STARTED_TREES_ID}
-                        class="board-line"
-                        class:cursor={cursorId === STARTED_TREES_ID}
+                        class={["board-line", { cursor: cursorId === STARTED_TREES_ID }]}
                         data-testid="board-trees"
                       >
                         <span>{worktreeLine(boardTrees, cleaned)}</span>
@@ -1496,11 +1489,10 @@
               {/if}
             </section>
           {/if}
-          <section class="section" class:open={layout.processesOpen} data-testid="processes-section">
+          <section class={["section", { open: layout.processesOpen }]} data-testid="processes-section">
             <button
               id={PROCESSES_FOLD_ID}
-              class="fold"
-              class:cursor={cursorId === PROCESSES_FOLD_ID}
+              class={["fold", { cursor: cursorId === PROCESSES_FOLD_ID }]}
               tabindex="-1"
               onpointerdown={(e) => e.preventDefault()}
               onclick={() => {
@@ -1519,7 +1511,7 @@
               {:else}
                 <ul class="rows">
                   {#each processes.rows as row (`${row.ptyId}:${row.pid}`)}
-                    <li class="process" class:cursor={cursorId === processRowId(row)} id={processRowId(row)} data-testid="process-row">
+                    <li class={["process", { cursor: cursorId === processRowId(row) }]} id={processRowId(row)} data-testid="process-row">
                       <button
                         class="media-row"
                         tabindex="-1"
@@ -1550,12 +1542,11 @@
           <!-- The browser: how it is opened, and its open tabs. Stands
                even with none open, since opening one is what the fold is
                for; its header carries that action beside the fold. -->
-          <section class="section" class:open={layout.browserOpen} data-testid="browser-section">
+          <section class={["section", { open: layout.browserOpen }]} data-testid="browser-section">
             <div class="section-head">
               <button
                 id={BROWSER_FOLD_ID}
-                class="fold"
-                class:cursor={cursorId === BROWSER_FOLD_ID}
+                class={["fold", { cursor: cursorId === BROWSER_FOLD_ID }]}
                 tabindex="-1"
                 onpointerdown={(e) => e.preventDefault()}
                 onclick={() => {
@@ -1585,14 +1576,12 @@
                 <ul class="rows">
                   {#each ownBrowserTabs() as tab (tab.id)}
                     <li
-                      class="browser-tab"
-                      class:cursor={cursorId === browserRowId(tab)}
+                      class={["browser-tab", { cursor: cursorId === browserRowId(tab) }]}
                       id={browserRowId(tab)}
                       data-testid="browser-fold-row"
                     >
                       <button
-                        class="media-row"
-                        class:on={browser.showing && tab.front}
+                        class={["media-row", { on: browser.showing && tab.front }]}
                         tabindex="-1"
                         onpointerdown={(e) => e.preventDefault()}
                         onclick={() => {
@@ -1632,7 +1621,7 @@
             {const notice = $derived(noticeOf(group))}
             {const page = $derived(pluginViewOf(group.key))}
             {const head = $derived(group.sections[0])}
-            <section class="section" class:open data-plugin={group.key} data-testid="plugin-section">
+            <section class={["section", { open }]} data-plugin={group.key} data-testid="plugin-section">
               {#snippet viewButton()}
                 {#if page !== null}
                   <button
@@ -1672,8 +1661,7 @@
                     {const lineIsOpen = $derived(lineOpen(section))}
                     <li
                       id={pluginGroupId(section.key)}
-                      class="group-line"
-                      class:cursor={cursorId === pluginGroupId(section.key)}
+                      class={["group-line", { cursor: cursorId === pluginGroupId(section.key) }]}
                       data-section={section.section}
                       data-testid="plugin-group"
                     >
@@ -1740,7 +1728,7 @@
        inside the files. Scope and view moved into the menu at the end, with
        their chords beside them. -->
   <div class="head">
-    <label class="field" class:lines={files.mode === "lines"}>
+    <label class={["field", { lines: files.mode === "lines" }]}>
       <span class="glyph" aria-hidden="true">⌕</span>
       <input
         type="search"
@@ -1764,7 +1752,7 @@
         <button
           role="radio"
           aria-checked={files.mode === "files"}
-          class:on={files.mode === "files"}
+          class={{ on: files.mode === "files" }}
           onpointerdown={(e) => e.preventDefault()}
           onclick={(e) => pickMode(e, "files")}
           title="Narrow the tree to paths holding the text ({describe(chordFor('find'))})"
@@ -1773,7 +1761,7 @@
         <button
           role="radio"
           aria-checked={files.mode === "lines"}
-          class:on={files.mode === "lines"}
+          class={{ on: files.mode === "lines" }}
           onpointerdown={(e) => e.preventDefault()}
           onclick={(e) => pickMode(e, "lines")}
           title="Search inside the files ({describe(chordFor('findLines'))})"
@@ -1892,9 +1880,7 @@
     {const opened = $derived(facts.length > 0 && rowOpen(section, row))}
     <li
       id={pluginRowId(section.key, row)}
-      class="plugin"
-      class:deep
-      class:cursor={cursorId === pluginRowId(section.key, row)}
+      class={["plugin", { deep, cursor: cursorId === pluginRowId(section.key, row) }]}
       data-row={row.id}
       data-testid="plugin-row"
     >

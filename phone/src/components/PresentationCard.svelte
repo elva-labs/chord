@@ -12,7 +12,7 @@
   const unsupported = $derived(row.files.every(file => file.kind === "unsupported"));
 </script>
 
-<button class:compact data-testid={compact ? "media-row" : "presentation-card"} disabled={unsupported} onclick={open}>
+<button class={{ compact }} data-testid={compact ? "media-row" : "presentation-card"} disabled={unsupported} onclick={open}>
   <span class="previews" aria-hidden="true">
     {#each row.files.slice(0, compact ? 1 : 2) as file (row.id + ":" + file.index)}
       <Preview {files} {file} {online} id={row.id} />

@@ -25,8 +25,7 @@
 </script>
 
 <svg
-  class="glyph"
-  class:turning={name === "turning"}
+  class={["glyph", { turning: name === "turning" }]}
   viewBox="0 0 16 16"
   width={size}
   height={size}

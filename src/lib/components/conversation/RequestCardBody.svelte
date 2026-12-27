@@ -743,14 +743,14 @@
       <div class="folds">
         {#if command !== null}
           <button class="reveal" tabindex="0" onclick={() => (shown = !shown)} aria-expanded={shown} data-testid="permission-command">
-            <span class="chev" class:open={shown}><Icon name="chev" size={11} /></span>{asked.truncated
+            <span class={["chev", { open: shown }]}><Icon name="chev" size={11} /></span>{asked.truncated
               ? "The command as far as it came"
               : "The whole command"}
           </button>
         {/if}
         {#if cutHead}
           <button class="reveal" tabindex="0" onclick={() => (showLong = !showLong)} aria-expanded={showLong} data-testid="permission-long">
-            <span class="chev" class:open={showLong}><Icon name="chev" size={11} /></span>{asked.truncated
+            <span class={["chev", { open: showLong }]}><Icon name="chev" size={11} /></span>{asked.truncated
               ? "As far as it came"
               : what.shape === "path"
                 ? "The whole path"
@@ -759,12 +759,12 @@
         {/if}
         {#if lines_ !== null}
           <button class="reveal" tabindex="0" onclick={() => (showChange = !showChange)} aria-expanded={showChange} data-testid="permission-details">
-            <span class="chev" class:open={showChange}><Icon name="chev" size={11} /></span>The change
+            <span class={["chev", { open: showChange }]}><Icon name="chev" size={11} /></span>The change
           </button>
         {/if}
         {#if full !== null}
           <button class="reveal" tabindex="0" onclick={() => (showWhole = !showWhole)} aria-expanded={showWhole} data-testid="permission-whole">
-            <span class="chev" class:open={showWhole}><Icon name="chev" size={11} /></span>{asked.truncated
+            <span class={["chev", { open: showWhole }]}><Icon name="chev" size={11} /></span>{asked.truncated
               ? "The request as far as it came"
               : "The whole request"}
           </button>
@@ -861,8 +861,7 @@
                     </button>
                   {:else}
                     <button
-                      class="option"
-                      class:on
+                      class={["option", { on }]}
                       role={question.multiple ? "checkbox" : "radio"}
                       aria-checked={on}
                       tabindex={index === 0 ? 0 : -1}
@@ -871,7 +870,7 @@
                       data-testid="question-option"
                       onclick={() => pick(at, option.label, questions)}
                     >
-                      <span class="box" class:round={!question.multiple}>{#if on}<Icon name="check" size={10} />{/if}</span>
+                      <span class={["box", { round: !question.multiple }]}>{#if on}<Icon name="check" size={10} />{/if}</span>
                       <span class="label"><Plain text={option.label} /></span>
                       {#if option.description}<span class="hint"><Plain text={option.description} /></span>{/if}
                     </button>

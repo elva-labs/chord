@@ -532,7 +532,7 @@
 
 <svelte:document bind:visibilityState={visibility} />
 
-<main class="conversation" class:pending={tapped && !talk && !terminal} data-testid="conversation" data-token={token}>
+<main class={["conversation", { pending: tapped && !talk && !terminal }]} data-testid="conversation" data-token={token}>
   <header class="top">
     <button class="ib" aria-label="Back" data-testid="back" onclick={leave}><Icon name="up" size={20} /></button>
     <span class="tt">
@@ -561,7 +561,9 @@
   {:else if talk === null}
     <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {place} is back.</p></div>
   {:else if conversation !== null}
-    <div class="card" class:unread={conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || away)} data-card bind:this={card} tabindex="-1" data-testid="conversation-card" data-phase={talk.phase}>
+    <div class={["card", {
+      unread: conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || away),
+    }]} data-card bind:this={card} tabindex="-1" data-testid="conversation-card" data-phase={talk.phase}>
       {#if expired && listed === undefined}<p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>{/if}
       {#if talk.phase === "failed"}
         <div class="status">
@@ -570,7 +572,7 @@
         </div>
       {/if}
       {#if talk.phase === "reading" && conversation.entries.length === 0 && conversation.below.length === 0}
-        <div class="status"><p class="line" class:quiet={!away} data-testid="conversation-reading">{!away ? "Reading the conversation…" : `Opens when ${place} is back.`}</p></div>
+        <div class="status"><p class={["line", { quiet: !away }]} data-testid="conversation-reading">{!away ? "Reading the conversation…" : `Opens when ${place} is back.`}</p></div>
       {/if}
       {#if talk.phase === "open" || conversation.entries.length > 0 || conversation.below.length > 0}
         <Thread
@@ -640,7 +642,7 @@
 {#snippet question(inside: boolean)}
   {#if talk && conversation && asked}
     {#if secretAway}<p class="note" data-testid="secret-away">A secret answer is never left in your account. Answer when {place} is back.</p>{/if}
-    <div class="dock" class:sheet={inside} {@attach fromAction(focusRequest)} data-testid="conversation-ask">
+    <div class={["dock", { sheet: inside }]} {@attach fromAction(focusRequest)} data-testid="conversation-ask">
       {#key JSON.stringify([talk.instance, talk.run])}
         <RequestCard touch place={`In chord on ${place}.`}
           request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked}

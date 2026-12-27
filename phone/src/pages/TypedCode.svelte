@@ -55,7 +55,7 @@
       <span class="cells" aria-hidden="true">
         {#each cells as cell, at (at)}
           {#if at === 4}<i>–</i>{/if}
-          <span class="cell" class:cur={focused && (at === code.length || (full && at === 7))}>{cell}</span>
+          <span class={["cell", { cur: focused && (at === code.length || (full && at === 7)) }]}>{cell}</span>
         {/each}
       </span>
       <input

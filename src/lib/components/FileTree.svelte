@@ -696,7 +696,7 @@
   {#snippet nameInput(depth: number, prefix: string, order: number)}
     <div class="row naming" style:--depth={depth} style:order={order} data-testid="name-row">
       <span class="twist"></span>
-      <span class="kind" class:dir={field?.folderIcon}>
+      <span class={["kind", { dir: field?.folderIcon }]}>
         <Icon name={field?.folderIcon ? "dir" : `page-${kindOf(field?.value ?? "")}`} size={15} />
       </span>
       <span class="field-box">
@@ -751,13 +751,14 @@
       <!-- svelte-ignore a11y_interactive_supports_focus -->
       <div
         id={rowId(row)}
-        class="row"
-        class:dir={node.dir}
-        class:selected={!node.dir && files.selected === node.path}
-        class:cursor={active === row}
-        class:quiet={!node.hasChange}
-        class:marked={marked === node.path}
-        class:naming={renaming}
+        class={["row", {
+          dir: node.dir,
+          selected: !node.dir && files.selected === node.path,
+          cursor: active === row,
+          quiet: !node.hasChange,
+          marked: marked === node.path,
+          naming: renaming,
+        }]}
         data-status={status}
         role="treeitem"
         aria-label={rowLabel(node.name, {
@@ -787,7 +788,7 @@
         <span class="twist">
           {#if node.dir}<Chevron open={isOpen(node)} turns={false} />{/if}
         </span>
-        <span class="kind" class:dir={node.dir} data-testid="tree-icon">
+        <span class={["kind", { dir: node.dir }]} data-testid="tree-icon">
           <Icon name={iconOf(node)} size={15} />
           <!-- A changed file, or a folded folder holding one. -->
           {#if status !== null || (node.dir && node.hasChange && !isOpen(node))}
@@ -815,8 +816,7 @@
         {:else}
           {const shown = $derived(columnsOf(node))}
           <span
-            class="name"
-            class:wide={!shown.stat && !shown.letter}
+            class={["name", { wide: !shown.stat && !shown.letter }]}
             data-path={node.path}
             title={cut === undefined ? undefined : node.name}>{cut ?? node.name}</span
           >

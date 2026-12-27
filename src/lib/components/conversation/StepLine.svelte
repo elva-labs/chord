@@ -36,9 +36,7 @@
 {#if line}
   <button
     type="button"
-    class:compact
-    class:still={line.still}
-    class:leaving={steps.leaving}
+    class={{ compact, still: line.still, leaving: steps.leaving }}
     aria-expanded={steps.open}
     aria-disabled={steps.asked()}
     title={line.label}
@@ -58,8 +56,8 @@
     {#if compact}
       {line.count}
     {:else}
-      {#if prefix}<span class="of" class:wide={line.n > 9}>{prefix}</span>{/if}
-      <span data-testid="step-words" class="words" class:fading class:quiet={!prefix}><Plain text={words} /></span>
+      {#if prefix}<span class={["of", { wide: line.n > 9 }]}>{prefix}</span>{/if}
+      <span data-testid="step-words" class={["words", { fading, quiet: !prefix }]}><Plain text={words} /></span>
       <span class="go"><Icon name={steps.open ? "down" : "upc"} size={12} /></span>
     {/if}
   </button>

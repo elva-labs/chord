@@ -116,8 +116,8 @@
   <div class="s-card">
     <div bind:this={row} class="s-row" data-testid="account-key-row" data-shown={shown === null ? null : "true"}>
       <span class="who">
-        <span class="ic" class:on={shown !== null}><AccountGlyph name="key" size={14} /></span>
-        <span class="key" class:masked={shown === null} data-testid="account-key-text">{shown ?? MASKED_KEY}</span>
+        <span class={["ic", { on: shown !== null }]}><AccountGlyph name="key" size={14} /></span>
+        <span class={["key", { masked: shown === null }]} data-testid="account-key-text">{shown ?? MASKED_KEY}</span>
       </span>
       <div class="s-ctl">
         {#if shown === null}

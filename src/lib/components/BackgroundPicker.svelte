@@ -468,7 +468,7 @@
   }
 </script>
 
-<div class="picker" class:off={shown === null} data-testid="background-picker">
+<div class={["picker", { off: shown === null }]} data-testid="background-picker">
   <div class="left">
     <!-- The pad is a widget: it takes the pointer anywhere on it, and with
          no colour on it, the keyboard, to place the first. The dots in it
@@ -494,10 +494,11 @@
       {:else}
         {#each shown.dots as dot, index (index)}
           <div
-            class="dot"
-            class:first={index === 0}
-            class:held={dragging === index}
-            class:chosen={shown.dots.length > 1 && chosenAt === index}
+            class={["dot", {
+              first: index === 0,
+              held: dragging === index,
+              chosen: shown.dots.length > 1 && chosenAt === index,
+            }]}
             role="slider"
             tabindex="0"
             aria-label="Colour {index + 1} of {shown.dots.length}"
@@ -532,8 +533,7 @@
       <!-- The minus shows the colour it takes away. -->
       <button
         type="button"
-        class="tool"
-        class:with-chip={shown !== null}
+        class={["tool", { "with-chip": shown !== null }]}
         onclick={() => remove()}
         disabled={shown === null}
         aria-label="Remove colour {chosenAt + 1}"
@@ -593,7 +593,7 @@
             type="button"
             role="radio"
             aria-checked={shown?.harmony === known.name}
-            class:on={shown?.harmony === known.name}
+            class={{ on: shown?.harmony === known.name }}
             tabindex={index === Math.max(harmonyAt, 0) ? 0 : -1}
             onclick={() => harmony(known.name)}
             onkeydown={(event) => walk(event, harmonyAt, HARMONIES.length, (next) => harmony(HARMONIES[next].name))}
@@ -607,10 +607,9 @@
       <div class="swatches" role="radiogroup" aria-label="Ready-made backgrounds">
         <button
           type="button"
-          class="swatch"
+          class={["swatch", { on: shown === null }]}
           role="radio"
           aria-checked={shown === null}
-          class:on={shown === null}
           tabindex={readyAt <= 0 ? 0 : -1}
           onclick={() => readyMade(null)}
           onkeydown={(event) =>
@@ -622,10 +621,9 @@
         {#each READY_MADE as known, index (known.name)}
           <button
             type="button"
-            class="swatch"
+            class={["swatch", { on: ready === known.name }]}
             role="radio"
             aria-checked={ready === known.name}
-            class:on={ready === known.name}
             tabindex={readyAt === index + 1 ? 0 : -1}
             onclick={() => readyMade(known.name)}
             onkeydown={(event) =>

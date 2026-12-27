@@ -74,7 +74,7 @@
 <svelte:window onkeydown={key} onresize={place} />
 <button class="shade" tabindex="-1" aria-label="Close session menu" onclick={onClose}></button>
 <div class="room" bind:this={room}>
-<div class="menu" class:top style:top={top ? undefined : `${at}px`} bind:this={element} role="dialog" aria-modal="true" aria-label="Session menu" tabindex="-1" data-testid="session-menu">
+<div class={["menu", { top }]} style:top={top ? undefined : `${at}px`} bind:this={element} role="dialog" aria-modal="true" aria-label="Session menu" tabindex="-1" data-testid="session-menu">
   {#if !top}<button onclick={() => { onClose(); onOpen?.(); }}>Open</button>{/if}
   <button disabled={busy} data-testid="mark-unread" onclick={() => void act(top || !shown.unread ? "sessions_held_unread" : "sessions_held_read")}>Mark as {top || !shown.unread ? "unread" : "read"}</button>
   {#if top && !shown.terminal}

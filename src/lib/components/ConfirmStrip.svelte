@@ -117,7 +117,7 @@
     {/if}
   {/snippet}
   {#if alternative !== null}
-    <div class="actions" class:stacked {@attach fromAction(fit)} data-testid="{testid}-actions">{@render buttons()}</div>
+    <div class={["actions", { stacked }]} {@attach fromAction(fit)} data-testid="{testid}-actions">{@render buttons()}</div>
   {:else}
     <div class="actions">{@render buttons()}</div>
   {/if}

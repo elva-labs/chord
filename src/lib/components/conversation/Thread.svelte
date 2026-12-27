@@ -1476,9 +1476,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-  class="thread"
-  class:foot={conversation.earlier === "loading" || conversation.earlier === "read"}
-  class:windowed
+  class={["thread", { foot: conversation.earlier === "loading" || conversation.earlier === "read", windowed }]}
   bind:this={scroller}
   onscroll={() => {
     onscroll();
@@ -1545,7 +1543,7 @@
     {#if rows.length > 0}
     <div class="rows" bind:this={box} data-testid="thread-rows">
     {#each drawn as entry (entry.key)}
-      <div class="row" class:leaves={leaving.has(entry.key)} class:back={entry.key === markedKey} data-row={parked.has(entry.key) ? undefined : entry.key} hidden={parked.has(entry.key)}>
+      <div class={["row", { leaves: leaving.has(entry.key), back: entry.key === markedKey }]} data-row={parked.has(entry.key) ? undefined : entry.key} hidden={parked.has(entry.key)}>
       {#if entry.key === markedKey}
         <div class="divider here" data-testid="back-here"><span>Back to here</span></div>
       {/if}
@@ -1761,10 +1759,10 @@
 {#snippet goalChecksLine(group: GoalChecks)}
   {const said = $derived(checksSaid(group))}
   {const open = $derived(checksOpen.has(group.id))}
-  <div class="chk" class:open data-testid="goal-checks">
+  <div class={["chk", { open }]} data-testid="goal-checks">
     <button class="line" tabindex="-1" data-thread-item onclick={() => toggleChecks(group.id)} aria-expanded={open} data-testid="goal-checks-line">
       <span class="chev"><Icon name="chev" size={12} /></span><span
-        >{said.count}<span class="sep">{" · "}</span><span class:ok={group.met}>{said.verdict}</span>{#if said.then !== null}<span
+        >{said.count}<span class="sep">{" · "}</span><span class={{ ok: group.met }}>{said.verdict}</span>{#if said.then !== null}<span
             class="sep">{" · "}</span
           >{said.then}{/if}</span
       >
@@ -1852,11 +1850,12 @@
   {const failure = $derived((said.state === "dropped" || said.state === "failed") && failures?.get(said.id))}
   {const stands = $derived(waiting?.standing?.(said.id) ?? null)}
   <article
-    class="msg you"
-    class:from={from !== null}
-    class:asked={from?.asked === true}
-    class:waiting={!said.placed}
-    class:dropped={!failure && (said.state === "dropped" || said.state === "failed")}
+    class={["msg you", {
+      from: from !== null,
+      asked: from?.asked === true,
+      waiting: !said.placed,
+      dropped: !failure && (said.state === "dropped" || said.state === "failed"),
+    }]}
     data-testid="user-message"
     data-message={said.id}
     data-state={said.state}
@@ -1935,7 +1934,7 @@
         onclick={() => (unfolded[shown] = !unfolded[shown])}
         aria-expanded={unfolded[shown] === true}
         data-testid="workbench-agent"
-        ><span class="chev" class:open={unfolded[shown]}><Icon name="chev" size={12} /></span>As{" "}<b
+        ><span class={["chev", { open: unfolded[shown] }]}><Icon name="chev" size={12} /></span>As{" "}<b
           ><Plain text={words.agent.title} /></b
         >{#if settings !== ""}<span data-testid="workbench-agent-settings">{" · "}<Plain text={settings} /></span>{/if}</button
       >
@@ -2123,9 +2122,7 @@
   {const all = $derived(long && unfolded[`${command.id}:all`] === true)}
   {const ended = $derived(commandEnd(command))}
   <article
-    class="msg you sh"
-    class:waiting={command.state === "queued"}
-    class:dropped={command.state === "unsent"}
+    class={["msg you sh", { waiting: command.state === "queued", dropped: command.state === "unsent" }]}
     data-testid="command"
     data-state={command.state}
     data-copy-host="message"
@@ -2140,7 +2137,7 @@
     </div>
     {#if command.output !== ""}
       <div class="copyable" data-copy-host="output">
-        <pre class="out" class:tail={long && !all} class:all data-find="{command.id}:output" data-testid="command-output"><Plain
+        <pre class={["out", { tail: long && !all, all }]} data-find="{command.id}:output" data-testid="command-output"><Plain
             text={command.output}
           /></pre>
         <Copy label="Copy output" text={() => command.output} host="output" place="corner" testid="copy-command-output" />
@@ -2189,7 +2186,7 @@
       </p>
     {:else if ended !== null || long}
       <p class="state" data-testid="command-state">
-        {#if ended !== null}<span class:bad={ended.bad} data-testid="command-end"><Plain text={ended.text} /></span>{/if}{#if ended !== null && long}<span
+        {#if ended !== null}<span class={{ bad: ended.bad }} data-testid="command-end"><Plain text={ended.text} /></span>{/if}{#if ended !== null && long}<span
             class="sep">·</span
           >{/if}{#if long}{lines.toLocaleString("en")} lines<span class="acts"
             ><button

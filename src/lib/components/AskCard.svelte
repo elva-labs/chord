@@ -72,7 +72,7 @@
   </div>
   {#snippet content()}
     {#if fact}<p class="fact" id={factId}>{@render fact()}</p>{/if}
-    {#if thing}<div class="thing" class:code data-testid={thingTestid}>{@render thing()}</div>{/if}
+    {#if thing}<div class={["thing", { code }]} data-testid={thingTestid}>{@render thing()}</div>{/if}
     {@render children?.()}
   {/snippet}
   {#snippet explanation()}{#if means}<p class="means" id={meansId} data-testid="choice-means">{@render means()}</p>{/if}{/snippet}

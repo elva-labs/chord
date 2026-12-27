@@ -80,7 +80,7 @@
       >
         <label class="what" for="save-as-path">Save {name} as</label>
         <div class="field">
-          <span class="box" class:wrong={asked.problem !== null}>
+          <span class={["box", { wrong: asked.problem !== null }]}>
             {#if project !== ""}<span class="root" title={project} data-testid="save-as-root">{project}/</span>{/if}
             <input
               id="save-as-path"

@@ -35,11 +35,11 @@
 </script>
 
 {#snippet choice(name:string,label:string,hint:string,on:boolean,disabled:boolean,change:()=>void,status="")}
-  <button class="row" data-testid="notification-switch" role="switch" aria-label={name} aria-checked={on}
-    disabled={disabled || state.busy} class:dim={disabled} onclick={change}>
-    {#if status}<span class="dot" class:live={status==="online"} class:stale={status==="update"}></span>{/if}
+  <button class={["row", { dim: disabled }]} data-testid="notification-switch" role="switch" aria-label={name} aria-checked={on}
+    disabled={disabled || state.busy} onclick={change}>
+    {#if status}<span class={["dot", { live: status==="online", stale: status==="update" }]}></span>{/if}
     <span class="label">{label}{#if hint}<small>{hint}</small>{/if}</span>
-    <i class:on></i>
+    <i class={{ on }}></i>
   </button>
 {/snippet}
 <main class="settings" data-testid="notifications">

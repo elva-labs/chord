@@ -241,7 +241,7 @@
             <button
               role="radio"
               aria-checked={remote.choice === option.id}
-              class:on={remote.choice === option.id}
+              class={{ on: remote.choice === option.id }}
               disabled={remote.busy || updating}
               onclick={() => switchChoice(option.id)}
               data-testid="project-choice-{option.id}">{option.label}</button
@@ -259,15 +259,16 @@
               {const platform = $derived(platformWord(machine.platform))}
               <!-- svelte-ignore a11y_role_has_required_aria_props -->
               <button
-                class="s-opt machine"
-                class:off={!machine.choosable}
+                class={["s-opt machine", { off: !machine.choosable }]}
                 role="option"
                 disabled={!machine.choosable || remote.busy}
                 onclick={() => openMachine(machine.device)}
                 data-testid="relay-machine"
                 data-state={machine.state}
               >
-                <span class="dot" class:on={machine.state !== "asleep" && machine.state !== "offline" && machine.state !== "closed"}></span>
+                <span class={["dot", {
+                  on: machine.state !== "asleep" && machine.state !== "offline" && machine.state !== "closed",
+                }]}></span>
                 <span class="s-opt-name"
                   ><span class="name">{machine.name === null ? "Unnamed machine" : apart(machine.name)}</span>{#if platform !== null}<span class="s-opt-sub"
                       >{platform}</span

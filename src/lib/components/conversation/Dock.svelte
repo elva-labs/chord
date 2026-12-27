@@ -236,8 +236,7 @@
 
 <!-- Holds whichever entry is shown, and says while the user is at it. -->
 <div
-  class="hold"
-  class:off
+  class={["hold", { off }]}
   inert={off}
   data-off={off || undefined}
   bind:this={hold}

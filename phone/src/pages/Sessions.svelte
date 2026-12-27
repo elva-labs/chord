@@ -90,8 +90,7 @@
       </span>
     </button>
     <button
-      class="ib"
-      class:open={menuOpen}
+      class={["ib", { open: menuOpen }]}
       aria-label="View"
       aria-expanded={menuOpen}
       data-testid="view-button"
@@ -127,13 +126,12 @@
 
     {#if list !== null && list.machines.length > 0}
       <div class="chips" role="group" aria-label="Machines" data-testid="machine-chips">
-        <button class="chip" class:on={view.machine === null} aria-pressed={view.machine === null} onclick={() => showMachine(null)}
+        <button class={["chip", { on: view.machine === null }]} aria-pressed={view.machine === null} onclick={() => showMachine(null)}
           >All machines</button
         >
         {#each list.machines as machine (machine.device)}
           <button
-            class="chip"
-            class:on={view.machine === machine.device}
+            class={["chip", { on: view.machine === machine.device }]}
             aria-pressed={view.machine === machine.device}
             data-testid="machine-chip"
             aria-label={display.unknown(machine.device) ? machineName(machine) : `${machineName(machine)}, ${chipDot(machine.state) === "on" ? "online" : "away"}`}
