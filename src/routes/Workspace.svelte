@@ -1262,6 +1262,10 @@
   // below its minimum on a small display. The height is the stack's, which
   // the panes and the terminal divide between them.
   $effect(() => {
+    // Opening a project or leaving a chat brings the changes pane into
+    // the same grid. Its width has to come out of the available room too.
+    layout.noProject;
+    layout.chat;
     const width = viewport;
     const height = stack;
     untrack(() => applyLayout(width, height));
