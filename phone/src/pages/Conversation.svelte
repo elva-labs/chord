@@ -166,7 +166,7 @@
   const subtitle = $derived([session?.title, session?.projectName, place].filter(Boolean).join(" · "));
   const presented = $derived(talk?.presented);
   const timed = $derived(talk ? unpaired(talk.presentations, talk.media, talk.presented) : []);
-  const results = $derived(timed.map(({ id, at }) => ({ id, at, render: timedCard })));
+  const results = $derived(timed.map(({ id, at, liveAt }) => ({ id, at: liveAt ?? at, render: timedCard })).sort((a, b) => a.at - b.at));
   setContext("thread-tool-result", (call: string) => presented?.has(call) ? presentation : undefined);
 
   const showCatchUp = delayedNotice(() =>

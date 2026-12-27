@@ -405,7 +405,7 @@ async fn conversation_follow(
                 .and_then(|row| row.run);
             Ok((host, sessions.watch().follow(&machine, &token, run)))
         })?;
-        let events = host.is_some_and(|host| host.follow_presentations(sessions.watch(), &machine));
+        let events = host.is_some_and(|host| host.presentation_events());
         Ok(serde_json::json!({"n":n,"presentationEvents":events}))
     })
     .await
@@ -427,7 +427,10 @@ async fn conversation_unfollow(
             Ok(sessions.machine(&machine))
         })?;
         if let Some(host) = host {
-            host.follow_presentations(sessions.watch(), &machine);
+            let watch = sessions.watch().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                host.follow_presentations(&watch, &machine, &token, None);
+            });
         }
         Ok(())
     })

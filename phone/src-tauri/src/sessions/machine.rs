@@ -23,7 +23,7 @@
 //! since the last connection was sent, which a first connection cannot
 //! say. What changes of the rows is told from there on.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -118,7 +118,7 @@ pub struct Machine {
     makes_projects: AtomicBool,
     presentations: AtomicBool,
     presentation_events: AtomicBool,
-    subscription: Mutex<Option<(u64, String)>>,
+    subscription: AtomicU64,
     large_parts: AtomicBool,
     composer: AtomicBool,
     composer_harnesses: Mutex<Value>,
@@ -213,7 +213,7 @@ impl Machine {
             makes_projects: AtomicBool::new(false),
             presentations: AtomicBool::new(false),
             presentation_events: AtomicBool::new(false),
-            subscription: Mutex::default(),
+            subscription: AtomicU64::default(),
             large_parts: AtomicBool::new(false),
             composer: AtomicBool::new(false),
             composer_harnesses: Mutex::new(Value::Null),
@@ -366,53 +366,35 @@ impl Machine {
         }
     }
 
-    /// Reconcile with the current page under one lock, so a delayed leave
-    /// cannot unsubscribe a more recently opened conversation.
-    pub(crate) fn follow_presentations(&self, watch: &super::watch::Watch, device: &str) -> bool {
-        if !self.presentation_events.load(Ordering::SeqCst) {
-            return false;
-        }
-        let mut active = lock(&self.subscription);
-        let Some((opening, _)) = self.told() else {
-            return false;
-        };
-        let next = watch
-            .followed()
-            .filter(|s| s.machine == device)
-            .map(|s| s.token);
-        if let Some((current, token)) = active.as_ref() {
-            if *current == opening && next.as_ref() == Some(token) {
-                return true;
-            }
-        }
-        let old = active.take().filter(|(current, _)| *current == opening);
-        if let Some(token) = next {
-            if self.report(
-                opening,
-                "phone_presentation_follow",
-                json!({"token":token,"follow":true}),
-            ) == Some(Value::Bool(true))
-            {
-                *active = Some((opening, token));
-                return true;
-            }
-            // A timed-out follow may still reach the host.
-            self.stop_presentations(opening, token);
-        } else if let Some((_, token)) = old {
-            self.stop_presentations(opening, token);
-        }
-        false
+    pub fn presentation_events(&self) -> bool {
+        self.presentation_events.load(Ordering::SeqCst)
     }
 
-    fn stop_presentations(&self, opening: u64, token: String) {
-        if self.report(
+    /// Order changes before sending. A second page never waits for the
+    /// previous page's network reply, even on the same connection.
+    pub(crate) fn follow_presentations(
+        &self,
+        watch: &super::watch::Watch,
+        device: &str,
+        token: &str,
+        after: Option<&str>,
+    ) -> Option<Value> {
+        if !self.presentation_events() {
+            return None;
+        }
+        let generation = self.subscription.fetch_add(1, Ordering::SeqCst) + 1;
+        let current = watch.followed().filter(|s| s.machine == device);
+        if current.as_ref().map(|s| s.token.as_str()) != after.map(|_| token) {
+            return None;
+        }
+        let opening = self.connection.opening();
+        self.report(
             opening,
             "phone_presentation_follow",
-            json!({"token":token,"follow":false}),
-        ) != Some(Value::Bool(false))
-        {
-            self.connection.close_opening(opening);
-        }
+            json!({
+                "token":token, "generation":generation, "follow":after.is_some(), "after":after
+            }),
+        )
     }
 
     pub fn presentations(&self) -> bool {
@@ -1101,7 +1083,18 @@ pub(crate) mod tests {
                 Ok(reply)
             }
             "sessions_held" => Ok(json!({"rows":[row("a")]})),
-            "phone_presentation_follow" => Ok(lock(&far.params).last().unwrap()["follow"].clone()),
+            "phone_presentation_follow" => {
+                let params = lock(&far.params);
+                let last = params.last().unwrap();
+                if last["after"] == "refused" {
+                    return Err("refused".into());
+                }
+                Ok(if last["follow"] == true {
+                    json!([])
+                } else {
+                    json!(false)
+                })
+            }
             _ => Err("unexpected".into()),
         }));
         let machine = Machine::open(
@@ -1112,8 +1105,15 @@ pub(crate) mod tests {
         )
         .unwrap();
         machine.announce();
-        assert!(machine.follow_presentations(&watch, "desk"));
-        assert!(machine.follow_presentations(&watch, "desk"));
+        assert_eq!(
+            machine.follow_presentations(&watch, "desk", "a", Some("refused")),
+            None
+        );
+        assert!(!far.ended.load(Ordering::SeqCst));
+        assert_eq!(
+            machine.follow_presentations(&watch, "desk", "a", Some("")),
+            Some(json!([]))
+        );
         for token in ["other", "a"] {
             far.send(
                 &json!({"event":PRESENTATION_EVENT,"payload":{"token":token,"row":{"id":token}}}),
@@ -1129,12 +1129,16 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(rows, [json!({"id":"a"})]);
         watch.unfollow("desk", "a");
-        assert!(!machine.follow_presentations(&watch, "desk"));
+        assert_eq!(
+            machine.follow_presentations(&watch, "desk", "a", None),
+            Some(json!(false))
+        );
         assert_eq!(
             *lock(&far.calls),
             [
                 "hello",
                 "sessions_held",
+                "phone_presentation_follow",
                 "phone_presentation_follow",
                 "sessions_held",
                 "phone_presentation_follow"

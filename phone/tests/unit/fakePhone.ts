@@ -92,7 +92,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
         if (method !== "phone_project" && method !== "phone_projects" && method !== "phone_start" && !delivery && (followed?.machine !== machine || followed.token !== token))
           throw { message: "That conversation is not open." };
         const answer = callAnswers[method];
-        if (answer === undefined) return null;
+        if (answer === undefined) return method === "phone_presentation_follow" ? [] : null;
         return answer(params, { machine, token });
       },
     ) as Phone["conversationCall"],

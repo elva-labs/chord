@@ -463,6 +463,22 @@ pub(crate) fn list(core: &Core, request: List) -> Result<Value, String> {
     Ok(json!(rows))
 }
 
+pub(crate) fn since(core: &Core, token: &str, after: &str) -> Result<Value, String> {
+    let calls = load(&readable(core, token)?)?;
+    let count = calls
+        .iter()
+        .take(KEEP)
+        .take_while(|row| row.id != after)
+        .count();
+    Ok(Value::Array(
+        calls[..count]
+            .iter()
+            .rev()
+            .map(|row| describe(row, false))
+            .collect(),
+    ))
+}
+
 pub(crate) fn history(core: &Core, token: &str) -> Result<Value, String> {
     let calls = load(&authorized(core, token)?)?;
     Ok(Value::Array(

@@ -274,6 +274,16 @@ pub fn call(
     {
         return Err(Failure::new("Update Chord on this computer first."));
     }
+    if method == "phone_presentation_follow" {
+        return machine
+            .follow_presentations(
+                watch,
+                of.device,
+                of.token,
+                Some(given["after"].as_str().unwrap_or_default()),
+            )
+            .ok_or_else(|| Failure::new(AWAY));
+    }
     let params = shape(method, given, &followed, row)?;
     if params["account"].is_string() && !machine.reads_by_account() {
         return Err(Failure::new(UPDATE));

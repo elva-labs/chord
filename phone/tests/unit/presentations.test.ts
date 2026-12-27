@@ -238,11 +238,11 @@ it("places every unmatched journal or Media id once, in time order", () => {
   expect(unpaired([row, newer], media, pairs)).toEqual([old, newer]);
 });
 
-it("uses the supplied call across scopes and never infers an unknown call from names", () => {
+it("uses the supplied call across scopes and pairs missing and null ids by arguments", () => {
   const scoped = "a".repeat(64) + ":source";
   const conversation = transcript({ id: "same", at: 1 }, { id: scoped, at: 2, name: "present", input: {} });
   expect([...cards(conversation, [row]).keys()]).toEqual(["same"]);
-  expect(cards(conversation, [{ ...row, call: null }]).size).toBe(0);
+  expect([...cards(conversation, [{ ...row, call: null }]).keys()]).toEqual(["same"]);
   expect([...cards(conversation, [{ ...row, call: "source" }]).keys()]).toEqual([scoped]);
 });
 

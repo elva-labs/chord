@@ -1164,7 +1164,7 @@ impl Hub {
     /// Runs one request from `client` against `core`, with the client as
     /// its caller, and answers it to that client alone. A pty the request
     /// starts has the asker attached to it from its first byte.
-    pub fn serve(&self, core: &Core, client: ClientId, request: Request) {
+    pub fn serve(&self, core: &Core, client: ClientId, mut request: Request) {
         let picture = request.method == "phone_presented_file"
             || request.method == "history_images" && request.params.get("picture").is_some();
         let answering = CONDUCT_ANSWERS.contains(&request.method.as_str());
@@ -1218,11 +1218,21 @@ impl Hub {
             } else {
                 self.who(client)
             };
-            let subscription = (request.method == "phone_presentation_follow")
-                .then(|| request.params["token"].as_str().map(str::to_owned))
-                .flatten();
+            let subscription = if request.method == "phone_presentation_follow" {
+                request.params.as_object_mut().and_then(|params| {
+                    let token = params.get("token")?.as_str()?.to_owned();
+                    let generation = params
+                        .remove("generation")
+                        .and_then(|n| n.as_u64())
+                        .unwrap_or(request.id);
+                    let after = params.remove("after");
+                    Some((token, generation, after))
+                })
+            } else {
+                None
+            };
             let named = who.clone();
-            let result = crate::caller::connected(client, || {
+            let mut result = crate::caller::connected(client, || {
                 dispatch_by(
                     core,
                     &request.method,
@@ -1231,16 +1241,23 @@ impl Hub {
                     make_output,
                 )
             });
-            if let Some(token) = subscription {
-                // Workers may finish out of order. Phone request numbers increase
-                // on this connection, even across a quick leave and return.
+            if let Some((token, generation, after)) = subscription {
+                let follow = result.as_ref().is_ok_and(|v| v == true);
+                let mut installed = false;
                 if let Some(c) = self.lock().clients.get_mut(&client) {
                     if c.presentation
                         .as_ref()
-                        .is_none_or(|(last, _)| request.id > *last)
+                        .is_none_or(|(last, _)| generation > *last)
                     {
-                        let follow = result.as_ref().is_ok_and(|v| v == true);
-                        c.presentation = Some((request.id, follow.then_some(token)));
+                        c.presentation = Some((generation, follow.then(|| token.clone())));
+                        installed = follow;
+                    }
+                }
+                // Register before reading the gap. A concurrent write can
+                // arrive twice by id but cannot slip between the two.
+                if installed {
+                    if let Some(Value::String(cursor)) = after {
+                        result = crate::presentations::since(core, &token, &cursor);
                     }
                 }
             } else if request.method == "phone_presented_file" {
@@ -2592,6 +2609,26 @@ mod tests {
         let other = cards(&b.until(|lines| !cards(lines).is_empty()));
         assert_eq!(other.len(), 1);
         assert_eq!(other[0]["call"], "toolu_three");
+        let (renewed, replies) = join(None);
+        let renew = |n, after: &Value| {
+            from_device(phone, || {
+                hub.serve(
+                    &core,
+                    renewed,
+                    ask(
+                        "phone_presentation_follow",
+                        n,
+                        json!({"token":"a","follow":true,"after":after,"generation":n}),
+                    ),
+                )
+            });
+            answer_to(&replies, n)["result"].clone()
+        };
+        let gap = renew(1, &got[0]["id"]);
+        assert_eq!(gap.as_array().unwrap().len(), 1);
+        assert_eq!(gap[0]["call"], "toolu_two");
+        assert_eq!(renew(2, &gap[0]["id"]), json!([]));
+        assert_eq!(renew(3, &json!("expired")).as_array().unwrap().len(), 2);
         let (_, replay) = join(Some(0));
         hub.emit("barrier", Value::Null);
         for (lines, count) in [(&a, 1), (&idle, 0), (&replay, 0)] {

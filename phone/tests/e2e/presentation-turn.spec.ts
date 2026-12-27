@@ -2,7 +2,7 @@ import { tool } from "../../src/demo/sample";
 import { expect, test, type Page } from "@playwright/test";
 import { images, journal, pictures, turn } from "../presentationTurn";
 import { machine, session, STUDIO, NOW } from "../lists";
-import { endStarts, heard, installFakePhone, setConversation, tellAgain, tellEvent } from "./fake";
+import { endStarts, heard, installFakePhone, setConversation, tellAgain, tellEvent, tellGate } from "./fake";
 
 const presented = Object.fromEntries(journal.map(({ id, caption }) => [id + "/0", {
   mime: "text/markdown", digest: id, changed: false, data: Buffer.from("# " + caption + "\n\nHarbour guide").toString("base64"),
@@ -194,4 +194,68 @@ test("a cold phone uses the saved call id even when the arguments changed", asyn
   await page.getByTestId("session-row").first().click();
   await expect(page.getByTestId("presentation-card")).toBeInViewport();
   await expect(page.getByTestId("work-line")).toHaveCount(0);
+});
+
+for (const shape of ["direct", "absent"] as const) {
+  test(`an unpaired live card stays inside the running answer despite clock skew, ${shape}`, async ({ page }) => {
+    await installFakePhone(page, { sessions: sessions(), conversations: { guide: {
+      snapshot: null, presentationEvents: true, history: { items: [], cut: false, presentations: [] },
+    } } });
+    await page.goto("/");
+    await page.getByTestId("session-row").first().click();
+    await expect(page.getByTestId("thread")).toBeVisible();
+    await tellGate(page, { state: "locked", ask: false });
+    await tellEvent(page, { type: "message", message: "ask", text: "Show pictures", state: "sent", images: [], error: null });
+    await tellEvent(page, { type: "turnStarted", messages: ["ask"] });
+    const steps = pictures(shape).slice(1);
+    await tellEvent(page, steps.shift()!.event);
+    const row = { ...images, call: null, at: Date.now() - 300000 };
+    await page.evaluate(presentation => (window as unknown as {
+      __TELL_ITEM__: (item: { presentation: typeof row }) => void
+    }).__TELL_ITEM__({ presentation }), row);
+    await tellGate(page, { state: "open", ask: false });
+    const card = page.getByTestId("agent-run").getByTestId("presentation-card");
+    await expect(card).toBeInViewport();
+    const before = (await card.boundingBox())!;
+    expect(before.y).toBeGreaterThan((await page.getByTestId("user-message").boundingBox())!.y);
+    expect(before.y).toBeLessThan((await page.getByTestId("now").boundingBox())!.y);
+    for (const { event } of steps) await tellEvent(page, event);
+    await expect(page.getByTestId("agent-text").last()).toHaveText("Pictures ready.");
+    await expect(page.getByTestId("presentation-card")).toHaveCount(1);
+    await expect(page.getByTestId("work-line")).toHaveCount(0);
+    expect((await card.boundingBox())!.x).toBeCloseTo(before.x);
+  });
+}
+
+test("presentation cards appear with their part and keep the first visible message in place", async ({ page }) => {
+  const whole: import("../../src/historyParts").ReadHistory = { items: [], cut: false };
+  for (let i = 0; i < 12; i++) {
+    const at = NOW + i * 100;
+    whole.items.push(
+      { at, event: { type: "message", message: "q" + i, text: "Question " + i + ": What comes next?", images: [], state: "sent", error: null } },
+      { at: at + 1, event: { type: "turnStarted", messages: ["q" + i] } },
+      { at: at + 2, event: { type: "text", block: "a" + i, text: "Answer " + i + ": " + "The next few lines explain the rest of the plan. Follow the marked trail to the harbour. ".repeat(3), parent: null, done: true } },
+      { at: at + 3, event: pictures("absent").at(-1)!.event },
+    );
+  }
+  whole.presentations = [0, 4, 6].map(i => ({
+    id: String(i), call: null, at: whole.items[i * 4].at + (i ? 0 : -20), caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide: { history: whole, snapshot: null, partItems: 16 } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const thread = page.getByTestId("thread");
+  const cards = page.getByTestId("presentation-card");
+  await expect(page.getByText("Answer 11:", { exact: false })).toBeVisible();
+  await expect(cards).toHaveCount(0);
+  for (const [question, count] of [[8, 2], [4, 3]]) {
+    const anchor = page.getByTestId("user-message").filter({ hasText: "Question " + question + ":" });
+    const y = await thread.evaluate((el, node) => {
+      el.scrollTop = 100;
+      return node!.getBoundingClientRect().y;
+    }, await anchor.elementHandle());
+    await expect(cards).toHaveCount(count);
+    await expect.poll(async () => Math.abs((await anchor.boundingBox())!.y - y)).toBeLessThan(3);
+  }
 });

@@ -12,9 +12,8 @@ export type Presented = {
   size: number;
   kind: "image" | "document" | "diagram" | "page" | "unsupported";
 };
-/** A null call means the host knows only the journal time. Older hosts
-    omit the field entirely and need argument matching. */
-export type Presentation = { call?: string | null; id: string; caption: string | null; at: number; files: Presented[] };
+/** Hosts without a harness call id need argument matching. */
+export type Presentation = { liveAt?: number; call?: string | null; id: string; caption: string | null; at: number; files: Presented[] };
 export type Copy = { data: string; mime: string; digest: string; changed: boolean };
 type Part = Copy & { start: number; total: number; unchanged?: boolean; large?: boolean };
 
@@ -102,8 +101,8 @@ export function cards(conversation: Conversation, rows: Presentation[]) {
   const exact = new Map<string, Presentation>();
   const groups = new Map<string, { calls: ToolCall[]; rows: Presentation[] }>();
   for (const row of rows) {
-    if (row.call !== undefined) {
-      if (row.call) exact.set(row.call, row);
+    if (row.call) {
+      exact.set(row.call, row);
       continue;
     }
     const key = JSON.stringify([row.caption, row.files.map(file => file.name)]);

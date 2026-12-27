@@ -838,7 +838,7 @@
     }
     return joined.concat(local.slice(next).map(row => row.entry));
   });
-  const placed = $derived(placeResults(transcript, results, writtenAt));
+  const placed = $derived(placeResults(transcript, results, writtenAt, conversation.current, !!conversation.earlierMore));
   const rows = $derived(placed.rows);
   let rowAt = $derived(new Map(rows.map((entry, at) => [entry.key, at])));
 
@@ -1252,19 +1252,33 @@
   /** Reads the messages before the first ones drawn and lays them above,
       with what was on screen where it stood. */
   async function showEarlier() {
-    const key = rows[0]?.key;
-    const find = () => box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(key ?? "")}"]`) ?? null;
-    // Its foot, since a date drawn over the first row goes to the new first.
-    let was = find()?.getBoundingClientRect().bottom;
-    const count = rows.length;
     const host = scroller;
-    // Scrolling while the request is in flight changes the place to keep.
-    const moved = () => { was = find()?.getBoundingClientRect().bottom ?? was; };
+    let key: string | undefined;
+    let was: number | undefined;
+    // Timed cards can move into a newly loaded turn. Follow the first
+    // visible transcript row by its foot, below any changing date break.
+    const moved = () => {
+      const view = host?.getBoundingClientRect();
+      if (!view) return;
+      for (const node of rowNodes()) {
+        const id = node.dataset.row!;
+        const index = rowAt.get(id);
+        if (index === undefined || rows[index].kind === "result") continue;
+        const bounds = node.getBoundingClientRect();
+        if (bounds.bottom <= view.top || bounds.top >= view.bottom) continue;
+        key = id;
+        was = bounds.bottom;
+        break;
+      }
+    };
+    moved();
+    const first = rows[0]?.key;
+    const count = rows.length;
     host?.addEventListener("scroll", moved);
     try { await conversation.earlierMore?.(moved); }
     finally { host?.removeEventListener("scroll", moved); }
     await tick();
-    if (key === undefined || was === undefined || rows.length === count) return;
+    if (key === undefined || was === undefined || (rows.length === count && rows[0]?.key === first)) return;
     const row = await reveal(key, "start");
     if (row === null || scroller === null) return;
     scroller.scrollTop += row.getBoundingClientRect().bottom - was;

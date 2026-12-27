@@ -1351,13 +1351,17 @@ copy on screen. Without a saved copy, a part taking more than 15 seconds
 brings up **Try again**. Retrying after a stall uses 24 KiB parts.
 Changing files stops the wait immediately.
 
-A card takes the place of the step the computer identifies. On older
-computers the phone matches successful calls by caption and ordered
-file names, using times and order for repeated matches.
-A presentation without a matching step appears at its recorded time,
-outside folded work and subagent runs. Cards from before the first
-loaded message appear above it. When an earlier read finds the step,
-the same card takes its place.
+A card takes the place of the step the computer identifies. When the
+call id is unknown the phone matches successful calls by caption and
+ordered file names, using times and order for repeated matches.
+An unmatched card appears by time, outside folded work and subagent
+runs. During a live turn it appears inside the running answer, using
+the same clock as the messages even after unlocking the phone.
+
+While earlier messages remain to load, cards older than the loaded
+conversation wait for their part. The last part reveals any remaining
+cards, including those from previous conversations. When a step turns
+up later, the same card takes its place.
 
 A [notification](#phone-notifications) about a presentation opens the
 viewer directly. The question sits below the file. Nothing is selected
@@ -1484,15 +1488,19 @@ descriptions contain no file locations. Raw tool steps in history and
 live events keep their inputs, which can include paths.
 
 A computer advertising `phonePresentationEvents` includes the harness
-tool call id in `call`, or null when only the time is known. A paired
-phone sends `phone_presentation_follow` with the session `token` and
-`follow` set to true before reading history. Each new journal entry
+tool call id in `call`, or null when unavailable. After reading history
+a paired phone sends `phone_presentation_follow` with the session
+`token`, `follow` set to true and the last known journal id in `after`.
+The computer subscribes the phone before returning the newer rows.
+An empty or expired cursor returns all retained calls. Each new journal entry
 sends one `phone_presentation` event with the token and the same
 description in `row`. Only connections following that session receive
 it. Following another session replaces the subscription. Setting
 `follow` to false or disconnecting ends it. These events stay out of
-replay. On reconnection the phone follows again and reads history
-to recover any missed rows.
+replay. After a successful replay the phone renews the subscription
+with its last journal id without reading conversation history again.
+A failed subscription leaves the connection open. The phone can still
+ask for the journal directly.
 
 A history part repeats up to 32 KiB of the latest descriptions so that
 the conversation has room in the reply. Join them by id. When

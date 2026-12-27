@@ -1666,3 +1666,59 @@ test("a journal event crossing history stays beside earlier rows and follows its
     expect(fake.calls.some(call => call.method === "phone_presentations")).toBe(false);
   } finally { await talk.close(); }
 });
+
+test("a pending journal subscription leaves history open and a refusal falls back to asking for rows", async () => {
+  const fake = machine(null);
+  fake.enablePresentationEvents();
+  let refuse!: () => void;
+  fake.answerCall("phone_presentation_follow", () => new Promise((_, reject) => {
+    refuse = () => reject(Error("unavailable"));
+  }));
+  fake.answerCall("phone_presentations", () => [images]);
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    expect(talk.phase).toBe("open");
+    expect(words(talk)).toContain("Three files.");
+    refuse();
+    await vi.waitFor(() => expect(talk.presentations).toEqual([images]));
+  } finally { await talk.close(); }
+});
+
+test("resuming a complete replay renews only the journal at the latest id", async () => {
+  const fake = machine(null);
+  fake.enablePresentationEvents();
+  fake.answerCall("integrated_history", () => ({ ...HISTORY, presentations: [images] }));
+  const next = { ...images, id: "next", at: images.at + 1 };
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    fake.calls.length = 0;
+    fake.answerCall("phone_presentation_follow", () => [next]);
+    fake.tellItem({ again: "journal" });
+    await vi.waitFor(() => expect(talk.presentations).toEqual([images, next]));
+    fake.answerCall("phone_presentation_follow", () => []);
+    fake.tellItem({ again: "journal" });
+    await settle();
+    expect(fake.calls.map(c => [c.method, c.params.after])).toEqual([
+      ["phone_presentation_follow", images.id], ["phone_presentation_follow", next.id],
+    ]);
+  } finally { await talk.close(); }
+});
+
+test("older computers get one check across quiet turns and another for a possible presentation", async () => {
+  const fake = machine(null);
+  fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [],
+    machines: [listedMachine(MACHINE, "Studio", { phonePresentations: true })] });
+  fake.answerCall("integrated_history", () => ({ ...HISTORY, presentations: [] }));
+  fake.answerCall("phone_presentations", () => []);
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    for (const shape of ["absent", "absent", "absent", "changed"] as const) {
+      for (const { event } of pictures(shape)) fake.tellItem({ event: { ...event, id: "run" } });
+    }
+    await settle();
+    expect(fake.calls.filter(c => c.method === "phone_presentations")).toHaveLength(2);
+  } finally { await talk.close(); }
+});

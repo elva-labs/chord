@@ -168,6 +168,22 @@ export class Talk {
   #journalSupported = false;
   #presentationEvents = false;
   #presentationHeard = false;
+  #possiblePresentation = false;
+  #checkedJournal = false;
+  #subscription = 0;
+
+  async #subscribe() {
+    const generation = ++this.#subscription;
+    const after = this.presentations.at(-1)?.id ?? "";
+    const rows = await this.#call<Presentation[]>("phone_presentation_follow", { after }).catch(() => null);
+    if (this.#closed || generation !== this.#subscription) return;
+    this.#presentationEvents = Array.isArray(rows);
+    if (!Array.isArray(rows)) {
+      void this.#refreshPresentations();
+      return;
+    }
+    this.#receivePresentations(rows);
+  }
 
   // A phone can hear an event while the computer is still reconnecting.
   #connection(list: import("./phone").SessionsList) {
@@ -195,7 +211,8 @@ export class Talk {
     const missing = !history.presentations;
     history.presentations ??= this.presentations;
     this.#pair(history.presentations);
-    if (history.earlierPresentations || (missing && this.#journalSupported)) void this.#refreshPresentations();
+    if (history.earlierPresentations) void this.#refreshPresentations();
+    else if (missing) this.#checkJournalOnce();
     else if (history.presentations.length >= 128) void this.readMedia().catch(() => {});
   }
 
@@ -210,25 +227,44 @@ export class Talk {
     return [...byId.values()].sort((a, b) => a.at - b.at).slice(-128);
   }
 
-  #receivePresentation(row: Presentation) {
-    this.#arrivals.delete(row.id);
-    this.#arrivals.set(row.id, ++this.#requested);
-    if (this.#arrivals.size > 128) this.#arrivals.delete(this.#arrivals.keys().next().value!);
-    this.#pair([...this.presentations.filter(known => known.id !== row.id), row].slice(-128));
+  #receivePresentations(rows: Presentation[]) {
+    const known = new Map(this.presentations.map(row => [row.id, row]));
+    const additions = rows.filter(row => !known.has(row.id));
+    if (!additions.length) return;
+    for (const row of additions) {
+      this.#arrivals.delete(row.id);
+      this.#arrivals.set(row.id, ++this.#requested);
+      known.set(row.id, row);
+    }
+    while (this.#arrivals.size > 128) this.#arrivals.delete(this.#arrivals.keys().next().value!);
+    this.#pair([...known.values()].sort((a, b) => a.at - b.at).slice(-128));
     this.#history ??= { items: [], cut: false };
     this.#history.presentations = this.presentations;
     this.#saveNow();
-    this.lastPresentation = row.id;
+    this.lastPresentation = this.presentations.at(-1)?.id;
   }
 
-  async #refreshPresentations() {
+  #checkJournalOnce() {
+    if (this.#journalSupported && !this.#presentationEvents && !this.#checkedJournal)
+      void this.#refreshPresentations();
+  }
+
+  async #refreshPresentations(heardAt?: number) {
+    this.#checkedJournal = true;
     this.#journalPending = true;
     const revision = ++this.#requested;
     const rows = await this.#call<Presentation[]>("phone_presentations", { history: true }).catch(() => null);
     if (!rows || this.#closed || revision < this.#applied) return;
     if (revision === this.#requested) this.#journalPending = false;
     this.#applied = revision;
-    this.#pair(this.#arrivals.size ? this.#withArrivals(rows, revision) : rows);
+    const previous = new Map(this.presentations.map(row => [row.id, row]));
+    const placed = rows.map((row, i) => {
+      const known = previous.get(row.id);
+      // A legacy tool completion identifies only the newest addition.
+      const liveAt = known ? known.liveAt : i === rows.length - 1 ? heardAt : undefined;
+      return liveAt === undefined ? row : { ...row, liveAt };
+    });
+    this.#pair(this.#arrivals.size ? this.#withArrivals(placed, revision) : placed);
     this.#history ??= { items: [], cut: false };
     this.#history.presentations = this.presentations;
     this.#history.earlierPresentations = false;
@@ -541,12 +577,20 @@ export class Talk {
   #take(item: ConversationItem) {
     this.#last = item.n;
     if (item.again !== undefined) {
+      if (item.again === "journal") { void this.#subscribe(); return; }
       if (this.#refollowing) return;
       void this.#readAgain();
       return;
     }
     if (item.presentation) {
-      this.#receivePresentation(item.presentation);
+      // Live messages, including those caught up after unlock, use the
+      // phone clock. Keep the computer time for matching and history.
+      const turn = this.conversation.turn;
+      const inStream = turn || this.#held?.some(event => event.type === "turnStarted") ||
+        this.#live.at(-1)?.event.type === "turnEnded";
+      this.#receivePresentations([inStream
+        ? { ...item.presentation, liveAt: Math.max(turn?.startedAt ?? 0, Date.now()) }
+        : item.presentation]);
       return;
     }
     if (item.event === undefined) return;
@@ -606,19 +650,26 @@ export class Talk {
     }
     // A subagent can present files too. Only the computer needs to
     // know whether the journal is available when the list is stale.
-    if (body.type === "turnStarted") this.#presentationHeard = false;
+    if (body.type === "turnStarted") {
+      this.#presentationHeard = false;
+      this.#possiblePresentation = false;
+    }
+    if (body.type === "toolStarted" && (body.kind === "agent" || body.kind === "subagents" ||
+        /(?:^|[_.:/])present$/i.test(body.name))) this.#possiblePresentation = true;
     if (this.#presentationEvents) {
-      if (body.type === "toolStarted" && this.presentations.some(row => row.call === body.call)) {
+      if ((body.type === "toolStarted" && this.presentations.some(row => row.call === body.call)) ||
+          (body.type === "toolFinished" && this.presentations.some(row => !row.call))) {
         this.#pair(this.presentations);
       }
     } else if (body.type === "toolFinished" && conversation.call(body.call)?.name === "mcp__chord__present") {
       this.#presentationHeard = true;
       // A history read can deliver the description before its live step.
       if (this.presented.size < this.presentations.length) this.#pair(this.presentations);
-      void this.#refreshPresentations();
+      void this.#refreshPresentations(conversation.turn?.messages.length ? Date.now() : undefined);
     } else if (body.type === "turnEnded" && this.#journalSupported && !this.#presentationHeard) {
       // The stream need not include the step that wrote the journal.
-      void this.#refreshPresentations();
+      if (this.#possiblePresentation) void this.#refreshPresentations();
+      else this.#checkJournalOnce();
     }
     if (["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "plan", "compacting", "compacted", "compactFailed"].includes(body.type)) {
       if (!["compacted", "compacting"].includes(body.type)) live.push({ at: Date.now(), event: body });
@@ -730,6 +781,7 @@ export class Talk {
     const provisionalBefore = new Set(this.#provisional);
     this.#held = [];
     this.#refollowing = true;
+    this.#subscription++;
     try {
       const followed = await onceOpen(() => this.#closed ? Promise.resolve(this.#last) : this.#phone.conversationFollow(this.machine, this.token));
       this.#presentationEvents = typeof followed !== "number" && followed.presentationEvents;
@@ -858,7 +910,8 @@ export class Talk {
     if (earlier.read !== null) {
       this.#descriptions(earlier.read, presentationRevision);
       if (stays && this.#history) this.#history.presentations = this.presentations;
-    } else if (this.#journalSupported) void this.#refreshPresentations();
+    } else this.#checkJournalOnce();
+    if (this.#presentationEvents) void this.#subscribe();
     this.#earlierState();
     this.running = snapshot !== null;
     this.requestsLoaded = true;

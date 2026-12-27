@@ -146,7 +146,7 @@ export interface ConversationItem {
   token: string;
   event?: FollowedEvent;
   presentation?: import("./presentations").Presentation;
-  again?: "missed" | "run";
+  again?: "missed" | "run" | "journal";
 }
 
 /** The event the conversation's items come in. */
@@ -164,6 +164,7 @@ export type ConversationMethod =
   | "phone_start"
   | "integrated_snapshot"
   | "integrated_history"
+  | "phone_presentation_follow"
   | "phone_presentations"
   | "phone_presented_file"
   | "history_images"

@@ -55,6 +55,8 @@ pub const EARLY_BYTES: usize = 4 << 20;
 pub enum Again {
     /// Something that came was not told.
     Missed,
+    /// Renew the journal only. Ordinary events were replayed.
+    Journal,
     /// The session runs another run, or none.
     Run,
 }
@@ -274,7 +276,11 @@ impl Watch {
                     state.rows(
                         device,
                         &rows,
-                        (!resumed || presentation_events).then_some(Again::Missed),
+                        if !resumed {
+                            Some(Again::Missed)
+                        } else {
+                            presentation_events.then_some(Again::Journal)
+                        },
                     )
                 }
             }
@@ -492,7 +498,7 @@ mod tests {
                 },
             );
         }
-        assert_eq!(texts(&watch.since(from).unwrap()), ["Missed"]);
+        assert_eq!(texts(&watch.since(from).unwrap()), ["Journal"]);
     }
 
     fn texts(items: &[Item]) -> Vec<String> {
