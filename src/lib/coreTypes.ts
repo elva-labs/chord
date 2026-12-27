@@ -5290,6 +5290,9 @@ export interface Core {
   sessionsHeldResume(project: string, token: string): Promise<IntegratedStarted>;
   /** Marks the session `token` of `project` read as of its turn at
       `turn` on the machine that holds it. */
+  restChild(token: string, conversation: string, run: string | null, begin: boolean): Promise<boolean>;
+  stopChild(project: string, conversation: string, starter: string): Promise<void>;
+  onChildStopped(handler: (row: SessionHereRow & { host?: string }) => void): Promise<() => void>;
   sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;
   sessionsHeldUnread(project: string, token: string): Promise<void>;
   onSessionsHeldUnread(handler: (event: { token: string; host?: string }) => void): Promise<() => void>;

@@ -398,6 +398,17 @@ fn kill_outright(session: &mut Session) {
     let _ = session.killer.kill();
 }
 
+/// The window knows the terminal's hook state. Input or output since
+/// its quiet interval began vetoes the close under the write lock.
+pub(crate) fn kill_idle(sessions: &Sessions, id: &str, since: Instant) -> bool {
+    let mut guard = sessions.inner.lock().expect("sessions lock");
+    let Some(session) = guard.get_mut(id) else {
+        return false;
+    };
+    let active = session.active.lock().expect("active lock");
+    !session.ended && !session.moving && *active <= since && session.killer.kill().is_ok()
+}
+
 pub fn kill(sessions: &Sessions, id: &str) -> Result<(), String> {
     let mut guard = sessions.inner.lock().expect("sessions lock");
     let session = guard.get_mut(id).ok_or("no such session")?;

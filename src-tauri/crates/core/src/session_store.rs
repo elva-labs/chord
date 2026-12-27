@@ -244,6 +244,9 @@ pub struct SessionData {
     /// ended where no window holds it starts again as it ran.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reads_only: BTreeMap<String, bool>,
+    /// Session tokens the user has written to from a phone.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub written: BTreeSet<String>,
     /// Preserves top-level fields written by a newer version of Chord.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
@@ -262,6 +265,7 @@ fn record_checks(data: &mut SessionData, id: &str, before: Option<&Goal>, goal: 
 impl Default for SessionData {
     fn default() -> Self {
         Self {
+            written: BTreeSet::new(),
             version: VERSION,
             revision: 0,
             mine: BTreeMap::new(),
@@ -674,6 +678,7 @@ impl SessionData {
     /// anything changed.
     pub fn apply(&mut self, change: &Change) -> bool {
         match change {
+            Change::Written { token } => self.written.insert(token.clone()),
             Change::Desktop { snapshot } => {
                 if !snapshot.is_object() {
                     return false;
@@ -947,11 +952,19 @@ impl SessionData {
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Change {
     /// The local desktop's open rows and their marks form one snapshot.
-    Desktop { snapshot: Value },
+    Desktop {
+        snapshot: Value,
+    },
     /// Marks a conversation as belonging to Chord under `project`.
-    Adopt { project: String, id: String },
+    Adopt {
+        project: String,
+        id: String,
+    },
     /// Removes a conversation from Chord's own list under `project`, recording a tombstone.
-    Disown { project: String, id: String },
+    Disown {
+        project: String,
+        id: String,
+    },
     /// Sets a conversation's kept display name and optionally its `own` and
     /// `placeholder` flags.
     SetName {
@@ -975,7 +988,9 @@ pub enum Change {
         guarded: bool,
     },
     /// Marks an ambiguous id independently of concurrent token metadata edits.
-    Quarantine { id: String },
+    Quarantine {
+        id: String,
+    },
     /// Replaces a quarantined binding at exactly the observed token version.
     Rebind {
         id: String,
@@ -1002,7 +1017,10 @@ pub enum Change {
     },
     /// Records whether a conversation's session reads only, as the core
     /// runs it.
-    ReadsOnly { id: String, on: bool },
+    ReadsOnly {
+        id: String,
+        on: bool,
+    },
     /// Sets a row's ancestry and reversible replacements atomically. Legacy
     /// imports fill only entries this store has never recorded.
     Continuation {
@@ -1016,13 +1034,16 @@ pub enum Change {
         #[serde(default)]
         also: BTreeMap<String, Continuation>,
     },
+    Written {
+        token: String,
+    },
 }
 
 impl Change {
     /// Conversation ids targeted by this change.
     pub fn target_ids(&self) -> Vec<&str> {
         match self {
-            Change::Desktop { .. } => Vec::new(),
+            Change::Written { .. } | Change::Desktop { .. } => Vec::new(),
             Change::Adopt { id, .. }
             | Change::Disown { id, .. }
             | Change::SetName { id, .. }
@@ -1734,6 +1755,7 @@ impl SessionStore {
             }
             Change::Quarantine { .. }
             | Change::Fork { .. }
+            | Change::Written { .. }
             | Change::ReadsOnly { .. }
             | Change::Desktop { .. }
             | Change::Continuation { .. } => {}

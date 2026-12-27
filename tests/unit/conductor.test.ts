@@ -95,6 +95,9 @@ import {
   forProject,
   historyFor,
   takeRemoteStarts,
+  rememberStart,
+  userWrote,
+  leftOnLine,
   outsideFor,
   identified,
   isLive,
@@ -235,8 +238,12 @@ let accountsAsked = 0;
 let remoteHarnesses: () => Promise<import("$lib/core").HarnessDescriptor[]>;
 let setupAsked = false;
 
+const restChild = vi.fn(async (_token: string, _id: string, _run: string | null, _begin: boolean) => false);
+const stopChild = vi.fn(async (_project: string, _id: string, _owner: string) => {});
+
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
+    restChild, stopChild,
     harnesses: () => remoteHarnesses(),
     setupChecks: () => { setupAsked = true; return new Promise(() => {}); },
     async accountsHere(_agent: string, _project: string, given: Record<string, unknown>) {
@@ -548,6 +555,95 @@ function restarted() {
 afterEach(() => {
   unwatch();
   vi.useRealTimers();
+});
+
+describe("children with a starter on another machine", () => {
+  function leftover() {
+    restChild.mockClear();
+    const row = reopened(A, "old", "claude-code", null, null, null);
+    rememberStart(A, "old", "elsewhere");
+    sessions.active = null;
+    return row;
+  }
+
+  it("files an old leftover only after the core accepts it, counting afresh after restart", async () => {
+    const row = leftover();
+    flushSync();
+    expect(restChild).toHaveBeenCalledWith(row.token, "old", null, true);
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(byKey(row.key)).toBe(row);
+    restarted();
+    flushSync();
+    const back = leftover();
+    flushSync();
+    expect(restChild).toHaveBeenCalledWith(back.token, "old", null, true);
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(byKey(back.key)).toBe(back);
+    restChild.mockResolvedValueOnce(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(byKey(back.key)).toBeNull();
+  });
+
+  it.each(["working", "asking", "unread", "draft", "active", "written", "manual", "child", "local"])(
+    "keeps a %s row out of cleanup", async reason => {
+      const row = leftover();
+      if (reason === "working") row.working = true;
+      if (reason === "asking") row.needs = "permission";
+      if (reason === "unread") row.unread = true;
+      if (reason === "draft") leftOnLine(row.key);
+      if (reason === "active") sessions.active = row.key;
+      if (reason === "written") userWrote(row.key);
+      if (reason === "manual") row.detached = true;
+      if (reason === "local") conductor.startedBy[row.key] = "local";
+      if (reason === "child") {
+        const kid = create(A, null, "claude-code", null, null, null);
+        started(kid.key, "pty-2", "nested");
+        rememberStart(A, "nested", row.token);
+      }
+      flushSync();
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      expect(restChild).not.toHaveBeenCalled();
+      expect(byKey(row.key)).toBe(row);
+    });
+
+  it("starts counting again after a line on its way", async () => {
+    const row = leftover();
+    flushSync();
+    const sent = typeLine(row.key, "pty-1", "another line");
+    flushSync();
+    await vi.advanceTimersByTimeAsync(2000);
+    await sent;
+    flushSync();
+    expect(restChild.mock.calls.map(call => call[3])).toEqual([true, true]);
+  });
+
+  it("begins a new interval once an unread result is read", () => {
+    const row = leftover();
+    flushSync();
+    row.unread = true;
+    flushSync();
+    row.unread = false;
+    flushSync();
+    expect(restChild.mock.calls.map(call => call[3])).toEqual([true, true]);
+  });
+
+  it("stops a rowless child live and keeps it listed on failure", async () => {
+    const project = "chord://lab" + A;
+    const owner = callerKey(ME);
+    conductor.started[owner] = [{ project, id: "old", agent: "claude-code", worktree: null, name: null, left: "done" }];
+    stopChild.mockClear();
+    for (const failure of ["offline", "no such method: stop_child"]) {
+      stopChild.mockRejectedValueOnce(failure);
+      await handle(call("stop", { session: "old" }));
+      expect(last().error).toContain(failure === "offline" ? "offline" : "Update Chord");
+      expect(conductor.started[owner]).toHaveLength(1);
+    }
+    await handle(call("stop", { session: "old" }));
+    expect(stopChild).toHaveBeenCalledWith(project, "old", owner);
+    expect(conductor.started[owner] ?? []).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(stopChild).toHaveBeenCalledTimes(3);
+  });
 });
 
 it("excludes finished starts from Earlier even when the project still claims their transcripts", () => {

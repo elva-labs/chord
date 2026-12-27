@@ -21,6 +21,7 @@ import {
   ended,
   exact,
   markUnread,
+  userWrote,
   forProject,
   identified,
   isLive,
@@ -194,6 +195,20 @@ describe("settling the start", () => {
 });
 
 describe("keeping the record", () => {
+  it("keeps a user's claim on a child through a restart", () => {
+    localStorage.setItem(KEY, JSON.stringify({ open: [
+      { project: A, id: "child", agent: "claude-code", startIn: null, model: null },
+    ] }));
+    stop = reopen();
+    userWrote(forProject(A)[0].key);
+    flushSync();
+    expect(record().open[0]).toMatchObject({ takenUp: true });
+    stop();
+    resetSessions();
+    stop = reopen();
+    expect(forProject(A)[0].takenUp).toBe(true);
+  });
+
   it("recovers a manual reopen only for a legacy earlier row without a starter", async () => {
     const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
     const { emptySessionStore } = await import("$lib/sessionStore");

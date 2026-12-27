@@ -6308,6 +6308,9 @@ fn deliver_as(
     }
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
+        if live.stopping.load(Ordering::SeqCst) {
+            return Err("session is stopping".into());
+        }
         if machine.moving() {
             return Err(moving::MOVING.into());
         }
@@ -7858,6 +7861,42 @@ fn tell(sessions: &Sessions, id: &str, event: Event) {
         gone_out
     };
     let _ = gone_out.recv_timeout(live.deadlines.control);
+}
+
+/// Sample a quiet run, or reserve it for shutdown if no line has
+/// arrived since the sample. Delivery takes the same lock.
+pub(crate) fn idle_child(
+    sessions: &Arc<Sessions>,
+    id: &str,
+    conversation: &str,
+    expected: Option<u64>,
+) -> Option<u64> {
+    let live = sessions.get(id).ok()?;
+    let machine = live.machine.lock().expect("machine lock");
+    if live.stopping.load(Ordering::SeqCst)
+        || machine.ended
+        || !matches!(&machine.tracker.ready, Some(Event::Ready { session_id, .. }) if session_id == conversation)
+        || machine.tracker.state() != SessionState::Idle
+        || !machine.tracker.commands.is_empty()
+        || machine.running.is_some()
+        || !machine.held.is_empty()
+        || machine.handed.is_some()
+        || machine.moving()
+        || machine.going_back
+        || machine.arm.is_some()
+        || machine.driver.awaiting_hold()
+    {
+        return None;
+    }
+    let activity = machine.tracker.activity;
+    if let Some(expected) = expected {
+        if expected != activity || live.stopping.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        drop(machine);
+        stop(sessions, id).ok()?;
+    }
+    Some(activity)
 }
 
 /// Ends a session: its stdin closes, which the agent takes as the end of
@@ -9568,6 +9607,24 @@ pub(crate) mod tests {
 
     /// Chord's own line goes only to the conversation it names, on a
     /// session that is idle, checked in the step it is written.
+    #[test]
+    fn idle_child_keeps_a_run_when_a_line_wins_the_lock() {
+        let bench = Bench::new(fake());
+        bench.live.take("ready c1");
+        let check = |expected| idle_child(&bench.sessions, "int-bench", "c1", expected);
+        let sample = check(None).unwrap();
+        bench.send(M2, "work");
+        assert_eq!(check(Some(sample)), None);
+        assert!(!bench.live.stopping.load(Ordering::SeqCst));
+        let idle = Bench::new(fake());
+        idle.live.take("ready c1");
+        assert_eq!(
+            idle_child(&idle.sessions, "int-bench", "c1", Some(0)),
+            Some(0)
+        );
+        assert!(idle.live.stopping.load(Ordering::SeqCst));
+    }
+
     #[test]
     fn a_line_sent_when_idle_goes_only_to_its_conversation_when_idle() {
         let bench = Bench::new(fake());

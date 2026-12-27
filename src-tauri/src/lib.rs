@@ -4260,6 +4260,41 @@ async fn session_start_here_anyway(
     blocking(move || value(core.account()?.start_here_anyway(&token)?)).await
 }
 
+#[tauri::command]
+async fn rest_child(
+    core: State<'_, Arc<Core>>,
+    token: String,
+    conversation: String,
+    run: Option<String>,
+    begin: bool,
+) -> Result<bool, String> {
+    let core = Arc::clone(&core);
+    blocking(move || Ok(core.rest_child(&token, &conversation, run.as_deref(), begin))).await
+}
+
+#[tauri::command]
+async fn stop_child(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    conversation: String,
+    starter: String,
+) -> Result<Value, String> {
+    let mut params = json!({"conversation":conversation,"starter":starter});
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "stop_child",
+        move |path| {
+            params["project"] = Value::String(path);
+            params
+        },
+        move |core, path| core.stop_child(path, &conversation, &starter),
+    )
+    .await
+}
+
 /// The host checks that the held session has no run before starting it.
 #[tauri::command]
 async fn sessions_held_resume(
@@ -6012,6 +6047,8 @@ pub fn run() {
             session_move_back,
             session_take_back,
             session_start_here_anyway,
+            rest_child,
+            stop_child,
             sessions_held_read,
             sessions_held_unread,
             sessions_held_seen,

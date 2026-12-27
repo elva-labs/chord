@@ -93,6 +93,9 @@ import {
   readsAsAgent,
   byKey,
   byToken,
+  rowStarter,
+  restIsTold,
+  closeHere,
   close,
   stopAndClose,
   accountSettled,
@@ -154,6 +157,8 @@ import {
   effortRunsAt,
   effortScale,
   handleOf,
+  runIdOf,
+  waitsOn,
   linkOf,
   modeNow,
   notesFrom,
@@ -295,7 +300,7 @@ export async function typeWhole(
 /** The line being typed into each session's terminal, by the row's key:
     one line goes in whole, its Enter after it, before the next begins, so
     a line `send` types and a wake never run into each other. */
-const typing = new Map<string, Promise<void>>();
+const typing = new SvelteMap<string, Promise<void>>();
 
 /** Whether a line is being typed into the session's terminal. */
 export function typingInto(key: string): boolean {
@@ -496,6 +501,49 @@ function calledFor(id: string): boolean {
   for (const list of Object.values(conductor.later))
     if (list.some((one) => one.outcome === null && one.same.split("\n").some((line) => namesId(line, id)))) return true;
   return false;
+}
+
+/** Only a child held here whose caller lives elsewhere. Local starts
+    have their own reporting and put-away rules. */
+function hostedAtRest(row: Session): boolean {
+  const owner = rowStarter(row);
+  return !!owner && !!row.id && !hostOf(row.project) && !startedFor(row.key) &&
+    !byToken(owner) && !row.takenUp && !row.detached && !openToUser(row) &&
+    !row.working && !row.needs && !waitsOn(row) && !reopeningRow(row.key) &&
+    row.status !== "starting" && (!isLive(row) || (restIsTold(row) && !!runIdOf(row) && restWay(row).way === "done")) &&
+    !calledFor(row.id) && !sessions.all.some(kid => rowStarter(kid) === row.token && isLive(kid));
+}
+
+const hosted = new Map<string, { run: string | null; timer: ReturnType<typeof setInterval> }>();
+
+/** Sample at the start of each uninterrupted rest and while it lasts.
+    Only the local core measures the interval and stops the exact run. */
+function watchHostedChildren() {
+  const resting = sessions.all.filter(hostedAtRest);
+  for (const [key, watch] of hosted) {
+    if (resting.some(row => row.key === key && runIdOf(row) === watch.run)) continue;
+    clearInterval(watch.timer);
+    hosted.delete(key);
+  }
+  for (const row of resting) {
+    if (hosted.has(row.key)) continue;
+    const run = runIdOf(row);
+    const id = row.id!;
+    const sample = async (begin: boolean) => {
+      if (!hostedAtRest(row) || runIdOf(row) !== run) return;
+      try {
+        if (!await core().restChild(row.token, id, run, begin)) return;
+      } catch {
+        return;
+      }
+      if (byKey(row.key) !== row || row.id !== id || (runIdOf(row) && runIdOf(row) !== run)) return;
+      keepName(row);
+      closeHere(row.key);
+      disown(row.project, id, false);
+    };
+    hosted.set(row.key, { run, timer: setInterval(() => void sample(false), 30_000) });
+    void sample(true);
+  }
 }
 
 /** Sets each row whose work is over on its way to being put away, and
@@ -1413,7 +1461,7 @@ function remembered(caller: string, id: string): Started | null {
 }
 
 /** The calls being answered, by id. */
-const calling = new Map<string, ConductRequest>();
+const calling = new SvelteMap<string, ConductRequest>();
 
 /** The ids of the calls handled lately, so a call delivered twice is
     handled once. */
@@ -2488,6 +2536,7 @@ export function watchStops(): () => void {
     $effect(forgetWoken);
     $effect(withdrawGone);
     $effect(planPutAways);
+    $effect(watchHostedChildren);
   });
   return () => {
     stop();
@@ -2497,6 +2546,8 @@ export function watchStops(): () => void {
     answeredAt.clear();
     for (const timer of puttingAway.values()) clearTimeout(timer);
     puttingAway.clear();
+    for (const watch of hosted.values()) clearInterval(watch.timer);
+    hosted.clear();
   };
 }
 
@@ -4621,7 +4672,7 @@ function finished(session: Session): boolean {
   return mark !== undefined && mark.worked && (mark.rest === "quiet" || mark.rest === "cut");
 }
 
-function stopSession(request: Placed): Answered {
+async function stopSession(request: Placed): Promise<Answered> {
   const id = text(request, "session");
   if (id === null) return refused("Stopping needs a session to stop.");
   const session = byId(id);
@@ -4630,8 +4681,18 @@ function stopSession(request: Placed): Answered {
     // stop still says the caller is done with it, so it is not offered back.
     const entry = remembered(callerOf(request), id);
     if (entry === null) return refused(`Chord has no session ${id}.`);
+    const remote = hostOf(entry.project);
+    if (remote) {
+      try {
+        await core().stopChild(entry.project, id, sharedStarter(tokenOf(callerOf(request))));
+      } catch (error) {
+        if (String(error).includes("no such method")) return refused("Update Chord on the other machine to stop this session.");
+        return refused(`Could not stop the session on ${remote}. ${String(error)}`);
+      }
+    }
     forget(callerOf(request), entry.project, id);
     forgetNotes([{ project: entry.project, token: sessions.tokens[entry.id]?.token ?? "" }]);
+    if (remote) return said(`Stopped session ${id}. It is off your list now, and not offered to resume.`);
     return said(
       `Session ${idText(id)} was not running: ${goneWhy(entry)}. It is off your list now, and not offered to resume.`,
     );

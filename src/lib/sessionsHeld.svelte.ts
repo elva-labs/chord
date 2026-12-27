@@ -18,7 +18,7 @@ import { sharedStarter } from "$lib/senders.svelte";
 import { hostOf } from "$lib/remotePath";
 import { elsewhere, rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, followHeldRun, linkOf, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
-import { checkRestoredWaiting, knownActive, lastActive, markRead, markUnread, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
+import { byToken, closeHere, checkRestoredWaiting, knownActive, lastActive, markRead, markUnread, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
     because their machine said so, which are not sent back to it. */
@@ -98,6 +98,12 @@ export async function followReadMarks(): Promise<() => void> {
         if (news.state === "connected" && !news.resumed) forget(news.host);
       }),
     );
+    stops.push(await core().onChildStopped(request => {
+      const row = byToken(request.token);
+      if (!request.host && row && !hostOf(row.project) && row.project === request.project &&
+          row.id === request.conversation && rowStarter(row) === request.starter &&
+          (!runIdOf(row) || runIdOf(row) === request.run)) closeHere(row.key);
+    }));
   } catch {
     // A core that cannot tell leaves the marks unshared.
   }

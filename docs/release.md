@@ -139,6 +139,11 @@ briefing to avoid sending it twice. When it cannot read the history
 at all, the briefing stays pending. A receipt already recorded by the core
 takes precedence over a pending copy in the window.
 
+An open row can carry a `takenUp` mark when the user has written to it
+or reopened it by hand. The session store keeps the tokens of sessions
+written to from the phone in `written`. Older versions ignore the mark
+and preserve the extra session store field.
+
 A move keeps its hold and queued messages separately from the desktop
 snapshot. Earlier builds ignore those records and cannot enforce a hold.
 They also ignore the optional transfer in the account's session record,
