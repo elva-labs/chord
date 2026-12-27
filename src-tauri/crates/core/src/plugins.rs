@@ -848,6 +848,8 @@ struct Telling {
     held: bool,
 }
 
+struct Destination(Option<crate::hub::ClientId>);
+
 /// The ways a plugin may answer something the user did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reply {
@@ -862,6 +864,7 @@ enum Reply {
 /// address, ask to start one session, send one line to a session it
 /// started.
 struct Act {
+    connection: Option<crate::hub::ClientId>,
     plugin: Key,
     sent: Instant,
     spent: Vec<Reply>,
@@ -870,6 +873,7 @@ struct Act {
 impl Act {
     fn new(plugin: Key) -> Self {
         Self {
+            connection: crate::caller::connection(),
             plugin,
             sent: Instant::now(),
             spent: Vec::new(),
@@ -3895,16 +3899,16 @@ impl Inner {
         }
     }
 
-    /// Answers what the user did that went to `plugin` in this way, if the
-    /// plugin still may: whether it did.
-    fn spend(&self, id: &str, plugin: &Key, reply: Reply) -> bool {
+    /// Spend one answer and keep its destination across the plugin's
+    /// asynchronous reply. Only actions, picks and page gestures have ids.
+    fn spend(&self, id: &str, plugin: &Key, reply: Reply) -> Option<Destination> {
         let mut acts = self.acts.lock().expect("plugins lock");
         match acts.get_mut(id) {
             Some(act) if act.may(plugin, reply, Instant::now()) => {
                 act.spent.push(reply);
-                true
+                Some(Destination(act.connection))
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -3950,18 +3954,18 @@ impl Inner {
             }
             (None, None) => return,
         };
-        if !self.spend(id, &key, Reply::Open) {
+        let Some(Destination(connection)) = self.spend(id, &key, Reply::Open) else {
             return;
-        }
-        crate::events::emit(
-            &self.sink,
+        };
+        self.sink.plugin_reply(
+            connection,
             PLUGIN_OPEN_URL,
-            &OpenUrl {
+            serde_json::json!(OpenUrl {
                 source: source_id.to_string(),
                 plugin: name.to_string(),
                 project: project.to_string(),
                 url: url.to_string(),
-            },
+            }),
         );
     }
 
@@ -4020,9 +4024,9 @@ impl Inner {
             .map(crate::show::one_line)
             .filter(|agent| !agent.is_empty());
         let key: Key = (source_id.to_string(), name.to_string());
-        if !self.spend(answers, &key, Reply::Start) {
+        let Some(Destination(connection)) = self.spend(answers, &key, Reply::Start) else {
             return;
-        }
+        };
         let request = uuid::Uuid::new_v4().to_string();
         self.owned.lock().expect("plugins lock").insert(
             request.clone(),
@@ -4034,10 +4038,10 @@ impl Inner {
                 at: epoch_ms(),
             },
         );
-        crate::events::emit(
-            &self.sink,
+        self.sink.plugin_reply(
+            connection,
             PLUGIN_START,
-            &StartAsk {
+            serde_json::json!(StartAsk {
                 source: source_id.to_string(),
                 plugin: name.to_string(),
                 project: project.to_string(),
@@ -4047,7 +4051,7 @@ impl Inner {
                 worktree,
                 purpose,
                 agent,
-            },
+            }),
         );
     }
 
@@ -4083,9 +4087,9 @@ impl Inner {
             .iter()
             .find(|(_, owned)| owned.plugin == key && owned.ids.iter().any(|id| id == session))
             .map(|(started, owned)| (started.clone(), owned.project.clone()));
-        if !self.spend(answers, &key, Reply::Send) {
+        let Some(Destination(connection)) = self.spend(answers, &key, Reply::Send) else {
             return;
-        }
+        };
         let Some((started, project)) = found else {
             let _ = self.send(
                 source_id,
@@ -4114,10 +4118,10 @@ impl Inner {
                 },
             );
         }
-        crate::events::emit(
-            &self.sink,
+        self.sink.plugin_reply(
+            connection,
             PLUGIN_SEND,
-            &SendAsk {
+            serde_json::json!(SendAsk {
                 source: source_id.to_string(),
                 plugin: name.to_string(),
                 project,
@@ -4125,7 +4129,7 @@ impl Inner {
                 started,
                 session: session.to_string(),
                 text: line.to_string(),
-            },
+            }),
         );
     }
 
@@ -9086,6 +9090,26 @@ run = ["sh", "main.sh"]
         );
         assert!(sending.contains_key("fresh"));
         assert_eq!(sending.len(), 2, "the line just sent waits");
+    }
+
+    #[test]
+    fn replies_keep_the_connection_of_each_gesture() {
+        let home = Scratch::absent("plugin-gestures");
+        let plugins = plugins_at(&home, Arc::new(Recorder::default()));
+        let key = ("source".into(), "board".into());
+        for (id, connection) in [("action", 1), ("pick", 2), ("page", 3)] {
+            crate::caller::connected(connection, || plugins.inner.acted(id, key.clone()));
+        }
+        for reply in [Reply::Start, Reply::Send, Reply::Open] {
+            for (id, connection) in [("page", 3), ("action", 1), ("pick", 2)] {
+                assert_eq!(
+                    plugins.inner.spend(id, &key, reply).unwrap().0,
+                    Some(connection)
+                );
+                assert!(plugins.inner.spend(id, &key, reply).is_none());
+            }
+        }
+        assert!(plugins.inner.spend("tool", &key, Reply::Start).is_none());
     }
 
     #[test]

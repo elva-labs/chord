@@ -13,6 +13,19 @@ pub use chord_link::protocol::Output;
 pub trait Sink: Send + Sync + 'static {
     fn emit(&self, event: &str, payload: serde_json::Value);
 
+    /// A reply to a gesture goes back over its own connection. A window
+    /// listening directly to the core takes only its own replies.
+    fn plugin_reply(
+        &self,
+        connection: Option<crate::hub::ClientId>,
+        event: &str,
+        payload: serde_json::Value,
+    ) {
+        if connection.is_none() {
+            self.emit(event, payload);
+        }
+    }
+
     /// The window takes the full event. A hub can also serve a phone's view.
     fn held(
         &self,
@@ -35,6 +48,16 @@ pub struct Both {
 }
 
 impl Sink for Both {
+    fn plugin_reply(
+        &self,
+        connection: Option<crate::hub::ClientId>,
+        event: &str,
+        payload: serde_json::Value,
+    ) {
+        self.first.plugin_reply(connection, event, payload.clone());
+        self.second.plugin_reply(connection, event, payload);
+    }
+
     fn held(&self, changes: &crate::sessions_held::Changes, phone: &crate::sessions_held::Changes) {
         self.first.held(changes, phone);
         self.second.held(changes, phone);
