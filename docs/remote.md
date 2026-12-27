@@ -933,6 +933,30 @@ machine in reach, and the question says when one is not. Where a machine does
 not say it stopped them within 10 seconds, the question stays and says so
 rather than quitting.
 
+The desktop, phone and headless host ask the account service for the relay
+address when connecting and before scheduled token renewal. The scheduled
+lookup runs in the background so sessions can keep carrying traffic.
+Each lookup request has a five-second timeout. When a lookup fails during
+renewal, the device renews on its current broker.
+
+A change of host, port or WebSocket path sends the device to the new broker.
+The device announces a new connection and asks every peer to answer.
+Only a renewal on the same broker can be announced as uninterrupted.
+A desktop or phone that moves closes the sessions it opened, marks the
+computers offline and asks who is there. Two devices can reach each other
+only once both are on the same broker. Each renews on its own schedule,
+so with one-hour tokens they can be apart for nearly an hour. To move an
+account promptly, disconnect all its devices from the old broker after
+changing the address.
+
+After a failed connection, failed setup or a drop, each device checks the
+address again on its next attempt. Without a saved address it checks on
+every connection attempt. With a saved address it can keep trying that
+broker while the account service is unavailable. After a failed lookup
+it waits a random 2.5 to 5 seconds before asking again. Each failure
+doubles that range up to 2.5 to 5 minutes. A successful lookup resets
+the delay. Connection attempts keep their own backoff.
+
 While a machine is out of reach for a reason the relay knows, its rows say so
 in place of Reconnecting, and the line under its projects says why from the
 first try: Asleep, with when it was last seen and that its sessions wait
@@ -948,19 +972,6 @@ lists as there is tried and shown as any other. The moment the relay hears an as
 again, its connection is tried at once rather than after the wait between
 tries.
 
-The desktop, phone and headless host ask the account service for the relay
-address when connecting and before scheduled token renewal. A change of
-host, port or WebSocket path sends the device to the new broker, where it
-asks every device to answer. When the lookup fails during renewal, the
-device renews on its current broker.
-
-After a failed connection, failed setup or a drop, the headless host checks
-the address again on its next attempt. When the lookup fails, it can still
-try the last address for that device. Connection attempts keep their usual
-backoff. The host delays the next lookup by a random interval between
-2.5 and 5 seconds. Each failure doubles that range until it reaches
-2.5 to 5 minutes. A successful lookup resets the delay.
-
 A machine heard on a new connection to the relay may be the same daemon
 reconnected or a new one, as after its service restarted it, and a new daemon
 drops the frames of a session it never held without a word. So whenever a
@@ -971,13 +982,11 @@ large request is going out ahead of it. Any frame of the session counts,
 including one part of a large answer. Its connection is then lost and
 reconnects as any other: a daemon that kept its sessions takes it up where it
 was, and a new one is another instance, so what ran on the machine shows as
-ended and can be resumed.
-
-A machine that renews on schedule with the same broker says so in its
-`here`. The desktop skips the probe because the connection stayed open
-throughout. A machine renewing on wake or retrying a failed renewal asks
-every device to answer. Its previous connection may have dropped before
-other devices came online.
+ended and can be resumed. A machine renewing its connection on time before
+its token runs out says so, and is not probed: it is the same daemon, and its
+connection before was open throughout. A renewal on waking, or one tried again
+after a renewal failed, asks every device to answer instead, as the connection
+before may have dropped and missed who came online meanwhile.
 
 Relay connections start with no subscriptions. A data frame published
 between the broker taking over a connection and the new subscription

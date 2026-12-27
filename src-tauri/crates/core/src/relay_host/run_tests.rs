@@ -48,6 +48,7 @@ struct FakeAccount {
     /// The ASPKs the account had, the first first: the last is the one
     /// trusted, and each leads to the next by a rotation statement.
     aspks: Mutex<Vec<SigningPublicKey>>,
+    state: Mutex<RelayState>,
     address: Address,
     /// Switch the next lookup after this attempt has read the old address.
     switch_during_setup: Mutex<Option<(u16, bool)>>,
@@ -88,7 +89,7 @@ impl HostAccount for FakeAccount {
 
     fn relay(&self) -> Result<RelayConfig, Unready> {
         Ok(RelayConfig {
-            state: RelayState::On,
+            state: *self.state.lock().unwrap(),
             host: "127.0.0.1".into(),
             port: self.address.read()?,
             websocket_path: "/mqtt".into(),
@@ -227,6 +228,7 @@ fn hosting_reading(
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
         aspks: Mutex::new(vec![ask.public()]),
         switch_during_setup: Mutex::default(),
+        state: Mutex::new(RelayState::On),
         address: Address::new(broker.port),
         devices: listed(&[&host, &client, &remover]),
         removals,
@@ -897,6 +899,7 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
         aspks: Mutex::new(vec![ask(1).public()]),
         switch_during_setup: Mutex::default(),
+        state: Mutex::new(RelayState::On),
         address: Address::new(0),
         devices,
         removals,
@@ -1321,11 +1324,11 @@ fn relay_address_reads_in_a_steady_hour() {
     use crate::relay::connect::TokenLife;
     let host = machine(0x40, &ask(1));
     let api = reading(&host, listed(&[&host]), vec![]);
-    let mut lookup = super::run::Lookup::default();
+    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
     let mut now = Instant::now();
     let end = now + Duration::from_secs(3600);
     while now < end {
-        lookup.read(host.id, now, &api, None, || 0).unwrap();
+        lookup.read(host.id, || now, &api, None, || 0).unwrap();
         let token = api.token(None).unwrap();
         now = TokenLife::new(now, token.iat, token.exp).renew_at();
     }
@@ -1338,15 +1341,15 @@ fn relay_address_reads_in_an_hour_of_outage() {
     for (jitter, expected) in [(0, 17), (u32::MAX, 29)] {
         let host = machine(0x40, &ask(1));
         let api = reading(&host, listed(&[&host]), vec![]);
-        let mut lookup = super::run::Lookup::default();
+        let mut lookup = chord_link::relay_client::lookup::Lookup::default();
         let mut now = Instant::now();
         let end = now + Duration::from_secs(3600);
         let mut broker = Backoff::default();
         api.address.set(Some(443));
-        lookup.read(host.id, now, &api, None, || jitter).unwrap();
+        lookup.read(host.id, || now, &api, None, || jitter).unwrap();
         api.address.set(None);
         while now < end {
-            let config = lookup.read(host.id, now, &api, None, || jitter).unwrap();
+            let config = lookup.read(host.id, || now, &api, None, || jitter).unwrap();
             assert_eq!(config.port, 443);
             now += broker.wait(jitter);
         }
@@ -1354,10 +1357,92 @@ fn relay_address_reads_in_an_hour_of_outage() {
         assert_eq!(calls, expected);
         api.address.set(Some(8443));
         let config = lookup
-            .read(host.id, end + Duration::from_secs(300), &api, None, || {
-                jitter
-            })
+            .read(
+                host.id,
+                || end + Duration::from_secs(300),
+                &api,
+                None,
+                || jitter,
+            )
             .unwrap();
         assert_eq!(config.port, 8443);
     }
+}
+
+#[test]
+fn relay_address_host_renewal_honors_disabled_states() {
+    for (state, reason) in [
+        (RelayState::Off, "not on"),
+        (RelayState::Blocked, "cut off"),
+        (RelayState::UpgradeRequired, "needs Chord"),
+    ] {
+        let (hosting, handle) = hosting(false);
+        *hosting.fake.state.lock().unwrap() = state;
+        handle.renew();
+        until("relay disabled", || hosting.status.json()["state"] == "off");
+        assert!(hosting.status.json()["detail"]
+            .as_str()
+            .unwrap()
+            .contains(reason));
+        until("host disconnected", || {
+            !hosting._broker.connected_now(hosting.host.id)
+        });
+        handle.stop();
+    }
+}
+
+#[test]
+fn relay_address_without_a_fallback_reads_on_every_attempt() {
+    let host = machine(0x40, &ask(1));
+    let api = reading(&host, listed(&[&host]), vec![]);
+    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let now = Instant::now();
+    api.address.set(None);
+    for _ in 0..10 {
+        assert!(lookup.read(host.id, || now, &api, None, || 0).is_err());
+    }
+    api.address.set(Some(443));
+    assert_eq!(
+        lookup.read(host.id, || now, &api, None, || 0).unwrap().port,
+        443
+    );
+    assert_eq!(api.address.calls(), 11);
+}
+
+#[test]
+fn relay_address_delay_starts_when_a_slow_read_finishes() {
+    let host = machine(0x40, &ask(1));
+    let api = reading(&host, listed(&[&host]), vec![]);
+    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let start = Instant::now();
+    let finish = start + Duration::from_secs(8);
+    lookup.read(host.id, || start, &api, None, || 0).unwrap();
+    api.address.set(None);
+    lookup
+        .read(
+            host.id,
+            || {
+                if api.address.calls() == 1 {
+                    start
+                } else {
+                    finish
+                }
+            },
+            &api,
+            None,
+            || 0,
+        )
+        .unwrap();
+    lookup.read(host.id, || finish, &api, None, || 0).unwrap();
+    assert_eq!(api.address.calls(), 2);
+    lookup
+        .read(
+            host.id,
+            || finish + Duration::from_secs(5),
+            &api,
+            None,
+            || 0,
+        )
+        .unwrap();
+    assert_eq!(api.address.calls(), 3);
 }

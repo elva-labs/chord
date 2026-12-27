@@ -453,9 +453,10 @@ suspend the app earlier; three minutes is a retention limit, not a wake lock.
 Before scheduled renewal the phone
 [checks the relay address](../remote.md#when-the-connection-goes-away)
 and moves to the new broker when it changes. When the lookup fails, the
-phone renews on its current broker. Sessions continue across a successful
-renewal. The phone ignores presence and disconnect messages from
-connections older than the latest verified
+phone renews on its current broker. Sessions continue across a renewal on
+the same broker. A move ends the sessions and marks computers offline
+until the phone hears them on the new broker. The phone ignores presence
+and disconnect messages from connections older than the latest verified
 one for that computer. A failed network switch closes the old connection
 and starts connecting again. A failed scheduled token renewal keeps the
 old connection and retries after 15 seconds. Foreground checks,

@@ -30,6 +30,7 @@ use crate::relay::journal::{Event as Recorded, Journal};
 
 use super::answering::{self, Checks, RecordVersions};
 use super::bridge::{incoming_line, Lines, Writer};
+use super::lookup::{Lookup, Renewal};
 use super::{
     carried, load_removals, lock, read_peers, save_removals, Carried, Heard, HostAccount, Hosted,
     Hosts, Identity, KeptRemovals, Peers, Shared, Standing, Token, Unready, RANGE,
@@ -112,6 +113,7 @@ pub(super) fn probes(before: Option<u64>, connection: u64, to_all: bool, flags: 
 
 /// What the runner is told.
 pub enum Event<H: Hosts> {
+    RelayRead(Box<Renewal>),
     Heard(u64, Got),
     /// Open a session to the device, and answer with its stream.
     Open(Id, mpsc::Sender<Result<Carried, String>>),
@@ -177,6 +179,8 @@ pub(super) fn start<H: Hosts>(
         .name("relay-client".into())
         .spawn(move || {
             Running {
+                lookup: Lookup::default(),
+                broker_since: 0,
                 journal,
                 account,
                 carriers,
@@ -219,7 +223,7 @@ struct Up {
     seq: u64,
     connection: Connection,
     number: u64,
-    renew_at: Instant,
+    renew_at: Option<Instant>,
     /// A renewal of this connection failed, so the next one cannot count
     /// on it having stayed open.
     renewal_failed: bool,
@@ -337,6 +341,8 @@ enum Ended {
 }
 
 struct Running<H: Hosts> {
+    lookup: Lookup,
+    broker_since: u64,
     journal: Journal,
     account: Arc<dyn HostAccount>,
     carriers: Vec<Carrier>,
@@ -411,6 +417,9 @@ impl<H: Hosts> Running<H> {
                             return;
                         }
                         Ended::Dropped(ending) => {
+                            if ending == Ending::NotAuthorized {
+                                self.lookup = Lookup::default();
+                            }
                             self.dropped(&format!("the relay connection dropped ({ending:?})"));
                             self.stand(Standing::Connecting);
                             backoff.wait(random())
@@ -481,7 +490,9 @@ impl<H: Hosts> Running<H> {
             Err(error) => return Err(error),
         };
         let mut me = self.account.identity()?;
-        let config = self.account.relay()?;
+        let config = self
+            .lookup
+            .read(me.device, Instant::now, &*self.account, None, random)?;
         match config.state {
             RelayState::On => {}
             RelayState::Off => {
@@ -575,6 +586,7 @@ impl<H: Hosts> Running<H> {
         let mut connection = match Connection::connect(&options) {
             Ok(connection) => connection,
             Err(ConnectError::NotAuthorized) => {
+                self.lookup = Lookup::default();
                 let _ = self.account.token(Some(&token.access));
                 return Err(Unready::Failed("the relay refused the connection".into()));
             }
@@ -598,7 +610,7 @@ impl<H: Hosts> Running<H> {
             seq,
             connection,
             number: self.number,
-            renew_at: TokenLife::new(received, token.iat, token.exp).renew_at(),
+            renew_at: Some(TokenLife::new(received, token.iat, token.exp).renew_at()),
             renewal_failed: false,
             check_due: None,
             upload: None,
@@ -691,6 +703,7 @@ impl<H: Hosts> Running<H> {
                             }
                         }
                     }
+                    Got::Frame { .. } if seq < self.broker_since => {}
                     Got::Frame { topic, frame } => {
                         self.host_heard(&topic, &frame, now);
                         self.heard(&topic, &frame, now);
@@ -730,8 +743,24 @@ impl<H: Hosts> Running<H> {
                     self.flush(now);
                     let _ = done.send(());
                 }
+                Ok(Event::RelayRead(result)) => {
+                    let result = *result;
+                    if self.up.as_ref().is_some_and(|up| up.seq == result.seq) {
+                        self.lookup = result.lookup;
+                        match result.config {
+                            Ok(config) if config.state == RelayState::On => {
+                                self.renew(Some(config))
+                            }
+                            _ => {
+                                self.up = None;
+                                self.replaced.clear();
+                                return Ended::Dropped(Ending::Disconnected);
+                            }
+                        }
+                    }
+                }
                 #[cfg(any(test, feature = "test-support"))]
-                Ok(Event::RenewForTest) => self.renew(true),
+                Ok(Event::RenewForTest) => self.schedule_renewal(),
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::Reannounce) => {
                     if let Some(up) = &mut self.up {
@@ -745,7 +774,7 @@ impl<H: Hosts> Running<H> {
                     // The sessions go on across a renewed connection. Where
                     // none can be made, the old one's network is gone.
                     let old = self.up.as_ref().map(|up| up.seq);
-                    self.renew(false);
+                    self.renew(None);
                     if self.up.as_ref().map(|up| up.seq) == old {
                         self.up = None;
                         self.replaced.clear();
@@ -777,7 +806,7 @@ impl<H: Hosts> Running<H> {
                     // go on across it, so nothing waits for keep-alive to
                     // notice. The old one may have died, so every device is
                     // asked to answer.
-                    self.renew(false);
+                    self.renew(None);
                 }
                 Ok(Event::Open(device, reply)) => self.open(device, reply, now),
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
@@ -809,9 +838,13 @@ impl<H: Hosts> Running<H> {
                                 .upload_progress()
                                 .is_some_and(|at| now >= at + up.retry_after())
                     }) {
-                        self.renew(false);
-                    } else if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
-                        self.renew(true);
+                        self.renew(None);
+                    } else if self
+                        .up
+                        .as_ref()
+                        .is_some_and(|up| up.renew_at.is_some_and(|due| now >= due))
+                    {
+                        self.schedule_renewal();
                     }
                     if now >= self.peers_read + PEERS_EVERY
                         || (self.reread_due && now >= self.peers_read + REREAD_SOONEST)
@@ -835,9 +868,6 @@ impl<H: Hosts> Running<H> {
                     self.host_poll(now);
                 }
             }
-            if self.up.is_none() {
-                return Ended::Dropped(Ending::Disconnected);
-            }
             self.flush(Instant::now());
         }
     }
@@ -850,7 +880,9 @@ impl<H: Hosts> Running<H> {
                 PEERS_EVERY
             };
         if let Some(up) = &self.up {
-            deadline = deadline.min(up.renew_at);
+            if let Some(due) = up.renew_at {
+                deadline = deadline.min(due);
+            }
             if let Some(at) = up.upload_progress() {
                 deadline = deadline.min(
                     at + if !up.upload_stalled {
@@ -954,7 +986,7 @@ impl<H: Hosts> Running<H> {
                 // listed every device offline, so nothing else takes it: a
                 // `here` would list a device online with no connection up
                 // to reach it by.
-                Ok(Event::Heard(_, Got::Frame { topic, frame })) => {
+                Ok(Event::Heard(seq, Got::Frame { topic, frame })) if seq >= self.broker_since => {
                     self.host_heard(&topic, &frame, Instant::now());
                     self.flush(Instant::now());
                 }
@@ -1746,34 +1778,39 @@ impl<H: Hosts> Running<H> {
         }
     }
 
-    /// Connects again with a fresh token before the one the connection was
-    /// made with runs out. The new connection takes the client id over;
-    /// the sessions go on across the change. Only a `timed` renewal whose
-    /// connection had none fail says `here` without asking for answers, as
-    /// only then is the connection before it known to be open.
-    fn renew(&mut self, timed: bool) {
+    fn schedule_renewal(&mut self) {
+        let (Some(up), Some(me)) = (&mut self.up, &self.me) else {
+            return;
+        };
+        if up.renew_at.take().is_none() {
+            return;
+        }
+        let events = self.events.clone();
+        self.lookup.schedule(
+            up.seq,
+            me.device,
+            self.account.clone(),
+            up.config.clone(),
+            move |result| {
+                let _ = events.send(Event::RelayRead(result));
+            },
+        );
+    }
+
+    /// Only scheduled renewals carry a fresh lookup. Network and liveness
+    /// takeovers immediately try the current endpoint.
+    fn renew(&mut self, scheduled: Option<RelayConfig>) {
         let Some(old) = self.up.as_mut() else { return };
         let replaying = old.upload.is_some();
         old.upload_retried |= replaying;
         let stale = old.token.clone();
-        let config = if timed {
-            match self.account.relay() {
-                Ok(config) if config.state == RelayState::On => config,
-                Err(Unready::Failed(_)) => old.config.clone(),
-                _ => {
-                    self.up = None;
-                    self.replaced.clear();
-                    return;
-                }
-            }
-        } else {
-            old.config.clone()
-        };
+        let timed = scheduled.is_some();
+        let config = scheduled.unwrap_or_else(|| old.config.clone());
         let moved = !same_endpoint(&old.config, &config);
         let renewing = timed && !moved && !old.renewal_failed;
         let retry = |up: &mut Option<Up>| {
             if let Some(up) = up {
-                up.renew_at = Instant::now() + Duration::from_secs(15);
+                up.renew_at = Some(Instant::now() + Duration::from_secs(15));
                 up.renewal_failed = true;
             }
         };
@@ -1796,7 +1833,12 @@ impl<H: Hosts> Running<H> {
                     }
                     if moved {
                         self.replaced.clear();
+                        self.broker_since = self.seq;
+                        self.dropped("the relay address changed");
+                        self.discovery = Some(Discovery::new(Instant::now()));
+                        lock(&self.shared).discovering = true;
                         self.sync_host();
+                        (self.changed)();
                     } else {
                         self.replaced.push((old.seq, old.connection));
                     }
@@ -1913,7 +1955,7 @@ fn random_bytes() -> [u8; 16] {
     bytes
 }
 
-fn random() -> u32 {
+pub(super) fn random() -> u32 {
     let mut bytes = [0u8; 4];
     let _ = getrandom::fill(&mut bytes);
     u32::from_le_bytes(bytes)

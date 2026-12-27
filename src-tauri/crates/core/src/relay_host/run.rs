@@ -7,8 +7,7 @@
 //! session's client, a client leaving and a stop all come in on one
 //! channel, so the host is only ever touched from that thread.
 
-mod lookup;
-pub(super) use lookup::Lookup;
+use chord_link::relay_client::lookup::{Lookup, Renewal};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -58,6 +57,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub type Carriers = Vec<Carrier>;
 
 enum Event {
+    RelayRead(Box<Renewal>),
     Heard(u64, Heard),
     Line(Id, String),
     Gone(Id),
@@ -179,7 +179,7 @@ struct Up {
     seq: u64,
     connection: Connection,
     number: u64,
-    renew_at: Instant,
+    renew_at: Option<Instant>,
     /// A renewal of this connection failed, so the next one cannot count
     /// on it having stayed open.
     renewal_failed: bool,
@@ -323,7 +323,7 @@ impl Running {
         let mut me = account.identity()?;
         let config = self
             .lookup
-            .read(me.device, Instant::now(), &*account, None, random)?;
+            .read(me.device, Instant::now, &*account, None, random)?;
         self.runner
             .status
             .set_identity(&me.account, &me.device, Some(&config.host));
@@ -474,7 +474,7 @@ impl Running {
             seq,
             connection,
             number: self.number,
-            renew_at: TokenLife::new(received, token.iat, token.exp).renew_at(),
+            renew_at: Some(TokenLife::new(received, token.iat, token.exp).renew_at()),
             renewal_failed: false,
             token: token.access.to_string(),
         })
@@ -489,7 +489,9 @@ impl Running {
             let now = Instant::now();
             let mut deadline = self.peers_read + PEERS_EVERY;
             if let Some(up) = &self.up {
-                deadline = deadline.min(up.renew_at);
+                if let Some(due) = up.renew_at {
+                    deadline = deadline.min(due);
+                }
             }
             if let Some(due) = self.host.as_mut().and_then(|host| host.deadline(now)) {
                 deadline = deadline.min(due);
@@ -507,8 +509,9 @@ impl Running {
                     self.up = None;
                     return Ended::Dropped(ending);
                 }
+                Ok(Event::RelayRead(result)) => self.renew(*result),
                 #[cfg(test)]
-                Ok(Event::Renew) => self.renew(),
+                Ok(Event::Renew) => self.schedule_renewal(),
                 #[cfg(test)]
                 Ok(Event::UnknownHere(done)) => {
                     let _ = done.send(self.host_mut().unknown_here);
@@ -533,8 +536,12 @@ impl Running {
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
-                        self.renew();
+                    if self
+                        .up
+                        .as_ref()
+                        .is_some_and(|up| up.renew_at.is_some_and(|due| now >= due))
+                    {
+                        self.schedule_renewal();
                     }
                     if now >= self.peers_read + PEERS_EVERY {
                         self.reread(None);
@@ -585,6 +592,7 @@ impl Running {
                 self.record(chord_link::relay::journal::Event::Dropped);
                 self.replaced.retain(|(of, _)| *of != seq);
             }
+            Event::RelayRead(_) => {}
             Event::Stop => return true,
             #[cfg(test)]
             Event::Die => return true,
@@ -623,24 +631,37 @@ impl Running {
         }
     }
 
-    /// Connects again with a fresh token before the one the connection was
-    /// made with runs out. Sessions continue on the new connection. Only the
-    /// same broker takes over the client id and drains the old socket.
-    fn renew(&mut self) {
-        let Some(old) = self.up.as_ref() else { return };
+    fn schedule_renewal(&mut self) {
+        let (Some(up), Some(host)) = (&mut self.up, &self.host) else {
+            return;
+        };
+        if up.renew_at.take().is_none() {
+            return;
+        }
+        let events = self.events.clone();
+        self.lookup.schedule(
+            up.seq,
+            host.identity().device,
+            self.runner.account.clone(),
+            up.config.clone(),
+            move |result| {
+                let _ = events.send(Event::RelayRead(result));
+            },
+        );
+    }
+
+    fn renew(&mut self, result: Renewal) {
+        let Some(old) = self.up.as_ref().filter(|up| up.seq == result.seq) else {
+            return;
+        };
+        self.lookup = result.lookup;
         let stale = old.token.clone();
         let Some(host) = self.host.as_ref() else {
             return;
         };
         let (account, device) = (host.identity().account, host.identity().device);
         let sessions = host.session_count();
-        let config = match self.lookup.read(
-            device,
-            Instant::now(),
-            &*self.runner.account,
-            Some(&old.config),
-            random,
-        ) {
+        let config = match result.config {
             Ok(config) if config.state == RelayState::On => config,
             _ => {
                 self.up = None;
@@ -655,7 +676,7 @@ impl Running {
                 // Tried again at the next deadline; the connection drops
                 // when the token runs out and the backoff takes over.
                 if let Some(up) = &mut self.up {
-                    up.renew_at = Instant::now() + Duration::from_secs(15);
+                    up.renew_at = Some(Instant::now() + Duration::from_secs(15));
                     up.renewal_failed = true;
                 }
                 return;
@@ -681,7 +702,7 @@ impl Running {
             }
             Err(_) => {
                 if let Some(up) = &mut self.up {
-                    up.renew_at = Instant::now() + Duration::from_secs(15);
+                    up.renew_at = Some(Instant::now() + Duration::from_secs(15));
                     up.renewal_failed = true;
                 }
             }

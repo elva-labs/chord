@@ -400,6 +400,7 @@ mod through_the_broker {
         keys: DeviceKeys,
         aspk: SigningPublicKey,
         token: String,
+        relay_gate: AccountReadGate,
         account_gate: Arc<AccountReadGate>,
         address: Address,
         state: Mutex<RelayState>,
@@ -433,6 +434,7 @@ mod through_the_broker {
         }
 
         fn relay(&self) -> Result<RelayConfig, Unready> {
+            self.relay_gate.pass();
             Ok(RelayConfig {
                 state: *self.state.lock().unwrap(),
                 host: "127.0.0.1".into(),
@@ -477,6 +479,7 @@ mod through_the_broker {
         devices: DeviceList,
     ) -> FakeAccount {
         FakeAccount {
+            relay_gate: AccountReadGate::default(),
             account_gate: Arc::new(AccountReadGate::default()),
             device: of.id,
             keys: DeviceKeys::from_secrets(&of.keys.secrets()),
@@ -539,6 +542,7 @@ mod through_the_broker {
 
     /// A host hosting a daemon over the broker, and the desktop's client.
     struct World {
+        reading: Arc<FakeAccount>,
         _broker: Broker,
         _scratch: Scratch,
         host: Machine,
@@ -590,8 +594,9 @@ mod through_the_broker {
             devices.clone(),
         );
         reading.removals = removals(&host, &desktop);
+        let reading = Arc::new(reading);
         let client = RelayClient::start(
-            Arc::new(reading),
+            reading.clone(),
             vec![Carrier::PlainTcp],
             map_path(scratch.path()),
             super::removals_path(scratch.path()),
@@ -604,6 +609,7 @@ mod through_the_broker {
         );
         let port = broker.port;
         World {
+            reading,
             _broker: broker,
             _scratch: scratch,
             host,
@@ -1109,6 +1115,61 @@ mod through_the_broker {
 
     /// The world, with a session opened from the desktop to the host and
     /// its hello answered.
+    #[test]
+    fn relay_address_move_ends_the_old_session_and_rediscovers_the_host() {
+        let (mut world, connection) = opened_world();
+        let next = Broker::start(false);
+        next.allow(account(), world.desktop.id, "desktop-token");
+        next.allow(account(), world.host.id, "host-token");
+        world.reading.address.set(Some(next.port));
+        let hold = world.reading.relay_gate.hold();
+        world.client.tell(Event::RenewForTest);
+        until("renewal lookup started", || {
+            world.reading.relay_gate.entered()
+        });
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+        drop(hold);
+        next.next_published();
+        until("old session closed", || !connection.is_alive());
+        assert!(!world.client.heard()[&world.host.id].online);
+        assert!(connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .is_err());
+        world.handle.take().unwrap().stop();
+        world.handle = Some(start_host(
+            &world.host,
+            next.port,
+            &world.devices,
+            &world._scratch,
+        ));
+        world.heard_host();
+        let reopened = world.client.open(world.host.id).unwrap();
+        drop(reopened);
+    }
+
+    #[test]
+    fn relay_address_renewal_honors_disabled_states() {
+        for state in [
+            RelayState::Off,
+            RelayState::Blocked,
+            RelayState::UpgradeRequired,
+        ] {
+            let world = world(RelayState::On);
+            world.heard_host();
+            *world.reading.state.lock().unwrap() = state;
+            world.client.tell(Event::RenewForTest);
+            until(
+                "relay disabled",
+                || matches!(world.client.standing(), Standing::Off(s, _) if s == state),
+            );
+            until("client disconnected", || {
+                !world._broker.connected_now(world.desktop.id)
+            });
+        }
+    }
+
     fn opened_world() -> (World, Arc<Connection>) {
         let world = world(RelayState::On);
         world.heard_host();
