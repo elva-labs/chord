@@ -1233,6 +1233,7 @@ struct Reader {
     /// How many blocks each message of the agent's has had, to number the
     /// next where the entry does not.
     blocks: HashMap<String, u64>,
+    replies: crate::claude_stream::Replies,
     subagents: Subagents,
     /// The item of the last command read whose output was not, for the
     /// entry after it to finish.
@@ -1249,6 +1250,7 @@ impl Reader {
             at: 0,
             turn: None,
             blocks: HashMap::new(),
+            replies: Default::default(),
             subagents,
             ran: None,
             images_apart: false,
@@ -1256,6 +1258,15 @@ impl Reader {
     }
 
     fn push(&mut self, event: Event) {
+        match &event {
+            Event::TurnStarted { .. } => self.replies.after_user = false,
+            Event::Message {
+                state: MessageState::Taken,
+                goal,
+                ..
+            } => self.replies.after_user = !goal,
+            _ => {}
+        }
         let mut event = History::kept(event);
         if let Event::Message {
             message, images, ..
@@ -1568,6 +1579,7 @@ impl Reader {
             let index = given.unwrap_or(*next);
             *next = index + 1;
             let block_id = format!("{id}#{index}");
+            let reply = self.replies.observe(message, &owner, Some(index), block);
             match block["type"].as_str() {
                 Some("text") => {
                     let text = block["text"].as_str().unwrap_or_default();
@@ -1584,6 +1596,15 @@ impl Reader {
                 Some("thinking") => {
                     let thinking = block["thinking"].as_str().unwrap_or_default();
                     if thinking.trim().is_empty() {
+                        continue;
+                    }
+                    if reply {
+                        self.push(Event::Text {
+                            block: block_id,
+                            parent: owner.clone(),
+                            text: thinking.to_string(),
+                            done: true,
+                        });
                         continue;
                     }
                     self.push(Event::Thinking {

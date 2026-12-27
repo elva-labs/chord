@@ -1930,8 +1930,12 @@ the fields shown. Paths are opaque strings returned by this computer.
   returns a Job. Use the readable URL. Save a fresh UUID as id before
   sending. Repeat unchanged after losing a reply.
 * `{op:"start", id, agent, text, trust}` uses the Job id and an agent
-  value from the Job. Send true for trust only after confirmation for
-  a clone. False suffices for an empty folder. Returns the Job, including
+  value from the Job. Send true for trust only after confirmation.
+  A clone always needs confirmation. A folder made by the phone also
+  needs it when it has its own agent settings or instructions. On
+  `trustRequired`, ask and repeat with true after approval. Ordinary
+  files do not prevent starting or retrying in the same folder.
+  Returns the Job, including
   while waiting for the clone. Repeat unchanged to recover the result.
 * `{op:"cancel", id}` stops a clone and returns the Job.
   `{op:"remove", id}` dismisses a failed or cancelled Job and returns
@@ -1967,6 +1971,11 @@ without selecting it or changing the default clone location. After a
 failed or interrupted start, repeat `start` on the same job with the
 same or edited message while the original folder remains. The ordinary
 `phone_start` call also accepts that project and checks agent trust.
+
+A ready job with no requested start retires when any session starts in
+its project on the computer or from a phone, or when the job is over
+24 hours old. It disappears from the list and `start` returns
+`unknownJob`. The project stays open for ordinary `phone_start` calls.
 
 Waiting and failed jobs keep the message. Once started, text is null
 and a hash identifies retries. Removing the phone or closing the computer

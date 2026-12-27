@@ -489,6 +489,61 @@ fn state_file(home: &Path, config_dir: Option<&Path>, env: &HashMap<String, Stri
     crate::claude_install::claude_json(home, dir.as_deref(), env)
 }
 
+/// Claude Code records some lines to the user as a second thinking block
+/// after a signature-only block. Whole blocks can arrive in separate
+/// records. An empty block belongs only to the next index in its message.
+#[derive(Default)]
+pub(crate) struct Replies {
+    empty: HashMap<String, (Option<String>, Option<u64>)>,
+    pub(crate) after_user: bool,
+}
+
+impl Replies {
+    fn paired(&self, id: &str, parent: &Option<String>, index: Option<u64>) -> bool {
+        self.empty.get(id).is_some_and(|(owner, previous)| {
+            owner == parent
+                && match (previous, index) {
+                    (Some(before), Some(now)) => before.checked_add(1) == Some(now),
+                    _ => true,
+                }
+        })
+    }
+
+    /// Observe every whole block, including the ones history leaves out.
+    pub(crate) fn observe(
+        &mut self,
+        message: &Value,
+        parent: &Option<String>,
+        index: Option<u64>,
+        block: &Value,
+    ) -> bool {
+        let id = message["id"].as_str().unwrap_or_default();
+        let thinking = block["type"] == "thinking";
+        if thinking
+            && block["thinking"]
+                .as_str()
+                .is_some_and(|s| s.trim().is_empty())
+        {
+            if !id.is_empty() {
+                self.empty.insert(id.to_string(), (parent.clone(), index));
+            }
+            return false;
+        }
+        let paired = self.paired(id, parent, index);
+        self.empty.remove(id);
+        // These models also give a short unpaired reply immediately after
+        // taking a message. Any intervening work ends that exception.
+        let first = parent.is_none() && std::mem::take(&mut self.after_user);
+        thinking
+            && (paired
+                || (first
+                    && matches!(
+                        message["model"].as_str(),
+                        Some("claude-opus-5-5" | "claude-opus-5-6")
+                    )))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Text,
@@ -804,6 +859,7 @@ struct Stream {
     questions: HashMap<String, Value>,
     /// The API message being streamed, by the subagent call it belongs to.
     streaming: HashMap<Option<String>, String>,
+    replies: Replies,
     /// Blocks being streamed, by message and index: their kind and id.
     open: HashMap<(String, u64), (Kind, String)>,
     /// Blocks done streaming whose whole form has not come yet, by message.
@@ -1522,6 +1578,7 @@ impl Stream {
             asked: HashMap::new(),
             questions: HashMap::new(),
             streaming: HashMap::new(),
+            replies: Replies::default(),
             open: HashMap::new(),
             closed: HashMap::new(),
             mcp_inputs: Default::default(),
@@ -1878,6 +1935,7 @@ impl Stream {
             return;
         }
         self.turn = true;
+        self.replies.after_user = false;
         if let Some((home, token)) = &self.run {
             crate::run::turn_began(home, token);
         }
@@ -1894,6 +1952,7 @@ impl Stream {
             return;
         }
         if self.turn {
+            self.replies.after_user = true;
             out.events
                 .push(Event::message(message, MessageState::Taken, None));
         } else {
@@ -1925,14 +1984,14 @@ impl Stream {
     /// The id of a whole block that arrived after streaming: the first
     /// streamed block of its kind in the same message not yet matched, or
     /// a fresh one for a block that was never streamed.
-    fn block_id(&mut self, message: &str, kind: Kind) -> (String, bool) {
+    fn block_id(&mut self, message: &str, kind: Kind) -> String {
         if let Some(closed) = self.closed.get_mut(message) {
             if let Some(at) = closed.iter().position(|(k, _)| *k == kind) {
                 let (_, id) = closed.remove(at).expect("position is in range");
                 if closed.is_empty() {
                     self.closed.remove(message);
                 }
-                return (id, true);
+                return id;
             }
         }
         let open = self
@@ -1946,10 +2005,10 @@ impl Stream {
                 .open
                 .remove(&(message.to_string(), index))
                 .expect("found above");
-            return (id, true);
+            return id;
         }
         self.minted += 1;
-        (format!("{message}#whole-{}", self.minted), false)
+        format!("{message}#whole-{}", self.minted)
     }
 
     fn tool_started(&mut self, call: &str, name: &str, parent: &Option<String>, out: &mut Reading) {
@@ -2006,6 +2065,7 @@ impl Stream {
                     return;
                 };
                 let message = self.streaming.get(&parent).cloned().unwrap_or_default();
+                let paired = self.replies.paired(&message, &parent, Some(index));
                 let Some((_, id)) = self.open.get(&(message, index)) else {
                     return;
                 };
@@ -2024,6 +2084,15 @@ impl Stream {
                     }
                     Some("thinking_delta") => {
                         if let Some(text) = delta["thinking"].as_str().filter(|t| !t.is_empty()) {
+                            if paired {
+                                out.events.push(Event::Text {
+                                    block: id,
+                                    parent,
+                                    text: text.to_string(),
+                                    done: false,
+                                });
+                                return;
+                            }
                             out.events.push(Event::Thinking {
                                 block: id,
                                 parent,
@@ -2118,9 +2187,12 @@ impl Stream {
             out.events.push(Event::Error { kind, message });
         }
         for block in message["content"].as_array().into_iter().flatten() {
+            let reply =
+                self.replies
+                    .observe(message, &parent, line["apiBlockIndex"].as_u64(), block);
             match block["type"].as_str() {
                 Some("text") => {
-                    let (block_id, _) = self.block_id(&id, Kind::Text);
+                    let block_id = self.block_id(&id, Kind::Text);
                     out.events.push(Event::Text {
                         block: block_id,
                         parent: parent.clone(),
@@ -2130,8 +2202,18 @@ impl Stream {
                 }
                 Some("thinking") => {
                     let thinking = block["thinking"].as_str().unwrap_or_default();
-                    let (block_id, streamed) = self.block_id(&id, Kind::Thinking);
-                    if streamed || !thinking.is_empty() {
+                    let block_id = self.block_id(&id, Kind::Thinking);
+                    if thinking.trim().is_empty() {
+                        continue;
+                    }
+                    if reply {
+                        out.events.push(Event::Text {
+                            block: block_id,
+                            parent: parent.clone(),
+                            text: thinking.to_string(),
+                            done: true,
+                        });
+                    } else {
                         out.events.push(Event::Thinking {
                             block: block_id,
                             parent: parent.clone(),
@@ -2951,6 +3033,9 @@ impl Stream {
         self.open
             .retain(|(message, _), _| messages.contains(message));
         self.closed.retain(|message, _| messages.contains(message));
+        self.replies
+            .empty
+            .retain(|message, _| messages.contains(message));
         self.stop_said = StopSaid::default();
     }
 
@@ -5013,6 +5098,74 @@ mod tests {
     }
 
     #[test]
+    fn paired_reply_between_calls_after_a_mid_turn_message() {
+        let mut stream = stream();
+        sent(&mut stream, M1);
+        let call = |id: &str| json!({"type":"assistant","message":{"id":id,"content":[{"type":"tool_use","id":id,"name":"Bash","input":{}}]}});
+        let out = events(
+            &mut stream,
+            &[
+                init(),
+                json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"begin"}}}),
+                lifecycle(M1, "started"),
+                call("one"),
+                call("two"),
+                json!({"type":"assistant","message":{"id":"reply","content":[{"type":"thinking","thinking":""}]}}),
+                json!({"type":"assistant","message":{"id":"reply","content":[{"type":"thinking","thinking":"The build passed."}]}}),
+                call("three"),
+                json!({"type":"assistant","message":{"id":"end","content":[{"type":"text","text":"Tests passed."}]}}),
+            ],
+        );
+        let order: Vec<_> = out
+            .iter()
+            .filter_map(|event| match event {
+                Event::Message {
+                    state: MessageState::Taken,
+                    ..
+                } => Some("taken"),
+                Event::ToolStarted { call, .. } => Some(call.as_str()),
+                Event::Text { text, .. } => Some(text.as_str()),
+                Event::Thinking { .. } => panic!("the reply is text"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "taken",
+                "one",
+                "two",
+                "The build passed.",
+                "three",
+                "Tests passed."
+            ]
+        );
+    }
+
+    #[test]
+    fn only_adjacent_thinking_in_one_message_pairs_and_only_recent_opus_gets_the_unpaired_exception(
+    ) {
+        let mut replies = Replies::default();
+        let empty = json!({"type":"thinking","thinking":""});
+        let words = json!({"type":"thinking","thinking":"A line."});
+        let old = json!({"id":"old","model":"claude-opus-4-5"});
+        let opus = json!({"id":"new","model":"claude-opus-5-6"});
+        replies.observe(&old, &None, Some(0), &empty);
+        assert!(!replies.observe(&opus, &None, Some(1), &words));
+        assert!(!replies.observe(&old, &None, Some(2), &words));
+        replies.after_user = true;
+        assert!(!replies.observe(&old, &None, Some(0), &words));
+        replies.after_user = true;
+        assert!(replies.observe(&opus, &None, Some(0), &words));
+        assert!(!replies.observe(&opus, &None, Some(1), &words));
+        replies.after_user = true;
+        replies.observe(&opus, &None, Some(0), &json!({"type":"tool_use"}));
+        assert!(!replies.observe(&opus, &None, Some(1), &words));
+        replies.observe(&opus, &None, Some(0), &empty);
+        assert!(replies.observe(&opus, &None, Some(1), &words));
+    }
+
+    #[test]
     fn whole_blocks_sent_before_their_stop_keep_their_streamed_ids() {
         // The real agent's order: each block's whole form before the block's
         // stop, and a message's text in one burst once its thinking is done.
@@ -5080,10 +5233,8 @@ mod tests {
         assert_eq!(
             said,
             [
-                ("thinking", "m2#0", "", true),
-                ("thinking", "m2#1", "A short summary.", false),
-                ("thinking", "m2#1", "A short summary.", true),
-                ("thinking", "m3#0", "", true),
+                ("text", "m2#1", "A short summary.", false),
+                ("text", "m2#1", "A short summary.", true),
                 ("text", "m3#1", "The ", false),
                 ("text", "m3#1", "answer", false),
                 ("text", "m3#1", "The answer", true),
