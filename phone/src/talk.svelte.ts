@@ -172,7 +172,16 @@ export class Talk {
   #checkedJournal = false;
   #subscription = 0;
 
-  async #subscribe() {
+  // Messages replayed after a lock or disconnect use the phone clock.
+  // Capture it before asking for the gap, while still in the replayed turn.
+  #liveAt() {
+    const turn = this.conversation.turn;
+    const inStream = turn || this.#held?.some(event => event.type === "turnStarted") ||
+      this.#live.at(-1)?.event.type === "turnEnded";
+    return inStream ? Math.max(turn?.startedAt ?? 0, Date.now()) : undefined;
+  }
+
+  async #subscribe(liveAt?: number) {
     const generation = ++this.#subscription;
     const after = this.presentations.at(-1)?.id ?? "";
     const rows = await this.#call<Presentation[]>("phone_presentation_follow", { after }).catch(() => null);
@@ -182,7 +191,7 @@ export class Talk {
       void this.#refreshPresentations();
       return;
     }
-    this.#receivePresentations(rows);
+    this.#receivePresentations(rows, liveAt);
   }
 
   // A phone can hear an event while the computer is still reconnecting.
@@ -227,14 +236,14 @@ export class Talk {
     return [...byId.values()].sort((a, b) => a.at - b.at).slice(-128);
   }
 
-  #receivePresentations(rows: Presentation[]) {
+  #receivePresentations(rows: Presentation[], liveAt?: number) {
     const known = new Map(this.presentations.map(row => [row.id, row]));
     const additions = rows.filter(row => !known.has(row.id));
     if (!additions.length) return;
     for (const row of additions) {
       this.#arrivals.delete(row.id);
       this.#arrivals.set(row.id, ++this.#requested);
-      known.set(row.id, row);
+      known.set(row.id, liveAt === undefined ? row : { ...row, liveAt });
     }
     while (this.#arrivals.size > 128) this.#arrivals.delete(this.#arrivals.keys().next().value!);
     this.#pair([...known.values()].sort((a, b) => a.at - b.at).slice(-128));
@@ -249,6 +258,18 @@ export class Talk {
       void this.#refreshPresentations();
   }
 
+  // Paging back and refreshing just the journal both leave live messages
+  // on the phone clock. A full history read supplies both times together.
+  #keepLiveTimes(rows: Presentation[], heardAt?: number) {
+    const previous = new Map(this.presentations.map(row => [row.id, row]));
+    return rows.map((row, i) => {
+      const known = previous.get(row.id);
+      // A legacy tool completion identifies only the newest addition.
+      const liveAt = known ? known.liveAt : i === rows.length - 1 ? heardAt : undefined;
+      return liveAt === undefined ? row : { ...row, liveAt };
+    });
+  }
+
   async #refreshPresentations(heardAt?: number) {
     this.#checkedJournal = true;
     this.#journalPending = true;
@@ -257,13 +278,7 @@ export class Talk {
     if (!rows || this.#closed || revision < this.#applied) return;
     if (revision === this.#requested) this.#journalPending = false;
     this.#applied = revision;
-    const previous = new Map(this.presentations.map(row => [row.id, row]));
-    const placed = rows.map((row, i) => {
-      const known = previous.get(row.id);
-      // A legacy tool completion identifies only the newest addition.
-      const liveAt = known ? known.liveAt : i === rows.length - 1 ? heardAt : undefined;
-      return liveAt === undefined ? row : { ...row, liveAt };
-    });
+    const placed = this.#keepLiveTimes(rows, heardAt);
     this.#pair(this.#arrivals.size ? this.#withArrivals(placed, revision) : placed);
     this.#history ??= { items: [], cut: false };
     this.#history.presentations = this.presentations;
@@ -356,6 +371,7 @@ export class Talk {
       const items = this.#history.items.filter(item => !known.has(item) || !unnamed.includes(item.event.type));
       this.conversation.lay(this.#thread(this.#history, items), null);
       this.#hideRemoved(this.conversation);
+      if (this.#history.presentations) this.#history.presentations = this.#keepLiveTimes(this.#history.presentations);
       this.#descriptions(this.#history, revision);
       this.hasEarlier = read.part.before;
       this.#keepHistory();
@@ -577,20 +593,13 @@ export class Talk {
   #take(item: ConversationItem) {
     this.#last = item.n;
     if (item.again !== undefined) {
-      if (item.again === "journal") { void this.#subscribe(); return; }
+      if (item.again === "journal") { void this.#subscribe(this.#liveAt()); return; }
       if (this.#refollowing) return;
       void this.#readAgain();
       return;
     }
     if (item.presentation) {
-      // Live messages, including those caught up after unlock, use the
-      // phone clock. Keep the computer time for matching and history.
-      const turn = this.conversation.turn;
-      const inStream = turn || this.#held?.some(event => event.type === "turnStarted") ||
-        this.#live.at(-1)?.event.type === "turnEnded";
-      this.#receivePresentations([inStream
-        ? { ...item.presentation, liveAt: Math.max(turn?.startedAt ?? 0, Date.now()) }
-        : item.presentation]);
+      this.#receivePresentations([item.presentation], this.#liveAt());
       return;
     }
     if (item.event === undefined) return;

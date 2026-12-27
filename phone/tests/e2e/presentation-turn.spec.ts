@@ -227,7 +227,7 @@ for (const shape of ["direct", "absent"] as const) {
   });
 }
 
-test("presentation cards appear with their part and keep the first visible message in place", async ({ page }) => {
+function pagedConversation() {
   const whole: import("../../src/historyParts").ReadHistory = { items: [], cut: false };
   for (let i = 0; i < 12; i++) {
     const at = NOW + i * 100;
@@ -238,6 +238,11 @@ test("presentation cards appear with their part and keep the first visible messa
       { at: at + 3, event: pictures("absent").at(-1)!.event },
     );
   }
+  return whole;
+}
+
+test("presentation cards appear with their part and keep the first visible message in place", async ({ page }) => {
+  const whole = pagedConversation();
   whole.presentations = [0, 4, 6].map(i => ({
     id: String(i), call: null, at: whole.items[i * 4].at + (i ? 0 : -20), caption: "Chart " + i,
     files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
@@ -258,4 +263,57 @@ test("presentation cards appear with their part and keep the first visible messa
     await expect(cards).toHaveCount(count);
     await expect.poll(async () => Math.abs((await anchor.boundingBox())!.y - y)).toBeLessThan(3);
   }
+});
+
+async function beginPictures(page: Page) {
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  await expect(page.getByTestId("thread")).toBeVisible();
+  await tellEvent(page, { type: "message", message: "ask", text: "Show pictures", state: "sent", images: [], error: null });
+  await tellEvent(page, { type: "turnStarted", messages: ["ask"] });
+  await tellEvent(page, pictures("absent")[1].event);
+}
+
+for (const minutes of [-5, 5]) {
+  test(`paging back keeps the last live card in its answer with ${minutes} minutes of skew`, async ({ page }) => {
+    const data = { history: pagedConversation(), snapshot: null, presentationEvents: true, partItems: 16 };
+    await installFakePhone(page, { sessions: sessions(), conversations: { guide: data } });
+    await beginPictures(page);
+    const row = { ...images, call: null, at: Date.now() + minutes * 60000 };
+    await page.evaluate(presentation => (window as unknown as {
+      __TELL_ITEM__: (item: { presentation: typeof row }) => void
+    }).__TELL_ITEM__({ presentation }), row);
+    const answer = page.getByTestId("agent-run").filter({ hasText: "Preparing pictures." });
+    const card = answer.getByTestId("presentation-card");
+    await expect(card).toBeInViewport();
+    const x = (await card.boundingBox())!.x;
+    await tellEvent(page, pictures("absent").at(-1)!.event);
+    await expect(answer.getByTestId("now")).toHaveCount(0);
+    await expect(card).toBeVisible();
+    expect((await card.boundingBox())!.x).toBeCloseTo(x);
+    data.history.presentations = [row];
+    await setConversation(page, "guide", data);
+    await page.getByTestId("thread").evaluate(el => { el.scrollTop = 100; });
+    await expect(page.getByText("Question 4:", { exact: false })).toBeVisible();
+    await expect(card).toBeVisible();
+    await expect(page.getByTestId("presentation-card")).toHaveCount(1);
+  });
+}
+
+test("a missed subagent card follows its replayed answer without a conversation reread", async ({ page }) => {
+  const data = { snapshot: null, presentationEvents: true, history: { items: [], cut: false, presentations: [] } };
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide: data } });
+  await beginPictures(page);
+  for (const { event } of pictures("nested").slice(2)) await tellEvent(page, event);
+  const row = { ...images, call: "pictures-call", at: Date.now() - 300000 };
+  await setConversation(page, "guide", { ...data, journal: [row] });
+  await page.evaluate(() => (window as unknown as {
+    __TELL_ITEM__: (item: { again: "journal" }) => void
+  }).__TELL_ITEM__({ again: "journal" }));
+  const card = page.getByTestId("presentation-card");
+  await expect(card).toBeInViewport();
+  const reply = page.getByTestId("agent-text").last();
+  await expect(reply).toHaveText("Pictures ready.");
+  expect((await card.boundingBox())!.y).toBeGreaterThan((await reply.boundingBox())!.y);
+  expect((await heard(page)).calls.filter(c => c.method === "integrated_history")).toHaveLength(1);
 });

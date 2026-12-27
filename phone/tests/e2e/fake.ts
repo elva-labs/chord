@@ -283,7 +283,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       switch (method) {
         case "conversation_shown":
           return null;
-        case "phone_presentation_follow": return [];
+        case "phone_presentation_follow": {
+          const rows = followed.journal ?? [];
+          return rows.slice(rows.findIndex(row => row.id === params.after) + 1);
+        }
         case "phone_presentations":
           if (followed.mediaError) throw Error();
           return params.history ? followed.journal ?? followed.history?.presentations : followed.media ?? [];

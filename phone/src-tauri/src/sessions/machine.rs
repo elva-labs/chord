@@ -871,12 +871,15 @@ pub(crate) mod tests {
             let resumed = asked["resume"] == json!({ "instance": "run-1", "seq": 5 });
             Ok(
                 json!({ "protocol": PROTOCOL, "version": "1.0.0", "instance": "run-1",
+                       "can": [chord_link::protocol::PRESENTATION_EVENTS],
                        "seq": if resumed { 5 } else { 0 }, "resumed": resumed }),
             )
         };
         let serve = move |method: &str, far: &FarEnd| match method {
             "hello" => hello(far),
             "ping" => {
+                far.send(&json!({"event": INTEGRATED_EVENT, "seq": 6,
+                    "payload": {"id":"int-1","type":"text","text":"replayed reply"}}));
                 far.event(json!({"rows":[row("replayed")],"gone":["a"]}));
                 Ok(Value::Null)
             }
@@ -914,8 +917,10 @@ pub(crate) mod tests {
         assert_eq!(*lock(&again.calls), ["hello", "ping"]);
         assert_eq!(tokens(&machine), ["replayed"]);
         far_rows_then_announce(&machine, &again);
+        // Opening triggers journal renewal only after the replayed message.
+        assert!(matches!(next(), Said::Event(event) if event["text"] == "replayed reply"));
         assert!(
-            matches!(next(), Said::Opened { resumed: true, rows, .. } if rows.len() == 2),
+            matches!(next(), Said::Opened { resumed: true, presentation_events: true, rows } if rows.len() == 2),
             "rows that change before it can be asked are told once it can"
         );
         again.event(json!({ "rows": [], "gone": ["b"] }));

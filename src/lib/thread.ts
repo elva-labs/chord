@@ -36,7 +36,7 @@ type ResultRow = TimedResult & { kind: "result"; key: string; wentOn?: false };
 
 /** Keep the transcript's order. A result between steps of one run belongs
     inside it. All others get rows of their own, even before history arrives. */
-export function placeResults(entries: Entry[], results: TimedResult[], writtenAt: (entry: Entry) => number | null, running: number | null = null, earlier = false) {
+export function placeResults(entries: Entry[], results: TimedResult[], writtenAt: (entry: Entry) => number | null, endedAt?: (entry: Extract<Entry, { kind: "agent" }>) => number | null, earlier = false) {
   const within = new Map<string, TimedResult[]>();
   if (!results.length) return { rows: entries, within };
   const rows: (Entry | ResultRow)[] = [];
@@ -53,14 +53,14 @@ export function placeResults(entries: Entry[], results: TimedResult[], writtenAt
       rows.push({ ...result, kind: "result", key: "result-" + result.id });
     }
   }
-  const active = running === null ? undefined : entries.findLast(row => row.kind === "agent" && row.turn === running);
   for (const entry of entries) {
     before(writtenAt(entry) ?? -Infinity);
     rows.push(entry);
     if (entry.kind !== "agent" || next === results.length) continue;
-    const end = entry === active ? Infinity : entry.parts.at(-1)?.at ?? -Infinity;
+    // A card can be the final item, even in the same millisecond as the end.
+    const end = endedAt?.(entry) ?? entry.parts.at(-1)?.at ?? -Infinity;
     const start = next;
-    while (next < results.length && results[next].at < end) next++;
+    while (next < results.length && results[next].at <= end) next++;
     if (next > start) within.set(entry.key, results.slice(start, next));
   }
   before(Infinity);
