@@ -9,6 +9,7 @@ import type { MailAsk, MailOnward, MailState, AccountSettings, AccountAppearance
     its run, or null where it runs no process until it is started again,
     and what its history holds. */
 export interface FakeConversation {
+  presentationEvents?: boolean;
   partItems?: number;
   /** The list of steps told with a part that starts after it was made. */
   partPlan?: import("../../src/core").CurrentPlan;
@@ -24,6 +25,7 @@ export interface FakeConversation {
   mediaError?: boolean;
   holdResource?: string;
   holdPreview?: boolean;
+  holdFull?: boolean;
   /** Why the history could not be read, where it could not. */
   historyError?: string;
   /** The machine never answers a send, so the message stays sending. */
@@ -189,7 +191,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     /** The starts under way, each ended by the spec. */
     const starts: (() => void)[] = [];
     const notRunning = { message: "The session is not running." };
-    const tellItem = (said: Pick<ConversationItem, "event" | "again">) => {
+    const tellItem = (said: Pick<ConversationItem, "event" | "again" | "presentation">) => {
       const item: ConversationItem = { n: items.length + 1, machine, token, ...said };
       items.push(item);
       if (gate !== "open") return;
@@ -281,10 +283,17 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       switch (method) {
         case "conversation_shown":
           return null;
+        case "phone_presentation_follow": {
+          const rows = followed.journal ?? [];
+          return rows.slice(rows.findIndex(row => row.id === params.after) + 1);
+        }
         case "phone_presentations":
           if (followed.mediaError) throw Error();
           return params.history ? followed.journal ?? followed.history?.presentations : followed.media ?? [];
         case "phone_presented_file": {
+          if (followed.holdFull && !params.preview) {
+            await new Promise<void>(resolve => window.addEventListener("release-full", () => resolve(), { once: true }));
+          }
           if (followed.holdPreview && params.preview) {
             await new Promise<void>(resolve => window.addEventListener("release-preview", () => resolve(), { once: true }));
           }
@@ -340,7 +349,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             const missing = cursor !== undefined && at < 0;
             const end = request.before && !missing ? at : request.after && !missing ? Math.min(items.length, at + 1 + followed.partItems) : items.length;
             const start = request.after && !missing ? at + 1 : Math.max(0, end - followed.partItems);
-            return { items: items.slice(start, end), cut: followed.history.cut || start > 0, ...(followed.partPlan && !cursor ? { plan: followed.partPlan } : {}),
+            return { presentations: followed.history.presentations, items: items.slice(start, end), cut: followed.history.cut || start > 0, ...(followed.partPlan && !cursor ? { plan: followed.partPlan } : {}),
               part: { ids: items.slice(start, end).map((_, i) => `item-${start + i}`), before: start > 0, after: end < items.length, missing, shortened: false } };
           }
           return followed.history;
@@ -554,7 +563,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         machine = device;
         token = followed;
         heard.followed = `${device}/${followed}`;
-        return items.length;
+        return conversations[token]?.presentationEvents ? { n: items.length, presentationEvents: true } : items.length;
       },
       async conversationUnfollow(device, followed) {
         if (device !== machine || followed !== token) return;
@@ -692,6 +701,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       if (all) for (const id of Object.keys(mailed)) mailed[id] = all;
     };
     page.__SET_MOVED__ = (moved: FakePhone["moved"]) => { options.moved = moved; };
+    page.__TELL_ITEM__ = tellItem;
     page.__TELL_EVENT__ = tellEvent;
     page.__SET_CONVERSATION__ = (token: string, next: FakeConversation) => { conversations[token] = next; };
     page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });

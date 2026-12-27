@@ -38,6 +38,7 @@ use std::time::Duration;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 mod notes_0001_as_released;
+mod notes_0002_brief_history;
 mod notifications_0001_waits;
 mod notifications_0002_chat_tokens;
 pub static NOTIFICATIONS: Store = Store::new(
@@ -195,12 +196,20 @@ pub static RUNS: Store = Store::new(
 pub static NOTES: Store = Store::new(
     "the notes",
     "the notes could not be read or written",
-    &[Migration {
-        number: 1,
-        name: "as released",
-        breaking: false,
-        run: notes_0001_as_released::run,
-    }],
+    &[
+        Migration {
+            number: 1,
+            name: "as released",
+            breaking: false,
+            run: notes_0001_as_released::run,
+        },
+        Migration {
+            number: 2,
+            name: "brief history",
+            breaking: false,
+            run: notes_0002_brief_history::run,
+        },
+    ],
 );
 
 impl Store {

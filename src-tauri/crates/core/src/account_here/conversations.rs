@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use super::streams::{fetch_stream, upload_sealed, FetchError};
 use super::Inner;
 use crate::account_crypto::envelope::SegmentPlace;
-use crate::account_sync::moving::Carrying;
+use crate::account_sync::moving::{Carrying, Earlier, MoveNotes};
 use crate::account_sync::Engine;
 use crate::carry::{self, CarryCtx, Content, Entry, Growth, Origin, Platform, TakenOut};
 
@@ -17,18 +17,24 @@ const MAX_ENTRIES: usize = 10_000;
 
 pub(super) struct Upload<'a> {
     pub stream: crate::account_crypto::wire::Id,
+    pub notes: Option<crate::account_crypto::wire::Id>,
+    pub arrival_details: bool,
     pub work_bytes: u64,
     pub active: &'a dyn Fn() -> bool,
 }
 
-pub(super) fn for_move(
+/// A pending briefing belongs to the earlier conversation. The destination
+/// rebuilds it with local note numbers and the path of the placed transcript.
+fn with_conversation<T>(
     inner: &Inner,
-    engine: &Engine,
     row: &super::SessionRow,
-    identity: crate::project::ProjectIdentity,
-    worktree: Option<String>,
-    upload: Upload<'_>,
-) -> Result<(serde_json::Value, crate::account_sync::moving::Details), String> {
+    use_found: impl FnOnce(
+        &dyn carry::Carry,
+        &CarryCtx,
+        carry::Conversation,
+        Option<Earlier>,
+    ) -> Result<T, String>,
+) -> Result<T, String> {
     let registry = inner.settings.registry();
     let harness = registry.adapter_for(&row.harness).ok_or("Unknown agent.")?;
     let carry = harness
@@ -59,14 +65,86 @@ pub(super) fn for_move(
         state_dir: &crate::home::dir(&inner.home),
         vars,
     };
+    let folder = Path::new(row.cwd.as_deref().unwrap_or(&row.project));
+    let find = |id: &str| match carry.conversation(&ctx, id, folder) {
+        Ok(found) => Ok(Some(found)),
+        Err(carry::Error::NotFound(_)) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    };
+    let mut history = None;
+    let mut seen = BTreeSet::new();
+    let mut id = session.to_owned();
+    let mut earlier = None;
+    let mut fallback = None;
+    while seen.insert(id.clone()) {
+        let pending = match crate::briefings::load(&inner.home, &row.token, &id) {
+            Some(state) => state.message.is_none().then_some(state.from),
+            None if id == session => row.briefing_from.clone(),
+            None => None,
+        }
+        .filter(|from| from != &id);
+        if let Some(found) = find(&id)? {
+            if pending.is_none() {
+                return use_found(carry, &ctx, found, earlier);
+            }
+            // A command may be all that remains after the parent was lost.
+            fallback.get_or_insert((found, earlier));
+            earlier = Some(Earlier::Command);
+        }
+        if history.is_none() {
+            let store =
+                crate::session_store::SessionStore::new(&inner.home, inner.sink.clone()).get()?;
+            if store.unreadable {
+                return Err("The session history could not be checked.".into());
+            }
+            history = Some(store.data);
+        }
+        let data = history.as_ref().unwrap();
+        let from = if let Some(from) = pending {
+            earlier.get_or_insert(Earlier::Briefing);
+            from
+        } else if let Some(from) = data
+            .continuations
+            .get(&id)
+            .and_then(|link| link.from.clone())
+        {
+            earlier = Some(Earlier::Missing);
+            from
+        } else {
+            break;
+        };
+        if data.quarantined.contains(&from) {
+            break;
+        }
+        id = from;
+    }
+    if let Some((found, reason)) = fallback {
+        return use_found(carry, &ctx, found, reason);
+    }
+    Err("No stored conversation was found for this session.".into())
+}
+
+pub(super) fn check(inner: &Inner, row: &super::SessionRow) -> Result<(), String> {
+    with_conversation(inner, row, |_, _, _, _| Ok(()))
+}
+
+pub(super) fn for_move(
+    inner: &Inner,
+    engine: &Engine,
+    row: &super::SessionRow,
+    identity: crate::project::ProjectIdentity,
+    worktree: Option<String>,
+    upload: Upload<'_>,
+) -> Result<(serde_json::Value, crate::account_sync::moving::Details), String> {
+    let (conversation, taken, version, earlier) =
+        with_conversation(inner, row, |carry, ctx, conversation, earlier| {
+            let taken = carry
+                .take_out(ctx, &conversation)
+                .map_err(|e| e.to_string())?;
+            let version = carry.version(ctx).map_err(|e| e.to_string())?;
+            Ok((conversation, taken, version, earlier))
+        })?;
     let folder = row.cwd.clone().unwrap_or_else(|| row.project.clone());
-    let conversation = carry
-        .conversation(&ctx, session, Path::new(&folder))
-        .map_err(|e| e.to_string())?;
-    let taken = carry
-        .take_out(&ctx, &conversation)
-        .map_err(|e| e.to_string())?;
-    let version = carry.version(&ctx).map_err(|e| e.to_string())?;
     let origin = Origin {
         project_root: row.project.clone(),
         folder,
@@ -74,14 +152,22 @@ pub(super) fn for_move(
         platform: Platform::current(),
     };
     let stream = upload.stream;
-    let parts =
-        transfer(engine, &taken, upload.active, stream, upload.work_bytes).map_err(|error| {
+    let (parts, used) = transfer(engine, &taken, upload.active, stream, upload.work_bytes)
+        .map_err(|error| {
             format!(
                 "Could not upload the final conversation. {}",
                 error.reason()
             )
         })?;
     let details = crate::account_sync::moving::Details {
+        earlier: earlier.filter(|_| upload.arrival_details),
+        notes: upload
+            .notes
+            .filter(|_| inner.settings.load().settings.notes_on)
+            .map(|id| {
+                send_notes(inner, engine, &row.token, id, used, upload.active)
+                    .unwrap_or(MoveNotes::Unavailable)
+            }),
         identity,
         worktree,
         harness: row.harness.clone(),
@@ -101,12 +187,16 @@ pub(super) fn for_move(
 
 #[derive(Debug)]
 pub(super) enum Failure {
+    TooLarge,
     Read,
     Reason(String),
 }
 impl Failure {
     fn reason(self) -> String {
         match self {
+            Self::TooLarge => {
+                "The conversation and work together exceed the account’s storage limit.".into()
+            }
             Self::Read => "The conversation could not be read or changed while being read.".into(),
             Self::Reason(reason) => reason,
         }
@@ -171,13 +261,65 @@ fn hash_range(reader: &mut dyn ReadSeek, offset: u64, length: u64) -> Result<[u8
     Ok(hash.finalize().into())
 }
 
+fn send_notes(
+    inner: &Inner,
+    engine: &Engine,
+    token: &str,
+    id: crate::account_crypto::wire::Id,
+    used: u64,
+    active: &dyn Fn() -> bool,
+) -> Option<MoveNotes> {
+    let notes = crate::notes::Notes::existing(&inner.home)
+        .ok()??
+        .snapshot(token)
+        .ok()?;
+    let taken = TakenOut {
+        root: inner.home.clone(),
+        entries: vec![Entry {
+            path: carry::RelativePath::new("notes.json").ok()?,
+            growth: Growth::Replace,
+            content: Content::Bytes(serde_json::to_vec(&notes).ok()?),
+        }],
+    };
+    let (parts, _) = match transfer(engine, &taken, active, id, used) {
+        Ok(result) => result,
+        Err(Failure::TooLarge) => return Some(MoveNotes::TooLarge),
+        Err(_) => return None,
+    };
+    let head = crate::account_crypto::envelope::transcript_head(&id, parts);
+    Some(MoveNotes::Stream {
+        id: id.to_string(),
+        head: head.iter().map(|b| format!("{b:02x}")).collect(),
+    })
+}
+
+pub(super) fn fetch_notes(engine: &Engine, notes: &MoveNotes) -> Option<crate::notes::Snapshot> {
+    let MoveNotes::Stream { id, head } = notes else {
+        return None;
+    };
+    let archives = fetch_stream(
+        engine.api(),
+        &engine.epoch_keys().ok()?,
+        &engine.account_id(),
+        &id.parse().ok()?,
+        head,
+        CONVERSATION_MOST,
+        &|_, _| false,
+    )
+    .ok()?;
+    let files = unpack(&archives).ok()?;
+    serde_json::from_slice(&files.first()?.bytes).ok()
+}
+
+type Parts = Vec<(u32, [u8; 32])>;
+
 pub(super) fn transfer(
     engine: &Engine,
     taken: &TakenOut,
     active: &dyn Fn() -> bool,
     stream: crate::account_crypto::wire::Id,
     work_bytes: u64,
-) -> Result<Vec<(u32, [u8; 32])>, Failure> {
+) -> Result<(Parts, u64), Failure> {
     if taken.entries.is_empty() || taken.entries.len() > MAX_ENTRIES {
         return Err(Failure::Read);
     }
@@ -214,9 +356,7 @@ pub(super) fn transfer(
         .map_err(|_| Failure::Reason("Could not encrypt the conversation.".into()))?;
         bytes = bytes.saturating_add(sealed.len() as u64);
         if bytes > limit {
-            return Err(Failure::Reason(
-                "The conversation and work together exceed the account’s storage limit.".into(),
-            ));
+            return Err(Failure::TooLarge);
         }
         spool.write_all(&sealed)?;
         sizes.push(sealed.len());
@@ -288,7 +428,7 @@ pub(super) fn transfer(
         .map_err(Failure::because)?;
         parts.push((seq, sha));
     }
-    Ok(parts)
+    Ok((parts, bytes))
 }
 
 /// The format of the frames a conversation stream's segments hold.

@@ -4,12 +4,14 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { By, error, type WebDriver } from "selenium-webdriver";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   end,
   endUnder,
   freePorts,
   processesUnder,
+  steadyLookups,
   waitForDriver,
   waitForHeartbeat,
 } from "./harness";
@@ -155,5 +157,25 @@ describe("the driver harness", () => {
   it("hands out ports that differ", async () => {
     const ports = await freePorts(3);
     expect(new Set(ports).size).toBe(3);
+  });
+
+  it("looks again when an element leaves the page during the lookup", async () => {
+    let asked = 0;
+    const failing = (failures: number, failure: Error) => {
+      asked = 0;
+      return steadyLookups({
+        findElements: async () => {
+          if (asked++ < failures) throw failure;
+          return [];
+        },
+      } as unknown as WebDriver);
+    };
+    const stale = new error.StaleElementReferenceError("gone");
+    expect(await failing(2, stale).findElements(By.css("p"))).toEqual([]);
+    expect(asked).toBe(3);
+    await expect(failing(99, stale).findElements(By.css("p"))).rejects.toBe(stale);
+    const other = new error.NoSuchWindowError("closed");
+    await expect(failing(1, other).findElements(By.css("p"))).rejects.toBe(other);
+    expect(asked).toBe(1);
   });
 });

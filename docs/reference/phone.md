@@ -1353,14 +1353,31 @@ first. A row from another day includes the date. An older computer needs
 an update to show Media.
 
 The phone keeps up to 64 previews in memory per open conversation,
-totalling at most 6 MiB of base64 data. Opening a file pauses preview
-requests until the viewer closes. A preview already in memory can appear
-while the full file loads.
+totalling at most 6 MiB of base64 data. Opening a file pauses background
+previews until the viewer closes. The viewer shows **Loading…** over the
+preview until the full image is ready to display. When neither a preview
+nor a saved copy is available, the viewer asks for a preview first,
+except for SVGs and images that fit in one part. Offline, a preview
+alone leaves the computer’s connection status visible.
 
-A card replaces a successful call to Chord’s `present` tool only when the
-caption and ordered file names match a presentation. For repeated matches, the
-phone uses the call times and order. Other steps stay in the conversation.
-Media can include presentations outside the conversation the phone has read.
+Online, the phone waits up to half a second for a saved copy before
+reading from the computer. A saved copy that arrives later can still
+finish the read when its digest matches. A stalled check leaves a saved
+copy on screen. Without a saved copy, a part taking more than 15 seconds
+brings up **Try again**. Retrying after a stall uses 24 KiB parts.
+Changing files stops the wait immediately.
+
+A card takes the place of the step the computer identifies. When the
+call id is unknown the phone matches successful calls by caption and
+ordered file names, using times and order for repeated matches.
+An unmatched card appears by time, outside folded work and subagent
+runs. During a live turn it appears inside the running answer, using
+the same clock as the messages even after unlocking the phone.
+
+While earlier messages remain to load, cards older than the loaded
+conversation wait for their part. The last part reveals any remaining
+cards, including those from previous conversations. When a step turns
+up later, the same card takes its place.
 
 A [notification](#phone-notifications) about a presentation opens the
 viewer directly. The question sits below the file. Nothing is selected
@@ -1391,7 +1408,9 @@ is asleep or the connection needs attention. You can still answer a
 question on screen under the [usual rules for answers](#answers-during-reconnection).
 A secret answer needs a connection to the computer.
 
-Swipe sideways or use the dots to change files. Press a long caption
+Swipe sideways or use the dots to change files. The header shows the
+caption or, without a caption, the current file’s name. Screen readers
+can read the current filename with the file count. Press a long title
 to read it in full. Pinch an image or diagram to zoom and drag to move
 around. Tap an image or diagram in a document to open it the same way.
 Back returns to the reading position. Close or go back to return to the conversation
@@ -1484,6 +1503,21 @@ in presentation order. Each file has its zero-based `index`, base `name`,
 descriptions contain no file locations. Raw tool steps in history and
 live events keep their inputs, which can include paths.
 
+A computer advertising `phonePresentationEvents` includes the harness
+tool call id in `call`, or null when unavailable. After reading history
+a paired phone sends `phone_presentation_follow` with the session
+`token`, `follow` set to true and the last known journal id in `after`.
+The computer subscribes the phone before returning the newer rows.
+An empty or expired cursor returns all retained calls. Each new journal entry
+sends one `phone_presentation` event with the token and the same
+description in `row`. Only connections following that session receive
+it. Following another session replaces the subscription. Setting
+`follow` to false or disconnecting ends it. These events stay out of
+replay. After a successful replay the phone renews the subscription
+with its last journal id without reading conversation history again.
+A failed subscription leaves the connection open. The phone can still
+ask for the journal directly.
+
 A history part repeats up to 32 KiB of the latest descriptions so that
 the conversation has room in the reply. Join them by id. When
 `earlierPresentations` is true, `phone_presentations` with `token` and
@@ -1536,9 +1570,15 @@ send that copy's digest as `knownDigest` at offset zero. A match returns
 
 Otherwise each part carries base64 `data`. Ask for the next byte after
 the decoded data on the same connection. All parts come from the version
-read at offset zero, even when the file is edited between parts. Parts
-hold at most 24 KiB before encoding so they match the 32 KiB parts used
-for pictures. Conversation traffic goes first. A connection can have two
+read at offset zero, even when the file is edited between parts.
+
+Parts hold up to 24 KiB before encoding. A computer advertising
+`phonePresentedLargeParts` accepts `large: true` on each request for a
+full file or resource. Each data reply then includes `large: true` and
+holds up to 96 KiB before encoding. Previews keep the smaller limit.
+
+The computer sends up to 16 ordinary lines before taking the next
+waiting picture or presented file reply. A connection can have two
 requests in progress and one unfinished file. Starting at offset zero
 replaces that connection's unfinished file. The computer reserves up to
 four slots per device, dropping the least recently used unfinished file

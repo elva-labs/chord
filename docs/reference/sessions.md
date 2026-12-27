@@ -3704,10 +3704,9 @@ The line where the session arrived says which happened.
 Install and Sign in open settings and put the question away. The row
 shows that the move is waiting. The line above the composer names the
 missing agent or account and offers Cancel and Show question. Once the
-agent or account is there, the move goes on by itself. Restarting Chord
-turns the wait into a stopped move. Try again checks the move anew.
-The other machine is let go while a question stands, so the session can still
-be used there. Cancel leaves the session where it is.
+agent or account is there, the move goes on by itself. The other
+machine is let go while a question stands, so the session can still be
+used there. Cancel leaves the session where it is.
 
 A Codex conversation in which a message was taken back on the other
 machine, moved to a machine where Codex already keeps it, replaces a copy:
@@ -3910,10 +3909,11 @@ Closing a session here cancels an unanswered Move to question.
 Select the row to try again or dismiss a failure. After cloning, the
 dialog names the clone location. When a move stops after cloning, the
 line says why and where the clone remains.
-In both directions, a restart brings an unanswered question back as a
-stopped move. The line keeps the question and any clone location. Dismiss
-clears it. Try again checks the move afresh. An arrival or removal of the
-session clears the restored line.
+
+In both directions, a restart turns an unanswered question or a wait
+for setup into a stopped move. The line keeps the question and any
+clone location. Try again checks the move afresh. Dismiss clears the
+line, as does the session arriving or being removed.
 
 The row of a session that went stays in its place, with the machine's name
 as a tag and what the session is doing there. It is not listed under On
@@ -3952,9 +3952,50 @@ ends the wait. Chord saves the request and ends the process without
 answering it. A message the agent has been given and has not started on
 counts as a running turn.
 
+Before cloning or stopping the session, Chord checks for a stored
+conversation on the source. Chord follows missing conversations back to
+the newest stored one. It skips the history lookup when it can move the
+current conversation directly. It stops before an earlier ID shared by
+two live sessions. Without a stored conversation the session stays put.
+When a missing transcript leads Chord to move an earlier conversation,
+the arrival line says so.
+
+While a briefing waits for the first message, the earlier conversation
+moves even when a command has created a transcript. When no earlier
+transcript remains, Chord moves the newest one it found. The arrival
+line says when command history stayed behind. With notes on, Chord rebuilds
+the briefing from the placed conversation so it names the local
+transcript and uses the local note numbers.
+
+In either direction, when both machines support moving notes and have
+notes on, Chord sends the brief, all notes with their replacements, and
+open and closed items in a separate encrypted stream. The receiving
+machine keeps the newer brief and merges the two histories. Each brief
+is dated at least one second after the one it replaces, even across
+machines whose clocks disagree. Chord remembers which versions each
+brief replaces. When both machines changed it independently, Chord saves
+the other brief as a note. Equal dates are settled by text order.
+The restart list uses the dates of notes and items, with local numbers
+breaking ties, so importing older notes leaves newer ones visible.
+
+Closing an item on either machine keeps it closed. An open item missing
+from the other machine stays open. A move can finish without notes.
+The arrival line says when they could not be read, sent or saved, and
+when they did not fit. When queued messages leave too little room for
+the notes stream reference in the session record, Chord sends a size
+warning in its place. When even the warning does not fit, the session
+moves without notes and the arrival line says nothing about them.
+Switching notes off suppresses the warning. With an older Chord the
+session moves without the notes.
+
 The source checks the home when the move starts and again when the
 session is ready to stop. While waiting it retries lost replies under
-the same claim. Cancelling during the wait creates no session record.
+the same claim. During upload, five consecutive lost replies end the
+wait when the source reports failures. For older sources that can
+restart a failed upload on the next poll, five losses in total end it.
+A failed conversation or work upload ends the move.
+The line says where the session is and why the move stopped.
+Cancelling during the wait creates no session record.
 
 The source records the session, the destination, the claim and queued
 messages on disk, those of an earlier move that were not sent yet
@@ -3974,7 +4015,7 @@ disk before asking the account to make it the home. Only the new home can
 resume the placed session.
 
 The claim or its withdrawal clears the offer. Once the source reads the
-new home or confirms the withdrawal, it records both streams for deletion
+new home or confirms the withdrawal, it records all the streams for deletion
 before releasing the hold. It retries interrupted deletions after a
 restart or reconnection, even with Sessions off. At sign-out Chord tries
 for up to two seconds, then leaves unfinished deletions listed for the

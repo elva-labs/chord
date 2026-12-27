@@ -347,6 +347,29 @@ mod review_tests {
     const ID: &str = "00000000-0000-4000-8000-000000000003";
 
     #[test]
+    fn a_fresh_id_in_a_named_account_leaves_the_previous_transcript_for_a_move() {
+        let home = Scratch::new("move-claude");
+        let account = home.join("work");
+        let vars = HashMap::new();
+        let ctx = CarryCtx {
+            account_dir: &account,
+            state_dir: &home,
+            vars: &vars,
+        };
+        let cwd = home.join("project");
+        let dir = account
+            .join("projects")
+            .join(crate::claude_records::folder_name(&cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{ID}.jsonl")), b"{}\n").unwrap();
+        assert!(matches!(
+            ClaudeCode.conversation(&ctx, &uuid::Uuid::new_v4().to_string(), &cwd),
+            Err(Error::NotFound(_))
+        ));
+        assert!(ClaudeCode.conversation(&ctx, ID, &cwd).is_ok());
+    }
+
+    #[test]
     fn long_cwd_uses_claudes_folder_name_and_missing_files_are_not_found() {
         let root = Scratch::new("carry-long-cwd");
         let vars = HashMap::new();
