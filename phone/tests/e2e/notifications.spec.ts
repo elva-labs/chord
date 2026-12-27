@@ -1,8 +1,14 @@
+import { readFileSync } from "node:fs";
 import { test, expect, type Page } from "@playwright/test";
 import { endStarts, installFakePhone, heard, setSessions, tellEvent, type FakePhone } from "./fake";
 import { mockupList, session, STUDIO } from "../lists";
 import { ASKS_TO_RUN, relaySnapshot, relayHistory } from "../conversations";
 
+// The Android 11 job supplies the activity's actual pending id, the inbox
+// destination and the two system states read back after blocking notices.
+const device = process.env.CHORD_ANDROID_NOTICES
+  ? JSON.parse(readFileSync(process.env.CHORD_ANDROID_NOTICES, "utf8"))
+  : undefined;
 const system = { services: true, enabled: true, blocked: [] };
 async function settings(page: Page, on: boolean, options: FakePhone = {}) {
   await installFakePhone(page, {
@@ -58,6 +64,20 @@ test("channel links and retained project switches", async ({ page }) => {
   await kind.click();
   await expect(kind).not.toBeChecked();
 });
+if (device) for (const [scope, label, channel] of [
+  ["app", "Notifications", ""], ["channel", "Permissions", "permission"],
+]) {
+  test(`Android 11 settings for blocked ${scope}`, async ({ page }) => {
+    // The test APK has no provider. Simulate its availability only.
+    await settings(page, true, { system: { ...device[scope], problem: "" } });
+    const warning = page.getByTestId("notification-blocked");
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText(`${label} are off`);
+    await warning.getByRole("button").click();
+    await expect(page.locator("body")).toHaveAttribute("data-channel", channel);
+  });
+}
+
 test("old host only disables its own projects", async ({ page }) => {
   const sessions = mockupList();
   sessions.machines[0].notifications = false;
@@ -85,11 +105,17 @@ const target = {
   name: "studio",
 };
 test("cold tap waits behind lock and opens the live permission above the list", async ({ page }) => {
+  const sessions = mockupList();
+  if (device) {
+    sessions.machines[0].device = device.target.machine;
+    for (const row of sessions.sessions) if (row.machine === STUDIO) row.machine = device.target.machine;
+  }
   await installFakePhone(page, {
-    sessions: mockupList(),
+    sessions,
+    tapped: device?.tapped,
     gate: "locked",
     unlocks: ["cancelled"],
-    resolutions: [target],
+    resolutions: [device?.target ?? target],
     conversations: {
       relay: {
         snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] },
