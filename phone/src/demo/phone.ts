@@ -119,6 +119,9 @@ export function demoPhone(): Phone & { dispose(): void } {
         created.row.harness = params.agent;
         created.row.project = created.row.projectName = String(params.project);
         created.history.items = [];
+        for (const job of jobs.values()) {
+          if (job.state === "ready" && !job.agent && job.project === created.row.project) jobs.delete(job.id);
+        }
         sessions.unshift(created);
         call(id, "integrated_send", { message: id, text: params.text });
       }

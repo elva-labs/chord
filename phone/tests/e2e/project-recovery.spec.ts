@@ -213,3 +213,34 @@ for (const published of [null, false]) test("key warning emphasizes the full sen
     "attic-server has never connected to forge.example over SSH.");
   await expect(status.locator("svg path")).toHaveAttribute("d", /M8 7.5/);
 });
+
+test("a folder with instructions asks for trust on Start", async ({ page }) => {
+  await open(page, [ready], { projectReplies: { start: [{ state: "error", kind: "trustRequired" }] } });
+  await by(page, "new-session-button").click();
+  await by(page, "new-message").fill("Hello");
+  await by(page, "start-session").click();
+  await expect(by(page, "trust-project")).toBeVisible();
+  await by(page, "trust-project-accept").click();
+  await expect(by(page, "sessions")).toBeVisible();
+  expect((await heard(page)).calls.filter(c => c.params.op === "start").map(c => c.params.trust)).toEqual([false, true]);
+});
+
+test("a stopped message survives a lost removal reply", async ({ page }) => {
+  await open(page, [stopped], { projectReplies: { remove: ["lose"] } });
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(by(page, "project-job")).toHaveCount(0);
+  await by(page, "new-session-button").click();
+  await expect(by(page, "new-message")).toHaveValue(queued.text);
+});
+
+test("retrying a folder start asks when the folder gained instructions", async ({ page }) => {
+  const failed: Job = { ...ready, text: queued.text, agent: queued.agent, state: "failed", kind: "startFailed" };
+  await open(page, [failed], { projectReplies: { start: [{ state: "error", kind: "trustRequired" }] } });
+  await page.getByText("Try again", { exact: true }).click();
+  await by(page, "trust-project-accept").click();
+  await expect(by(page, "project-job")).toContainText("Starting");
+  const calls = (await heard(page)).calls.filter(c => c.params.op === "start");
+  expect(calls.map(c => [c.params.id, c.params.trust, c.params.text])).toEqual([
+    [failed.id, false, queued.text], [failed.id, true, queued.text],
+  ]);
+});

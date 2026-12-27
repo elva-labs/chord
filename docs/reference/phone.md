@@ -1887,7 +1887,9 @@ for Git and SSH. A changed or wrong key cannot be accepted here.
 Choose the name and place and tap **Clone**. You can write the first
 message while the clone runs. Starting in a clone asks whether you
 trust the folder for the selected agent. Creating an empty folder
-counts as trusting it. The computer starts the agent when the clone
+counts as trusting it. When agent settings or instructions appear there
+before the first start, the phone asks for confirmation.
+The computer starts the agent when the clone
 finishes, even with the phone disconnected. Each phone can run up to
 three clones at once on a computer. Wait for one to finish or cancel
 one before starting another. The computer records a new folder or a
@@ -1899,9 +1901,14 @@ A lost connection names the server the computer could no longer reach.
 The time beside the message counts from when the computer began the job.
 **Try again** starts a fresh clone and asks for trust again when you
 start. When the folder is ready but the agent failed to start, **Try
-again** starts the same agent there with the saved message. Cancelling or removing the clone returns the message to New
-session. Back leaves a name or address available when you choose the
-same action again.
+again** starts the same agent there with the saved message.
+
+Cancelling or removing the clone returns its message to **New session**
+once the computer confirms it stopped. When another message is there
+or a start is in progress, the stopped clone keeps its message. Finish
+or clear the draft, then tap **Remove** to take the saved message.
+Back leaves a name or address available when you choose the same
+action again.
 
 ### Project calls
 

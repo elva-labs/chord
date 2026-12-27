@@ -2,11 +2,12 @@
   import { draft, unavailable } from "../newSession.svelte";
   import { saveStart } from "../outbox.svelte";
   import { accountPhone, phone, words, type FollowedMachine } from "../phone";
-  import { canRetryStart, problem, projectCall, repository, type Choices, type Job, type Tracked } from "../projects.svelte";
+  import { ProjectError, canRetryStart, problem, projectCall, repository, type Choices, type Job, type Tracked } from "../projects.svelte";
   import { current, push, sheetClosed } from "../route.svelte";
   import { machineName, timeWords } from "../sessions.svelte";
   import ChoiceSheet from "./ChoiceSheet.svelte";
   import CloneProgress from "./CloneProgress.svelte";
+  import TrustProject from "./TrustProject.svelte";
   import SessionDot from "./SessionDot.svelte";
 
   let { row, host, now }: { row: Tracked; host: FollowedMachine; now: number } = $props();
@@ -16,6 +17,7 @@
   const folderMade = $derived(job.percent === 100 || job.kind === "startFailed");
   const failed = $derived(job.state === "failed" || job.state === "cancelled");
   let menu = $state(false);
+  let trusting = $state<string>();
   let busy = $state(false);
   let error = $state("");
 
@@ -35,7 +37,7 @@
     push({ screen: "new" });
   }
 
-  async function finish(action: "cancel" | "remove" | "retry") {
+  async function finish(action: "cancel" | "remove" | "retry", trust = false) {
     if (busy || away) return;
     busy = true;
     error = "";
@@ -47,7 +49,7 @@
     const { id, url, path, name, agent } = original;
     try {
       if (action === "retry" && canRetryStart(original)) {
-        const result = await creation.retryStart(scoped, row);
+        const result = await creation.retryStart(scoped, row, trust);
         if (result?.state === "failed") error = problem(result.kind ?? "startFailed");
         if (result?.state === "started" && result.token && draft.current === form && current().screen === "sessions") {
           push({ screen: "session", machine, token: result.token });
@@ -82,7 +84,9 @@
         push({ screen: "new" });
       }
     } catch (e) {
-      error = words(e);
+      if (e instanceof ProjectError && e.kind === "trustRequired" && canRetryStart(original) && !trust) {
+        trusting = original.agent ?? undefined;
+      } else error = words(e);
     } finally {
       busy = false;
     }
@@ -124,6 +128,10 @@
     <button class="btn" data-testid="resume-project" disabled={away || busy} onclick={resume}>New session</button>
   {/if}
 </div>
+{#if trusting && trusting === job.agent && canRetryStart(job)}
+  <TrustProject project={job.name} agent={job.agents.find(a => a.value === job.agent)?.name ?? trusting} {computer}
+    close={() => trusting = undefined} accept={() => finish("retry", true)} />
+{/if}
 {#if menu && job.state === "cloning"}
   <ChoiceSheet title="{job.name}, cloning on {computer}" testid="cancel-clone"
     choices={[{ value: "cancel", icon: "x", name: "Cancel the clone", about: job.text ? "Your message goes back to New session" : null, off: away || busy }]}

@@ -23,6 +23,18 @@ async function shot(page: Page, number: number) {
 
 for (const look of ["modern", "terminal"]) for (const appearance of ["light", "dark"]) {
   const style = { look: { look, appearance }, themes: [] };
+  test(`${look} ${appearance} an unused ready job shows just the project row`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 520 });
+    const ready: Job = { ...clone, state: "ready", agent: null, text: null, percent: 100 };
+    await installFakePhone(page, { sessions: { ...list, machines: [{ ...host, projectJobs: [ready] }, other] }, appearance: style });
+    await page.goto("/");
+    const project = page.getByTestId("project").filter({ hasText: ready.name });
+    await expect(project).toBeVisible();
+    await expect(project.getByRole("button")).toHaveCount(0);
+    await expect(page.getByTestId("project-job")).toHaveCount(0);
+    await shot(page, 28);
+  });
+
   test(`${look} ${appearance} create, choose a place and recover the draft`, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 520 });
     await installFakePhone(page, { sessions: list, appearance: style, noProjects: true, projectReplies: {

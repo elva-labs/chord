@@ -126,3 +126,38 @@ test("a start reply only clears the draft it sent", async () => {
   await form.start(fake.phone, async () => {}, true);
   expect(form.text).toBe("Later");
 });
+
+test("a sealed dismissal without a reply keeps the message until taken", async () => {
+  const fake = fakePhone();
+  const form = new NewSession();
+  const stopped: Job = { ...job, state: "failed", text: "First" };
+  form.creation.remember(STUDIO, stopped);
+  let saved = "";
+  fake.answerCall("phone_project", () => { throw new Error("offline"); });
+  await expect(form.takeStopped(fake.phone, form.creation.jobs[0], async () => {
+    saved = JSON.stringify(form.saved());
+  })).rejects.toThrow("offline");
+  expect(form.text).toBe("");
+  const restored = new NewSession();
+  restored.restore(JSON.parse(saved));
+  restored.creation.follow(machine(STUDIO, "attic-server", { projectJobs: [] }));
+  expect(restored.creation.jobs[0].job.text).toBe("First");
+  fake.answerCall("phone_project", () => ({ state: "error", kind: "unknownJob" }));
+  await restored.takeStopped(fake.phone, restored.creation.jobs[0], async () => {});
+  expect(restored.creation.jobs).toEqual([]);
+  expect(restored.text).toBe("First");
+});
+
+test("the demo retires an unused job when its project starts elsewhere", async () => {
+  const demo = demoPhone();
+  try {
+    const ask = (params: Record<string, unknown>) => demo.conversationCall(STUDIO, "", "phone_project", params);
+    await ask({ op: "make", id: "made", path: "~/dev", name: "recipes" });
+    const first = { agent: "claude-code", project: "recipes", text: "Hello" };
+    await demo.conversationCall(STUDIO, "", "phone_start", { ...first, id: "elsewhere" });
+    expect(await ask({ op: "start", ...first, id: "made", trust: false })).toEqual({ state: "error", kind: "unknownJob" });
+    expect(await demo.conversationCall(STUDIO, "", "phone_projects", {})).toContainEqual(expect.objectContaining({ value: "recipes" }));
+  } finally {
+    demo.dispose();
+  }
+});

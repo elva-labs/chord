@@ -22,6 +22,7 @@ interface Attempt {
   id: string;
   at: number;
   job?: Job;
+  trust?: boolean;
 }
 
 export interface SavedStart {
@@ -62,7 +63,16 @@ export class NewSession {
     this.#taking = row;
     try {
       await save();
-      await projectCall(phone, machine, { op: "remove", id: job.id });
+      try {
+        await projectCall(phone, machine, { op: "remove", id: job.id });
+      } catch (error) {
+        // The followed list can confirm dismissal before a lost reply.
+        if (error instanceof ProjectError && error.kind !== "unknownJob") throw error;
+        if (!(error instanceof ProjectError) && this.creation.jobs.some(r => r.machine === machine && r.job.id === job.id)) {
+          this.creation.keepStopped(row);
+          throw error;
+        }
+      }
       this.creation.forget(machine, job.id);
       this.acceptStopped(row);
     } finally {
@@ -125,7 +135,7 @@ export class NewSession {
     }
     this.#attempt = saved.attempt;
     this.#chooseProject = !!saved.chooseProject;
-    if (saved.taking && !this.text) this.acceptStopped(saved.taking);
+    if (saved.taking) this.creation.keepStopped(saved.taking);
   }
 
   open(list: SessionsList, chip: string | null) {
@@ -207,7 +217,8 @@ export class NewSession {
       return;
     }
     const scoped = accountPhone(phone);
-    this.#attempt = same ? retry : { machine, project, agent, text, job, id: job?.id ?? crypto.randomUUID(), at: now };
+    const confirmed = same ? (retry.trust ?? !!retry.job?.url) : trust;
+    this.#attempt = same ? retry : { machine, project, agent, text, job, trust: confirmed, id: job?.id ?? crypto.randomUUID(), at: now };
     let { id } = this.#attempt;
     this.sending = true;
     this.error = "";
@@ -222,10 +233,14 @@ export class NewSession {
       let token: string | null = null;
       if (job) {
         try {
-          const result = await projectCall<Job>(scoped, machine, { op: "start", id: job.id, agent, text, trust: !!job.url });
+          const result = await projectCall<Job>(scoped, machine, { op: "start", id: job.id, agent, text, trust: confirmed });
           this.creation.remember(machine, result);
           token = result.token;
         } catch (error) {
+          if (error instanceof ProjectError && error.kind === "trustRequired" && !confirmed) {
+            this.#attempt = undefined;
+            return { needsTrust: job.id };
+          }
           if (!(error instanceof ProjectError) || error.kind !== "unknownJob") throw error;
           this.creation.forget(machine, job.id);
           job = undefined;

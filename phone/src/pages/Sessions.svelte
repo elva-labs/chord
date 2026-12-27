@@ -172,8 +172,9 @@
       {/if}
 
       {#snippet project(group: ProjectGroup)}
+        {const jobs = $derived(group.jobs?.filter(({ job }) => job.state !== "ready" || job.text) ?? [])}
         <section class="project" data-testid="project" data-key={group.key}>
-          {#if group.jobs || group.trees.length || group.earlier.length}
+          {#if jobs.length || group.trees.length || group.earlier.length}
             <h2 class="project-name">
               <button class="grp" data-testid="project-fold" aria-expanded={!group.folded}
                 onclick={() => foldProjects([group], !group.folded)}>
@@ -189,14 +190,17 @@
               </button>
             </h2>
           {:else}
-            <h2 class="grp"><b>{group.name}</b></h2>
+            <h2 class="grp">
+              <b>{group.name}</b>
+              {#if group.jobs && group.machine}<MachineTag name={machineName(group.machine)} testid="project-machine" />{/if}
+            </h2>
           {/if}
           {#if !group.folded}
             {#if group.away !== null}
               {const away = $derived(group.away)}
               <AwayCard {away} onTry={tryNow} onClose={() => putAway(away)} />
             {/if}
-            {#each group.jobs ?? [] as row (row.job.id)}
+            {#each jobs as row (row.job.id)}
               {#if group.machine}<ProjectJob {row} host={group.machine} {now} />{/if}
             {/each}
             {#each group.trees as node (`${node.session.machine}\n${node.session.token}`)}

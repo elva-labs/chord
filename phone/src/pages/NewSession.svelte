@@ -3,6 +3,7 @@
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Choice } from "$lib/runChoices";
   import ChoiceSheet from "../components/ChoiceSheet.svelte";
+  import TrustProject from "../components/TrustProject.svelte";
   import ProjectEditor from "./ProjectEditor.svelte";
   import CloneProgress from "../components/CloneProgress.svelte";
   import PushedBar from "../pairing/PushedBar.svelte";
@@ -67,7 +68,9 @@
     }
     const result = await form.start(phone(), saveStart, trust);
     if (!result || draft.current !== form || current().screen !== "new") return;
-    if (result.queued) back();
+    if (result.needsTrust !== undefined) {
+      if (form.job?.id === result.needsTrust) trusting = result.needsTrust;
+    } else if (result.queued) back();
     else replace({ screen: "session", ...result });
   }
 </script>
@@ -120,9 +123,8 @@
   <ChoiceSheet title={sheet} choices={options[sheet]} testid="new-choices" onClose={() => sheet = null} onPick={pick} />
 {/if}
 {#if form.job && trusting === form.job.id && form.chosen}
-  <ChoiceSheet title={`Trust ${form.job.name} in ${form.chosen.name}?`} choices={[]} testid="trust-project"
-    confirm={{ detail: `Settings in this folder can run hooks and MCP servers on ${machineName(host)}. Trust it if you know who wrote it.`, cancel: "Not now", accept: "Trust and start" }}
-    onClose={() => trusting = undefined} onPick={() => start(true)} />
+  <TrustProject project={form.job.name} agent={form.chosen.name} computer={machineName(host)}
+    close={() => trusting = undefined} accept={() => start(true)} />
 {/if}
 {/if}
 

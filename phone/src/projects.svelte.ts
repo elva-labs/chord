@@ -37,7 +37,7 @@ export interface Creation {
   pending?: Make;
   error?: string;
 }
-export interface Tracked { machine: string; job: Job; at: number; label?: string }
+export interface Tracked { machine: string; job: Job; at: number; label?: string; removing?: boolean }
 
 export function canRetryStart(job: Job) {
   return job.state === "failed" && job.percent === 100 && !!job.agent && !!job.text &&
@@ -133,6 +133,12 @@ export class Projects {
     this.jobs = this.jobs.filter(row => row.machine !== machine || row.job.id !== id);
   }
 
+  // Keep the sealed message available for another Remove after a lost reply.
+  keepStopped(row: Tracked) {
+    this.forget(row.machine, row.job.id);
+    this.jobs = [{ ...row, removing: true }, ...this.jobs];
+  }
+
   remember(machine: string, job: Job, label?: string) {
     const old = this.jobs.find(row => row.machine === machine && row.job.id === job.id);
     const rest = this.jobs.filter(row => row !== old);
@@ -151,15 +157,15 @@ export class Projects {
     const jobs = host.projectJobs.filter(job => job.state !== "ready" || job.agent ||
       !sessions.some(s => s.machine === host.device && s.project === job.project));
     const ids = new Set(jobs.map(job => job.id));
-    this.jobs = this.jobs.filter(row => row.machine !== host.device || ids.has(row.job.id));
+    this.jobs = this.jobs.filter(row => row.machine !== host.device || row.removing || ids.has(row.job.id));
     for (const job of jobs) this.remember(host.device, job);
   }
 
-  async retryStart(phone: Phone, { machine, job }: Tracked) {
+  async retryStart(phone: Phone, { machine, job }: Tracked, trust = false) {
     const { id, agent, text, url } = job;
     if (!agent || !text || !canRetryStart(job)) return;
     // The same phone already confirmed this agent for this clone.
-    const result = await projectCall<Job>(phone, machine, { op: "start", id, agent, text, trust: !!url });
+    const result = await projectCall<Job>(phone, machine, { op: "start", id, agent, text, trust: trust || !!url });
     this.remember(machine, result);
     return result;
   }
