@@ -94,13 +94,15 @@ pub trait Hosts: Send + 'static {
     fn disconnect(&mut self, device: &Id, now: Instant) -> Vec<Self::Out>;
     /// Tells every hosted session the device is going to sleep.
     fn sleeping(&mut self, now: Instant) -> Vec<Self::Out>;
-    /// What is due at `now`.
-    fn poll(&mut self, now: Instant) -> Vec<Self::Out>;
+    /// What is due at `now`, with incoming events handled through `drained`.
+    fn poll(&mut self, now: Instant, drained: Instant) -> Vec<Self::Out>;
     /// When something is next due, leaving out the frames waiting to be
     /// published.
     fn deadline(&mut self, now: Instant) -> Option<Instant>;
     /// The size of the frame waiting to be published next.
-    fn waiting(&self) -> Option<usize>;
+    fn waiting(&self, now: Instant) -> Option<usize>;
+    /// The connection dropped. A failed retry does not start a new outage.
+    fn disconnected(&mut self, _now: Instant) {}
     /// Takes the frame waiting to be published next, published at `now`,
     /// with the device it goes to, or `None` for every device.
     fn take_waiting(&mut self, now: Instant) -> Option<(Option<Id>, Vec<u8>)>;
@@ -164,13 +166,13 @@ impl Hosts for NoHost {
     fn sleeping(&mut self, _: Instant) -> Vec<Infallible> {
         Vec::new()
     }
-    fn poll(&mut self, _: Instant) -> Vec<Infallible> {
+    fn poll(&mut self, _: Instant, _: Instant) -> Vec<Infallible> {
         Vec::new()
     }
     fn deadline(&mut self, _: Instant) -> Option<Instant> {
         None
     }
-    fn waiting(&self) -> Option<usize> {
+    fn waiting(&self, _: Instant) -> Option<usize> {
         None
     }
     fn take_waiting(&mut self, _: Instant) -> Option<(Option<Id>, Vec<u8>)> {

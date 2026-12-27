@@ -1240,6 +1240,28 @@ fn after_rotations_a_device_removed_under_an_earlier_key_stays_out() {
 }
 
 #[test]
+fn disconnected_daemon_holds_output_until_the_repair_queue_overflows() {
+    let (hosting, handle) = hosting(false);
+    let mut session = hosting.opened(id(7));
+    hosting.hello_with(&mut session, json!({"client":"test","label":"test","protocol":[PROTOCOL_OLDEST,PROTOCOL],"daemon":true,"can":["frameRepair"]}));
+    assert_eq!(hosting.served.hub.attached(), 1);
+    hosting
+        ._broker
+        .allow(account(), hosting.host.id, "disabled");
+    hosting._broker.refuse(hosting.host.id);
+    until("the host disconnects", || {
+        hosting.status.json()["state"] != "connected"
+    });
+    for _ in 0..257 {
+        handle.line_for_test(session.id(), r#"{"result":1}"#.into());
+    }
+    handle.read_peers(false);
+    assert_eq!(hosting.status.json()["attached"], json!([]));
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
 fn relay_address_after_broker_loss() {
     move_host(false);
 }

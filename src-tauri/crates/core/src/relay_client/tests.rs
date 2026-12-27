@@ -2392,6 +2392,46 @@ mod through_the_broker {
     }
 
     #[test]
+    fn renewing_the_client_probes_its_own_session() {
+        let world = desktops();
+        world.host();
+        let (_live, _) = world.open();
+        world.opening.network_changed();
+        let path = world._scratch.path().join("there/remote/relay-events.log");
+        until("a probe after renewal", || {
+            std::fs::read_to_string(&path).is_ok_and(|log| {
+                log.split_once("renewed 1")
+                    .is_some_and(|(_, tail)| tail.contains("probe-queued"))
+            })
+        });
+    }
+
+    #[test]
+    fn offline_desktop_holds_output_until_the_repair_queue_overflows() {
+        let world = desktops();
+        world.host();
+        let (_live, _) = world.open();
+        let (reply, wait) = std::sync::mpsc::channel();
+        world.opening.tell(Event::SessionsForTest(reply));
+        let sessions = wait.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(world.served.hub.attached(), 1);
+        world._broker.allow(account(), world.here.id, "disabled");
+        world._broker.refuse(world.here.id);
+        until("the host disconnects", || {
+            world.hosting.standing() != Standing::Connected
+        });
+        for _ in 0..257 {
+            world
+                .hosting
+                .tell(Event::HostLine(sessions[0], r#"{"result":1}"#.into()));
+        }
+        // A round trip through the runner puts the assertion after every line.
+        world.hosting.pace_for_test(80);
+        assert!(world.hosting.attached().is_empty());
+    }
+
+    #[test]
     fn renewal_logs_only_the_number_of_sessions_in_each_direction() {
         let world = desktops();
         world.host();
@@ -2417,6 +2457,86 @@ mod through_the_broker {
         live.call("ping", Value::Null).unwrap();
     }
 
+    #[test]
+    fn a_cut_reader_reopens_from_the_last_delivered_line() {
+        use crate::events::Sink;
+        let world = desktops();
+        world.host();
+        let (connection, events) = world.open();
+        let emit = |n: u32| {
+            world
+                .sink
+                .emit("integrated_event", json!({"id":"s0","delta":n}))
+        };
+        let lines = || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, data)| name == "integrated_event" && data["id"] == "s0")
+                .map(|(_, data)| data["delta"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        emit(1);
+        until("last line before the cut", || lines() == [1]);
+        world._broker.deafen(world.there.id);
+        let before = world.hosting.published().len();
+        emit(2);
+        until("host publishes into the gap", || {
+            world.hosting.published().len() > before
+        });
+        world.hosting.poll_host_for_test(Duration::from_secs(21));
+        until("the host detaches the silent reader", || {
+            world.served.hub.attached() == 0
+        });
+        emit(3);
+        world.opening.network_changed();
+        until("renewal ends the cut session", || !connection.is_alive());
+        connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+        let hello = connection.hello(json!({"client":"desk-there","label":"there",
+            "protocol":[RANGE.oldest,RANGE.newest],"daemon":true,"conducts":true,"can":["frameRepair"]}), PATIENCE).unwrap();
+        assert_eq!(hello["resumed"], true);
+        emit(4);
+        connection.call("ping", Value::Null).unwrap();
+        until("live output after replay", || lines().contains(&4));
+        assert_eq!(lines(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn foreground_and_quiet_probes_find_a_cut_without_a_socket_change() {
+        use crate::events::Sink;
+        for foreground in [true, false] {
+            let world = desktops();
+            world.host();
+            let (connection, _) = world.open();
+            let pause = world._broker.pause_upload(world.there.id);
+            pause.wait();
+            let before = world.hosting.published().len();
+            world
+                .sink
+                .emit("integrated_event", json!({"id":"s0","delta":1}));
+            until("output during suspension", || {
+                world.hosting.published().len() > before
+            });
+            world.hosting.poll_host_for_test(Duration::from_secs(21));
+            until("host cut", || world.served.hub.attached() == 0);
+            drop(pause);
+            if foreground {
+                world.opening.check();
+                world.opening.look();
+            } else {
+                assert_eq!(
+                    world.opening.quiet_for_test(Duration::from_millis(100)),
+                    Duration::from_secs(900)
+                );
+            }
+            until("missing session is detected", || !connection.is_alive());
+            let journal = world._scratch.path().join("here/remote/relay-events.log");
+            until("distinct cut reason", || {
+                std::fs::read_to_string(&journal).is_ok_and(|s| s.contains("peer-silent"))
+            });
+        }
+    }
     #[test]
     fn reopening_without_a_close_leaves_one_relay_client() {
         let world = desktops();
@@ -2667,8 +2787,6 @@ mod through_the_broker {
                     .iter()
                     .any(|(_, size)| *size > 64 * 1024)
             });
-            world.opening.foreground(false);
-            world.opening.foreground(true);
             world.opening.check();
             world.opening.look();
             if pause.is_some() {

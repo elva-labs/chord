@@ -995,21 +995,17 @@ lists as there is tried and shown as any other. The moment the relay hears an as
 again, its connection is tried at once rather than after the wait between
 tries.
 
-A machine heard on a new connection to the relay may be the same daemon
-reconnected or a new one, as after its service restarted it, and a new daemon
-drops the frames of a session it never held without a word. So whenever a
-machine is heard on a new connection, the desktop sends a `ping` on each
-session it holds with it and ends any session no frame of comes back within
-ten seconds of that `ping` leaving, which may be well after it is sent when a
-large request is going out ahead of it. Any frame of the session counts,
-including one part of a large answer. Its connection is then lost and
-reconnects as any other: a daemon that kept its sessions takes it up where it
-was, and a new one is another instance, so what ran on the machine shows as
-ended and can be resumed. A machine renewing its connection on time before
-its ticket or access token runs out says so, and is not probed: it is the same daemon, and its
-connection before was open throughout. A renewal on waking, or one tried again
-after a renewal failed, asks every device to answer instead, as the connection
-before may have dropped and missed who came online meanwhile.
+A new connection can belong to the same daemon or to a new one that
+has no record of the session. The desktop probes each session with a
+`ping` when the peer announces a new connection, except when the peer
+reports an uninterrupted ticket or access token renewal. The opening
+device also probes its sessions on return to the foreground and after its own renewal.
+
+A large request can delay the ping. Once it leaves the queue the client
+allows ten seconds for fresh ordered data on that session, including part
+of a large answer. Without an answer the session ends and the client
+reconnects. A daemon that kept its sessions can resume them. With a new
+daemon the previous runs show as ended and can be resumed.
 
 Relay connections start with no subscriptions. A data frame published
 between the broker taking over a connection and the new subscription
@@ -1057,14 +1053,19 @@ the start.
 Phones and desktops offer `frameRepair` in their greeting, and a machine
 accepts it in its answer. When both do, each side
 acknowledges the contiguous frames it has read and requests the first
-missing one. The sender retains the original sealed frames until acknowledged,
-up to 256 frames or 4,096,000 bytes per session direction. The oldest leave
-first. A requested frame goes ahead of new traffic at the usual pace.
+missing one. For streamed output the receiver waits 250 milliseconds
+from the first arrival and acknowledges all contiguous frames received
+by then. A gap shortens the wait to at most 50 milliseconds. A client
+acknowledges a completed reply promptly so the receipt can leave before
+the next upload. The sender retains the original sealed frames until
+acknowledged, up to 256 frames or 4,096,000 bytes per session direction.
+The oldest leave first. A requested frame goes ahead of new traffic at
+the usual pace.
 
 Controls use the session’s authenticated data frames with the high bit of
 the counter set and their own increasing sequence. A repeated or older
 control has no effect. Controls travel outside the ordered stream and need
-no acknowledgement. After 500 milliseconds without another publish, a
+no acknowledgement. After one second without another publish, a
 sender still awaiting acknowledgement can report its last counter up to
 three times. This exposes loss even at the end of a reply. A gap exposed
 by later data ends the session after two seconds without advancing the
@@ -1072,6 +1073,37 @@ next missing counter. The receiver holds at most 256 frames and keeps
 each for at most four seconds. A peer without repair uses only the
 renewal cache, and a loss of about 0.65 to 1.6 seconds near the full
 sending rate can end its session, which then reconnects.
+
+A connected host allows 20 seconds for a sign of life after it publishes
+the first unconfirmed frame on a session with repair. An advancing
+acknowledgement or new ordered data from that client restarts the timer.
+Fresh authenticated frames on another session of that device can extend
+the deadline up to one minute from the last progress on this session.
+Confirmation of all outstanding data stops the timer. The host processes
+waiting frames before cutting a reader. A new host connection gives
+outstanding data a fresh window for replay. While disconnected the host
+holds each session for up to 20 seconds. It ends the session sooner if
+more than 256 frames or 4,096,000 bytes are waiting for that session.
+
+Each unanswered interval allows at most 800 units, counting each frame
+in blocks of 5 KiB rounded up, including repairs and replays. The host
+pauses while there is too little room for a full-sized frame. Other
+sessions can still send. Acknowledgements and gap requests can pass
+queued upload parts after the current batch clears.
+
+On expiry the host drops that reader and its queued frames. The agent
+continues locally. The host remembers up to 64 sealed closes until the
+original sessions reach their 24-hour limit. The host can resend a close
+when the device announces itself, opens a session or sends an authenticated
+frame on a cut session. Each close goes at most once per 30 seconds and
+at most three times in total. The host forgets the device’s closes when
+it answers on a new session. Removal, identity changes and sign-out clear
+the relevant records.
+
+A client using repair also probes after 15 minutes without session data.
+It waits ten seconds from publication for a reply before reopening and
+requesting missed events or a fresh snapshot. Without repair the ordinary
+session lifetime of up to 24 hours still applies.
 
 ## When the app opens again
 

@@ -20,6 +20,17 @@ use super::pace::{BEHIND_BYTES, BEHIND_FRAMES};
 use super::records::{data_plaintext, Incoming, Outgoing, Unpacker};
 use super::repair::{Repair, CONTROL};
 
+// A caller can start a large upload as soon as its answer arrives.
+// A receipt waiting behind that upload may miss the host's deadline.
+fn is_answer(record: &Incoming) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        #[serde(rename = "id")]
+        _id: serde::de::IgnoredAny,
+    }
+    matches!(record, Incoming::Line(line) if serde_json::from_str::<Answer>(line).is_ok())
+}
+
 /// How long a session lasts before the client must open another.
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -49,6 +60,7 @@ pub enum End {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Received {
     pub opened: bool,
+    pub fresh: bool,
     /// A sealed frame the peer requested again.
     pub retry: Option<Vec<u8>>,
     pub incoming: Vec<Incoming>,
@@ -192,7 +204,9 @@ impl Session {
         };
         if header.counter & CONTROL != 0 {
             if header.kind == FrameKind::Data {
+                let before = self.repair.received();
                 received.retry = self.repair.receive(header.counter, &plaintext, now);
+                received.fresh = self.repair.received() > before;
             }
             // Controls never count as a reply to a peer liveness probe.
             return received;
@@ -208,6 +222,12 @@ impl Session {
                 return received;
             }
         };
+        // An upload can occupy the reverse queue ahead of its ACKs.
+        // Only newly delivered counters prove progress.
+        if !due.is_empty() {
+            received.fresh = true;
+            self.repair.progress(now);
+        }
         for (kind, plaintext) in due {
             if kind == FrameKind::Close {
                 let reason = plaintext
@@ -230,9 +250,42 @@ impl Session {
             self.repair.greeting(self.keys.role() == Role::Host, line);
         }
         if header.kind == FrameKind::Data {
-            self.repair.data(header.counter, now);
+            self.repair
+                .data(header.counter, header.counter >= self.reorder.next(), now);
+            if self.keys.role() == Role::Client && received.incoming.iter().any(is_answer) {
+                self.repair.ack_now(now);
+            }
         }
         received
+    }
+
+    pub fn sibling_progress(&mut self, now: Instant) {
+        self.repair.sibling(now);
+    }
+
+    pub fn reconnect(&mut self, now: Instant) {
+        self.repair.reconnect(now);
+    }
+
+    pub fn cut(mut self) -> Cut {
+        Cut {
+            frame: self.close(CloseReason::Expired),
+            until: self.started + SESSION_LIFETIME,
+            keys: self.keys,
+        }
+    }
+
+    /// Host publication limit while ordered data is unconfirmed.
+    pub fn unanswered_deadline(&self) -> Option<Instant> {
+        self.repair.unanswered()
+    }
+
+    pub fn has_budget(&self) -> bool {
+        self.repair.has_budget()
+    }
+
+    pub(crate) fn repairing(&self) -> bool {
+        self.repair.enabled()
     }
 
     /// Retain ciphertext from actual publication, after pacing. Retries and
@@ -381,5 +434,22 @@ impl SeenOpens {
                 true
             }
         }
+    }
+}
+
+/// Only the sealed end and the keys to authenticate a returning peer survive.
+pub struct Cut {
+    pub frame: Vec<u8>,
+    pub until: Instant,
+    keys: SessionKeys,
+}
+
+impl Cut {
+    pub fn id(&self) -> Id {
+        self.keys.ends().session
+    }
+
+    pub fn authentic(&self, header: &FrameHeader, body: &[u8]) -> bool {
+        header.session == self.id() && self.keys.open(header, body).is_ok()
     }
 }

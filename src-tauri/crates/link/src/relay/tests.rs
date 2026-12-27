@@ -962,6 +962,7 @@ fn a_close_ends_the_session_after_what_came_before_it() {
         p.host.receive(&header, body, p.t0),
         Received {
             opened: true,
+            fresh: true,
             retry: None,
             incoming: vec![Incoming::Line("last".into())],
             end: Some(End::Closed(CloseReason::Done)),
@@ -1158,4 +1159,66 @@ fn a_receiver_pause_does_not_create_a_gap_but_reordering_during_it_does() {
         p.host.poll(p.t0 + HOLD_TIME),
         Err(End::Close(CloseReason::Gap))
     );
+}
+
+#[test]
+fn an_upload_advances_the_silence_clock_only_for_new_parts() {
+    let Pair {
+        mut host,
+        mut client,
+        t0,
+    } = pair();
+    let hello = line(r#"{"method":"hello","params":{"can":["frameRepair"]}}"#);
+    deliver(&mut host, &client.send(&hello, t0).unwrap(), t0).unwrap();
+    let answer = line(r#"{"result":{"protocol":4,"can":["frameRepair"]}}"#);
+    let frame = host.send(&answer, t0).unwrap().pop().unwrap();
+    host.published(&FrameHeader::parse(&frame).unwrap().0, &frame, t0);
+    let file = line(&"x".repeat(500_000));
+    let frames = client.send(&file, t0).unwrap();
+    assert!(frames.len() >= 3);
+    let mut at = t0;
+    for frame in &frames {
+        at += Duration::from_secs(8);
+        assert!(host.unanswered_deadline().unwrap() > at);
+        let (header, body) = FrameHeader::parse(frame).unwrap();
+        host.receive(&header, body, at);
+        host.receive(&header, body, at + Duration::from_secs(4));
+        assert_eq!(
+            host.unanswered_deadline(),
+            Some(at + Duration::from_secs(20))
+        );
+    }
+}
+
+#[test]
+fn either_legacy_greeting_keeps_one_way_output_live() {
+    for old_client in [true, false] {
+        let Pair {
+            mut host,
+            mut client,
+            t0,
+        } = pair();
+        let hello = line(if old_client {
+            r#"{"method":"hello"}"#
+        } else {
+            r#"{"method":"hello","params":{"can":["frameRepair"]}}"#
+        });
+        deliver(&mut host, &client.send(&hello, t0).unwrap(), t0).unwrap();
+        for n in 0..3 {
+            let at = t0 + Duration::from_secs(20 * n);
+            let answer = line(if old_client {
+                r#"{"result":{"protocol":4,"can":["frameRepair"]}}"#
+            } else {
+                r#"{"result":{"protocol":4}}"#
+            });
+            let frames = host.send(&answer, at).unwrap();
+            host.published(&FrameHeader::parse(&frames[0]).unwrap().0, &frames[0], at);
+            assert_eq!(
+                deliver(&mut client, &frames, at).unwrap(),
+                [incoming(&answer)]
+            );
+            assert_eq!(host.unanswered_deadline(), None);
+            assert!(client.poll(at + Duration::from_secs(1)).unwrap().is_empty());
+        }
+    }
 }

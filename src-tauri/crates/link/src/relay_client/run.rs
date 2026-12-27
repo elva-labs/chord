@@ -129,8 +129,7 @@ pub enum Event<H: Hosts> {
     /// The app came to the front: the broker is asked for a sign of life,
     /// and a connection that gives none is replaced.
     Check,
-    /// The window entered or left the foreground.
-    Foreground(bool),
+    Poll,
     /// The machine is on another network.
     Network,
     /// Say `here` under the next connection number without connecting
@@ -141,6 +140,12 @@ pub enum Event<H: Hosts> {
     RenewForTest,
     #[cfg(any(test, feature = "test-support"))]
     PaceForTest(usize, mpsc::Sender<()>),
+    #[cfg(any(test, feature = "test-support"))]
+    QuietForTest(Duration, mpsc::Sender<Duration>),
+    #[cfg(any(test, feature = "test-support"))]
+    SessionsForTest(mpsc::Sender<Vec<Id>>),
+    #[cfg(any(test, feature = "test-support"))]
+    PollHostForTest(Duration),
     Stop,
     /// Stop, saying so once every machine attached was told.
     Quit(mpsc::Sender<()>),
@@ -205,6 +210,7 @@ pub(super) fn start<H: Hosts>(
                 connections: HashMap::new(),
                 opening: HashMap::new(),
                 sessions: HashMap::new(),
+                quiet_interval: Duration::from_secs(15 * 60),
                 seen: SeenOpens::default(),
                 checks: Checks::new(records),
                 pace: Turns::default(),
@@ -323,9 +329,14 @@ struct Held {
     why: Arc<Mutex<String>>,
     /// A queued probe or the deadline for its answer.
     probed: Option<Probe>,
-    /// Foreground liveness accepts any verified presence or held-session
-    /// frame from the peer. Connection-renewal probes require this session.
-    life_probe: bool,
+    // A host can drop this session while the connection stays up.
+    last_data: Instant,
+}
+
+impl Held {
+    fn quiet_probe(&self, interval: Duration) -> Option<Instant> {
+        (self.probed.is_none() && self.session.repairing()).then_some(self.last_data + interval)
+    }
 }
 
 /// A probe waiting in the outbox or awaiting proof from the peer.
@@ -383,6 +394,7 @@ struct Running<H: Hosts> {
     connections: HashMap<Id, u64>,
     opening: HashMap<Id, Pending>,
     sessions: HashMap<Id, Held>,
+    quiet_interval: Duration,
     /// The session ids devices opened with while it does not host.
     seen: SeenOpens,
     /// The checks of record versions held while the device does not host.
@@ -437,6 +449,7 @@ impl<H: Hosts> Running<H> {
                     after
                 }
                 Err(Unready::SignedOut) => {
+                    self.host_close_all(CloseReason::Removed, Instant::now());
                     self.stand(Standing::SignedOut);
                     SIGNED_OUT_WAIT
                 }
@@ -645,6 +658,7 @@ impl<H: Hosts> Running<H> {
 
     /// Serves the connection that is up until it drops or the runner stops.
     fn serve(&mut self) -> Ended {
+        let mut marker = None;
         loop {
             // Busy sessions can keep the event queue nonempty past a deadline.
             if self
@@ -657,6 +671,12 @@ impl<H: Hosts> Running<H> {
             }
             let now = Instant::now();
             let deadline = self.deadline(now);
+            // A marker lets receipts already waiting run before expiry while
+            // bounding how many later events can delay the timer.
+            if now >= deadline && marker.is_none() {
+                let _ = self.events.send(Event::Poll);
+                marker = Some(now);
+            }
             let event = self
                 .receiver
                 .recv_timeout(deadline.saturating_duration_since(now));
@@ -685,20 +705,7 @@ impl<H: Hosts> Running<H> {
                                 self.pace.confirmed(since, now);
                             } else if up.check_due.take().is_some() {
                                 self.journal.record(Recorded::CheckAnswered);
-                                let ids: Vec<_> = self
-                                    .sessions
-                                    .iter()
-                                    .filter(|(_, held)| held.probed.is_none())
-                                    .map(|(id, held)| (*id, held.peer))
-                                    .collect();
-                                for (_, peer) in &ids {
-                                    self.probe(*peer, now);
-                                }
-                                for (id, _) in ids {
-                                    if let Some(held) = self.sessions.get_mut(&id) {
-                                        held.life_probe = true;
-                                    }
-                                }
+                                self.probe_all(now);
                             }
                         }
                     }
@@ -798,11 +805,16 @@ impl<H: Hosts> Running<H> {
                         self.schedule_lookup(true);
                     }
                 }
-                Ok(Event::Foreground(foreground)) => self.journal.record(if foreground {
-                    Recorded::Foreground
-                } else {
-                    Recorded::Background
-                }),
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::SessionsForTest(reply)) => {
+                    let _ = reply.send(self.sessions.keys().copied().collect());
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::PollHostForTest(offset)) => self.host_poll(Instant::now() + offset),
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::QuietForTest(interval, reply)) => {
+                    let _ = reply.send(std::mem::replace(&mut self.quiet_interval, interval));
+                }
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PaceForTest(frames, done)) => {
                     self.pace = Turns::limited(frames);
@@ -837,7 +849,9 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Open(device, reply)) => self.open(device, reply, now),
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
                 Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+                Ok(Event::Poll) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let drained = marker.take().unwrap_or(now);
+                    self.host_poll_through(now, drained);
                     if self.up.as_ref().is_some_and(|up| {
                         up.upload_progress()
                             .is_some_and(|at| now >= at + CONNECT_TIMEOUT)
@@ -885,7 +899,6 @@ impl<H: Hosts> Running<H> {
                         None => {}
                     }
                     self.poll(now);
-                    self.host_poll(now);
                 }
             }
             self.flush(Instant::now());
@@ -928,13 +941,16 @@ impl<H: Hosts> Running<H> {
             if let Some(due) = held.session.deadline() {
                 deadline = deadline.min(due);
             }
+            if let Some(due) = held.quiet_probe(self.quiet_interval) {
+                deadline = deadline.min(due);
+            }
             if let Some(Probe::Due(due)) = held.probed {
                 deadline = deadline.min(due);
             }
         }
         if !self.waiting_for_broker() {
             let waiting = self.outbox.front().map(|(_, frame)| frame.len());
-            if let Some(paced) = self.pace.due(now, waiting, self.host.waiting()) {
+            if let Some(paced) = self.pace.due(now, waiting, self.host.waiting(now)) {
                 deadline = deadline.min(paced);
             }
         }
@@ -952,21 +968,22 @@ impl<H: Hosts> Running<H> {
     fn idle(&mut self, period: Duration, backoff: &mut Backoff) -> bool {
         let until = Instant::now() + period;
         loop {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let now = Instant::now();
+            if now >= until {
                 return false;
             }
+            let due = self.host_deadline(now).unwrap_or(until);
+            if now >= due {
+                self.host_poll(now);
+                continue;
+            }
+            let left = due.min(until) - now;
             match self.receiver.recv_timeout(left) {
                 Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
                 Ok(Event::Quit(done)) => {
                     self.quitting = Some(done);
                     return true;
                 }
-                Ok(Event::Foreground(foreground)) => self.journal.record(if foreground {
-                    Recorded::Foreground
-                } else {
-                    Recorded::Background
-                }),
                 Ok(Event::Look | Event::Woke | Event::Network) => {
                     self.lookup.retry_now();
                     backoff.reset();
@@ -975,6 +992,12 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Check) => {
                     backoff.reset();
                     return false;
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::PollHostForTest(offset)) => self.host_poll(Instant::now() + offset),
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::QuietForTest(interval, reply)) => {
+                    let _ = reply.send(std::mem::replace(&mut self.quiet_interval, interval));
                 }
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PaceForTest(frames, done)) => {
@@ -1019,7 +1042,7 @@ impl<H: Hosts> Running<H> {
                     self.replaced.retain(|(of, _)| *of != seq);
                 }
                 Ok(_) => {}
-                Err(mpsc::RecvTimeoutError::Timeout) => return false,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
             }
         }
     }
@@ -1177,7 +1200,6 @@ impl<H: Hosts> Running<H> {
         {
             return;
         }
-        self.peer_lives(from);
         let before = self.connections.insert(from, connection);
         if before.is_some_and(|before| before != connection) {
             self.journal.record(Recorded::PeerReconnected);
@@ -1241,15 +1263,16 @@ impl<H: Hosts> Running<H> {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
-            if let Some(held) = self.sessions.get_mut(&id) {
-                held.life_probe = false;
-            }
-            self.send(id, PROBE, now);
-            let left = self.published + self.outbox.len() as u64;
-            if let Some(held) = self.sessions.get_mut(&id) {
-                held.probed = Some(Probe::Queued(left));
-                self.journal.record(Recorded::ProbeQueued);
-            }
+            self.probe_session(id, now);
+        }
+    }
+
+    fn probe_session(&mut self, id: Id, now: Instant) {
+        self.send(id, PROBE, now);
+        let left = self.published + self.outbox.len() as u64;
+        if let Some(held) = self.sessions.get_mut(&id) {
+            held.probed = Some(Probe::Queued(left));
+            self.journal.record(Recorded::ProbeQueued);
         }
     }
 
@@ -1371,19 +1394,20 @@ impl<H: Hosts> Running<H> {
                 lines,
                 why,
                 probed: None,
-                life_probe: false,
+                last_data: now,
             },
         );
     }
 
-    fn peer_lives(&mut self, peer: Id) {
-        for held in self
+    fn probe_all(&mut self, now: Instant) {
+        let ids: Vec<_> = self
             .sessions
-            .values_mut()
-            .filter(|held| held.peer == peer && held.life_probe)
-        {
-            held.probed = None;
-            held.life_probe = false;
+            .iter()
+            .filter(|(_, h)| h.probed.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.probe_session(id, now);
         }
     }
 
@@ -1395,7 +1419,10 @@ impl<H: Hosts> Running<H> {
             return;
         }
         let received = held.session.receive(header, body, now);
-        if received.opened && held.probed.take().is_some() {
+        if received.opened && received.fresh {
+            held.last_data = now;
+        }
+        if received.opened && received.fresh && held.probed.take().is_some() {
             self.journal.record(Recorded::ProbeAnswered);
         }
         for incoming in received.incoming {
@@ -1412,9 +1439,6 @@ impl<H: Hosts> Running<H> {
                 let requested = self.outbox.remove(i).unwrap();
                 self.outbox.push_front(requested);
             }
-        }
-        if received.opened {
-            self.peer_lives(from);
         }
         if let Some(end) = received.end {
             // Only a signed here says whether hosting is enabled. A host
@@ -1464,6 +1488,13 @@ impl<H: Hosts> Running<H> {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
+            if held
+                .quiet_probe(self.quiet_interval)
+                .is_some_and(|due| now >= due)
+            {
+                self.probe_session(id, now);
+                continue;
+            }
             if matches!(held.probed, Some(Probe::Due(due)) if now >= due) {
                 self.end(
                     id,
@@ -1474,9 +1505,17 @@ impl<H: Hosts> Running<H> {
             }
             let peer = held.peer;
             match held.session.poll(now) {
-                Ok(frames) => self
-                    .outbox
-                    .extend(frames.into_iter().map(|frame| (peer, frame))),
+                Ok(frames) => {
+                    for frame in frames {
+                        if enqueue(&mut self.outbox, peer, frame) {
+                            for session in self.sessions.values_mut() {
+                                if let Some(Probe::Queued(left)) = &mut session.probed {
+                                    *left += 1;
+                                }
+                            }
+                        }
+                    }
+                }
                 Err(end) => self.end(id, end, "the session through the relay broke off"),
             }
         }
@@ -1515,6 +1554,9 @@ impl<H: Hosts> Running<H> {
 
     /// The connection dropped: every session and every open with it.
     fn dropped(&mut self, why: &str) {
+        let now = Instant::now();
+        self.host.disconnected(now);
+        self.host_poll(now);
         self.journal.record(Recorded::Dropped);
         self.discovery = None;
         lock(&self.shared).discovering = false;
@@ -1550,11 +1592,9 @@ impl<H: Hosts> Running<H> {
     }
 
     /// Publishes what the pace lets go at `now`, the client's frames and
-    /// the hosting's each in their order and in turn with each other. The
-    /// hosting's are taken while no connection is up too, at the same
-    /// pace, so that what it sends meanwhile goes again on the next.
+    /// the hosting's in turn. Both queues wait for a live connection.
     fn flush(&mut self, now: Instant) {
-        if self.waiting_for_broker() {
+        if self.up.is_none() || self.waiting_for_broker() {
             return;
         }
         let mut uploaded = 0;
@@ -1564,7 +1604,7 @@ impl<H: Hosts> Running<H> {
                 .front()
                 .filter(|_| self.up.is_some())
                 .map(|(_, frame)| frame.len());
-            match self.pace.take(now, client, self.host.waiting()) {
+            match self.pace.take(now, client, self.host.waiting(now)) {
                 Some(Side::Client) => {
                     let (to, frame) = self.outbox.pop_front().expect("there is a front");
                     self.published += 1;
@@ -1581,7 +1621,9 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 Some(Side::Host) => {
-                    let (to, frame) = self.host.take_waiting(now).expect("one waits");
+                    let Some((to, frame)) = self.host.take_waiting(now) else {
+                        break;
+                    };
                     let _ = self.publish(now, to, frame);
                 }
                 None => break,
@@ -1598,7 +1640,7 @@ impl<H: Hosts> Running<H> {
                 up.upload_stalled = false;
                 up.connection.check();
             }
-        } else if self.outbox.is_empty() && self.host.waiting().is_none() {
+        } else if self.outbox.is_empty() && self.host.waiting(now).is_none() {
             if let Some(up) = self.up.as_mut() {
                 if let Some(check) = up.check_due.as_mut().filter(|check| !check.issued) {
                     check.hard = check.hard.max(up.connection.last_write() + CONNECT_TIMEOUT);
@@ -1870,6 +1912,7 @@ impl<H: Hosts> Running<H> {
                     .record(Recorded::Renewed(hosted + self.sessions.len()));
                 self.send_again(None, Instant::now());
                 self.say_here(number, renewing);
+                self.probe_all(Instant::now());
             }
             Err(error) => {
                 self.journal.record(Recorded::RenewalFailed);
@@ -1986,6 +2029,21 @@ pub(super) fn random() -> u32 {
     u32::from_le_bytes(bytes)
 }
 
+/// Returns whether a control passed the ordered queue, delaying queued probes.
+fn enqueue(outbox: &mut VecDeque<(Id, Vec<u8>)>, peer: Id, frame: Vec<u8>) -> bool {
+    if !control(&frame) {
+        outbox.push_back((peer, frame));
+        return false;
+    }
+    let index = outbox.iter().take_while(|(_, f)| control(f)).count();
+    outbox.insert(index, (peer, frame));
+    true
+}
+
+fn control(frame: &[u8]) -> bool {
+    FrameHeader::parse(frame)
+        .is_ok_and(|(header, _)| header.kind == FrameKind::Data && header.counter & (1 << 63) != 0)
+}
 #[cfg(test)]
 mod check_tests {
     use super::*;
