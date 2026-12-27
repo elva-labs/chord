@@ -962,6 +962,7 @@ fn a_close_ends_the_session_after_what_came_before_it() {
         p.host.receive(&header, body, p.t0),
         Received {
             opened: true,
+            fresh: true,
             retry: None,
             incoming: vec![Incoming::Line("last".into())],
             end: Some(End::Closed(CloseReason::Done)),
@@ -1184,7 +1185,7 @@ fn an_upload_advances_the_silence_clock_only_for_new_parts() {
         host.receive(&header, body, at + Duration::from_secs(4));
         assert_eq!(
             host.unanswered_deadline(),
-            Some(at + Duration::from_secs(10))
+            Some(at + Duration::from_secs(20))
         );
     }
 }

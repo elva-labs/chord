@@ -136,6 +136,10 @@ pub enum Event<H: Hosts> {
     Reannounce,
     #[cfg(any(test, feature = "test-support"))]
     PaceForTest(usize, mpsc::Sender<()>),
+    #[cfg(any(test, feature = "test-support"))]
+    QuietForTest(Duration),
+    #[cfg(any(test, feature = "test-support"))]
+    PollHostForTest(Duration),
     Stop,
     /// Stop, saying so once every machine attached was told.
     Quit(mpsc::Sender<()>),
@@ -198,6 +202,7 @@ pub(super) fn start<H: Hosts>(
                 connections: HashMap::new(),
                 opening: HashMap::new(),
                 sessions: HashMap::new(),
+                quiet_interval: Duration::from_secs(15 * 60),
                 seen: SeenOpens::default(),
                 checks: Checks::new(records),
                 pace: Turns::default(),
@@ -315,15 +320,11 @@ struct Held {
     probed: Option<Probe>,
     // A host can drop this session while the connection stays up.
     last_data: Instant,
-    /// Foreground liveness accepts any verified presence or held-session
-    /// frame from the peer. Connection-renewal probes require this session.
-    life_probe: bool,
 }
 
 impl Held {
-    fn quiet_probe(&self) -> Option<Instant> {
-        (self.probed.is_none() && self.session.repairing())
-            .then_some(self.last_data + Duration::from_secs(60))
+    fn quiet_probe(&self, interval: Duration) -> Option<Instant> {
+        (self.probed.is_none() && self.session.repairing()).then_some(self.last_data + interval)
     }
 }
 
@@ -380,6 +381,7 @@ struct Running<H: Hosts> {
     connections: HashMap<Id, u64>,
     opening: HashMap<Id, Pending>,
     sessions: HashMap<Id, Held>,
+    quiet_interval: Duration,
     /// The session ids devices opened with while it does not host.
     seen: SeenOpens,
     /// The checks of record versions held while the device does not host.
@@ -425,6 +427,7 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 Err(Unready::SignedOut) => {
+                    self.host_close_all(CloseReason::Removed, Instant::now());
                     self.stand(Standing::SignedOut);
                     SIGNED_OUT_WAIT
                 }
@@ -681,20 +684,7 @@ impl<H: Hosts> Running<H> {
                                 self.pace.confirmed(since, now);
                             } else if up.check_due.take().is_some() {
                                 self.journal.record(Recorded::CheckAnswered);
-                                let ids: Vec<_> = self
-                                    .sessions
-                                    .iter()
-                                    .filter(|(_, held)| held.probed.is_none())
-                                    .map(|(id, held)| (*id, held.peer))
-                                    .collect();
-                                for (_, peer) in &ids {
-                                    self.probe(*peer, now);
-                                }
-                                for (id, _) in ids {
-                                    if let Some(held) = self.sessions.get_mut(&id) {
-                                        held.life_probe = true;
-                                    }
-                                }
+                                self.probe_all(now);
                             }
                         }
                     }
@@ -757,11 +747,15 @@ impl<H: Hosts> Running<H> {
                         return Ended::Reconnect("the network changed");
                     }
                 }
-                Ok(Event::Foreground(foreground)) => self.journal.record(if foreground {
-                    Recorded::Foreground
-                } else {
-                    Recorded::Background
-                }),
+                Ok(Event::Foreground(true)) => {
+                    self.journal.record(Recorded::Foreground);
+                    self.probe_all(now);
+                }
+                Ok(Event::Foreground(false)) => self.journal.record(Recorded::Background),
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::PollHostForTest(offset)) => self.host_poll(Instant::now() + offset),
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::QuietForTest(interval)) => self.quiet_interval = interval,
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PaceForTest(frames, done)) => {
                     self.pace = Turns::limited(frames);
@@ -788,6 +782,7 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
                 Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.host_poll(now);
                     if self.up.as_ref().is_some_and(|up| {
                         up.upload_progress()
                             .is_some_and(|at| now >= at + CONNECT_TIMEOUT)
@@ -837,7 +832,6 @@ impl<H: Hosts> Running<H> {
                         None => {}
                     }
                     self.poll(now);
-                    self.host_poll(now);
                 }
             }
             self.flush(Instant::now());
@@ -878,7 +872,7 @@ impl<H: Hosts> Running<H> {
             if let Some(due) = held.session.deadline() {
                 deadline = deadline.min(due);
             }
-            if let Some(due) = held.quiet_probe() {
+            if let Some(due) = held.quiet_probe(self.quiet_interval) {
                 deadline = deadline.min(due);
             }
             if let Some(Probe::Due(due)) = held.probed {
@@ -924,6 +918,10 @@ impl<H: Hosts> Running<H> {
                     backoff.reset();
                     return false;
                 }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::PollHostForTest(offset)) => self.host_poll(Instant::now() + offset),
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::QuietForTest(interval)) => self.quiet_interval = interval,
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PaceForTest(frames, done)) => {
                     self.pace = Turns::limited(frames);
@@ -1125,7 +1123,6 @@ impl<H: Hosts> Running<H> {
         {
             return;
         }
-        self.peer_lives(from);
         let before = self.connections.insert(from, connection);
         if before.is_some_and(|before| before != connection) {
             self.journal.record(Recorded::PeerReconnected);
@@ -1194,9 +1191,6 @@ impl<H: Hosts> Running<H> {
     }
 
     fn probe_session(&mut self, id: Id, now: Instant) {
-        if let Some(held) = self.sessions.get_mut(&id) {
-            held.life_probe = false;
-        }
         self.send(id, PROBE, now);
         let left = self.published + self.outbox.len() as u64;
         if let Some(held) = self.sessions.get_mut(&id) {
@@ -1324,19 +1318,19 @@ impl<H: Hosts> Running<H> {
                 why,
                 probed: None,
                 last_data: now,
-                life_probe: false,
             },
         );
     }
 
-    fn peer_lives(&mut self, peer: Id) {
-        for held in self
+    fn probe_all(&mut self, now: Instant) {
+        let ids: Vec<_> = self
             .sessions
-            .values_mut()
-            .filter(|held| held.peer == peer && held.life_probe)
-        {
-            held.probed = None;
-            held.life_probe = false;
+            .iter()
+            .filter(|(_, h)| h.probed.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.probe_session(id, now);
         }
     }
 
@@ -1348,10 +1342,10 @@ impl<H: Hosts> Running<H> {
             return;
         }
         let received = held.session.receive(header, body, now);
-        if received.opened {
+        if received.opened && received.fresh {
             held.last_data = now;
         }
-        if received.opened && held.probed.take().is_some() {
+        if received.opened && received.fresh && held.probed.take().is_some() {
             self.journal.record(Recorded::ProbeAnswered);
         }
         for incoming in received.incoming {
@@ -1368,9 +1362,6 @@ impl<H: Hosts> Running<H> {
                 let requested = self.outbox.remove(i).unwrap();
                 self.outbox.push_front(requested);
             }
-        }
-        if received.opened {
-            self.peer_lives(from);
         }
         if let Some(end) = received.end {
             // Only a signed here says whether hosting is enabled. A host
@@ -1420,7 +1411,10 @@ impl<H: Hosts> Running<H> {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
-            if held.quiet_probe().is_some_and(|due| now >= due) {
+            if held
+                .quiet_probe(self.quiet_interval)
+                .is_some_and(|due| now >= due)
+            {
                 self.probe_session(id, now);
                 continue;
             }
@@ -1434,9 +1428,22 @@ impl<H: Hosts> Running<H> {
             }
             let peer = held.peer;
             match held.session.poll(now) {
-                Ok(frames) => self
-                    .outbox
-                    .extend(frames.into_iter().map(|frame| (peer, frame))),
+                Ok(frames) => {
+                    for frame in frames {
+                        if control(&frame) {
+                            // Preserve control counter order even during a long upload.
+                            let index = self.outbox.iter().take_while(|(_, f)| control(f)).count();
+                            self.outbox.insert(index, (peer, frame));
+                            for session in self.sessions.values_mut() {
+                                if let Some(Probe::Queued(left)) = &mut session.probed {
+                                    *left += 1;
+                                }
+                            }
+                        } else {
+                            self.outbox.push_back((peer, frame));
+                        }
+                    }
+                }
                 Err(end) => self.end(id, end, "the session through the relay broke off"),
             }
         }
@@ -1510,11 +1517,9 @@ impl<H: Hosts> Running<H> {
     }
 
     /// Publishes what the pace lets go at `now`, the client's frames and
-    /// the hosting's each in their order and in turn with each other. The
-    /// hosting's are taken while no connection is up too, at the same
-    /// pace, so that what it sends meanwhile goes again on the next.
+    /// the hosting's in turn. Both queues wait for a live connection.
     fn flush(&mut self, now: Instant) {
-        if self.waiting_for_broker() {
+        if self.up.is_none() || self.waiting_for_broker() {
             return;
         }
         let mut uploaded = 0;
@@ -1542,7 +1547,6 @@ impl<H: Hosts> Running<H> {
                 }
                 Some(Side::Host) => {
                     let Some((to, frame)) = self.host.take_waiting(now) else {
-                        self.host_poll(now);
                         break;
                     };
                     let _ = self.publish(now, to, frame);
@@ -1808,6 +1812,7 @@ impl<H: Hosts> Running<H> {
                     .record(Recorded::Renewed(hosted + self.sessions.len()));
                 self.send_again(None, Instant::now());
                 self.say_here(number, renewing);
+                self.probe_all(Instant::now());
             }
             Err(_) => {
                 self.journal.record(Recorded::RenewalFailed);
@@ -1921,6 +1926,10 @@ fn random() -> u32 {
     u32::from_le_bytes(bytes)
 }
 
+fn control(frame: &[u8]) -> bool {
+    FrameHeader::parse(frame)
+        .is_ok_and(|(header, _)| header.kind == FrameKind::Data && header.counter & (1 << 63) != 0)
+}
 #[cfg(test)]
 mod check_tests {
     use super::*;

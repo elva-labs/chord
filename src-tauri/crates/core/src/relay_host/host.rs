@@ -28,21 +28,34 @@ use super::{Identity, Peers};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Out {
     /// Publish a frame to one device, or to every device of the account.
-    Publish { to: Option<Id>, frame: Vec<u8> },
+    Publish {
+        to: Option<Id>,
+        frame: Vec<u8>,
+    },
     /// A session was accepted: join a client of the hub for it.
     Attach {
         peer: crate::caller::RelayDevice,
         session: Id,
     },
     /// Lines of Chord's protocol from the session's client, for the hub.
-    Lines { session: Id, lines: Vec<String> },
+    Lines {
+        session: Id,
+        lines: Vec<String>,
+    },
     /// The session ended: the hub's client for it leaves.
-    Detach { session: Id, end: End },
+    Detach {
+        session: Id,
+        end: End,
+    },
+    Silent(Id),
     /// A device said, in a `here` that verified, that it holds a head of
     /// the removal log this host does not: one beyond this host's, or one
     /// whose hash is not that of this host's statement at its `seq`. Read
     /// the log again, wanting that head.
-    ReadRemovals { from: Id, head: RemovalHead },
+    ReadRemovals {
+        from: Id,
+        head: RemovalHead,
+    },
     /// The API nudged: read the device list and the removals again.
     ReadDevices,
 }
@@ -94,6 +107,13 @@ impl Purpose {
     }
 }
 
+struct Notice {
+    peer: Id,
+    cut: crate::relay::session::Cut,
+    pending: bool,
+    next: Option<Instant>,
+}
+
 struct Held {
     purpose: Purpose,
     peer: Id,
@@ -115,6 +135,8 @@ pub struct Host {
     #[cfg(test)]
     pub(crate) unknown_here: usize,
     sessions: HashMap<Id, Held>,
+    notices: VecDeque<Notice>,
+    offline: bool,
     /// The checks of record versions it holds, which it answers itself
     /// with no version, since a host follows no kind of record.
     checks: Checks,
@@ -148,6 +170,8 @@ impl Host {
             #[cfg(test)]
             unknown_here: 0,
             sessions: HashMap::new(),
+            notices: VecDeque::new(),
+            offline: false,
             checks: Checks::new(Arc::new(NoRecords)),
             seen: SeenOpens::default(),
             pacer: Some(Pacer::default()),
@@ -214,7 +238,13 @@ impl Host {
         renewing: bool,
         now: Instant,
     ) -> Vec<Out> {
-        let mut out = self.expire_silent(now);
+        let mut out = Vec::new();
+        self.offline = false;
+        if self.connection != connection {
+            for held in self.sessions.values_mut() {
+                held.session.reconnect(now);
+            }
+        }
         if self.connection != 0 && self.connection != connection {
             self.send_again(None, now);
         }
@@ -259,6 +289,8 @@ impl Host {
             }
         }
         let allowed = |device: &Id| self.peers.allowed(device).is_ok();
+        self.notices
+            .retain(|n| !withheld && allowed(&n.peer) && n.cut.until > now);
         self.sent.keep_devices(allowed);
         self.connections.retain(|device, _| allowed(device));
         let ending: Vec<(Id, CloseReason)> = self
@@ -273,7 +305,7 @@ impl Host {
                 reason.map(|reason| (*id, reason))
             })
             .collect();
-        let mut out = self.expire_silent(now);
+        let mut out = Vec::new();
         for (id, reason) in ending {
             out.extend(self.end(id, End::Close(reason)));
         }
@@ -301,7 +333,7 @@ impl Host {
         let Ok((header, body)) = FrameHeader::parse(frame) else {
             return Vec::new();
         };
-        let mut out = self.expire_silent(now);
+        let mut out = Vec::new();
         if let Topic::All { from, .. } | Topic::Device { from, .. } = topic {
             // The broker delivers this host's own frames on `all` back to it.
             if *from == self.me.device {
@@ -329,7 +361,7 @@ impl Host {
 
     /// A line the hub sent the session's client.
     pub fn send(&mut self, session: Id, line: &str, now: Instant) -> Vec<Out> {
-        let mut out = self.expire_silent(now);
+        let mut out = Vec::new();
         let Some(held) = self.sessions.get_mut(&session) else {
             return out;
         };
@@ -353,7 +385,7 @@ impl Host {
 
     /// The session's client left the hub, or was cut off: the session ends.
     pub fn client_gone(&mut self, session: Id, now: Instant) -> Vec<Out> {
-        let mut out = self.expire_silent(now);
+        let mut out = Vec::new();
         out.extend(self.end(session, End::Close(CloseReason::Done)));
         out.extend(self.flush(now));
         out
@@ -365,8 +397,9 @@ impl Host {
     /// waits; they are few and small, and the runner counts them in its
     /// pace.
     pub fn close_all(&mut self, reason: CloseReason, now: Instant) -> Vec<Out> {
+        self.notices.clear();
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
-        let mut out = self.expire_silent(now);
+        let mut out = Vec::new();
         let waited = self.outbox.len();
         for id in ids {
             out.extend(self.end(id, End::Close(reason)));
@@ -394,7 +427,7 @@ impl Host {
             .filter(|(_, held)| held.peer == *device)
             .map(|(id, _)| *id)
             .collect();
-        let mut out = self.expire_silent(now);
+        let mut out = Vec::new();
         for id in ids {
             out.extend(self.end(id, End::Close(reason)));
         }
@@ -409,7 +442,7 @@ impl Host {
     /// client resuming later has no use for.
     pub fn announce(&mut self, line: &str, now: Instant) -> Vec<Out> {
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
-        let mut out = self.expire_silent(now);
+        let mut out = Vec::new();
         for id in ids {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
@@ -431,8 +464,10 @@ impl Host {
     /// What is due at `now`: batched records, gaps that did not fill,
     /// sessions at their day, and frames the pace held back.
     pub fn poll(&mut self, now: Instant) -> Vec<Out> {
-        let ids: Vec<Id> = self.sessions.keys().copied().collect();
+        self.notices.retain(|n| n.cut.until > now);
         let mut out = self.expire_silent(now);
+        let ids: Vec<Id> = self.sessions.keys().copied().collect();
+
         for id in ids {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
@@ -470,6 +505,7 @@ impl Host {
                     .chain(held.purpose.deadline())
                     .chain(held.session.unanswered_deadline())
             })
+            .chain(self.notices.iter().map(|n| n.cut.until))
             .chain(self.checks.deadline())
             .min();
         let paced = match (self.waiting(), &mut self.pacer) {
@@ -542,6 +578,7 @@ impl Host {
         ) else {
             return Vec::new();
         };
+        self.returned(from, now);
         let before = self.connections.insert(from, connection);
         if before.is_some_and(|before| before != connection) {
             self.send_again(Some(from), now);
@@ -580,6 +617,7 @@ impl Host {
             Ok(accepted) => accepted,
             Err(reason) => return self.refuse(from, session, reason),
         };
+        self.returned(from, now);
         self.queue(Some(from), accepted.frame);
         if accepted.check {
             self.checks.take(from, session, accepted.keys, now);
@@ -629,7 +667,26 @@ impl Host {
         self.end(old, End::Close(reason))
     }
 
+    pub fn disconnected(&mut self) {
+        self.offline = true;
+    }
+
+    // Notices bypass the replay cache. Coalesce arrivals while one waits.
+    fn returned(&mut self, peer: Id, now: Instant) {
+        for notice in &mut self.notices {
+            if notice.peer == peer
+                && notice.next.is_none_or(|at| now >= at)
+                && now < notice.cut.until
+            {
+                notice.pending = true;
+            }
+        }
+    }
+
     fn expire_silent(&mut self, now: Instant) -> Vec<Out> {
+        if self.offline {
+            return Vec::new();
+        }
         let expired: Vec<_> = self
             .sessions
             .iter()
@@ -643,13 +700,22 @@ impl Host {
         expired
             .into_iter()
             .map(|session| {
-                self.sessions.remove(&session);
+                let held = self.sessions.remove(&session).unwrap();
+                let cut = held.session.cut();
+                if now < cut.until {
+                    if self.notices.len() == 64 {
+                        self.notices.pop_front();
+                    }
+                    self.notices.push_back(Notice {
+                        peer: held.peer,
+                        cut,
+                        pending: false,
+                        next: None,
+                    });
+                }
                 self.sent.forget_session(session);
                 self.purge_session(session);
-                Out::Detach {
-                    session,
-                    end: End::Close(CloseReason::Expired),
-                }
+                Out::Silent(session)
             })
             .collect()
     }
@@ -685,6 +751,13 @@ impl Host {
             return Vec::new();
         }
         let Some(held) = self.sessions.get_mut(&header.session) else {
+            if self
+                .notices
+                .iter()
+                .any(|n| n.peer == from && now < n.cut.until && n.cut.authentic(header, body))
+            {
+                self.returned(from, now);
+            }
             return Vec::new();
         };
         if held.peer != from {
@@ -720,6 +793,14 @@ impl Host {
                 session: header.session,
                 lines,
             });
+        }
+        if received.fresh {
+            self.returned(from, now);
+            for (id, sibling) in &mut self.sessions {
+                if *id != header.session && sibling.peer == from {
+                    sibling.session.sibling_progress(now);
+                }
+            }
         }
         if let Some(end) = received.end {
             out.extend(self.end(header.session, end));
@@ -771,12 +852,29 @@ impl Host {
 
     /// The size of the frame waiting to be published next.
     pub fn waiting(&self) -> Option<usize> {
+        if self.offline {
+            return None;
+        }
+        if let Some(n) = self.notices.iter().find(|n| n.pending) {
+            return Some(n.cut.frame.len());
+        }
         Some(self.outbox[self.ready_index()?].1.len())
     }
 
     /// Takes the frame waiting to be published next, published at `now`,
     /// with the device it goes to, or `None` for every device.
     pub fn take_waiting(&mut self, now: Instant) -> Option<(Option<Id>, Vec<u8>)> {
+        if self.offline {
+            return None;
+        }
+        if let Some(n) = self.notices.iter_mut().find(|n| n.pending) {
+            n.pending = false;
+            if now >= n.cut.until {
+                return None;
+            }
+            n.next = Some(now + Duration::from_secs(30));
+            return Some((Some(n.peer), n.cut.frame.clone()));
+        }
         let index = self.ready_index()?;
         let (_, frame) = &self.outbox[index];
         if let Ok((header, _)) = FrameHeader::parse(frame) {

@@ -1182,6 +1182,7 @@ fn silent_peers_lose_output_checks_and_replays_on_both_host_paths() {
             let now = start + Duration::from_secs(1);
             let ack = client.poll(now).unwrap().pop().unwrap();
             w.host.heard(&topic, &ack, now, UNIX);
+            w.host.heard(&topic, &client_here(&w, 1), now, UNIX);
             if shared {
                 w.host = w.host.on_shared_connection();
             }
@@ -1197,36 +1198,36 @@ fn silent_peers_lose_output_checks_and_replays_on_both_host_paths() {
             }
             let mut detached = false;
             let mut published_before = 0;
-            for tick in 0..=125 {
+            for tick in 0..=225 {
                 let at = now + Duration::from_millis(tick * 100);
                 let mut out = w.host.poll(at);
                 let send = match case {
                     "watch" => tick % 10 == 0,
                     "sparse" => tick % 20 == 0,
-                    "burst" => !(20..=110).contains(&tick),
+                    "burst" => !(20..=210).contains(&tick),
                     _ => true,
                 };
                 if send {
                     out.extend(w.host.send(session, r#"{"event":"row","payload":1}"#, at));
                 }
-                if tick == 99 {
-                    out.extend(w.host.connected(2, UNIX, true, at));
+                if tick == 199 {
+                    out.extend(w.host.heard(&topic, &client_here(&w, 2), at, UNIX));
                 }
-                if shared && tick != 99 {
+                if shared && tick != 199 {
                     while let Some((to, frame)) = w.host.take_waiting(at) {
                         out.push(Out::Publish { to, frame });
                     }
                 }
                 for item in out {
                     match item {
-                        Out::Detach { session: s, .. } => {
-                            assert_eq!((s, tick), (session, 100));
+                        Out::Silent(s) => {
+                            assert_eq!((s, tick), (session, 200));
                             detached = true;
                         }
                         Out::Publish { frame, .. }
                             if FrameHeader::parse(&frame).unwrap().0.session == session =>
                         {
-                            assert!(tick < 100, "{case} at {tick}");
+                            assert!(tick < 200, "{case} at {tick}");
                             published_before += 1;
                         }
                         _ => {}
@@ -1266,16 +1267,145 @@ fn a_stalled_shared_queue_starts_the_clock_on_send_and_respects_the_budget_and_s
     let (_, frame) = w.host.take_waiting(later).unwrap();
     let (header, body) = FrameHeader::parse(&frame).unwrap();
     assert_eq!(watch.receive(&header, body, later).incoming.len(), 1);
-    let due = at + Duration::from_secs(10);
-    assert_eq!(
-        w.host.poll(due),
-        [Out::Detach {
-            session: id(7),
-            end: End::Close(CloseReason::Expired)
-        }]
-    );
+    let due = at + Duration::from_secs(20);
+    assert_eq!(w.host.poll(due), [Out::Silent(id(7))]);
     assert_eq!(w.host.session_count(), 1);
     while let Some((_, frame)) = w.host.take_waiting(due) {
         assert_eq!(FrameHeader::parse(&frame).unwrap().0.session, id(8));
+    }
+}
+
+#[test]
+fn released_phones_get_a_sealed_end_on_switch_foreground_or_input() {
+    for signal in ["here", "ping", "pty_write"] {
+        let mut w = world();
+        let topic = to_host(&w.client, &w.host_machine);
+        let mut phone = repairing(&mut w, id(7), false, true);
+        let now = w.t0 + Duration::from_secs(21);
+        assert_eq!(w.host.poll(now), [Out::Silent(id(7))]);
+        let frame = if signal == "here" {
+            client_here(&w, 2)
+        } else {
+            phone
+                .send(
+                    &outgoing(&format!(r#"{{"id":3,"method":"{signal}"}}"#)),
+                    now,
+                )
+                .unwrap()
+                .pop()
+                .unwrap()
+        };
+        let out = w.host.heard(&topic, &frame, now, UNIX);
+        assert_eq!(published(&out).len(), 1);
+        assert_eq!(
+            check_ended(&mut phone, &out, now),
+            End::Closed(CloseReason::Expired)
+        );
+        assert!(w.host.heard(&topic, &frame, now, UNIX).is_empty());
+        assert_eq!(published(&w.host.connected(3, UNIX, true, now)).len(), 1);
+        assert!(w
+            .host
+            .heard(&topic, &frame, now + Duration::from_secs(86400), UNIX)
+            .is_empty());
+    }
+}
+
+#[test]
+fn queued_receipts_and_an_offline_host_survive_a_stall() {
+    for offline in [true, false] {
+        let mut w = world();
+        let topic = to_host(&w.client, &w.host_machine);
+        w.host.connected(1, UNIX, false, w.t0);
+        let mut phone = repairing(&mut w, id(7), false, true);
+        let ack = phone
+            .poll(w.t0 + Duration::from_secs(1))
+            .unwrap()
+            .pop()
+            .unwrap();
+        let now = w.t0 + Duration::from_secs(32);
+        if offline {
+            w.host.disconnected();
+            assert!(w.host.send(id(7), r#"{"result":1}"#, now).is_empty());
+            assert!(w.host.waiting().is_none());
+            let out = w.host.connected(2, UNIX, false, now);
+            assert_eq!(deliver(&mut phone, &out, now).len(), 1);
+        } else {
+            w.host.send(id(7), r#"{"result":1}"#, now);
+        }
+        w.host.heard(&topic, &ack, now, UNIX);
+        w.host.poll(now);
+        assert_eq!(w.host.session_count(), 1);
+    }
+}
+
+#[test]
+fn phone_upload_keeps_output_and_a_sibling_watch_alive_with_bounded_grace() {
+    for (bytes, rate) in [(300_000, 10240), (3_000_000, 100_000)] {
+        let mut w = world();
+        let topic = to_host(&w.client, &w.host_machine);
+        let mut phone = repairing(&mut w, id(7), false, true);
+        let mut watch = repairing(&mut w, id(8), true, false);
+        let upload = outgoing(&format!(
+            r#"{{"method":"ping","image":"{}"}}"#,
+            "x".repeat(bytes)
+        ));
+        let frames = phone.send(&upload, w.t0).unwrap();
+        let mut next = 0;
+        for second in 1..=40 {
+            let at = w.t0 + Duration::from_secs(second);
+            if next < frames.len() && ((next + 1) * 122880).min(bytes) <= second as usize * rate {
+                w.host.heard(&topic, &frames[next], at, UNIX);
+                next += 1;
+            }
+            let out = w.host.poll(at);
+            assert!(!out.iter().any(|o| matches!(o, Out::Silent(_))));
+            for client in [&mut watch, &mut phone] {
+                let out = w
+                    .host
+                    .send(client.id(), r#"{"event":"row","payload":1}"#, at);
+                assert_eq!(deliver(client, &out, at).len(), 1);
+            }
+        }
+        assert_eq!(next, frames.len());
+        for second in [45, 55, 60] {
+            let at = w.t0 + Duration::from_secs(second);
+            let ping = phone.send(&outgoing(r#"{"method":"ping"}"#), at).unwrap();
+            w.host.heard(&topic, &ping[0], at, UNIX);
+            w.host.poll(at);
+        }
+        assert_eq!(w.host.session_count(), 1);
+    }
+}
+
+#[test]
+fn twelve_seconds_without_coverage_allows_switch_foreground_and_the_next_call() {
+    for switch in [true, false] {
+        let mut w = world();
+        let mut client = repairing(&mut w, id(7), false, true);
+        let topic = to_host(&w.client, &w.host_machine);
+        let at = w.t0 + Duration::from_secs(12);
+        for n in 1..12 {
+            w.host.send(
+                id(7),
+                r#"{"event":"row","payload":1}"#,
+                w.t0 + Duration::from_secs(n),
+            );
+        }
+        assert!(!w.host.poll(at).contains(&Out::Silent(id(7))));
+        if switch {
+            w.host.heard(&topic, &client_here(&w, 2), at, UNIX);
+        }
+        for (i, method) in ["ping", "pty_write"].into_iter().enumerate() {
+            let at = at + Duration::from_secs(i as u64);
+            let request = format!(r#"{{"id":3,"method":"{method}"}}"#);
+            let frame = client.send(&outgoing(&request), at).unwrap();
+            assert!(w
+                .host
+                .heard(&topic, &frame[0], at, UNIX)
+                .contains(&Out::Lines {
+                    session: id(7),
+                    lines: vec![request]
+                }));
+        }
     }
 }

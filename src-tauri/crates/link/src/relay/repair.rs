@@ -21,9 +21,9 @@ const CHECK: u8 = 2;
 const ACK_DELAY: Duration = Duration::from_millis(250);
 const GAP_DELAY: Duration = Duration::from_millis(50);
 const MAX_UNANSWERED_UNITS: usize = 800;
-const SILENCE: Duration = Duration::from_secs(10);
+const SILENCE: Duration = Duration::from_secs(20);
 const REPEAT: Duration = Duration::from_millis(250);
-const CHECK_AFTER: Duration = Duration::from_millis(500);
+const CHECK_AFTER: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct Repair {
@@ -34,7 +34,9 @@ pub(super) struct Repair {
     // The highest data counter published, and the ciphertext still available.
     published: u64,
     confirmed: u64,
+    replaying: bool,
     unanswered: Option<Instant>,
+    sibling_limit: Option<Instant>,
     units: usize,
     retained: VecDeque<(u64, Vec<u8>)>,
     bytes: usize,
@@ -81,16 +83,46 @@ impl Repair {
     }
 
     pub fn progress(&mut self, now: Instant) {
+        self.replaying = false;
         self.unanswered = (self.confirmed < self.published).then_some(now + SILENCE);
+        self.sibling_limit = self.unanswered.map(|_| now + Duration::from_secs(60));
         self.units = 0;
+    }
+
+    pub fn sibling(&mut self, now: Instant) {
+        if let (Some(due), Some(limit)) = (&mut self.unanswered, self.sibling_limit) {
+            *due = limit.min(now + SILENCE);
+        }
+    }
+
+    pub fn reconnect(&mut self, now: Instant) {
+        if self.unanswered.is_some() {
+            self.progress(now);
+            self.replaying = true;
+            self.check = Some(now + CHECK_AFTER);
+            self.checks = 0;
+        }
+    }
+
+    pub fn received(&self) -> u64 {
+        self.received
     }
 
     pub fn published(&mut self, counter: u64, frame: &[u8], now: Instant) {
         if !self.enabled() {
             return;
         }
+        // The last outstanding frame can wait for pacing after takeover.
+        if self.replaying && counter == self.published {
+            self.unanswered = Some(now + SILENCE);
+            self.sibling_limit = Some(now + Duration::from_secs(60));
+            self.replaying = false;
+        }
         if counter > self.published && counter < SESSION_FRAMES {
+            self.replaying = false;
             self.unanswered.get_or_insert(now + SILENCE);
+            self.sibling_limit
+                .get_or_insert(now + Duration::from_secs(60));
         }
         if self.unanswered.is_some() {
             self.units += frame.len().div_ceil(UNIT_BYTES);
@@ -139,6 +171,9 @@ impl Repair {
         }
         let number = u64::from_be_bytes(body[1..].try_into().unwrap());
         if number == 0 || number >= SESSION_FRAMES {
+            return None;
+        }
+        if body[0] != CHECK && (!matches!(body[0], ACK | REQUEST) || number > self.published) {
             return None;
         }
         self.received = counter;
@@ -297,5 +332,46 @@ mod tests {
         assert_eq!(repair.unanswered(), Some(due));
         repair.receive(CONTROL + 4, &body, at);
         assert_eq!(repair.unanswered(), None);
+    }
+
+    #[test]
+    fn a_half_second_round_trip_leaves_room_for_batched_receipts() {
+        let start = Instant::now();
+        let mut sender = Repair {
+            client: Some(true),
+            host: Some(true),
+            ..Repair::default()
+        };
+        let mut reader = Repair {
+            client: Some(true),
+            host: Some(true),
+            ..Repair::default()
+        };
+        for n in 1..=60 {
+            let at = start + Duration::from_secs(n);
+            sender.published(n, &[1], at);
+            reader.data(n, false, at + ACK_DELAY);
+            let (counter, receipt) = reader.poll(n + 1, at + 2 * ACK_DELAY).unwrap();
+            assert!(sender.poll(1, at + 3 * ACK_DELAY).is_none());
+            sender.receive(counter, &receipt, at + 3 * ACK_DELAY);
+            assert!(sender.deadline().is_none());
+        }
+    }
+
+    #[test]
+    fn only_the_first_replay_after_a_host_outage_restarts_the_window() {
+        let start = Instant::now();
+        let mut r = Repair {
+            client: Some(true),
+            host: Some(true),
+            ..Repair::default()
+        };
+        r.published(1, &[1], start);
+        let back = start + Duration::from_secs(40);
+        r.reconnect(back);
+        let sent = back + Duration::from_secs(2);
+        r.published(1, &[1], sent);
+        r.published(1, &[1], sent + Duration::from_secs(5));
+        assert_eq!(r.unanswered(), Some(sent + SILENCE));
     }
 }

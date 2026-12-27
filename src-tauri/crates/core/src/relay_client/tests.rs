@@ -1927,18 +1927,18 @@ mod through_the_broker {
         emit(1);
         until("last line before the cut", || lines() == [1]);
         world._broker.deafen(world.there.id);
+        let before = world.hosting.published().len();
         emit(2);
+        until("host publishes into the gap", || {
+            world.hosting.published().len() > before
+        });
+        world.hosting.poll_host_for_test(Duration::from_secs(21));
         until("the host detaches the silent reader", || {
             world.served.hub.attached() == 0
         });
         emit(3);
-        // No new presence or connection to trigger a probe.
-        let start = Instant::now();
-        while connection.is_alive() {
-            assert!(start.elapsed() < PATIENCE * 4, "quiet probe never expired");
-            std::thread::park_timeout(Duration::from_millis(10));
-        }
         world.opening.network_changed();
+        until("renewal ends the cut session", || !connection.is_alive());
         connection.reopen_carried(world.opening.open(world.here.id).unwrap());
         let hello = connection.hello(json!({"client":"desk-there","label":"there",
             "protocol":[RANGE.oldest,RANGE.newest],"daemon":true,"conducts":true,"can":["frameRepair"]}), PATIENCE).unwrap();
@@ -1949,6 +1949,38 @@ mod through_the_broker {
         assert_eq!(lines(), [1, 2, 3, 4]);
     }
 
+    #[test]
+    fn foreground_and_quiet_probes_find_a_cut_without_a_socket_change() {
+        use crate::events::Sink;
+        for foreground in [true, false] {
+            let world = desktops();
+            world.host();
+            let (connection, _) = world.open();
+            let pause = world._broker.pause_upload(world.there.id);
+            pause.wait();
+            let before = world.hosting.published().len();
+            world
+                .sink
+                .emit("integrated_event", json!({"id":"s0","delta":1}));
+            until("output during suspension", || {
+                world.hosting.published().len() > before
+            });
+            world.hosting.poll_host_for_test(Duration::from_secs(21));
+            until("host cut", || world.served.hub.attached() == 0);
+            drop(pause);
+            if foreground {
+                world.opening.foreground(true);
+                world.opening.look();
+            } else {
+                world.opening.quiet_for_test(Duration::from_millis(100));
+            }
+            until("missing session is detected", || !connection.is_alive());
+            let journal = world._scratch.path().join("here/remote/relay-events.log");
+            until("distinct cut reason", || {
+                std::fs::read_to_string(&journal).is_ok_and(|s| s.contains("peer-silent"))
+            });
+        }
+    }
     #[test]
     fn reopening_without_a_close_leaves_one_relay_client() {
         let world = desktops();

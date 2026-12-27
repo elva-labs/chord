@@ -60,6 +60,7 @@ pub enum End {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Received {
     pub opened: bool,
+    pub fresh: bool,
     /// A sealed frame the peer requested again.
     pub retry: Option<Vec<u8>>,
     pub incoming: Vec<Incoming>,
@@ -203,7 +204,9 @@ impl Session {
         };
         if header.counter & CONTROL != 0 {
             if header.kind == FrameKind::Data {
+                let before = self.repair.received();
                 received.retry = self.repair.receive(header.counter, &plaintext, now);
+                received.fresh = self.repair.received() > before;
             }
             // Controls never count as a reply to a peer liveness probe.
             return received;
@@ -222,6 +225,7 @@ impl Session {
         // An upload can occupy the reverse queue ahead of its ACKs.
         // Only newly delivered counters prove progress.
         if !due.is_empty() {
+            received.fresh = true;
             self.repair.progress(now);
         }
         for (kind, plaintext) in due {
@@ -253,6 +257,22 @@ impl Session {
             }
         }
         received
+    }
+
+    pub fn sibling_progress(&mut self, now: Instant) {
+        self.repair.sibling(now);
+    }
+
+    pub fn reconnect(&mut self, now: Instant) {
+        self.repair.reconnect(now);
+    }
+
+    pub fn cut(mut self) -> Cut {
+        Cut {
+            frame: self.close(CloseReason::Expired),
+            until: self.started + SESSION_LIFETIME,
+            keys: self.keys,
+        }
     }
 
     /// Host publication limit while ordered data is unconfirmed.
@@ -414,5 +434,22 @@ impl SeenOpens {
                 true
             }
         }
+    }
+}
+
+/// Only the sealed end and the keys to authenticate a returning peer survive.
+pub struct Cut {
+    pub frame: Vec<u8>,
+    pub until: Instant,
+    keys: SessionKeys,
+}
+
+impl Cut {
+    pub fn id(&self) -> Id {
+        self.keys.ends().session
+    }
+
+    pub fn authentic(&self, header: &FrameHeader, body: &[u8]) -> bool {
+        header.session == self.id() && self.keys.open(header, body).is_ok()
     }
 }

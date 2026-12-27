@@ -422,10 +422,10 @@ a complete list or when replay is unavailable, the phone requests the
 A foreground check has a 30-second limit. Each socket write while a
 publish is pending restarts that limit until the check is issued. After
 the check is sent, only socket reads extend its three-second response
-window, within the remaining limit. The broker's reply starts ten-second peer probes. Any
-valid session frame or verified presence from a peer counts as life.
-A peer on a new connection still has to demonstrate possession of its
-retained sessions.
+window, within the remaining limit. The phone probes retained sessions
+on return to the foreground, after the broker check and on renewal.
+Each probe needs fresh ordered data on its own session within ten seconds
+of leaving the queue. Presence and replies on other sessions do not count.
 
 A metered flag change under one network handle checks the broker without
 renewing. A new handle, or online after offline, renews once. Repeated
@@ -471,9 +471,14 @@ connection releases a paused producer without waiting for the consumer.
 
 Devices that both advertise [frame repair](../remote.md#frame-repair)
 can fill a gap or recover a missing last frame without starting over.
-When the phone stops answering for ten seconds with output outstanding,
-a host using this limit drops the reader. The phone reconnects and
-catches up from the last event it received.
+With output outstanding a connected host can drop the reader after
+20 seconds of silence. Upload progress can extend this limit as described
+under frame repair. On return even older phones can receive a sealed
+close while the host still remembers the session. A missing frame can
+delay that close until the gap times out. The phone then retries with
+replay or a new list. If the close is lost or forgotten, current phones
+also probe after 15 minutes of quiet. Older phones can remain stale until
+a disconnect or session expiry.
 The phone keeps [large uploads](../remote.md#when-the-connection-goes-away)
 available across a broker takeover, including a change during an image send.
 Older devices rely on renewal to resend recent frames. A large record and

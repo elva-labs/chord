@@ -244,6 +244,12 @@ impl Hosts for Desktop {
                 }
                 Hosted::Done
             }
+            Out::Silent(session) => {
+                if let Some(hosting) = &mut self.hosting {
+                    hosting.link.detach(session);
+                }
+                Hosted::Ended(chord_link::relay::journal::Event::SessionSilent)
+            }
             Out::Detach { session, end } => {
                 if let Some(hosting) = &mut self.hosting {
                     hosting.link.detach(session);

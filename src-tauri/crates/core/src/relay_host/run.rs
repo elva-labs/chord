@@ -266,6 +266,10 @@ impl Running {
                     }
                 }
                 Err(Unready::SignedOut) => {
+                    if let Some(host) = &mut self.host {
+                        let out = host.close_all(CloseReason::Removed, Instant::now());
+                        self.apply(out);
+                    }
                     self.runner.status.set("signed_out", None);
                     SIGNED_OUT_WAIT
                 }
@@ -278,6 +282,9 @@ impl Running {
                     backoff.wait(random())
                 }
             };
+            if let Some(host) = &mut self.host {
+                host.disconnected();
+            }
             if self.idle(wait) {
                 self.quit();
                 return;
@@ -349,11 +356,9 @@ impl Running {
         self.config = Some(config.clone());
         self.runner.status.set("connecting", None);
 
-        if self
-            .host
-            .as_ref()
-            .is_some_and(|host| host.identity().device != me.device)
-        {
+        if self.host.as_ref().is_some_and(|host| {
+            host.identity().device != me.device || host.identity().account != me.account
+        }) {
             // Signed in again as another device: nothing of the old one goes on.
             if let Some(mut old) = self.host.take() {
                 let out = old.close_all(CloseReason::Removed, Instant::now());
@@ -530,14 +535,14 @@ impl Running {
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let out = self.host_mut().poll(now);
+                    self.apply(out);
                     if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
                         self.renew();
                     }
                     if now >= self.peers_read + PEERS_EVERY {
                         self.reread(None);
                     }
-                    let out = self.host_mut().poll(now);
-                    self.apply(out);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
             }
@@ -845,6 +850,11 @@ impl Running {
                         Some(Asked::Update(id)) => self.update(session, id),
                         None => {}
                     }
+                }
+                Out::Silent(session) => {
+                    self.record(chord_link::relay::journal::Event::SessionSilent);
+                    self.link.detach(session);
+                    attached_changed = true;
                 }
                 Out::Detach { session, end } => {
                     self.record(chord_link::relay::journal::Event::ended(end));

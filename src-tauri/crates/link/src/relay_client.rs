@@ -222,6 +222,16 @@ impl<H: Hosts> RelayClient<H> {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn poll_host_for_test(&self, offset: Duration) {
+        self.tell(Event::PollHostForTest(offset));
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn quiet_for_test(&self, interval: Duration) {
+        self.tell(Event::QuietForTest(interval));
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pace_for_test(&self, frames: usize) {
         let (done, wait) = mpsc::channel();
         self.tell(Event::PaceForTest(frames, done));

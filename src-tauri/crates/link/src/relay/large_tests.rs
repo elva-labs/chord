@@ -466,7 +466,7 @@ fn a_missing_tail_is_requested_only_with_a_fresh_authenticated_control() {
     for frame in front {
         assert!(deliver(&mut client, frame, now).incoming.is_empty());
     }
-    let at = now + Duration::from_millis(500);
+    let at = now + Duration::from_secs(1);
     let check = host.poll(at).unwrap().pop().unwrap();
     deliver(&mut client, &check, at);
     let at = at + Duration::from_millis(50);
