@@ -4,7 +4,7 @@ const kept = new Map<string, SessionLogin>();
 let requests = 0;
 
 /** Login commands shared by the unit cores that do not model a filesystem. */
-export function withLoginCore<T extends object>(given: T): T & Pick<Core, "sessionLogin" | "sessionLoginsCapture" | "sessionStoreGet" | "cloneHome" | "cloneAvailable" | "cloneKnown" | "cloneParse" | "cloneCheck" | "cloneTrust" | "cloneTarget" | "cloneStart" | "cloneJobs" | "cloneCancel" | "clonePublicKey" | "cloneMakeKey" | "onCloneProgress" | "machineLists" | "onMachineListsChanged"> {
+export function withLoginCore<T extends object>(given: T): T & Pick<Core, "sessionLogin" | "sessionLoginsCapture" | "sessionStoreGet" | "cloneHome" | "cloneAvailable" | "cloneKnown" | "cloneParse" | "cloneCheck" | "cloneTrust" | "cloneTarget" | "cloneStart" | "cloneJobs" | "cloneCancel" | "clonePublicKey" | "cloneMakeKey" | "onCloneProgress" | "machineLists" | "onMachineListsChanged" | "onPhoneProject"> {
   return {
     machineLists: async () => ({ seq: 0, known: true, machines: [] }),
     onMachineListsChanged: async () => () => {},
@@ -31,6 +31,7 @@ export function withLoginCore<T extends object>(given: T): T & Pick<Core, "sessi
       return kept.get(key)!;
     },
     async sessionLoginsCapture() {},
+    async onPhoneProject() { return () => {}; },
     ...given,
     async sessionStoreGet(project: string) {
       const answer = await (given as Partial<Core>).sessionStoreGet?.(project);

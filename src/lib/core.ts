@@ -945,6 +945,11 @@ const tauriCore: Core = {
   },
   remoteRunning: (host) => invoke<RunningEntry[]>("remote_running", { host }),
   remoteClient: () => invoke<By>("remote_client"),
+  async onPhoneProject(handler) {
+    const off = await listen<string>("phone_project_opened", (event) => handler(event.payload));
+    for (const path of await invoke<string[]>("phone_opened_projects").catch(() => [])) handler(path);
+    return off;
+  },
   async onStarted(handler) {
     return listen<RunningEntry>("started", (event) => handler(event.payload));
   },
@@ -1846,6 +1851,9 @@ const detachedCore: Core = {
   },
   async remoteClient() {
     return { client: "", label: "" };
+  },
+  async onPhoneProject() {
+    return () => {};
   },
   async onStarted() {
     return () => {};

@@ -399,6 +399,7 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
         onPtyTruncated: async () => () => {},
         remoteRunning: async () => [],
         remoteClient: async () => ({ client: "", label: "" }),
+        onPhoneProject: async () => () => {},
         onStarted: async () => () => {},
         onClients: async () => () => {},
         onPtySized: async () => () => {},

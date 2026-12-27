@@ -9,7 +9,7 @@
  *
  * A session or terminal another computer started on the machine shows
  * here as an ordinary row, unread until opened, under its project where
- * this window has that project open. Nothing opens a project by itself.
+ * this window has that project open. Projects made by a phone open in the background.
  * The row is kept on record like the window's own, so the next start
  * takes it up again. A run another computer started again, as a setting
  * that needs a restart does, is followed by the row that holds its token.
@@ -19,10 +19,11 @@ import { SvelteSet } from "svelte/reactivity";
 import { core, type About, type By, type ClientsNews, type RunningEntry } from "$lib/core";
 import { clients, heardSized, here, resetSizes } from "$lib/computers.svelte";
 import { followElsewhere, handleOf, reattach } from "$lib/integrated.svelte";
+import { touch } from "$lib/projects.svelte";
 import { hostOf } from "$lib/remote.svelte";
 import { reopened, sessions, takeUpTerminal, takingUpPty } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
-import { isOpen, workspace } from "$lib/workspace.svelte";
+import { isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
 export { clients, elsewhere, othersNamed, othersOn, sizedElsewhere } from "$lib/computers.svelte";
 
@@ -168,6 +169,11 @@ export async function followClients(
     void arrived.then(settled, settled);
   }
   const offs = await Promise.all([
+    core().onPhoneProject(async (path) => {
+      if (isOpen(path)) return;
+      const opened = await openProject(path, "background");
+      if (opened !== null) touch(opened);
+    }),
     core().onClients(heardClients),
     core().onPtySized(heardSized),
     core().onStarted((entry) => {
