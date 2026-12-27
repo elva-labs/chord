@@ -450,18 +450,32 @@ one on a drive or volume that is not mounted, and one on a remote host that
 cannot be reached or whose Chord is too old to say. A viewer showing a file
 that has gone stays open and says "This file is gone" under its name.
 
-An HTML page is drawn in a frame inside a frame, both sandboxed: its own
-scripts run, but it has no origin, no storage, no forms, no popups and no
-way to navigate its frame or anything above it, and a content security
-policy lets no request from it reach the network, whether a script's, an
-image's, a stylesheet's, a font's or a link's. Two ways out are beyond any
-such policy and stay open to its scripts: a hint to look up or connect to
-a host ahead of time, and the search a WebRTC connection makes for a
-route. Through them a script can tell a host only what it can read
-itself: the page's own text, how the files it loads draw it, and the
-script files it runs after the user chose Load anyhow (described below),
-never the bytes of the images, stylesheets, fonts, audio or video beside
-it.
+An HTML page runs its scripts inside two sandboxed frames. It has no
+origin, storage, forms or popups and cannot navigate its frame or anything
+above it. A content security policy blocks network requests for scripts,
+images, stylesheets and fonts, as well as requests made by scripts.
+
+Chord removes WebRTC connection constructors when a subframe document
+starts, including in frames the page creates. Some webviews skip the
+initial empty document. Where the browser enforces Trusted Types, Chord
+blocks JavaScript URLs from running there. On engines that skip both
+protections, that document may still have access to WebRTC.
+
+On macOS and Linux, Chord waits for WebKit to install a rule blocking
+HTTP and HTTPS in child frames before serving the page. Chord tries
+twice, allowing ten seconds each time. If both attempts fail, Chord
+shows an error and keeps frames disabled until restart.
+
+The rule covers preconnect hints on WebKit versions that check them against content
+rules. On Windows, WebView2 can still open a connection when a page
+asks it to preconnect. Its request filter handles HTTP requests, and
+a speculative connection can open without sending one.
+
+Chord asks the browser to skip DNS prefetching. A browser can ignore
+that request. A script can put information it can read into a host name,
+including the page's text, how its files draw and the scripts it runs
+after the user chooses Load anyhow. It cannot read the bytes of nearby
+images, stylesheets, fonts, audio or video.
 
 A script can keep the window busy. The desktop offers to
 [stop the page and reload the window](reference/sessions.md#when-a-page-stops-answering)

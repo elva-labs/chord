@@ -153,6 +153,7 @@ export interface FakeIntegrated {
   /** Sessions started while this holds say they are ready only when the
       test says so, through `ready`. */
   holdReady: boolean;
+  keepsBriefings: boolean;
   /** A compaction asked for is refused with this, while it is set. */
   compactRefusal: string | null;
   /** The computer the machine names behind what is done while this is
@@ -1144,6 +1145,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     everyStart: new Set(),
     handed: [],
     holdReady: false,
+    keepsBriefings: false,
     compactRefusal: null,
     by: null,
     serverSignInPage: "https://linear.app/oauth/authorize?client_id=8f2c",
@@ -1164,6 +1166,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       const started = open(startOptions, host);
       fake.calls.push({ method: "start", options: startOptions, id: started.id });
       announce(started.id);
+      if (fake.keepsBriefings && startOptions.briefing) started.briefing = { ...startOptions.briefing };
       return started;
     },
 
@@ -1205,6 +1208,11 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         ...(answering.length ? { answering } : {}),
         ...(userRequest === undefined ? {} : { userRequest }),
       });
+      const briefing = session.started.briefing;
+      if (fake.keepsBriefings && briefing && !briefing.message && !text.startsWith("/")) {
+        briefing.message = message;
+        text = briefing.briefing + "\n\n" + text;
+      }
       const queued = session.turn || session.pending.length > 0;
       session.pending.push(message);
       if (options.holding) {
@@ -1552,6 +1560,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         resumedAt: session.resumedAt,
         tasks: [...session.starts.values()],
         commands: [...session.ran.values()].map((ran) => ({ ...ran })),
+        ...(fake.keepsBriefings ? { briefing: session.started.briefing } : {}),
         ...compactionOf(session.started),
         ...(options.unmarked ? {} : { seq: session.seq }),
       };

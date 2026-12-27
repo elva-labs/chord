@@ -87,8 +87,25 @@ impl By {
 }
 
 thread_local! {
+    static CONNECTION: std::cell::Cell<Option<crate::hub::ClientId>> = const { std::cell::Cell::new(None) };
     static CALLER: RefCell<Option<By>> = const { RefCell::new(None) };
     static DEVICE: RefCell<Option<RelayDevice>> = const { RefCell::new(None) };
+}
+
+/// The socket that made the request, even when two hellos give the same id.
+pub(crate) fn connection() -> Option<crate::hub::ClientId> {
+    CONNECTION.get()
+}
+
+pub(crate) fn connected<R>(id: crate::hub::ClientId, call: impl FnOnce() -> R) -> R {
+    struct Restore(Option<crate::hub::ClientId>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CONNECTION.set(self.0);
+        }
+    }
+    let _restore = Restore(CONNECTION.replace(Some(id)));
+    call()
 }
 
 /// Runs `call` with `by` as the caller on this thread, and puts back the

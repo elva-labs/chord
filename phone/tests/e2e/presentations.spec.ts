@@ -881,6 +881,12 @@ test("HTML keeps its controls and reading position while files are rechecked", a
 
 test("touch drags an HTML page with the viewer and reveals a still preview", async ({page,browserName}) => {
   test.skip(browserName !== "chromium");
+  // What the page and each frame hear of a finger, for a tap that makes no click.
+  await page.addInitScript(() => {
+    const heard: string[] = (window as Window & {heard?: string[]}).heard = [];
+    for (const type of ["pointerdown","pointercancel","touchstart","touchend","touchcancel","click"])
+      addEventListener(type, e => heard.push(`${type} ${(e.target as Element).nodeName} ${Math.round(e.timeStamp)}`), true);
+  });
   await open(page);
   const pages = {...rows[4], files:[rows[4].files[0], {...rows[4].files[0],index:1,name:"other.html"}]};
   await setConversation(page,"ferry",{snapshot:null,history:null,media:[pages,...rows.slice(0,4)],
@@ -929,6 +935,7 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
     child.addEventListener("click",() => document.body.dataset.clicks = String(Number(document.body.dataset.clicks ?? 0)+1));
   },html);
   const body = frame.locator("body");
+  const heard = () => (window as Window & {heard?: string[]}).heard?.slice(-12).join(", ");
   await cover('<input type="range">');
   await touch("touchStart",300);
   await touch("touchMove",100);
@@ -939,7 +946,9 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
     await body.evaluate(el => delete el.dataset.clicks);
     await touch("touchStart",300);
     await touch("touchEnd");
-    await expect(body).toHaveAttribute("data-clicks","1");
+    await expect(body).toHaveAttribute("data-clicks","1").catch(async cause => {
+      throw new Error(`No click for ${html}. Frame heard: ${await body.evaluate(heard)}. Page heard: ${await page.evaluate(heard)}.`, {cause});
+    });
     // Too short to change files, and still no press.
     await touch("touchStart",300);
     await touch("touchMove",280);

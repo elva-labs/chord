@@ -1,3 +1,4 @@
+import { GOING_ON_HEAD, GOING_ON_END } from "$lib/instructions";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CANT_TELL, MAY_ARRIVE, Outbox, clearOutboxes, outboxOf, type TakenStates } from "../../src/outbox.svelte";
 import { lock } from "../../src/gate.svelte";
@@ -134,10 +135,10 @@ test("a computer that keeps nothing is read by its history as before", async () 
   expect(b.unsent.map((message) => message.state)).toEqual(["dropped"]);
 });
 
-test("words the harness renumbered are found behind the note on a late message", async () => {
+test.each(["", `${GOING_ON_HEAD}\nNotes\n${GOING_ON_END}\n\n`])("renumbered words behind a late note and optional briefing (%#)", async (briefing) => {
   const { fake, sent } = await computer(null);
   const note = "From Chord, not the user: the user wrote the message below on their phone at 07:48 (2025-12-23T07:48+01:00), 9 minutes before it reached you. Read it as said at that time. If what it asks is already done, answered or changed by something later, say so briefly and do not do it again. If you can't tell, ask before you do anything that is hard to undo.";
-  fake.answerCall("integrated_history", () => ({ cut: false, items: [{ at: 1, event: { type: "message", message: "item-1", text: `${note}\n\nOpen a PR`, images: [], state: "sent", error: null } }] }));
+  fake.answerCall("integrated_history", () => ({ cut: false, items: [{ at: 1, event: { type: "message", message: "item-1", text: `${note}\n\n${briefing}Open a PR`, images: [], state: "sent", error: null } }] }));
   const b = box();
   b.restore(fake.phone, kept("waiting") as never);
   await vi.advanceTimersByTimeAsync(3000);
