@@ -151,7 +151,15 @@ pub fn shape(
             let mut params = if method == "phone_presentations" {
                 taken(&["history"])
             } else {
-                taken(&["id", "index", "path", "offset", "knownDigest", "preview"])
+                taken(&[
+                    "id",
+                    "index",
+                    "path",
+                    "offset",
+                    "knownDigest",
+                    "preview",
+                    "smallParts",
+                ])
             };
             params.insert("token".into(), json!(row.token));
             Ok(Value::Object(params))

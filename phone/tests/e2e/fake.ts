@@ -25,6 +25,7 @@ export interface FakeConversation {
   mediaError?: boolean;
   holdResource?: string;
   holdPreview?: boolean;
+  holdFull?: boolean;
   /** Why the history could not be read, where it could not. */
   historyError?: string;
   /** The machine never answers a send, so the message stays sending. */
@@ -286,6 +287,9 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if (followed.mediaError) throw Error();
           return params.history ? followed.journal ?? followed.history?.presentations : followed.media ?? [];
         case "phone_presented_file": {
+          if (followed.holdFull && !params.preview) {
+            await new Promise<void>(resolve => window.addEventListener("release-full", () => resolve(), { once: true }));
+          }
           if (followed.holdPreview && params.preview) {
             await new Promise<void>(resolve => window.addEventListener("release-preview", () => resolve(), { once: true }));
           }

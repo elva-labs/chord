@@ -138,6 +138,8 @@ for (const width of folder ? [320,412] : [320]) for (const look of folder ? ["mo
       await expect(items.nth(2).getByTestId("presented-diagram")).toBeVisible();
       await shot("media");
       await items.nth(1).click();
+      await expect(viewer).toHaveAccessibleName("Where the times come from");
+      await expect(viewer).toHaveAccessibleDescription("times.md");
       await expect(viewer.getByTestId("presented-diagram")).toBeVisible();
       expect((await viewer.getByTestId("presented-diagram").boundingBox())!.height).toBeLessThan(260);
       await shot("document");
@@ -843,10 +845,141 @@ test("local headings scroll and email links use the system opener",async ({page}
   await expect(article.locator("h1")).toBeInViewport();
 });
 
+for (const caption of [null, "Harbour"]) test(`the viewer identifies each file during pending reads with ${caption ?? "no caption"}`, async ({ page }) => {
+  await open(page);
+  const files = ["vista.png", "quay.png", "third.png"].map((name, index) => ({
+    ...rows[0].files[0], index, name, size: 4_000_000,
+  }));
+  const three = { ...rows[0], caption, id: "three", files };
+  const presented = Object.fromEntries(files.map(({ index }) => [
+    "three/" + index, copy(drawing(false).replace('height="500"', 'height="' + (400 + index) + '"')),
+  ]));
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented,
+    media: [three, ...rows.slice(1)], holdFull: true });
+  await media(page);
+  await page.getByTestId("media-row").first().click();
+  const viewer = page.getByTestId("presentation-viewer");
+  for (const { index, name } of files) {
+    if (index) await viewer.getByTestId("choose-file").nth(index).click();
+    await expect(viewer.locator("header b")).toHaveText(caption ?? name);
+    await expect(viewer).toHaveAccessibleName(caption ?? name);
+    if (caption) await expect(viewer).toHaveAccessibleDescription(name);
+    await expect(viewer.locator('header [aria-live="polite"]')).toContainText(name);
+    await expect.poll(async () => (await heard(page)).calls.some(c =>
+      c.params.id === "three" && c.params.index === index && !c.params.preview)).toBe(true);
+    await expect(viewer.locator("img")).toBeVisible();
+    await expect.poll(() => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(400 + index);
+  }
+  await page.evaluate(() => window.dispatchEvent(new Event("release-full")));
+  await expect(viewer.getByText("3 of 3")).toBeVisible();
+});
+
+test("a stalled check keeps the complete saved image", async ({ page }) => {
+  await page.clock.install();
+  await open(page);
+  const card = page.getByTestId("presentation-card");
+  await expect(card.locator("img")).toHaveCount(2);
+  const presented = { "two/0": copy(drawing(false).replace('height="500"', 'height="640"')) };
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented });
+  await card.click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const height = () => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalHeight);
+  await expect.poll(height).toBe(640);
+  await viewer.getByTestId("media-close").click();
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented, holdFull: true });
+  await card.click();
+  await expect.poll(async () => (await heard(page)).calls.some(c => c.params.knownDigest)).toBe(true);
+  await expect.poll(height).toBe(640);
+  await page.clock.fastForward(16000);
+  await expect(viewer.getByText("Couldn’t check the saved copy.")).toBeVisible();
+  await expect(viewer.locator("img")).toBeVisible();
+  expect(await height()).toBe(640);
+});
+
+for (const theme of ["light", "dark"]) test(`preview status stays over the image in ${theme}`, async ({ page }) => {
+  await open(page, "modern", theme);
+  const card = page.getByTestId("presentation-card");
+  await expect(card.locator("img")).toHaveCount(2);
+  const presented = { "two/0": copy(drawing(true)) };
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented, holdFull: true });
+  await card.click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const image = viewer.locator("img");
+  const status = viewer.getByRole("status").filter({ hasText: "Loading…" });
+  await expect(status).toBeVisible();
+  await expect(image).toBeVisible();
+  await expect.poll(async () => (await heard(page)).calls.some(c =>
+    c.method === "phone_presented_file" && !c.params.preview)).toBe(true);
+  await image.evaluate((img: HTMLImageElement) => img.decode());
+  const before = (await image.boundingBox())!;
+  const label = (await status.boundingBox())!;
+  expect(label.y).toBeGreaterThanOrEqual(before.y);
+  expect(label.y + label.height).toBeLessThan(before.y + before.height);
+  if (process.env.CHORD_PREVIEW_SHOTS) {
+    await page.screenshot({ scale: "css", path: process.env.CHORD_PREVIEW_SHOTS + "/" + theme + ".png" });
+  }
+  const preview = await image.getAttribute("src");
+  await page.evaluate(() => {
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = async function () {
+      if (!this.isConnected) {
+        document.body.dataset.decoding = "yes";
+        await new Promise(resolve => window.addEventListener("release-decode", resolve, { once: true }));
+      }
+      return decode.call(this);
+    };
+    window.dispatchEvent(new Event("release-full"));
+  });
+  await expect(page.locator("body")).toHaveAttribute("data-decoding", "yes");
+  await expect(status).toBeVisible();
+  expect(await image.getAttribute("src")).toBe(preview);
+  await page.evaluate(() => window.dispatchEvent(new Event("release-decode")));
+  await expect(status).toHaveCount(0);
+  await expect(image).toHaveAttribute("src", "data:image/svg+xml;base64," + presented["two/0"].data);
+  expect(await image.boundingBox()).toEqual(before);
+});
+
+test("going offline with only a preview shows the asleep notice", async ({ page }) => {
+  await open(page);
+  const card = page.getByTestId("presentation-card");
+  await expect(card.locator("img")).toHaveCount(2);
+  await setConversation(page, "ferry", { snapshot: null, history: null, holdFull: true });
+  await card.click();
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer.locator("img")).toBeVisible();
+  await expect(viewer.getByText("Loading…")).toBeVisible();
+  await setSessions(page, list(false));
+  await expect(viewer.getByText("Studio is asleep")).toBeVisible();
+  await expect(viewer.locator("img")).toHaveCount(0);
+});
+
+test("the viewer shows stills during stalled reads, allows navigation and retries", async ({page}) => {
+  await page.clock.install();
+  await open(page);
+  await expect(page.getByTestId("presentation-card").locator("img")).toHaveCount(2);
+  const presented = { "two/0": copy(drawing(false)), "two/1": copy(drawing(true).replace('height="500"', 'height="640"')) };
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented, holdFull: true });
+  await page.getByTestId("presentation-card").click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const full = async () => (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && !c.params.preview);
+  await expect.poll(full).toHaveLength(1);
+  await expect(viewer.locator("img")).toBeVisible();
+  await viewer.getByTestId("choose-file").last().click();
+  await expect.poll(full).toHaveLength(2);
+  const height = () => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalHeight);
+  await expect.poll(height).toBe(500);
+  await page.clock.fastForward(16000);
+  await expect(viewer.getByRole("alert")).toContainText("Couldn’t open this file.");
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented });
+  await viewer.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(height).toBe(640);
+  expect((await full()).at(-1)?.params.smallParts).toBe(true);
+});
+
 test("opening a row pauses pending previews and takes the next read", async ({page}) => {
   await open(page);
   await expect(page.getByTestId("presentation-card").locator("img")).toHaveCount(2);
-  const pictures = rows.map((row,i) => ({...row,id:"large"+i,files:[{...rows[0].files[0],size:2_000_000}]}));
+  const pictures = rows.map((row,i) => ({...row,id:"large"+i,files:[{...rows[0].files[0],name:"large.png",size:2_000_000}]}));
   await setConversation(page,"ferry",{snapshot:null,history:null,media:pictures,holdPreview:true,
     presented:Object.fromEntries(pictures.map(row=>[row.id+"/0",copy(drawing(true))]))});
   await media(page);
@@ -854,13 +987,16 @@ test("opening a row pauses pending previews and takes the next read", async ({pa
   await expect.poll(async () => (await reads()).length).toBe(1);
   await page.getByTestId("media-row").nth(2).click();
   await expect(page.getByTestId("presentation-viewer")).toBeVisible();
+  await expect.poll(async () => (await reads()).length).toBe(2);
   await page.evaluate(()=>window.dispatchEvent(new Event("release-preview")));
   await expect(page.getByTestId("presentation-viewer").locator("img")).toBeVisible();
+  await expect.poll(async () => (await reads()).length).toBe(3);
   const calls = await reads();
-  expect(calls).toHaveLength(2);
   expect(calls[0].params.preview).toBe(true);
   expect(calls[1].params.id).toBe("large2");
-  expect(calls[1].params.preview).toBeUndefined();
+  expect(calls[1].params.preview).toBe(true);
+  expect(calls[2].params.id).toBe("large2");
+  expect(calls[2].params.preview).toBeUndefined();
 });
 
 test("HTML keeps its controls and reading position while files are rechecked", async ({page}) => {
