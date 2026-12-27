@@ -41,6 +41,7 @@ import type { Part } from "$lib/conversation.svelte";
 import type { CurrentPlan, HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings, HarnessMode, ReadsOnlyHold, PermissionChoice } from "./core";
 import { askKeyOf, holdsSecret, type Given, type Put, type SentAnswer } from "./answers.svelte";
 import { onceOpen } from "./gate.svelte";
+import { phoneWords } from "$lib/instructions";
 import { outboxOf, type Outbox } from "./outbox.svelte";
 import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ListedSession, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
 
@@ -1090,7 +1091,7 @@ export class Talk {
     // One still in the outbox is counted there, by what becomes of it.
     const pending = new Set(this.#outbox.unsent.map((message) => message.id));
     const alike = this.phase !== "open" || this.catchingUp || this.#history?.cut || this.#history?.part?.shortened ? -1 : Object.values(this.conversation.messages).filter(
-      (message) => message.placed && !pending.has(message.id) && message.text.trim() === text.trim(),
+      (message) => message.placed && !pending.has(message.id) && phoneWords(message.text).trim() === text.trim(),
     ).length;
     this.markRead(this.#marked, true);
     this.#outbox.answers.seen();

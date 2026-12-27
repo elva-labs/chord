@@ -2597,6 +2597,27 @@ test.describe("a resumed conversation", () => {
     expect(copied).toEqual(["Count the files in src", "There are **12** files in `src`.", "ls src | wc -l", "12"]);
   });
 
+  test("a phone message folds the briefing and ends the offer to resume whole", async ({ page }) => {
+    const { GOING_ON_HEAD, GOING_ON_END } = await import("../../src/lib/instructions");
+    const briefing = `${GOING_ON_HEAD}\nEarlier notes\n${GOING_ON_END}`;
+    await page.addInitScript(
+      (briefing) => ((window as unknown as { __goingOn: unknown }).__goingOn = { context: 412_000, idle: 7200, goesOn: true, briefing }),
+      briefing,
+    );
+    await withPast(page, { keep: true });
+    await agent(page, "f.keepsBriefings = true;");
+    await page.getByTestId("past-session").click();
+    await expect(page.getByTestId("run-began")).toBeVisible();
+    await agent(page, `f.send("${H}", "11111111-1111-4111-8111-111111111111", "Sent by phone");`);
+    const mine = page.getByTestId("user-message").last();
+    await expect(mine.locator(".bubble")).toHaveText("Sent by phone");
+    await expect(mine.getByTestId("workbench-briefing")).toBeVisible();
+    await expect(mine.getByTestId("workbench-briefing-text")).toHaveCount(0);
+    await page.getByTestId("session-row").first().click({ button: "right" });
+    await expect(page.getByTestId("session-menu")).toBeVisible();
+    await expect(page.getByTestId("session-menu-whole")).toHaveCount(0);
+  });
+
   test("goes on from its notes when cold and large, under what it said before, and resumes whole from the menu", async ({ page }) => {
     const head =
       "From Chord, not the user: this conversation goes on from an earlier one of yours, which was not read again, since reading all of it with its cache lapsed would cost far more. What you need to go on is below.";

@@ -461,6 +461,63 @@ describe("a row at rest whose conversation went cold and large", () => {
   }
   const sentTexts = () => (fake.calls.filter((call) => call.method === "send") as { text: string }[]).map((call) => call.text);
 
+  it("keeps the previous window format and sends the briefing to an older remote core", async () => {
+    const remote = "chord://build/project";
+    const { kept } = storedOnly(() => COLD);
+    kept.add("earlier");
+    const row = create(remote, "earlier", "claude-code", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    const fresh = byKey(row.key)!.id!;
+    expect(JSON.parse(localStorage.getItem("chord.briefings") ?? "{}")[fresh]).toEqual({
+      from: "earlier", context: COLD.context, briefing: COLD.briefing, spoken: false, at: expect.any(Number),
+    });
+    send(row.key, "First");
+    send(row.key, "Next");
+    expect(sentTexts()).toEqual(["BRIEFING\n\nFirst", "Next"]);
+  });
+
+  it("a reload takes the core's receipt over the window copy left before a phone send", async () => {
+    fake.keepsBriefings = true;
+    const { key, handle } = await wentCold();
+    const id = byKey(key)!.id!;
+    stopListening();
+    resetSessions();
+    resetIntegrated();
+    resetGoingOn();
+    fake.send(handle, "11111111-1111-4111-8111-111111111111", "Sent while away");
+    fake.turn(handle, "Done");
+    stopListening = await listenIntegrated();
+    const row = reopened(PROJECT, id, "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, handle)).toBe("up");
+    expect(wholeOf(row)).toBeNull();
+    expect(wentOn(row.key)).toMatchObject({ briefing: null, given: "BRIEFING", spoken: true });
+    expect(JSON.parse(localStorage.getItem("chord.briefings") ?? "{}")[id]).toBeUndefined();
+    send(row.key, "Next");
+    expect(sentTexts().at(-1)).toBe("Next");
+  });
+
+  it("a window sends plain words when its core accepted the briefing", async () => {
+    fake.keepsBriefings = true;
+    const { key } = await wentCold();
+    const message = send(key, "Where are we?")!;
+    await settled();
+    expect(sentTexts().at(-1)).toBe("Where are we?");
+    expect(linkFor(key).conversation.messages[message].text).toBe("BRIEFING\n\nWhere are we?");
+    expect(wholeOf(byKey(key)!)).toBeNull();
+  });
+
+  it("takes the briefing from the core event when a phone speaks first", async () => {
+    fake.keepsBriefings = true;
+    const { key, handle } = await wentCold();
+    expect(wholeOf(byKey(key)!)).not.toBeNull();
+    fake.send(handle, "11111111-1111-4111-8111-111111111111", "From phone");
+    await settled();
+    expect(wholeOf(byKey(key)!)).toBeNull();
+    expect(wentOn(key)).toMatchObject({ briefing: null, given: "BRIEFING", spoken: true });
+    send(key, "From window");
+    expect(sentTexts().slice(-2)).toEqual(["From phone", "From window"]);
+  });
+
   it("counts a run a command made answer as spoken to, and still briefs the next message", async () => {
     const { key, handle } = await wentCold();
     send(key, "/review");

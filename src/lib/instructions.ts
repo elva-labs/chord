@@ -164,6 +164,13 @@ export function withoutPluginLead(text: string): string {
   return text.replace(PLUGIN_LEAD, "");
 }
 
+/** Words to compare with a phone draft when history numbers messages
+    itself. The delivery time precedes the briefing. */
+export function phoneWords(text: string): string {
+  const words = writtenBefore(text)?.rest ?? text;
+  return briefingAt(words)?.rest ?? words;
+}
+
 /** What the workbench put ahead of whoever's words a message holds: the
     briefing a fresh conversation went on with, and the note on the user's
     unanswered messages, with how many messages and images it carried;
