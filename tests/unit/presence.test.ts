@@ -32,7 +32,7 @@ it("reports only the visible dock card and the host turn once shown", async () =
   await d.update(null);
   expect(d.sessionsHeldSeen).toHaveBeenCalledTimes(2);
   expect(d.sessionsHeldOpen).toHaveBeenLastCalledWith(view.project, "lead", false);
-  expect(d.sessionsHeldOpen).toHaveBeenCalledTimes(3);
+  expect(d.sessionsHeldOpen).toHaveBeenCalledTimes(4);
 });
 
 it("closes a pending open on blur without reading its late snapshot", async () => {
@@ -50,25 +50,27 @@ it("a lock while opening and a host without reports both leave the wait unseen",
   const d = desktop();
   d.notificationPresent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
   await d.update(view);
-  expect(d.sessionsHeldOpen).toHaveBeenLastCalledWith(view.project, "lead", false);
+  expect(d.sessionsHeldOpen).toHaveBeenLastCalledWith(view.project, "lead", true);
   d.sessionsHeldOpen.mockRejectedValueOnce(new Error("older host"));
   await d.update(view);
   expect(d.sessionsHeldSeen).not.toHaveBeenCalled();
 });
 
-it("a disabled account or unsupported connection sends no reports and ignores input", async () => {
+it("a remote view reports open without notification receipts when notifications are disabled", async () => {
   const d = desktop();
   d.notificationPresent.mockResolvedValue(null);
   await d.update(view);
   d.input();
   expect(d.notificationPresent).toHaveBeenCalledExactlyOnceWith(view.project);
-  expect(d.sessionsHeldOpen).not.toHaveBeenCalled();
+  expect(d.sessionsHeldOpen).toHaveBeenCalledExactlyOnceWith(view.project, view.token, true);
   expect(d.sessionsHeldSeen).not.toHaveBeenCalled();
   d.notificationPresent.mockResolvedValue(true);
   await d.update(view);
   expect(d.sessionsHeldOpen).toHaveBeenCalledWith(view.project, view.token, true);
   d.notificationPresent.mockResolvedValue(null);
   await d.update(view);
+  expect(d.sessionsHeldOpen).toHaveBeenLastCalledWith(view.project, view.token, true);
+  await d.update(null);
   expect(d.sessionsHeldOpen).toHaveBeenLastCalledWith(view.project, view.token, false);
 });
 
@@ -80,6 +82,6 @@ it("rechecks input that arrives during an idle query without overlapping opens",
     return false;
   });
   await d.update(view);
-  expect(d.sessionsHeldOpen).toHaveBeenCalledExactlyOnceWith(view.project, view.token, true);
+  expect(d.sessionsHeldOpen).toHaveBeenCalledTimes(2);
   expect(d.sessionsHeldSeen).toHaveBeenCalledTimes(1);
 });

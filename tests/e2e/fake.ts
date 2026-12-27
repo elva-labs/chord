@@ -4426,7 +4426,7 @@ export async function installFakeCore(
         // `__readMarksSent`.
         sessionsHeldUnread: async (project: string, token: string) => changeMark(project, token, true),
         closeIdleChild: async () => false,
-        stopChild: async () => {},
+        stopChild: async () => true,
         onChildStopped: async (handler: (row: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__childStopped = handler;
           return () => {};

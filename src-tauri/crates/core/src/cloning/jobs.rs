@@ -365,6 +365,9 @@ fn recovery_skips_locked_records_and_reports_interrupted_work() {
     serde_json::to_writer(&file, &(job, "scratch-stage")).unwrap();
     let recover = || Jobs::recover(Some(home.path())).list();
     assert_eq!(recover(), json!([]));
+    // A concurrent spawn can retain a copy of the locked descriptor.
+    let _inherited = file.try_clone().unwrap();
+    file.unlock().unwrap();
     drop(file);
     let list = recover();
     assert_eq!(list[0]["state"], "failed");

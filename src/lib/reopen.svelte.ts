@@ -596,6 +596,10 @@ interface Ran {
     so an app that ends again meanwhile takes them up on its next start. */
 const owed = new SvelteMap<string, Ran>();
 
+export function dueToResume(key: string): boolean {
+  return owed.has(key);
+}
+
 /** Whether a row on record ran here, so the next start takes it up. One
     with no id has nothing to resume. */
 function ranHere(session: Session): Ran {
@@ -847,6 +851,7 @@ export function reopen(
     row.madeTree = entry.made === true;
     row.runsOn = entry.runsOn ?? null;
     row.activeAt = entry.active ?? null;
+    if (entry.cut) row.turnEnd = "cut";
     row.profile = entry.profile ?? null;
     row.accountNamed = entry.named === true;
     if (entry.over === true) cameBackOver(row.key);

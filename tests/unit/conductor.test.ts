@@ -240,7 +240,7 @@ let remoteHarnesses: () => Promise<import("$lib/core").HarnessDescriptor[]>;
 let setupAsked = false;
 
 const closeIdleChild = vi.fn(async (_token: string, _id: string, _run: string | null) => false);
-const stopChild = vi.fn(async (_project: string, _id: string, _owner: string) => {});
+const stopChild = vi.fn(async (_project: string, _id: string, _owner: string) => true);
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
@@ -605,12 +605,45 @@ describe("children with a starter on another machine", () => {
     expect(forProject(A)).toHaveLength(0);
   });
 
-  it.each(["working", "asking", "unread", "draft", "active", "child", "local", "core", "wake", "call"])(
+  it("files an unread remote result without marking it read", async () => {
+    const row = leftover();
+    row.unread = true;
+    await settleWindow();
+    expect(closeIdleChild).toHaveBeenCalledWith(row.token, row.id, null, true);
+    expect(byKey(row.key)).toBeNull();
+    expect(row.unread).toBe(true);
+  });
+
+  it("keeps an ended unread child and its parent", async () => {
+    const parent = leftover();
+    const child = leftover("nested", parent.token);
+    child.status = "exited";
+    child.unread = true;
+    await settleWindow();
+    expect(closeIdleChild).not.toHaveBeenCalled();
+    expect(forProject(A)).toHaveLength(2);
+  });
+
+  it("keeps the terminal mode when exit arrives before the close answer", async () => {
+    const row = leftover();
+    row.status = "running";
+    row.ptyId = "pty-old";
+    row.modeGiven = row.modeNamed = "plan";
+    closeIdleChild.mockImplementationOnce(async () => {
+      ended({ id: "pty-old", code: 1, clean: false });
+      return true;
+    });
+    await settleWindow();
+    expect(byKey(row.key)).toBeNull();
+    expect(modeOf("old")).toBe("plan");
+  });
+
+  it.each(["working", "asking", "cut", "draft", "active", "child", "local", "core", "wake", "call"])(
     "keeps a %s row", async reason => {
       const row = leftover();
       if (reason === "working") row.working = true;
       if (reason === "asking") row.needs = "permission";
-      if (reason === "unread") row.unread = true;
+      if (reason === "cut") row.turnEnd = "cut";
       if (reason === "draft") leftOnLine(row.key);
       if (reason === "active") sessions.active = row.key;
       if (reason === "local") rememberStart(A, "old", live(B,"pty-2","lead").token);
@@ -645,18 +678,21 @@ describe("children with a starter on another machine", () => {
     expect(stopChild).toHaveBeenCalledWith(project,"old","");
   });
 
-  it("stops a rowless child live and keeps it listed on failure", async () => {
+  it("takes a rowless child off the list even when the host cannot stop it", async () => {
     const project = "chord://lab" + A;
     const owner = callerKey(ME);
-    conductor.started[owner] = [{ project, id: "old", agent: "claude-code", worktree: null, name: null, left: "done" }];
     stopChild.mockClear();
-    for (const failure of ["offline", "no such method: stop_child", "The host has no session with id old."]) {
-      stopChild.mockRejectedValueOnce(failure);
+    for (const result of ["offline", "no such method: stop_child", false, true]) {
+      conductor.started[owner] = [{ project, id: "old", agent: "claude-code", worktree: null, name: null, left: "done" }];
+      if (typeof result === "string") stopChild.mockRejectedValueOnce(result);
+      else stopChild.mockResolvedValueOnce(result);
       await handle(call("stop", { session: "old" }));
-      expect(last().error).toContain(failure.startsWith("no such method") ? "Update Chord" : failure);
-      expect(conductor.started[owner]).toHaveLength(1);
+      if (typeof result === "string") {
+        expect(last().error).toContain(result.startsWith("no such method") ? "Update Chord" : result);
+        expect(last().error).toContain("may still be running");
+      } else expect(last().content).toContain(result ? "Stopped session" : "was not running");
+      expect(conductor.started[owner] ?? []).toHaveLength(0);
     }
-    await handle(call("stop", { session: "old" }));
     expect(stopChild).toHaveBeenCalledWith(project, "old", owner);
     expect(conductor.started[owner] ?? []).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(60 * 60_000);

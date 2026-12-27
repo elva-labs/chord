@@ -818,6 +818,31 @@ describe("coming back", () => {
     model: null,
   });
 
+  it("waits for resume decisions and keeps interrupted, queued and waiting rows", async () => {
+    startup.settled = false;
+    const unwatch = watchStops();
+    try {
+      const active = Date.now() - 13 * 3_600_000;
+      const rows = ["a", "b", "c", "queued", "lead"].map(id => ({ ...entry(B, id), active, ran: true }));
+      onRecord([entry(A, "front"), ...rows,
+        { ...entry(B, "child"), active },
+        { ...entry(B, "cut"), active, cut: true },
+        { ...entry(B, "waiting"), active, waiting: ["send me"] },
+        { ...entry(B, "done"), active },
+      ], "front");
+      for (const id of ["queued", "cut", "waiting", "done"]) rememberStart(B, id, "away");
+      rememberStart(B, "child", "lead");
+      stop = reopen();
+      flushSync();
+      await decided();
+      await vi.waitFor(() => expect(forProject(B).some(row => row.id === "done")).toBe(false));
+      expect(forProject(B).map(row => row.id)).toEqual(["a", "b", "c", "queued", "lead", "child", "cut", "waiting"]);
+      expect(waitingFor(forProject(B).at(-1)!.key)).toEqual(["send me"]);
+    } finally {
+      unwatch();
+    }
+  });
+
   it("uses the saved activity of an old child on the first sweep after restart", async () => {
     startup.settled = false;
     const unwatch = watchStops();

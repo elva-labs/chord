@@ -5686,7 +5686,13 @@ impl Core {
     }
 
     /// The local window has checked the age, drafts and selection.
-    pub fn close_idle_child(&self, token: &str, conversation: &str, run: Option<&str>) -> bool {
+    pub fn close_idle_child(
+        &self,
+        token: &str,
+        conversation: &str,
+        run: Option<&str>,
+        remote_starter: bool,
+    ) -> bool {
         if self
             .integrated
             .notifications
@@ -5698,7 +5704,11 @@ impl Core {
                 .as_ref()
                 .is_some_and(|taken| !matches!(taken.waiting(token), Ok(lines) if lines.is_empty()))
             || self.sessions_held().iter().any(|r| {
-                r.token == token && (r.unread || r.waits.is_some() || !r.requests.is_empty())
+                r.token == token
+                    && ((r.unread && !remote_starter)
+                        || r.waits.is_some()
+                        || !r.requests.is_empty()
+                        || !r.conduct.is_empty())
             })
         {
             return false;
@@ -5718,16 +5728,36 @@ impl Core {
         project: &str,
         conversation: &str,
         starter: &str,
-    ) -> Result<(), String> {
-        let rows = self
+    ) -> Result<bool, String> {
+        let matches = |r: &crate::sessions_held::HeldRow| {
+            r.project == project && r.conversation.as_deref() == Some(conversation)
+        };
+        let window = self
             .sessions_held
             .told_by_window()
-            .ok_or("The host has no window ready.")?;
-        let row = rows
-            .iter()
-            .find(|r| r.project == project && r.conversation.as_deref() == Some(conversation))
-            .ok_or_else(|| format!("The host has no session with id {conversation}."))?;
-        if row.starter.as_deref() != Some(starter) || row.detached == Some(true) {
+            .unwrap_or_default()
+            .into_iter()
+            .find(matches);
+        let live = if window.as_ref().is_none_or(|r| r.run.is_none()) {
+            self.sessions_held_headless()
+                .into_iter()
+                .find(|r| r.run.is_some() && matches(r))
+        } else {
+            None
+        };
+        let Some(row) = live.as_ref().or(window.as_ref()) else {
+            return Ok(false);
+        };
+        let owner = window.as_ref().unwrap_or(row);
+        let run_owner = row.run.as_ref().and_then(|id| self.run(id).ok()?.starter);
+        if owner
+            .starter
+            .as_ref()
+            .or(run_owner.as_ref())
+            .map(String::as_str)
+            != Some(starter)
+            || owner.detached == Some(true)
+        {
             return Err("session belongs to another starter".into());
         }
         if let Some(run) = &row.run {
@@ -5737,8 +5767,10 @@ impl Core {
                 self.integrated_stop(run)?;
             }
         }
-        crate::events::emit(&self.sink, "child_stopped", row);
-        Ok(())
+        if let Some(window) = window.as_ref() {
+            crate::events::emit(&self.sink, "child_stopped", window);
+        }
+        Ok(row.run.is_some())
     }
 
     pub fn sessions_held_seen(
@@ -12641,9 +12673,38 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn idle_child_remote_result_can_stay_unread() {
+        let (core, _, _home, project) = held_by_a_window("remote-result");
+        let mut row = held_row(&project, None);
+        row.unread = true;
+        core.sessions_held_here(vec![row]);
+        assert!(!core.close_idle_child("t-held", "c-1", None, false));
+        assert!(core.close_idle_child("t-held", "c-1", None, true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_child_stop_finds_a_run_without_a_window_row() {
+        let (core, _, _home, project) = held_by_a_window("no-window-stop");
+        let started = window_starts_it(&core, &project).unwrap();
+        core.runs
+            .lock()
+            .unwrap()
+            .get_mut(&started.id)
+            .unwrap()
+            .starter = Some("away".into());
+        core.sessions_held.window_closed();
+        assert!(core
+            .stop_child(project.to_str().unwrap(), "c-1", "away")
+            .unwrap());
+        assert!(!core.integrated.running(&started.id));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn idle_child_checks_device_presence_and_a_terminal_line() {
         let (core, _, _home, project) = held_by_a_window("idle-pty");
-        let close = |run| core.close_idle_child("t-held", "c-1", run);
+        let close = |run| core.close_idle_child("t-held", "c-1", run, false);
         core.sessions_held_open("t-held", true, false).unwrap();
         assert!(!close(None));
         core.sessions_held_open("t-held", false, false).unwrap();
@@ -12666,9 +12727,7 @@ pub(crate) mod tests {
         let stop = |conversation, starter| {
             core.stop_child(project.to_str().unwrap(), conversation, starter)
         };
-        assert!(stop("gone", "")
-            .unwrap_err()
-            .contains("no session with id gone"));
+        assert!(!stop("gone", "").unwrap());
         assert!(stop("c-1", "other").is_err());
         assert!(core.integrated.running(&started.id));
         stop("c-1", "").unwrap();

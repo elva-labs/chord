@@ -433,10 +433,12 @@ and combines intervening requests into one more read.
 
 A host that lists `notifications` in the `can` of its hello accepts two
 reports. Both name a session by its token and go to the machine that runs
-it. The desktop and phone check that the host accepts reports and the
-account service offers notifications. The desktop also checks that a
-phone has them on. Each reports only for a conversation in front while
-unlocked and within three minutes of input. The host checks that it
+it. The desktop reports an open remote view even with phone notifications
+off, so its host keeps the session open. For seen reports the desktop
+checks that a phone has notifications on. Desktop seen reports and phone
+reports require notification support from the account service and a
+conversation in front while unlocked and within three minutes of input.
+The host checks that it
 holds the session and keeps each connection's open report separately.
 A phone can report only the conversation it follows on that machine.
 

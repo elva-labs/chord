@@ -4266,9 +4266,13 @@ async fn close_idle_child(
     token: String,
     conversation: String,
     run: Option<String>,
+    remote_starter: bool,
 ) -> Result<bool, String> {
     let core = Arc::clone(&core);
-    blocking(move || Ok(core.close_idle_child(&token, &conversation, run.as_deref()))).await
+    blocking(move || {
+        Ok(core.close_idle_child(&token, &conversation, run.as_deref(), remote_starter))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4384,6 +4388,15 @@ async fn sessions_held_open(
     token: String,
     open: bool,
 ) -> Result<Value, String> {
+    // Reporting a view must not bring up a connection.
+    if let Route::Remote { host, .. } = route(&project) {
+        if !remotes
+            .live_connection(&host)
+            .is_some_and(|c| c.accepts_notification_reports())
+        {
+            return Ok(Value::Null);
+        }
+    }
     let params = json!({"token":token,"open":open,"snapshot":true});
     routed(
         Arc::clone(&core),

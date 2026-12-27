@@ -84,6 +84,8 @@ import {
   type TakenWork,
   type WorkMark,
 } from "$lib/core";
+import { decided, dueToResume } from "$lib/reopen.svelte";
+import { waitingFor } from "$lib/terminalWork.svelte";
 import { startup } from "$lib/startup.svelte";
 import { seenOf } from "$lib/runs.svelte";
 import { holds as gateHolds } from "$lib/runSteps";
@@ -390,15 +392,8 @@ export const PUT_AWAY_AFTER = 5 * 60_000;
 /** The rows on their way to being put away, by key. */
 const puttingAway = new Map<string, ReturnType<typeof setTimeout>>();
 
-/** Closes a started session's row,
-    keeping it on its starter's list: the starter did not say it was done
-    with it. The list says the workbench put it away. */
-function putAway(key: string) {
-  const session = byKey(key);
-  if (session === null) return;
-  const { project, id } = session;
-  const owner = startedFor(key);
-  keepName(session);
+function terminalMode(session: Session) {
+  const { id } = session;
   // A line brings it back in the mode it ran in. An integrated run's is
   // kept as its agent says it; a terminal closed under its agent may not
   // have written its own down. A terminal whose mode is not known keeps
@@ -407,7 +402,21 @@ function putAway(key: string) {
   const kept = session.kind !== "integrated" && session.status === "running";
   const unknown = kept && modeUnknown(session);
   const mode = !kept ? null : unknown ? session.modeGiven : (modeNow(session) ?? session.modeNamed);
-  if (id !== null && (mode !== null || unknown)) keepMode(id, mode, mode !== null);
+  return () => {
+    if (id !== null && (mode !== null || unknown)) keepMode(id, mode, mode !== null);
+  };
+}
+
+/** Closes a started session's row,
+    keeping it on its starter's list: the starter did not say it was done
+    with it. The list says the workbench put it away. */
+function putAway(key: string, savedMode?: () => void) {
+  const session = byKey(key);
+  if (session === null) return;
+  const { project, id } = session;
+  const owner = startedFor(key);
+  keepName(session);
+  (savedMode ?? terminalMode(session))();
   close(key);
   if (id === null) return;
   disown(project, id, false);
@@ -421,9 +430,9 @@ function putAway(key: string) {
 /** Whether something of a row is the user's still: it is unread or on
     screen, holds words they have not sent, or has a line being typed
     into it. */
-function openToUser(session: Session): boolean {
+function openToUser(session: Session, remoteStarter = false): boolean {
   const key = session.key;
-  return session.unread || sessions.active === key || drafting(key) || typingInto(key) || userWriting(key);
+  return (session.unread && !remoteStarter) || sessions.active === key || drafting(key) || typingInto(key) || userWriting(key);
 }
 
 /** The rows brought back from before a restart whose work was over at the
@@ -510,7 +519,15 @@ const HOUR = 60 * 60_000;
 async function sweepChildren() {
   const cutoff = Date.now() - 12 * HOUR;
   const visited = new Set<string>();
-  const ready = (row: Session) => lastActive(row) <= cutoff && !openToUser(row) &&
+  const starterOf = (owner: string) => byToken(owner) ?? byId(owner);
+  const remoteStarter = (row: Session) => {
+    const owner = rowStarter(row);
+    if (!owner || startedFor(row.key) !== null) return false;
+    const starter = starterOf(owner);
+    return !starter || hostOf(starter.project) !== null;
+  };
+  const ready = (row: Session) => lastActive(row) <= cutoff && !openToUser(row, remoteStarter(row)) &&
+    row.turnEnd !== "cut" && !dueToResume(row.key) && !waitingFor(row.key).length &&
     !row.working && !row.needs && !waitsOn(row) && !reopeningRow(row.key) &&
     !!row.id && !calledFor(row.id) && !wakesItself(row) && row.status !== "starting" &&
     (!isLive(row) || (!!runIdOf(row) && restWay(row).way === "done"));
@@ -520,21 +537,22 @@ async function sweepChildren() {
     visited.add(row.key);
     for (const kid of sessions.all.filter(kid => rowStarter(kid) === row.token || rowStarter(kid) === row.id)) {
       await visit(kid);
-      if (byKey(kid.key) && (isLive(kid) || kid.working || kid.needs)) return;
+      if (byKey(kid.key) && (isLive(kid) || kid.working || kid.needs || (kid.unread && !remoteStarter(kid)))) return;
     }
     const run = runIdOf(row);
     if (byKey(row.key) !== row || !ready(row)) return;
-    if (!await core().closeIdleChild(row.token, row.id, run).catch(() => false)) return;
+    const savedMode = terminalMode(row);
+    if (!await core().closeIdleChild(row.token, row.id, run, remoteStarter(row)).catch(() => false)) return;
     if (byKey(row.key) !== row || (runIdOf(row) && runIdOf(row) !== run)) return;
     row.following = true;
-    putAway(row.key);
+    putAway(row.key, savedMode);
   }
 
   for (const row of [...sessions.all]) {
     const owner = rowStarter(row);
     if (owner === null) continue;
-    const starter = byToken(owner) ?? byId(owner);
-    if (!starter || !isLive(starter) || hostOf(starter.project)) await visit(row);
+    const starter = starterOf(owner);
+    if (!starter || hostOf(starter.project) || (!isLive(starter) && !dueToResume(starter.key))) await visit(row);
   }
 }
 
@@ -2530,9 +2548,14 @@ export function watchStops(): () => void {
     $effect(planPutAways);
     $effect(() => {
       if (!startup.settled) return;
-      untrack(() => void sweepChildren());
-      const timer = setInterval(sweepChildren, HOUR);
-      return () => clearInterval(timer);
+      let stopped = false;
+      let timer: ReturnType<typeof setInterval>;
+      void decided().then(() => {
+        if (stopped) return;
+        void sweepChildren();
+        timer = setInterval(sweepChildren, HOUR);
+      });
+      return () => { stopped = true; clearInterval(timer); };
     });
   });
   return () => {
@@ -4677,17 +4700,18 @@ async function stopSession(request: Placed): Promise<Answered> {
     const entry = remembered(callerOf(request), id);
     if (entry === null) return refused(`Chord has no session ${id}.`);
     const remote = hostOf(entry.project);
-    if (remote) {
-      try {
-        await core().stopChild(entry.project, id, sharedStarter(tokenOf(callerOf(request))));
-      } catch (error) {
-        if (String(error).includes("no such method")) return refused("Update Chord on the other machine to stop this session.");
-        return refused(`Could not stop the session on ${remote}. ${String(error)}`);
-      }
-    }
     forget(callerOf(request), entry.project, id);
     forgetNotes([{ project: entry.project, token: sessions.tokens[entry.id]?.token ?? "" }]);
-    if (remote) return said(`Stopped session ${id}. It is off your list now, and not offered to resume.`);
+    if (remote) {
+      try {
+        const stopped = await core().stopChild(entry.project, id, sharedStarter(tokenOf(callerOf(request))));
+        return said(stopped ? `Stopped session ${id}. It is off your list now, and not offered to resume.` :
+          `Session ${id} was not running on ${remote}. It is off your list now.`);
+      } catch (error) {
+        const reason = String(error).includes("no such method") ? "Update Chord on the other machine." : String(error);
+        return refused(`Could not stop the session on ${remote}. ${reason} It is off your list but may still be running there.`);
+      }
+    }
     return said(
       `Session ${idText(id)} was not running: ${goneWhy(entry)}. It is off your list now, and not offered to resume.`,
     );

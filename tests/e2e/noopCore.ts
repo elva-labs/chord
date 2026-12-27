@@ -217,7 +217,7 @@ export const noopCore = (): Core => {
     sessionsHeldSeen: nothing,
     sessionsHeldUnread: nothing,
     closeIdleChild: async () => false,
-    stopChild: async () => {},
+    stopChild: async () => true,
     onChildStopped: async () => () => {},
     sessionsHeldRead: nothing,
     onSessionsHeldRead: nothing,
