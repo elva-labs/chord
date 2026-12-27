@@ -342,6 +342,8 @@ struct Open {
 }
 
 struct Client {
+    /// Last subscription request and the only journal this link follows.
+    presentation: Option<(u64, Option<String>)>,
     phone_list: bool,
     watch: bool,
     queue: Arc<Queue>,
@@ -364,13 +366,15 @@ struct Client {
 
 #[derive(Clone, Copy)]
 enum Audience {
+    Desktop,
     All,
     Lists,
     Watchers,
 }
 impl Audience {
-    fn takes(self, watch: bool) -> bool {
+    fn takes(self, watch: bool, phone: bool) -> bool {
         match self {
+            Self::Desktop => !phone && !watch,
             Self::All => !watch,
             Self::Lists => true,
             Self::Watchers => watch,
@@ -950,6 +954,7 @@ impl Hub {
         state.clients.insert(
             id,
             Client {
+                presentation: None,
                 queue: Arc::clone(&queue),
                 closer,
                 end_reports: None,
@@ -1213,6 +1218,9 @@ impl Hub {
             } else {
                 self.who(client)
             };
+            let subscription = (request.method == "phone_presentation_follow")
+                .then(|| request.params["token"].as_str().map(str::to_owned))
+                .flatten();
             let named = who.clone();
             let result = crate::caller::connected(client, || {
                 dispatch_by(
@@ -1223,7 +1231,19 @@ impl Hub {
                     make_output,
                 )
             });
-            if request.method == "phone_presented_file" {
+            if let Some(token) = subscription {
+                // Workers may finish out of order. Phone request numbers increase
+                // on this connection, even across a quick leave and return.
+                if let Some(c) = self.lock().clients.get_mut(&client) {
+                    if c.presentation
+                        .as_ref()
+                        .is_none_or(|(last, _)| request.id > *last)
+                    {
+                        let follow = result.as_ref().is_ok_and(|v| v == true);
+                        c.presentation = Some((request.id, follow.then_some(token)));
+                    }
+                }
+            } else if request.method == "phone_presented_file" {
                 let transfers = core.presentations.clone();
                 let mut state = self.lock();
                 if let Some(connection) = state.clients.get_mut(&client) {
@@ -1703,7 +1723,7 @@ impl State {
             self.log
                 .iter_mut()
                 .skip(skip)
-                .filter(|logged| logged.audience.takes(watch))
+                .filter(|logged| logged.audience.takes(watch, phone_list))
                 .filter(|logged| conducts || !logged.withheld)
                 .filter_map(|logged| {
                     match &logged.delivery {
@@ -1770,12 +1790,56 @@ impl Sink for Hub {
     }
 
     fn emit(&self, event: &str, payload: Value) {
+        if event == chord_link::protocol::PRESENTATION_EVENT {
+            if let (Some(token), Some(id)) = (payload["token"].as_str(), payload["id"].as_str()) {
+                self.presented(token, id);
+            }
+            return;
+        }
         let payload = self.conducted(event, payload);
         self.publish(event, payload);
     }
 }
 
 impl Hub {
+    /// A phone resubscribes and reads history on reconnect. Journal rows
+    /// never enter the shared replay log or another session's queue.
+    fn presented(&self, token: &str, id: &str) {
+        let follows = |client: &Client| {
+            client.phone_list
+                && !client.watch
+                && client
+                    .presentation
+                    .as_ref()
+                    .and_then(|(_, token)| token.as_deref())
+                    == Some(token)
+        };
+        if !self.lock().clients.values().any(follows) {
+            return;
+        }
+        let Some(core) = self.core.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let Some(row) = crate::presentations::event(&core, token, id) else {
+            return;
+        };
+        let line: Arc<str> = json!({"event":chord_link::protocol::PRESENTATION_EVENT,
+            "payload":{"token":token,"row":row}})
+        .to_string()
+        .into();
+        let mut state = self.lock();
+        let over: Vec<_> = state
+            .clients
+            .values()
+            .filter(|c| follows(c))
+            .filter(|c| !c.queue.put(line.clone(), self.limits.queue_bytes))
+            .map(|c| c.id)
+            .collect();
+        let closers = self.cut(&mut state, &over);
+        drop(state);
+        run(closers);
+    }
+
     /// Numbers an event, logs it and sends it to its audience.
     fn publish(&self, event: &str, payload: Value) {
         self.publish_with_phone(event, payload, None, None);
@@ -1807,6 +1871,7 @@ impl Hub {
                 Audience::Lists
             }
             crate::sessions_held::PROJECTS_HELD => Audience::Watchers,
+            crate::show::PRESENT_REQUEST => Audience::Desktop,
             _ => Audience::All,
         };
         let line = encode(&body);
@@ -1886,7 +1951,9 @@ impl Hub {
         let over: Vec<ClientId> = state
             .clients
             .iter()
-            .filter(|(_, client)| audience.takes(client.watch) && (client.conducts || !withheld))
+            .filter(|(_, client)| {
+                audience.takes(client.watch, client.phone_list) && (client.conducts || !withheld)
+            })
             .filter(|(id, _)| match delivery {
                 Delivery::All => true,
                 Delivery::One { connection, .. } => **id == connection,
@@ -2402,7 +2469,130 @@ mod tests {
     }
 
     #[test]
-    fn presentation_inputs_reach_phones_unchanged_live_and_on_replay() {
+    fn only_a_following_phone_gets_the_committed_card_without_paths_or_replay() {
+        use crate::{
+            account_crypto::wire::Platform,
+            caller::{from_device, RelayDevice},
+        };
+        use chord_link::protocol::PRESENTATION_EVENT;
+        crate::scratch::isolate();
+        let home = crate::scratch::Scratch::new("presentation-follow");
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::in_home(hub.clone(), home.path().to_owned()));
+        hub.know_core(&core);
+        core.sessions_held_here(
+            ["a", "b"]
+                .into_iter()
+                .map(|token| {
+                    serde_json::from_value(json!({
+            "token":token, "project":home.path(), "harness":"claude-code", "conversation":token
+        })).unwrap()
+                })
+                .collect(),
+        );
+        crate::show::watch(
+            hub.clone(),
+            crate::show::requests_path(&home),
+            |_| {},
+            |_| {},
+            |_| {},
+            |_| {},
+        )
+        .unwrap();
+        let join = |after| {
+            let lines = Lines::default();
+            let (id, _) = hub.join(
+                lines.writer(),
+                None,
+                after,
+                Hello {
+                    phone_list: true,
+                    ..Default::default()
+                },
+                |_| None,
+            );
+            (id, lines)
+        };
+        let (one, a) = join(None);
+        let (two, b) = join(None);
+        let (_, idle) = join(None);
+        let phone = Some(RelayDevice {
+            id: [3; 16].into(),
+            platform: Some(Platform::Android),
+        });
+        let follow = |client, n, token: &str, follow| {
+            from_device(phone, || {
+                hub.serve(
+                    &core,
+                    client,
+                    ask(
+                        "phone_presentation_follow",
+                        n,
+                        json!({"token":token,"follow":follow}),
+                    ),
+                )
+            })
+        };
+        follow(one, 1, "a", true);
+        follow(two, 1, "b", true);
+        assert_eq!(answer_to(&a, 1)["result"], true);
+        assert_eq!(answer_to(&b, 1)["result"], true);
+        let files = ["one.png", "two.png", "three.png"];
+        for file in files {
+            std::fs::write(home.join(file), [1]).unwrap();
+        }
+        let present = |token, call| {
+            let line = json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{
+                "name":"present","_meta":{"claudecode/toolUseId":call},"arguments":{"files":files}
+            }});
+            let result = crate::mcp::handle(
+                crate::adapter::test_registry(),
+                &home,
+                &home,
+                Some(token),
+                &line.to_string(),
+            )
+            .unwrap();
+            assert_ne!(result["result"]["isError"], true);
+        };
+        present("a", "toolu_one");
+        let cards = |lines: &[Value]| {
+            lines
+                .iter()
+                .filter(|l| l["event"] == PRESENTATION_EVENT)
+                .map(|l| l["payload"]["row"].clone())
+                .collect::<Vec<_>>()
+        };
+        let got = cards(&a.until(|lines| !cards(lines).is_empty()));
+        assert_eq!(got[0]["call"], "toolu_one");
+        assert_eq!(got[0]["files"].as_array().unwrap().len(), 3);
+        assert!(got[0]["caption"].is_null());
+        assert!(got[0].to_string().len() < 512);
+        assert!(!got[0].to_string().contains("path"));
+        assert_eq!(
+            from_device(phone, || crate::presentations::history(&core, "a")).unwrap(),
+            json!(got)
+        );
+        follow(one, 3, "a", false);
+        follow(one, 2, "a", true);
+        present("a", "toolu_two");
+        present("b", "toolu_three");
+        let other = cards(&b.until(|lines| !cards(lines).is_empty()));
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0]["call"], "toolu_three");
+        let (_, replay) = join(Some(0));
+        hub.emit("barrier", Value::Null);
+        for (lines, count) in [(&a, 1), (&idle, 0), (&replay, 0)] {
+            let heard = lines.until(|lines| lines.iter().any(|v| v["event"] == "barrier"));
+            assert_eq!(cards(&heard).len(), count);
+            assert!(!heard
+                .iter()
+                .any(|v| v["event"] == crate::show::PRESENT_REQUEST));
+        }
+    }
+
+    #[test]
+    fn desktop_present_requests_stay_off_phone_links_and_replay() {
         let hub = Hub::new(Limits::default());
         let join = |phone_list, after| {
             let lines = Lines::default();
@@ -2425,10 +2615,9 @@ mod tests {
         let event = json!({"name":"mcp__chord__present","input":request});
         hub.emit("integrated_event", event.clone());
         for lines in [phone, join(true, Some(0))] {
-            let heard = lines.until(|lines| lines.len() >= 2);
-            assert_eq!(heard[0]["payload"], request);
-            assert_eq!(heard[1]["payload"], event);
-            assert_eq!(seqs(&heard), [1, 2]);
+            let heard = lines.until(|lines| !lines.is_empty());
+            assert_eq!(heard[0]["payload"], event);
+            assert_eq!(seqs(&heard), [2]);
         }
         assert_eq!(
             desktop.until(|lines| !lines.is_empty())[0]["payload"],

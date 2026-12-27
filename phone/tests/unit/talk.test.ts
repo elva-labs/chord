@@ -1644,3 +1644,25 @@ test("a live step takes its existing card even if the journal cannot be read aga
     expect([...talk.presented]).toEqual([["pictures-call", images]]);
   } finally { await talk.close(); }
 });
+
+test("a journal event crossing history stays beside earlier rows and follows its call without polling", async () => {
+  const fake = machine(null);
+  fake.enablePresentationEvents();
+  const row = { ...images, call: "pictures-call" };
+  const earlier = { ...images, at: images.at - 1, id: "earlier", call: null };
+  fake.answerCall("integrated_history", () => {
+    fake.tellItem({ presentation: row });
+    return { ...HISTORY, presentations: [earlier] };
+  });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    expect(talk.presentations).toEqual([earlier, row]);
+    fake.tellItem({ presentation: row }, true);
+    for (const { event } of pictures("changed")) fake.tellItem({ event: { ...event, id: "run" } }, true);
+    await talk.catchUp();
+    expect(talk.presentations).toEqual([earlier, row]);
+    expect([...talk.presented]).toEqual([["pictures-call", row]]);
+    expect(fake.calls.some(call => call.method === "phone_presentations")).toBe(false);
+  } finally { await talk.close(); }
+});

@@ -156,3 +156,42 @@ test("a cold journal alone draws a single card without a transcript", async ({ p
   await expect(card).toBeInViewport();
   await expect(card).toContainText("3 images");
 });
+
+test("the computer can place a card before the step arrives and identify it after a reread", async ({ page }) => {
+  const row = { ...images, call: "pictures-call" };
+  const data = { snapshot: null, presentationEvents: true };
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide: {
+    ...data, history: { cut: false, items: [], presentations: [] },
+  } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  await expect(page.getByTestId("thread")).toBeVisible();
+  const card = page.getByTestId("presentation-card");
+  for (let i = 0; i < 2; i++) {
+    await page.evaluate(presentation => (window as unknown as {
+      __TELL_ITEM__: (item: { presentation: typeof row }) => void
+    }).__TELL_ITEM__({ presentation }), row);
+    await expect(card).toBeInViewport();
+  }
+  for (const { event } of pictures("changed")) await tellEvent(page, event);
+  await expect(page.getByTestId("agent-text").last()).toHaveText("Pictures ready.");
+  await expect(card).toHaveCount(1);
+  await expect(page.getByTestId("work-line")).toHaveCount(0);
+  await setConversation(page, "guide", { ...data, history: {
+    cut: false, items: pictures("nested"), presentations: [row],
+  } });
+  await tellAgain(page);
+  await expect(page.getByTestId("work-line")).toHaveAttribute("aria-expanded", "false");
+  await expect(card).toBeInViewport();
+});
+
+test("a cold phone uses the saved call id even when the arguments changed", async ({ page }) => {
+  const row = { ...images, call: "pictures-call" };
+  await installFakePhone(page, { sessions: sessions(false), histories: { [STUDIO + "/guide"]: {
+    cut: false, items: pictures("changed"), presentations: [row], media: [row],
+  } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  await expect(page.getByTestId("presentation-card")).toBeInViewport();
+  await expect(page.getByTestId("work-line")).toHaveCount(0);
+});

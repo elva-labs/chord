@@ -20,6 +20,7 @@ export type Answer = (params: Record<string, unknown>, of: { machine: string; to
 /** A phone whose insets and lock the test moves, whose bars it reads, and
     whose unlocks it answers. */
 export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.land/", production: true }) {
+  let presentationEvents = false;
   let insets: Insets = NO_INSETS;
   const heard = new Set<(insets: Insets) => void>();
   const bars: boolean[] = [];
@@ -72,7 +73,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
     conversationFollow: vi.fn(async (machine: string, token: string) => {
       followed = { machine, token };
       opened.add(JSON.stringify([machine, token]));
-      return items.length;
+      return presentationEvents ? { n: items.length, presentationEvents } : items.length;
     }),
     conversationUnfollow: vi.fn(async (machine: string, token: string) => {
       if (followed?.machine === machine && followed.token === token) followed = null;
@@ -171,6 +172,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
     },
     /** Tells the page the next item of the followed conversation, or
         keeps it untold where `quiet`, as while the app is locked. */
+    enablePresentationEvents() { presentationEvents = true; },
     tellItem(item: Omit<ConversationItem, "n" | "machine" | "token"> & { machine?: string; token?: string }, quiet = false) {
       const told: ConversationItem = { machine: followed?.machine ?? "", token: followed?.token ?? "", ...item, n: items.length + 1 };
       items.push(told);

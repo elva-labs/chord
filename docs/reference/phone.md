@@ -1341,9 +1341,9 @@ totalling at most 6 MiB of base64 data. Opening a file pauses preview
 requests until the viewer closes. A preview already in memory can appear
 while the full file loads.
 
-A card replaces a successful call to Chord’s `present` tool only when the
-caption and ordered file names match a presentation. For repeated matches, the
-phone uses the call times and order. Other steps stay in the conversation.
+A card takes the place of the step the computer identifies. On older
+computers the phone matches successful calls by caption and ordered
+file names, using times and order for repeated matches.
 A presentation without a matching step appears at its recorded time,
 outside folded work and subagent runs. Cards from before the first
 loaded message appear above it. When an earlier read finds the step,
@@ -1470,6 +1470,17 @@ in presentation order. Each file has its zero-based `index`, base `name`,
 `unsupported` for files such as PDFs that need the computer. These
 descriptions contain no file locations. Raw tool steps in history and
 live events keep their inputs, which can include paths.
+
+A computer advertising `phonePresentationEvents` includes the harness
+tool call id in `call`, or null when only the time is known. A paired
+phone sends `phone_presentation_follow` with the session `token` and
+`follow` set to true before reading history. Each new journal entry
+sends one `phone_presentation` event with the token and the same
+description in `row`. Only connections following that session receive
+it. Following another session replaces the subscription. Setting
+`follow` to false or disconnecting ends it. These events stay out of
+replay. On reconnection the phone follows again and reads history
+to recover any missed rows.
 
 A history part repeats up to 32 KiB of the latest descriptions so that
 the conversation has room in the reply. Join them by id. When

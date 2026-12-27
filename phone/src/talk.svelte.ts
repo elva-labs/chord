@@ -154,6 +154,7 @@ export class Talk {
     return rows.find(row => row.id === id);
   }
 
+  lastPresentation = $state<string>();
   #mediaRevision = 0;
   async readMedia() {
     const revision = ++this.#mediaRevision;
@@ -165,6 +166,7 @@ export class Talk {
 
   #journalPending = false;
   #journalSupported = false;
+  #presentationEvents = false;
   #presentationHeard = false;
 
   // A phone can hear an event while the computer is still reconnecting.
@@ -186,6 +188,7 @@ export class Talk {
       history.presentations = this.presentations;
       history.earlierPresentations = false;
     } else if (history.presentations) {
+      if (this.#arrivals.size) history.presentations = this.#withArrivals(history.presentations, revision.requested);
       this.#applied = revision.requested;
       if (revision.requested === this.#requested) this.#journalPending = false;
     }
@@ -196,6 +199,28 @@ export class Talk {
     else if (history.presentations.length >= 128) void this.readMedia().catch(() => {});
   }
 
+  // An event can cross a history or journal read in flight. Retain the
+  // new ids alongside older rows that only the reply knows about.
+  #arrivals = new Map<string, number>();
+  #withArrivals(rows: Presentation[], since: number) {
+    const byId = new Map(rows.map(row => [row.id, row]));
+    for (const row of this.presentations) {
+      if ((this.#arrivals.get(row.id) ?? 0) > since) byId.set(row.id, row);
+    }
+    return [...byId.values()].sort((a, b) => a.at - b.at).slice(-128);
+  }
+
+  #receivePresentation(row: Presentation) {
+    this.#arrivals.delete(row.id);
+    this.#arrivals.set(row.id, ++this.#requested);
+    if (this.#arrivals.size > 128) this.#arrivals.delete(this.#arrivals.keys().next().value!);
+    this.#pair([...this.presentations.filter(known => known.id !== row.id), row].slice(-128));
+    this.#history ??= { items: [], cut: false };
+    this.#history.presentations = this.presentations;
+    this.#saveNow();
+    this.lastPresentation = row.id;
+  }
+
   async #refreshPresentations() {
     this.#journalPending = true;
     const revision = ++this.#requested;
@@ -203,9 +228,9 @@ export class Talk {
     if (!rows || this.#closed || revision < this.#applied) return;
     if (revision === this.#requested) this.#journalPending = false;
     this.#applied = revision;
-    this.#pair(rows);
+    this.#pair(this.#arrivals.size ? this.#withArrivals(rows, revision) : rows);
     this.#history ??= { items: [], cut: false };
-    this.#history.presentations = rows;
+    this.#history.presentations = this.presentations;
     this.#history.earlierPresentations = false;
     this.#saveNow();
     if (this.media || rows.length >= 128) void this.readMedia().catch(() => {});
@@ -520,6 +545,10 @@ export class Talk {
       void this.#readAgain();
       return;
     }
+    if (item.presentation) {
+      this.#receivePresentation(item.presentation);
+      return;
+    }
     if (item.event === undefined) return;
     if (item.event.type === "turnStarted") this.#turnWithoutMessages = item.event.messages.length === 0;
     if (item.event.type === "compacted") {
@@ -578,7 +607,11 @@ export class Talk {
     // A subagent can present files too. Only the computer needs to
     // know whether the journal is available when the list is stale.
     if (body.type === "turnStarted") this.#presentationHeard = false;
-    if (body.type === "toolFinished" && conversation.call(body.call)?.name === "mcp__chord__present") {
+    if (this.#presentationEvents) {
+      if (body.type === "toolStarted" && this.presentations.some(row => row.call === body.call)) {
+        this.#pair(this.presentations);
+      }
+    } else if (body.type === "toolFinished" && conversation.call(body.call)?.name === "mcp__chord__present") {
       this.#presentationHeard = true;
       // A history read can deliver the description before its live step.
       if (this.presented.size < this.presentations.length) this.#pair(this.presentations);
@@ -699,7 +732,8 @@ export class Talk {
     this.#refollowing = true;
     try {
       const followed = await onceOpen(() => this.#closed ? Promise.resolve(this.#last) : this.#phone.conversationFollow(this.machine, this.token));
-      this.#last = Math.max(this.#last, followed);
+      this.#presentationEvents = typeof followed !== "number" && followed.presentationEvents;
+      this.#last = Math.max(this.#last, typeof followed === "number" ? followed : followed.n);
     } finally { this.#refollowing = false; }
     if (this.#closed) return;
     this.#following = true;

@@ -22,6 +22,8 @@ const INVALID: &str = "This file is not available to the phone.";
 #[derive(Serialize, Deserialize)]
 struct Call {
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call: Option<String>,
     at: SystemTime,
     caption: Option<String>,
     files: Vec<Presented>,
@@ -184,13 +186,22 @@ fn bytes(file: &File, size: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+#[cfg(test)]
 pub(crate) fn present(home: &Path, request: &show::PresentRequest) -> Result<(), String> {
+    present_from(home, request, None)
+}
+
+pub(crate) fn present_from(
+    home: &Path,
+    request: &show::PresentRequest,
+    call: Option<&str>,
+) -> Result<(), String> {
     show::append(home, &show::Request::Present(request.clone()))?;
-    let _ = record(home, request);
+    let _ = record(home, request, call);
     Ok(())
 }
 
-fn record(home: &Path, request: &show::PresentRequest) -> Result<(), String> {
+fn record(home: &Path, request: &show::PresentRequest, call: Option<&str>) -> Result<(), String> {
     let Some(token) = request.session.as_deref().filter(|s| !s.is_empty()) else {
         return Ok(());
     };
@@ -218,6 +229,14 @@ fn record(home: &Path, request: &show::PresentRequest) -> Result<(), String> {
         .collect();
     let call = Call {
         id: uuid::Uuid::new_v4().to_string(),
+        call: call
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 256
+                    && !id.contains(['/', '\\'])
+                    && !id.chars().any(char::is_control)
+            })
+            .map(str::to_owned),
         at,
         caption: request
             .caption
@@ -236,13 +255,24 @@ fn record(home: &Path, request: &show::PresentRequest) -> Result<(), String> {
         let latest = seen.len() < KEEP && seen.insert(call.key());
         index <= KEEP || latest
     });
-    save(&path, &calls)
+    save(&path, &calls)?;
+    show::append(
+        home,
+        &show::Request::Presented {
+            token: token.to_owned(),
+            id: calls[0].id.clone(),
+        },
+    )
 }
 
 fn authorized(core: &Core, token: &str) -> Result<PathBuf, String> {
     if !caller::phone() {
         return Err("Only a paired phone can read presentations.".into());
     }
+    readable(core, token)
+}
+
+fn readable(core: &Core, token: &str) -> Result<PathBuf, String> {
     let held = core.sessions_held();
     if !core
         .phone_rows(&held)
@@ -252,6 +282,28 @@ fn authorized(core: &Core, token: &str) -> Result<PathBuf, String> {
         return Err(UNAVAILABLE.into());
     }
     Ok(journal(core.home().ok_or(UNAVAILABLE)?, token))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Follow {
+    token: String,
+    follow: bool,
+}
+
+pub(crate) fn follow(core: &Core, request: Follow) -> Result<Value, String> {
+    if request.follow {
+        authorized(core, &request.token)?;
+    } else if !caller::phone() {
+        return Err(UNAVAILABLE.into());
+    }
+    Ok(json!(request.follow))
+}
+
+/// The log names a row, never the description sent across the relay.
+pub(crate) fn event(core: &Core, token: &str, id: &str) -> Option<Value> {
+    let calls = load(&readable(core, token).ok()?).ok()?;
+    Some(describe(calls.iter().find(|call| call.id == id)?, false))
 }
 
 #[derive(Deserialize)]
@@ -388,6 +440,7 @@ fn describe(call: &Call, media: bool) -> Value {
     }
     json!({
         "id":call.id,
+        "call":call.call,
         "at":call.at.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
         "caption":call.caption,
         "files":files

@@ -90,6 +90,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         chord_link::protocol::PHONE_START,
         chord_link::protocol::PHONE_MAKE_PROJECTS,
         chord_link::protocol::PHONE_PRESENTATIONS,
+        chord_link::protocol::PRESENTATION_EVENTS,
         chord_link::protocol::NOTIFICATIONS,
         chord_link::protocol::NOTIFICATION_REFRESH,
     ];
@@ -1896,6 +1897,7 @@ fn run(
         }
         "phone_project" => core.phone_project(params),
         "phone_projects" => core.phone_projects(),
+        "phone_presentation_follow" => crate::presentations::follow(core, parse(params)?),
         "phone_presentations" => crate::presentations::list(core, parse(params)?),
         "phone_presented_file" => core.presentations.read(core, parse(params)?),
         "phone_start" => core.phone_start(parse(params)?),

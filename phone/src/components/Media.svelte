@@ -12,6 +12,7 @@
   const rows = $derived(talk.media ?? (!online ? talk.presentations.slice().reverse() : []));
   $effect(() => {
     void attempt;
+    void talk.lastPresentation;
     if (!online) { phase = "offline"; return; }
     let here = true;
     phase = "loading";

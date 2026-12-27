@@ -9,6 +9,7 @@ import type { MailAsk, MailOnward, MailState, AccountSettings, AccountAppearance
     its run, or null where it runs no process until it is started again,
     and what its history holds. */
 export interface FakeConversation {
+  presentationEvents?: boolean;
   partItems?: number;
   /** The list of steps told with a part that starts after it was made. */
   partPlan?: import("../../src/core").CurrentPlan;
@@ -189,7 +190,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     /** The starts under way, each ended by the spec. */
     const starts: (() => void)[] = [];
     const notRunning = { message: "The session is not running." };
-    const tellItem = (said: Pick<ConversationItem, "event" | "again">) => {
+    const tellItem = (said: Pick<ConversationItem, "event" | "again" | "presentation">) => {
       const item: ConversationItem = { n: items.length + 1, machine, token, ...said };
       items.push(item);
       if (gate !== "open") return;
@@ -554,7 +555,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         machine = device;
         token = followed;
         heard.followed = `${device}/${followed}`;
-        return items.length;
+        return conversations[token]?.presentationEvents ? { n: items.length, presentationEvents: true } : items.length;
       },
       async conversationUnfollow(device, followed) {
         if (device !== machine || followed !== token) return;
@@ -692,6 +693,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       if (all) for (const id of Object.keys(mailed)) mailed[id] = all;
     };
     page.__SET_MOVED__ = (moved: FakePhone["moved"]) => { options.moved = moved; };
+    page.__TELL_ITEM__ = tellItem;
     page.__TELL_EVENT__ = tellEvent;
     page.__SET_CONVERSATION__ = (token: string, next: FakeConversation) => { conversations[token] = next; };
     page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });

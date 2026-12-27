@@ -1,3 +1,4 @@
+import { drawnPart } from "$lib/thread";
 import { Parser } from "htmlparser2";
 import { writable } from "svelte/store";
 import type { Conversation, ToolCall } from "$lib/conversation.svelte";
@@ -11,7 +12,9 @@ export type Presented = {
   size: number;
   kind: "image" | "document" | "diagram" | "page" | "unsupported";
 };
-export type Presentation = { id: string; caption: string | null; at: number; files: Presented[] };
+/** A null call means the host knows only the journal time. Older hosts
+    omit the field entirely and need argument matching. */
+export type Presentation = { call?: string | null; id: string; caption: string | null; at: number; files: Presented[] };
 export type Copy = { data: string; mime: string; digest: string; changed: boolean };
 type Part = Copy & { start: number; total: number; unchanged?: boolean };
 
@@ -96,8 +99,13 @@ function pairRepeated(calls: ToolCall[], rows: Presentation[], pairs: Map<string
 export function cards(conversation: Conversation, rows: Presentation[]) {
   const pairs = new Map<string, Presentation>();
   if (!rows.length) return pairs;
+  const exact = new Map<string, Presentation>();
   const groups = new Map<string, { calls: ToolCall[]; rows: Presentation[] }>();
   for (const row of rows) {
+    if (row.call !== undefined) {
+      if (row.call) exact.set(row.call, row);
+      continue;
+    }
     const key = JSON.stringify([row.caption, row.files.map(file => file.name)]);
     const group = groups.get(key) ?? { calls: [], rows: [] };
     group.rows.push(row);
@@ -106,7 +114,16 @@ export function cards(conversation: Conversation, rows: Presentation[]) {
   for (const entry of conversation.entries) {
     if (entry.kind !== "agent") continue;
     for (const part of entry.parts) {
-      if (part.kind !== "tool" || !isPresent(part)) continue;
+      if (part.kind !== "tool" || part.parent || !drawnPart(part)) continue;
+      // Previous conversations carry the host's scope before the call id.
+      const id = part.call.replace(/^[a-f0-9]{64}:/, "");
+      const row = exact.get(id);
+      if (row) {
+        pairs.set(part.call, row);
+        exact.delete(id);
+        continue;
+      }
+      if (!groups.size || !isPresent(part)) continue;
       const key = callKey(part);
       if (key) groups.get(key)?.calls.push(part);
     }

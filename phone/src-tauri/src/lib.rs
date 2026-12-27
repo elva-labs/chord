@@ -388,44 +388,50 @@ async fn mail(
 /// [`sessions::watch::CONVERSATION_CHANGED`].
 #[tauri::command]
 async fn conversation_follow(
-    pairing: State<'_, Pairing>,
+    app: tauri::AppHandle,
     account: u64,
     phone: State<'_, Phone>,
-    sessions: State<'_, sessions::Sessions>,
     machine: String,
     token: String,
-) -> Result<u64, Failure> {
-    guarded(&phone, "conversation_follow", || {
-        pairing.in_account(account, || {
-            let run = sessions
-                .machine(&machine)
+) -> Result<serde_json::Value, Failure> {
+    guarded_blocking(&phone, "conversation_follow", move || {
+        let sessions = app.state::<sessions::Sessions>();
+        let (host, n) = app.state::<Pairing>().in_account(account, || {
+            let host = sessions.machine(&machine);
+            let run = host
+                .as_ref()
                 .and_then(|open| open.rows())
                 .and_then(|rows| rows.into_iter().find(|row| row.token == token))
                 .and_then(|row| row.run);
-            Ok(sessions.watch().follow(&machine, &token, run))
-        })
+            Ok((host, sessions.watch().follow(&machine, &token, run)))
+        })?;
+        let events = host.is_some_and(|host| host.follow_presentations(sessions.watch(), &machine));
+        Ok(serde_json::json!({"n":n,"presentationEvents":events}))
     })
     .await
 }
 
-/// Follows the conversation of `token` on `machine` no more; another one
-/// followed since stays. It answers nothing, so it answers while the app is
-/// locked too.
+/// A later follow takes precedence over a delayed leave, even while locked.
 #[tauri::command]
 async fn conversation_unfollow(
-    pairing: State<'_, Pairing>,
+    app: tauri::AppHandle,
     account: u64,
-    sessions: State<'_, sessions::Sessions>,
     machine: String,
     token: String,
 ) -> Result<(), Failure> {
-    edge("conversation_unfollow", || {
-        pairing.in_account(account, || {
+    blocking("conversation_unfollow", move || {
+        let sessions = app.state::<sessions::Sessions>();
+        let host = app.state::<Pairing>().in_account(account, || {
             sessions.presence.leave(&machine, &token);
             sessions.watch().unfollow(&machine, &token);
-            Ok(())
-        })
+            Ok(sessions.machine(&machine))
+        })?;
+        if let Some(host) = host {
+            host.follow_presentations(sessions.watch(), &machine);
+        }
+        Ok(())
     })
+    .await
 }
 
 /// The items of the followed conversation after `n`, or none where they

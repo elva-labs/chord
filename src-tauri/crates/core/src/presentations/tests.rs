@@ -343,7 +343,7 @@ fn held_history_names_each_call_without_exposing_its_location() {
     let work = desk.home.join("work");
     let folder = crate::claude_records::directory_for(&work, &desk.folder);
     fs::create_dir_all(&folder).unwrap();
-    let entry = json!({"type":"user","uuid":"u-1","parentUuid":null,"message":{"role":"user","content":"read"}});
+    let entry = json!({"type":"user","uuid":"u-1","parentUuid":null,"message":{"role":"user","content":"<task-notification>done</task-notification>"}});
     let tools = json!({"type":"assistant","uuid":"a-1","parentUuid":"u-1","message":{"role":"assistant","id":"a","content":[
         {"type":"tool_use","id":"a","name":"mcp__chord__present","input":{"files":["/private/file.png"]}},
         {"type":"tool_use","id":"b","name":"present","input":{"note":"other tool"}}
@@ -358,6 +358,21 @@ fn held_history_names_each_call_without_exposing_its_location() {
     desk.put("page.html", "test");
     let first = desk.present(&["page.html"], "first");
     let last = desk.present(&["page.html"], "last");
+    let files = ["one.png", "two.png", "three.png"].map(|name| {
+        desk.put(name, "image");
+        desk.folder.join(name).display().to_string()
+    });
+    present_from(
+        desk.home.path(),
+        &show::PresentRequest {
+            session: Some("t".into()),
+            cwd: desk.folder.display().to_string(),
+            caption: None,
+            files: files.into(),
+        },
+        Some("a"),
+    )
+    .unwrap();
     for params in [json!({"heldToken":"t"}), json!({"heldToken":"t","part":{}})] {
         let legacy = desk
             .ask("integrated_history", params.clone(), "one")
@@ -370,6 +385,11 @@ fn held_history_names_each_call_without_exposing_its_location() {
         assert!(reply["items"].to_string().contains("other tool"));
         assert_eq!(reply["presentations"][0]["id"], first["id"]);
         assert_eq!(reply["presentations"][1]["id"], last["id"]);
+        assert_eq!(reply["presentations"][0]["call"], Value::Null);
+        let row = &reply["presentations"][2];
+        assert_eq!(row["call"], "a");
+        assert!(row["caption"].is_null());
+        assert_eq!(row["files"].as_array().unwrap().len(), 3);
         assert!(!reply["presentations"].to_string().contains("project/"));
     }
     let path = journal(desk.home.path(), "t");
@@ -519,6 +539,7 @@ fn revising_one_file_keeps_other_media_and_bounds_history_parts() {
             0,
             Call {
                 id: i.to_string(),
+                call: None,
                 at: SystemTime::now(),
                 caption: Some("x".repeat(512)),
                 files: vec![Presented {
