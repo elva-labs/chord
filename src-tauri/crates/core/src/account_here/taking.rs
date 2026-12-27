@@ -225,17 +225,7 @@ impl AccountHere {
                 if let (Some(dir), Some(agent)) =
                     (dir, self.inner.settings.registry().adapter_for(id))
                 {
-                    let mut vars = crate::env::environment().vars.clone();
-                    let var = &agent.describe().dir_var;
-                    if !var.is_empty() {
-                        vars.insert(var.to_string(), dir.to_string_lossy().into_owned());
-                    }
-                    // A login that might be in the keychain is unknown.
-                    signed_out = agent.signed_in(&crate::adapter::AccountCtx {
-                        home: &self.inner.home,
-                        vars: &vars,
-                        keychain: &|_| cfg!(target_os = "macos"),
-                    }) == Some(false);
+                    signed_out = agent.signed_out_for_move(&dir, &crate::env::environment().vars);
                 }
                 lines
             });

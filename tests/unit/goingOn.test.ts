@@ -109,6 +109,16 @@ describe("moving to another login", () => {
     expect(lineageOf("new-id")).toEqual(["old-id", "new-id"]);
   });
 
+  it("retains a pending switch when its briefing cannot be read", async () => {
+    const session = row({ switchFromNotes: true });
+    failing.add("old-id");
+    await expect(takeUp(session)).rejects.toThrow();
+    expect(session.switchFromNotes).toBe(true);
+    failing.clear();
+    always = COLD;
+    expect(await takeUp(session)).toBeNull();
+  });
+
   it("resumes whole when the receiver chose the whole conversation", async () => {
     const session = row({ switchFromNotes: false });
     expect(await takeUp(session)).toBe("old-id");

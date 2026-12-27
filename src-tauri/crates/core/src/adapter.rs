@@ -986,6 +986,12 @@ pub trait Harness: Send + Sync {
         None
     }
 
+    /// A move can warn only when the login is known to be absent without
+    /// prompting. A project can supply credentials, as with apiKeyHelper.
+    fn signed_out_for_move(&self, _dir: &Path, _vars: &HashMap<String, String>) -> bool {
+        false
+    }
+
     /// Starts a fresh conversation under an id the workbench chose. Owning the
     /// id from the start is what lets the pane tell a running session's
     /// transcript apart from the history it can offer to resume.
@@ -2236,6 +2242,14 @@ impl Harness for Codex {
         codex_signed_in(ctx.home, ctx.vars)
     }
 
+    fn signed_out_for_move(&self, dir: &Path, vars: &HashMap<String, String>) -> bool {
+        // A config can select another provider, profile or credential store.
+        !vars.contains_key("OPENAI_API_KEY")
+            && !vars.contains_key("CODEX_API_KEY")
+            && matches!(dir.join("config.toml").try_exists(), Ok(false))
+            && matches!(dir.join("auth.json").try_exists(), Ok(false))
+    }
+
     fn describe(&self) -> &Description {
         &CODEX_HARNESS
     }
@@ -2912,6 +2926,21 @@ mod tests {
     use super::*;
     use crate::scratch::Scratch;
     use serde_json::json;
+
+    #[test]
+    fn alternative_credentials_do_not_mean_signed_out_for_a_move() {
+        let home = Scratch::new("other-provider");
+        let empty = HashMap::new();
+        assert!(Codex.signed_out_for_move(home.path(), &empty));
+        for key in ["OPENAI_API_KEY", "CODEX_API_KEY"] {
+            let vars = HashMap::from([(key.into(), "fixture".into())]);
+            assert!(!Codex.signed_out_for_move(home.path(), &vars));
+        }
+        std::fs::write(home.join("config.toml"), "model_provider = 'local'").unwrap();
+        assert!(!Codex.signed_out_for_move(home.path(), &empty));
+        std::fs::write(home.join("settings.json"), r#"{"apiKeyHelper":"fixture"}"#).unwrap();
+        assert!(!ClaudeCode.signed_out_for_move(home.path(), &empty));
+    }
 
     #[test]
     fn a_harness_names_its_profiles_exactly_when_it_has_them() {

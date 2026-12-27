@@ -4202,6 +4202,23 @@ fn a_switch_of_login_counts_a_warm_conversation_as_cold_at_the_size_limit() {
 #[test]
 fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
     let two = Two::new("chosen-account");
+    let inner = two.here.inner();
+    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+    let old = inner.home.join("old-login");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("session.jsonl"), b"{\"turn\":1}\n").unwrap();
+    let keys = [format!("{HARNESS}:resumed"), format!("token:{TOKEN}")];
+    let login = crate::account_logins::Login {
+        harness: HARNESS.into(),
+        folder: old.to_string_lossy().into_owned(),
+        directory: Some(old.to_string_lossy().into_owned()),
+        account: Some("Work".into()),
+        default_folder: String::new(),
+        existed: true,
+    };
+    store
+        .keep_logins(&keys.clone().map(|key| (key, login.clone())))
+        .unwrap();
     two.local_conversation();
     two.publish_bound(true, None, Some("Side projects".into()));
     assert!(kinds(&two.checks(None)).contains(&("no-account", Level::Refuse)));
@@ -4227,6 +4244,18 @@ fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
         panic!("not continued: {outcome:?}");
     };
     assert_eq!(continued.harness_account, None);
+    let saved = store.get().unwrap().data;
+    for key in keys {
+        let login = &saved.extra["sessionLogins"][&key];
+        assert_eq!(login["account"], json!(null));
+        assert_eq!(login["directory"], json!(null));
+        assert!(login["folder"].is_string());
+        assert_eq!(login["folder"], login["defaultFolder"]);
+        assert_ne!(login["folder"], json!(old));
+    }
+    assert!(fs::read_to_string(two.carrier.placed.join("session.jsonl"))
+        .unwrap()
+        .contains("\"turn\":2"));
     // This carrier does not support a whole resume across logins.
     assert_eq!(continued.switch_from_notes, Some(true));
     let mut legacy = serde_json::to_value(&continued).unwrap();

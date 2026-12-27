@@ -2026,6 +2026,23 @@ impl Inner {
         unsure: &Unsure,
         (harness, placed): &(String, Placed),
     ) -> Result<(), String> {
+        let account = unsure.continued.harness_account.as_deref();
+        let registry = self.settings.registry();
+        let directory = account.and_then(|_| {
+            let agent = registry.adapter_for(harness)?;
+            if agent.describe().moves_home() {
+                unsure.account_dir.parent()?.to_str()
+            } else {
+                unsure.account_dir.to_str()
+            }
+        });
+        let login =
+            crate::account_logins::resolve_at(&registry, &self.home, harness, directory, account)?;
+        crate::session_store::SessionStore::new(&self.home, self.sink.clone()).arrival_login(
+            &placed.session,
+            token,
+            login,
+        )?;
         self.brought_back(token);
         if let Some(runner) = self.slot().runner.as_ref() {
             runner.wake();

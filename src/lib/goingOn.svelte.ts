@@ -447,6 +447,8 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
   try {
     const switched = session.switchFromNotes;
     const judged = await judge(session, from, always || switched === true);
+    if (switched && (!judged.goesOn || !judged.briefing))
+      throw new Error("Could not read the notes for this move. Try again.");
     delete session.switchFromNotes;
     // Under an account the window does not know, the core looked in the
     // agent's own folder, which says nothing of the account's.
@@ -466,7 +468,8 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
     if (missing) return await takeUpStored(session, from, judged, always);
     logUsage(session, "resume", { from, whole: true, missing: true, ...(always ? { afterLimit: true } : {}) });
     return from;
-  } catch {
+  } catch (error) {
+    if (session.switchFromNotes) throw error;
     return kept === undefined ? from : holding(kept);
   }
 }

@@ -343,7 +343,7 @@
   $effect(() => {
     if (
       current?.status === "dormant" &&
-      !(continuing.to[current.token] && continuing.moves[current.token]) &&
+      !sendingAway(current.token) &&
       moved === null &&
       !movingHere(current.token) &&
       linkOf(current.key)?.busy !== true &&

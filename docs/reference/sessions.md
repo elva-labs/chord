@@ -862,7 +862,7 @@ kept for the project only, and between runs. A session another session starts ru
 the account the start names, else under the starter's when that was
 chosen for the starter, else under its project's, as the
 [orchestrator](../orchestrator.md#the-tools) describes; its row under the
-starter names the account when it is not its project's. A resumed session uses the resolved login folder it started on, including after its account changes or is removed. A missing folder that was recorded as existing stops resume. Where saved accounts exist, the status bar names the login, Default included, and shows its allowance. Without saved accounts it keeps the harness’s usual readout. Equal resolved folders for the same harness on the same machine share one set of figures, even when several accounts use them. The details name those accounts and the folder. An unreferenced retained login is labelled by its folder. Different folders may still share a provider allowance, which Chord cannot detect reliably.
+starter names the account when it is not its project's. A resumed session uses the resolved login folder it started on, including after its account changes or is removed. When the session moves here, the login where it arrives replaces the saved login for both the conversation and the session. A missing folder that was recorded as existing stops resume. Where saved accounts exist, the status bar names the login, Default included, and shows its allowance. Without saved accounts it keeps the harness’s usual readout. Equal resolved folders for the same harness on the same machine share one set of figures, even when several accounts use them. The details name those accounts and the folder. An unreferenced retained login is labelled by its folder. Different folders may still share a provider allowance, which Chord cannot detect reliably.
 
 Past sessions are read once per distinct login folder and listed under their project without saving a login for each listed conversation. Listing keeps the source login in memory. Taking up a conversation saves it. With saved accounts, a past row names its login only when it is not Default. Project headers keep the bundle name; their tooltip lists its harness logins. With saved accounts, a new session’s line names its account, harness and login. Aliases of the same login are marked same login. Profile inheritance and cross-login approvals compare the resolved harness login, keeping the other approval rules.
 
@@ -2512,6 +2512,8 @@ more, the first message there takes the notes into a fresh conversation.
 An agent that cannot resume across logins uses the notes at any size.
 With notes off, Chord asks the agent to resume the whole conversation.
 The earlier messages remain readable in the thread either way.
+The receiving machine keeps the decision across restarts. When it cannot
+read a required briefing, starting the session waits for a retry.
 
 A Codex conversation is read from the file Codex writes its thread to,
 which stands for its transcript here. Its rest is counted from the end of
@@ -3817,8 +3819,11 @@ can tell is signed out without asking for access to its keychain. You can
 still pick that machine. The line asks about the account before the clone
 starts. It offers another login there and says whether the conversation
 will resume whole or [go on from its notes](#going-on-from-the-notes).
-The arrival line says which happened.
-An older Chord that cannot check an unlisted session checks for
+When the source cannot read the size or the destination does not report
+its notes setting, the question says only that earlier messages stay
+readable. Move anyway lets you go past a sign-in warning.
+The arrival line says how the session resumed when the destination
+reports it. An older Chord that cannot check an unlisted session checks for
 the agent first and may only find a missing account after cloning.
 
 A move this way is the same move as [one made from the other
@@ -3851,6 +3856,9 @@ when the move fails. Its row keeps its place and says when the move
 needs an answer or failed, even while another conversation is open.
 Select the row to answer, try again or dismiss the message. When a move
 stops after cloning, the line says why and where the clone remains.
+In both directions a question or failure stands across restarts until
+answered or dismissed. Opening the row lets you read and write while
+the question stands.
 
 The row of a session that went stays in its place, with the machine's name
 as a tag and what the session is doing there. It is not listed under On

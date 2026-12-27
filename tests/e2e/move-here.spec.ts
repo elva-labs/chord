@@ -445,7 +445,7 @@ test("a file left behind is asked about, and Move without goes on", async ({ pag
 
 test("an account missing here offers to sign in or to use another", async ({ page }) => {
   const line10 = { kind: "noAccount", id: "account", level: "refuse", account: "Harbour", text: "The account Harbour is not on this machine." };
-  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([line10]) } } });
+  await setup(page, { fake: { __goingOn: { context: 99_999 }, __continueChecks: { [tide.token]: checks([line10]) } } });
   await openLive(page);
   await moveFromTag(page);
   await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on this machine. With Default, the whole conversation comes along.");
@@ -626,4 +626,21 @@ test("Move here asks before cloning and sends the notes with the first message o
   await expect.poll(() => page.evaluate(() =>
     (window as unknown as { __integrated: FakeIntegrated }).__integrated.calls.find(call => call.method === "send")?.text,
   )).toMatch(/Notes about the tide table[\s\S]*Go on with the tides/);
+});
+
+test("Move here reports a completed clone when placement fails", async ({ page }) => {
+  const project = "/home/user/chord";
+  await setup(page, { missing: true, fake: {
+    __continueChecks: { [tide.token]: { ...checks(), project } },
+    __continueOutcome: { [tide.token]: { outcome: "failed", step: "files", reason: "Disk full", left: null } },
+  } });
+  await openLive(page);
+  await moveFromTag(page);
+  await expect(says(page)).toContainText("Cloning chord");
+  await page.evaluate(() => {
+    const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
+    (window as unknown as { __clone(job: unknown): void }).__clone({ ...job, state: "complete" });
+  });
+  await expect(says(page)).toContainText("Disk full");
+  await expect(says(page)).toContainText("cloned to " + project);
 });

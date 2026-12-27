@@ -38,6 +38,7 @@ import { lineFor, rereadLines } from "$lib/continuedLines";
 import { elsewhere, closeElsewhere, showElsewhere } from "$lib/elsewhere.svelte";
 import { flash, resetFlash } from "$lib/flash.svelte";
 import { harnesses } from "$lib/harness.svelte";
+import { readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { heldAway, heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { relay } from "$lib/relay.svelte";
 import { reopen } from "$lib/reopen.svelte";
@@ -207,6 +208,16 @@ afterEach(() => {
 });
 
 describe("moving a session here", () => {
+  it("reads the arrival from Default before the first run captures its login", async () => {
+    const login = { harness: "claude-code", directory: "/old", folder: "/old", defaultFolder: "/own", account: "Work" };
+    const sessionLogins = { "claude-code:abc": login, "token:t1": login };
+    Object.assign(window, { __CHORD_CORE__: { ...fake, sessionStoreGet: async () => ({ data: { sessionLogins } }) } });
+    await readLoginStore(PROJECT);
+    fake.accountContinue.mockResolvedValueOnce({ ...DONE, switchFromNotes: false });
+    const row = (await moveHere("t1"))!;
+    expect(sessionDir(row)).toBeUndefined();
+  });
+
   it("holds its machine, reads what it sent, and goes on under its token with nothing asked", async () => {
     showElsewhere("t1");
     const session = (await moveHere("t1"))!;

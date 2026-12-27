@@ -28,6 +28,20 @@ export function savedLogin(row: Row): SessionLogin | undefined {
   ].find(login => login?.harness === row.agent);
 }
 
+/** The core has replaced both saved keys on arrival. Earlier messages
+    can be read before the first start refreshes the window's copy. */
+export function arrivedLogin(row: Row) {
+  keepLogin(row, loginForChoice(row.project, row.agent, row.account) ?? accountLogin(row.agent, row.account));
+}
+
+function keepLogin(row: Row, login: SessionLogin) {
+  row.login = login;
+  const table = kept[machine(row.project)] ??= {};
+  if (row.id) table[`${row.agent}:${row.id}`] = login;
+  if (row.token) table[`token:${row.token}`] = login;
+  return login;
+}
+
 export function sessionDir(row: Row): string | undefined {
   const login = savedLogin(row);
   return login ? login.directory ?? undefined : row.directory ?? dirFor(row.account, row.agent);
@@ -73,11 +87,7 @@ export async function captureLogin(row: Row, resume = false): Promise<SessionLog
     delete row.login;
     return accountLogin(row.agent, row.account);
   }
-  row.login = login;
-  const table = kept[machine(row.project)] ??= {};
-  if (row.id) table[`${row.agent}:${row.id}`] = login;
-  if (row.token) table[`token:${row.token}`] = login;
-  return login;
+  return keepLogin(row, login);
 }
 
 export async function readLoginStore(project: string) {

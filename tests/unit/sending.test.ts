@@ -12,7 +12,7 @@ import type {
   TakenIn,
 } from "$lib/core";
 import { chordAccount } from "$lib/chordAccount.svelte";
-import { answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
+import { followContinuing, dismissMove, answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
 import { closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
 import { bringUnsent, linkFor } from "$lib/integrated.svelte";
@@ -72,7 +72,7 @@ const claimed = () => calls().filter((request) => request.claim !== undefined &&
 const cancels = () => fake.sessionHold.mock.calls.filter(([, request]) => request.cancel);
 
 const fake = {
-  goingOn: async () => ({ context: 100_000, idle: 0, goesOn: false, briefing: null }),
+  goingOn: vi.fn(async () => ({ context: 100_000 as number | null, idle: 0, goesOn: false, briefing: null })),
   setupChecks: async () => ({ checks: [{ id: row.agent, agent: true, path: "/bin/agent", version: "2.0.0" }] }),
   cloneAvailable: vi.fn(async () => ({ supported: false })),
   relayOpen: vi.fn(async () => ({ host: "chord://m2" })),
@@ -187,8 +187,59 @@ describe("sending a session to another machine", () => {
     expect(move()).toMatchObject({ phase: "asking", question: { other: "Default", text: expect.stringContaining("signed out") } });
     expect(fake.cloneAvailable).not.toHaveBeenCalled();
     expect(fake.sessionHold).not.toHaveBeenCalled();
+    expect(move()).toMatchObject({ question: { way: { kind: "accept" } } });
+    answerMove(token, "go");
+    expect(await went).toBe(true);
+  });
+
+  it("promises readable history when the source has no measured size", async () => {
+    fake.goingOn.mockResolvedValueOnce({ context: null, idle: 0, goesOn: false, briefing: null });
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: checks([NO_ACCOUNT]), notesOn: true });
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(move()).toMatchObject({ question: { text: expect.stringContaining("read the earlier messages") } });
     cancelMove(token);
-    expect(await went).toBe(false);
+    await went;
+  });
+
+  it("does not promise a switch rule to an older destination", async () => {
+    lines = [NO_ACCOUNT];
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(move()).toMatchObject({ question: { text: expect.not.stringContaining("from its notes") } });
+    cancelMove(token);
+    await went;
+  });
+
+  it("restores a question and its destination, then keeps a failure until dismissed", async () => {
+    let stop = followContinuing();
+    lines = [NO_ACCOUNT];
+    void moveTo(token, "d2");
+    await settled();
+    const question = JSON.stringify(move());
+    const reload = async () => {
+      stop();
+      resetContinuing();
+      stop = followContinuing();
+      await settled();
+    };
+    try {
+      await reload();
+      expect(JSON.stringify(move())).toBe(question);
+      lines = [];
+      answers = [new Error("No room")];
+      where = ["released"];
+      answerMove(token, { account: "Default" });
+      await settled();
+      expect(claimed()[0]).toMatchObject({ account: "Default" });
+      expect(move()?.phase).toBe("failed");
+      await reload();
+      expect(move()?.phase).toBe("failed");
+      dismissMove(token);
+      await settled();
+      await reload();
+      expect(move()).toBeUndefined();
+    } finally { stop(); }
   });
 
   it.each([true, undefined])("holds the session for what that machine says of phone messages: %s", async (takesMessages) => {

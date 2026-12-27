@@ -4993,15 +4993,22 @@ impl Core {
             return Ok(crate::going_on::whole());
         };
         let take = crate::records::TakeUp {
-            notes_on,
+            // A move needs the context even when this machine has notes
+            // off. At time zero no cache has expired and no briefing is built.
+            notes_on: true,
             notes: &notes,
-            now: crate::notes::now() as u64 * 1000,
-            always,
+            now: if notes_on {
+                crate::notes::now() as u64 * 1000
+            } else {
+                0
+            },
+            always: notes_on && always,
         };
-        Ok(crate::going_on::with_source(
-            records.going_on(&ctx, project, cwd, session, &take),
-            session,
-        ))
+        let mut judged = records.going_on(&ctx, project, cwd, session, &take);
+        if !notes_on {
+            judged.idle = None;
+        }
+        Ok(crate::going_on::with_source(judged, session))
     }
 
     /// How an integrated session that runs was started.
@@ -8281,6 +8288,8 @@ pub(crate) mod tests {
         };
         let stored = judged("codex", "thread", codex.to_str());
         assert!(!stored.missing && !stored.goes_on);
+        assert_eq!(stored.context, Some(240_000));
+        assert!(stored.briefing.is_none());
         std::fs::remove_file(&rollout).unwrap();
         std::fs::create_dir_all(codex.join("sessions").join("2026")).unwrap();
         for gone in [

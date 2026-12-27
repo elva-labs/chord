@@ -234,6 +234,16 @@ describe("keeping the record", () => {
     expect(heldRowOf(forProject(A)[0]).detached).toBe(true);
   });
 
+  it("keeps an arrival decision until the first start", () => {
+    localStorage.setItem(KEY, JSON.stringify({ open: [
+      { project: A, id: "arrived", agent: "claude-code", startIn: null, model: null, switchFromNotes: true },
+    ] }));
+    stop = reopen();
+    flushSync();
+    expect(forProject(A)[0].switchFromNotes).toBe(true);
+    expect(record().open).toMatchObject([{ switchFromNotes: true }]);
+  });
+
   it("records the live sessions and the one on screen", () => {
     stop = reopen();
     live(A, "one");

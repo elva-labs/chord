@@ -2791,14 +2791,18 @@ export async function installFakeCore(
           (window as unknown as { __briefings?: Record<string, string> }).__briefings?.[token] ?? null,
         // How a conversation is taken up again: whole unless a test says
         // it goes on from its notes.
-        goingOn: async (options: { always?: boolean }) =>
-          (options.always ? (window as unknown as { __goingOnAlways?: unknown }).__goingOnAlways : undefined) ??
-          (window as unknown as { __goingOn?: unknown }).__goingOn ?? {
+        goingOn: async (options: { always?: boolean }) => {
+          const w = window as unknown as { __goingOnAlways?: object; __goingOn?: object };
+          const result = (options.always ? w.__goingOnAlways : undefined) ?? w.__goingOn ?? {
             context: null,
             idle: null,
             goesOn: false,
             briefing: null,
-          },
+          };
+          return readSettings()?.notesOn === false
+            ? { ...result, idle: null, goesOn: false, briefing: null }
+            : result;
+        },
         usageTokens: async () => JSON.parse(localStorage.getItem("fake.usageTokens") ?? "{}"),
         usageLog: async () => {},
         notesForget: async (project: string, tokens: string[]) => {
@@ -4638,7 +4642,7 @@ export async function installFakeCore(
         sessionTakeIn: async (host: string, request: { token: string; folder?: string; claim?: string; cancel?: boolean; arrival?: boolean }) => {
           accountCalls.push(["takeIn", host, request]);
           const w = window as unknown as {
-            __takeIn?: Record<string, { state?: string; lines?: unknown[]; unlisted?: boolean; prerequisites?: unknown[] }>;
+            __takeIn?: Record<string, { state?: string; lines?: unknown[]; unlisted?: boolean; signedOut?: boolean; notesOn?: boolean; prerequisites?: unknown[] }>;
             __taking?: unknown;
             __checksWait?: boolean;
             __takenIn?: { outcome: { outcome: string } };
@@ -4649,7 +4653,7 @@ export async function installFakeCore(
           const there = w.__takeIn?.[host];
           if (there?.state !== undefined) return { state: there.state };
           if (request.claim === undefined)
-            return { state: "checks", device: `id-${host}`, prerequisites: there?.prerequisites, checks: there?.unlisted ? null : {
+            return { state: "checks", device: `id-${host}`, notesOn: there?.notesOn, signedOut: there?.signedOut, prerequisites: there?.prerequisites, checks: there?.unlisted ? null : {
               token: request.token, project: request.folder,
               lines: request.folder ? there?.lines?.filter(line => (line as {kind: string}).kind !== "noProject") ?? [] : there?.lines ?? [],
             } };
