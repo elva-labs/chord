@@ -490,6 +490,8 @@ fn a_typed_code_pairs_once_the_desktop_adds_it() {
             login: Some("octocat".into())
         }
     );
+    // The page is told before the account is followed.
+    until("following", || phone.follower.followed() == 1);
     assert_eq!(*phone.follower.labels.lock().unwrap(), ["Pixel 9"]);
     let record = phone.store.load().unwrap().unwrap();
     assert!(record.phone_finish().is_none() && record.key().is_some());

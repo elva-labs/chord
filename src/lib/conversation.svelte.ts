@@ -2164,6 +2164,8 @@ export class Conversation {
       return;
     }
     if (done) {
+      // A whole Claude block can identify a reply first streamed as thinking.
+      part.kind = kind;
       part.text = text;
       part.done = true;
       part.gap = false;
