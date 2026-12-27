@@ -46,7 +46,7 @@ import {
 } from "$lib/core";
 import { closeElsewhere, elsewhere, leaveHosted, machineName, samePath, showElsewhere } from "$lib/elsewhere.svelte";
 import { sayError } from "$lib/flash.svelte";
-import { capsOf, installed } from "$lib/harness.svelte";
+import { applyDetect, capsOf, installed } from "$lib/harness.svelte";
 import { LARGE } from "$lib/goingOn.svelte";
 import { arrivedLogin, loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { switches } from "$lib/switches.svelte";
@@ -145,6 +145,7 @@ const answers = new SvelteMap<string, {
   name: string;
   project: string;
   source: string;
+  machineId?: string;
 }>();
 
 /** The attempt of each move whose request has gone to the core, by token:
@@ -257,7 +258,7 @@ export function ask(token: string, question: Question, one?: ElsewhereSession): 
   const project = row?.project ?? (elsewhere.listed?.session.token === token ? elsewhere.listed.project : one?.project ?? "");
   const source = one ? machineName(one) : chordAccount.overview.machineName || "this machine";
   continuing.moves[token] = { phase: "asking", question };
-  return new Promise<Answer>(resolve => answers.set(token, { resolve, name, project, source })).then((answer) => {
+  return new Promise<Answer>(resolve => answers.set(token, { resolve, name, project, source, machineId: one?.machineId })).then((answer) => {
     answers.delete(token);
     return answer;
   });
@@ -1082,9 +1083,44 @@ export function followContinuing(): () => void {
     $effect(() => {
       for (const [token, move] of Object.entries(continuing.moves)) {
         if (move.phase !== "asking") continue;
+        if (move.waitingForSetup && machineLists.ready) {
+          const id = answers.get(token)?.machineId;
+          const machine = machineLists.machines.find(m => m.machine === id);
+          if (machine?.state === "online" && !machine.rows.some(row => row.token === token)) {
+            untrack(() => cancelMove(token));
+            continue;
+          }
+        }
         if (continuing.to[token] && !rowHere(token)) untrack(() => cancelMove(token));
         else if (there(move.question)) untrack(() => answerMove(token, "go"));
       }
+    });
+    // An install in a terminal can finish without another visit to Setup.
+    $effect(() => {
+      const agents = new Set<string>();
+      for (const move of Object.values(continuing.moves)) {
+        if (move.phase !== "asking" || !move.waitingForSetup) continue;
+        const missing = move.question.missing;
+        if (missing?.account === null && !installed().includes(missing.harness)) agents.add(missing.harness);
+      }
+      if (!agents.size) return;
+      let stopped = false;
+      const check = async () => {
+        await Promise.all([...agents].map(async id => {
+          try {
+            const report = await core().detect(id);
+            if (!stopped && report.path !== null) applyDetect(report, true);
+          } catch {
+            // A later check can still find the agent.
+          }
+        }));
+        if (!stopped) timer = setTimeout(check, 5000);
+      };
+      let timer = setTimeout(check, 5000);
+      return () => {
+        stopped = true;
+        clearTimeout(timer);
+      };
     });
     // A terminal does not say when something is first written in it, so a
     // session reopened in one has gone on here.

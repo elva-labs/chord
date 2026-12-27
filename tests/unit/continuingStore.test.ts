@@ -1,4 +1,4 @@
-import { flushSync } from "svelte";
+import { flushSync, tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ContinueCheckLine,
@@ -13,6 +13,7 @@ import type {
   MovedBack,
   MovedHere,
 } from "$lib/core";
+import { checkSetup, setup } from "$lib/setup.svelte";
 import { machineLists } from "$lib/machineLists.svelte";
 import { moveCommand } from "$lib/moveCommands";
 import { accounts } from "$lib/accounts.svelte";
@@ -338,6 +339,64 @@ describe("moving a session here", () => {
       request.cancel ? { state: "released" } : request.now ? { state: "held" } : (heldAs.shift() ?? { state: "held" }),
     );
     fake.accountContinueChecks.mockResolvedValue(checks());
+  });
+
+  it.each(["Setup", "detect"])("resumes when %s finds the missing agent and stops checking", async (via) => {
+    const id = "claude-code";
+    const path = "/bin/claude";
+    const detect = vi.fn(async () => ({ id, path, fromLoginShell: true, caps: { integrated: true } }));
+    const setupChecks = async () => ({ checks: [{ id, path, agent: true }] });
+    Object.assign(window, { __CHORD_CORE__: { ...fake, detect, setupChecks } });
+    harnesses.installed = [];
+    fake.accountContinueChecks.mockResolvedValueOnce(checks([
+      { kind: "noHarness", harness: id, level: "refuse", id: "agent", text: "Install it." },
+    ]));
+    const stop = followContinuing();
+    try {
+      const going = moveHere("t1");
+      await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
+      vi.useFakeTimers();
+      waitForSetup("t1", true);
+      flushSync();
+      if (via === "Setup") await checkSetup(true);
+      else await vi.advanceTimersByTimeAsync(5000);
+      flushSync();
+      expect(await going).not.toBeNull();
+      expect(harnesses.paths[id]).toBe(path);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(detect).toHaveBeenCalledTimes(via === "Setup" ? 0 : 1);
+    } finally {
+      stop();
+      setup.found = null;
+      harnesses.installed = [];
+      delete harnesses.paths[id];
+    }
+  });
+
+  it.each(["online", "offline", "unlisted"])("checks the source before cancelling a setup wait (%s)", async state => {
+    vi.spyOn(machineLists, "ready", "get").mockReturnValue(true);
+    vi.spyOn(machineLists, "machines", "get").mockReturnValue(state === "unlisted" ? [] : [
+      { machine: ONE.machineId, state, rows: [] } as never,
+    ]);
+    fake.accountContinueChecks.mockResolvedValueOnce(checks([NO_ACCOUNT]));
+    const stop = followContinuing();
+    try {
+      const going = moveHere("t1");
+      await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
+      closeElsewhere();
+      waitForSetup("t1", true);
+      flushSync();
+      if (state !== "online") {
+        await tick();
+        expect(move()).toMatchObject({ phase: "asking", waitingForSetup: true });
+        cancelMove("t1");
+      }
+      expect(await going).toBeNull();
+      expect(move()).toBeUndefined();
+      expect(fake.accountContinue).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
   });
 
   it("goes on by itself once the missing account is here, or under the one picked", async () => {
