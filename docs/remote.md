@@ -1082,6 +1082,14 @@ is.
 | use one terminal at different sizes | The terminal takes the size of the window that last typed or clicked in it, or pressed Fit here. The other draws it at that size, top left, and says it is sized for the window on the other computer, with Fit here. |
 | watch files | The machine watches every file either one has open. |
 
+**Plugin actions.** The machine running the plugin routes its
+[answers to the user](plugins.md#answering-the-user) to one connection,
+including for older windows. An older remote core that broadcasts those
+answers gives the receiving windows no way to tell which one asked.
+Update the machine running the plugin to prevent duplicate actions.
+[Message authors](reference/sessions.md#message-authors) describe how
+other computers and phones learn which plugin sent a line.
+
 **An agent's calls.** The calls an agent makes to the window, such as starting
 or messaging another session, waiting on one, asking the user, or the browser
 and settings tools, are carried out by one computer only, its conductor: the

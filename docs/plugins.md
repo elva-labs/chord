@@ -547,7 +547,8 @@ shows it as the plugin's words, without the lead. The window stays where
 it is: the session is not brought on screen. With several computers
 connected to the one the plugin runs on, one delivers the line: the app's
 own window there, or the computer connected longest where Chord runs
-without one. A conversation at rest takes
+without one. With neither, the first desktop to replay the missed events
+takes the line. A conversation at rest takes
 the line as its next turn, and one at work has it queued, as a message of
 the user's would be. A terminal is typed it as one line while it is idle,
 as a sent line is; while it is not, the window holds the plugin's newest
@@ -728,6 +729,12 @@ the page opens without one; a plugin with no page for the project opens
 none.
 
 ## Answering the user
+
+Only the computer where the user picked a command, took an action or
+used the plugin's page opens the address, asks about the start or sends
+the line. The core keeps the connection with each gesture. Closing it
+before the reply drops the reply. A tool call or a page update grants
+none of these actions. A [tell](#telling-sessions) needs no gesture.
 
 What the user does in a plugin goes to it with an id: an action, as its
 `id`, and a message from the plugin's page that came of a click or a key

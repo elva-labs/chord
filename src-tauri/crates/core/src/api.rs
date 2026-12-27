@@ -4378,8 +4378,16 @@ impl Core {
             return Err("that message was sent already".into());
         }
         self.goes_on_here(id)?;
+        let sender = self
+            .plugins
+            .as_ref()
+            .filter(|_| {
+                images.is_empty() && answering.is_empty() && written.is_none() && request.is_none()
+            })
+            .and_then(|plugins| plugins.delivery_author(id, message, text))
+            .or(sender);
         let reservation = self.authors.reserve(message, sender.as_ref())?;
-        if let Err(error) = crate::integrated::send_written(
+        if let Err(error) = crate::integrated::send_attributed(
             &self.integrated,
             id,
             message,

@@ -2160,6 +2160,8 @@ export interface PluginOpenUrlEvent {
     is what the session is for, `review` or none; `agent` the title of the
     agent the plugin suggests it start as, on one line. */
 export interface PluginStartEvent {
+  /** One-use integrated message id. Older cores leave it out. */
+  message?: string;
   source: string;
   plugin: string;
   project: string;
@@ -2176,6 +2178,8 @@ export interface PluginStartEvent {
     `started` the request of the plugin's start the session is; what came
     of it goes back with `pluginSent` under `request`. */
 export interface PluginSendEvent {
+  /** One-use integrated message id. Older cores leave it out. */
+  message?: string;
   source: string;
   plugin: string;
   project: string;
@@ -2212,6 +2216,8 @@ export interface SessionNews {
     the agent's id the plugin names it by, and `project` where it was
     heard; what came of it goes back with `pluginTold` under `request`. */
 export interface PluginTellEvent {
+  /** One-use integrated message id. Older cores leave it out. */
+  message?: string;
   source: string;
   plugin: string;
   project: string;
