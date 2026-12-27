@@ -1112,3 +1112,40 @@ fn a_fork_reads_what_its_sources_subagents_did() {
         check(read(&fork).items.into_iter().map(|item| item.event));
     }
 }
+
+#[test]
+fn paired_reply_between_calls_after_a_mid_turn_message() {
+    let call = |id: &str| json!({"type":"assistant","uuid":id,"message":{"id":id,"role":"assistant","content":[{"type":"tool_use","id":id,"name":"Bash","input":{}}]}});
+    let body = entries(&[
+        user("start", "Check it."),
+        json!({"type":"attachment","uuid":"q","attachment":{"type":"queued_command","prompt":"Did it build?","source_uuid":"question","commandMode":"prompt"}}),
+        call("one"),
+        call("two"),
+        json!({"type":"assistant","uuid":"blank","apiBlockIndex":0,"message":{"role":"assistant","id":"reply","content":[{"type":"thinking","thinking":""}]}}),
+        json!({"type":"assistant","uuid":"words","apiBlockIndex":1,"message":{"role":"assistant","id":"reply","content":[{"type":"thinking","thinking":"The build passed."}]}}),
+        call("three"),
+        answer("answer", "final", "Tests passed."),
+    ]);
+    let (_home, path) = transcript("paired-reply", PROJECT, &body);
+    let lines = said(&read(&path));
+    let shown: Vec<_> = lines
+        .iter()
+        .filter(|s| {
+            s.starts_with("message Taken")
+                || s.starts_with("call ")
+                || s.starts_with("text ")
+                || s.starts_with("thinking ")
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "message Taken question: Did it build?",
+            "call one Bash Command",
+            "call two Bash Command",
+            "text reply#1: The build passed.",
+            "call three Bash Command",
+            "text final#0: Tests passed.",
+        ]
+    );
+}

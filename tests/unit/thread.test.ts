@@ -538,6 +538,19 @@ describe("Chord's wait and notify in a run", () => {
     }
   });
 
+  it("keeps a reply in place when its whole block identifies streamed thinking as text", () => {
+    const conversation = new Conversation(() => 0);
+    conversation.apply({ type: "turnStarted", messages: [] });
+    conversation.apply({ type: "message", message: "question", state: "taken", error: null, text: "Did it build?", images: [] });
+    const thought = { type: "thinking", block: "reply#1", parent: null, text: "Yes", done: false } as const;
+    conversation.apply(thought);
+    conversation.apply({ ...thought, type: "text", text: "Yes, it built.", done: true });
+    conversation.apply({ ...thought, block: "next#0", text: "Consider the exit code.", done: true });
+    conversation.apply({ ...thought, type: "text", block: "last", text: "Tests passed.", done: true });
+    expect(held(conversation).filter((item) => item.markdown && !item.folds.length).map((item) => item.markdown))
+      .toEqual(["Yes, it built.", "Tests passed."]);
+  });
+
   it("leave an answer thought before a wait in sight after a message taken mid-turn, however its empty thinking comes", () => {
     const begun: IntegratedEventBody[] = [
       { type: "message", message: "m-1", state: "sent", error: null, text: "go", images: [] },
