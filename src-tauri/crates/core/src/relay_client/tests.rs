@@ -542,6 +542,7 @@ mod through_the_broker {
 
     /// A host hosting a daemon over the broker, and the desktop's client.
     struct World {
+        host_account: Arc<FakeAccount>,
         reading: Arc<FakeAccount>,
         _broker: Broker,
         _scratch: Scratch,
@@ -583,7 +584,14 @@ mod through_the_broker {
 
         crate::scratch::isolate();
         let scratch = Scratch::new("relay-client-world");
-        let handle = start_host(&host, broker.port, &devices, &scratch);
+        let host_account = Arc::new(fake(
+            &host,
+            "host-token",
+            broker.port,
+            RelayState::On,
+            devices.clone(),
+        ));
+        let handle = start_host_account(host_account.clone(), &scratch);
 
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut reading = fake(
@@ -609,6 +617,7 @@ mod through_the_broker {
         );
         let port = broker.port;
         World {
+            host_account,
             reading,
             _broker: broker,
             _scratch: scratch,
@@ -625,19 +634,26 @@ mod through_the_broker {
     /// A daemon of its own, a new instance, hosting as `host` over the
     /// broker at `port`, once it is connected.
     fn start_host(host: &Machine, port: u16, devices: &DeviceList, scratch: &Scratch) -> Handle {
-        let hub = Hub::new(Limits::default());
-        let core = Arc::new(Core::new(hub.clone()));
-        let served = Served::new(core, hub, Duration::from_secs(60), None);
-        let status = Arc::new(Status::default());
-        served.host_over_relay(MACHINE, Arc::clone(&status));
-        let handle = Runner {
-            account: Arc::new(fake(
+        start_host_account(
+            Arc::new(fake(
                 host,
                 "host-token",
                 port,
                 RelayState::On,
                 devices.clone(),
             )),
+            scratch,
+        )
+    }
+
+    fn start_host_account(account: Arc<FakeAccount>, scratch: &Scratch) -> Handle {
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        let served = Served::new(core, hub, Duration::from_secs(60), None);
+        let status = Arc::new(Status::default());
+        served.host_over_relay(MACHINE, Arc::clone(&status));
+        let handle = Runner {
+            account,
             served,
             status: Arc::clone(&status),
             removals: crate::relay_host::removals_path(scratch.path()),
@@ -1113,8 +1129,143 @@ mod through_the_broker {
         connection.close();
     }
 
-    /// The world, with a session opened from the desktop to the host and
-    /// its hello answered.
+    #[test]
+    fn relay_address_after_wake_or_network_change_is_checked_beside_session_traffic() {
+        for event in [Event::Woke, Event::Network] {
+            let (world, connection) = opened_world();
+            let next = Broker::start(false);
+            next.allow(account(), world.desktop.id, "desktop-token");
+            world.reading.address.set(Some(next.port));
+            let hold = world.reading.relay_gate.hold();
+            world.client.tell(event);
+            until("background address check", || {
+                world.reading.relay_gate.entered()
+            });
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+            drop(hold);
+            next.next_published();
+            until("old session closed", || !connection.is_alive());
+            assert_eq!(world.reading.address.calls(), 2);
+        }
+    }
+
+    #[test]
+    fn relay_address_look_and_network_change_retry_a_failed_lookup() {
+        for event in [Event::Look, Event::Network] {
+            let world = world(RelayState::On);
+            world.heard_host();
+            let next = Broker::start(false);
+            next.allow(account(), world.desktop.id, "desktop-token");
+            while world._broker.connected.try_recv().is_ok() {}
+            world.reading.address.set(None);
+            world.client.tell(Event::RenewForTest);
+            assert_eq!(
+                world._broker.next_connected().client_id,
+                world.desktop.id.to_string()
+            );
+            world.reading.address.set(Some(next.port));
+            world.client.tell(event);
+            next.next_published();
+            assert_eq!(world.reading.address.calls(), 3);
+        }
+    }
+
+    #[test]
+    fn relay_address_retry_while_disconnected_after_an_outage() {
+        for event in [Event::Look, Event::Network] {
+            let world = world(RelayState::On);
+            world.heard_host();
+            let next = Broker::start(false);
+            next.allow(account(), world.desktop.id, "desktop-token");
+            world.reading.address.set(None);
+            world._broker.crash();
+            until("saved broker failed", || {
+                matches!(world.client.standing(), Standing::Waiting(_))
+            });
+            world.reading.address.set(Some(next.port));
+            world.client.tell(event);
+            next.next_published();
+            assert_eq!(
+                next.next_connected().client_id,
+                world.desktop.id.to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn relay_address_wake_observes_a_blocked_account() {
+        let world = world(RelayState::On);
+        world.heard_host();
+        *world.reading.state.lock().unwrap() = RelayState::Blocked;
+        world.client.woke();
+        until("blocked after waking", || {
+            matches!(
+                world.client.standing(),
+                Standing::Off(RelayState::Blocked, _)
+            )
+        });
+    }
+
+    #[test]
+    fn relay_address_a_stalled_old_broker_does_not_hold_up_the_move() {
+        let (world, _connection) = opened_world();
+        let next = Broker::start(false);
+        next.allow(account(), world.host.id, "host-token");
+        let pause = world._broker.pause_upload(world.host.id);
+        pause.wait();
+        world.host_account.address.set(Some(next.port));
+        world.handle.as_ref().unwrap().renew();
+        next.next_published();
+        drop(pause);
+    }
+
+    #[test]
+    fn relay_address_host_moves_first_and_the_client_can_reopen() {
+        let (world, connection) = opened_world();
+        let next = Broker::start(false);
+        next.allow(account(), world.host.id, "host-token");
+        next.allow(account(), world.desktop.id, "desktop-token");
+        world._broker.hold(world.host.id);
+        let pending = std::thread::spawn({
+            let connection = connection.clone();
+            move || connection.call_within("ping", Value::Null, PATIENCE)
+        });
+        until("request in flight", || {
+            !world._broker.held(world.host.id).is_empty()
+        });
+        world.host_account.address.set(Some(next.port));
+        world.handle.as_ref().unwrap().renew();
+        next.next_published();
+        until("close from the old broker", || !connection.is_alive());
+        assert!(pending.join().unwrap().is_err());
+        assert!(connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .is_err());
+        until("host offline", || {
+            !world.client.heard()[&world.host.id].online
+        });
+        world.reading.address.set(Some(next.port));
+        world.client.tell(Event::RenewForTest);
+        world.heard_host();
+        world.client.open(world.host.id).unwrap();
+    }
+
+    #[test]
+    fn relay_address_hosting_desktop_closes_over_the_departing_broker() {
+        let world = desktops();
+        world.host();
+        let (connection, _events) = world.open();
+        let next = Broker::start(false);
+        next.allow(account(), world.here.id, "here-token");
+        world.hosting_account.address.set(Some(next.port));
+        world.hosting.tell(Event::RenewForTest);
+        next.next_published();
+        until("hosted session closed", || !connection.is_alive());
+        assert!(world.hosting.attached().is_empty());
+    }
+
     #[test]
     fn relay_address_move_ends_the_old_session_and_rediscovers_the_host() {
         let (mut world, connection) = opened_world();
@@ -1170,6 +1321,8 @@ mod through_the_broker {
         }
     }
 
+    /// The world, with a session opened from the desktop to the host and
+    /// its hello answered.
     fn opened_world() -> (World, Arc<Connection>) {
         let world = world(RelayState::On);
         world.heard_host();
@@ -1523,6 +1676,7 @@ mod through_the_broker {
     /// A desktop that may host, and another desktop opening it, both
     /// through the broker.
     struct Desktops {
+        hosting_account: Arc<FakeAccount>,
         account_gate: Arc<AccountReadGate>,
         _broker: Broker,
         _scratch: Scratch,
@@ -1593,23 +1747,26 @@ mod through_the_broker {
             if folder == "here" {
                 account.account_gate = Arc::clone(&account_gate);
             }
-            RelayClient::start(
-                Arc::new(account),
+            let reading = Arc::new(account);
+            let client = RelayClient::start(
+                reading.clone(),
                 vec![Carrier::PlainTcp],
                 map_path(&scratch.path().join(folder)),
                 super::removals_path(&scratch.path().join(folder)),
                 Arc::new(|| {}),
-            )
+            );
+            (client, reading)
         };
-        let hosting = start(&here, "here-token", "here");
+        let (hosting, hosting_account) = start(&here, "here-token", "here");
         // A desktop that does not host answers no one's asking, so the
         // hosting desktop hears the other only from the here it says on
         // connecting, and must be listening by then.
         until("the hosting desktop is connected", || {
             hosting.standing() == Standing::Connected
         });
-        let opening = start(&there, "there-token", "there");
+        let (opening, _) = start(&there, "there-token", "there");
         Desktops {
+            hosting_account,
             account_gate,
             _broker: broker,
             _scratch: scratch,

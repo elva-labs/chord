@@ -82,6 +82,10 @@ pub trait Hosts: Send + 'static {
     fn gone(&mut self, session: Id, now: Instant) -> Vec<Self::Out>;
     /// Ends every hosted session with `reason`.
     fn close_all(&mut self, reason: CloseReason, now: Instant) -> Vec<Self::Out>;
+    /// End hosted sessions before leaving their broker.
+    fn leave_broker(&mut self, now: Instant) -> Vec<Self::Out> {
+        self.close_all(CloseReason::Expired, now)
+    }
     /// Lets go of what every hosted session was carried to.
     fn let_go(&mut self);
     /// Accepts no session and closes those open.

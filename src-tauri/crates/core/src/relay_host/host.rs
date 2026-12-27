@@ -357,6 +357,17 @@ impl Host {
         out
     }
 
+    /// Only the closes belong on the departing connection. Send them
+    /// immediately and leave no queued frames to replay on the new broker.
+    pub fn leave_broker(&mut self, now: Instant) -> Vec<Out> {
+        self.outbox.clear();
+        let pacer = self.pacer.take();
+        let out = self.close_all(CloseReason::Expired, now);
+        self.pacer = pacer;
+        self.sent = Sent::default();
+        out
+    }
+
     /// Ends every session with `reason`, as when the daemon quits. On a
     /// shared connection the closes are published at once, ahead of what
     /// waits, since the hosting may stop before the runner takes what

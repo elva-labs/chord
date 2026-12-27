@@ -24,6 +24,11 @@ pub struct Renewal {
 }
 
 impl Lookup {
+    /// A manual retry, wake or new network can end a failed lookup's wait.
+    pub fn retry_now(&mut self) -> bool {
+        self.retry.take().is_some()
+    }
+
     pub fn read(
         &mut self,
         device: Id,

@@ -121,7 +121,7 @@ impl<H: Hosts> Running<H> {
     }
 
     /// Carries out what the hosting decided.
-    fn apply_host(&mut self, out: Vec<H::Out>) {
+    pub(super) fn apply_host(&mut self, out: Vec<H::Out>) {
         let mut attached = false;
         for item in out {
             match self.host.apply(item) {

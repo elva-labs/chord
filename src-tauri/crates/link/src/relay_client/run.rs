@@ -113,7 +113,8 @@ pub(super) fn probes(before: Option<u64>, connection: u64, to_all: bool, flags: 
 
 /// What the runner is told.
 pub enum Event<H: Hosts> {
-    RelayRead(Box<Renewal>),
+    /// An address check preserves the scheduled renewal deadline.
+    RelayRead(Box<Renewal>, Option<Instant>),
     Heard(u64, Got),
     /// Open a session to the device, and answer with its stream.
     Open(Id, mpsc::Sender<Result<Carried, String>>),
@@ -661,10 +662,8 @@ impl<H: Hosts> Running<H> {
                 .recv_timeout(deadline.saturating_duration_since(now));
             let now = Instant::now();
             match event {
-                // A frame heard on a connection renewed since is taken as
-                // well: it was sent to this device, and the sessions go on
-                // across the change. Only the end of the connection that is
-                // up ends the serving.
+                // Earlier connections on this broker can still carry session
+                // frames. Only the active connection can end serving.
                 Ok(Event::Heard(seq, heard)) => match heard {
                     Got::CheckSent => {
                         if let Some(up) = self.up.as_mut().filter(|up| up.seq == seq) {
@@ -722,6 +721,9 @@ impl<H: Hosts> Running<H> {
                     return Ended::Stop;
                 }
                 Ok(Event::Look) => {
+                    if self.lookup.retry_now() {
+                        self.schedule_lookup(true);
+                    }
                     self.reread(None);
                     if let Some(number) = self.up.as_ref().map(|up| up.number) {
                         self.say_here(number, false);
@@ -743,13 +745,17 @@ impl<H: Hosts> Running<H> {
                     self.flush(now);
                     let _ = done.send(());
                 }
-                Ok(Event::RelayRead(result)) => {
+                Ok(Event::RelayRead(result, resume)) => {
                     let result = *result;
-                    if self.up.as_ref().is_some_and(|up| up.seq == result.seq) {
+                    if let Some(up) = self.up.as_mut().filter(|up| up.seq == result.seq) {
                         self.lookup = result.lookup;
                         match result.config {
                             Ok(config) if config.state == RelayState::On => {
-                                self.renew(Some(config))
+                                if resume.is_some() && same_endpoint(&up.config, &config) {
+                                    up.renew_at = resume;
+                                } else {
+                                    self.renew(Some(config));
+                                }
                             }
                             _ => {
                                 self.up = None;
@@ -760,7 +766,7 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 #[cfg(any(test, feature = "test-support"))]
-                Ok(Event::RenewForTest) => self.schedule_renewal(),
+                Ok(Event::RenewForTest) => self.schedule_lookup(false),
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::Reannounce) => {
                     if let Some(up) = &mut self.up {
@@ -770,6 +776,7 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 Ok(Event::Network) => {
+                    self.lookup.retry_now();
                     self.journal.record(Recorded::NetworkRenewal);
                     // The sessions go on across a renewed connection. Where
                     // none can be made, the old one's network is gone.
@@ -780,6 +787,7 @@ impl<H: Hosts> Running<H> {
                         self.replaced.clear();
                         return Ended::Reconnect("the network changed");
                     }
+                    self.schedule_lookup(true);
                 }
                 Ok(Event::Foreground(foreground)) => self.journal.record(if foreground {
                     Recorded::Foreground
@@ -801,12 +809,14 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 Ok(Event::Woke) => {
+                    self.lookup.retry_now();
                     // A connection made now takes the client id over from
                     // one that may have died in the sleep, and the sessions
                     // go on across it, so nothing waits for keep-alive to
                     // notice. The old one may have died, so every device is
                     // asked to answer.
                     self.renew(None);
+                    self.schedule_lookup(true);
                 }
                 Ok(Event::Open(device, reply)) => self.open(device, reply, now),
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
@@ -844,7 +854,7 @@ impl<H: Hosts> Running<H> {
                         .as_ref()
                         .is_some_and(|up| up.renew_at.is_some_and(|due| now >= due))
                     {
-                        self.schedule_renewal();
+                        self.schedule_lookup(false);
                     }
                     if now >= self.peers_read + PEERS_EVERY
                         || (self.reread_due && now >= self.peers_read + REREAD_SOONEST)
@@ -947,7 +957,12 @@ impl<H: Hosts> Running<H> {
                 } else {
                     Recorded::Background
                 }),
-                Ok(Event::Look | Event::Woke | Event::Check | Event::Network) => {
+                Ok(Event::Look | Event::Woke | Event::Network) => {
+                    self.lookup.retry_now();
+                    backoff.reset();
+                    return false;
+                }
+                Ok(Event::Check) => {
                     backoff.reset();
                     return false;
                 }
@@ -1778,13 +1793,14 @@ impl<H: Hosts> Running<H> {
         }
     }
 
-    fn schedule_renewal(&mut self) {
+    fn schedule_lookup(&mut self, check_only: bool) {
         let (Some(up), Some(me)) = (&mut self.up, &self.me) else {
             return;
         };
-        if up.renew_at.take().is_none() {
+        let Some(due) = up.renew_at.take() else {
             return;
-        }
+        };
+        let resume = check_only.then_some(due);
         let events = self.events.clone();
         self.lookup.schedule(
             up.seq,
@@ -1792,13 +1808,12 @@ impl<H: Hosts> Running<H> {
             self.account.clone(),
             up.config.clone(),
             move |result| {
-                let _ = events.send(Event::RelayRead(result));
+                let _ = events.send(Event::RelayRead(result, resume));
             },
         );
     }
 
-    /// Only scheduled renewals carry a fresh lookup. Network and liveness
-    /// takeovers immediately try the current endpoint.
+    /// Network and liveness takeovers immediately try the current endpoint.
     fn renew(&mut self, scheduled: Option<RelayConfig>) {
         let Some(old) = self.up.as_mut() else { return };
         let replaying = old.upload.is_some();
@@ -1824,7 +1839,11 @@ impl<H: Hosts> Running<H> {
         self.me = Some(me);
         match connected {
             Ok(mut up) => {
-                up.upload_retried = replaying;
+                if moved {
+                    let out = self.host.leave_broker(Instant::now());
+                    self.apply_host(out);
+                }
+                up.upload_retried = replaying && !moved;
                 let number = up.number;
                 if let Some(old) = self.up.replace(up) {
                     if let Some(since) = old.upload {
@@ -1833,6 +1852,7 @@ impl<H: Hosts> Running<H> {
                     }
                     if moved {
                         self.replaced.clear();
+                        old.connection.leave_broker();
                         self.broker_since = self.seq;
                         self.dropped("the relay address changed");
                         self.discovery = Some(Discovery::new(Instant::now()));

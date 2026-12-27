@@ -209,6 +209,7 @@ struct Running {
     carrier: usize,
     peers_read: Instant,
     lookup: Lookup,
+    broker_since: u64,
     /// Heads of the removal log other devices said they hold and the log
     /// this host read did not, by the device that said each. While any is
     /// left the host accepts no session.
@@ -245,6 +246,7 @@ impl Running {
             carrier: 0,
             peers_read: Instant::now(),
             lookup: Lookup::default(),
+            broker_since: 0,
             wanted: HashMap::new(),
         }
     }
@@ -571,9 +573,9 @@ impl Running {
                     self.apply(out);
                 }
             }
-            // A frame heard on a connection renewed since is taken as well,
-            // with a connection up or not: it was sent to this device, and
-            // the sessions go on across the change and across a drop.
+            // Sessions survive drops and renewals on the same broker.
+            // Frames from a broker we left belong to sessions already closed.
+            Event::Heard(seq, Heard::Frame { .. }) if seq < self.broker_since => {}
             Event::Heard(_, Heard::Frame { topic, frame }) => {
                 let mail = self
                     .host
@@ -684,10 +686,20 @@ impl Running {
         };
         match self.connect(account, device, &config, token) {
             Ok(up) => {
-                self.record(chord_link::relay::journal::Event::Renewed(sessions));
+                if moved {
+                    let out = self.host_mut().leave_broker(Instant::now());
+                    self.apply(out);
+                    self.broker_since = up.seq;
+                }
+                self.record(chord_link::relay::journal::Event::Renewed(if moved {
+                    0
+                } else {
+                    sessions
+                }));
                 let number = up.number;
                 if let Some(old) = self.up.replace(up) {
                     if moved {
+                        old.connection.leave_broker();
                         self.replaced.clear();
                         self.runner
                             .status

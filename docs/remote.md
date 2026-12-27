@@ -933,29 +933,37 @@ machine in reach, and the question says when one is not. Where a machine does
 not say it stopped them within 10 seconds, the question stays and says so
 rather than quitting.
 
-The desktop, phone and headless host ask the account service for the relay
-address when connecting and before scheduled token renewal. The scheduled
-lookup runs in the background so sessions can keep carrying traffic.
-Each lookup request has a five-second timeout. When a lookup fails during
-renewal, the device renews on its current broker.
+The desktop, phone and headless host ask the account service for the
+relay address on startup, on reconnect after a drop or failed setup, and
+before scheduled token renewal. Each lookup request has a five-second
+timeout. The scheduled lookup runs in the background so sessions can keep
+carrying traffic. When it fails, the device renews on its current broker.
 
-A change of host, port or WebSocket path sends the device to the new broker.
-The device announces a new connection and asks every peer to answer.
+On wake or a network change the desktop and phone immediately try the
+current address, then check it in the background. They keep that connection
+when the address and relay state are unchanged. Replacing a stalled upload
+also uses the current address.
+
+Without a saved address a device asks on every connection attempt. With
+a saved address it can keep trying that broker while the account service
+is unavailable. After a failed lookup it waits a random 2.5 to 5 seconds
+before asking again. Each failure doubles that range up to 2.5 to 5
+minutes. A successful lookup resets the delay. Asking to look again, waking or
+changing networks ends the wait early. Connection attempts keep their own
+backoff.
+
+A change of host, port or WebSocket path sends the device to the new
+broker. Once connected, a host sends session closes through the old
+broker so clients can stop waiting for replies and reopen. The old
+connection drains in the background with a one-second timeout. A desktop
+or phone that moves ends its outgoing sessions and marks computers offline.
+The device announces its new connection and asks every peer to answer.
 Only a renewal on the same broker can be announced as uninterrupted.
-A desktop or phone that moves closes the sessions it opened, marks the
-computers offline and asks who is there. Two devices can reach each other
-only once both are on the same broker. Each renews on its own schedule,
-so with one-hour tokens they can be apart for nearly an hour. To move an
-account promptly, disconnect all its devices from the old broker after
-changing the address.
 
-After a failed connection, failed setup or a drop, each device checks the
-address again on its next attempt. Without a saved address it checks on
-every connection attempt. With a saved address it can keep trying that
-broker while the account service is unavailable. After a failed lookup
-it waits a random 2.5 to 5 seconds before asking again. Each failure
-doubles that range up to 2.5 to 5 minutes. A successful lookup resets
-the delay. Connection attempts keep their own backoff.
+Two devices can reach each other only once both are on the same broker.
+Each renews on its own schedule, so with one-hour tokens they can be apart
+for nearly an hour. To move an account promptly, disconnect all its devices
+from the old broker after changing the address.
 
 While a machine is out of reach for a reason the relay knows, its rows say so
 in place of Reconnecting, and the line under its projects says why from the
