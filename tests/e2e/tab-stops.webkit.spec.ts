@@ -305,7 +305,7 @@ test("walks the settings, every section and its controls, and never leaves them"
   // After the tabs come the header's own buttons, then the tab's controls.
   for (const [tab, stops] of [
     ["sessions", ["settings-close", "session-kind-terminal"]],
-    ["accounts", ["settings-close", "account-add-open"]],
+    ["harnesses", ["settings-close", "account-add-open"]],
     ["plugins", ["settings-close", "plugin"]],
     ["keys", ["settings-close", "preset-default"]],
     ["notifications", ["settings-close", "notifications"]],

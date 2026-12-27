@@ -23,13 +23,13 @@ const WORK = {
   overrides: { [PROJECT]: "Work" },
 };
 
-test.describe("the accounts tab", () => {
+test.describe("accounts on the Harnesses tab", () => {
   test.beforeEach(async ({ page }) => {
     await installFakeCore(page, { open: [PROJECT] });
     await page.goto("/");
     await expect(page.locator(AGENT)).toBeVisible();
     await page.keyboard.press(`${MOD}+,`);
-    await page.getByTestId("settings-tab-accounts").click();
+    await page.getByTestId("settings-tab-harnesses").click();
   });
 
   test("offers Default only when the harness cannot use another home", async ({page}) => {

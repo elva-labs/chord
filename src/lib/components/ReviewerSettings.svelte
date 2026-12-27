@@ -2,6 +2,7 @@
   import { onMount, tick, untrack } from "svelte";
   import { core, type ReviewerChoice, type ReviewerPin } from "$lib/core";
   import { Reviewers, accountChange, current, destination, routeReason, type HostedAccount, loginName, modelPin, sameLogin } from "$lib/reviewers.svelte";
+  import Icon from "./conversation/Icon.svelte";
   import Switch from "./Switch.svelte";
   import ReviewerServices from "./ReviewerServices.svelte";
 
@@ -11,35 +12,53 @@
 
   let picker = $state<HTMLSelectElement>();
   let summary = $state<HTMLElement>();
-  let status = $derived(page.status?.pending ? null : page.status);
+  const status = $derived(page.status?.pending ? null : page.status);
   $effect(() => {
     if (!page.status?.pending || page.busy || page.readError) return;
     const retry = setTimeout(() => void page.refresh(undefined, "poll"), 1000);
     return () => clearTimeout(retry);
   });
-  let routes = $derived(status?.routes ?? []);
-  let unknown = $derived(!!page.readError);
-  let progress = $derived(unknown && !page.busy ? "Unknown" : page.saving ? "Saving…" : "Checking reviewers…");
-  let now = $derived(status && !unknown && !page.saving ? current(status, page.services) : null);
-  let hosted = $derived(page.rows);
-  let automatic = $derived(page.status?.choice.kind === "automatic" && (!!status || hosted.length > 0));
-  let choice = $derived(status?.choice);
-  let stored = $derived(automatic ? "Automatic" : choice?.kind === "rules" ? "Rules only" : now?.name);
-  let mode = $state<"rules" | "automatic" | null>(null);
-  let accountsBlocked = $derived(page.busy || !!page.readError);
+  const preview = $derived(!page.status ? page.preview : undefined);
+  const routes = $derived(status?.routes ?? page.preview?.routes ?? []);
+  const unknown = $derived(!!page.readError);
+  const now = $derived(status && current(status, page.services));
+  const hosted = $derived(page.rows);
+  const choice = $derived(page.status?.choice);
+  const kind = $derived(choice?.kind ?? preview?.kind);
+  const automatic = $derived(kind === "automatic");
+  const pin = $derived(choice?.kind === "pinned" ? choice.pin : preview?.pin);
+  const stored = $derived(automatic ? "Automatic" : kind === "rules" ? "Ask me" : now?.name ?? pin?.model);
+  const accountsBlocked = $derived(page.busy || unknown);
+  let mode = $state<"automatic" | null>(null);
   let manual = $state(false);
   let routeId = $state("");
   let model = $state("");
   let pending = $state.raw<ReviewerPin | null>(null);
-  let named = $derived(routes.find(r => id(r) === routeId));
-  let candidate = $derived(manual && named && model.trim() ? modelPin(named, model.trim()) : pending);
-  let recipient = $derived(candidate && routes.find(r => sameLogin(r, candidate!) && r.binding === candidate!.binding));
-  let selected = $derived(unknown ? "" : !status ? (automatic ? "automatic" : "") : mode ?? (manual ? "manual" : pending ? id(pending, pending.model) :
-    choice?.kind === "pinned" ? id(choice.pin, choice.pin.model) : choice?.kind));
-  let missing = $derived(choice?.kind === "pinned" && now?.pin && (!now.route?.models.includes(now.pin.model) || now.changed));
+  let servicesOpen = $state(false);
+  let slow = $state(false);
+  $effect(() => {
+    if (!page.busy || page.saving) return;
+    const timer = setTimeout(() => slow = true, 600);
+    return () => { clearTimeout(timer); slow = false; };
+  });
 
-  function id(r: { route: string; account: string | null; binding?: string | null }, model?: string) {
-    return JSON.stringify([r.route, r.account, r.binding, model]);
+  // Drafts remember the menu entry. Only the live catalogue supplies a binding.
+  const draft = $derived(manual || !!pending || !!mode);
+  const recipient = $derived(status?.routes.find(r => manual ? id(r) === routeId :
+    pending && sameLogin(r, pending) && r.models.includes(pending.model) &&
+    (pending.binding === undefined || r.binding === pending.binding)));
+  const candidate = $derived(recipient && model.trim() ? modelPin(recipient, model.trim()) : null);
+  const selected = $derived(mode ?? (manual ? "manual" : pending ? id(pending, pending.model) :
+    pin ? id(pin, pin.model) : kind ?? ""));
+  const shown = $derived(pending ?? pin);
+  const missing = $derived(shown && !routes.some(r => sameLogin(r, shown!) && r.models.includes(shown!.model)));
+  const problem = $derived(!!(recipient && !recipient.grant) || unknown || !!page.error || !!page.serviceError || !!(now?.pin && !now.active) ||
+    (!!status && hosted.some(r => !!r.reason)) || !!(automatic && status && !status.automatic.pin &&
+      status.automatic.reason && status.automatic.reason !== "No model is recommended yet."));
+  const count = $derived(preview?.count ?? page.services.length);
+
+  function id(r: { route: string; account: string | null }, model?: string) {
+    return JSON.stringify([r.route, r.account, model]);
   }
 
   function cancel() {
@@ -51,7 +70,14 @@
   }
 
   async function choose(choice: ReviewerChoice) {
-    await page.refresh(() => core().reviewerConfigure(project, { choice }));
+    const shown = status;
+    await page.refresh(async () => {
+      if (choice.kind !== "rules") {
+        if (!shown) throw new Error("Check reviewers first.");
+        await page.verify(shown, choice);
+      }
+      return core().reviewerConfigure(project, { choice });
+    }, choice.kind === "rules" ? "rules" : "page");
     cancel();
     await tick();
     if (picker) {
@@ -62,13 +88,16 @@
 
   function pick(value: string) {
     cancel();
-    if (value === "rules" || value === "automatic") mode = value;
+    if (value === "rules") void choose({ kind: "rules" });
+    else if (value === "automatic") mode = value;
     else if (value === "manual") manual = true;
     else {
       for (const route of routes) {
-        const model = route.models.find(m => id(route, m) === value);
-        if (!model) continue;
-        pending = modelPin(route, model);
+        const picked = route.models.find(m => id(route, m) === value);
+        if (!picked) continue;
+        model = picked;
+        pending = { route: route.route, account: route.account, model,
+          binding: status?.routes.find(r => sameLogin(r, route))?.binding };
         break;
       }
     }
@@ -88,7 +117,7 @@
     const focused = document.activeElement === button;
     await page.refresh();
     await tick();
-    if (focused && document.activeElement === document.body) button.focus();
+    if (focused && document.activeElement === document.body) (button.isConnected ? button : picker)?.focus();
   }
 
   function canWithdraw(route: HostedAccount) {
@@ -133,33 +162,50 @@
   <p class="s-after" role="status">Update Chord on this machine to choose a reviewer.</p>
 {:else}
   <div class="s-card review" data-testid="reviewer" aria-busy={page.busy || (!unknown && !!page.status?.pending)}>
-    <div class="line">
-      <label for="auto-reviewer"><strong>Auto reviewer</strong></label>
-      <select class="s-sel" id="auto-reviewer" data-testid="reviewer-choice" bind:this={picker}
-        value={selected} disabled={!status || page.busy || !!page.readError} onchange={e => pick(e.currentTarget.value)}>
-        {#if (!status && !automatic) || unknown}<option value="">{progress}</option>{/if}
-        <option value="automatic">Automatic · Local first</option>
-        <option value="rules">Rules only</option>
-        {#if missing && now?.pin}<option disabled value={id(now.pin, now.pin.model)}>{now.name}</option>{/if}
-        {#each routes as route}
-          <optgroup label={loginName(route)}>
-            {#each route.models as m}
-              <option value={id(route, m)}>{loginName(route)} · {m}{route.recommended.includes(m) ? " ★ Recommended" : ""}</option>
-            {:else}
-              <option disabled>{loginName(route)} · {routeReason(route) || "No models listed."}</option>
-            {/each}
-          </optgroup>
-        {/each}
-        <option value="manual">Enter a route and model…</option>
-      </select>
+    <div class="s-row main">
+      <label class="s-name" for="auto-reviewer">When the rules can’t tell
+        <small role="status" id="reviewer-state" data-testid="reviewer-state" class={{ bad: unknown || !!(now?.pin && !now.active) }}>
+          {#if page.saving}Saving…
+          {:else if unknown}Unknown. {page.readError}
+          {:else if preview}Last checked · {preview.outcome}
+          {:else if draft && stored && status}{stored} {now?.pin && !now.active ? "is still selected." : "is still in use."}
+          {:else if now}{now.detail}
+          {:else}Checking reviewers…{/if}
+          {#if slow && (preview || now)} Checking…{/if}
+        </small>
+      </label>
+      <div class="s-ctl">
+        {#if problem}
+          <button class="s-btn" disabled={page.busy} onclick={e => refresh(e.currentTarget)} data-testid="reviewer-refresh">Check again</button>
+        {/if}
+        <select class="s-sel" id="auto-reviewer" data-testid="reviewer-choice" bind:this={picker}
+          value={selected} disabled={!preview && (!status || page.busy) || unknown || page.saving} onchange={e => pick(e.currentTarget.value)}>
+          {#if !kind}<option value="">{unknown ? "Unknown" : "Checking…"}</option>{/if}
+          <option value="rules">Ask me</option>
+          <option value="automatic">Automatic</option>
+          {#if missing && shown}<option disabled value={id(shown, shown.model)}>{shown.model}</option>{/if}
+          {#each routes as route (id(route))}
+            {const live = $derived(status?.routes.find(r => sameLogin(r, route)))}
+            <optgroup label={loginName(route)}>
+              {#each route.models as m}
+                <option value={id(route, m)}>{m}{route.account ? " · " + route.account : ""}{live?.recommended.includes(m) ? " ★ Recommended" : ""}</option>
+              {:else}
+                <option disabled>{live && routeReason(live) || "No models listed."}</option>
+              {/each}
+            </optgroup>
+          {/each}
+          <option value="manual">Other model…</option>
+        </select>
+      </div>
     </div>
-    {#if automatic && !manual && !pending && !mode}
-      <details data-testid="reviewer-accounts"
+    {#if automatic && !draft}
+      <details class="s-inset" data-testid="reviewer-accounts"
         onpointerdowncapture={() => pressed = page.status}
         onkeydowncapture={e => { if (e.key === " " || e.key === "Enter") pressed = page.status; }}
         onclickcapture={guardPress}>
         <summary bind:this={summary}>Hosted accounts for Automatic</summary>
-        <p id="hosted-info">Enabled accounts can receive commands, paths and your latest request when no recommended local model is available.</p>
+        <p id="hosted-info">When no recommended local model is available, enabled accounts can see the command, its paths and your latest message, and use their quota.
+        </p>
         {#each hosted as route, index (id(route))}
           {const why = $derived(explanation(route))}
           {const saving = $derived(page.saving && !canWithdraw(route))}
@@ -182,7 +228,10 @@
               </div>
             {/if}
           </div>
-        {:else}<p>No hosted accounts found.</p>{/each}
+        {:else}<p>{preview || unknown ? "Accounts not checked." : "No hosted accounts found."}</p>{/each}
+        {#if status?.automatic.reason === "No model is recommended yet."}
+          <p>Chord hasn’t finished evaluating models. Until then, Chord asks you.</p>
+        {/if}
         {#each hosted as route, index (id(route))}
           {const why = $derived(explanation(route))}
           {#if why}
@@ -191,49 +240,48 @@
         {/each}
       </details>
     {/if}
-    {#if manual}
-      <div class="fields">
-        <label>Route and account
-          <select class="s-sel" bind:value={routeId} data-testid="reviewer-route">
-            <option value="">Choose a route</option>
-            {#each routes as r}<option value={id(r)}>{loginName(r)}</option>{/each}
-          </select>
-        </label>
-        <label>Model <input class="s-field" placeholder="Model ID" bind:value={model} data-testid="reviewer-model" /></label>
-      </div>
-      <p>Add a missing endpoint or bridge below.</p>
-    {/if}
-    {#if (mode || manual || pending) && stored && !unknown && !page.saving}
-      <p id="reviewer-unsaved">Not saved yet. {stored} is still selected.</p>
-    {/if}
-    {#if mode}
-      <button class="s-btn" aria-describedby="reviewer-unsaved" data-testid="reviewer-confirm" disabled={accountsBlocked}
-        onclick={() => mode && choose({ kind: mode })}>{mode === "rules" ? "Use rules only" : "Use Automatic"}</button>
-      <button class="s-btn" disabled={page.busy} onclick={cancel}>Cancel</button>
-    {:else if manual || pending}
-      {#if recipient && candidate}
-        <p id="reviewer-disclosure">{loginName(recipient)} · {candidate.model}.
-          {#if recipient.localModels.includes(candidate.model)}{recipient.route.startsWith("service:") ? destination(recipient, page.services) : "This local model"} reviews unresolved commands.
-          {:else}{destination(recipient, page.services)} can receive commands, paths and your latest request. Reviews may use quota. This choice is separate from Automatic.{/if}
+    {#if draft}
+      <div class="s-inset">
+        {#if manual}
+          <div class="fields">
+            <label>Route and account
+              <select class="s-sel" bind:value={routeId} data-testid="reviewer-route">
+                <option value="">Choose a route</option>
+                {#each routes as r}<option value={id(r)}>{loginName(r)}</option>{/each}
+              </select>
+            </label>
+            <label>Model <input class="s-field" placeholder="Model ID" bind:value={model} data-testid="reviewer-model" /></label>
+          </div>
+          <p>Add a missing endpoint or bridge below.</p>
+        {/if}
+        <p id="reviewer-disclosure">
+          {#if unknown}Check reviewers before saving.
+          {:else if !status}Checking reviewers…
+          {:else if mode}
+            Use recommended local models first?
+            {#if status.hosted.length}
+              {hosted.filter(r => r.order !== null).map(r => r.label).join(", ")} can receive the command, its paths and your latest message and use their quota.
+            {:else}Without a local recommendation, Chord asks you.{/if}
+          {:else if recipient && !recipient.grant}
+            Chord can’t verify this login. Check again before choosing it.
+          {:else if recipient && candidate}
+            {const who = $derived(recipient.route.startsWith("service:") ? destination(recipient, page.services) : loginName(recipient))}
+            {#if recipient.localModels.includes(candidate.model)}Let {who} review commands locally? No account quota is used.
+            {:else}Let {who} review commands? It gets the command, its paths and your latest message, and uses that account’s quota.{/if}
+          {:else if pending || (routeId && !recipient)}
+            The route changed. Choose it again.
+          {/if}
         </p>
-      {:else if pending}
-        <p>The route changed. Choose it again.</p>
-      {/if}
-      <button class="s-btn" aria-describedby={recipient ? "reviewer-unsaved reviewer-disclosure" : "reviewer-unsaved"} disabled={!candidate || !recipient || page.busy || !!page.readError}
-        onclick={() => candidate && choose({ kind: "pinned", pin: candidate })} data-testid="reviewer-confirm">Use this model</button>
-      <button class="s-btn" disabled={page.busy} onclick={cancel}>Cancel</button>
-    {:else if !unknown && automatic}
-      <p>{page.status?.automatic.reason === "No model is recommended yet."
-        ? "Chord hasn’t finished evaluating models. Until then, Automatic uses rules alone."
-        : "Automatic uses recommended models, starting with local ones."}</p>
-    {/if}
-    <div class="state" role="status" data-testid="reviewer-state">
-      <div class="line">
-        <strong><i class={{ active: now?.active }}></i>{now ? now.active && automatic ? "Automatic · " + now.name : stored : progress}</strong>
-        {#if now}<span>{now.active ? now.local ? "Local · No account usage" : "Uses quota" : "No model calls"}</span>{/if}
+        <div class="s-line">
+          <button class="s-btn pri" aria-describedby="reviewer-state reviewer-disclosure" data-testid="reviewer-confirm"
+            disabled={accountsBlocked || !status || (!mode && (!candidate || !recipient?.grant))}
+            onclick={() => mode ? choose({ kind: mode }) : candidate && choose({ kind: "pinned", pin: candidate })}>
+            {mode ? "Use Automatic" : "Use this model"}
+          </button>
+          <button class="s-btn" disabled={page.saving} onclick={cancel}>Cancel</button>
+        </div>
       </div>
-      <p class={{ reserve: automatic && !unknown }}>{now?.detail ?? ""}</p>
-    </div>
+    {/if}
     {#if !manual && !pending && !mode && now?.route && now.pin && choice?.kind === "pinned" && !now.active}
       <button class="s-btn" disabled={page.busy || !!page.readError} data-testid="reviewer-retry"
         onclick={() => { manual = true; pending = null; routeId = id(now!.route!); model = now!.pin!.model; picker?.focus(); }}>
@@ -241,30 +289,36 @@
       </button>
     {/if}
     {#if page.error && !unknown}<p role="alert">{page.error}</p>{/if}
-    {#if page.readError && !page.busy}<p role="alert">{page.readError}</p>{/if}
+    <button class="s-row s-fold" aria-expanded={servicesOpen} data-testid="reviewer-services-toggle"
+      onclick={() => servicesOpen = !servicesOpen}>
+      <span class="s-name"><span class={["s-chev", { rot: servicesOpen }]}><Icon name="chev" size={12} /></span>
+        Your own endpoints and bridges</span>
+      <span class="s-value">{unknown || (!status && !preview) ? "Unknown" : count || "None"}</span>
+    </button>
+    <div hidden={!servicesOpen} class="services">
+      {#if page.status}<ReviewerServices {page} />
+      {:else}<p>{unknown ? "Unknown" : "Checking endpoints and bridges…"}</p>{/if}
+    </div>
   </div>
-  <div class="refresh">
-    <button class="s-btn ground" disabled={page.busy} onclick={e => refresh(e.currentTarget)} data-testid="reviewer-refresh">Refresh</button>
-  </div>
-  {#if page.status}<ReviewerServices {page} />{/if}
 {/if}
 
 <style>
-  .review { padding: 14px; font-size: var(--s-row-label); overflow-wrap: anywhere; min-height: 156px; }
-  .line, .fields, .refresh { display: flex; align-items: center; gap: 8px; }
+  .review { font-size: var(--s-row-label); overflow-wrap: anywhere; container-type: inline-size; }
+  .main .s-ctl { max-width: 53%; flex-wrap: nowrap; }
+  .main select { width: 186px; max-width: 100%; min-width: 0; }
+  @container (max-width: 450px) {
+    .main { flex-direction: column; align-items: stretch; gap: 6px; }
+    .main .s-ctl { max-width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+  }
+  .services { padding: 0 14px 14px; }
+  .line, .fields { display: flex; align-items: center; gap: 8px; }
   .line > :first-child { margin-right: auto; }
-  .line select { width: min(292px, 62%); }
-  .fields { margin-top: 12px; flex-wrap: wrap; }
+  .fields { flex-wrap: wrap; }
   .fields label { display: grid; flex: 1; min-width: 130px; gap: 4px; }
-  .fields select { max-width: 100%; min-width: 0; }
+  .fields select, .fields input { max-width: 100%; min-width: 0; }
   p { color: var(--ink-2); margin: 6px 0; line-height: 1.45; }
-  [role="alert"] { color: var(--del); }
-  .state { border-top: 1px solid var(--rule); padding-top: 12px; margin-top: 12px; }
-  .state span, .state p { color: var(--ink-2); font-size: 12px; }
-  .state p.reserve { min-height: 1.45em; }
-  .state i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); margin-right: 9px; }
-  .state i.active { background: var(--accent); }
-  details { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--rule); }
+  [role="alert"], small.bad { color: var(--del); }
+  [role="alert"], [data-testid="reviewer-retry"] { margin: 6px 14px; }
   summary { cursor: pointer; }
   .account { position: relative; min-height: 32px; }
   .reason { font-size: 12px; }
@@ -272,5 +326,4 @@
   .concealed { visibility: hidden; min-width: 64px; }
   .progress { color: var(--ink-2); }
   .progress:has(+ .concealed) { position: absolute; right: 0; }
-  .refresh { margin: 8px 0 16px; justify-content: flex-end; }
 </style>
