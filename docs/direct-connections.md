@@ -1,529 +1,501 @@
 # Direct connections on a local network
 
-This is a design for issue #1167. Nothing in it is built. It describes how two devices of
-one account that are on the same local network move a session's traffic from
-the relay to a connection between themselves, and how they return to the
-relay when that connection goes away. Statements about what Chord does today
-say "today"; the rest describes what is to be built.
+This is a design for issue #1167. Nothing in it is built. It describes how a
+phone and a Mac on the same local network move one session's traffic from the
+relay to a connection between themselves, and how it returns to the relay.
+"Today" means what Chord does with the send limit of issue #1166 in place.
+That limit is written and not yet merged. The rest says what is to be built.
 
 Words used here:
 
-- The **host** is the machine that was opened. The **client** is the phone or
-  desktop that opened it.
-- A **session** is the end to end encrypted connection between them, as in
-  [Projects on other machines](remote.md). It carries **records** (a line of
-  JSON, terminal output) inside sealed **frames**, numbered from 1 in each
-  direction.
-- A **path** is a way for sealed frames to get across: the relay path, or a
-  direct path over a **link**, which is one TCP connection between the two
-  devices.
+- A **session** is the end to end encrypted connection between a phone and a
+  Mac it opened, as in [Projects on other machines](remote.md). It carries
+  **records** inside sealed **frames**, numbered from 1 in each direction.
+- A **control** is a small sealed frame with a count of its own: a **receipt**
+  (everything up to N has arrived), a **request** (N is missing) or a
+  **check** (N was the last one sent).
+- A frame is **submitted** when it is handed to a connection's writer, and
+  **confirmed** when a receipt covers it.
+- A **link** is one TCP connection between the two devices. A **path** is the
+  relay or the link.
 
-## What it must hold to
+## The first version
 
-- The same frames, sealed with the same keys, go over either path. The
-  network between two devices is trusted no more than the relay is.
-- A session is opened and accepted through the relay. A link only carries
-  frames of sessions that already exist.
-- Every session starts on the relay, and can go back to it at any moment.
-  Whatever fails about a link, the session goes on through the relay.
-- Nothing is announced on the network.
-- The relay is anything that publishes, subscribes and reports presence as
-  the relay protocol says. Nothing here depends on who runs it.
-- The person sees nothing of it, except a question their operating system
-  insists on asking.
+One Android phone, one Mac running the desktop app, one session.
 
-## How devices find each other
+- The phone is in front, and the person has that Mac's content open.
+- It is the phone's regular session to that Mac. Watches, checks, updates, its
+  other computers and the daemon without a window stay on the relay.
+- A phone and a Mac have one link each at most, used by one session in both
+  directions. Each end names one address, and an attempt is one dial.
+- Both ends need a working relay connection the whole time.
+- The session joins and leaves the link at a **confirmed cut**, a point where
+  everything submitted has been confirmed. Only a failed link is left in any
+  other way.
 
-They already have a private channel, the session, so they use it. There is
-no multicast DNS and no broadcast.
+Whatever goes wrong with a link, the session continues on the relay under the
+rules it has today. Tests and diagnostic records tell three outcomes apart:
+**seamless** (every line once and in order, in the same session), a **pause**
+(the same, with output standing still for a moment) and an **interruption**
+(the session ends, is opened again and catches up from its last position or a
+snapshot). Losing the link and the relay together is an interruption.
 
-1. Both greetings list `directPath` among what they can do. It is only used
-   when both also list `frameRepair`, which the switch depends on.
-2. The client sends an **ask**: the addresses of its own network interfaces,
-   each with its prefix length.
-3. The host compares them with its own interfaces. If no address of the
-   client is in the same subnet as one of the host's, it does nothing. It
-   opens no port.
-4. On a match the host starts listening on the matching addresses, and only
-   those, and answers with an **offer**: the addresses and port, a 16-byte
-   link id, a 32-byte secret that works once, the listener's public key, a
-   transport kind and an expiry of 60 seconds.
-5. The client dials.
+## Finding each other
 
-The host remembers the last ask of each session, and makes a new offer when
-its own addresses change and match. The client asks again when its network
-changes and when its app returns to the foreground.
+The devices use the session itself, and announce nothing on the network.
 
-Ask, offer and leave (below) travel as a new record type in the session's
-ordered stream. Today a Chord that meets a record type it does not know skips
-it, and with `directPath` in both greetings such a record is never sent to
-one. The relay sees sealed frames and learns nothing of the addresses.
+1. Both greetings list `directPath` and `frameRepair`. Only a desktop app on a
+   Mac lists `directPath` as the opened side.
+2. When the person opens that Mac's content, the phone sends an **ask** with a
+   new 16-byte ask id and its address.
+3. The Mac picks its own address as described below. If none fits it does not
+   answer, and no port is opened. Otherwise it listens and sends an **offer**:
+   the ask id, a 16-byte link id, a 32-byte secret, the listener's public key,
+   its address and port, and how many seconds the offer lasts.
+4. The phone checks the address, and dials once.
 
-### Which addresses count
+### Which address
 
-- Loopback, point to point and tunnel interfaces are left out, so a VPN goes
-  through the relay. So are the bridges of container and virtual machine
-  software, where they can be recognised.
-- Only addresses in the same subnet match. A home with two routed subnets
-  uses the relay.
-- IPv6 addresses match on the same prefix: global, unique local and link
-  local. For a link local address the client adds its own interface's scope.
-- The client tries the addresses in order, starting the next after 250 ms
-  without waiting for the one before, and gives up on all after 2 seconds.
+Each end judges by its own network interfaces. No prefix length is sent.
 
-Two devices in different homes can both be in `192.168.1.0/24`. The client
-then dials an address on its own network that is not the host. The TLS
-handshake fails, because the key is not the one offered, before the client
-has sent the secret. The cost is one failed dial, and on a phone possibly a
-permission question that leads to nothing.
+- **The phone** uses its default network if that is Wi-Fi or Ethernet, is not
+  a VPN, and has exactly one private IPv4 address. It ties the socket to that
+  network and address.
+- **The Mac** looks up in its routing table which interface reaches the
+  phone's address, without opening a socket towards it. That interface must
+  not be a tunnel or point to point, and must have a private IPv4 address in
+  one subnet with the phone's. A Mac with both cable and Wi-Fi gets one
+  answer this way. The listener is bound to that address and interface.
 
-Many guest networks keep devices from reaching each other. The dial times
-out and the relay stays in use. After a failed dial the client tries again
-when either end's network changes, and otherwise after 10 minutes.
+Both ends accept only a literal address in `10/8`, `172.16/12` or
+`192.168/16`, inside their own subnet, with a prefix length from 16 to 30.
+They refuse their own address and the subnet's network and broadcast
+addresses, and the phone a port below 1024. An end that cannot bind as
+described makes no attempt.
 
-### Why not multicast DNS
+A match does not prove that the two are in the same place, since many homes
+use the same range. An unrelated device then gets the start of a TLS handshake
+that names nothing, which fails on the key before the secret is sent.
 
-It would work without internet access, which this does not: a session has to
-be opened through the relay. Against that, it announces something on every
-network the devices join, needs a list of service types or a special
-entitlement on an iPhone, brings up the permission question on a Mac that
-only listens, and fails on the same guest networks.
+### An attempt has an identity and an end
+
+Each end holds at most one attempt, which ends after 15 seconds. The Mac's is
+bound to the account, both devices, the session, the ask id, the link id, the
+listener's key, and two numbers: one changes with its network, the other with
+who is allowed. The phone's has the ask id and the same two numbers.
+
+- An offer whose ask id is not the current one is ignored.
+- A new ask from the same phone replaces the Mac's attempt or link. While
+  another phone has the link, an ask is not answered.
+- Going to the background, a network change, the session's end, a change in
+  who is allowed, and the deadline each cancel the attempt. The attempt is
+  replaced first, so a dial or callback that finishes late closes its socket.
+- The secret is spent in one step with the check that the attempt is current.
+  If the phone sent the secret and heard nothing back, the attempt is over,
+  and its offer is never used again.
+
+A new attempt is made only when the person opens the Mac's content, the app
+comes to the front or the phone's network changes. It waits until 10 seconds
+after a failure, doubling up to 10 minutes. A network change, or a link that
+lasted 5 minutes, sets the wait back to 10 seconds.
 
 ## The link
 
-### Transport
+TCP with TLS 1.3. The Mac listens and the phone dials. A Mac may accept TCP
+without the local network permission, while sending UDP needs it, so QUIC would
+bring up a question on a computer that may have nobody at it.
 
-TCP with TLS 1.3. The deciding reason is Apple's permission rule: listening
-for and accepting TCP needs no local network permission, while sending any
-UDP to a local address does. QUIC runs on UDP, so a Mac that is only opened
-by others would show the question. A session is a single ordered stream, so
-QUIC's separate streams would bring little, and its move between networks is
-what the relay already provides. The TLS and async libraries needed are
-already in the build. Finding the interfaces is too, and has to be shared
-with the crate that holds the relay client.
+The listener has a new port and a new raw Ed25519 public key (RFC 7250) for
+each offer. There is no certificate and no server name, and the phone accepts
+only the key in the offer. The ready-made settings in rustls 0.23.49 for ring
+are deprecated for lacking a post-quantum key exchange, so the link puts the
+same settings together from their parts. The session inside has a post-quantum
+exchange of its own.
 
-The host listens and the client dials. A phone never listens.
+### Messages
 
-The listener's port is chosen by the operating system each time, and its key
-is a raw Ed25519 public key (RFC 7250) generated for that listener, so there
-is no certificate and no name in the handshake, and the client sends no
-server name. The client accepts exactly the key in the offer.
+Each message is a four-byte length, a one-byte type and a body. Integers are
+big endian. The length counts the type and the body.
 
-The TLS library, rustls 0.23.49, has marked its ready-made settings for the
-cryptography library in use (ring) as deprecated, because they have no
-post-quantum key exchange. The link should put the same settings together
-from their parts, limited to TLS 1.3, which needs no other library.
+| Type | Body | Use |
+|---|---|---|
+| 1 proof | 48 bytes | Link id and secret, from the phone, first |
+| 2 ready | empty | From the Mac when the secret is spent, then from the phone |
+| 3 frame | up to 122,880 bytes | One whole sealed frame with its header |
+| 4 ping, 5 pong | 8 bytes | A number, and the same number back |
+| 6 finish | empty | "Everything I sent is confirmed, and I send no more here" |
 
-The client then sends the link id and the secret inside TLS. The host
-compares the secret in constant time, spends it, and answers **ready**. The
-link now belongs to the device the offer was made to. There is one link for
-a pair of devices, shared by all sessions between them.
+A length of 0 or above 122,881, a wrong body size, an unknown type, or a type
+out of turn closes the link. The length is checked before memory is set aside.
+Neither end uses the link for frames until it has the other's ready.
 
-After that the link carries messages of a four-byte length, a one-byte type
-and a body. The types are frame, ping and pong. A frame is at most 122,880
-bytes, as on the relay. A longer message, or one of another type, closes the
-link.
+A frame from the link enters the same handling as one from the relay, as sent
+by that phone or Mac. It must belong to the link's session and be data, a
+control or a close.
 
-Frames from a link enter the same handling as frames from the relay, marked
-as sent by the device the link belongs to. Every check made on the sender of
-a relay frame is made on them as well. Only data and close frames are taken;
-opens and accepts are dropped.
+### Before the secret is shown
 
-### What a stranger can do to the listener
+A stranger can find the port, see addresses, sizes and times, and keep the
+phone from getting its link, which leaves the session on the relay. These
+bounds keep it from costing more:
 
-| Attempt | What happens |
-|---|---|
-| Scan the network | Finds a port that speaks TLS while a link is in use or offered. It names no one, and has a new key and port each time. |
-| Connect without the secret | Closed after 3 seconds, or after 4 KiB, whichever is first. |
-| Connect many times | At most 8 connections that have not proved themselves are held; the next is closed at once. The real client may then fail to dial and stays on the relay. |
-| Connect from another subnet | Closed on accept, since the source must be in the subnet of the address it reached. |
-| Pretend to be the host | Fails on the pinned key, before the secret is sent. |
-| Sit between the two | Can only cut or slow the link. The session returns to the relay. |
-| Watch | Sees two addresses, sizes and times. |
+- The Mac has one listener at most, for one offer at most. It closes when the
+  secret is spent, when the attempt is cancelled, and after 15 seconds.
+- It accepts one ask every 10 seconds. An offer is worth 16 connections, 4 at
+  a time. After the 16th the listener closes.
+- A connection is closed before any TLS work unless it comes from exactly the
+  address in the ask and arrived at the address in the offer.
+- One deadline of 3 seconds covers everything from accept to proof, and at
+  most 8 KiB are read from the socket in that time, TLS included. Writes have
+  the same deadline.
+- Accepting and cryptography run away from the thread that serves sessions, and
+  the frame parser cannot be reached before the proof.
+- Diagnostics get one line for each offer, with counts and no addresses.
 
-The listener closes when its offers have expired and 60 seconds have passed
-since the last session that used it ended.
+### The records in the session
 
-### Firewalls
+Ask and offer are one new record type in the shared wire format. The body is a
+version byte (1), a kind byte (1 ask, 2 offer), the fixed fields in the order
+listed above, and then a count of addresses with, for each, a type byte, a
+length byte and a value. Type 1 is TCP over IPv4: four address bytes and a
+two-byte port, which is 0 in an ask. The seconds are two bytes. The body is at
+most 512 bytes. This version sends one address, and skips types it does not
+know.
 
-Windows and some Linux distributions block incoming connections until told
-otherwise. A blocked dial times out and the relay stays in use. Chord never
-changes a firewall. The section on permissions says what each system does.
+They go through the ordinary packing, so they never land between the parts of
+a large record, where another record ends the session. They are sent only
+after both greetings and taken out before records become lines for the
+application, so they are never read as a session's first line. One that cannot
+be read is dropped, and the session goes on.
+
+## One owner for every numbered frame
+
+Today frames are numbered in a batch and then wait in an outbox that several
+sessions share, where a later number could overtake them on another path. When
+both greetings list `directPath`, **each direction of the session has one
+queue, in number order, and one sender that takes from it.**
+
+- A frame is waiting, submitted or confirmed. Its sealed bytes are kept from
+  before it is handed to a writer until it is confirmed.
+- A frame handed to a writer counts as submitted, even if the write failed or
+  was cut short. Only the confirmation settles it.
+- A frame sent again is the same bytes with the same number. Nothing is sealed
+  twice, and keys, numbers, held frames and half-joined records are untouched
+  by a change of path.
+- Controls do not wait behind data, and go between whole messages.
+- The sender knows its path. The receiver takes frames from both paths at any
+  time, and its count delivers each number once.
+
+A session that has had a link never submits a frame that would push an
+unconfirmed one out of what is kept: 256 frames or 4,096,000 bytes on the
+relay, 128 frames or 1 MiB on the link. The next frame is counted before it is
+submitted. Controls and requested frames move even when the window is full.
+
+## Changing path
+
+### Joining
+
+Each direction joins by itself, once both ends are ready:
+
+1. The sender stops submitting new frames of this session. Frames not yet
+   submitted stay in the queue. Other sessions are not affected.
+2. It sends a check, which the receiver answers within 50 ms. Missing frames
+   are requested and sent again as usual.
+3. When everything submitted is confirmed, the link becomes its path and the
+   queue goes on from the next number.
+
+If step 3 has not come within 1 second, the sender goes on over the relay and
+closes the link, and the attempt has failed. Otherwise the pause is about a
+round trip through the relay and 50 ms. Nothing is outstanding at a join, so
+the link never starts with a gap.
+
+### Leaving in order
+
+Used when the app goes to the background, when the person opens another
+computer, and when either end decides to stop:
+
+1. The end that leaves stops submitting, waits until everything is confirmed,
+   and sends finish. That direction is now on the relay.
+2. The other end does the same, and the socket is closed.
+
+This has 1 second in all, after which the link counts as failed. Nothing
+depends on the phone being given time for it.
+
+### Leaving a link that failed
+
+An end leaves the link at once when:
+
+- the socket reports an error or its end;
+- the network it is on changes, or the computer is about to sleep;
+- 2 seconds pass with something submitted and no receipt that advances,
+  whatever else arrives;
+- one write takes 2 seconds;
+- a ping has no matching pong after 2 seconds. An end that has submitted
+  nothing for 15 seconds sends one, so an idle link that died is noticed
+  within 17;
+- a new numbered frame arrives through the relay from an end that had moved to
+  the link and has not sent finish. That end has left.
+
+It then closes the socket, sends its current receipt through the relay, and
+submits everything unconfirmed again, in order, before the rest of its queue.
+It does not wait for the other end. An unfinished message is thrown away with
+the stream. The phone also sends a probe, described below, which tells the Mac.
+
+The replay is at most 1 MiB, or 333 units of 5,120 bytes. At today's 409,600
+bytes a second that is 2.6 seconds of the relay's whole capacity, which other
+sessions share.
+
+### Missing frames after a change
+
+- A request goes on both paths while a link is up, as one sealed control with
+  one number. The answer goes through the relay, ahead of the replay.
+- Receipts, requests and checks share one rising count, so a newer check can
+  make an older request count for nothing. While a gap is open a new request
+  is therefore made every 250 ms.
+- A change of path resets the number of attempts and the 50 ms pause between
+  answers. It does not reset the age of the gap, what is confirmed or the send
+  limit.
+- The sender's checks for a lost last frame start over when a replayed frame
+  is submitted, and again when the last one is. Otherwise all three could be
+  spent while the frame still waits in the queue.
+
+The receiver's limits stay: 256 early frames, 2 seconds without progress, 4
+seconds for the oldest. Past them the session ends and is opened again. A gap
+is never skipped.
+
+### Renewing the relay connection
+
+Today, when either device renews its relay connection, frames published in the
+last 3 seconds are published again. A phone that leaves Wi-Fi renews its
+connection and loses its link at the same moment, so the two replays meet.
+
+A session that has had a link uses only its own. At the join its frames are
+removed from the 3-second store, with their reservations, and later ones are
+not put there. On a renewal at either end the sender starts again from the
+oldest unconfirmed frame submitted to the relay, as after a failed link, and
+drops copies already queued. Frames that arrive late from the old connection
+are still accepted. Other sessions and handshakes keep today's replay.
+
+The phone pauses all publishing while it waits for the broker to answer a
+check. That holds back only the relay, never the link or a deadline.
+
+## Limits on sending without an answer
+
+**Whether the other end answers.** The Mac's 10 seconds start with the first
+unconfirmed submission, on either path. A receipt or request that confirms
+more, or a new numbered frame delivered from the phone, starts them again
+while something is outstanding. Full confirmation stops them. A change of
+path, a duplicate, presence, a broker's reply and a pong do not touch them. At
+expiry both paths are emptied and the session is detached without a close.
+Noticing a dead link normally leaves about 8 seconds for the replay, but after
+a sleep or a delay there may be less.
+
+**What the relay is made to carry.** The Mac's 800 units count every
+publication to the relay for the session in that interval: data, controls,
+frames sent again and copies made at a renewal. Frames on the link count
+nothing. With fewer than 24 units left the session waits and others go on.
+
+The phone has no such limit today. For a session that has had a link, three
+checks without a receipt that advances make it uncertain. It ends if none
+comes within 10 more seconds.
+
+### Is the session still there?
+
+A working socket does not say that the Mac still holds the session. Today any
+frame that can be opened counts as life, including a late duplicate. That is
+changed for all sessions: **only a newly delivered numbered frame counts.** A
+frame held for a gap does not count until it is delivered.
+
+- The phone probes with a numbered ping after a minute of quiet, as today, and
+  also after returning to the front and after a failed link.
+- After a return or a failed link, only the answer to that ping settles it.
+- The 10 seconds for the answer start when that very frame is submitted, and
+  not by a count of all publications as today. A probe not submitted within 10
+  seconds also ends the session.
+- Until it is settled the views show the reconnecting state they have today,
+  with its delay. If the session ends, they catch up by position or snapshot
+  before actions are allowed.
+- A command whose outcome is unknown is not sent again by Chord itself.
+
+## Background, sleep and relay loss
+
+- **Background:** the phone leaves the link in order. The session stays on the
+  relay for three minutes, as today.
+- **Return:** the phone first changes the numbers of its attempt and link, and
+  only then handles events that were waiting. It closes the old link, probes
+  the session and asks again.
+- **Relay loss:** when either end loses its relay connection without a renewed
+  one in its place, it closes the link, and today's recovery runs. The Mac
+  must do this itself, since the sessions it hosts outlive its connection.
+- **While the link is used** the relay connection keeps its subscriptions,
+  pings and renewals, and presence is handled as today.
+
+Expiry and scheduled work run on time under constant traffic, and time is read
+again after anything that blocks.
+
+## Ending a session
+
+**Normal end.** When a session that has had a link finishes, its last line may
+still be in the 100 ms batch. The end that closes stops taking input, sends
+the batch, waits for confirmation for at most 1 second, and then seals one
+close and sends it on each path that is up. If the wait runs out the close
+still goes, and the end is reported as an interruption.
+
+**Forced end.** Removal, signing out, hosting turned off, a change of identity
+and silence do not wait and do not send what is queued.
+
+The 24 hours count from when the session was opened, whatever paths it used.
+They are checked, with the shorter limits for greetings and updates, before an
+arriving frame is handled, before a replay and before a join. The number 2^32
+stays reserved for the close. A session that expires is opened again through
+the relay with new keys.
 
 ## Security
 
-**Trust.** A frame is opened with the session's keys, agreed between the two
-devices' own keys when the session was opened. TLS on the link adds nothing
-to that trust. It keeps the frame headers, which hold a random session id, a
-counter and a kind, from someone watching the network, and it keeps strangers
-away from the frame parser. The TLS key exchange is not post-quantum; the
-session's own is.
+The session's keys protect the content on both paths. TLS on the link hides the
+frame headers.
 
-**Replay.** Each frame has a counter, and the receiver delivers each counter
-once. It keeps one count for a direction, not one for each path, so a frame
-recorded on one path and sent again on the other is dropped as already seen.
-Acknowledgements and repair requests have an increasing count of their own
-and are treated the same way.
+**When authority runs out.** Both ends reread the account's device list every
+five minutes, and tries can fail. Each keeps the time of the last read that was
+complete and verified, with no removal withheld. **Ten minutes after it the
+link may not be used:** no ask, offer or proof is accepted, and nothing more is
+read from it or written to it. The clock counts sleep, which Rust's own does
+on neither system: `CLOCK_BOOTTIME` on Android, `CLOCK_MONOTONIC` on macOS. The
+session then returns to the relay, where the device's token is checked at each
+renewal. A new link needs a good read first.
 
-**A removed device.** The client and host reread the account's device list
-when the relay tells them it changed, and at least every five minutes. When a
-device is no longer on it, its sessions end as they do today, and in the same
-step its link is closed and its offers are withdrawn. With the relay
-connected that takes about as long as it does now.
+**When a device is removed** none of the ten minutes apply. The same goes for
+removals found to be withheld, signing out, hosting turned off and a change of
+identity. In this order:
 
-On the relay there is a second line: a removed device is refused when its
-token has to be renewed. A link has no such outside check, so it has a rule
-of its own: **a link closes when the device list has not been read
-successfully for 10 minutes.** The price is that a home that loses its
-internet loses the session 10 minutes later. The alternative is that a
-removed device that can cut the internet connection keeps its access until
-the session ends, up to 24 hours after it was opened.
+1. The number that says who is allowed changes.
+2. Offers, dials, listeners and writers are cancelled, and the link is closed.
+3. Everything queued for that device is removed: the session's queue, the
+   outbox, the 3-second store and its reservations.
+4. The session is detached and a close is sent. The other end may see a gap
+   before it.
 
-## Switching paths
+Today step 3 is missing at a removal, and frames already queued still go out.
+Closing a link for this reason never starts a replay. The number is checked
+again when a link is installed and before anything it delivers is handled, so
+a device removed between proof and ready gets nothing. Bytes already given to
+the system cannot be called back.
 
-### The rule
+## Permission
 
-> A receiver takes a frame from either path at any time. Each sender chooses
-> the path it sends on. When it changes path it first sends every frame that
-> has not been acknowledged again, in order, on the new path, and then goes
-> on with its queue.
+**Android 17 and later** require `ACCESS_LOCAL_NETWORK`, declared and granted.
+The phone asks when it holds an offer and is in front, so nobody is asked who
+never shares a network with their Mac, apart from homes with the same range.
+Chord shows nothing of its own. The offer is dropped while the question is up,
+and a yes starts one new attempt. After a no, Chord does not ask again. It
+reads the permission before each ask, so allowing it later in the system's
+settings works. Earlier versions ask nothing.
 
-The same rule applies in both directions. The two directions switch on their
-own and need not agree. Counters do the rest: a frame that arrives by both
-paths is delivered once, and one that arrives early waits for those before
-it.
+**The Mac** asks nothing for accepting TCP. Its firewall is a separate setting
+that normally lets signed apps through. If it is on and set otherwise, it may
+ask, or block the dial.
 
-There is one exception to a sender choosing one path: **a request for a
-missing frame goes on both.** A frame can be lost on the relay just as the
-receiver's own requests are going into a link that has died without anyone
-noticing. The receiver ends the session when a gap stays open for 2 seconds,
-which is no longer than it takes to notice the link. A request is one small
-frame, sent only when something is missing, and the second copy to arrive is
-dropped by its counter.
+After a refusal or a block everything works through the relay, and Chord says
+nothing about it. There is no setting and no mark on a session.
 
-Going back to the relay does not work without sending the unacknowledged
-frames again. Joining a link mostly does, but sessions then end now and then
-when the relay loses frames. Sending them again costs nothing on a link, and
-spares the receiver a wait for frames still on their way through the relay.
-
-A frame sent again is the same sealed bytes with the same counter. It is
-never sealed anew.
-
-### What frame repair has to add
-
-Today, with repair in use, a sender keeps each frame until it is
-acknowledged, up to 256 frames or 4,096,000 bytes, and drops the oldest past
-that. The switch needs these additions:
-
-- **Read out what is kept,** in order, for the replay.
-- **Know whether it is complete.** If a frame was dropped before it was
-  acknowledged, the sender waits to switch until the acknowledgements have
-  passed that frame.
-- **Start the checks afresh after a replay.** A sender without an
-  acknowledgement asks at most three times, 0.5 seconds apart, and today only
-  a frame with a new counter starts that over. The three can all be spent on
-  a dead link before it is noticed. If the last replayed frame were then lost
-  on the relay, nobody would ask for it, and the end of a reply would be
-  missing without a sign. Changing path must reset the checks of the sender
-  and the repeated requests of the receiver.
-- **Tell a request from an acknowledgement** when handing it over to be sent,
-  since the first goes on both paths.
-- **Keep replays out of the way of each other.** A second change of path
-  during a replay drops the rest of that replay and starts again from the
-  oldest unacknowledged frame.
-
-### How much may be on its way
-
-On a link the sender allows itself at most 128 frames or 1 MiB that are not
-acknowledged, and waits when it reaches either. The replay made when joining
-a link may exceed this; new frames wait until it is below. The receiver
-acknowledges after 50 ms, or as soon as a quarter of the window has arrived,
-whatever longer delay it uses on the relay. The replay itself must never wait
-for the window: with a full window on a link that died, the acknowledgements
-that would open it cannot come.
-
-This bounds what a link that dies can cost the relay. At today's pace of 80
-publishes and 409,600 bytes a second, the replay is through in about 2.6
-seconds at worst. In the 5,120-byte units that today's relay is charged by,
-it is at most 333.
-
-### What a trial of the rule showed
-
-The rule was tried with today's session and frame repair code in virtual
-time. The relay took 40 to 90 ms, one frame each 13 ms in each direction,
-delivered out of order and repeated 2% of frames. The link died about every
-three seconds with everything on it lost, and each end noticed by itself, up
-to 2.1 seconds later. Each figure is 1,000 runs of 18 seconds with about 12
-changes of path. A run passes when both ends received every record once and
-in order.
-
-| Case | No loss | 2% loss | 5% loss |
-|---|---|---|---|
-| The rule | 1,000 | 1,000 | 1,000 |
-| No link at all, for comparison | 1,000 | 1,000 | 1,000 |
-| Requests only on the sender's own path | 1,000 | 980 | 964 |
-| No replay on return to the relay | 427 | 400 | 321 |
-| No replay on joining the link | 1,000 | 998 | 988 |
-| The rule, three times the output | 1,000 | 999 | 996 |
-| No link, three times the output | 1,000 | 1,000 | 999 |
-
-Loss here is loss on the relay, after the greeting. In the runs of the rule
-that did not pass, the session ended with a gap, as it can today, and would
-be reopened by the usual recovery. No run of the rule ended with records
-silently missing.
-
-- **Checks.** The host stops writing as the link dies. With the checks reset,
-  1,000 of 1,000 runs passed at both 2% and 10% loss. Without, 982 and 908
-  did, and the others lost the end of the output without a sign.
-- **Window.** A window of 256 frames instead of 128 made the longest replay
-  3.4 seconds instead of 1.8. With 256, and a replay that had to wait for the
-  window, 16 of 1,000 runs stopped for good.
-- **Pause.** The longest a record took was 2.3 seconds with no loss and 3.0
-  with 5%, against 0.2 and 1.9 with no link. Nearly all of the difference is
-  the time to notice. **A link that dies without a word is therefore a pause
-  of two to three seconds**, longer when output exceeds what the relay can
-  carry. No line is lost, but it can be seen. When the system reports the
-  network change at once, the pause should be only the replay and the relay's
-  delay.
-
-The TLS part was tried over the loopback address of one computer. A wrong key
-and an ordinary TLS client without raw keys were both refused. Connecting
-took 1.2 ms. A 3.93 MB image, 4.14 MB sealed, took 9 ms to seal, 2 ms to move
-and 11 ms to open. Over Wi-Fi the network will decide.
-
-Not proven by any of this:
-
-- anything on a real network, phone, firewall or permission question
-- sockets that block, close or run full in the middle of a frame
-- waiting to switch until dropped frames have been acknowledged, the leave
-  record, closing a session, and a change of path during the relay's own
-  renewal
-- the limits against strangers, and spending the secret
-- the times chosen for pings, for noticing and for dialling again
-
-### With the limit on unanswered sending
-
-Issue #1166 proposes that a sender stop when nothing has been answered for 10
-seconds, or when 800 units have been sent without an answer. That is not
-built. The two fit together if it is made so:
-
-- The 10 seconds belong to the session and run from the first unanswered
-  frame. A change of path does not restart them. Noticing a dead link takes 2
-  seconds and the replay up to 2.6, which leaves room for an answer.
-- The units count what is published to the relay, never what goes over a
-  link. The replay counts.
-- An answer that arrives over a link counts as an answer.
-- The relay's report that a device is gone does not stop a session whose link
-  is alive.
-
-### Noticing that a link is dead
-
-A sender leaves the link:
-
-- at once, on a socket error, when the operating system reports a network
-  change that takes the address away, or when the computer or phone is about
-  to sleep;
-- after 2 seconds in which something was unacknowledged, or a ping
-  unanswered, and nothing at all was received on the link.
-
-An idle link is pinged every 15 seconds. While the app is in front, going to
-use an idle link that died costs at most the 2 seconds.
-
-The end that leaves sends a **leave** record with the link id through the
-relay, after its replay, in each session that used the link. The other end
-closes the link and moves its own direction. It would find out by itself, but
-only when it had something to send.
-
-After a link that was in use dies, the next dial waits 10 seconds, doubling
-each time up to 10 minutes. A network change, or a link that lasted 5
-minutes, starts over from 10 seconds.
-
-Closing a session sends the close frame on both paths. It is numbered like
-any other frame, so the copy that arrives second does nothing.
-
-### Keeping the relay ready
-
-The relay connection stays up while a link is in use, with its subscriptions,
-its keep-alive pings and its token renewals, and carries nothing else for the
-session. Going back needs no connection to be made. On today's relay, pings
-are not charged and a renewal every 13 minutes or so costs three or four
-units.
-
-Today a client ends all its sessions when its relay connection drops, and
-reopens them. With a link alive that must not happen: the session stays and
-the relay connection is made again behind it. If the link dies while the
-relay is also away, the session ends as it does today and the usual recovery
-takes over.
-
-Frames sent on a link are not put in the short store of recently published
-frames that is sent again when the relay connection is renewed. They would
-all be published for nothing.
-
-### On a phone in the background
-
-The link stays in use for as long as the app runs in the background. When the
-system says it is about to suspend the app, the phone sends its leave. If it
-gets no chance to, the host notices in 2 seconds, replays to the relay, and
-the limit on unanswered sending stops it there. On return the phone treats
-the old link as dead and asks again.
-
-## Permissions
-
-Refusing any of these leaves everything working through the relay, and Chord
-does not mention it.
-
-| System | Listening | Dialling |
-|---|---|---|
-| iPhone | Does not listen | Asks at the first dial |
-| Android 17 and later | Does not listen | Asks when the app requests it |
-| Android 16 and earlier | Does not listen | Nothing asked |
-| macOS 15 and later | Nothing asked; the firewall, if on, may ask | Asks at the first dial |
-| Windows | The firewall asks at the first listen | Nothing asked |
-| Linux | Nothing asked; a firewall may block | Nothing asked |
-
-**When it is asked.** At the first offer, while the app is in front. An offer
-means the computer that is open has an address on this network, so the
-question comes when it can be of use, and never to someone who only uses
-Chord from elsewhere (apart from two homes with the same addresses, above).
-Chord shows nothing of its own before it.
-
-**iPhone.** The system shows its question when the app first dials a local
-address, with a sentence the app supplies. In the background the dial is
-refused and no question shown, so the phone dials only in the foreground.
-There is no call that says whether permission was given. The first dial may
-fail while the question is up, so the phone dials once more when the app
-becomes active again. After that a refusal looks like any failed dial. The
-simulator has no such permission, so this needs a real iPhone.
-
-**Android.** The app targets SDK 37, so on Android 17 it must declare
-`ACCESS_LOCAL_NETWORK` and request it. The app checks the permission before
-dialling, since a dial without it typically just times out. It asks once, and
-does not ask again after a refusal.
-
-**macOS.** Accepting TCP needs no permission, so a Mac that is opened shows
-nothing. A Mac that opens another asks at its first dial. Programs started
-from Terminal, daemons and root are exempt; a launchd agent is not, but the
-remote daemon only listens. The macOS firewall is a separate setting. It can
-be set to let signed apps through by themselves.
-
-**Windows.** When a program first listens, the firewall asks. If the person
-declines, or is not an administrator, whatever they answer, Windows adds
-rules that block the program, and those stay. The question would appear on a
-computer that may have nobody at it. Chord installs for one user and cannot
-add a rule without an administrator. So **a Windows host does not listen**,
-unless a rule that allows Chord is already there. A phone opening a Windows
-computer uses the relay. A Windows computer opening a Mac or Linux machine
-can dial and gets a link.
-
-**Linux.** Ubuntu's firewall is off unless turned on. Others differ, and a
-blocked port means the relay.
-
-### What the person would see
-
-Proposals for the owner, who approves a mockup before any is built:
-
-- One sentence in the system's question on iPhone and Mac: "Connect straight
-  to your computers when they are on the same network."
-- Android's own question, whose words are the system's.
-- Nothing else: no setting, no mark on a session, no message about a refusal.
-
-The connection records that Chord already keeps for diagnosis note when a
-path changed and why, without addresses.
+**iPhone, later,** adds a sentence for the system's question, which comes at
+the first dial and only in front. No call tells the answer, so the phone dials
+once more, with a new ask, when the app becomes active again. The system may
+take back the sockets of a suspended app. The simulator has no such
+permission, so this needs a real iPhone.
 
 ## What it saves
 
-| | Relay today | Link |
-|---|---|---|
-| One visible stream of output | 144,120 units an hour, about $0.17 | None for the stream |
-| A 3.93 MB image, 80 ms delay, 384 KiB parts | 10.0 s, held by the pace | About 1 s on Wi-Fi, estimated |
-| The same in 24 KiB parts | 16.6 s, held by the round trips | Follows the round trip, not measured |
+A phone in front with one visible stream costs 96,000 units an hour today, and
+with a link nothing for the stream. In the background it stays at 93,840. A
+unit is 5,120 bytes, counted at publishing and at delivery with a local
+broker. A 3.93 MB image took 16.6 seconds in 24 KiB parts with 80 ms of delay.
+A link has not been measured, and the saving for a whole account is not known.
 
-The relay figures were measured for issues #1166 and #1164 against a test
-relay. Phones fetch 24 KiB parts one after another, so a link helps them by
-its short round trip more than by its speed.
+The pace, the pause behind large uploads and the unit limit do not apply to
+the link. Packing, the 100 ms batches and the frame, record and session limits
+do, since any frame may have to go over the relay.
 
-Limits that exist for the relay's sake and do not apply on a link:
+## What has been tried
 
-- 80 publishes and 409,600 bytes a second
-- the check that holds back uploads behind 64 KiB
-- packing into 5,120-byte units
-- the unit budget of issue #1166
+A trial ran the session code in virtual time over a relay that lost, repeated
+and reordered frames, and a link that died about every three seconds. It
+joined without a confirmed cut and had no send limit. Each case is 1,000 runs.
 
-The 100 ms for which small pieces of output are gathered can be shortened on
-a link, to about 15 ms.
+- Without a replay on return 427 passed with no relay loss. With it, all did.
+- At 2% loss, 18 lost the end of the output without a sign when the checks did
+  not start over, and 20 ended when requests used one path only.
+- A link that died silently paused output for 2 to 3 seconds.
 
-Limits that still apply, because any frame may have to go over the relay
-after all, or because they protect the receiver:
-
-- 122,880 bytes a frame and 16 MiB a record
-- 2^32 frames and 24 hours a session
-- the receiver's 256 early frames and its bounded queue
-
-## Leaving the way open for other networks
-
-- An offer names its transport kind, and its addresses have a kind. A client
-  ignores kinds it does not know. QUIC with hole punching, or a relay nearer
-  by, would be another kind.
-- The session knows paths, not sockets. The switching rule assumes only that
-  a path may lose, repeat, reorder or stop.
-- Ask and offer are not tied to who opened the session, so a later version
-  can let a client listen for a host that cannot.
-- Matching subnets is one way to decide that a dial is worth trying, in one
-  place on the host.
-
-A path across networks will need UDP on Apple systems. TCP is the choice for
-the local network and not for that.
+The cut, the send limit across paths, renewal during a replay and everything on
+real networks and phones are untried. The times and sizes in this document are
+starting values.
 
 ## Building it
 
-Each part can be reviewed by itself. Nothing is used until the greeting
-offers `directPath`, which the fourth part turns on.
+Each part is one pull request. The app offers `directPath` only from part 11,
+so nothing changes for anyone before that, except by parts 4 and 5, which are
+improvements by themselves.
+
+**Can start now**
 
 | Part | What | Tests |
 |---|---|---|
-| 1. Wire format | The record type with ask, offer and leave, in the shared wire crate, and its description in the account service's design. A release of the crate. | Fixed examples both ways; unknown kinds and long or cut input refused; an older reader skips the record. |
-| 2. The switching rule | Two paths in the session: replay, window, reset checks, complete or not. No sockets. | Many seeded runs in virtual time over a relay that loses, repeats and reorders, and a link that dies midway; every record once and in order. A request while the link is dead. A lost last frame after a replay. A dropped frame delays the switch. |
-| 3. The link | Interfaces and matching, listener, dial, TLS, proof, limits, ping. Not connected to sessions. | Wrong key, wrong, spent and expired secret, slow and silent strangers, the ninth connection, long messages; matching from tables of addresses. |
-| 4. Joining them | Client and both kinds of host; sessions kept when the relay drops; removal; the 10 minute rule; the relay's budget. | With the fake relay: join, die, rejoin; relay away with the link alive; a removed device loses its link at once; no close or replay published for link frames. |
-| 5. Two processes | A test with two real processes and the fake relay. | Cut the link in the middle of an image, in each direction; count what the relay carried. |
-| 6. Android | The permission, network changes, background. | Granted, refused, taken back while in use. |
-| 7. iPhone and Mac | The sentence, the first dial, suspension. | By hand, on a real iPhone and a second Mac. |
-| 8. Windows, tuning, docs | The rule check on Windows; numbers from real use; the reference documents. | A Windows host with no rule never listens. |
+| 1. Records | Ask and offer in the shared wire format, with a release of it and its description. | Fixed examples both ways. Cut, long and unknown input is refused. An older reader skips it. |
+| 2. Addresses | Choosing and checking the address on each end, from given interfaces and routes. The Mac's route lookup. | Tables: cable and Wi-Fi, VPN, several matches, own, broadcast and public addresses, wide prefixes. |
+| 3. Link | Listener, dial, TLS, proof, ready, messages, bounds. Not connected to a session. | Wrong key; wrong, spent and late secret; two dials at once; ready lost; slow, silent and many strangers; wrong source; largest frame; cut and blocked writes; listener gone on expiry. |
 
-Part 4 depends on what #1166 builds, and should come after it. Parts 1 to 3
-do not.
+**Must wait for the send limit of #1166 to be merged**
 
-What the owner should try on real devices, after parts 6 and 7:
+| Part | What | Tests |
+|---|---|---|
+| 4. Removal and authority | Emptying all queues at a forced end. Time of the last good read, on a clock that counts sleep. | Queued output and a removal: nothing more is submitted. Failed and withheld reads do not extend the time. |
+| 5. Life | Only newly delivered frames count. Probe timed from its own frame. | Duplicates and held frames after the host detached; unrelated traffic; a probe stuck in the queue. |
+| 6. One queue and two paths | Queue, window, cut, replay, stall rule, and submission kept apart from relay units. No sockets. Needs 5. | Seeded runs in virtual time: a frame waiting behind a broker check at a switch; a failure before the first receipt; blocked in one direction; a request overtaken by a check; a lost last frame; the limit expiring during a replay. |
+| 7. Relay renewal | One replay for a session that has had a link, in the schedulers of both ends. Needs 6. | Either end renews during a replay; the first relay copy is lost with the old connection; reservations are released; another session is undisturbed. |
+| 8. Normal end | Flush, confirm, close. Expiry before handling. Needs 6. | A line in the last batch; both closes arrive; the wait runs out; input after 24 hours. |
+| 9. Joining the parts | Attempts, ready, both runners, background, relay loss, leaving. Offered only in tests. Needs 1 to 8. | With the fake relay: late offers and dials, a network change during an attempt, removal between proof and ready, either relay lost. |
+| 10. Two processes | A test with two real processes and the fake relay. Needs 9. | The link cut during an image each way; one process stopped without notice; relay bytes, time to the first image and longest pause counted. |
+| 11. Android | Permission, network binding, front and background, and offering `directPath`. Reference docs. Needs 10 and the owner's yes. | Granted, refused, allowed later, taken back; returning with waiting events; and the owner's list below. |
 
-1. Open a large image at home, on the phone, with the relay and with a link.
-2. Walk out of Wi-Fi range while an agent is writing. The text should pause
-   for a few seconds at most, and nothing should be missing or doubled.
-3. Come back in range during another reply.
-4. Close the lid of the computer being watched, and open it again.
-5. Refuse the permission, and use Chord as usual. Allow it later in the
-   system's settings.
-6. Use a guest network and a VPN.
-7. Leave the phone locked for ten minutes and return.
-8. Remove the phone from the account on another computer while it shows an
-   open session at home.
+In every run of parts 6 to 11 numbered lines arrive once and in order, or the
+run ends in a reported interruption followed by a checked catch-up.
 
-## Open questions
+What the owner tries with part 11, on their Android phone and Mac: open a large
+image with and without the link; walk out of Wi-Fi range while an agent is
+writing, and back; close and open the Mac's lid; refuse the permission and
+allow it later; use a guest network and a VPN; lock the phone for ten minutes;
+remove the phone from the account while it shows an open session.
+
+## Later
+
+| Left out | Taken up when |
+|---|---|
+| iPhone | Android has held up in daily use |
+| Linux, the daemon, a computer opening another | Measured traffic is worth it |
+| Windows as the opened side | The port can be allowed without a firewall question on an unattended computer |
+| Several sessions or phones on a link | Measurements show their traffic |
+| The link in the background | Background traffic remains a large share |
+| IPv6, several addresses, parallel dials | Diagnostics show attempts failing for lack of them |
+| Routed subnets and VPNs | People ask for it |
+| Going on without the relay | It is wanted as a feature, with its own rules for presence and authority |
+| Shorter batches, larger image parts | Real use shows that they limit the link |
+| Other networks, probably over UDP | The local link has proved itself |
+
+Addresses have a type, choosing them is separate from the session, and frames
+are routed by session id, so none of these changes how frames are numbered.
+
+## For the owner
 
 | Question | Recommendation |
 |---|---|
-| Does a link close when the device list has not been read for 10 minutes? | Yes. A removed device should not keep its access by cutting the internet connection. |
-| Does a Windows host listen? | Not unless a rule already allows it. Otherwise a question appears on an unattended computer, and one wrong answer blocks Chord for good. |
-| Is a pause of two to three seconds acceptable when a link dies unnoticed? | Yes, to begin with. Noticing in 1 second would halve it but leave good links on weak Wi-Fi more often. Decide after trying it on real devices. |
-| Move from ring to a library with post-quantum key exchange for the link? | No. The session inside already has it, and the change would touch every platform's build. |
-| Is the sentence for iPhone and Mac right? | Use it as written, after a mockup. |
-| May the phone be asked on a false match between two homes? | Accept it. Later, a relay that can tell both devices they come from the same public address would remove it. |
-| Should routed subnets and VPNs match? | No, for now. Being in one subnet is the only sign that needs no guessing. |
+| May Android's own question appear the first time the phone could connect directly, with nothing from Chord before it? A mockup comes before part 11. | Yes |
+| Is a pause of 2 to 3 seconds acceptable when a link dies without notice, and of up to 1 second when joining? | Yes to begin with; decide again after trying part 11 |
 
 ## Sources
 
 - Apple, TN3179, Understanding local network privacy
+- Apple, Change Firewall settings on Mac
 - Android, Local network permission, and Behavior changes for apps targeting
   Android 17
-- Microsoft, Windows Firewall rules
-- Apple, Change Firewall settings on Mac
-- Ubuntu Server, Firewalls
+- OWASP, Denial of Service Cheat Sheet
