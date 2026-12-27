@@ -66,7 +66,8 @@ enum Event {
     /// broker publishes the will.
     #[cfg(test)]
     Die,
-    /// Renew the connection now, as when its token is about to run out.
+    #[cfg(test)]
+    DeadlineForTest(mpsc::Sender<(Option<Instant>, usize)>),
     #[cfg(test)]
     Renew,
 }
@@ -113,6 +114,11 @@ impl Handle {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deadline_for_test(&self, reply: mpsc::Sender<(Option<Instant>, usize)>) {
+        let _ = self.events.send(Event::DeadlineForTest(reply));
     }
 
     /// Renews the connection now, as when its token is about to run out.
@@ -439,18 +445,14 @@ impl Running {
     fn connect(&mut self, account: Id, device: Id, stale: Option<&str>) -> Result<Up, Unready> {
         self.number = connection_number(unix_millis(), self.number);
         let carriers = &self.runner.carriers;
-        let carrier = carriers[self.carrier % carriers.len().max(1)];
-        let opened = self
-            .lookup
-            .connect(
-                &*self.runner.account,
-                account,
-                device,
-                carrier,
-                self.number,
-                stale,
-            )
-            .inspect_err(|_| self.carrier += 1)?;
+        let opened = self.lookup.connect(
+            &*self.runner.account,
+            account,
+            device,
+            (carriers, &mut self.carrier),
+            self.number,
+            stale,
+        )?;
         let mut connection = opened.connection;
         self.seq += 1;
         let seq = self.seq;
@@ -520,6 +522,10 @@ impl Running {
                     return Ended::Dropped(ending);
                 }
                 Ok(Event::RelayRead(result)) => self.renew(*result),
+                #[cfg(test)]
+                Ok(Event::DeadlineForTest(reply)) => {
+                    let _ = reply.send((self.up.as_ref().and_then(|up| up.renew_at), self.carrier));
+                }
                 #[cfg(test)]
                 Ok(Event::Renew) => self.schedule_renewal(),
                 #[cfg(test)]
@@ -601,7 +607,7 @@ impl Running {
             #[cfg(test)]
             Event::Die => return true,
             #[cfg(test)]
-            Event::Renew => {}
+            Event::Renew | Event::DeadlineForTest(_) => {}
             #[cfg(test)]
             Event::UnknownHere(done) => {
                 let _ = done.send(0);

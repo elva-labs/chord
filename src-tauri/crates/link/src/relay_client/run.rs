@@ -138,6 +138,8 @@ pub enum Event<H: Hosts> {
     #[cfg(any(test, feature = "test-support"))]
     Reannounce,
     #[cfg(any(test, feature = "test-support"))]
+    DeadlineForTest(mpsc::Sender<(Option<Instant>, usize)>),
+    #[cfg(any(test, feature = "test-support"))]
     RenewForTest,
     #[cfg(any(test, feature = "test-support"))]
     PaceForTest(usize, mpsc::Sender<()>),
@@ -593,11 +595,14 @@ impl<H: Hosts> Running<H> {
     fn connect(&mut self, account: Id, device: Id, stale: Option<&str>) -> Result<Up, Unready> {
         self.number = connection_number(unix_millis(), self.number);
         let carriers = &self.carriers;
-        let carrier = carriers[self.carrier % carriers.len().max(1)];
-        let opened = self
-            .lookup
-            .connect(&*self.account, account, device, carrier, self.number, stale)
-            .inspect_err(|_| self.carrier += 1)?;
+        let opened = self.lookup.connect(
+            &*self.account,
+            account,
+            device,
+            (carriers, &mut self.carrier),
+            self.number,
+            stale,
+        )?;
         let mut connection = opened.connection;
         self.seq += 1;
         let seq = self.seq;
@@ -793,6 +798,10 @@ impl<H: Hosts> Running<H> {
                             }
                         }
                     }
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::DeadlineForTest(reply)) => {
+                    let _ = reply.send((self.up.as_ref().and_then(|up| up.renew_at), self.carrier));
                 }
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::RenewForTest) => self.schedule_lookup(false),

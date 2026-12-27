@@ -20,6 +20,8 @@ pub struct Lookup {
 struct Cache {
     device: Option<Id>,
     saved: Option<Arc<Endpoint>>,
+    // A refusal clears the password, not the device's requirement for a ticket.
+    ticket_only: bool,
     retry: Option<Instant>,
     unavailable: Option<Instant>,
     backoff: Backoff,
@@ -39,11 +41,11 @@ struct Ticket {
 }
 
 impl Ticket {
-    fn remaining(&self, now: Instant) -> Duration {
+    fn remaining(&self, now: Instant, wall: SystemTime) -> Duration {
         // Some monotonic clocks pause in sleep. Wall time can only shorten reuse.
         let age = now
             .saturating_duration_since(self.received)
-            .max(self.wall.elapsed().unwrap_or_default());
+            .max(wall.duration_since(self.wall).unwrap_or_default());
         self.renew_after.saturating_sub(age)
     }
 }
@@ -63,23 +65,12 @@ pub struct Opened {
 }
 
 impl Cache {
-    fn check(&self, now: Instant) -> Result<(), Unready> {
-        if let Some(after) = self
-            .unavailable
-            .and_then(|due| due.checked_duration_since(now))
-            .filter(|d| !d.is_zero())
-        {
-            return Err(Unready::RelayUnavailable(after));
-        }
-        Ok(())
-    }
-
-    fn usable(&self, now: Instant) -> Option<&Arc<Endpoint>> {
+    fn usable(&self, now: Instant, wall: SystemTime) -> Option<&Arc<Endpoint>> {
         self.saved.as_ref().filter(|endpoint| {
             endpoint
                 .ticket
                 .as_ref()
-                .is_none_or(|t| !t.remaining(now).is_zero())
+                .is_none_or(|t| !t.remaining(now, wall).is_zero())
         })
     }
 }
@@ -112,6 +103,17 @@ impl Lookup {
         random: impl FnOnce() -> u32,
     ) -> Result<RelayConfig, Unready> {
         let _read = lock(&self.reads);
+        self.read_locked(device, now, account, current, random)
+    }
+
+    fn read_locked(
+        &self,
+        device: Id,
+        now: impl Fn() -> Instant,
+        account: &dyn HostAccount,
+        current: Option<&RelayConfig>,
+        random: impl FnOnce() -> u32,
+    ) -> Result<RelayConfig, Unready> {
         let mut cache = lock(&self.cache);
         if cache.device != Some(device) {
             *cache = Cache {
@@ -119,33 +121,46 @@ impl Lookup {
                 ..Cache::default()
             };
         }
-        cache.check(now())?;
-        cache.unavailable = None;
+
         let fallback = |cache: &Cache| {
             // Renewing with the same ticket buys no time. Keep serving and retry.
             cache
-                .usable(now())
+                .usable(now(), account.relay_wall())
                 .filter(|s| current.is_none() || s.ticket.is_none())
                 .map(|s| s.config.clone())
         };
-        if let Some(due) = cache.retry.filter(|due| *due > now()) {
+        if let Some(due) = cache.unavailable.or(cache.retry).filter(|due| *due > now()) {
             return fallback(&cache)
                 .ok_or_else(|| Unready::RelayUnavailable(due.saturating_duration_since(now())));
         }
+        cache.unavailable = None;
         drop(cache);
+        let received = now();
+        let wall = account.relay_wall();
         let answer = account.relay();
         let mut cache = lock(&self.cache);
+        let answer = match answer {
+            Ok(config)
+                if cache.ticket_only
+                    && config.state == RelayState::On
+                    && config.ticket.is_none() =>
+            {
+                Err(Unready::RelayUnavailable(Duration::from_secs(2)))
+            }
+            other => other,
+        };
         match answer {
             Ok(mut config) => {
                 let ticket = config.ticket.take().map(|password| Ticket {
                     password: Zeroizing::new(password),
-                    received: now(),
-                    wall: SystemTime::now(),
+                    received,
+                    wall,
                     // Jitter the two-minute safety margin by another 1–15 seconds.
                     renew_after: Duration::from_secs(
                         15 * 60 - 2 * 60 - 1 - u64::from(random() % 15),
                     ),
                 });
+                cache.ticket_only |= ticket.is_some();
                 cache.retry = None;
                 cache.backoff.reset();
                 cache.saved = (config.state == RelayState::On).then(|| {
@@ -161,16 +176,31 @@ impl Lookup {
                 Err(Unready::SignedOut)
             }
             Err(Unready::RelayUnavailable(after)) => {
+                cache.ticket_only = true;
                 if !cache.saved.as_ref().is_some_and(|s| s.ticket.is_some()) {
                     cache.saved = None;
                 }
                 cache.retry = None;
+                // Keep the service floor and spread retries over the remaining minute.
+                let room = Duration::from_secs(60).saturating_sub(after);
+                let after = after + room.mul_f64(cache.backoff.wait(random()).as_secs_f64() / 60.0);
                 cache.unavailable = now().checked_add(after);
+                if let Some(config) = fallback(&cache) {
+                    return Ok(config);
+                }
                 Err(Unready::RelayUnavailable(after))
             }
             Err(error) => {
-                cache.saved.as_ref().ok_or(error)?;
-                let delay = cache.backoff.wait(random()) * 5;
+                if current.is_none() && cache.saved.is_none() {
+                    return Err(error);
+                }
+                let wait = cache.backoff.wait(random());
+                // A cached ticket can age out during this wait.
+                let delay = if !cache.ticket_only && cache.saved.is_some() {
+                    wait * 5
+                } else {
+                    wait
+                };
                 cache.retry = Some(now() + delay);
                 fallback(&cache).ok_or(Unready::RelayUnavailable(delay))
             }
@@ -183,7 +213,7 @@ impl Lookup {
         api: &dyn HostAccount,
         account: Id,
         device: Id,
-        carrier: Carrier,
+        (carriers, index): (&[Carrier], &mut usize),
         number: u64,
         stale: Option<&str>,
     ) -> Result<Opened, Unready> {
@@ -191,30 +221,32 @@ impl Lookup {
         let mut retried = false;
         let mut discovered = false;
         loop {
-            let endpoint = {
+            let saved = || {
                 let cache = lock(&self.cache);
-                cache.check(now())?;
-                if cache.device == Some(device) && cache.unavailable.is_none() {
-                    cache.usable(now()).cloned()
-                } else {
-                    None
+                if cache.device != Some(device) {
+                    return None;
                 }
+                cache.usable(now(), api.relay_wall()).cloned()
             };
-            let endpoint = match endpoint {
-                Some(endpoint) => endpoint,
-                None => {
-                    self.read(device, now, api, None, super::run::random)?;
-                    discovered = true;
-                    lock(&self.cache)
-                        .usable(now())
-                        .cloned()
-                        .ok_or_else(|| Unready::Failed("the relay is not available".into()))?
+            let endpoint = if let Some(endpoint) = saved() {
+                endpoint
+            } else {
+                let _read = lock(&self.reads);
+                discovered = true;
+                // A background read may have finished while the takeover waited.
+                if saved().is_none() {
+                    self.read_locked(device, now, api, None, super::run::random)?;
                 }
+                saved().ok_or_else(|| Unready::Failed("the relay is not available".into()))?
             };
             let config = endpoint.config.clone();
             let (password, renew_at, access) = if let Some(ticket) = &endpoint.ticket {
+                let me = api.identity()?;
+                if me.account != account || me.device != device {
+                    return Err(Unready::SignedOut);
+                }
                 let received = now();
-                let left = ticket.remaining(received);
+                let left = ticket.remaining(received, api.relay_wall());
                 if left.is_zero() {
                     continue;
                 }
@@ -243,7 +275,7 @@ impl Lookup {
                 host: config.host.clone(),
                 port: config.port,
                 websocket_path: config.websocket_path.clone(),
-                carrier,
+                carrier: carriers[*index % carriers.len()],
                 account,
                 device,
                 chord_version: env!("CARGO_PKG_VERSION").into(),
@@ -271,7 +303,10 @@ impl Lookup {
                     }
                     return Err(Unready::Failed("the relay refused the connection".into()));
                 }
-                Err(error) => return Err(Unready::Failed(error.to_string())),
+                Err(error) => {
+                    *index += 1;
+                    return Err(Unready::Failed(error.to_string()));
+                }
             }
         }
     }

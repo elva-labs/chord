@@ -47,6 +47,10 @@ pub trait HostAccount: Send + Sync {
     fn relay_now(&self) -> std::time::Instant {
         std::time::Instant::now()
     }
+    /// Elapsed wall time includes sleep on platforms whose monotonic clock pauses.
+    fn relay_wall(&self) -> std::time::SystemTime {
+        std::time::SystemTime::now()
+    }
     /// `GET /v1/relay`.
     fn relay(&self) -> Result<RelayConfig, Unready>;
     /// `GET /v1/devices`.

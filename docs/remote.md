@@ -940,32 +940,39 @@ scheduled lookup runs in the background so sessions can keep carrying traffic.
 
 When the account service supplies a relay ticket, the device uses it as
 the MQTT password. The ticket opens only the relay and stays in memory.
-It lasts 15 minutes. Each device picks a renewal time between 12 minutes
-45 seconds and 12 minutes 59 seconds after receiving it. It keeps the old
-connection while opening the new one. Only a successful answer without
-a ticket allows the device to use its account access token instead.
+Tickets and account access tokens both last 15 minutes. Each device picks
+a ticket renewal time between 12 minutes 45 seconds and 12 minutes 59
+seconds from the start of the request. Time asleep counts. The device
+keeps the old connection while opening the new one.
+
+A device can use the access token when the service supplies an address
+without a ticket. Once the running device receives a ticket or the service
+answers `relay_unavailable`, it requires a ticket for further connections,
+even when a later answer omits one. This choice stays in memory.
 
 On wake or a network change the desktop and phone immediately try the
-current address, then check it in the background. They keep the connection
-when the address and credentials still apply. A stalled upload can also
-trigger a takeover. Every attempt, including a takeover, needs a fresh
-lookup once the ticket reaches its renewal time. Reusing a ticket never
-extends its life.
+current address, then check it in the background. A stalled upload can
+also trigger a takeover. Before reusing a ticket the device checks that
+it is still signed in as the same device. Once renewal is due, it waits
+for a fresh answer before connecting. A lookup already in progress can
+supply that answer. Reusing a ticket never extends its life.
 
-When discovery fails, the device can still reconnect with a ticket before
-its renewal time. After that it keeps asking for a new one. A device using
-an access token can renew on the current broker. When the account service
-answers `relay_unavailable`, the device waits the number of seconds in
-`retry_after` and asks again. A broker refusal with a ticket prompts one
-fresh lookup and connection attempt before the normal retry delay.
+A lookup failure leaves a working connection open. A ticket can still
+open a connection before its renewal time, including while the device
+waits to retry discovery. A broker refusal with a ticket prompts one fresh
+lookup and connection attempt before the normal retry delay.
 
-Without a saved address a device asks on every connection attempt. With
-a saved address it can keep trying that broker while the account service
-is unavailable. After a failed lookup it waits a random 2.5 to 5 seconds
-before asking again. Each failure doubles that range up to 2.5 to 5
-minutes. A successful lookup resets the delay. Asking to look again, waking or
-changing networks ends the wait early. Connection attempts keep their own
-backoff.
+After `relay_unavailable` the device waits at least `retry_after` seconds.
+A random delay on top grows with each failure up to a total of about one
+minute. A longer service minimum still applies. Waking or changing networks
+cannot shorten that wait.
+
+For other lookup failures a device with a saved token-based address waits a random
+2.5 to 5 seconds before asking again. Each failure doubles that range up
+to 2.5 to 5 minutes. With tickets or no usable fallback the delay grows to
+30 to 60 seconds. Asking to look again, waking or changing networks can
+end these waits early. A successful lookup resets the delay. Broker
+connection attempts keep their own backoff.
 
 A change of host, port or WebSocket path sends the device to the new
 broker. Once connected, a host sends session closes through the old
@@ -976,8 +983,8 @@ The device announces its new connection and asks every peer to answer.
 Only a renewal on the same broker can be announced as uninterrupted.
 
 Two devices can reach each other only once both are on the same broker.
-Each renews on its own schedule, so with one-hour tokens they can be apart
-for nearly an hour. To move an account promptly, disconnect all its devices
+Each renews on its own schedule, so they can be apart until both have
+renewed. To move an account promptly, disconnect all its devices
 from the old broker after changing the address.
 
 While a machine is out of reach for a reason the relay knows, its rows say so
