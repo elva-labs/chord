@@ -530,17 +530,28 @@ for (const look of ["modern", "terminal"]) {
     await page.keyboard.press("ControlOrMeta+Shift+P");
     const field = page.getByTestId("palette-field");
     const rows = page.getByTestId("palette-row");
+    const palette = page.getByTestId("palette");
+    const hints = page.getByTestId("palette-hints");
+    await expect(field).toBeFocused();
+    const width = await palette.evaluate(node => node.clientWidth);
     await field.fill("move");
+    await expect(hints).toBeVisible();
+    await expect(hints).toContainText("run");
+    expect(await palette.evaluate(node => node.clientWidth)).toBe(width);
     await expect(rows.first()).toHaveText("Move this session to…");
     await shoot(page, `command-${look}`);
     await field.press("Enter");
     await expect(field).toHaveAttribute("placeholder", "Which machine");
+    await expect(hints).toBeVisible();
+    await expect(hints).toHaveText(/↵ move.*⌫ back.*esc close/);
+    expect(await palette.evaluate(node => node.clientWidth)).toBe(width);
     await expect(rows.first()).toContainText("Missing account: Work");
     await expect(rows.nth(1)).toContainText("Clones harbor-map there first");
     await expect(rows.nth(2)).toContainText("Asleep since");
     await expect(rows.nth(2)).toHaveAttribute("aria-disabled", "true");
     await shoot(page, `palette-${look}`);
     await field.fill("Willow");
+    await expect(hints).toHaveText("esc close");
     await field.press("Enter");
     await expect(field).toBeFocused();
     await field.fill("");
@@ -649,3 +660,22 @@ for (const look of ["modern", "terminal"]) {
     await expect(dialog(page)).toHaveCount(0);
   });
 }
+
+test("a long reason wraps inside a disabled machine row", async ({ page }) => {
+  await setup(page);
+  const release = "preview-" + "a".repeat(120);
+  await set(page, { __takeIn: { [HOST]: { lines: [
+    { kind: "version", level: "refuse", id: "version", here: release, from: "2.0", text: "" },
+  ] } } });
+  await page.keyboard.press("ControlOrMeta+Shift+P");
+  const field = page.getByTestId("palette-field");
+  await field.fill("move");
+  await field.press("Enter");
+  const row = page.getByTestId("palette-row").filter({ hasText: "Juniper" });
+  await expect(row).toHaveAttribute("aria-disabled", "true");
+  const reason = row.getByTestId("palette-end");
+  await expect(reason).toContainText(release);
+  await expect(reason).toBeInViewport({ ratio: 1 });
+  expect(await reason.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  expect(await row.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+});

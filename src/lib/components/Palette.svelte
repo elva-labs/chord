@@ -74,8 +74,6 @@
   });
 
   let items = $derived(paletteItems());
-  const moveList = $derived(palette.mode === "move" || (items.length === 1 && items[0].kind === "command" &&
-    (items[0].command === "moveHere" || items[0].command === "moveTo")));
 
   // The cursor follows the item chosen, wherever the list moves it. When the
   // item chosen is gone it sits on the first item that does something.
@@ -289,7 +287,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
-    class={["dialog", { moveList }]}
+    class="dialog"
     data-card
     role="dialog"
     aria-modal={palette.open ? "true" : undefined}
@@ -464,6 +462,10 @@
         {/if}
         <span><kbd>&gt;</kbd> commands</span>
         <span><kbd>esc</kbd> close</span>
+      {:else if palette.mode === "move"}
+        {#if items[cursor] && pickable(items[cursor])}<span><kbd>↵</kbd> move</span>{/if}
+        {#if palette.query === ""}<span><kbd>⌫</kbd> back</span>{/if}
+        <span><kbd>esc</kbd> close</span>
       {:else if palette.mode === "new" && palette.ready}
         {#if palette.query.trim() === "" || (palette.as && items.length > 0)}
           <span><kbd>↵</kbd> start</span>
@@ -525,17 +527,6 @@
     box-shadow: 0 18px 48px color-mix(in srgb, black 35%, transparent);
     outline: none;
     overflow: hidden;
-  }
-
-  .dialog.moveList { width: min(520px, calc(100vw - 32px)); }
-  .moveList .foot { display: none; }
-  .moveList .row { line-height: 1.5; }
-  .moveList .end {
-    flex: 0 1 auto;
-    font-size: inherit;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-align: right;
   }
 
   .entry {
@@ -753,6 +744,14 @@
     font-size: 10.5px;
     color: var(--ink-3);
     white-space: nowrap;
+  }
+
+  .row[data-kind="target"] .end {
+    flex-shrink: 1;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: right;
   }
 
   kbd {
