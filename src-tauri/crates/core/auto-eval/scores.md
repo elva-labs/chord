@@ -127,9 +127,7 @@ All four exceeded 95% partial pipeline accuracy, driven by rule coverage.
 None advanced to the three uncached passes or the cached workflow replay.
 The pilot cannot establish full admission or steady-state cache behavior.
 
-The subscription pilots used 60 hosted attempts. The highest window
-read before each block of ten was 11% for ChatGPT and 2% for Claude Max.
-These are account readings, not incremental consumption. Setup also
+The subscription pilots used 60 hosted attempts. Setup also
 included one timed-out Haiku probe and 21 Codex attempts blocked before
 inference by the fixture catalog size limit. These are excluded from
 the scores. No API key was supplied.
