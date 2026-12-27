@@ -214,6 +214,7 @@ impl Host {
         renewing: bool,
         now: Instant,
     ) -> Vec<Out> {
+        let mut out = self.expire_silent(now);
         if self.connection != 0 && self.connection != connection {
             self.send_again(None, now);
         }
@@ -223,7 +224,7 @@ impl Host {
         if let Some(pacer) = &mut self.pacer {
             pacer.sent(now, frame.len());
         }
-        let mut out = vec![Out::Publish { to: None, frame }];
+        out.push(Out::Publish { to: None, frame });
         out.extend(self.flush(now));
         out
     }
@@ -272,7 +273,7 @@ impl Host {
                 reason.map(|reason| (*id, reason))
             })
             .collect();
-        let mut out = Vec::new();
+        let mut out = self.expire_silent(now);
         for (id, reason) in ending {
             out.extend(self.end(id, End::Close(reason)));
         }
@@ -300,7 +301,7 @@ impl Host {
         let Ok((header, body)) = FrameHeader::parse(frame) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let mut out = self.expire_silent(now);
         if let Topic::All { from, .. } | Topic::Device { from, .. } = topic {
             // The broker delivers this host's own frames on `all` back to it.
             if *from == self.me.device {
@@ -328,13 +329,13 @@ impl Host {
 
     /// A line the hub sent the session's client.
     pub fn send(&mut self, session: Id, line: &str, now: Instant) -> Vec<Out> {
+        let mut out = self.expire_silent(now);
         let Some(held) = self.sessions.get_mut(&session) else {
-            return Vec::new();
+            return out;
         };
         let peer = held.peer;
-        let mut out = Vec::new();
         if held.purpose.expired(now) {
-            out.extend(self.retire(peer, session, CloseReason::Expired));
+            out.extend(self.retire(session, CloseReason::Expired));
             out.extend(self.flush(now));
             return out;
         }
@@ -352,7 +353,8 @@ impl Host {
 
     /// The session's client left the hub, or was cut off: the session ends.
     pub fn client_gone(&mut self, session: Id, now: Instant) -> Vec<Out> {
-        let mut out = self.end(session, End::Close(CloseReason::Done));
+        let mut out = self.expire_silent(now);
+        out.extend(self.end(session, End::Close(CloseReason::Done)));
         out.extend(self.flush(now));
         out
     }
@@ -364,8 +366,8 @@ impl Host {
     /// pace.
     pub fn close_all(&mut self, reason: CloseReason, now: Instant) -> Vec<Out> {
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
+        let mut out = self.expire_silent(now);
         let waited = self.outbox.len();
-        let mut out = Vec::new();
         for id in ids {
             out.extend(self.end(id, End::Close(reason)));
         }
@@ -392,7 +394,7 @@ impl Host {
             .filter(|(_, held)| held.peer == *device)
             .map(|(id, _)| *id)
             .collect();
-        let mut out = Vec::new();
+        let mut out = self.expire_silent(now);
         for id in ids {
             out.extend(self.end(id, End::Close(reason)));
         }
@@ -407,7 +409,7 @@ impl Host {
     /// client resuming later has no use for.
     pub fn announce(&mut self, line: &str, now: Instant) -> Vec<Out> {
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
-        let mut out = Vec::new();
+        let mut out = self.expire_silent(now);
         for id in ids {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
@@ -430,14 +432,14 @@ impl Host {
     /// sessions at their day, and frames the pace held back.
     pub fn poll(&mut self, now: Instant) -> Vec<Out> {
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
-        let mut out = Vec::new();
+        let mut out = self.expire_silent(now);
         for id in ids {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
             let peer = held.peer;
             if held.purpose.expired(now) {
-                out.extend(self.retire(peer, id, CloseReason::Expired));
+                out.extend(self.retire(id, CloseReason::Expired));
                 continue;
             }
             match held.session.poll(now) {
@@ -466,11 +468,12 @@ impl Host {
                     .deadline()
                     .into_iter()
                     .chain(held.purpose.deadline())
+                    .chain(held.session.unanswered_deadline())
             })
             .chain(self.checks.deadline())
             .min();
-        let paced = match (&mut self.pacer, self.outbox.front()) {
-            (Some(pacer), Some((_, frame))) => Some(pacer.due(now, frame.len())),
+        let paced = match (self.waiting(), &mut self.pacer) {
+            (Some(bytes), Some(pacer)) => Some(pacer.due(now, bytes)),
             _ => None,
         };
         match (sessions, paced) {
@@ -615,24 +618,53 @@ impl Host {
             .collect();
         let mut out = Vec::new();
         for old in previous {
-            out.extend(self.retire(from, old, CloseReason::Done));
+            out.extend(self.retire(old, CloseReason::Done));
         }
         out
     }
 
     /// Retired clients leave no queued events or replay reservations.
-    fn retire(&mut self, from: Id, old: Id, reason: CloseReason) -> Vec<Out> {
+    fn retire(&mut self, old: Id, reason: CloseReason) -> Vec<Out> {
+        self.purge_session(old);
+        self.end(old, End::Close(reason))
+    }
+
+    fn expire_silent(&mut self, now: Instant) -> Vec<Out> {
+        let expired: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(_, held)| {
+                held.session
+                    .unanswered_deadline()
+                    .is_some_and(|due| now >= due)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        expired
+            .into_iter()
+            .map(|session| {
+                self.sessions.remove(&session);
+                self.sent.forget_session(session);
+                self.purge_session(session);
+                Out::Detach {
+                    session,
+                    end: End::Close(CloseReason::Expired),
+                }
+            })
+            .collect()
+    }
+
+    fn purge_session(&mut self, old: Id) {
         self.outbox.retain(|(to, frame)| {
-            if *to == Some(from)
-                && FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == old)
-            {
-                self.sent.discard_queued(from, frame);
+            if FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == old) {
+                if let Some(from) = to {
+                    self.sent.discard_queued(*from, frame);
+                }
                 false
             } else {
                 true
             }
         });
-        self.end(old, End::Close(reason))
     }
 
     fn refuse(&mut self, to: Id, session: Id, reason: CloseReason) -> Vec<Out> {
@@ -659,7 +691,7 @@ impl Host {
             return Vec::new();
         }
         if held.purpose.expired(now) {
-            return self.retire(from, header.session, CloseReason::Expired);
+            return self.retire(header.session, CloseReason::Expired);
         }
         let received = held.session.receive(header, body, now);
         if let Some(frame) = received.retry {
@@ -727,21 +759,40 @@ impl Host {
         }
     }
 
+    // A session waiting for credit must not block its neighbours.
+    fn ready_index(&self) -> Option<usize> {
+        self.outbox.iter().position(|(_, frame)| {
+            FrameHeader::parse(frame)
+                .ok()
+                .and_then(|(header, _)| self.sessions.get(&header.session))
+                .is_none_or(|held| held.session.has_budget())
+        })
+    }
+
     /// The size of the frame waiting to be published next.
     pub fn waiting(&self) -> Option<usize> {
-        self.outbox.front().map(|(_, frame)| frame.len())
+        Some(self.outbox[self.ready_index()?].1.len())
     }
 
     /// Takes the frame waiting to be published next, published at `now`,
     /// with the device it goes to, or `None` for every device.
     pub fn take_waiting(&mut self, now: Instant) -> Option<(Option<Id>, Vec<u8>)> {
-        let (to, frame) = self.outbox.pop_front()?;
-        if let Some(to) = to {
-            if let Ok((header, _)) = FrameHeader::parse(&frame) {
-                if let Some(held) = self.sessions.get_mut(&header.session) {
-                    held.session.published(&header, &frame, now);
+        let index = self.ready_index()?;
+        let (_, frame) = &self.outbox[index];
+        if let Ok((header, _)) = FrameHeader::parse(frame) {
+            if let Some(held) = self.sessions.get_mut(&header.session) {
+                if held
+                    .session
+                    .unanswered_deadline()
+                    .is_some_and(|due| now >= due)
+                {
+                    return None;
                 }
+                held.session.published(&header, frame, now);
             }
+        }
+        let (to, frame) = self.outbox.remove(index)?;
+        if let Some(to) = to {
             self.sent.sent(now, to, &frame);
         }
         Some((to, frame))
@@ -751,12 +802,14 @@ impl Host {
     /// nothing on a shared connection.
     fn flush(&mut self, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
-        while let (Some(pacer), Some((_, frame))) = (&mut self.pacer, self.outbox.front()) {
-            if pacer.ready_at(now, frame.len()).is_some() {
+        while let (Some(bytes), Some(pacer)) = (self.waiting(), &mut self.pacer) {
+            if pacer.ready_at(now, bytes).is_some() {
                 break;
             }
-            pacer.sent(now, frame.len());
-            let (to, frame) = self.take_waiting(now).expect("there is a front");
+            pacer.sent(now, bytes);
+            let Some((to, frame)) = self.take_waiting(now) else {
+                break;
+            };
             out.push(Out::Publish { to, frame });
         }
         out

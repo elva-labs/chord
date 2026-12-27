@@ -1153,3 +1153,129 @@ fn host_traffic_cannot_keep_an_abandoned_probe_or_update_alive() {
     }
     assert!(world.host.attached().is_empty());
 }
+
+fn repairing(world: &mut World, session: Id, watch: bool, phone: bool) -> Session {
+    let mut client = opened(world, session);
+    let topic = to_host(&world.client, &world.host_machine);
+    let hello = serde_json::json!({"method":"hello","params":{
+        "can":["frameRepair"],"watchHeld":watch,"phoneList":phone
+    }});
+    let now = world.t0;
+    let frame = client.send(&outgoing(&hello.to_string()), now).unwrap();
+    world.host.heard(&topic, &frame[0], now, UNIX);
+    let answer = r#"{"result":{"protocol":4,"can":["frameRepair"]}}"#;
+    let out = world.host.send(session, answer, now);
+    assert_eq!(deliver(&mut client, &out, now).len(), 1);
+    client
+}
+
+#[test]
+fn silent_peers_lose_output_checks_and_replays_on_both_host_paths() {
+    for case in ["killed", "sleep", "phone", "watch", "sparse", "burst"] {
+        for shared in [true, false] {
+            let mut w = world();
+            let start = w.t0;
+            w.host.connected(1, UNIX, false, start);
+            let session = id(7);
+            let mut client = repairing(&mut w, session, case == "watch", case == "phone");
+            let topic = to_host(&w.client, &w.host_machine);
+            let now = start + Duration::from_secs(1);
+            let ack = client.poll(now).unwrap().pop().unwrap();
+            w.host.heard(&topic, &ack, now, UNIX);
+            if shared {
+                w.host = w.host.on_shared_connection();
+            }
+            if case == "killed" || case == "phone" {
+                let gone = FrameHeader {
+                    kind: FrameKind::Gone,
+                    session: NO_SESSION,
+                    counter: 1,
+                }
+                .frame(&[])
+                .unwrap();
+                w.host.heard(&topic, &gone, now, UNIX);
+            }
+            let mut detached = false;
+            let mut published_before = 0;
+            for tick in 0..=125 {
+                let at = now + Duration::from_millis(tick * 100);
+                let mut out = w.host.poll(at);
+                let send = match case {
+                    "watch" => tick % 10 == 0,
+                    "sparse" => tick % 20 == 0,
+                    "burst" => !(20..=110).contains(&tick),
+                    _ => true,
+                };
+                if send {
+                    out.extend(w.host.send(session, r#"{"event":"row","payload":1}"#, at));
+                }
+                if tick == 99 {
+                    out.extend(w.host.connected(2, UNIX, true, at));
+                }
+                if shared && tick != 99 {
+                    while let Some((to, frame)) = w.host.take_waiting(at) {
+                        out.push(Out::Publish { to, frame });
+                    }
+                }
+                for item in out {
+                    match item {
+                        Out::Detach { session: s, .. } => {
+                            assert_eq!((s, tick), (session, 100));
+                            detached = true;
+                        }
+                        Out::Publish { frame, .. }
+                            if FrameHeader::parse(&frame).unwrap().0.session == session =>
+                        {
+                            assert!(tick < 100, "{case} at {tick}");
+                            published_before += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert!(detached && published_before > 0, "{case}");
+            assert_eq!(w.host.session_count(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_stalled_shared_queue_starts_the_clock_on_send_and_respects_the_budget_and_sibling() {
+    let mut w = world();
+    let mut regular = repairing(&mut w, id(7), false, false);
+    let mut watch = repairing(&mut w, id(8), true, false);
+    let topic = to_host(&w.client, &w.host_machine);
+    for client in [&mut regular, &mut watch] {
+        let at = w.t0 + Duration::from_secs(8);
+        let ack = client.poll(at).unwrap().pop().unwrap();
+        w.host.heard(&topic, &ack, at, UNIX);
+    }
+    w.host = w.host.on_shared_connection();
+    let now = w.t0 + Duration::from_secs(100);
+    for _ in 0..810 {
+        w.host.send(id(7), r#"{"result":"reply"}"#, now);
+    }
+    let at = now + Duration::from_secs(30);
+    let mut units = 0;
+    while let Some((_, frame)) = w.host.take_waiting(at) {
+        units += frame.len().div_ceil(5120);
+    }
+    assert!((750..=800).contains(&units));
+    let later = at + Duration::from_secs(9);
+    w.host.send(id(8), r#"{"result":"watch"}"#, later);
+    let (_, frame) = w.host.take_waiting(later).unwrap();
+    let (header, body) = FrameHeader::parse(&frame).unwrap();
+    assert_eq!(watch.receive(&header, body, later).incoming.len(), 1);
+    let due = at + Duration::from_secs(10);
+    assert_eq!(
+        w.host.poll(due),
+        [Out::Detach {
+            session: id(7),
+            end: End::Close(CloseReason::Expired)
+        }]
+    );
+    assert_eq!(w.host.session_count(), 1);
+    while let Some((_, frame)) = w.host.take_waiting(due) {
+        assert_eq!(FrameHeader::parse(&frame).unwrap().0.session, id(8));
+    }
+}

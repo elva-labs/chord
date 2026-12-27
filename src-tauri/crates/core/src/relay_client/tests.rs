@@ -1905,6 +1905,51 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_cut_reader_reopens_from_the_last_delivered_line() {
+        use crate::events::Sink;
+        let world = desktops();
+        world.host();
+        let (connection, events) = world.open();
+        let emit = |n: u32| {
+            world
+                .sink
+                .emit("integrated_event", json!({"id":"s0","delta":n}))
+        };
+        let lines = || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, data)| name == "integrated_event" && data["id"] == "s0")
+                .map(|(_, data)| data["delta"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        emit(1);
+        until("last line before the cut", || lines() == [1]);
+        world._broker.deafen(world.there.id);
+        emit(2);
+        until("the host detaches the silent reader", || {
+            world.served.hub.attached() == 0
+        });
+        emit(3);
+        // No new presence or connection to trigger a probe.
+        let start = Instant::now();
+        while connection.is_alive() {
+            assert!(start.elapsed() < PATIENCE * 4, "quiet probe never expired");
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+        world.opening.network_changed();
+        connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+        let hello = connection.hello(json!({"client":"desk-there","label":"there",
+            "protocol":[RANGE.oldest,RANGE.newest],"daemon":true,"conducts":true,"can":["frameRepair"]}), PATIENCE).unwrap();
+        assert_eq!(hello["resumed"], true);
+        emit(4);
+        connection.call("ping", Value::Null).unwrap();
+        until("live output after replay", || lines().contains(&4));
+        assert_eq!(lines(), [1, 2, 3, 4]);
+    }
+
+    #[test]
     fn reopening_without_a_close_leaves_one_relay_client() {
         let world = desktops();
         world.host();

@@ -471,6 +471,9 @@ connection releases a paused producer without waiting for the consumer.
 
 Devices that both advertise [frame repair](../remote.md#frame-repair)
 can fill a gap or recover a missing last frame without starting over.
+When the phone stops answering for ten seconds with output outstanding,
+a host using this limit drops the reader. The phone reconnects and
+catches up from the last event it received.
 The phone keeps [large uploads](../remote.md#when-the-connection-goes-away)
 available across a broker takeover, including a change during an image send.
 Older devices rely on renewal to resend recent frames. A large record and

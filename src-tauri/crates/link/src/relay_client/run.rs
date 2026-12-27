@@ -313,9 +313,18 @@ struct Held {
     why: Arc<Mutex<String>>,
     /// A queued probe or the deadline for its answer.
     probed: Option<Probe>,
+    // A host can drop this session while the connection stays up.
+    last_data: Instant,
     /// Foreground liveness accepts any verified presence or held-session
     /// frame from the peer. Connection-renewal probes require this session.
     life_probe: bool,
+}
+
+impl Held {
+    fn quiet_probe(&self) -> Option<Instant> {
+        (self.probed.is_none() && self.session.repairing())
+            .then_some(self.last_data + Duration::from_secs(60))
+    }
 }
 
 /// A probe waiting in the outbox or awaiting proof from the peer.
@@ -869,6 +878,9 @@ impl<H: Hosts> Running<H> {
             if let Some(due) = held.session.deadline() {
                 deadline = deadline.min(due);
             }
+            if let Some(due) = held.quiet_probe() {
+                deadline = deadline.min(due);
+            }
             if let Some(Probe::Due(due)) = held.probed {
                 deadline = deadline.min(due);
             }
@@ -1177,15 +1189,19 @@ impl<H: Hosts> Running<H> {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
-            if let Some(held) = self.sessions.get_mut(&id) {
-                held.life_probe = false;
-            }
-            self.send(id, PROBE, now);
-            let left = self.published + self.outbox.len() as u64;
-            if let Some(held) = self.sessions.get_mut(&id) {
-                held.probed = Some(Probe::Queued(left));
-                self.journal.record(Recorded::ProbeQueued);
-            }
+            self.probe_session(id, now);
+        }
+    }
+
+    fn probe_session(&mut self, id: Id, now: Instant) {
+        if let Some(held) = self.sessions.get_mut(&id) {
+            held.life_probe = false;
+        }
+        self.send(id, PROBE, now);
+        let left = self.published + self.outbox.len() as u64;
+        if let Some(held) = self.sessions.get_mut(&id) {
+            held.probed = Some(Probe::Queued(left));
+            self.journal.record(Recorded::ProbeQueued);
         }
     }
 
@@ -1307,6 +1323,7 @@ impl<H: Hosts> Running<H> {
                 lines,
                 why,
                 probed: None,
+                last_data: now,
                 life_probe: false,
             },
         );
@@ -1331,6 +1348,9 @@ impl<H: Hosts> Running<H> {
             return;
         }
         let received = held.session.receive(header, body, now);
+        if received.opened {
+            held.last_data = now;
+        }
         if received.opened && held.probed.take().is_some() {
             self.journal.record(Recorded::ProbeAnswered);
         }
@@ -1400,6 +1420,10 @@ impl<H: Hosts> Running<H> {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
+            if held.quiet_probe().is_some_and(|due| now >= due) {
+                self.probe_session(id, now);
+                continue;
+            }
             if matches!(held.probed, Some(Probe::Due(due)) if now >= due) {
                 self.end(
                     id,
@@ -1517,7 +1541,10 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 Some(Side::Host) => {
-                    let (to, frame) = self.host.take_waiting(now).expect("one waits");
+                    let Some((to, frame)) = self.host.take_waiting(now) else {
+                        self.host_poll(now);
+                        break;
+                    };
                     let _ = self.publish(now, to, frame);
                 }
                 None => break,

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::order::HOLD_FRAMES;
 use super::pace::BEHIND_BYTES;
+use super::records::UNIT_BYTES;
 use super::session::SESSION_FRAMES;
 use crate::protocol::{can, FRAME_REPAIR};
 
@@ -17,7 +18,10 @@ pub(super) const CONTROL: u64 = 1 << 63;
 const ACK: u8 = 0;
 const REQUEST: u8 = 1;
 const CHECK: u8 = 2;
-const ACK_DELAY: Duration = Duration::from_millis(50);
+const ACK_DELAY: Duration = Duration::from_millis(250);
+const GAP_DELAY: Duration = Duration::from_millis(50);
+const MAX_UNANSWERED_UNITS: usize = 800;
+const SILENCE: Duration = Duration::from_secs(10);
 const REPEAT: Duration = Duration::from_millis(250);
 const CHECK_AFTER: Duration = Duration::from_millis(500);
 
@@ -29,6 +33,9 @@ pub(super) struct Repair {
     received: u64,
     // The highest data counter published, and the ciphertext still available.
     published: u64,
+    confirmed: u64,
+    unanswered: Option<Instant>,
+    units: usize,
     retained: VecDeque<(u64, Vec<u8>)>,
     bytes: usize,
     check: Option<Instant>,
@@ -63,8 +70,32 @@ impl Repair {
         self.client == Some(true) && self.host == Some(true)
     }
 
+    pub fn unanswered(&self) -> Option<Instant> {
+        self.unanswered
+    }
+
+    // Leave room for any next frame so a smaller one cannot overtake it.
+    pub fn has_budget(&self) -> bool {
+        self.units + crate::account_crypto::wire::MAX_FRAME_BYTES.div_ceil(UNIT_BYTES)
+            <= MAX_UNANSWERED_UNITS
+    }
+
+    pub fn progress(&mut self, now: Instant) {
+        self.unanswered = (self.confirmed < self.published).then_some(now + SILENCE);
+        self.units = 0;
+    }
+
     pub fn published(&mut self, counter: u64, frame: &[u8], now: Instant) {
-        if !self.enabled() || counter <= self.published || counter >= SESSION_FRAMES {
+        if !self.enabled() {
+            return;
+        }
+        if counter > self.published && counter < SESSION_FRAMES {
+            self.unanswered.get_or_insert(now + SILENCE);
+        }
+        if self.unanswered.is_some() {
+            self.units += frame.len().div_ceil(UNIT_BYTES);
+        }
+        if counter <= self.published || counter >= SESSION_FRAMES {
             return;
         }
         self.published = counter;
@@ -81,13 +112,22 @@ impl Repair {
         self.bytes -= self.retained.pop_front().unwrap().1.len();
     }
 
-    pub fn data(&mut self, counter: u64, now: Instant) {
+    pub fn data(&mut self, counter: u64, gap: bool, now: Instant) {
         if self.enabled() {
             if counter > self.expected {
                 self.attempts = 0;
             }
             self.expected = self.expected.max(counter);
-            self.reply.get_or_insert(now + ACK_DELAY);
+            let due = self.reply.get_or_insert(now + ACK_DELAY);
+            if gap && self.attempts == 0 {
+                *due = (*due).min(now + GAP_DELAY);
+            }
+        }
+    }
+
+    pub fn ack_now(&mut self, now: Instant) {
+        if let Some(at) = &mut self.reply {
+            *at = now;
         }
     }
 
@@ -105,18 +145,22 @@ impl Repair {
         match body[0] {
             CHECK => {
                 self.attempts = 0;
-                self.data(number, now);
+                self.data(number, true, now);
                 None
             }
             kind @ (ACK | REQUEST) if number <= self.published => {
                 let through = if kind == ACK { number } else { number - 1 };
+                if through > self.confirmed {
+                    self.confirmed = through;
+                    self.progress(now);
+                }
                 while self.retained.front().is_some_and(|(n, _)| *n <= through) {
                     self.pop();
                 }
                 if self.retained.is_empty() {
                     self.check = None;
                 }
-                if kind != REQUEST || self.last_retry.is_some_and(|at| now < at + ACK_DELAY) {
+                if kind != REQUEST || self.last_retry.is_some_and(|at| now < at + GAP_DELAY) {
                     return None;
                 }
                 let (_, frame) = self.retained.front().filter(|(n, _)| *n == number)?;
@@ -201,5 +245,57 @@ mod tests {
                 assert!(repair.deadline().is_none());
             }
         }
+    }
+
+    #[test]
+    fn one_ack_covers_three_batches_but_a_gap_does_not_wait_for_it() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut repair = Repair {
+            client: Some(true),
+            host: Some(true),
+            ..Repair::default()
+        };
+        for n in 1..=3 {
+            let at = start + ms((n - 1) * 100);
+            repair.data(n, false, at);
+            assert!(repair.poll(n + 1, at).is_none());
+        }
+        let (_, body) = repair.poll(4, start + ms(250)).unwrap();
+        assert_eq!(body[0], ACK);
+        assert_eq!(&body[1..], &3u64.to_be_bytes());
+        assert_eq!(repair.deadline(), None);
+        repair.data(4, false, start + ms(300));
+        repair.data(6, true, start + ms(400));
+        let (_, body) = repair.poll(5, start + ms(450)).unwrap();
+        assert_eq!(body[0], REQUEST);
+        assert_eq!(&body[1..], &5u64.to_be_bytes());
+    }
+
+    #[test]
+    fn only_advancing_acknowledgements_renew_the_window() {
+        let mut repair = Repair {
+            client: Some(true),
+            host: Some(true),
+            ..Repair::default()
+        };
+        let start = Instant::now();
+        let later = start + Duration::from_secs(8);
+        repair.published(1, &[1], start);
+        repair.published(2, &[2], later);
+        let mut body = [0; 9];
+        body[8] = 3;
+        repair.receive(CONTROL + 1, &body, later);
+        assert_eq!(repair.unanswered(), Some(start + SILENCE));
+        body[8] = 1;
+        repair.receive(CONTROL + 2, &body, later);
+        let due = later + SILENCE;
+        let at = later + Duration::from_secs(1);
+        repair.receive(CONTROL + 3, &body, at);
+        body[8] = 2;
+        repair.receive(CONTROL + 2, &body, at);
+        assert_eq!(repair.unanswered(), Some(due));
+        repair.receive(CONTROL + 4, &body, at);
+        assert_eq!(repair.unanswered(), None);
     }
 }

@@ -1010,9 +1010,14 @@ the start.
 Phones and desktops offer `frameRepair` in their greeting, and a machine
 accepts it in its answer. When both do, each side
 acknowledges the contiguous frames it has read and requests the first
-missing one. The sender retains the original sealed frames until acknowledged,
-up to 256 frames or 4,096,000 bytes per session direction. The oldest leave
-first. A requested frame goes ahead of new traffic at the usual pace.
+missing one. For streamed output the receiver waits 250 milliseconds
+from the first arrival and acknowledges all contiguous frames received
+by then. A gap shortens the wait to at most 50 milliseconds. A client
+acknowledges a completed reply promptly so the receipt can leave before
+the next upload. The sender retains the original sealed frames until
+acknowledged, up to 256 frames or 4,096,000 bytes per session direction.
+The oldest leave first. A requested frame goes ahead of new traffic at
+the usual pace.
 
 Controls use the session’s authenticated data frames with the high bit of
 the counter set and their own increasing sequence. A repeated or older
@@ -1025,6 +1030,22 @@ next missing counter. The receiver holds at most 256 frames and keeps
 each for at most four seconds. A peer without repair uses only the
 renewal cache, and a loss of about 0.65 to 1.6 seconds near the full
 sending rate can end its session, which then reconnects.
+
+A host starts a ten-second timer when it publishes the first unconfirmed
+frame on a session with repair. An advancing acknowledgement or new
+ordered data from that client restarts the timer. Confirmation of all
+outstanding data stops it. Each interval allows at most 800 units,
+counting each frame in blocks of 5 KiB rounded up, including repairs
+and replays. The host pauses while there is too little room for a
+full-sized frame. Other sessions can still send.
+
+On expiry the host drops that reader and its queued frames without a
+final message. The agent continues locally. After a minute without
+session data a client using repair sends a ping even on an unchanged
+connection. It allows ten seconds from publication for a reply before
+reopening and requesting missed events or a fresh snapshot. A peer
+without repair gives no receipt for a one-way stream, so the ordinary
+session lifetime of up to 24 hours still applies.
 
 ## When the app opens again
 

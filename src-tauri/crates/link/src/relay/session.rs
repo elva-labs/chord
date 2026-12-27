@@ -20,6 +20,17 @@ use super::pace::{BEHIND_BYTES, BEHIND_FRAMES};
 use super::records::{data_plaintext, Incoming, Outgoing, Unpacker};
 use super::repair::{Repair, CONTROL};
 
+// A caller can start a large upload as soon as its answer arrives.
+// A receipt waiting behind that upload may miss the host's deadline.
+fn is_answer(record: &Incoming) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        #[serde(rename = "id")]
+        _id: serde::de::IgnoredAny,
+    }
+    matches!(record, Incoming::Line(line) if serde_json::from_str::<Answer>(line).is_ok())
+}
+
 /// How long a session lasts before the client must open another.
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -208,6 +219,11 @@ impl Session {
                 return received;
             }
         };
+        // An upload can occupy the reverse queue ahead of its ACKs.
+        // Only newly delivered counters prove progress.
+        if !due.is_empty() {
+            self.repair.progress(now);
+        }
         for (kind, plaintext) in due {
             if kind == FrameKind::Close {
                 let reason = plaintext
@@ -230,9 +246,26 @@ impl Session {
             self.repair.greeting(self.keys.role() == Role::Host, line);
         }
         if header.kind == FrameKind::Data {
-            self.repair.data(header.counter, now);
+            self.repair
+                .data(header.counter, header.counter >= self.reorder.next(), now);
+            if self.keys.role() == Role::Client && received.incoming.iter().any(is_answer) {
+                self.repair.ack_now(now);
+            }
         }
         received
+    }
+
+    /// Host publication limit while ordered data is unconfirmed.
+    pub fn unanswered_deadline(&self) -> Option<Instant> {
+        self.repair.unanswered()
+    }
+
+    pub fn has_budget(&self) -> bool {
+        self.repair.has_budget()
+    }
+
+    pub(crate) fn repairing(&self) -> bool {
+        self.repair.enabled()
     }
 
     /// Retain ciphertext from actual publication, after pacing. Retries and
