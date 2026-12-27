@@ -47,7 +47,7 @@ impl Backend {
         self,
         path: &Path,
         mode: RecursiveMode,
-        handler: impl EventHandler,
+        handler: impl EventHandler + Clone,
     ) -> notify::Result<FileWatcher> {
         match self {
             #[cfg(target_os = "macos")]
@@ -86,9 +86,10 @@ impl Backend {
 fn live_stream(
     path: &Path,
     mode: RecursiveMode,
-    mut handler: impl EventHandler,
+    mut handler: impl EventHandler + Clone,
     ending: std::sync::mpsc::Receiver<()>,
 ) -> notify::Result<()> {
+    use notify::{ErrorKind, PathOp, WatchPathConfig};
     use std::sync::mpsc::{sync_channel, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
@@ -103,6 +104,7 @@ fn live_stream(
     let (ready, waiting) = sync_channel(1);
     let (closed, delivered) = sync_channel(1);
     let mut stream = notify::recommended_watcher({
+        let mut handler = handler.clone();
         let directory = directory.clone();
         let root = path.to_owned();
         let mut seen = false;
@@ -127,15 +129,44 @@ fn live_stream(
             handler.handle_event(event);
         }
     })?;
-    let mut paths = stream.paths_mut();
-    paths.add(path, mode)?;
-    let marker = directory.filter(|dir| paths.add(dir, RecursiveMode::NonRecursive).is_ok());
-    paths.commit()?;
+    // FSEvents reports the spelling registered here. File events use the
+    // resolved root, while startup rescans identify the subscription.
+    let resolved = path.canonicalize()?;
+    let mut paths = vec![PathOp::Watch(resolved.clone(), WatchPathConfig::new(mode))];
+    if let Some(dir) = &directory {
+        paths.push(PathOp::watch_non_recursive(dir));
+    }
+    let marker = match stream.update_paths(paths) {
+        Ok(()) => directory,
+        // Operations before the failed one remain in effect.
+        Err(error)
+            if error
+                .origin
+                .as_ref()
+                .is_some_and(|op| op.as_path() != resolved) =>
+        {
+            None
+        }
+        Err(error) if matches!(error.source.kind, ErrorKind::MaxFilesWatch) => {
+            // The FSEvents root budget is shared by all live streams.
+            drop(stream);
+            let mut poller = notify::PollWatcher::new(
+                handler.clone(),
+                notify::Config::default().with_poll_interval(super::POLL_EVERY),
+            )?;
+            poller.watch(&resolved, mode)?;
+            handler.handle_event(Ok(super::rescan(path)));
+            let _ = ending.recv();
+            return Ok(());
+        }
+        Err(error) => return Err(error.source),
+    };
     let Some(directory) = marker else {
         eprintln!(
             "watching {} without a temporary readiness marker",
             path.display()
         );
+        handler.handle_event(Ok(super::rescan(path)));
         let _ = ending.recv();
         return Ok(());
     };

@@ -735,13 +735,16 @@ impl Registry {
             let _ = self.watcher.unwatch(&given);
         }
         if let Some(dir) = self.global_dir.take() {
-            if !self.dirs.contains(&dir) && !self.folders.contains(&dir) {
+            if dir != self.root && !self.dirs.contains(&dir) && !self.folders.contains(&dir) {
                 let _ = self.watcher.unwatch(&dir);
             }
         }
         let Some(file) = file else { return };
         if let Some(dir) = file.parent().filter(|dir| dir.is_dir()) {
-            if self.dirs.contains(dir)
+            // Rewatching the root non-recursively would replace its tree watch.
+            if dir == self.root
+                || self.dirs.contains(dir)
+                || self.folders.contains(dir)
                 || self.watcher.watch(dir, RecursiveMode::NonRecursive).is_ok()
             {
                 self.global_dir = Some(dir.to_path_buf());
@@ -2128,6 +2131,38 @@ mod tests {
         .unwrap_err();
         assert!(error.contains(&root.display().to_string()), "{error}");
         assert!(watchers.current.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn global_excludes_in_the_root_preserve_the_recursive_watch() {
+        let root = Scratch::new("recursive-excludes");
+        let nested = root.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let (sender, receiver) = channel();
+        let mut watcher = tree_watcher(Backend::Polling, sender.clone()).unwrap();
+        watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+        let mut registry = Registry::new(
+            root.to_path_buf(),
+            watcher,
+            sender,
+            Tuning {
+                mode: Mode::Whole,
+                ..per_folder(usize::MAX)
+            },
+        );
+        registry.set_global(Some(root.join("ignore")));
+        registry.set_global(None);
+        let file = nested.join("edit");
+        std::fs::write(&file, "edited").unwrap();
+        until(
+            "received a nested edit after moving global excludes",
+            || {
+                receiver
+                    .try_iter()
+                    .flatten()
+                    .any(|event| event.paths.contains(&file))
+            },
+        );
     }
 
     #[test]
