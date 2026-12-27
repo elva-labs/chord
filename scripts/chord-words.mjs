@@ -24,7 +24,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { parseTypeScript } from "./parse-typescript.mjs";
 
 const root = join(fileURLToPath(import.meta.url), "..", "..");
 
@@ -86,7 +87,7 @@ const KEPT = [
 export function readerText(file, source) {
   if (/^(docs\/|README(?:\.|$))/.test(file)) return source;
   if (file.endsWith(".ts")) {
-    const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const parsed = parseTypeScript(file, source);
     /** @type {Map<number, number>} */
     const comments = new Map();
     const visit = (/** @type {ts.Node} */ node) => {
@@ -94,7 +95,7 @@ export function readerText(file, source) {
         ...(ts.getLeadingCommentRanges(source, node.pos) ?? []),
         ...(ts.getTrailingCommentRanges(source, node.end) ?? []),
       ]) comments.set(range.pos, range.end);
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
     };
     visit(parsed);
     let visible = source;
