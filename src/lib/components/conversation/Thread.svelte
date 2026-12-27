@@ -3,7 +3,7 @@
   import { setContext, tick, untrack } from "svelte";
   import { windowFrames, appFrames } from "$lib/mcpApp";
   import { waitsForTurn, waitsLine, type Command, type Conversation, type Entry, type Message } from "$lib/conversation.svelte";
-  import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, QUIET_MS, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
+  import { placeResults, type TimedResult, clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, QUIET_MS, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
@@ -65,6 +65,7 @@
   interface Props {
     autoEarlier?: boolean;
     recoveredApps?: import("svelte").Snippet;
+    results?: TimedResult[];
     chatCards?: import("svelte").Snippet<[number]>;
     conversation: Conversation;
     reviewerNotice?: {
@@ -188,6 +189,7 @@
     arrived = null,
     autoEarlier = false,
     recoveredApps,
+    results = [],
     chatCards,
     conversation,
     stalled = false,
@@ -812,7 +814,7 @@
 
   /** The entries that draw something, in order: what the thread draws a
       window of. */
-  let rows = $derived.by(() => {
+  let transcript = $derived.by(() => {
     const entries = conversation.entries.filter(draws);
     if (!failures?.size) return entries;
     // Refusals have no place in the transcript. Merge the local rows by
@@ -836,6 +838,8 @@
     }
     return joined.concat(local.slice(next).map(row => row.entry));
   });
+  const placed = $derived(placeResults(transcript, results, writtenAt));
+  const rows = $derived(placed.rows);
   let rowAt = $derived(new Map(rows.map((entry, at) => [entry.key, at])));
 
   /** A thread of no more rows than this is drawn whole, as it costs
@@ -1447,7 +1451,8 @@
   );
 
   /** When each row was written. */
-  function writtenAt(entry: Entry): number | null {
+  function writtenAt(entry: Entry | (TimedResult & { kind: "result" })): number | null {
+    if (entry.kind === "result") return entry.at;
     if (entry.kind === "user") {
       const said = conversation.messages[entry.message];
       return said === undefined ? null : (said.at ?? timeOf(said.id));
@@ -1558,7 +1563,9 @@
           <time class="num" datetime={when === null ? undefined : new Date(when).toISOString()} title={when === null ? undefined : exactTime(when)}>{breaks.get(entry.key)}</time>
         </div>
       {/if}
-      {#if entry.kind === "user"}
+      {#if entry.kind === "result"}
+        {@render entry.render(entry.id)}
+      {:else if entry.kind === "user"}
         {const said = $derived(message(entry.message))}
         {#if said !== null}
           {@render userMessage(said)}
@@ -1578,7 +1585,7 @@
               <Copy label="Copy as Markdown" text={() => replyMarkdown(entry.parts)} host="message" place="end" testid="copy-reply" />
             {/if}
           </header>
-          <Parts row={entry.key} parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
+          <Parts row={entry.key} results={placed.within.get(entry.key)} parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
           {#if lastOfTurn.has(entry.key)}{@render chatCards?.(entry.turn)}{/if}
           {#if Started !== null}<Started ids={startedIds(entry.parts)} />{/if}
           {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}

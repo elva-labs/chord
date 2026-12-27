@@ -1,4 +1,4 @@
-import { cards, Files, isPresent, type Presentation } from "./presentations";
+import { cards, Files, type Presentation } from "./presentations";
 import { forThread, joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
@@ -163,7 +163,19 @@ export class Talk {
     this.#keepHistory();
   }
 
-  // Keep existing pairs stable while a new live call awaits its description.
+  #journalPending = false;
+  #journalSupported = false;
+  #presentationHeard = false;
+
+  // A phone can hear an event while the computer is still reconnecting.
+  #connection(list: import("./phone").SessionsList) {
+    const supported = !!list.machines.find(m => m.device === this.machine)?.phonePresentations;
+    const available = this.#active && supported && !this.#journalSupported;
+    this.#journalSupported = supported;
+    this.#activity(() => { this.#connected = connected(list, this.machine); });
+    if (available && this.#active && this.#following && this.#journalPending) void this.#refreshPresentations();
+  }
+
   #pair(rows: Presentation[]) {
     this.presentations = rows;
     this.presented = cards(this.conversation, rows);
@@ -173,22 +185,30 @@ export class Talk {
     if (revision.applied !== this.#applied) {
       history.presentations = this.presentations;
       history.earlierPresentations = false;
-    } else if (history.presentations) this.#applied = revision.requested;
-    this.#pair(history.presentations ?? []);
-    if (history.earlierPresentations) void this.#refreshPresentations();
+    } else if (history.presentations) {
+      this.#applied = revision.requested;
+      if (revision.requested === this.#requested) this.#journalPending = false;
+    }
+    const missing = !history.presentations;
+    history.presentations ??= this.presentations;
+    this.#pair(history.presentations);
+    if (history.earlierPresentations || (missing && this.#journalSupported)) void this.#refreshPresentations();
+    else if (history.presentations.length >= 128) void this.readMedia().catch(() => {});
   }
 
   async #refreshPresentations() {
+    this.#journalPending = true;
     const revision = ++this.#requested;
     const rows = await this.#call<Presentation[]>("phone_presentations", { history: true }).catch(() => null);
     if (!rows || this.#closed || revision < this.#applied) return;
+    if (revision === this.#requested) this.#journalPending = false;
     this.#applied = revision;
     this.#pair(rows);
     this.#history ??= { items: [], cut: false };
     this.#history.presentations = rows;
     this.#history.earlierPresentations = false;
     this.#saveNow();
-    if (this.media) void this.readMedia().catch(() => {});
+    if (this.media || rows.length >= 128) void this.readMedia().catch(() => {});
   }
 
   #history: ReadHistory | null = null;
@@ -307,6 +327,7 @@ export class Talk {
       this.#retryDelay = 1000;
       for (const work of this.#deferred) work();
       this.#deferred.clear();
+      if (this.#journalPending) void this.#refreshPresentations();
       if (this.#retryPending) void this.#readAgain();
       else void this.catchUp().then(() => this.#checkAnswers());
     }
@@ -438,17 +459,17 @@ export class Talk {
       const requested = ++revision;
       const list = await this.#phone.sessions().catch(() => null);
       if (this.#closed || revision !== requested || !list?.inAccount) return;
-      this.#activity(() => { this.#connected = connected(list, this.machine); });
+      this.#connection(list);
     };
     const gate = await this.#phone.onGate((view) => {
       revision++;
       this.#activity(() => { this.#unlocked = view.state === "open"; });
       if (view.state === "open") void refresh();
     });
-    const sessions = await this.#phone.onSessions((list) => this.#activity(() => {
+    const sessions = await this.#phone.onSessions((list) => {
       revision++;
-      this.#connected = connected(list, this.machine);
-    }));
+      this.#connection(list);
+    });
     const visibility = () => { if (document.visibilityState === "hidden") this.#saveNow(); this.#activity(() => { this.#visible = document.visibilityState !== "hidden"; }); };
     document.addEventListener("visibilitychange", visibility);
     this.#stop = () => { stop(); gate(); sessions(); document.removeEventListener("visibilitychange", visibility); };
@@ -554,8 +575,16 @@ export class Talk {
       const entry = conversation.entries.findLast(e => e.kind === "compaction");
       if (entry) this.#provisional.add(entry.key);
     }
-    if (body.type === "toolFinished" && isPresent(conversation.call(body.call)) &&
-        following.list?.machines.some(m => m.device === this.machine && m.phonePresentations)) {
+    // A subagent can present files too. Only the computer needs to
+    // know whether the journal is available when the list is stale.
+    if (body.type === "turnStarted") this.#presentationHeard = false;
+    if (body.type === "toolFinished" && conversation.call(body.call)?.name === "mcp__chord__present") {
+      this.#presentationHeard = true;
+      // A history read can deliver the description before its live step.
+      if (this.presented.size < this.presentations.length) this.#pair(this.presentations);
+      void this.#refreshPresentations();
+    } else if (body.type === "turnEnded" && this.#journalSupported && !this.#presentationHeard) {
+      // The stream need not include the step that wrote the journal.
       void this.#refreshPresentations();
     }
     if (["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "plan", "compacting", "compacted", "compactFailed"].includes(body.type)) {
@@ -792,7 +821,10 @@ export class Talk {
     this.hasEarlier = this.#history?.part?.before ?? false;
     if (fresh !== this.conversation) carrySteps(this.conversation, fresh);
     this.conversation = fresh;
-    if (earlier.read !== null && !stays) this.#descriptions(earlier.read, presentationRevision);
+    if (earlier.read !== null) {
+      this.#descriptions(earlier.read, presentationRevision);
+      if (stays && this.#history) this.#history.presentations = this.presentations;
+    } else if (this.#journalSupported) void this.#refreshPresentations();
     this.#earlierState();
     this.running = snapshot !== null;
     this.requestsLoaded = true;

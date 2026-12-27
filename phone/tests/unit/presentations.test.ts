@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Files, cards, closingFor, questionFor, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
+import { Files, cards, unpaired, closingFor, questionFor, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
 import { fakePhone } from "./fakePhone";
 import { Conversation } from "$lib/conversation.svelte";
 import { end, finish, text } from "../../src/demo/sample";
@@ -218,4 +218,13 @@ it("reuses bounded stills for large previews and shows one before the full read"
   for (let n=0;n<64;n++) await preview(String(n));
   await preview("one");
   expect(phone.conversationCall).toHaveBeenCalledTimes(67);
+});
+
+it("places every unmatched journal or Media id once, in time order", () => {
+  const old = { ...row, id: "older", at: 0 };
+  const newer = { ...row, id: "newer", at: 2 };
+  const media = [newer, row, old];
+  expect(unpaired([row, newer], media, new Map())).toEqual([old, row, newer]);
+  const pairs = cards(transcript({ id: "call", at: 1 }), [row, newer]);
+  expect(unpaired([row, newer], media, pairs)).toEqual([old, newer]);
 });

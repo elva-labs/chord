@@ -4,7 +4,7 @@
 import type { Entry } from "$lib/conversation.svelte";
 
 export interface Spot {
-  kind: Entry["kind"];
+  kind: Entry["kind"] | "result";
   /** When the row at the top of the view was written, in milliseconds. */
   at: number | null;
   /** How many rows of the same kind and time come before it. */

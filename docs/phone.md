@@ -32,6 +32,7 @@ scroll up. When a session goes on from its notes, keep scrolling to
 read the conversation before it. Tap **Briefing** under the message
 that carried the notes to read them. The phone keeps read text and recently viewed pictures sealed
 and available offline. Tap a thumbnail to open an image and pinch to zoom.
+Cards appear even when the phone has yet to read the turn that presented the files.
 Tap a presentation card or choose **Media** in the conversation’s menu to
 see [images, documents, diagrams and HTML pages](reference/phone.md#presented-files)
 the agent showed. Pinch a wide page to zoom in. Recently opened files are

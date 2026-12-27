@@ -115,6 +115,15 @@ export function cards(conversation: Conversation, rows: Presentation[]) {
   return pairs;
 }
 
+/** Media can retain distinct files beyond the last 128 calls. A call
+    description has all its files, including any omitted by Media. */
+export function unpaired(rows: Presentation[], media: Presentation[] | null, pairs: Map<string, Presentation>) {
+  const remaining = new Map(rows.map(row => [row.id, row]));
+  for (const row of media ?? []) if (!remaining.has(row.id)) remaining.set(row.id, row);
+  for (const row of pairs.values()) remaining.delete(row.id);
+  return [...remaining.values()].sort((a, b) => a.at - b.at);
+}
+
 const PART = 24 * 1024;
 const MAX = 8 * 1024 * 1024;
 const image = /^image\/(png|jpeg|gif|webp|avif|x-icon|svg\+xml|bmp)$/;

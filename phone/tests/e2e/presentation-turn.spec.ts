@@ -1,5 +1,6 @@
+import { tool } from "../../src/demo/sample";
 import { expect, test, type Page } from "@playwright/test";
-import { journal, turn } from "../presentationTurn";
+import { images, journal, pictures, turn } from "../presentationTurn";
 import { machine, session, STUDIO, NOW } from "../lists";
 import { endStarts, heard, installFakePhone, setConversation, tellAgain, tellEvent } from "./fake";
 
@@ -78,4 +79,80 @@ test("one presentation followed by the final answer while history is loading", a
   await expect(card).toContainText("Ferry times");
   await expect(page.getByTestId("work-line")).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByTestId("agent-text")).toHaveText("Saved reply.");
+});
+
+test("a subagent's card stays outside closed work with a stale list and a changed transcript", async ({ page }) => {
+  const list = sessions();
+  list.machines[0].phonePresentations = false;
+  const data = { snapshot: null, journal: [images] };
+  await installFakePhone(page, { sessions: list, conversations: { guide: {
+    ...data, history: { cut: false, items: [], presentations: [] },
+  } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  await expect(page.getByTestId("thread")).toBeVisible();
+  for (const { event } of pictures("nested")) await tellEvent(page, event);
+  const card = page.getByTestId("presentation-card");
+  await expect(card).toContainText("3 images");
+  await expect(card).toBeInViewport();
+  await expect(page.getByTestId("work-line")).toHaveAttribute("aria-expanded", "false");
+  for (const shape of ["changed", "absent", "direct"] as const) {
+    const items = pictures(shape);
+    for (const { event } of items) if (event.type === "text" && event.block === "last") event.text = shape;
+    await setConversation(page, "guide", { ...data, history: { cut: false, items, presentations: [images] } });
+    await tellAgain(page);
+    const words = page.getByTestId("agent-text");
+    await expect(words.last()).toHaveText(shape);
+    await expect(card).toHaveCount(1);
+    await expect(card).toBeInViewport();
+    const [before, at, after] = await Promise.all([words.first(), card, words.last()].map(node =>
+      node.evaluate(el => el.getBoundingClientRect().top)));
+    expect(before).toBeLessThan(at);
+    expect(at).toBeLessThan(after);
+  }
+});
+
+test("cold start places a previous conversation's card before the first loaded turn", async ({ page }) => {
+  const items = pictures("absent").map(item => ({ ...item, at: item.at + 100 }));
+  await installFakePhone(page, { sessions: sessions(false), histories: { [STUDIO + "/guide"]: {
+    cut: true, items, presentations: [images], media: [images],
+  } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const card = page.getByTestId("presentation-card");
+  await expect(card).toBeInViewport();
+  await expect(card).toContainText("3 images");
+  expect(await card.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(
+    await page.getByTestId("agent-text").first().evaluate(el => el.getBoundingClientRect().top));
+});
+
+test("a journal row splits closed work at its recorded time on a cold start", async ({ page }) => {
+  const events = pictures("absent");
+  const items = [events[0], ...tool("before", "ls").map(event => ({ at: NOW - 1, event })),
+    ...tool("after", "pwd").map(event => ({ at: NOW + 1, event })), events.at(-1)!];
+  await installFakePhone(page, { sessions: sessions(false), histories: { [STUDIO + "/guide"]: {
+    cut: false, items, presentations: [images],
+  } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const folds = page.getByTestId("work-line");
+  const card = page.getByTestId("presentation-card");
+  await expect(folds).toHaveCount(2);
+  await expect(page.getByTestId("work-steps")).toHaveCount(0);
+  await expect(card).toBeInViewport();
+  const [before, at, after] = await Promise.all([folds.first(), card, folds.last()].map(node =>
+    node.evaluate(el => el.getBoundingClientRect().top)));
+  expect(before).toBeLessThan(at);
+  expect(at).toBeLessThan(after);
+});
+
+test("a cold journal alone draws a single card without a transcript", async ({ page }) => {
+  await installFakePhone(page, { sessions: sessions(false), histories: { [STUDIO + "/guide"]: {
+    cut: false, items: [], presentations: [images],
+  } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const card = page.getByTestId("thread").getByTestId("presentation-card");
+  await expect(card).toBeInViewport();
+  await expect(card).toContainText("3 images");
 });

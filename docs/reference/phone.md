@@ -1344,7 +1344,10 @@ while the full file loads.
 A card replaces a successful call to Chord’s `present` tool only when the
 caption and ordered file names match a presentation. For repeated matches, the
 phone uses the call times and order. Other steps stay in the conversation.
-Media can include presentations outside the conversation the phone has read.
+A presentation without a matching step appears at its recorded time,
+outside folded work and subagent runs. Cards from before the first
+loaded message appear above it. When an earlier read finds the step,
+the same card takes its place.
 
 A [notification](#phone-notifications) about a presentation opens the
 viewer directly. The question sits below the file. Nothing is selected

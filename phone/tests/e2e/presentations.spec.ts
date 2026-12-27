@@ -66,7 +66,7 @@ async function open(page: Page, look = "modern", appearance = "light", supported
       "page/0/css/site.css": copy("@font-face{font-family:Ferry;src:url(../face.woff2)} p { font-family:Ferry; color: rgb(17, 34, 51); background-image:url('../map.svg') }","text/css"),
       "page/0/map.svg": copy(drawing(true)), "two/0": copy(wide ? drawing(false).replace('height="500"', 'height="188" viewBox="0 0 300 188"') : drawing(false)), "two/1": copy(drawing(true)), "doc/0": copy(doc, "text/markdown"),
       "flow/0": { ...copy(code, "text/vnd.mermaid"), changed: true }, "doc/0/map.svg": copy(drawing(true)),
-    }, history: { cut: false, presentations: rows.slice(0,1), items: [
+    }, history: { cut: false, presentations: supported ? rows.slice(0,1) : undefined, items: [
       { at: NOW-2000, event: { type: "turnStarted", messages: [] } },
       { at: NOW-1000, model: "opus", event: text("words", "The timetable can sit in two places. Here is how each looks on a phone.") },
       { at: NOW, event: { type: "toolStarted", call: "tool", parent: null, name: "mcp__chord__present", kind: "mcp" } },
@@ -280,7 +280,7 @@ test("large text and safe areas leave Media and its close button in reach", asyn
   await expect(screen).toBeVisible();
 });
 
-test("an unmatched call stays a step and the unpaired file stays in Media", async ({ page }) => {
+test("an unmatched call stays a step and the unpaired file appears in the thread and Media", async ({ page }) => {
   await open(page);
   await setConversation(page, "ferry", { snapshot: null, media: rows, history: {
     cut: false, items: [], presentations: [rows[0], rows[3]],
@@ -291,7 +291,10 @@ test("an unmatched call stays a step and the unpaired file stays in Media", asyn
     input: { files: ["demo.mov"], caption: "Another recording" } });
   await tellEvent(page, finish("other"));
   await expect(page.getByTestId("work-line")).toBeVisible();
-  await expect(page.getByTestId("presentation-card")).toHaveCount(1);
+  const cards = page.getByTestId("presentation-card");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toContainText("Scrolling the timetable");
+  await expect(cards.last()).toContainText("Two layouts");
   await media(page);
   await expect(page.getByTestId("media-row").nth(3)).toContainText("Scrolling the timetable");
 });

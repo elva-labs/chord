@@ -1,3 +1,4 @@
+import { createRawSnippet } from "svelte";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Conversation, type Command, type Part, type TextPart, type ToolCall } from "$lib/conversation.svelte";
 import type { IntegratedEventBody, IntegratedToolKind, PermissionOffer } from "$lib/core";
@@ -23,6 +24,7 @@ import {
   requestPaths,
   revealed,
   place,
+  placeResults,
   phraseText,
   replyMarkdown,
   secretsNamed,
@@ -1590,4 +1592,14 @@ describe("Chord's secret tools as steps", () => {
     expect(secretsNamed(call({ tool: "mcp", name: "mcp__other__secret_run", input: { env: ["A"] } }))).toEqual([]);
     expect(secretsNamed(call())).toEqual([]);
   });
+});
+
+it("places timed results before, inside and after runs and in an empty thread", () => {
+  const render = createRawSnippet<[string]>(() => ({ render: () => "<span></span>" }));
+  const results = [1, 3, 5].map(at => ({ id: String(at), at, render }));
+  const run = { kind: "agent" as const, turn: 1, key: "run", at: 2, parts: [text({ at: 2 }), text({ at: 4 })] };
+  const placed = placeResults([run], results, () => run.at);
+  expect(placed.rows.map(row => row.key)).toEqual(["result-1", "run", "result-5"]);
+  expect(placed.within.get(run.key)).toEqual([results[1]]);
+  expect(placeResults([], results, () => null).rows).toHaveLength(3);
 });
