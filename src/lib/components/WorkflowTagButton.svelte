@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import type { WorkflowTag } from "$lib/conductor.svelte";
   import { letters } from "$lib/giveWay";
   import { putAway } from "$lib/popover";
@@ -102,8 +103,7 @@
 <span class="holder" onpointerenter={pointerIn} onpointerleave={pointerOut}>
   <button
     bind:this={button}
-    class="tag"
-    class:open
+    class={["tag", { open }]}
     onclick={toggle}
     onblur={() => (held = false)}
     aria-expanded={open}
@@ -111,7 +111,7 @@
     aria-label="{tag.workflow === null ? '' : `${tag.workflow}, `}{tag.role}. Show the rules"
     data-testid="workflow-tag"
   >
-    <span class="role" use:letters={tag.role} data-keep data-testid="workflow-tag-role">{tag.role}</span>
+    <span class="role" {@attach fromAction(letters, () => tag.role)} data-keep data-testid="workflow-tag-role">{tag.role}</span>
     {#if tag.workflow !== null}
       <span class="flow" data-testid="workflow-tag-flow"><span class="name">{tag.workflow}</span><span class="sep">·</span></span>
     {/if}

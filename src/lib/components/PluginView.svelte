@@ -209,7 +209,7 @@
     loads += 1;
   }}
   onblur={() => leftPage(page.key, page.project)}
-  class:waiting={loaded === null}
+  class={{ waiting: loaded === null }}
   style:height="{height}px"
   hidden={failed}
   data-testid="plugin-page"

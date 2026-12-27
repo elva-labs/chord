@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { buildTree, flatten, parentOf, type Row, type TreeNode } from "$lib/tree";
   import { files, isOpen, toggleDir, visible } from "$lib/files.svelte";
   import { layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
@@ -695,14 +696,14 @@
   {#snippet nameInput(depth: number, prefix: string, order: number)}
     <div class="row naming" style:--depth={depth} style:order={order} data-testid="name-row">
       <span class="twist"></span>
-      <span class="kind" class:dir={field?.folderIcon}>
+      <span class={["kind", { dir: field?.folderIcon }]}>
         <Icon name={field?.folderIcon ? "dir" : `page-${kindOf(field?.value ?? "")}`} size={15} />
       </span>
       <span class="field-box">
         {#if prefix !== ""}<span class="prefix">{prefix}</span>{/if}
         <input
           value={field?.value ?? ""}
-          use:takeKeys
+          {@attach fromAction(takeKeys)}
           oninput={(e) => field?.onInput((e.currentTarget as HTMLInputElement).value)}
           onkeydown={fieldKeys}
           onblur={left}
@@ -729,7 +730,7 @@
     {/if}
   {/snippet}
   {#each ranges as range, r (r)}
-    {@const gap = range.from - (r === 0 ? 0 : ranges[r - 1].to)}
+    {const gap = $derived(range.from - (r === 0 ? 0 : ranges[r - 1].to))}
     <div
       class="spacer"
       style:height="{gap * rowHeight}px"
@@ -737,11 +738,11 @@
       aria-hidden="true"
     ></div>
     {#each rows.slice(range.from, range.to) as row, at (row.node.path)}
-      {@const index = range.from + at}
-      {@const node = row.node}
-      {@const renaming = field !== null && field.rename === node.path}
-      {@const status = node.entry?.status ?? null}
-      {@const cut = cuts.get(node.path)}
+      {const index = $derived(range.from + at)}
+      {const node = $derived(row.node)}
+      {const renaming = $derived(field !== null && field.rename === node.path)}
+      {const status = $derived(node.entry?.status ?? null)}
+      {const cut = $derived(cuts.get(node.path))}
       <!-- Keyboard handling belongs to the tree, not to each row: that is the
            ARIA tree pattern, and one tab stop is what keeps a few hundred rows
            navigable. -->
@@ -750,13 +751,14 @@
       <!-- svelte-ignore a11y_interactive_supports_focus -->
       <div
         id={rowId(row)}
-        class="row"
-        class:dir={node.dir}
-        class:selected={!node.dir && files.selected === node.path}
-        class:cursor={active === row}
-        class:quiet={!node.hasChange}
-        class:marked={marked === node.path}
-        class:naming={renaming}
+        class={["row", {
+          dir: node.dir,
+          selected: !node.dir && files.selected === node.path,
+          cursor: active === row,
+          quiet: !node.hasChange,
+          marked: marked === node.path,
+          naming: renaming,
+        }]}
         data-status={status}
         role="treeitem"
         aria-label={rowLabel(node.name, {
@@ -786,7 +788,7 @@
         <span class="twist">
           {#if node.dir}<Chevron open={isOpen(node)} turns={false} />{/if}
         </span>
-        <span class="kind" class:dir={node.dir} data-testid="tree-icon">
+        <span class={["kind", { dir: node.dir }]} data-testid="tree-icon">
           <Icon name={iconOf(node)} size={15} />
           <!-- A changed file, or a folded folder holding one. -->
           {#if status !== null || (node.dir && node.hasChange && !isOpen(node))}
@@ -798,7 +800,7 @@
           <span class="field-box">
             <input
               value={field.value}
-              use:takeKeys
+              {@attach fromAction(takeKeys)}
               oninput={(e) => field?.onInput((e.currentTarget as HTMLInputElement).value)}
               onkeydown={fieldKeys}
               onblur={left}
@@ -812,10 +814,9 @@
             />
           </span>
         {:else}
-          {@const shown = columnsOf(node)}
+          {const shown = $derived(columnsOf(node))}
           <span
-            class="name"
-            class:wide={!shown.stat && !shown.letter}
+            class={["name", { wide: !shown.stat && !shown.letter }]}
             data-path={node.path}
             title={cut === undefined ? undefined : node.name}>{cut ?? node.name}</span
           >
@@ -863,7 +864,7 @@
        files, never make them again. -->
   {#if field !== null && placement !== null}
     {#key field.session}
-      {@const order = FIELD_ORDER}
+      {const order = $derived(FIELD_ORDER)}
       {#if placement.virtual !== null}
         <div
           class="row dir pending"

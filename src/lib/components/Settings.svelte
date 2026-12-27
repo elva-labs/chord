@@ -20,6 +20,7 @@
 </script>
 
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import ReviewerSettings from "./ReviewerSettings.svelte";
   import { hostOf, machineName } from "$lib/remote.svelte";
   import HarnessAccounts from "$lib/components/HarnessAccounts.svelte";
@@ -682,7 +683,7 @@
      the keyboard, so Escape is handled there. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="scrim" onclick={closeSettings} use:coversBrowser data-testid="settings-scrim">
+<div class="scrim" onclick={closeSettings} {@attach fromAction(coversBrowser)} data-testid="settings-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
@@ -700,8 +701,7 @@
     <nav aria-label="Settings sections" bind:this={tabs}>
       <h2 class="title" id="settings-title" data-testid="settings-title">Settings</h2>
       <div
-        class="list"
-        class:more={listMore}
+        class={["list", { more: listMore }]}
         bind:this={list}
         onscroll={measureList}
         data-testid="settings-tab-list"
@@ -709,8 +709,7 @@
         {#each TABS as item, index (item.name)}
           {#if item !== FOOT_TAB}
             <button
-              class="tab"
-              class:on={tab === item.name}
+              class={["tab", { on: tab === item.name }]}
               aria-current={tab === item.name ? "page" : undefined}
               tabindex={tab === item.name ? 0 : -1}
               onclick={() => show(item.name)}
@@ -780,7 +779,7 @@
                         <button
                           role="radio"
                           aria-checked={theme.choice === option.choice}
-                          class:on={theme.choice === option.choice}
+                          class={{ on: theme.choice === option.choice }}
                           onclick={() => setTheme(option.choice)}
                           title={option.hint}
                           data-testid="theme-{option.choice}">{option.label}</button
@@ -797,7 +796,7 @@
                         <button
                           role="radio"
                           aria-checked={theme.look === look.name}
-                          class:on={theme.look === look.name}
+                          class={{ on: theme.look === look.name }}
                           onclick={() => setLook(look.name)}
                           title={look.hint}
                           data-testid="look-{look.name}">{look.label}</button
@@ -811,10 +810,9 @@
                   <div class="s-ctl s-chips" role="radiogroup" aria-label="Colour">
                     {#each PALETTES as palette (palette.name)}
                       <button
-                        class="s-chip"
+                        class={["s-chip", { on: theme.palette === palette.name }]}
                         role="radio"
                         aria-checked={theme.palette === palette.name}
-                        class:on={theme.palette === palette.name}
                         onclick={() => setPalette(palette.name)}
                         data-testid="palette-{palette.name}"
                       >
@@ -826,12 +824,11 @@
                       </button>
                     {/each}
                     {#each Object.entries(theme.themes) as [name, own] (name)}
-                      <span class="s-own" class:on={theme.palette === name}>
+                      <span class={["s-own", { on: theme.palette === name }]}>
                         <button
-                          class="s-chip"
+                          class={["s-chip", { on: theme.palette === name }]}
                           role="radio"
                           aria-checked={theme.palette === name}
-                          class:on={theme.palette === name}
                           onclick={() => setPalette(name)}
                           data-testid="palette-{name}"
                         >
@@ -881,10 +878,9 @@
                     <div class="s-seg" role="radiogroup" aria-label="Terminal font">
                       {#each TERMINAL_FONTS as font (font.name)}
                         <button
-                          class="face"
+                          class={["face", { on: theme.mono === font.name }]}
                           role="radio"
                           aria-checked={theme.mono === font.name}
-                          class:on={theme.mono === font.name}
                           onclick={() => setMono(font.name)}
                           aria-describedby={font.hint ? `mono-hint-${font.name}` : null}
                           style:font-family={font.family}
@@ -905,10 +901,9 @@
                     <div class="s-seg" role="radiogroup" aria-label="Interface font">
                       {#each INTERFACE_FONTS as font (font.name)}
                         <button
-                          class="face"
+                          class={["face", { on: theme.sans === font.name }]}
                           role="radio"
                           aria-checked={theme.sans === font.name}
-                          class:on={theme.sans === font.name}
                           onclick={() => setSans(font.name)}
                           aria-describedby={font.hint ? `sans-hint-${font.name}` : null}
                           style:font-family={font.family}
@@ -931,7 +926,7 @@
                   data-testid="background-fold"
                 >
                   <span class="s-name">
-                    <span class="s-chev" class:rot={backgroundOpen}><Icon name="chev" size={12} /></span>
+                    <span class={["s-chev", { rot: backgroundOpen }]}><Icon name="chev" size={12} /></span>
                     Background image
                   </span>
                   <span class="s-value" data-testid="background-fold-value"
@@ -951,7 +946,7 @@
                       {:else if userStyles.css === ""}
                         None yet in ~/.chord/user.css.
                       {:else}
-                        {@const lines = userStyles.css.trimEnd().split("\n").length}
+                        {const lines = $derived(userStyles.css.trimEnd().split("\n").length)}
                         ~/.chord/user.css has {lines} {lines === 1 ? "line" : "lines"}.
                       {/if}
                     </small></span
@@ -983,14 +978,14 @@
                               <button
                                 role="radio"
                                 aria-checked={kindFor(id) === "integrated"}
-                                class:on={kindFor(id) === "integrated"}
+                                class={{ on: kindFor(id) === "integrated" }}
                                 onclick={() => setKind(id, "integrated")}
                                 data-testid="session-kind-integrated">In Chord</button
                               >
                               <button
                                 role="radio"
                                 aria-checked={kindFor(id) === "terminal"}
-                                class:on={kindFor(id) === "terminal"}
+                                class={{ on: kindFor(id) === "terminal" }}
                                 onclick={() => setKind(id, "terminal")}
                                 data-testid="session-kind-terminal">In a terminal</button
                               >
@@ -1029,7 +1024,7 @@
                         data-testid="hooks-overrides"
                       >
                         <span class="s-name">
-                          <span class="s-chev" class:rot={overridesOpen}><Icon name="chev" size={12} /></span>
+                          <span class={["s-chev", { rot: overridesOpen }]}><Icon name="chev" size={12} /></span>
                           By project
                         </span>
                         <span class="s-value" data-testid="hooks-overrides-count">{overridden} of their own</span>
@@ -1038,7 +1033,7 @@
                     {#if overridesOpen && hooked.length > 0}
                       <div class="s-subs">
                         {#each hooked as path (path)}
-                          {@const own = overrideOf(path)}
+                          {const own = $derived(overrideOf(path))}
                           <div class="s-row" data-testid="hooks-row" data-project={path}>
                             <span class="s-name" title={path}>{projectLabel(path)}</span>
                             <div class="s-ctl">
@@ -1046,7 +1041,7 @@
                                 <button
                                   role="radio"
                                   aria-checked={own === null}
-                                  class:on={own === null}
+                                  class={{ on: own === null }}
                                   onclick={() => setHooks(path, null)}
                                   disabled={hook.busy}
                                   data-testid="hooks-default">As above</button
@@ -1054,7 +1049,7 @@
                                 <button
                                   role="radio"
                                   aria-checked={own === false}
-                                  class:on={own === false}
+                                  class={{ on: own === false }}
                                   onclick={() => setHooks(path, false)}
                                   disabled={hook.busy}
                                   data-testid="hooks-off">Off</button
@@ -1062,7 +1057,7 @@
                                 <button
                                   role="radio"
                                   aria-checked={own === true}
-                                  class:on={own === true}
+                                  class={{ on: own === true }}
                                   onclick={() => setHooks(path, true)}
                                   disabled={hook.busy}
                                   data-testid="hooks-on">On</button
@@ -1159,14 +1154,14 @@
                         <button
                           role="radio"
                           aria-checked={!startAsk.every}
-                          class:on={!startAsk.every}
+                          class={{ on: !startAsk.every }}
                           onclick={() => setAskEveryStart(false)}
                           data-testid="ask-start-outside">Outside its project</button
                         >
                         <button
                           role="radio"
                           aria-checked={startAsk.every}
-                          class:on={startAsk.every}
+                          class={{ on: startAsk.every }}
                           onclick={() => setAskEveryStart(true)}
                           data-testid="ask-start-every">Every time</button
                         >
@@ -1174,7 +1169,7 @@
                     </div>
                   </div>
                   {#each startAsk.answers as answer}
-                    {@const name = answer.account === null ? null : Object.keys(accounts.list).find(key => startId(key) === answer.account)}
+                    {const name = $derived(answer.account === null ? null : Object.keys(accounts.list).find(key => startId(key) === answer.account))}
                     {#if name !== undefined}
                       <div class="s-row" data-testid="start-answer">
                         <span class="s-name" title={answer.from === answer.to ? answer.from : `${answer.from} to ${answer.to}`}>
@@ -1196,7 +1191,7 @@
                 <UnreadEntries field={["ownCompactAt", "startedCompactAt"]} />
                 <div class="s-card">
                   {#each COMPACT_ROWS as row (row.which)}
-                    <div class="s-row" class:problem={compactProblems[row.which] !== null}>
+                    <div class={["s-row", { problem: compactProblems[row.which] !== null }]}>
                       <label class="s-name" for="compact-at-{row.which}">{row.label}<small>{row.hint}</small></label>
                       <div class="s-ctl">
                         <input
@@ -1317,7 +1312,7 @@
                           <button
                             role="radio"
                             aria-checked={accounts.everywhere === account}
-                            class:on={accounts.everywhere === account}
+                            class={{ on: accounts.everywhere === account }}
                             onclick={() => setAccountEverywhere(account)}
                             data-testid="account-everywhere-option"
                             data-account={account ?? ""}>{account ?? OWN_LABEL}</button
@@ -1332,7 +1327,7 @@
                       <div class="s-ctl"><div class="s-seg" role="radiogroup" aria-label="The account for chats">
                         {#each [undefined, ...names(), null] as account (account === undefined ? "inherit" : account ?? "own")}
                           <button role="radio" aria-checked={accountOverrideOf(chats.dir) === account}
-                            class:on={accountOverrideOf(chats.dir) === account}
+                            class={{ on: accountOverrideOf(chats.dir) === account }}
                             onclick={() => chats.dir && setAccountOverride(chats.dir, account)} data-testid="account-chats-option">
                             {account === undefined ? "As projects" : account ?? OWN_LABEL}
                           </button>
@@ -1348,7 +1343,7 @@
                       data-testid="account-overrides"
                     >
                       <span class="s-name">
-                        <span class="s-chev" class:rot={accountOverridesOpen}><Icon name="chev" size={12} /></span>
+                        <span class={["s-chev", { rot: accountOverridesOpen }]}><Icon name="chev" size={12} /></span>
                         By project
                       </span>
                       <span class="s-value" data-testid="account-overrides-count"
@@ -1359,7 +1354,7 @@
                   {#if accountOverridesOpen && workspace.open.length > 0}
                     <div class="s-subs">
                       {#each workspace.open as project (project.path)}
-                        {@const own = accountOverrideOf(project.path)}
+                        {const own = $derived(accountOverrideOf(project.path))}
                         <div class="s-row" data-testid="account-project-row" data-project={project.path}>
                           <span class="s-name" title={project.path}>{projectLabel(project.path)}</span>
                           <div class="s-ctl">
@@ -1371,7 +1366,7 @@
                               <button
                                 role="radio"
                                 aria-checked={own === undefined}
-                                class:on={own === undefined}
+                                class={{ on: own === undefined }}
                                 onclick={() => setAccountOverride(project.path, undefined)}
                                 data-testid="account-project-default">As above</button
                               >
@@ -1379,7 +1374,7 @@
                                 <button
                                   role="radio"
                                   aria-checked={own === account}
-                                  class:on={own === account}
+                                  class={{ on: own === account }}
                                   onclick={() => setAccountOverride(project.path, account)}
                                   data-testid="account-project-option"
                                   data-account={account ?? ""}>{account ?? OWN_LABEL}</button
@@ -1453,9 +1448,9 @@
                 {#if source.plugins.length > 0}
                   <div class="s-card">
                     {#each source.plugins as plugin (plugin.name)}
-                      {@const state = rowState(source, plugin)}
-                      {@const hears = listensFor(plugin)}
-                      {@const writes = tellsFor(plugin)}
+                      {const state = $derived(rowState(source, plugin))}
+                      {const hears = $derived(listensFor(plugin))}
+                      {const writes = $derived(tellsFor(plugin))}
                       <div class="s-row top plugin" data-testid="plugin-row" data-plugin={plugin.name}>
                         <div class="s-name">
                           <span class="plugin-name" id="plugin-{source.id}-{plugin.name}"
@@ -1612,7 +1607,7 @@
                         <button
                           role="radio"
                           aria-checked={keys.preset === name}
-                          class:on={keys.preset === name}
+                          class={{ on: keys.preset === name }}
                           onclick={() => applyPreset(name)}
                           data-testid="preset-{name}">{PRESET_LABELS[name]}</button
                         >
@@ -1628,7 +1623,7 @@
                 <div class="s-head"><h3 class="s-title">{group.name}</h3></div>
                 <div class="s-card dense">
                   {#each group.actions as action (action.key)}
-                    <div class="s-row" class:problem={problem?.action === action.key}>
+                    <div class={["s-row", { problem: problem?.action === action.key }]}>
                       <span class="s-name"
                         >{action.label}{#if action.key === "file.close" && also !== null}<small
                             data-testid="chord-also">Also {describe(also)}, which works in a terminal</small
@@ -1644,8 +1639,7 @@
                           >
                         {/if}
                         <button
-                          class="s-kbd"
-                          class:rec={recording === action.key || following?.action === action.key}
+                          class={["s-kbd", { rec: recording === action.key || following?.action === action.key }]}
                           onclick={() => record(action.key)}
                           aria-label="Change the shortcut for {action.label}"
                           data-testid="chord-{action.key}"

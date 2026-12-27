@@ -97,7 +97,7 @@
         >{#if ask.busy}<AccountGlyph name="turning" size={13} />{:else if inDialog}<AccountGlyph
             name="lock"
             size={14}
-          />{/if}<span class:gap={ask.busy && !inDialog}>{VERB[ask.action]}</span></button
+          />{/if}<span class={{ gap: ask.busy && !inDialog }}>{VERB[ask.action]}</span></button
       >
     </div>
   </div>

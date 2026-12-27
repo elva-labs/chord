@@ -658,10 +658,8 @@
 {/snippet}
 
 <div
-  class="conv"
-  class:active
+  class={["conv", { active, tight: width > 0 && width <= 420 }]}
   inert={covered}
-  class:tight={width > 0 && width <= 420}
   bind:this={view}
   bind:clientWidth={width}
   style:right={active && agentHeld() !== 0 ? `${-agentHeld()}px` : null}
@@ -777,7 +775,7 @@
     <FindBar bind:open={finding} {conversation} {thread} root={folder} stalled={offLine !== null} {active} host={view} />
     {#snippet recoveredApps()}
       {#each stoppedApps(link.handle) as app (app.token)}
-        {@const recovered = new AppView(app.server, app.name ?? "App", app.token)}
+        {const recovered = $derived(new AppView(app.server, app.name ?? "App", app.token))}
         <McpApp app={recovered} row={app.token} result="" stopped />
       {/each}
     {/snippet}
@@ -890,7 +888,7 @@
             </span>
           </div>
         {/if}
-        <div class="lead" class:leaving={steps.leaving} data-testid="lead-box">
+        <div class={["lead", { leaving: steps.leaving }]} data-testid="lead-box">
           {#if switches.agents}<RunStrip bind:this={strip} sessionKey={session.key} {conversation} {active} {picked} />{/if}
           {#if onGoal && steps.open && steps.line}
             <StepList plan={steps.line.plan} still={steps.line.still} />

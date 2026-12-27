@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   /**
    * The menu a right-click on a row of the tree opens in editor mode: a new
    * file or folder where the row is, the row renamed or deleted, its path
@@ -113,7 +114,7 @@
     onkeydown={keys}
     style:left="{place.left}px"
     style:top="{place.top}px"
-    use:coversBrowser
+    {@attach fromAction(coversBrowser)}
     data-testid="row-menu"
   >
     {#each groups as group, g (g)}
@@ -121,8 +122,7 @@
       {#each group as item (item.id)}
         <button
           role="menuitem"
-          class:on={items[cursor] === item}
-          class:danger={item.danger}
+          class={{ on: items[cursor] === item, danger: item.danger }}
           tabindex="-1"
           onpointerenter={() => (cursor = items.indexOf(item))}
           onclick={() => pick(item)}

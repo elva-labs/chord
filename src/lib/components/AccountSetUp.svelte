@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onDestroy, onMount, tick } from "svelte";
   import {
     MASKED_KEY,
@@ -187,7 +188,7 @@
     aria-labelledby="set-up-title"
     tabindex="-1"
     {onkeydown}
-    use:coversBrowser
+    {@attach fromAction(coversBrowser)}
     data-card
     data-page={page}
     data-testid="account-set-up"
@@ -227,7 +228,7 @@
 
     {#if page === "saveKey"}
       <div class="card pad">
-        <div class="keybox" class:masked={chordAccount.shownKey === null} data-testid="set-up-key">
+        <div class={["keybox", { masked: chordAccount.shownKey === null }]} data-testid="set-up-key">
           {chordAccount.shownKey ?? MASKED_KEY}
         </div>
         {#if chordAccount.keyAsk?.first}
@@ -276,7 +277,7 @@
         <button
           class="btn pri wide"
           onclick={() => void startPairing()}
-          use:takesKeyboard
+          {@attach fromAction(takesKeyboard)}
           data-testid="set-up-get-code"
           >{chordAccount.setUpError === null ? "Get a code" : "Try again"}</button
         >
@@ -294,7 +295,7 @@
       </div>
     {:else if page === "approve"}
       <div class="card codecard">
-        <div class="code" class:waiting={joining?.code == null} data-testid="set-up-code">
+        <div class={["code", { waiting: joining?.code == null }]} data-testid="set-up-code">
           {joining?.code == null ? "··· ···" : codeWords(joining.code)}
         </div>
       </div>
@@ -340,8 +341,7 @@
       </div>
     {:else if page === "enterKey"}
       <input
-        class="field"
-        class:bad={chordAccount.keyRefused !== null}
+        class={["field", { bad: chordAccount.keyRefused !== null }]}
         bind:value={typed}
         oninput={edited}
         onkeydown={(event) => {

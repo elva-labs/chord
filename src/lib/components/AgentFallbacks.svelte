@@ -46,7 +46,7 @@
 </script>
 
 <div data-testid="agent-fallbacks">
-  <button type="button" class="fold" aria-expanded={!folded} onclick={() => folded = !folded} data-testid="agent-fallback-fold"><span class="chev" class:rot={!folded}><Icon name="chev" size={12} /></span><span>When at its limit{choices.length === 0 ? "" : ` · ${choices.length} ${choices.length === 1 ? "choice" : "choices"}`}</span></button>
+  <button type="button" class="fold" aria-expanded={!folded} onclick={() => folded = !folded} data-testid="agent-fallback-fold"><span class={["chev", { rot: !folded }]}><Icon name="chev" size={12} /></span><span>When at its limit{choices.length === 0 ? "" : ` · ${choices.length} ${choices.length === 1 ? "choice" : "choices"}`}</span></button>
   {#if !folded}<div class="body">
   <p>Tried in order when a usage limit stops a review.</p>
   <ol>

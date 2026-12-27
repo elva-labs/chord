@@ -523,8 +523,8 @@
 </script>
 
 {#snippet stepRow(step: Step, who: string, tip: string | null)}
-  {@const models = modelsOf(step)}
-  {@const said = step === "lead" ? [] : aboutStep(step)}
+  {const models = $derived(modelsOf(step))}
+  {const said = $derived(step === "lead" ? [] : aboutStep(step))}
   <div class="fr" data-testid="team-step" data-step={step}>
     <span class="nd"><i class="dot"></i></span>
     <span class="k">{STEP_NAME[step]}</span>
@@ -636,8 +636,7 @@
         <span class="picker">
           <button
             type="button"
-            class="pick"
-            class:m={roundsIn(gate.rounds) === null}
+            class={["pick", { m: roundsIn(gate.rounds) === null }]}
             aria-haspopup="menu"
             aria-expanded={menu?.kind === "rounds" && menu.gate === at}
             aria-label="Rounds of {gate.who}'s approval of the {when === 'plan' ? 'plan' : 'change'}: {roundsText(gateRounds(draft, gate))}{roundsIn(gate.rounds) === null ? ', as the team' : ''}"

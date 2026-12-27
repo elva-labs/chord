@@ -319,8 +319,7 @@
 {#snippet row(agent: Agent)}
   <button
     type="button"
-    class="arow"
-    class:on={agent.key === last}
+    class={["arow", { on: agent.key === last }]}
     onclick={() => open(agent)}
     data-testid="agent-row"
     data-agent={agent.key}
@@ -352,8 +351,7 @@
       {#each teams.inUse as team (team.name)}
         <button
           type="button"
-          class="arow"
-          class:on={team.name === lastTeam}
+          class={["arow", { on: team.name === lastTeam }]}
           onclick={() => openTeam(team.name)}
           data-testid="team-row"
           data-team={team.name}
@@ -461,7 +459,7 @@
       onclick={() => (folded = !folded)}
       data-testid="agent-fold"
     >
-      <span class="chev" class:rot={!folded}><Icon name="chev" size={12} /></span>
+      <span class={["chev", { rot: !folded }]}><Icon name="chev" size={12} /></span>
       <span>{@render facts(draft)}</span>
     </button>
     {#if !folded}

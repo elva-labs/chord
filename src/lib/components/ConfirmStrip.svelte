@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tabWithin } from "$lib/tabStops";
 
   /**
@@ -101,12 +102,12 @@
   {#snippet buttons()}
     {#if safe && alternative !== null}
       <button type="button" class="quiet" onclick={onConfirm} data-testid="{testid}-confirm">{action}</button>
-      <button type="button" class="cancel keep" use:cancelFirst onclick={onCancel} data-testid="{testid}-cancel">Cancel</button>
+      <button type="button" class="cancel keep" {@attach fromAction(cancelFirst)} onclick={onCancel} data-testid="{testid}-cancel">Cancel</button>
       <button type="button" class="save" onclick={alternative.onClick} data-testid="{testid}-alternative"
         >{alternative.label}</button
       >
     {:else}
-      <button type="button" class="cancel keep" use:cancelFirst onclick={onCancel} data-testid="{testid}-cancel">Cancel</button>
+      <button type="button" class="cancel keep" {@attach fromAction(cancelFirst)} onclick={onCancel} data-testid="{testid}-cancel">Cancel</button>
       {#if alternative !== null}
         <button type="button" class="cancel" onclick={alternative.onClick} data-testid="{testid}-alternative"
           >{alternative.label}</button
@@ -116,7 +117,7 @@
     {/if}
   {/snippet}
   {#if alternative !== null}
-    <div class="actions" class:stacked use:fit data-testid="{testid}-actions">{@render buttons()}</div>
+    <div class={["actions", { stacked }]} {@attach fromAction(fit)} data-testid="{testid}-actions">{@render buttons()}</div>
   {:else}
     <div class="actions">{@render buttons()}</div>
   {/if}

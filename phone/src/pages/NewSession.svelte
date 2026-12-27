@@ -52,7 +52,7 @@
 </script>
 
 {#snippet field(title: Field, choices: Choice[], empty: string)}
-  {@const canPick = choices.length > 1 || (choices.length === 1 && !choices[0].on)}
+  {const canPick = $derived(choices.length > 1 || (choices.length === 1 && !choices[0].on))}
   <button class="field" data-testid="pick-{title}" disabled={!canPick || form.sending} onclick={() => show(title)}>
     <span>{title}</span><b>{choices.find(c => c.on)?.name ?? empty}</b>
     {#if canPick}<Icon name="chev" size={16} />{/if}

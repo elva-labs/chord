@@ -212,8 +212,8 @@
             <label for="account-name">Name</label>
             <input id="account-name" class="s-field" bind:value={name} data-testid="account-name" />
             {#each accountHarnesses() as harness (harness)}
-              {@const tag = harnessTag(harness)}
-              {@const isHome = harnessDescriptor(harness)?.dirVar === "HOME"}
+              {const tag = $derived(harnessTag(harness))}
+              {const isHome = $derived(harnessDescriptor(harness)?.dirVar === "HOME")}
               <label for="login-{tag}">{harnessLabel(harness)}</label>
               <select id="login-{tag}" class="s-field" bind:value={choices[harness]} data-testid="account-{tag}-login">
                 {#if choices[harness] === "missing"}

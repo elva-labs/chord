@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { hangMenu } from "$lib/hangMenu";
@@ -124,12 +125,12 @@
   {#if n}<span class="num">{n}</span>{/if}
 {/snippet}
 
-<div class="machines" class:folded role="group" aria-label="Machines" data-row="machines" data-testid="machine-chips">
+<div class={["machines", { folded }]} role="group" aria-label="Machines" data-row="machines" data-testid="machine-chips">
   <div class="bar" bind:this={bar}>
     <div class="measure" aria-hidden="true">
       <div bind:this={ruler}>
         {#each items as item}
-          <span class="chip" class:on={item === picked}>{item.name}</span>
+          <span class={["chip", { on: item === picked }]}>{item.name}</span>
         {/each}
         {#each items.slice(2) as _, i}
           <span class="chip">+{items.length - i - 2}</span>
@@ -140,13 +141,18 @@
       </div>
     </div>
     {#each visible as item (item.id)}
-      <button class="chip" class:short={item === visible.at(-1)} class:dim={item.status} class:on={picked === item} class:cursor={cursor && key === item.id}
+      <button class={["chip", {
+        short: item === visible.at(-1),
+        dim: item.status,
+        on: picked === item,
+        cursor: cursor && key === item.id,
+      }]}
         title={item.status ? item.name + " · " + item.status : item.name}
         aria-label={[item.name, item.count || "", item.status].filter(Boolean).join(", ")} aria-pressed={picked === item} tabindex="-1" data-testid="machine-chip"
         onclick={() => select(item.id)}><span class="name">{item.name}</span>{@render badge(item.count)}</button>
     {/each}
     {#if hidden.length}
-      <button class="chip" class:on={single} class:cursor={cursor && key === "more"} tabindex={folded ? 0 : -1}
+      <button class={["chip", { on: single, cursor: cursor && key === "more" }]} tabindex={folded ? 0 : -1}
         onkeydown={e => {
           if (folded && keyboard(e)) {
             e.preventDefault();
@@ -162,9 +168,9 @@
         {#if single}<span class="name">{picked.name}</span>⌄{:else}+{hidden.length}{/if}{@render badge(total)}
       </button>
       {#if open}
-        <div class="choices" bind:this={menu} role="menu" use:hangMenu use:coversBrowser data-testid="machine-overflow-menu">
+        <div class="choices" bind:this={menu} role="menu" {@attach fromAction(hangMenu)} {@attach fromAction(coversBrowser)} data-testid="machine-overflow-menu">
           {#each hidden as item, i (item.id)}
-            <button role="menuitemradio" aria-checked={item === picked} tabindex="-1" class:at={i === index} class:dim={item.status}
+            <button role="menuitemradio" aria-checked={item === picked} tabindex="-1" class={{ at: i === index, dim: item.status }}
               onpointermove={() => index = i} onclick={() => select(item.id)} title={item.name}>
               <span class="name">{item.name}</span>{@render badge(item.count)}
               {#if item.status}<small>{item.status}</small>{/if}

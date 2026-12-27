@@ -325,16 +325,15 @@
     role={action ? "menuitem" : "menuitemradio"}
     aria-checked={action ? undefined : (choice.on ?? false)}
     aria-disabled={choice.off ? "true" : undefined}
-    class:on={choice.on}
-    class:off={choice.off}
+    class={{ on: choice.on, off: choice.off }}
     data-value={choice.value}
     onclick={() => {
       if (!choice.off) onpick(choice.value);
     }}
     data-testid={optionTestid}
   >
-    <span class="name" class:marked={choice.icon !== undefined || choice.lock || choice.end !== undefined}
-      >{#if choice.icon !== undefined}<span class="ic" class:warns={choice.warns}><Icon name={choice.icon} size={13} /></span>{/if}{#if choice.end !== undefined}<span class="nm"><Plain text={choice.name} /></span>{:else}<Plain
+    <span class={["name", { marked: choice.icon !== undefined || choice.lock || choice.end !== undefined }]}
+      >{#if choice.icon !== undefined}<span class={["ic", { warns: choice.warns }]}><Icon name={choice.icon} size={13} /></span>{/if}{#if choice.end !== undefined}<span class="nm"><Plain text={choice.name} /></span>{:else}<Plain
           text={choice.name}
         />{/if}{#if choice.end !== undefined || choice.lock}<span
           class="end"
@@ -345,7 +344,11 @@
             >{/if}</span
         >{/if}</span
     >
-    {#if choice.about}<span class="about" class:under={choice.icon !== undefined} class:loose={opensAside && asides(choice.value)} class:unseen={roomBeside && asides(choice.value)}><Plain text={choice.about} /></span>{/if}
+    {#if choice.about}<span class={["about", {
+      under: choice.icon !== undefined,
+      loose: opensAside && asides(choice.value),
+      unseen: roomBeside && asides(choice.value),
+    }]}><Plain text={choice.about} /></span>{/if}
     {#if choice.on}<span class="tick"><Icon name="check" size={12} /></span>{/if}
   </button>
 {/snippet}
@@ -353,15 +356,16 @@
 <!-- svelte-ignore a11y_interactive_supports_focus -->
 <div
   bind:this={menu}
-  class="menu"
-  class:highlightSelection
-  class:leadingChecks
-  class:fitted={!below && at === null}
+  class={["menu", {
+    highlightSelection,
+    leadingChecks,
+    fitted: !below && at === null,
+    placed: at !== null,
+    end,
+    below,
+    pointing,
+  }]}
   data-card
-  class:placed={at !== null}
-  class:end
-  class:below
-  class:pointing
   {onpointermove}
   {onpointerleave}
   {onfocusin}
@@ -380,7 +384,7 @@
 >
   {#if heading !== null}<p class="heading" data-testid="{testid}-heading">{heading}</p>{/if}
   {#each shown as choice, at (choice.value)}
-    {@const starts = choice.section !== undefined && shown[at - 1]?.section !== choice.section}
+    {const starts = $derived(choice.section !== undefined && shown[at - 1]?.section !== choice.section)}
     {#if at > 0 && (choice.rule || starts)}<div class="rule" role="separator" data-testid="{testid}-rule"></div>{/if}
     {#if starts}<p class="heading" data-testid="{testid}-section">{choice.section}</p>{/if}
     {@render entry(choice, actions)}
@@ -395,11 +399,10 @@
     {/each}
   {/if}
   {#if foot !== null}
-    {@const turns = foot}
+    {const turns = $derived(foot)}
     <div class="rule" role="separator"></div>
     <button
-      class="foot"
-      class:off={turns.off}
+      class={["foot", { off: turns.off }]}
       role="menuitemcheckbox"
       aria-checked={turns.on}
       aria-disabled={turns.off ? "true" : undefined}
@@ -409,7 +412,7 @@
       data-testid="{testid}-switch"
     >
       <span class="name marked"
-        ><span class="ic" class:warns={turns.warns} class:lit={turns.on && !turns.warns}
+        ><span class={["ic", { warns: turns.warns, lit: turns.on && !turns.warns }]}
           ><Icon name={turns.warns ? "warn" : "lock"} size={13} /></span
         ><Plain text={turns.name} /></span
       >

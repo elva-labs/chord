@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { machineLists } from "$lib/machineLists.svelte";
   import { activityLine } from "$lib/machineActivity";
   import InfoTip from "./InfoTip.svelte";
@@ -484,8 +485,7 @@
 
 {#snippet nameField(label: string)}
   <input
-    class="s-field name-field"
-    class:refused={renaming.error !== null}
+    class={["s-field name-field", { refused: renaming.error !== null }]}
     type="text"
     bind:value={renaming.draft}
     oninput={() => (renaming.error = null)}
@@ -496,7 +496,7 @@
     aria-busy={renaming.saving}
     spellcheck="false"
     autocomplete="off"
-    use:chosen
+    {@attach fromAction(chosen)}
     aria-label={label}
     aria-invalid={renaming.error !== null}
     aria-describedby="machine-name-line"
@@ -525,12 +525,12 @@
       </div>
       <div class="s-card">
         <div class="s-row" data-testid="this-machine-row">
-          <span class="s-name" class:naming={renamingOn(null)}>
+          <span class={["s-name", { naming: renamingOn(null) }]}>
             {#if renamingOn(null)}
               {@render nameField(`This ${kind}'s name`)}
               {@render nameLine()}
             {:else}
-              {@const failed = failedOn(null)}
+              {const failed = $derived(failedOn(null))}
               <span data-testid="this-machine-name">{thisMachineName()}</span>{#if failed !== null}<small
                   class="bad"
                   role="alert"
@@ -650,18 +650,17 @@
           <div class="s-empty" data-testid="machines-reading">Reading the machines</div>
         {/if}
         {#each others as machine (machine.device)}
-          {@const device = byId.get(machine.device)}
-          {@const told = through(machine)}
-          {@const quiet = told.word?.text === "Up to date" && lists.has(machine.device)}
-          {@const detail = connectedRelay && device
+          {const device = $derived(byId.get(machine.device))}
+          {const told = $derived(through(machine))}
+          {const quiet = $derived(told.word?.text === "Up to date" && lists.has(machine.device))}
+          {const detail = $derived(connectedRelay && device
             ? machineLine({ ...device, version: machine.chordVersion || device.version }, now)
-            : [told.line, machine.chordVersion && `Chord ${machine.chordVersion}`].filter(Boolean).join(" · ")}
-          {@const host = relayHost(machine)}
-          {@const name = machine.name === null ? (isPhone(machine.platform) ? "Unnamed phone" : "Unnamed machine") : apart(machine.name)}
-          {@const heard = host === null ? undefined : machines.heard[host]}
+            : [told.line, machine.chordVersion && `Chord ${machine.chordVersion}`].filter(Boolean).join(" · "))}
+          {const host = $derived(relayHost(machine))}
+          {const name = $derived(machine.name === null ? (isPhone(machine.platform) ? "Unnamed phone" : "Unnamed machine") : apart(machine.name))}
+          {const heard = $derived(host === null ? undefined : machines.heard[host])}
           <div
-            class="s-wrap"
-            class:dim={told.dim}
+            class={["s-wrap", { dim: told.dim }]}
             data-testid="machine-row"
             data-device={machine.device}
             data-machine={machine.device}
@@ -669,19 +668,19 @@
             data-host={host}
             data-state={machine.state}
           >
-            <div class="s-row" class:device={!renamingOn(machine.device)}>
+            <div class={["s-row", { device: !renamingOn(machine.device) }]}>
               {#if renamingOn(machine.device)}
                 <span class="s-name naming"
                   ><span class="nm"
-                    ><span class="dot" class:live={told.live} aria-hidden="true"></span>{@render nameField(
+                    ><span class={["dot", { live: told.live }]} aria-hidden="true"></span>{@render nameField(
                       `${name}'s name`,
                     )}</span
                   >{@render nameLine()}</span
                 >
               {:else}
-                {@const failed = failedOn(machine.device)}
+                {const failed = $derived(failedOn(machine.device))}
                 <span class="s-name"
-                  ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span><span class="label">{name}</span>
+                  ><span class="nm"><span class={["dot", { live: told.live }]} aria-hidden="true"></span><span class="label">{name}</span>
                     <InfoTip text={[name, detail, quiet ? told.word?.text : null].filter(Boolean).join(" · ")} label={`Details for ${name}`} tabindex={0} testid="machine-info" /></span
                   >{#if failed !== null}<small class="bad" role="alert" data-testid="machine-row-error">{failed}</small
                     >{:else}<small data-testid="machine-line">{lineOf(machine, told)}</small>{/if}</span
@@ -698,15 +697,15 @@
                     data-testid="machine-row-rename">Rename</button
                   >
                   {#if device && !device.current}
-                    <button class="s-btn" bind:this={removeButtons[device.id]} onclick={() => askRemove(device.id)} disabled={removing === device.id}
+                    <button class="s-btn" bind:this={removeButtons[machine.device]} onclick={() => askRemove(device.id)} disabled={removing === device.id}
                       aria-label={`Remove ${name}`} data-testid="machine-remove">Remove</button>
                   {/if}
                 </div>
               {/if}
             </div>
             {#if device && removing === device.id}
-              {@const added = phonesToRemoveWith(device, devices)}
-              <div class="s-inset" use:confirmRemoval data-testid="machine-remove-ask">
+              {const added = $derived(phonesToRemoveWith(device, devices))}
+              <div class="s-inset" {@attach fromAction(confirmRemoval)} data-testid="machine-remove-ask">
                 <p>
                   <b>Remove {name}?</b> It is signed out and gets nothing more from your account, and its
                   connections to your other machines through Chord's relay close at once. What it has already downloaded
@@ -747,7 +746,7 @@
                     >To open it from here, turn it on there: Settings › Your machines › Use this machine from my others.</span
                   >
                 {:else if told.need === "update" || told.need === "behind"}
-                  {@const said = updateSaid[machine.device]}
+                  {const said = $derived(updateSaid[machine.device])}
                   <span
                     >{told.need === "update"
                       ? `It runs Chord ${machine.chordVersion}, too old for this app.`
@@ -773,7 +772,7 @@
                     </div>
                   {:else}
                     <div class="s-line">
-                      <span class="grow" class:bad={said?.bad} role={said?.bad ? "alert" : undefined} data-testid="machine-update-said"
+                      <span class={["grow", { bad: said?.bad }]} role={said?.bad ? "alert" : undefined} data-testid="machine-update-said"
                         >{updatingOn === machine.device ? `Updating ${name}…` : (said?.text ?? "")}</span
                       >
                       <button
@@ -786,7 +785,7 @@
                     </div>
                   {/if}
                 {:else if told.need === "desktop"}
-                  {@const tooOld = told.word?.text === "Too old"}
+                  {const tooOld = $derived(told.word?.text === "Too old")}
                   <div class="s-line">
                     <span class="grow" data-testid="machine-desktop"
                       >It runs Chord {machine.chordVersion}, {tooOld ? "too old for this app" : `older than this app's ${machines.app}`}.
@@ -816,7 +815,7 @@
           </div>
         {/each}
         {#each gone as [host, paths] (host)}
-          {@const names = paths.map(projectLabel)}
+          {const names = $derived(paths.map(projectLabel))}
           <div class="s-wrap dim" data-testid="machine-row" data-host={host} data-state="gone">
             <div class="s-row">
               <span class="s-name"
@@ -840,15 +839,15 @@
           </div>
         {/each}
         {#each listed as host (host)}
-          {@const said = word(host)}
-          {@const needs = need(host)}
-          {@const name = machineName(host)}
-          {@const heard = machines.heard[host]}
+          {const said = $derived(word(host))}
+          {const needs = $derived(need(host))}
+          {const name = $derived(machineName(host))}
+          {const heard = $derived(machines.heard[host])}
           <div class="s-wrap" data-testid="machine-row" data-host={host}>
             <div class="s-row">
               <span class="s-name"
                 ><span class="nm"
-                  ><span class="dot" class:live={connected(host)} aria-hidden="true"></span>{name}</span
+                  ><span class={["dot", { live: connected(host) }]} aria-hidden="true"></span>{name}</span
                 ><small data-testid="machine-line">{line(host)}</small></span
               >
               <div class="s-ctl">
@@ -884,7 +883,7 @@
           </div>
         {/each}
         {#if chordAccount.removedUnsigned.length > 0}
-          {@const several = chordAccount.removedUnsigned.length > 1}
+          {const several = $derived(chordAccount.removedUnsigned.length > 1)}
           <div class="s-inset" role="status" data-testid="machine-removed-unsigned">
             <p class="alone">
               <b>{listWords(chordAccount.removedUnsigned.map(deviceName))}</b>
@@ -902,7 +901,7 @@
             <span class="s-name">Add a computer, server or phone…</span>
           </button>
           {#if adding}
-            <div class="s-inset" use:revealInstructions data-testid="add-instructions">
+            <div class="s-inset" {@attach fromAction(revealInstructions)} data-testid="add-instructions">
               <p><b>Computer</b> Sign in to the same Chord account on the other computer.</p>
               <p class="alone"><b>Server</b> Run <code>chord-remote sign-in</code> on the server.</p>
             </div>

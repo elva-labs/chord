@@ -35,11 +35,11 @@
 </script>
 
 {#snippet choice(name:string,label:string,hint:string,on:boolean,disabled:boolean,change:()=>void,status="")}
-  <button class="row" data-testid="notification-switch" role="switch" aria-label={name} aria-checked={on}
-    disabled={disabled || state.busy} class:dim={disabled} onclick={change}>
-    {#if status}<span class="dot" class:live={status==="online"} class:stale={status==="update"}></span>{/if}
+  <button class={["row", { dim: disabled }]} data-testid="notification-switch" role="switch" aria-label={name} aria-checked={on}
+    disabled={disabled || state.busy} onclick={change}>
+    {#if status}<span class={["dot", { live: status==="online", stale: status==="update" }]}></span>{/if}
     <span class="label">{label}{#if hint}<small>{hint}</small>{/if}</span>
-    <i class:on></i>
+    <i class={{ on }}></i>
   </button>
 {/snippet}
 <main class="settings" data-testid="notifications">
@@ -76,7 +76,7 @@
       </footer>
     {/if}
   {:else if state.data}
-    {@const choices=state.data.choices}
+    {const choices = $derived(state.data.choices)}
     <div class="set">
       {#if !state.system.enabled}
         <section class="warning" data-testid="notification-blocked">
@@ -99,7 +99,7 @@
       <h3>When a session</h3>
       <section>
         {#each Object.keys(kinds) as key}
-          {@const kind=key as Kind}
+          {const kind = $derived(key as Kind)}
           {@render choice(kinds[kind],labels[kind],kind==="finished"?"Only turns you started or answered from here or the desktop":"",choices[kind]!==false,false,()=>store.change(c=>c[kind]=c[kind]===false))}
         {/each}
       </section>
@@ -112,19 +112,19 @@
       <h3>Machines <small>Off for all its projects</small></h3>
       <section>
         {#each machines as machine}
-          {@const name=machineName(machine)}
-          {@const platform=({macos:"Mac",linux:"Linux",windows:"Windows"} as Record<string,string>)[machine.platform] ?? machine.platform}
-          {@const seen=machine.state==="asleep" && machine.lastSeen ? " since "+new Date(machine.lastSeen*1000).toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}) : ""}
+          {const name = $derived(machineName(machine))}
+          {const platform = $derived(({macos:"Mac",linux:"Linux",windows:"Windows"} as Record<string,string>)[machine.platform] ?? machine.platform)}
+          {const seen = $derived(machine.state==="asleep" && machine.lastSeen ? " since "+new Date(machine.lastSeen*1000).toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}) : "")}
           {@render choice(name,name,outdated(machine)?`Update Chord on ${name} for notifications`:`${platform} · ${machine.state}${seen}`,!choices.machines.includes(machine.device),outdated(machine),()=>store.change(c=>c.machines=toggle(c.machines,[machine.device])),outdated(machine)?"update":machine.state)}
         {/each}
       </section>
       <h3>Projects</h3>
       <section>
         {#each state.data.projects as project}
-          {@const machine=machines.find(m=>m.device===project.host)}
+          {const machine = $derived(machines.find(m=>m.device===project.host))}
           {#if machine}
-            {@const off=choices.machines.includes(project.host)}
-            {@const muted=project.ids.some(id=>choices.projects[project.host]?.includes(id))}
+            {const off = $derived(choices.machines.includes(project.host))}
+            {const muted = $derived(project.ids.some(id=>choices.projects[project.host]?.includes(id)))}
             {@render choice(project.name,project.name,machineName(machine)+(outdated(machine)?" · update required":off?" · its machine is off":""),!muted,off||outdated(machine),()=>store.change(c=>c.projects[project.host]=toggle(c.projects[project.host]??[],project.ids)))}
           {/if}
         {/each}

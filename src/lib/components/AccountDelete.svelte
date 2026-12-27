@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onDestroy, onMount, tick } from "svelte";
   import { chordAccount, countMachines, isPhone } from "$lib/chordAccount.svelte";
   import {
@@ -99,7 +100,7 @@
   aria-describedby="account-delete-lede"
   tabindex="-1"
   {onkeydown}
-  use:coversBrowser
+  {@attach fromAction(coversBrowser)}
   data-card
   data-stage={leaving.deleteStage}
   data-testid="account-delete-dialog"

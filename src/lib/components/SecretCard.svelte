@@ -122,7 +122,7 @@
   {#snippet what()}<b><Plain text={who} /></b> asks for a secret{/snippet}
   <div class="body">
     <p class="ask"><SecretPill {name} testid="secret-name" /><span class="why" data-testid="secret-why"><Plain text={ask.request.why} /></span></p>
-    <div class="secret" class:filled={value !== ""}>
+    <div class={["secret", { filled: value !== "" }]}>
       <input
         bind:this={field}
         bind:value
