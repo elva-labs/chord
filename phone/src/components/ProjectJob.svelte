@@ -63,20 +63,21 @@
         creation.remember(machine, stopped, label);
         if (stopped.state !== "cancelled" && stopped.state !== "failed") return;
       }
-      await form.takeStopped(scoped, { ...source, job: stopped }, saveStart);
-      if (draft.current !== form || action === "remove") return;
+      const open = await form.takeStopped(scoped, { ...source, job: stopped }, saveStart, action);
+      if (!open || draft.current !== form) return;
       form.pickMachine(machine);
       if (action === "retry" && url) {
         creation.editing = { clone: true, name, path, query: url, repo: repository(url) };
         creation.active = true;
+        const edit = creation.editing;
         try {
           const fresh = await creation.make(scoped, machine, saveStart, url, label);
-          if (fresh && form.machine === machine) {
-            if (fresh.state === "failed") form.error = problem(fresh.kind ?? "cloneFailed");
-            else form.resume(machine, { ...fresh, agent });
-          }
+          if (!fresh || form.machine !== machine) return;
+          if (fresh.state === "failed") form.error = problem(fresh.kind ?? "cloneFailed");
+          else form.resume(machine, { ...fresh, agent });
         } catch (e) {
-          if (creation.editing) creation.editing.error = words(e);
+          if (!creation.active || creation.editing !== edit) return;
+          edit.error = words(e);
         }
       }
       await sheetClosed();

@@ -68,7 +68,8 @@ different message.
 
 The computer keeps up to 4,096 records for 30 days. When full, it
 refuses new starts until a record expires. The phone stops retrying a
-saved start after 30 days.
+saved start after 30 days. For a project job the phone counts from job
+creation and stops a day early to allow for differences between clocks.
 
 ## Try the demo
 
@@ -1907,8 +1908,12 @@ Cancelling or removing the clone returns its message to **New session**
 once the computer confirms it stopped. When another message is there
 or a start is in progress, the stopped clone keeps its message. Finish
 or clear the draft, then tap **Remove** to take the saved message.
-Back leaves a name or address available when you choose the same
-action again.
+A message typed while cloning stays in the draft until you start.
+**Try again** carries that draft to the new clone. When the draft
+belongs to another project and the clone has no message, **Try again**
+runs in the background. Removing or cancelling that clone leaves the
+draft alone. Back leaves a name or address available when you choose
+the same action again.
 
 ### Project calls
 

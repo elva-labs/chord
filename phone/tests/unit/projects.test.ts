@@ -241,3 +241,17 @@ test("a clone retry finishing after its editor closes is tracked without resumin
   expect(result).toBeUndefined();
   expect(form.creation.jobs[0].job.id).toBe(job.id);
 });
+
+test("the same words on another project are not the stopped job's draft", async () => {
+  const fake = fakePhone();
+  const form = new NewSession();
+  const text = "Hello";
+  form.restore({ machine: STUDIO, project: "/shop", agent: "codex", text, attempt: {
+    machine: STUDIO, project: job.project, agent: "codex", id: job.id, at: Date.now(), text, job,
+  } });
+  form.creation.remember(STUDIO, { ...job, state: "failed", text });
+  fake.answerCall("phone_project", () => ({ state: "removed" }));
+  await expect(form.takeStopped(fake.phone, form.creation.jobs[0], async () => {})).rejects.toThrow("Finish or clear");
+  expect(fake.calls).toHaveLength(0);
+  expect(form.project).toBe("/shop");
+});

@@ -37,7 +37,7 @@ export interface Creation {
   pending?: Make;
   error?: string;
 }
-export interface Tracked { machine: string; job: Job; at: number; label?: string; removing?: boolean }
+export interface Tracked { machine: string; job: Job; at: number; label?: string; removing?: boolean; retry?: Creation }
 
 export function canRetryStart(job: Job) {
   return job.state === "failed" && job.percent === 100 && !!job.agent && !!job.text &&
@@ -143,7 +143,7 @@ export class Projects {
     const old = this.jobs.find(row => row.machine === machine && row.job.id === job.id);
     const rest = this.jobs.filter(row => row !== old);
     this.jobs = job.state === "started" ? rest : [
-      { machine, job, label: label ?? old?.label, at: job.at ?? old?.at ?? Date.now() }, ...rest,
+      { ...old, machine, job, label: label ?? old?.label, at: job.at ?? old?.at ?? Date.now() }, ...rest,
     ];
   }
 
@@ -170,14 +170,36 @@ export class Projects {
     return result;
   }
 
+  async retryInBackground(phone: Phone, row: Tracked, save: () => Promise<void>) {
+    const { name, path, url } = row.job;
+    if (!url) return;
+    const retry = row.retry ?? { clone: true, name, path, query: url };
+    this.jobs = this.jobs.map(r => r.machine === row.machine && r.job.id === row.job.id ? { ...r, retry } : r);
+    await this.submit(phone, row.machine, save, retry, url, row.label);
+  }
+
   async make(phone: Phone, machine: string, save: () => Promise<void>, url?: string, label?: string) {
     const edit = this.editing;
     if (!edit || this.making) return;
+    this.making = true;
+    try {
+      const job = await this.submit(phone, machine, save, edit, url, label);
+      // Only the editor that still owns the screen may select the project.
+      if (this.editing !== edit) return;
+      this.editing = undefined;
+      if (!this.active) return;
+      this.active = false;
+      return job;
+    } finally {
+      this.making = false;
+    }
+  }
+
+  private async submit(phone: Phone, machine: string, save: () => Promise<void>, edit: Creation, url?: string, label?: string) {
     const { name, path } = edit;
     const previous = edit.pending;
     const id = previous?.id ?? crypto.randomUUID();
     edit.pending ??= url ? { op: "clone", name, path, id, url } : { op: "make", name, path, id };
-    this.making = true;
     const scoped = accountPhone(phone);
     try {
       try {
@@ -188,10 +210,6 @@ export class Projects {
       }
       const job = await projectCall<Job>(scoped, machine, $state.snapshot(edit.pending));
       this.remember(machine, job, label);
-      if (this.editing === edit) {
-        this.editing = undefined;
-        this.active = false;
-      }
       return job;
     } catch (error) {
       if (error instanceof ProjectError) {
@@ -201,8 +219,6 @@ export class Projects {
         }
       }
       throw error;
-    } finally {
-      this.making = false;
     }
   }
 }

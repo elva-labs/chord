@@ -52,16 +52,24 @@ export class NewSession {
   taking = $derived(!!this.#taking);
   #chooseProject = false;
 
-  async takeStopped(phone: Phone, row: Tracked, save: () => Promise<void>) {
+  /** True when the action should continue in New session. */
+  async takeStopped(phone: Phone, row: Tracked, save: () => Promise<void>, action: "remove" | "cancel" | "retry" = "remove") {
     const { machine, job } = row;
-    const own = this.#attempt?.machine === machine && this.#attempt.job?.id === job.id;
-    if (this.sending || this.taking || this.creation.making ||
-        (this.text && !(own && this.text === job.text)) || (this.#attempt && !own)) {
+    const selected = this.machine === machine && this.project === job.project;
+    const sameStart = this.#attempt?.machine === machine && this.#attempt.job?.id === job.id;
+    // A queued message can only replace its own unacknowledged copy.
+    // Without one, the draft belongs to the clone by selection alone.
+    const own = selected && (!job.text || (sameStart && this.text === job.text));
+    const occupied = this.sending || this.creation.making || (!!this.text && !own);
+    if (this.taking || (job.text && occupied)) {
       throw new Error("Finish or clear your draft in New session first. Your message stays here.");
     }
+    const retry = action === "retry";
     // Seal a separate copy before dismissal. The visible draft stays unchanged until acknowledgement.
     this.#taking = row;
     try {
+      // Keep the stopped row available if the computer refuses the new clone.
+      if (retry && occupied) await this.creation.retryInBackground(phone, row, save);
       await save();
       try {
         await projectCall(phone, machine, { op: "remove", id: job.id });
@@ -74,20 +82,22 @@ export class NewSession {
         }
       }
       this.creation.forget(machine, job.id);
-      this.acceptStopped(row);
+      if (occupied) return false;
+      this.#attempt = undefined;
+      if (job.text) {
+        this.pickMachine(machine);
+        this.text = job.text;
+      }
+      if (job.text || selected) {
+        this.pick("", []);
+        this.#chooseProject = !!this.text;
+      }
+      return retry || (action === "cancel" && !!this.text);
     } finally {
       this.#taking = undefined;
     }
   }
 
-  private acceptStopped({ machine, job }: Tracked) {
-    if (this.#attempt?.machine === machine && this.#attempt.job?.id === job.id) this.#attempt = undefined;
-    if (!job.text && (this.machine !== machine || this.project !== job.project)) return;
-    this.pickMachine(machine);
-    this.pick("", []);
-    this.#chooseProject = true;
-    this.text = job.text ?? this.text;
-  }
   available = $derived.by(() => {
     const byPath = new Map<string, Project>();
     for (const { machine, job } of this.creation.jobs) {
@@ -212,7 +222,9 @@ export class NewSession {
     const retry = this.#attempt;
     const same = retry && retry.job?.id === job?.id && retry.machine === machine && retry.project === project && retry.agent === agent && retry.text === text;
     const now = Date.now();
-    if (same && now - retry.at >= 30 * 86400_000) {
+    // Job retention begins at creation on the computer. Allow a day for clock skew.
+    const expired = retry?.job ? now - retry.job.at >= 29 * 86400_000 : retry && now - retry.at >= 30 * 86400_000;
+    if (same && expired) {
       this.error = "This start is too old to retry safely. Check the session list before starting another.";
       return;
     }
