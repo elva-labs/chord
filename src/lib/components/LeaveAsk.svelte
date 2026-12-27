@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   /**
    * The question before the window closes or the app quits while sessions
    * run, shells are busy or the editor holds unsaved edits: the one sheet,
@@ -170,7 +171,7 @@
 
 {#if ask !== null && (names.length > 0 || busy !== null)}
   <div class="scrim" aria-hidden="true" data-testid="leave-scrim"></div>
-  <div class="leave" data-card use:coversBrowser use:heard={ask.generation} use:cancelFirst data-testid="leave-ask">
+  <div class="leave" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(heard, () => ask.generation)} {@attach fromAction(cancelFirst)} data-testid="leave-ask">
     <AskCard
       variant="sheet"
       role="alertdialog"

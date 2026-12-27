@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount, tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { returnFocus } from "$lib/layout.svelte";
@@ -203,7 +204,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="s-scrim" onclick={closeRemote} use:coversBrowser data-testid="remote-scrim">
+<div class="s-scrim" onclick={closeRemote} {@attach fromAction(coversBrowser)} data-testid="remote-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div

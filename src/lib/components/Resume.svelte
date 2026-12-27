@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { harnessTag, installed } from "$lib/harness.svelte";
@@ -93,7 +94,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="s-scrim" onclick={closeResume} use:coversBrowser data-testid="resume-scrim">
+<div class="s-scrim" onclick={closeResume} {@attach fromAction(coversBrowser)} data-testid="resume-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div

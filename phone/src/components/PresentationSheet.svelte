@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, type Snippet } from "svelte";
   let { line, children }: { line: string; children: Snippet } = $props();
   let folded = $state(false);
@@ -85,8 +86,8 @@
     }}>
     {#if folded}<span dir="auto">{line}</span><b>Answer</b>{/if}
   </button>
-  {#if activeQuestion && !folded}<p use:measure data-testid="focused-question" dir="auto">{activeQuestion}</p>{/if}
-  <div use:keepFieldVisible hidden={folded}>{@render children()}</div>
+  {#if activeQuestion && !folded}<p {@attach fromAction(measure)} data-testid="focused-question" dir="auto">{activeQuestion}</p>{/if}
+  <div {@attach fromAction(keepFieldVisible)} hidden={folded}>{@render children()}</div>
 </section>
 
 <style>

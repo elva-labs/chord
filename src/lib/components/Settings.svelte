@@ -20,6 +20,7 @@
 </script>
 
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import ReviewerSettings from "./ReviewerSettings.svelte";
   import { hostOf, machineName } from "$lib/remote.svelte";
   import HarnessAccounts from "$lib/components/HarnessAccounts.svelte";
@@ -682,7 +683,7 @@
      the keyboard, so Escape is handled there. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="scrim" onclick={closeSettings} use:coversBrowser data-testid="settings-scrim">
+<div class="scrim" onclick={closeSettings} {@attach fromAction(coversBrowser)} data-testid="settings-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div

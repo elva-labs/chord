@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { hangMenu } from "$lib/hangMenu";
@@ -162,7 +163,7 @@
         {#if single}<span class="name">{picked.name}</span>⌄{:else}+{hidden.length}{/if}{@render badge(total)}
       </button>
       {#if open}
-        <div class="choices" bind:this={menu} role="menu" use:hangMenu use:coversBrowser data-testid="machine-overflow-menu">
+        <div class="choices" bind:this={menu} role="menu" {@attach fromAction(hangMenu)} {@attach fromAction(coversBrowser)} data-testid="machine-overflow-menu">
           {#each hidden as item, i (item.id)}
             <button role="menuitemradio" aria-checked={item === picked} tabindex="-1" class:at={i === index} class:dim={item.status}
               onpointermove={() => index = i} onclick={() => select(item.id)} title={item.name}>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onDestroy, onMount, tick } from "svelte";
   import { KIND_NAMES, bothName, clashLede, clashLines, singleWords } from "$lib/accountChanges";
   import {
@@ -144,7 +145,7 @@
     aria-labelledby="join-title"
     tabindex="-1"
     {onkeydown}
-    use:coversBrowser
+    {@attach fromAction(coversBrowser)}
     data-card
     data-page={current}
     data-testid="join-account"

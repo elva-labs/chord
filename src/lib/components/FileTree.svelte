@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { buildTree, flatten, parentOf, type Row, type TreeNode } from "$lib/tree";
   import { files, isOpen, toggleDir, visible } from "$lib/files.svelte";
   import { layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
@@ -702,7 +703,7 @@
         {#if prefix !== ""}<span class="prefix">{prefix}</span>{/if}
         <input
           value={field?.value ?? ""}
-          use:takeKeys
+          {@attach fromAction(takeKeys)}
           oninput={(e) => field?.onInput((e.currentTarget as HTMLInputElement).value)}
           onkeydown={fieldKeys}
           onblur={left}
@@ -798,7 +799,7 @@
           <span class="field-box">
             <input
               value={field.value}
-              use:takeKeys
+              {@attach fromAction(takeKeys)}
               oninput={(e) => field?.onInput((e.currentTarget as HTMLInputElement).value)}
               onkeydown={fieldKeys}
               onblur={left}

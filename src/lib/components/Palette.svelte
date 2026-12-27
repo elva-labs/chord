@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import MachineTag from "./MachineTag.svelte";
   import { tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
@@ -279,7 +280,7 @@
   class="scrim"
   class:leaving={!palette.open}
   onclick={closePalette}
-  use:coversBrowser
+  {@attach fromAction(coversBrowser)}
   data-testid="palette-scrim"
 >
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->

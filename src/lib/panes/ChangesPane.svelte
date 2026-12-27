@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import Pane from "$lib/components/Pane.svelte";
   import FileTree, { type Beyond, type NameField } from "$lib/components/FileTree.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
@@ -1791,7 +1792,7 @@
         data-testid="changes-menu">⋯</button
       >
       {#if menuOpen}
-        <div class="menu" data-card role="menu" use:coversBrowser data-testid="changes-menu-items">
+        <div class="menu" data-card role="menu" {@attach fromAction(coversBrowser)} data-testid="changes-menu-items">
           <button
             role="menuitemradio"
             aria-checked={files.range === null && files.scope === "changed"}

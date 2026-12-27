@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onDestroy } from "svelte";
   import {
     MOST_STYLE_KIB,
@@ -314,7 +315,7 @@
   {#if overview.signedIn}
     <AccountRequests {now} />
     {#if live && overview.phone && !["open", "expired", "unsupported"].includes(overview.phone.status)}
-      <div class="s-grp" use:revealRequest><div class="s-card"><AccountPhoneAsks {now} /></div></div>
+      <div class="s-grp" {@attach fromAction(revealRequest)}><div class="s-card"><AccountPhoneAsks {now} /></div></div>
     {/if}
     <AccountWaitingList {now} />
   {/if}

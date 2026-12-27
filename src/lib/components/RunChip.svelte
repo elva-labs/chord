@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import { letters } from "$lib/giveWay";
   import { focusPane } from "$lib/layout.svelte";
@@ -145,7 +146,7 @@
     <span class="pips" aria-hidden="true" data-testid="run-pips"
       >{#each run.steps as step, index (index)}<i class={step.pip}></i>{/each}</span
     >
-    <span class="words" use:letters={run.text} data-keep data-testid="run-words">{run.text}</span>
+    <span class="words" {@attach fromAction(letters, () => run.text)} data-keep data-testid="run-words">{run.text}</span>
     <Icon name="down" size={11} />
   </button>
   {#if open}

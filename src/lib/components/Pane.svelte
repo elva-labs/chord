@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { quickChats } from "$lib/quickChats.svelte";
   import type { Snippet } from "svelte";
   import Corner from "$lib/components/Corner.svelte";
@@ -115,7 +116,7 @@
           <span class="title" data-tauri-drag-region title={tip ?? title}
             >{#if mark}<span class="mark" data-tauri-drag-region>{@render mark()}</span>{/if}{title}</span
           >
-          {#if meta}<span class="meta" use:letters={meta} data-tauri-drag-region>{meta}</span>{/if}
+          {#if meta}<span class="meta" {@attach fromAction(letters, () => meta)} data-tauri-drag-region>{meta}</span>{/if}
           {#if cellEnd}<div class="cell-end">{@render cellEnd()}</div>{/if}
         </div>
         {#if head}<div class="head">{@render head()}</div>{/if}
@@ -124,8 +125,8 @@
         <span class="title" data-tauri-drag-region title={tip ?? title}
             >{#if mark}<span class="mark" data-tauri-drag-region>{@render mark()}</span>{/if}{title}</span
           >
-        {#if head}<div class="head" use:keeps>{@render head()}</div>{/if}
-        {#if meta}<span class="meta" use:letters={meta} data-tauri-drag-region>{meta}</span>{/if}
+        {#if head}<div class="head" {@attach fromAction(keeps)}>{@render head()}</div>{/if}
+        {#if meta}<span class="meta" {@attach fromAction(letters, () => meta)} data-tauri-drag-region>{meta}</span>{/if}
       {/if}
       {#if corner}<Corner />{/if}
       {#if controls}

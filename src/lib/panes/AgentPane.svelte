@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import HostingOffer from "$lib/components/HostingOffer.svelte";
   import { followPresence, shownRequest } from "$lib/presence.svelte";
   import { attention } from "$lib/attention.svelte";
@@ -569,7 +570,7 @@
       {#if elsewhere.at?.mode === "still" || elsewhere.at?.over}
         {#key away.session.token}<AwayView session={away.session} />{/key}
       {:else}
-        <div class="opening" tabindex="-1" use:focusOpening data-testid="elsewhere-opening">
+        <div class="opening" tabindex="-1" {@attach fromAction(focusOpening)} data-testid="elsewhere-opening">
           {#if showOpening}
             <p class="message" role="status">Opening on {openOnOf(away.session)?.name ?? machineName(away.session)}…</p>
             <button class="quiet" onclick={cancelOpen} data-testid="elsewhere-cancel">Cancel</button>

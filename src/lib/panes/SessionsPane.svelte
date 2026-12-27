@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { splitEarlier } from "$lib/sessionFold";
   import { loginLabel } from "$lib/logins.svelte";
   import { accountHarnesses } from "$lib/accounts.svelte";
@@ -2887,8 +2888,8 @@
       class="menu session-menu"
       data-card
       class:up={sessionMenu.up}
-      use:hangMenu
-      use:coversBrowser
+      {@attach fromAction(hangMenu)}
+      {@attach fromAction(coversBrowser)}
       role="menu"
       data-testid="session-menu"
     >
@@ -2923,8 +2924,8 @@
             class:destinations={item.id === "session-menu-move-to"}
             data-card
             class:up={sessionMenu?.up === true}
-            use:hangBeside
-            use:coversBrowser
+            {@attach fromAction(hangBeside)}
+            {@attach fromAction(coversBrowser)}
             role="menu"
             aria-label={item.label}
             data-testid="session-submenu"
@@ -3216,8 +3217,8 @@
       class="menu project-menu"
       data-card
       class:up={projectMenu.up}
-      use:hangMenu
-      use:coversBrowser
+      {@attach fromAction(hangMenu)}
+      {@attach fromAction(coversBrowser)}
       role="menu"
       data-testid="project-menu"
     >
@@ -3630,7 +3631,7 @@
       ><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h7M3 11.5h4" /></svg></button
     >
     {#if sortOpen}
-      <div class="menu sort-menu" data-card use:hangMenu use:coversBrowser role="menu" data-testid="project-sort-menu">
+      <div class="menu sort-menu" data-card {@attach fromAction(hangMenu)} {@attach fromAction(coversBrowser)} role="menu" data-testid="project-sort-menu">
         {#each SORTS as choice, index (choice.sort)}
           <button
             role="menuitemradio"
@@ -3667,8 +3668,8 @@
       <div
         class="menu more-menu"
         data-card
-        use:hangMenu={{ gap: 4 }}
-        use:coversBrowser
+        {@attach fromAction(hangMenu, () => ({ gap: 4 }))}
+        {@attach fromAction(coversBrowser)}
         role="menu"
         data-testid="sessions-menu-items"
       >

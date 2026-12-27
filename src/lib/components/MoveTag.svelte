@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   /**
    * The session's machine and, when available, the action to move it here.
    */
@@ -105,7 +106,7 @@
       data-testid={testid}>{target || name}{#if !empty}<span class="chev" aria-hidden="true"><Icon name="chev" size={10} /></span>{/if}</button
     >
     {#if open && !empty}
-      <div class="menu" class:choosing={!!start} bind:this={menu} data-card use:hangMenu={{ gap: 4, start: true }} use:coversBrowser role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
+      <div class="menu" class:choosing={!!start} bind:this={menu} data-card {@attach fromAction(hangMenu, () => ({ gap: 4, start: true }))} {@attach fromAction(coversBrowser)} role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
         {#if start}
           {#each choices as choice (choice.id)}
             {const reason = $derived(choice.why || reasons[choice.id])}

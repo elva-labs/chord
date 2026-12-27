@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { holdSend, transfers } from "$lib/draftTransfer.svelte";
   import ImageOf from "./ImageOf.svelte";
   import { runs } from "$lib/runs.svelte";
@@ -2371,7 +2372,7 @@
 
 {#snippet plusFace(count: number, measure = false)}
   <Icon name="plus" size={13} />
-  {#if count > 0}<span class="num" data-width={measure ? "digit" : undefined} use:measured>{count}</span>{/if}
+  {#if count > 0}<span class="num" data-width={measure ? "digit" : undefined} {@attach fromAction(measured)}>{count}</span>{/if}
 {/snippet}
 
 {#snippet whereFace()}<Icon name="folder" size={12} />{whereName}{/snippet}
@@ -2922,7 +2923,7 @@
     class="bar"
     role="group"
     data-width="row"
-    use:measured
+    {@attach fromAction(measured)}
     onpointerenter={() => (pointerIn = true)}
     onpointerleave={() => (pointerIn = false)}
     onfocusin={() => (focusIn = true)}
@@ -2936,7 +2937,7 @@
       aria-label="Attach files"
       title={shell !== null ? "A command takes no files" : "Attach files"}
       data-width="attach"
-      use:measured
+      {@attach fromAction(measured)}
       data-testid="attach"><Icon name="clip" /></button
     >
     {#each inTheRow.filter((chip) => chip.key === "agent") as chip (chip.key)}{@render picker(chip)}{/each}
@@ -3018,19 +3019,19 @@
   <!-- Everything the row may hold, whole and out of sight, for its widths. -->
   <div class="widths" aria-hidden="true" inert>
     {#each [modelChip, ...chips] as chip (chip.key)}
-      <span class="chip" data-width={chip.key} use:measured>{@render face(chip)}</span>
-      {#if chip.brief !== undefined}<span class="chip" data-width="brief" use:measured>{@render face(chip, true)}</span>{/if}
+      <span class="chip" data-width={chip.key} {@attach fromAction(measured)}>{@render face(chip)}</span>
+      {#if chip.brief !== undefined}<span class="chip" data-width="brief" {@attach fromAction(measured)}>{@render face(chip, true)}</span>{/if}
     {/each}
     {#if chat}
-      <span class="chip" data-width="account" use:measured>{@render accountFace(accountLabel(chat.account))}</span>
+      <span class="chip" data-width="account" {@attach fromAction(measured)}>{@render accountFace(accountLabel(chat.account))}</span>
     {/if}
-    <span class="chip" data-width="least" use:measured><span>A…</span><Icon name="down" size={12} /></span>
-    <span class="chip bare" data-width="plus" use:measured>{@render plusFace(0)}</span>
-    <span class="chip counting" data-width="counting" use:measured>{@render plusFace(8, true)}</span>
-    <span class="round" data-width="round" use:measured></span>
-    {#if afterWords !== null}<span class="after" data-width="after" use:measured><Plain text={afterWords} /></span>{/if}
-    {#if context !== null}<span class="ctx" data-width="context" use:measured>{context.text}</span>{/if}
-    {#if shell !== null}<span class="ctx where" data-width="where" use:measured>{@render whereFace()}</span>{/if}
+    <span class="chip" data-width="least" {@attach fromAction(measured)}><span>A…</span><Icon name="down" size={12} /></span>
+    <span class="chip bare" data-width="plus" {@attach fromAction(measured)}>{@render plusFace(0)}</span>
+    <span class="chip counting" data-width="counting" {@attach fromAction(measured)}>{@render plusFace(8, true)}</span>
+    <span class="round" data-width="round" {@attach fromAction(measured)}></span>
+    {#if afterWords !== null}<span class="after" data-width="after" {@attach fromAction(measured)}><Plain text={afterWords} /></span>{/if}
+    {#if context !== null}<span class="ctx" data-width="context" {@attach fromAction(measured)}>{context.text}</span>{/if}
+    {#if shell !== null}<span class="ctx where" data-width="where" {@attach fromAction(measured)}>{@render whereFace()}</span>{/if}
   </div>
 </div>
 

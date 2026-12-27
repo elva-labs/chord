@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   /**
    * The path asked for before an untitled file is first written, put over
    * the editor: a path from the top of the project the file was started
@@ -85,7 +86,7 @@
               id="save-as-path"
               value={asked.value}
               oninput={(e) => setSaveAsName((e.currentTarget as HTMLInputElement).value)}
-              use:takeKeyboard={asked.session}
+              {@attach fromAction(takeKeyboard, () => asked.session)}
               readonly={asked.busy}
               spellcheck="false"
               autocomplete="off"

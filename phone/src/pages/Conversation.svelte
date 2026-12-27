@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   /**
    * A session's conversation, pushed over the list: its top bar, with the
    * way back, the session's name, and its project, machine and agent; then
@@ -639,7 +640,7 @@
 {#snippet question(inside: boolean)}
   {#if talk && conversation && asked}
     {#if secretAway}<p class="note" data-testid="secret-away">A secret answer is never left in your account. Answer when {place} is back.</p>{/if}
-    <div class="dock" class:sheet={inside} use:focusRequest data-testid="conversation-ask">
+    <div class="dock" class:sheet={inside} {@attach fromAction(focusRequest)} data-testid="conversation-ask">
       {#key JSON.stringify([talk.instance, talk.run])}
         <RequestCard touch place={`In chord on ${place}.`}
           request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked}

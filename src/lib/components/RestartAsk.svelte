@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   /**
    * The question before a machine's Chord is restarted on the newer build
    * there: what stops and in which projects, which are working or waiting
@@ -48,7 +49,7 @@
 
 {#if asked !== null}
   <div class="scrim" aria-hidden="true"></div>
-  <div class="restart" data-card use:coversBrowser use:cancelFirst data-testid="restart-ask">
+  <div class="restart" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(cancelFirst)} data-testid="restart-ask">
     <AskCard
       variant="sheet"
       role="alertdialog"

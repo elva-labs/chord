@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { continuedAfter, attemptState, attemptSignature, gateAttempts, resetTime, reviewLine } from "$lib/reviewAttempts";
   import { retryReview } from "$lib/conductor.svelte";
   import { tick, untrack } from "svelte";
@@ -878,7 +879,7 @@
 {#if planOpen && run?.plan}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="scrim" onclick={closePlan} use:coversBrowser>
+  <div class="scrim" onclick={closePlan} {@attach fromAction(coversBrowser)}>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       class="sheet"
@@ -903,7 +904,7 @@
 {#if shown !== null}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="scrim" onclick={closeRecord} use:coversBrowser>
+  <div class="scrim" onclick={closeRecord} {@attach fromAction(coversBrowser)}>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       class="sheet"

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { returnFocus } from "$lib/layout.svelte";
@@ -58,7 +59,7 @@
      dialog itself takes the keyboard. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="s-scrim" onclick={cancelAction} use:coversBrowser data-testid="action-scrim">
+<div class="s-scrim" onclick={cancelAction} {@attach fromAction(coversBrowser)} data-testid="action-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div

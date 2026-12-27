@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { machineLists } from "$lib/machineLists.svelte";
   import { activityLine } from "$lib/machineActivity";
   import InfoTip from "./InfoTip.svelte";
@@ -496,7 +497,7 @@
     aria-busy={renaming.saving}
     spellcheck="false"
     autocomplete="off"
-    use:chosen
+    {@attach fromAction(chosen)}
     aria-label={label}
     aria-invalid={renaming.error !== null}
     aria-describedby="machine-name-line"
@@ -706,7 +707,7 @@
             </div>
             {#if device && removing === device.id}
               {const added = $derived(phonesToRemoveWith(device, devices))}
-              <div class="s-inset" use:confirmRemoval data-testid="machine-remove-ask">
+              <div class="s-inset" {@attach fromAction(confirmRemoval)} data-testid="machine-remove-ask">
                 <p>
                   <b>Remove {name}?</b> It is signed out and gets nothing more from your account, and its
                   connections to your other machines through Chord's relay close at once. What it has already downloaded
@@ -902,7 +903,7 @@
             <span class="s-name">Add a computer, server or phone…</span>
           </button>
           {#if adding}
-            <div class="s-inset" use:revealInstructions data-testid="add-instructions">
+            <div class="s-inset" {@attach fromAction(revealInstructions)} data-testid="add-instructions">
               <p><b>Computer</b> Sign in to the same Chord account on the other computer.</p>
               <p class="alone"><b>Server</b> Run <code>chord-remote sign-in</code> on the server.</p>
             </div>

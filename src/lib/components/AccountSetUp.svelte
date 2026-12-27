@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onDestroy, onMount, tick } from "svelte";
   import {
     MASKED_KEY,
@@ -187,7 +188,7 @@
     aria-labelledby="set-up-title"
     tabindex="-1"
     {onkeydown}
-    use:coversBrowser
+    {@attach fromAction(coversBrowser)}
     data-card
     data-page={page}
     data-testid="account-set-up"
@@ -276,7 +277,7 @@
         <button
           class="btn pri wide"
           onclick={() => void startPairing()}
-          use:takesKeyboard
+          {@attach fromAction(takesKeyboard)}
           data-testid="set-up-get-code"
           >{chordAccount.setUpError === null ? "Get a code" : "Try again"}</button
         >

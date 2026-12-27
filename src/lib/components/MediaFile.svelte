@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { untrack } from "svelte";
   import { blobOf, load, type Loaded } from "$lib/media.svelte";
   import { heldFrom } from "$lib/markdown";
@@ -210,7 +211,7 @@
     bind:this={documentElement}
     tabindex="-1"
     onclick={onDocumentClick}
-    use:fences={loaded.html}
+    {@attach fromAction(fences, () => loaded.html)}
     data-testid="media-document"
   >
     {@html loaded.html}

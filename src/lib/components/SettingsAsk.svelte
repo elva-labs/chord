@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onDestroy, untrack } from "svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
   import AskCard from "$lib/components/AskCard.svelte";
@@ -118,7 +119,7 @@
 
 {#if ask !== null}
   {#key ask}
-    <div class="over" data-card use:coversBrowser use:aboveFoot>
+    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
       <AskCard
         class="floating"
         role="alertdialog"
@@ -181,7 +182,7 @@
               role="region"
               aria-label="The whole file"
               data-testid="settings-ask-harness-text"
-              use:toFirstChange>{#each shown.lines as line, at (at)}<span
+              {@attach fromAction(toFirstChange)}>{#each shown.lines as line, at (at)}<span
                   class="line"
                   data-kind={line.kind}
                   data-line={line.new ?? line.old}
@@ -264,7 +265,7 @@
 <!-- The asks and the undo share a place: an ask there hides the undo until
      it is answered. -->
 {#if undo !== null && settingsAsk.asking === null && !floating}
-  <div class="over undo-over" data-card use:coversBrowser use:aboveFoot>
+  <div class="over undo-over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
     <div class="undo" role="status" data-testid="settings-undo">
       <span class="said">
         <Plain text={undo.caller} />
