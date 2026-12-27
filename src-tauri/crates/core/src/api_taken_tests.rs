@@ -1551,3 +1551,65 @@ fn undo_restores_the_receipt_after_a_command() {
     stop(&core, &restored);
     assert_eq!(state.message.as_deref(), Some(M2));
 }
+
+#[test]
+fn second_review_held_resume_ignores_stale_window() {
+    let place = Place::new("held-briefing");
+    let core = place.core();
+    let id = briefed(&place, &core);
+    let stale = core.integrated_snapshot(&id).unwrap().briefing;
+    let mut run = core.run(&id).unwrap();
+    run.session = Some("c-1".into());
+    sends(&core, &id, M1, None).unwrap();
+    assert!(until(|| core
+        .integrated_snapshot(&id)
+        .is_ok_and(|s| s.messages.is_empty())));
+    stop(&core, &id);
+    let next = core
+        .start_briefed(run, Some(M2.into()), stale, false)
+        .unwrap();
+    crate::integrated::ready(&core.integrated, &next.id).unwrap();
+    stop(&core, &next.id);
+    assert_eq!(next.briefing.unwrap().message.as_deref(), Some(M1));
+}
+
+#[test]
+fn second_review_fallback_preserves_the_original_receipt() {
+    let place = Place::new("fallback-briefing");
+    let core = place.core();
+    let id = briefed(&place, &core);
+    sends(&core, &id, M1, None).unwrap();
+    assert!(until(|| core
+        .integrated_snapshot(&id)
+        .is_ok_and(|s| s.messages.is_empty())));
+    let attempts = std::cell::RefCell::new(Vec::new());
+    crate::integrated::rewind(
+        &core.integrated,
+        &id,
+        M1,
+        crate::integrated::Back::Entry(Some("earlier".into())),
+        None,
+        &|again| {
+            attempts
+                .borrow_mut()
+                .push(again.briefing.as_ref().and_then(|b| b.message.clone()));
+            Err("failed start".into())
+        },
+    )
+    .unwrap();
+    assert_eq!(attempts.into_inner(), [None, Some(M1.to_string())]);
+}
+
+#[test]
+fn second_review_cut_history_can_hide_an_older_apps_delivery() {
+    let place = Place::new("cut-briefing");
+    let core = place.core();
+    let id = briefed(&place, &core);
+    stop(&core, &id);
+    place.cut_history();
+    let id = start(&core);
+    core.integrated_send(&id, M2, "next", &[], &[]).unwrap();
+    let lines = wait_for_line(&place, "next on ");
+    stop(&core, &id);
+    assert!(!lines.contains("The notes"), "{lines}");
+}

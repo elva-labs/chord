@@ -2283,6 +2283,8 @@ struct Tracker {
     /// Reserved from handoff until the agent confirms receipt. Only the
     /// receipt is durable, so an interrupted send leaves the briefing due.
     briefing_claim: Option<String>,
+    /// Timed out with the briefing attached, but may still be taken.
+    late_briefings: BTreeSet<String>,
     /// The first message event of each pending message, as it went out.
     told: HashMap<String, Event>,
     /// Messages marked late, including subsequent receipts, for live events
@@ -3533,23 +3535,24 @@ impl Machine {
 
     /// The agent has taken the message, either on its own or at turn start.
     fn received_briefing(&mut self, event: &Event) {
-        let Some(id) = &self.tracker.briefing_claim else {
-            return;
+        let carries = |id: &String| {
+            self.tracker.briefing_claim.as_ref() == Some(id)
+                || self.tracker.late_briefings.contains(id)
         };
         let received = match event {
             Event::Message {
                 message,
                 state: MessageState::Taken,
                 ..
-            } => message == id,
-            Event::TurnStarted { messages } => messages.contains(id),
-            _ => false,
+            } if carries(message) => Some(message),
+            Event::TurnStarted { messages } => messages.iter().find(|id| carries(id)),
+            _ => None,
         };
-        if received {
-            if let Some(state) = &mut self.briefing {
-                state.message = self.tracker.briefing_claim.take();
-                self.keep_briefing();
-            }
+        if let (Some(id), Some(state)) = (received, &mut self.briefing) {
+            state.message = Some(id.clone());
+            self.tracker.briefing_claim = None;
+            self.tracker.late_briefings.clear();
+            self.keep_briefing();
         }
     }
 
@@ -4866,6 +4869,9 @@ impl Live {
         }
         let mut out = Vec::new();
         if machine.tracker.pending.iter().any(|m| m == message) {
+            if machine.tracker.briefing_claim.as_deref() == Some(message) {
+                machine.tracker.late_briefings.insert(message.to_string());
+            }
             // The agent may still take it, so no later run is given it.
             self.settle(message, State::Unknown);
             machine.tracker.observe(
@@ -7519,7 +7525,8 @@ pub(crate) fn rewind_with_history(
         return Err("neither the conversation nor the files were asked to go back".into());
     }
     let (going, conversation, settings) = going_back(sessions, id)?;
-    let mut briefing = run_briefing(sessions, id)?;
+    let original = run_briefing(sessions, id)?;
+    let mut briefing = original.clone();
     let mut returned = None;
     if let Some(state) = briefing
         .as_mut()
@@ -7622,7 +7629,7 @@ pub(crate) fn rewind_with_history(
     };
     // It did not come up from there: the conversation goes on whole.
     let whole = Again {
-        briefing: None,
+        briefing: original,
         session: conversation,
         at: None,
         settings,
@@ -9386,6 +9393,39 @@ pub(crate) mod tests {
         assert_eq!(
             crate::caller::acting(Some(By::default()), || author.trusted()),
             None
+        );
+    }
+
+    #[test]
+    fn second_review_late_receipt_consumes_the_briefing() {
+        let mut driver = fake();
+        driver.busy = true;
+        let bench = Bench::new(driver);
+        bench.live.take("ready c1");
+        bench.live.machine.lock().unwrap().briefing = Some(
+            serde_json::from_value(serde_json::json!({"from":"previous", "briefing":"Notes"}))
+                .unwrap(),
+        );
+        bench.send(M1, "one");
+        let due = bench.live.machine.lock().unwrap().confirmations[M1];
+        bench.live.overdue_at(M1, due + Duration::from_secs(120));
+        assert!(bench
+            .events()
+            .iter()
+            .any(|e| e["message"] == M1 && e["state"] == "dropped"));
+        bench.live.take(&format!("start {M1}"));
+        assert_eq!(
+            bench
+                .live
+                .machine
+                .lock()
+                .unwrap()
+                .briefing
+                .as_ref()
+                .unwrap()
+                .message
+                .as_deref(),
+            Some(M1)
         );
     }
 

@@ -1539,7 +1539,7 @@ export class Outbox {
   putBack(message: Message) {
     const here = this.#unsent.find((unsent) => unsent.id === message.id);
     this.settle(message.id);
-    this.#intoDraft(message.text, message.images, here);
+    this.#intoDraft(phoneWords(message.text), message.images, here);
     if (!here?.spent && (here?.doubtful || here?.asked)) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
   }
 
@@ -1631,7 +1631,7 @@ export class Outbox {
   withdrawing(message: Pick<Message, "id" | "sender" | "text" | "images">) {
     if (message.sender != null) return true;
     if (!fits(this, message.images, message.id)) return false;
-    this.#withdrawals.set(message.id, { text: message.text, images: message.images });
+    this.#withdrawals.set(message.id, { text: phoneWords(message.text), images: message.images });
     return true;
   }
 

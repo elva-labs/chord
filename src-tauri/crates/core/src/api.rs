@@ -2894,7 +2894,7 @@ impl Core {
         let explicit = policy.filter(|choice| {
             run.session.is_none() && run.starter.is_none() && choice.selected.is_some()
         });
-        let started = self.start_briefed(run, at, briefing)?;
+        let started = self.start_briefed(run, at, briefing, false)?;
         self.hand_over_left(&started.id);
         if let Some(selected) = explicit.and_then(|choice| {
             let started_run = self.run(&started.id).ok()?;
@@ -3333,7 +3333,7 @@ impl Core {
         run: Run,
         at: Option<String>,
     ) -> Result<crate::integrated::Started, String> {
-        self.start_briefed(run, at, None)
+        self.start_briefed(run, at, None, false)
     }
 
     fn start_briefed(
@@ -3341,6 +3341,7 @@ impl Core {
         mut run: Run,
         at: Option<String>,
         briefing: Option<crate::briefings::Briefing>,
+        restarting: bool,
     ) -> Result<crate::integrated::Started, String> {
         let _gate = self.move_gate.read().map_err(|e| e.to_string())?;
         self.check_move(run.token.as_deref(), run.session.as_deref())?;
@@ -3430,7 +3431,9 @@ impl Core {
             (&self.home, token, run.session.as_deref(), &run.fork)
         {
             let stored = crate::briefings::load(home, token, id);
-            if at.is_some() || briefing.as_ref().is_some_and(|s| s.message.is_some()) {
+            // Only rewind and undo supply the state at a particular point.
+            // A normal resume can also name an entry held by a prior rewind.
+            if restarting {
                 briefing.or(stored)
             } else {
                 stored.or(briefing)
@@ -3442,7 +3445,11 @@ impl Core {
             if state.message.is_none() && at.is_none() {
                 if let Some((records, ctx)) = self.records(&registry, agent, config_dir) {
                     if let Ok(history) = records.history(&ctx, project, cwd, id) {
-                        state.message = state.carrier(&history);
+                        // An empty id marks a receipt before the readable
+                        // history. No message can claim that id on retry.
+                        state.message = state
+                            .carrier(&history)
+                            .or_else(|| history.cut.then(String::new));
                     }
                 }
             }
@@ -5211,7 +5218,7 @@ impl Core {
             team: None,
             ..run.clone()
         };
-        self.start_briefed(next, at, again.briefing.clone())
+        self.start_briefed(next, at, again.briefing.clone(), true)
     }
 
     /// The entry a run started again goes on from: the one `again` names,

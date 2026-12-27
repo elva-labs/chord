@@ -16,6 +16,7 @@ import {
   follow,
   followHeldRun,
   goBack,
+  undoGoBack,
   goOnAfterLimit,
   goOnIfCold,
   handleOf,
@@ -529,6 +530,30 @@ describe("a row at rest whose conversation went cold and large", () => {
     fake.emit(handle, { type: "rewound", message: "renumbered", briefingReturned: message, conversation: true, files: [] });
     await settled();
     expect(wentOn(key)).toMatchObject({ briefing: "BRIEFING", spoken: false });
+    expect(wholeOf(byKey(key)!)).not.toBeNull();
+  });
+
+  it("keeps the new briefing carrier when undoing a later rewind", async () => {
+    fake.keepsBriefings = true;
+    const { key, handle } = await wentCold();
+    const first = "11111111-1111-4111-8111-111111111111";
+    const next = "33333333-3333-4333-8333-333333333333";
+    const back = async (message: string) => {
+      fake.emit(handle, { type: "rewound", message, conversation: true, files: [] });
+      await settled();
+    };
+    fake.send(handle, first, "First");
+    fake.turn(handle, "Done");
+    await settled();
+    await back(first);
+    fake.emit(handle, { type: "message", message: next, text: "BRIEFING\n\nNext", state: "sent", error: null, images: [] });
+    await settled();
+    expect(wholeOf(byKey(key)!)).toBeNull();
+    await back("later");
+    const own = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    own.integratedRewindUndo = async () => ({ id: handle, sessionId: byKey(key)!.id });
+    expect(await undoGoBack(key)).toBeNull();
+    await back(next);
     expect(wholeOf(byKey(key)!)).not.toBeNull();
   });
 

@@ -719,7 +719,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       link.briefing.message = null;
       if (given) briefingBack(key, given);
     } else if (pending && body.text?.includes(pending + "\n\n")) {
-      link.briefing.message = body.message;
+      link.briefing = { message: body.message };
       briefingFor(key);
     }
   }

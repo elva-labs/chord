@@ -133,8 +133,10 @@ briefings in its usual format. It can send a briefing without updating
 the core's record. On resuming a conversation with a pending briefing,
 the core looks for the complete briefing at the start of a message in
 that conversation's history. A match counts as receipt, even when the
-agent assigned the message a different id. Without readable history
-the briefing stays pending. A receipt already recorded by the core
+agent assigned the message a different id. When only the end of the
+history fits, the core assumes the missing beginning carried the
+briefing to avoid sending it twice. When it cannot read the history
+at all, the briefing stays pending. A receipt already recorded by the core
 takes precedence over a pending copy in the window.
 
 A move keeps its hold and queued messages separately from the desktop
