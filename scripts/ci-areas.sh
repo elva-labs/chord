@@ -117,8 +117,8 @@ classify() {
     src-tauri/*) rust=true ;;
     Cargo.toml | Cargo.lock | rust-toolchain | rust-toolchain.toml) rust=true ;;
     src/* | tests/* | static/*) frontend=true ;;
-    package.json | package-lock.json | dev-port.js | window-policy.js | svelte-warnings.js) frontend=true ;;
-    vite.config.* | svelte.config.* | tsconfig*.json | vitest*.ts | playwright.config.*) frontend=true ;;
+    package.json | package-lock.json | dev-port.js | window-policy.js | kit-config.js | svelte-warnings.js) frontend=true ;;
+    vite.config.* | tsconfig*.json | vitest*.ts | playwright.config.*) frontend=true ;;
     known-plugins.toml | docs/app-icon.png) ;;
     *) everything ;;
   esac
