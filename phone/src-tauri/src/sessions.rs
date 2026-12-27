@@ -56,6 +56,10 @@ pub struct MachineView {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub phone_start: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub phone_make_projects: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_jobs: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub phone_presentations: bool,
     pub device: String,
     /// Its name in the account, none when its label does not open.
@@ -625,6 +629,8 @@ pub fn list(standing: &Standing, rows: &[Row], links: &HashMap<String, Link>) ->
         }
         machines.push(MachineView {
             phone_start: false,
+            phone_make_projects: false,
+            project_jobs: None,
             phone_presentations: false,
             device: row.device.clone(),
             name: row.name.clone(),
