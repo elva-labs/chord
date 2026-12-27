@@ -275,7 +275,7 @@ export function movePart(token: string, move: Move): RowPart {
     case "moving":
       return sources[token]?.waiting ? { text: "Moves here when it is done", tone: null } : { text: "Moving here", tone: "live" };
     case "asking":
-      return { text: "Its move needs an answer", tone: "warm" };
+      return move.waitingForSetup ? { text: "Move waiting", tone: null } : { text: "Its move needs an answer", tone: "warm" };
     case "failed":
       return { text: "Could not move here", tone: "warm" };
     case "returning":

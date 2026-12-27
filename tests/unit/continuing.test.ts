@@ -125,13 +125,15 @@ describe("the questions before a move", () => {
     expect(single.way?.label).toBe("Move without it");
     const several = questionOf([at({ kind: "leftOut", files: [file, file], more: 3 })], one(), none, "sends")!;
     expect(several.text).toBe("5 files cannot move and stay on Juniper.");
+    expect(several.title).toBe("Move here without 5 files?");
+    expect(several.left).toEqual({ files: [file, file], more: 3 });
     expect(several.tip).toContain("media/harbour-flyover.mov");
     expect(questionOf([at({ kind: "leftOut", files: [file], more: 0 })], one(), new Set(["leftOut"]), "sends")).toBeNull();
   });
 
   it("offers another account or signing in where its account is missing", () => {
     const asked = questionOf([at({ kind: "noAccount", account: "Side projects" }, "refuse")], one(), none, "sends", () => "Personal")!;
-    expect(asked.text).toContain("Side projects, is not on this machine.");
+    expect(asked.text).toContain("The Side projects account is not on this machine.");
     expect(asked).toMatchObject({ other: "Personal", way: { kind: "account" }, missing: { harness: "claude-code", account: "Side projects" } });
   });
 

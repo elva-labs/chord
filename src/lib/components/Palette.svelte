@@ -191,9 +191,9 @@
         void run(items[cursor], isMac() ? e.metaKey : e.ctrlKey);
         break;
       case "Backspace":
-        // An empty field steps back through a new session's questions, one
+        // An empty field steps back through the questions, one
         // step to a press, however long the key is held.
-        if (palette.mode !== "new" || palette.query !== "") return;
+        if ((palette.mode !== "new" && palette.mode !== "move") || palette.query !== "") return;
         if (e.repeat) break;
         stepBack();
         break;
@@ -213,6 +213,7 @@
       ? "Go to a session or project"
       : palette.mode === "commands"
         ? "Run a command"
+        : palette.mode === "move" ? "Which machine"
         : palette.ready && palette.as
           ? AS_WHICH
           : palette.ready
@@ -244,6 +245,7 @@
       ? "Sessions and projects"
       : palette.mode === "commands"
         ? "Commands"
+        : palette.mode === "move" ? "Move to"
         : chat
           ? "New chat"
           : "New session",
@@ -300,6 +302,8 @@
     <div class="entry">
       {#if palette.mode === "commands"}
         <span class="prefix" data-testid="palette-prefix">&gt;</span>
+      {:else if palette.mode === "move"}
+        <span class="chip" data-testid="palette-chip">Move to</span>
       {:else if palette.mode === "goto"}
         <svg class="search" viewBox="0 0 16 16" aria-hidden="true" data-testid="palette-search">
           <circle cx="7" cy="7" r="4.5" />
@@ -404,6 +408,9 @@
               {:else if item.kind === "past"}
                 <span class="detail" data-testid="palette-detail">{item.project}</span>
                 <span class="end" data-testid="palette-end">{item.when}</span>
+              {:else if item.kind === "target"}
+                <span class="detail"></span>
+                <span class="end" data-testid="palette-end">{item.target.why ?? item.target.hint ?? ""}</span>
               {:else if item.kind === "choice"}
                 <span class="detail" data-testid="palette-detail">{item.detail}</span>
                 <span class="end" data-testid="palette-end"
@@ -454,6 +461,10 @@
           <span><kbd>↵</kbd> open</span>
         {/if}
         <span><kbd>&gt;</kbd> commands</span>
+        <span><kbd>esc</kbd> close</span>
+      {:else if palette.mode === "move"}
+        {#if items[cursor] && pickable(items[cursor])}<span><kbd>↵</kbd> move</span>{/if}
+        {#if palette.query === ""}<span><kbd>⌫</kbd> back</span>{/if}
         <span><kbd>esc</kbd> close</span>
       {:else if palette.mode === "new" && palette.ready}
         {#if palette.query.trim() === "" || (palette.as && items.length > 0)}
@@ -733,6 +744,14 @@
     font-size: 10.5px;
     color: var(--ink-3);
     white-space: nowrap;
+  }
+
+  .row[data-kind="target"] .end {
+    flex-shrink: 1;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: right;
   }
 
   kbd {

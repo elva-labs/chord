@@ -4,6 +4,7 @@
  * jumps; reads asked for while one runs wait for it.
  */
 import { core, type Setup } from "$lib/core";
+import { foundHarness } from "$lib/harness.svelte";
 
 export const setup = $state({
   /** The last answer, or null before the first one. */
@@ -22,6 +23,8 @@ export function checkSetup(fresh = false): Promise<void> {
   reading = core()
     .setupChecks(fresh)
     .then((found) => {
+      for (const check of found.checks)
+        if (check.agent && check.path !== null) foundHarness(check.id, check.path);
       setup.found = found;
       setup.error = null;
     })

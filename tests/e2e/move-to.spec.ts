@@ -49,6 +49,7 @@ const agent = <T>(page: Page, act: (agent: FakeIntegrated, given: T) => void, gi
 
 const row = (page: Page) => page.getByTestId("session-row").filter({ hasText: ASKED });
 const line = (page: Page) => page.getByTestId("move-line").filter({ visible: true });
+const dialog = (page: Page) => page.getByTestId("move-dialog");
 const says = (page: Page) => page.getByTestId("move-text").filter({ visible: true });
 const composer = (page: Page) => page.getByTestId("composer-input").filter({ visible: true });
 const went = (page: Page) => page.getByTestId("moved-here").filter({ visible: true });
@@ -313,11 +314,13 @@ test("a file that would stay here is asked about before anything stops", async (
     __takeIn: { [HOST]: { lines: [{ kind: "leftOut", files: [{ path: "media/harbour-flyover.mov", reason: "tooLarge", size: 5e7 }], more: 0, level: "warn", text: "It stays.", id: "left" }] } },
   });
   await moveToJuniper(page);
-  await expect(says(page)).toHaveText("harbour-flyover.mov is too large to move and stays here.");
+  await expect(dialog(page)).toContainText("media/harbour-flyover.mov");
+  await expect(dialog(page)).toContainText("too large");
+  await expect(line(page)).toHaveCount(0);
   await expect(composer(page)).toBeEditable();
   expect(await calls(page, "sessionHold")).toEqual([]);
   await shoot(page, "09-left");
-  await page.getByTestId("move-go").click();
+  await dialog(page).getByTestId("move-go").click();
   await expect(went(page)).toBeVisible();
 });
 
@@ -327,13 +330,14 @@ test("an account missing there is asked about before anything stops, and another
     __takeIn: { [HOST]: { lines: [{ kind: "noAccount", account: "Harbour", level: "refuse", text: "Not here.", id: "account" }] } },
   });
   await moveToJuniper(page);
-  await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on Juniper. With Default, you can still read the earlier messages there.");
-  await expect(page.getByTestId("move-go")).toHaveCount(0);
+  await expect(dialog(page)).toContainText("The Harbour account is not on Juniper.");
+  await expect(dialog(page)).toContainText("You can still read the earlier messages there.");
+  await expect(dialog(page).getByTestId("move-go")).toHaveCount(0);
   await expect(composer(page)).toBeEditable();
   expect(await calls(page, "sessionHold")).toEqual([]);
   await shoot(page, "10-account");
   await set(page, { __takeIn: {} });
-  await page.getByTestId("move-other").click();
+  await dialog(page).getByTestId("move-other").click();
   await expect(went(page)).toBeVisible();
   const asked = (await calls(page, "takeIn")).map(([, , request]) => request as { claim?: string; account?: string | null });
   expect(asked.find((request) => request.claim !== undefined)?.account).toBe("Default");
@@ -403,7 +407,7 @@ for (const look of ["modern", "terminal"]) {
     const warning = { __takeIn: { [HOST]: { signedOut: true, lines: [] } } };
     await set(page, warning);
     await moveToJuniper(page);
-    await expect(says(page)).toContainText("signed out");
+    await expect(dialog(page)).toContainText("signed out");
     await page.reload();
     await expect(says(page)).toContainText("signed out");
     await set(page, { ...warning, __takenIn: { state: "ended", outcome: {
@@ -411,9 +415,9 @@ for (const look of ["modern", "terminal"]) {
     } } });
     await expect(page.getByTestId("move-dismiss")).toBeVisible();
     await page.getByTestId("move-again").click();
-    await expect(page.getByTestId("move-go")).toHaveText("Move anyway");
+    await expect(dialog(page).getByTestId("move-go")).toHaveText("Move anyway");
     await shoot(page, `signed-out-${look}`);
-    await page.getByTestId("move-go").click();
+    await dialog(page).getByTestId("move-go").click();
     await expect(says(page)).toContainText("could not move to Juniper");
     await page.reload();
     await expect(page.getByTestId("move-dismiss")).toBeVisible();
@@ -439,24 +443,22 @@ for (const look of ["modern", "terminal"]) {
     await expect(item).toBeEnabled();
     await shoot(page, `missing-menu-${look}`);
     await item.click();
-    await expect(says(page)).toContainText("Its Claude account, Work, is not on Juniper. With Default,");
-    await expect(says(page)).toContainText(look === "modern"
-      ? "the first message starts a new conversation from its notes"
-      : "the whole conversation comes along");
+    await expect(dialog(page)).toContainText("The Work account is not on Juniper.");
+    await expect(dialog(page)).toContainText(look === "modern"
+      ? "Your first message there starts a new conversation from its notes"
+      : "The whole conversation comes along");
     await expect(part).toBeVisible();
-    await expect(page.getByTestId("move-other")).toBeVisible();
+    await expect(dialog(page).getByTestId("move-other")).toBeVisible();
     expect(await calls(page, "sessionHold")).toEqual([]);
     expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);
     await shoot(page, `missing-question-${look}`);
-    await other.click();
     await expect(line(page)).toHaveCount(0);
     await expect(part).toHaveText("Its move needs an answer");
-    await row(page).click();
     await set(page, {
       __takeIn: { [HOST]: { lines: [{ kind: "noProject", level: "refuse", id: "p", text: "" }] } },
       __takenIn: { state: "ended", outcome: { outcome: "failed", step: "files", reason: "No space left", left: null } },
     });
-    await page.getByTestId("move-other").click();
+    await dialog(page).getByTestId("move-other").click();
     await expect(says(page)).toContainText("24%");
     await other.click();
     const folder = await page.evaluate(() => {
@@ -477,7 +479,7 @@ for (const look of ["modern", "terminal"]) {
   });
 }
 
-test("a sleeping row opens its composer while the move needs an answer", async ({ page }) => {
+async function twoSessions(page: Page) {
   await installFakeCore(page, {
     open: [HARBOR], projectIdentities: { [HARBOR]: { identity: IDENTITY } },
     settings: { integrated: ["claude-code"] },
@@ -495,13 +497,16 @@ test("a sleeping row opens its composer while the move needs an answer", async (
     signedIn: true, login: "fixture", keys: "held", sync: { state: "running" }, lastSynced: Date.now(), machineName: "Birch",
   }));
   await expect(composer(page)).toBeEditable();
+}
+
+test("a sleeping row opens its composer while the move needs an answer", async ({ page }) => {
+  await twoSessions(page);
   await set(page, { __takeIn: { [HOST]: { lines: [{ kind: "noAccount", account: "Work", level: "refuse", id: "account", text: "" }] } } });
   const asleep = page.getByTestId("session-row").filter({ has: page.locator(".dot.dormant") });
   await asleep.click({ button: "right" });
   await page.getByTestId("session-menu-move-to").click();
   await page.getByTestId("session-menu-move-to-d-juniper").click();
-  await page.getByTestId("session-row").filter({ hasText: "Its move needs an answer" }).click();
-  await expect(says(page)).toContainText("Work");
+  await expect(dialog(page)).toContainText("Work");
   await expect(composer(page)).toBeEditable();
 });
 
@@ -535,4 +540,181 @@ test("Move to refuses a missing conversation before cloning or holding", async (
   await expect(composer(page)).toBeEditable();
   expect(await calls(page, "sessionHold")).toHaveLength(0);
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);
+});
+
+for (const look of ["modern", "terminal"]) {
+  test(`the palette sends the session on screen to an available machine in ${look}`, async ({ page }) => {
+    await setup(page, "over", false, look);
+    const missing = { kind: "noAccount", account: "Work", level: "refuse", id: "account", text: "" };
+    await set(page, { __takeIn: {
+      [HOST]: { lines: [missing], notesOn: false },
+      "chord://m-attic": { unlisted: true },
+    } });
+    await page.keyboard.press("ControlOrMeta+Shift+P");
+    const field = page.getByTestId("palette-field");
+    const rows = page.getByTestId("palette-row");
+    const palette = page.getByTestId("palette");
+    const hints = page.getByTestId("palette-hints");
+    await expect(field).toBeFocused();
+    const width = await palette.evaluate(node => node.clientWidth);
+    await field.fill("move");
+    await expect(hints).toBeVisible();
+    await expect(hints).toContainText("run");
+    expect(await palette.evaluate(node => node.clientWidth)).toBe(width);
+    await expect(rows.first()).toHaveText("Move this session to…");
+    await shoot(page, `command-${look}`);
+    await field.press("Enter");
+    await expect(field).toHaveAttribute("placeholder", "Which machine");
+    await expect(hints).toBeVisible();
+    await expect(hints).toHaveText(/↵ move.*⌫ back.*esc close/);
+    expect(await palette.evaluate(node => node.clientWidth)).toBe(width);
+    await expect(rows.first()).toContainText("Missing account: Work");
+    await expect(rows.nth(1)).toContainText("Clones harbor-map there first");
+    await expect(rows.nth(2)).toContainText("Asleep since");
+    await expect(rows.nth(2)).toHaveAttribute("aria-disabled", "true");
+    await shoot(page, `palette-${look}`);
+    await field.fill("Willow");
+    await expect(hints).toHaveText("esc close");
+    await field.press("Enter");
+    await expect(field).toBeFocused();
+    await field.fill("");
+    await field.press("Backspace");
+    await expect(field).toHaveValue("move");
+    await field.press("Enter");
+    await rows.first().click();
+    await expect(dialog(page)).toContainText("Move to Juniper with the Default account?");
+    await expect(dialog(page)).toContainText(ASKED);
+    await shoot(page, `account-${look}`);
+    await expect(dialog(page).getByTestId("move-cancel")).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveCount(0);
+    expect(await calls(page, "sessionHold")).toEqual([]);
+  });
+}
+
+test("late questions wait for the palette and each other over a different session", async ({ page }) => {
+  await twoSessions(page);
+  const rows = page.getByTestId("session-row");
+  const asleep = rows.filter({ has: page.locator(".dot.dormant") });
+  await expect(asleep).toHaveCount(1);
+  // Hold each move's answer from the destination, leaving menu checks alone.
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __CHORD_CORE__: { sessionTakeIn(host: string, request: object): Promise<unknown> };
+      release: (() => void)[];
+    };
+    w.release = [];
+    const read = w.__CHORD_CORE__.sessionTakeIn;
+    w.__CHORD_CORE__.sessionTakeIn = async (host, request) => {
+      if ("account" in request) await new Promise<void>(resolve => w.release.push(resolve));
+      return read(host, request);
+    };
+  });
+  const pending = () => page.evaluate(() => (window as unknown as { release: unknown[] }).release.length);
+  const release = (account: string) => page.evaluate(account => {
+    const w = window as unknown as { release: (() => void)[]; __takeIn: object };
+    w.__takeIn = { "chord://m-juniper": { lines: [{ kind: "noAccount", account, level: "refuse", id: "account", text: "" }] } };
+    w.release.shift()!();
+  }, account);
+  await asleep.click({ button: "right" });
+  await page.getByTestId("session-menu-move-to").click();
+  await page.getByTestId("session-menu-move-to-d-juniper").click();
+  await expect.poll(pending).toBe(1);
+  await rows.filter({ hasNot: page.getByTestId("session-move") }).click({ button: "right" });
+  await page.getByTestId("session-menu-move-to").click();
+  await page.getByTestId("session-menu-move-to-d-juniper").click();
+  await expect.poll(pending).toBe(2);
+  await page.getByTestId("project-new-session").click();
+  await startNew(page);
+  await expect(rows).toHaveCount(3);
+  await composer(page).fill("An unsent draft");
+  await page.keyboard.press("ControlOrMeta+Shift+P");
+  await expect(page.getByTestId("palette-field")).toBeFocused();
+  await release("Work");
+  await expect(rows.filter({ hasText: "Its move needs an answer" })).toHaveCount(1);
+  await expect(dialog(page)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toBeFocused();
+  await expect(dialog(page)).toContainText("The Work account");
+  await expect(composer(page)).toHaveValue("An unsent draft");
+  await release("Personal");
+  await expect(rows.filter({ hasText: "Its move needs an answer" })).toHaveCount(2);
+  await page.mouse.click(15, 15);
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toContainText("The Work account");
+  await page.keyboard.press("Tab");
+  await expect(dialog(page).getByTestId("move-cancel")).toBeFocused();
+  await expect(dialog(page).getByTestId("move-cancel")).toBeEnabled();
+  // Deliver the second click as soon as the replacement takes focus.
+  await page.evaluate(() => {
+    document.addEventListener("focusin", function clickAgain(event) {
+      const node = event.target as HTMLElement;
+      if (node.dataset.testid !== "move-dialog") return;
+      document.removeEventListener("focusin", clickAgain);
+      node.querySelector<HTMLButtonElement>('[data-testid="move-other"]')!.click();
+    });
+  });
+  await page.keyboard.down("Escape");
+  await expect(dialog(page)).toContainText("The Personal account");
+  await expect(dialog(page)).toBeFocused();
+  await expect(dialog(page).getByTestId("move-other")).toBeEnabled();
+  await page.keyboard.down("Escape");
+  await page.keyboard.up("Escape");
+  await expect(dialog(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(composer(page)).toBeFocused();
+  await expect(composer(page)).toHaveValue("An unsent draft");
+});
+
+for (const look of ["modern", "terminal"]) {
+  test(`a late machine refusal keeps the palette selection in place in ${look}`, async ({ page }) => {
+    await setup(page, "over", false, look);
+    await set(page, { __checksWait: true, __takeIn: {
+      [HOST]: { state: "older" },
+      "chord://m-attic": { lines: [{ kind: "noAccount", account: "Work", level: "refuse", id: "account", text: "" }], notesOn: false },
+    } });
+    await page.keyboard.press("ControlOrMeta+Shift+P");
+    const field = page.getByTestId("palette-field");
+    const rows = page.getByTestId("palette-row");
+    await field.fill("move");
+    await expect(rows).toHaveCount(1);
+    await shoot(page, `late-command-${look}`);
+    await field.press("Enter");
+    await expect(rows.first()).toHaveAttribute("aria-selected", "true");
+    await set(page, { __checksWait: false });
+    await expect(rows.first()).toHaveAttribute("aria-disabled", "true");
+    await field.press("Enter");
+    await expect(field).toBeFocused();
+    await field.press("ArrowDown");
+    await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+    await expect(rows.nth(1)).toContainText("Missing account: Work");
+    await shoot(page, `late-palette-${look}`);
+    await field.press("Enter");
+    await expect(dialog(page)).toBeFocused();
+    await expect(dialog(page)).toContainText("Move to Attic with the Default account?");
+    await shoot(page, `dialog-${look}`);
+    await expect(dialog(page).getByTestId("move-cancel")).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveCount(0);
+  });
+}
+
+test("a long reason wraps inside a disabled machine row", async ({ page }) => {
+  await setup(page);
+  const release = "preview-" + "a".repeat(120);
+  await set(page, { __takeIn: { [HOST]: { lines: [
+    { kind: "version", level: "refuse", id: "version", here: release, from: "2.0", text: "" },
+  ] } } });
+  await page.keyboard.press("ControlOrMeta+Shift+P");
+  const field = page.getByTestId("palette-field");
+  await field.fill("move");
+  await field.press("Enter");
+  const row = page.getByTestId("palette-row").filter({ hasText: "Juniper" });
+  await expect(row).toHaveAttribute("aria-disabled", "true");
+  const reason = row.getByTestId("palette-end");
+  await expect(reason).toContainText(release);
+  await expect(reason).toBeInViewport({ ratio: 1 });
+  expect(await reason.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  expect(await row.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
 });

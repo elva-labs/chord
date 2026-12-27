@@ -141,7 +141,8 @@ const setOverview = (page: Page) =>
 
 async function setup(
   page: Page,
-  { state = "online", one = tide, held = heldSession, fake = {}, missing = false, notesOn = true }: {
+  { look = "modern", state = "online", one = tide, held = heldSession, fake = {}, missing = false, notesOn = true }: {
+    look?: string;
     missing?: boolean;
     notesOn?: boolean;
     state?: Standing;
@@ -155,7 +156,7 @@ async function setup(
     keepIntegrated: true,
     keepWorkspace: true,
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
-    settings: { integrated: ["claude-code"], notesOn },
+    settings: { integrated: ["claude-code"], notesOn, look },
   });
   await page.addInitScript(({ relay, held, fake }) => {
     localStorage.setItem("fake.relay", JSON.stringify(relay));
@@ -175,6 +176,7 @@ async function setup(
 
 const rowOf = (page: Page) => page.getByTestId("elsewhere-row").filter({ hasText: tide.title });
 const line = (page: Page) => page.getByTestId("move-line").filter({ visible: true });
+const dialog = (page: Page) => page.getByTestId("move-dialog");
 const says = (page: Page) => page.getByTestId("move-text").filter({ visible: true });
 const composer = (page: Page) => page.getByTestId("composer-input").filter({ visible: true });
 
@@ -439,42 +441,57 @@ test("a file left behind is asked about, and Move without goes on", async ({ pag
   await setup(page, { fake: { __continueChecks: { [tide.token]: checks([leftOut]) } } });
   await openLive(page);
   await moveFromTag(page);
-  await expect(line(page)).toHaveAttribute("data-phase", "asking");
-  await expect(says(page)).toContainText("tides.sqlite");
-  await expect(page.getByTestId("move-go")).toHaveText("Move without it");
+  await expect(line(page)).toHaveCount(0);
+  await expect(dialog(page)).toContainText("tides.sqlite");
+  await expect(dialog(page).getByTestId("move-go")).toHaveText("Move without it");
   await shoot(page, "09-left");
-  await page.getByTestId("move-cancel").click();
+  await dialog(page).getByTestId("move-cancel").click();
   await expect(line(page)).toHaveCount(0);
 
   await moveFromTag(page);
-  await page.getByTestId("move-go").click();
+  await dialog(page).getByTestId("move-go").click();
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
   const [, choice] = (await named(page, "continue"))[0] as [string, { warnings: string[] }];
   expect(choice.warnings).toContain("left");
 });
 
-test("an account missing here offers to sign in or to use another", async ({ page }) => {
-  const line10 = { kind: "noAccount", id: "account", level: "refuse", account: "Harbour", text: "The account Harbour is not on this machine." };
-  await setup(page, { fake: { __goingOn: { context: 99_999 }, __continueChecks: { [tide.token]: checks([line10]) } } });
-  await openLive(page);
-  await moveFromTag(page);
-  await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on this machine. With Default, the whole conversation comes along.");
-  await expect(page.getByTestId("move-go")).toHaveText("Sign in…");
-  await shoot(page, "10-account");
-  await page.getByTestId("move-go").click();
-  await expect(page.getByTestId("settings-tab-harnesses")).toHaveAttribute("aria-current", "page");
-  await expect(page.getByTestId("account-add-open")).toBeInViewport();
-  await page.keyboard.press("Escape");
-  await set(page, {
-    __continueChecks: { [tide.token]: checks() },
-    __continueOutcome: { [tide.token]: { ...continued, switchFromNotes: false } },
+for (const look of ["modern", "terminal"]) {
+  test(`a missing account offers sign-in and a named alternative in ${look}`, async ({ page }) => {
+    const text = "The Claude Code account Work is not on this machine. Add it, or pick another.";
+    const missing = { kind: "noAccount", id: "account", level: "refuse", account: "Work", text };
+    await setup(page, { look, fake: { __goingOn: { context: 99_999 }, __continueChecks: { [tide.token]: checks([missing]) } } });
+    await openLive(page);
+    await moveFromTag(page);
+    await expect(dialog(page)).toContainText(text);
+    await expect(dialog(page)).not.toContainText("The Work account is not on this machine.");
+    await expect(dialog(page)).toContainText("With Default, the whole conversation comes along.");
+    await expect(dialog(page).getByTestId("move-go")).toHaveText("Sign in…");
+    await expect(dialog(page)).toContainText("Move here with the Default account?");
+    await expect(dialog(page).getByTestId("move-other")).toHaveClass(/primary/);
+    await expect(dialog(page).getByTestId("move-go")).toHaveClass(/quiet/);
+    await expect(dialog(page).getByTestId("move-other")).toBeEnabled();
+    await shoot(page, `two-way-${look}`);
+    await dialog(page).getByTestId("move-go").click();
+    await expect(page.getByTestId("settings-tab-harnesses")).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("account-add-open")).toBeInViewport();
+    await expect(dialog(page)).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(says(page)).toHaveText("Moves here once the Work account is added.");
+    await expect(rowOf(page)).toContainText("Move waiting");
+    await expect(dialog(page)).toHaveCount(0);
+    await shoot(page, `waiting-${look}`);
+    await line(page).getByTestId("move-reopen").click();
+    await set(page, {
+      __continueChecks: { [tide.token]: checks() },
+      __continueOutcome: { [tide.token]: { ...continued, switchFromNotes: false } },
+    });
+    await dialog(page).getByTestId("move-other").click();
+    await expect(page.getByTestId("moved-here").filter({ visible: true })).toContainText("Whole conversation resumed");
+    await expect(said(page)).toBeVisible();
+    const [, choice] = (await named(page, "continue"))[0] as [string, { account: string }];
+    expect(choice.account).not.toBe("Work");
   });
-  await page.getByTestId("move-other").click();
-  await expect(page.getByTestId("moved-here").filter({ visible: true })).toContainText("Whole conversation resumed");
-  await expect(said(page)).toBeVisible();
-  const [, choice] = (await named(page, "continue"))[0] as [string, { account: string }];
-  expect(choice.account).not.toBe("Harbour");
-});
+}
 
 test("a move that fails says where the session is, and it can be tried again", async ({ page }) => {
   await setup(page, {
@@ -622,11 +639,12 @@ test("Move here asks before cloning and sends the notes with the first message o
   });
   await openLive(page);
   await moveFromTag(page);
-  await expect(says(page)).toContainText("Work, is not on this machine. With Default, the first message starts a new conversation from its notes");
+  await expect(dialog(page)).toContainText("The Work account is not on this machine.");
+  await expect(dialog(page)).toContainText("With Default, your first message here starts a new conversation from its notes");
   expect(await named(page, "sessionHold")).toHaveLength(0);
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);
-  await expect(page.getByTestId("move-other")).toHaveText("Use Default");
-  await page.getByTestId("move-other").click();
+  await expect(dialog(page).getByTestId("move-other")).toHaveText("Move with Default");
+  await dialog(page).getByTestId("move-other").click();
   await expect(says(page)).toContainText("Cloning chord");
   await page.evaluate(() => {
     const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
@@ -644,8 +662,9 @@ test("Move here asks before cloning and sends the notes with the first message o
 
 test("Move here reports a completed clone when placement fails", async ({ page }) => {
   const project = "/home/user/chord";
+  const files = Array.from({ length: 60 }, (_, i) => ({ ...leftOut.files[0], path: `data/tides-${i}.sqlite` }));
   await setup(page, { missing: true, fake: {
-    __continueChecks: { [tide.token]: { ...checks(), project } },
+    __continueChecks: { [tide.token]: { ...checks([{ ...leftOut, files }]), project } },
     __continueOutcome: { [tide.token]: { outcome: "failed", step: "files", reason: "Disk full", left: null } },
   } });
   await openLive(page);
@@ -655,6 +674,15 @@ test("Move here reports a completed clone when placement fails", async ({ page }
     const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
     (window as unknown as { __clone(job: unknown): void }).__clone({ ...job, state: "complete" });
   });
+  await expect(dialog(page)).toContainText("Move here without 60 files?");
+  await expect(dialog(page).getByRole("listitem").last()).not.toBeInViewport();
+  await expect(dialog(page).getByTestId("move-go")).toBeInViewport();
+  await page.keyboard.press("Tab");
+  await expect(dialog(page).getByRole("region")).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(dialog(page).getByText("The project was cloned to " + project + ".")).toBeInViewport();
+  await expect(dialog(page).getByRole("listitem").last()).toBeInViewport();
+  await dialog(page).getByTestId("move-go").click();
   await expect(says(page)).toContainText("Disk full");
   await expect(says(page)).toContainText("cloned to " + project);
 });
@@ -685,3 +713,59 @@ for (const look of ["modern", "terminal"]) {
     await shoot(page, "notes-" + look);
   });
 }
+
+test("Move here in the palette asks about the remote session on screen", async ({ page }) => {
+  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([leftOut]) } } });
+  await openLive(page);
+  await page.keyboard.press("ControlOrMeta+Shift+P");
+  await page.getByTestId("palette-field").fill("move");
+  await page.getByTestId("palette-row").filter({ hasText: "Move here" }).click();
+  await expect(dialog(page)).toContainText(tide.title);
+  await expect(dialog(page)).toContainText("Move here without 1 file?");
+  await expect(dialog(page).getByTestId("move-cancel")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+});
+
+test("Install yields to setup and an unresolved move can still be cancelled", async ({ page }) => {
+  const absent = { kind: "noHarness", id: "agent", level: "refuse", harness: "antigravity", text: "Antigravity CLI is not installed here. Install it to continue." };
+  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([absent]) } } });
+  await openLive(page);
+  await moveFromTag(page);
+  await expect(dialog(page)).toContainText("Install Antigravity CLI to move here?");
+  await expect(dialog(page)).toContainText("Antigravity CLI is not installed on this machine.");
+  await expect(dialog(page)).not.toContainText(absent.text);
+  await dialog(page).getByRole("button", { name: "Install Antigravity CLI…" }).click();
+  await expect(page.getByTestId("settings-setup")).toBeVisible();
+  await expect(dialog(page)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(says(page)).toHaveText("Moves here once Antigravity CLI is installed.");
+  await expect(dialog(page)).toHaveCount(0);
+  await line(page).getByTestId("move-cancel").click();
+  await expect(line(page)).toHaveCount(0);
+  await set(page, { __continueChecks: { [tide.token]: checks([{ ...absent, harness: null }]) } });
+  await moveFromTag(page);
+  await expect(dialog(page).getByRole("button")).toHaveText(["Cancel"]);
+  await expect(dialog(page).getByTestId("move-cancel")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+});
+
+test("a refusal explains the remedy from the core", async ({ page }) => {
+  const text = "Update the agent to 1.4.0 or later to continue this conversation.";
+  const refusal = { kind: "notReadyHere", harness: "claude-code", level: "refuse", id: "version", text };
+  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([refusal]) } } });
+  await openLive(page);
+  await moveFromTag(page);
+  await expect(dialog(page)).toContainText(text);
+  await expect(dialog(page).getByRole("button")).toHaveText(["Cancel"]);
+});
+
+test("an excluded file stays on the source machine", async ({ page }) => {
+  const files = [{ path: ".env.local", reason: "neverCarry" }];
+  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([{ ...leftOut, files }]) } } });
+  await openLive(page);
+  await moveFromTag(page);
+  await expect(dialog(page)).toContainText("This stays on Juniper");
+  await expect(dialog(page)).toContainText("never leaves its machine");
+});

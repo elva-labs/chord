@@ -5,7 +5,7 @@
   /**
    * The one line above the composer that says how a session's move stands,
    * here or from here to another machine: on its way, waiting for its
-   * turn, asking, stopped, or put back. `still` is what it says of a
+   * turn, stopped, or put back. `still` is what it says of a
    * session that cannot be opened on its machine now.
    */
   import { tick } from "svelte";
@@ -13,7 +13,6 @@
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { chordAccount } from "$lib/chordAccount.svelte";
   import {
-    answerMove,
     cancelMove,
     continuing,
     dismissMove,
@@ -21,13 +20,14 @@
     moveHere,
     moveNow,
     startReturning,
+    waitForSetup,
   } from "$lib/continuing.svelte";
   import { machineName } from "$lib/elsewhere.svelte";
+  import { harnessLabel } from "$lib/harness.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { bothDetail } from "$lib/movedAway.svelte";
-  import { cannotAskWords, partWords, unansweredWords, type Question, type Still } from "$lib/moveWords";
+  import { cannotAskWords, partWords, unansweredWords, type Still } from "$lib/moveWords";
   import { apart } from "$lib/relay.svelte";
-  import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
   import { moveTo, thereOf } from "$lib/sending.svelte";
   import { sources } from "$lib/sourceHold.svelte";
   import { midTurn, sessions } from "$lib/sessions.svelte";
@@ -77,16 +77,6 @@
     if (!anyway) confirming = false;
   });
 
-  function go(question: Question) {
-    switch (question.way?.kind) {
-      case "accept":
-        return answerMove(token, "go");
-      case "install":
-        return openSetup();
-      case "account":
-        return openAgentAccounts();
-    }
-  }
 </script>
 
 {#snippet info(tip: string | null)}
@@ -116,7 +106,20 @@
       cancelPreparation(token);
     }}>{line.cancel ? "Cancel" : "Dismiss"}</button></div>
   </div>
-{:else if move !== null || still !== null}
+{:else if move?.phase === "asking" && move.waitingForSetup && move.question.missing}
+  {const missing = $derived(move.question.missing)}
+  <div class="line" data-testid="move-line" data-phase="waiting">
+    <div class="say" role="status">
+      <span data-testid="move-text">{missing.account === null
+        ? `Moves here once ${harnessLabel(missing.harness)} is installed.`
+        : `Moves here once the ${missing.account} account is added.`}</span>
+    </div>
+    <div class="acts">
+      <button onclick={cancel} data-testid="move-cancel">Cancel</button>
+      <button onclick={() => waitForSetup(token, false)} data-testid="move-reopen">Show question</button>
+    </div>
+  </div>
+{:else if move?.phase !== "asking" && (move !== null || still !== null)}
   <div class="line" data-testid="move-line" data-phase={waiting ? "waiting" : (move?.phase ?? "still")}>
     {#if move === null && still !== null}
       <div class="say" role="status"><span data-testid="move-text">{still.text}</span>{@render info(still.tip)}</div>
@@ -145,19 +148,6 @@
       </div>
       <div class="acts">
         <button onclick={cancel} disabled={move.cancelling || move.late} data-testid="move-cancel">Cancel</button>
-      </div>
-    {:else if move?.phase === "asking"}
-      {const question = $derived(move.question)}
-      <div class="say" role="alert"><span data-testid="move-text">{question.text}</span>{@render info(question.tip)}</div>
-      <div class="acts">
-        <button onclick={cancel} data-testid="move-cancel">Cancel</button>
-        {#if question.other !== null}
-          {const other = $derived(question.other)}
-          <button onclick={() => answerMove(token, { account: other })} data-testid="move-other">Use {other}</button>
-        {/if}
-        {#if question.way !== null}
-          <button class="pri" onclick={() => go(question)} data-testid="move-go">{question.way.label}</button>
-        {/if}
       </div>
     {:else if move?.phase === "failed"}
       <div class="say" role="alert"><span data-testid="move-text">{move.text}</span>{@render info(move.tip)}</div>
