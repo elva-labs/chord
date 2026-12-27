@@ -666,7 +666,7 @@ impl Two {
         let a_repo = dunce::canonicalize(&self.a_repo).unwrap();
 
         let stream = super::super::streams::random_id();
-        let parts =
+        let (parts, _) =
             super::super::conversations::transfer(&self.a, taken, &|| true, stream, 0).unwrap();
         let head = crate::account_crypto::envelope::transcript_head(&stream, parts.clone());
         let hex: String = head.iter().map(|b| format!("{b:02x}")).collect();
@@ -694,6 +694,7 @@ impl Two {
             asks: self.asks.lock().unwrap().clone(),
             details: Some(crate::account_sync::moving::Details {
                 notes: None,
+                earlier: None,
                 identity: identity(),
                 worktree: None,
                 harness: harness.into(),
@@ -2738,6 +2739,8 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
             cancel: false,
             renew: false,
             check: false,
+            reports_failure: true,
+            takes_notes: Some(true),
             takes_messages: true,
         };
         let answer = source.hold(&req, &row, |save| {
@@ -2891,6 +2894,8 @@ impl Two {
             cancel: false,
             renew: false,
             check: false,
+            reports_failure: true,
+            takes_notes: Some(true),
             takes_messages: true,
         }
     }
@@ -4240,10 +4245,169 @@ fn a_move_places_the_stored_conversation_before_unwritten_runs() {
     let here = crate::notes::Notes::open(&two.here.inner().home).unwrap();
     let list = notes.listed(TOKEN).unwrap();
     assert_eq!(here.listed(TOKEN).unwrap(), list);
-    here.take_in(TOKEN, &list).unwrap();
+    here.take_in(TOKEN, &notes.snapshot(TOKEN).unwrap())
+        .unwrap();
     assert_eq!(here.listed(TOKEN).unwrap(), list);
     assert_eq!(two.undo().unwrap(), GONE_BACK);
     assert_eq!(two.home_now(), two.a.this_device().unwrap());
+}
+
+#[test]
+fn a_command_with_a_pending_briefing_moves_its_parent_and_reports_the_command() {
+    for window in [true, false] {
+        let two = Two::new("waiting-command");
+        two.local_conversation();
+        let source = two.source();
+        let mut row = two.moving_row();
+        row.conversation = Some("command".into());
+        if window {
+            row.briefing_from = Some("c0ffee".into());
+        } else {
+            crate::briefings::keep(
+                &source.inner().home,
+                TOKEN,
+                "command",
+                &crate::briefings::Briefing {
+                    from: "c0ffee".into(),
+                    context: Some(120000),
+                    briefing: "Held".into(),
+                    spoken: true,
+                    lost: false,
+                    alone: false,
+                    message: None,
+                },
+            );
+        }
+        let req = two.request(two.engine().this_device().unwrap());
+        source
+            .hold(&req, &row, |save| {
+                save(vec![], &[])?;
+                Ok(true)
+            })
+            .unwrap();
+        assert!(matches!(
+            offered(&source, &req, &row).unwrap(),
+            Status::Held
+        ));
+        let ContinueOutcome::Continued(got) = two.take_here(Some(&req.claim)) else {
+            panic!("not placed")
+        };
+        let details = got.transfer.unwrap().details.unwrap();
+        assert_eq!(details.conversation.data()["id"], "c0ffee");
+        assert_eq!(
+            got.earlier,
+            Some(crate::account_sync::moving::Earlier::Command)
+        );
+        assert_eq!(got.switch_from_notes, Some(true));
+    }
+}
+
+#[test]
+fn a_quarantined_parent_cannot_supply_a_move() {
+    let two = Two::new("quarantine");
+    let source = two.source();
+    let inner = source.inner();
+    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
+    store.hand_over(Default::default()).unwrap();
+    store
+        .update(
+            &crate::session_store::Change::Quarantine {
+                id: "parent".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let mut row = two.moving_row();
+    row.briefing_from = Some("parent".into());
+    assert!(matches!(
+        source
+            .hold(&two.request(id(9)), &row, |_| panic!("stopped"))
+            .unwrap(),
+        Status::Failed { .. }
+    ));
+}
+
+#[test]
+fn ordinary_moves_carry_all_notes_outside_the_offer_and_tolerate_notes_failures() {
+    for case in [
+        "large",
+        "older",
+        "off",
+        "source-off",
+        "read",
+        "write",
+        "send",
+    ] {
+        let two = Two::new(case);
+        two.local_conversation();
+        let source = two.source();
+        let home = &source.inner().home;
+        let here = &two.here.inner().home;
+        let mut req = two.request(two.engine().this_device().unwrap());
+        let body = if case == "send" {
+            (0..160)
+                .map(|_| uuid::Uuid::new_v4().to_string())
+                .collect::<String>()
+        } else {
+            "界".repeat(6000)
+        };
+        if case == "read" {
+            fs::create_dir_all(crate::notes::folder(home).join(crate::notes::FILE)).unwrap();
+        } else {
+            let notes = crate::notes::Notes::open(home).unwrap();
+            for at in 0..35 {
+                notes
+                    .add(
+                        TOKEN,
+                        &crate::notes::NewNote {
+                            title: "Map",
+                            summary: "Labels",
+                            body: &body,
+                            replaces: None,
+                        },
+                        at,
+                    )
+                    .unwrap();
+            }
+        }
+        match case {
+            "older" => req.takes_notes = None,
+            "off" => req.takes_notes = Some(false),
+            "source-off" => {
+                source
+                    .inner()
+                    .settings
+                    .set(&json!({"notesOn":false}))
+                    .unwrap();
+            }
+            "write" => {
+                fs::create_dir_all(crate::notes::folder(here).join(crate::notes::FILE)).unwrap()
+            }
+            "send" => {
+                two.server.state().storage_limit = 2048;
+            }
+            _ => {}
+        }
+        two.held(&source, &req, vec![]);
+        let ContinueOutcome::Continued(got) = two.take_here(Some(&req.claim)) else {
+            panic!("{case}")
+        };
+        let details = got.transfer.unwrap().details.unwrap();
+        assert!(serde_json::to_vec(&details).unwrap().len() < 4096);
+        assert_eq!(
+            got.notes_missing,
+            matches!(case, "read" | "write" | "send"),
+            "{case}"
+        );
+        if case == "large" {
+            let all = crate::notes::Notes::open(here).unwrap().all(TOKEN).unwrap();
+            assert_eq!(all.len(), 35);
+            assert_eq!(all[34].body, body);
+        } else if matches!(case, "older" | "off" | "source-off") {
+            assert!(details.notes.is_none());
+            assert!(crate::notes::Notes::existing(here).unwrap().is_none());
+        }
+    }
 }
 
 #[test]
@@ -4260,7 +4424,7 @@ fn a_missing_conversation_refuses_the_check_and_hold_before_stopping() {
         else {
             panic!("expected refusal")
         };
-        assert!(reason.contains("no stored conversation"));
+        assert!(reason.contains("No stored conversation"));
     }
     assert!(two.a.pending_delete_streams().unwrap().is_empty());
 }
@@ -4293,6 +4457,16 @@ fn an_upload_that_fails_says_so_and_releases_the_session() {
         assert_eq!(two.a.pending_delete_streams().unwrap().len(), 2);
     }
     assert!(crate::held_moves::check(there, TOKEN).is_ok());
+    let legacy = Request {
+        reports_failure: false,
+        ..req
+    };
+    assert_eq!(
+        source
+            .hold(&legacy, &row, |_| panic!("held twice"))
+            .unwrap_err(),
+        "nothing here"
+    );
     assert_eq!(queued_in(there), ["next"]);
 }
 

@@ -522,22 +522,42 @@ fn a_page_path_keeps_to_the_folder() {
 }
 
 #[test]
-fn a_returning_briefing_can_replace_a_full_list_without_duplicating_it() {
+fn moving_again_merges_both_histories_and_remaps_replacements() {
     let home = Scratch::new("returning-briefing");
     let store = Notes::open(home.path()).unwrap();
+    let send = |a, b| store.take_in(b, &store.snapshot(a).unwrap()).unwrap();
+    store.set_brief("a", "old", 1).unwrap();
+    store.change_items("a", &["owed"], &[], 1).unwrap();
+    store.add("a", &note("First", "Original"), 1).unwrap();
+    send("a", "b");
+    let old = store.snapshot("a").unwrap();
+    let from = store.all("b").unwrap()[0].id;
     store
-        .change_items("here", &["Earlier"; ITEMS_MOST], &[], 1)
+        .add(
+            "b",
+            &NewNote {
+                replaces: Some(from),
+                ..note("Next", "Replacement")
+            },
+            3,
+        )
         .unwrap();
-    store
-        .change_items("there", &["Next"; ITEMS_MOST], &[], 2)
-        .unwrap();
-    store.add("there", &note("Title", "Summary"), 3).unwrap();
-    let list = store.listed("there").unwrap();
-    store.take_in("here", &list).unwrap();
-    let first = store.listed("here").unwrap();
-    assert_eq!(first.items.len(), ITEMS_MOST);
-    assert!(first.items.iter().all(|item| item.text == "Next"));
-    assert_eq!(first.notes.len(), 1);
-    store.take_in("here", &list).unwrap();
-    assert_eq!(store.listed("here").unwrap(), first);
+    store.set_brief("b", "new", 50).unwrap();
+    let id = store.open_items("b").unwrap()[0].id;
+    store.change_items("b", &["on B"], &[id], 3).unwrap();
+    store.change_items("a", &["on A"], &[], 4).unwrap();
+    store.take_in("b", &old).unwrap();
+    send("b", "a");
+    send("a", "b");
+    send("b", "a");
+    for owner in ["a", "b"] {
+        let got = store.snapshot(owner).unwrap();
+        assert_eq!(got.brief.unwrap().text, "new");
+        assert_eq!(got.notes.len(), 2);
+        assert_eq!(got.notes[0].replaces, Some(got.notes[1].id));
+        assert_eq!(got.notes[1].replaced_by, Some(got.notes[0].id));
+        assert_eq!(got.items.len(), 3);
+        assert_eq!(got.items[0].closed, Some(3));
+        assert_eq!(store.open_items(owner).unwrap().len(), 2);
+    }
 }

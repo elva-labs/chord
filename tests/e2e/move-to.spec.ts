@@ -518,20 +518,20 @@ test("a failed upload says why on the line and leaves the session here", async (
   await setup(page);
   await set(page, { __uploadFailure: "The account is full." });
   await moveToJuniper(page);
-  await expect(says(page)).toContainText("The account is full.");
+  await expect(says(page)).toHaveText("It could not move to Juniper, so it is still here. The account is full.");
   await expect(composer(page)).toBeEditable();
   expect((await calls(page, "sessionHold")).filter(([, , request]) => !(request as { cancel?: boolean }).cancel)).toHaveLength(2);
 });
 
 test("Move to refuses a missing conversation before cloning or holding", async ({ page }) => {
   await setup(page, "over", false);
-  const reason = "This machine has no stored conversation for this session.";
+  const reason = "No stored conversation was found for this session.";
   await set(page, {
     __missingConversation: reason,
     __takeIn: { [HOST]: { lines: [{ kind: "noProject", level: "refuse", id: "p", text: "" }] } },
   });
   await moveToJuniper(page);
-  await expect(says(page)).toHaveText(reason);
+  await expect(says(page)).toHaveText(`It could not move to Juniper, so it is still here. ${reason}`);
   await expect(composer(page)).toBeEditable();
   expect(await calls(page, "sessionHold")).toHaveLength(0);
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);

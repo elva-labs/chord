@@ -62,12 +62,27 @@ pub struct Carrying {
     pub offer: Option<Transfer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MoveNotes {
+    Stream { id: String, head: String },
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Earlier {
+    Command,
+    Missing,
+    Briefing,
+}
+
 /// Placement metadata lives only inside the outstanding offer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Details {
-    /// The inputs to a pending briefing, rebuilt against the placed transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notes: Option<crate::notes::Listed>,
+    pub earlier: Option<Earlier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<MoveNotes>,
     pub identity: crate::project::ProjectIdentity,
     pub harness: String,
     pub account: Option<String>,

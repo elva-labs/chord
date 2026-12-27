@@ -27,6 +27,10 @@ pub struct Request {
     pub renew: bool,
     #[serde(default)]
     pub check: bool,
+    #[serde(default)]
+    pub reports_failure: bool,
+    /// Absent for destinations which compare an older offer shape.
+    pub takes_notes: Option<bool>,
     /// The destination takes in the messages of other devices as such. An
     /// earlier Chord does not say so.
     #[serde(default)]
@@ -264,11 +268,18 @@ impl AccountHere {
         let _guard = held(&lock);
         let engine = inner.engine_now()?;
         let source = engine.this_device().map_err(|e| e.to_string())?;
+        let fail = |reason| {
+            if req.reports_failure {
+                Ok(Status::Failed { reason })
+            } else {
+                Err(reason)
+            }
+        };
         if req.check {
-            return Ok(match conversations::check(inner, &SessionRow::from(row)) {
-                Ok(()) => Status::Ready,
-                Err(reason) => Status::Failed { reason },
-            });
+            return match conversations::check(inner, &SessionRow::from(row)) {
+                Ok(()) => Ok(Status::Ready),
+                Err(reason) => fail(reason),
+            };
         }
         if let Some(mark) = held_moves::read(&inner.home, &req.token)? {
             if mark.claim != req.claim || mark.target != req.target {
@@ -287,7 +298,7 @@ impl AccountHere {
                     // Released now where the account answers, and else
                     // once it does.
                     let _ = inner.resolve(&mark, true);
-                    return Ok(Status::Failed { reason: why });
+                    return fail(why);
                 }
                 None => {}
             }
@@ -301,9 +312,7 @@ impl AccountHere {
             .get(&req.token)
             .filter(|(claim, _)| claim == &req.claim)
         {
-            return Ok(Status::Failed {
-                reason: reason.clone(),
-            });
+            return fail(reason.clone());
         }
         if req.renew {
             return Err("The session is no longer held.".into());
@@ -345,7 +354,7 @@ impl AccountHere {
             });
         if !checked {
             if let Err(reason) = conversations::check(inner, &SessionRow::from(row)) {
-                return Ok(Status::Failed { reason });
+                return fail(reason);
             }
             engine
                 .prepare_move(&req.token, None, inner.time.now())
@@ -380,6 +389,23 @@ impl AccountHere {
         // Messages kept from an earlier move that was taken back, or that
         // came with the session and were not sent yet, wait in a file.
         let waiting = held_moves::queued(&inner.home, &req.token)?;
+        let mut extra =
+            serde_json::Map::from_iter([("moveStreams".into(), serde_json::json!(streams))]);
+        if let Some(enabled) = req.takes_notes {
+            extra.insert("arrivalDetails".into(), Value::Bool(true));
+            if enabled
+                && inner.settings.load().settings.notes_on
+                && crate::notes::folder(&inner.home)
+                    .join(crate::notes::FILE)
+                    .try_exists()
+                    .unwrap_or(true)
+            {
+                extra.insert(
+                    "notesStream".into(),
+                    serde_json::json!(super::streams::random_id()),
+                );
+            }
+        }
         let save_mark = |queue: Vec<Value>, requests: &[crate::integrated::Event]| {
             let mut queue = held_moves::joined(&waiting, &queue);
             if let Some(taken) = inner.taken.get() {
@@ -418,10 +444,7 @@ impl AccountHere {
                     queue,
                     left: None,
                     deleted: false,
-                    extra: serde_json::Map::from_iter([(
-                        "moveStreams".into(),
-                        serde_json::json!(streams),
-                    )]),
+                    extra: extra.clone(),
                 },
             )
         };
@@ -470,7 +493,11 @@ fn move_streams(mark: &Mark) -> Result<Option<[crate::account_crypto::wire::Id; 
         .transpose()
 }
 
-/// The mark remains the journal until both ids are on the durable retry list.
+fn notes_stream(mark: &Mark) -> Option<crate::account_crypto::wire::Id> {
+    mark.extra.get("notesStream")?.as_str()?.parse().ok()
+}
+
+/// The mark remains the journal until all ids are on the durable retry list.
 fn retire(home: &std::path::Path, engine: &Engine, mark: &Mark) -> Result<(), String> {
     if let Some(streams) = move_streams(mark)? {
         // Even a partial handoff to the deletion journal must fence an
@@ -478,7 +505,7 @@ fn retire(home: &std::path::Path, engine: &Engine, mark: &Mark) -> Result<(), St
         let mut retired = mark.clone();
         retired.extra.insert("retiring".into(), Value::Bool(true));
         held_moves::save(home, &retired)?;
-        for id in streams {
+        for id in streams.into_iter().chain(notes_stream(mark)) {
             engine
                 .add_pending_delete_stream(id)
                 .map_err(|e| e.to_string())?;
@@ -526,6 +553,8 @@ impl Inner {
             worktree,
             conversations::Upload {
                 stream: conversation,
+                notes: notes_stream(mark),
+                arrival_details: mark.extra.contains_key("arrivalDetails"),
                 work_bytes,
                 active: &active,
             },
@@ -534,7 +563,7 @@ impl Inner {
             crate::kept_asks::carried(&crate::kept_asks::path(&self.home), &mark.conversation);
         let snapshot = snapshots::for_move(engine, built, now, files, &active)?;
         let queue = self.still_goes(&mark.queue)?;
-        let ticket = Transfer {
+        let mut ticket = Transfer {
             id: mark.claim.clone(),
             from: mark.source.clone(),
             target: mark.target.clone(),
@@ -553,11 +582,22 @@ impl Inner {
         }) {
             return Err("The move was taken back.".into());
         }
-        if engine
-            .change_home(&mark.token, from, Change::Offer(&ticket), self.time.now())
-            .map_err(|e| e.to_string())?
-            != Claim::Claimed
-        {
+        // A queue can leave too little room even for a stream reference.
+        let offer = |ticket: &Transfer| {
+            engine.change_home(&mark.token, from, Change::Offer(ticket), self.time.now())
+        };
+        let mut claim = offer(&ticket);
+        if matches!(claim, Err(crate::account_sync::Error::TooLarge(_))) {
+            if let Some(details) = ticket.details.as_mut().filter(|d| d.notes.is_some()) {
+                details.notes = Some(crate::account_sync::moving::MoveNotes::Unavailable);
+                claim = offer(&ticket);
+                if matches!(claim, Err(crate::account_sync::Error::TooLarge(_))) {
+                    ticket.details.as_mut().unwrap().notes = None;
+                    claim = offer(&ticket);
+                }
+            }
+        }
+        if claim.map_err(|e| e.to_string())? != Claim::Claimed {
             return Err("The session changed during the move.".into());
         }
         Ok(())

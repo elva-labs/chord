@@ -3933,15 +3933,30 @@ answering it. A message the agent has been given and has not started on
 counts as a running turn.
 
 Before cloning or stopping the session, Chord checks for a stored
-conversation on the source. When a fresh conversation has no transcript,
-Chord looks back through the session’s earlier conversations and sends
-the newest stored one with the brief, open items and notes used at
-restart. The destination decides whether to resume it whole or build a
-briefing there. With no stored conversation the session stays put.
+conversation on the source. Chord follows missing conversations back to
+the newest stored one. It stops at an ID shared by two live sessions.
+Without a stored conversation the session stays put. When a transcript
+is missing, the arrival line says that an earlier conversation moved.
+
+While a briefing waits for the first message, the earlier conversation
+moves even when a command has created a transcript. The arrival line
+says when command history stayed behind. With notes on, Chord rebuilds
+the briefing from the placed conversation so it names the local
+transcript and uses the local note numbers.
+
+In either direction, when both machines support moving notes and have
+notes on, Chord sends the brief, all notes with their replacements, and
+open and closed items in a separate encrypted stream. The receiving
+machine keeps the newer brief and merges the two histories. Closing an
+item on either machine keeps it closed. An item missing from the other
+machine stays open. A move can finish without notes. The arrival line
+says when they could not be read, sent or saved. With an older Chord the
+session moves without the notes.
 
 The source checks the home when the move starts and again when the
 session is ready to stop. While waiting it retries lost replies under
-the same claim. A failed upload ends the move and the line says why.
+the same claim. A failed conversation or work upload ends the move.
+The line says where the session is and why the move stopped.
 Cancelling during the wait creates no session record.
 
 The source records the session, the destination, the claim and queued
@@ -3962,7 +3977,7 @@ disk before asking the account to make it the home. Only the new home can
 resume the placed session.
 
 The claim or its withdrawal clears the offer. Once the source reads the
-new home or confirms the withdrawal, it records both streams for deletion
+new home or confirms the withdrawal, it records all the streams for deletion
 before releasing the hold. It retries interrupted deletions after a
 restart or reconnection, even with Sessions off. At sign-out Chord tries
 for up to two seconds, then leaves unfinished deletions listed for the

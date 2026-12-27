@@ -1,4 +1,5 @@
 import { core, type ElsewhereSession } from "$lib/core";
+import { switches } from "$lib/switches.svelte";
 import { openOnOf } from "$lib/openable";
 
 type Source = {
@@ -49,12 +50,16 @@ export function cancelHold(token: string): void {
     on the next poll. Count errors across uploads under one claim. */
 const POLL_ERRORS = 5;
 
-export class HoldFailure extends Error {}
+export class HoldFailure extends Error {
+  constructor(reason: string) {
+    super(reason.replace(/^./, first => first.toUpperCase()));
+  }
+}
 
 /** Check before a clone. A renewal of a new claim cannot start a hold
     on an older source, which rejects the request. */
 export async function checkSource(token: string, host: string, target?: string): Promise<void> {
-  const reply = await core().sessionHold(host, { token, target, claim: crypto.randomUUID(), check: true, renew: true })
+  const reply = await core().sessionHold(host, { token, target, claim: crypto.randomUUID(), check: true, renew: true, reportsFailure: true })
     .catch(error => {
       if (target !== undefined) throw error;
       return null;
@@ -93,6 +98,7 @@ export async function holdOn(
   target: string | undefined,
   cancelled: () => boolean,
   takesMessages = false,
+  takesNotes?: boolean,
 ): Promise<string | undefined> {
   sources[token] = {
     host,
@@ -110,7 +116,8 @@ export async function holdOn(
   while (!cancelled() && !source.cancelled) {
     let result;
     try {
-      result = await core().sessionHold(host, { ...named(token, source), now: source.now });
+      result = await core().sessionHold(host, { ...named(token, source), now: source.now,
+        reportsFailure: true, takesNotes: target === undefined ? switches.notes : takesNotes });
     } catch (error) {
       // A lost poll can be retried under the same claim.
       const errors = uploading ? ++uploadErrors : ++failed;

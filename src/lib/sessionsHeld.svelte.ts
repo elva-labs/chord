@@ -10,6 +10,7 @@
  */
 
 import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
+import { pendingBriefingFrom } from "$lib/goingOn.svelte";
 import { inEarlier } from "$lib/earlier.svelte";
 import { drawnIn, isActive } from "$lib/projects.svelte";
 import { onScreen } from "$lib/workspace.svelte";
@@ -49,9 +50,11 @@ const inactive = $derived.by(() => {
 /** What the core is told of a session this window holds. */
 export function heldRowOf(session: Session): SessionHereRow {
   const row = rowOf(session);
+  const briefingFrom = pendingBriefingFrom(session);
   const owner = rowStarter(session);
   return {
     ...row,
+    ...(briefingFrom ? { briefingFrom } : {}),
     ...(session.note || session.notice ? { lastLine: session.note ?? session.notice } : {}),
     detached: session.detached,
     starter: owner === null ? null : sharedStarter(row.starter ?? owner),

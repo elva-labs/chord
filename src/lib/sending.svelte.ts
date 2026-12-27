@@ -405,7 +405,7 @@ function keepSent(token: string, sent: Pick<Sent, "device" | "machine" | "claim"
   sending.sent[token] = {
     ...sent,
     at,
-    switchFromNotes: there?.switchFromNotes,
+    earlier: there?.earlier, notesMissing: there?.notesMissing, switchFromNotes: there?.switchFromNotes,
     checkout: there?.checkout ?? null,
     worktree: there?.worktree ?? false,
     branch: there?.branch ?? null,
@@ -439,7 +439,7 @@ export async function hearUndo(token: string): Promise<void> {
           one.undo = moved?.undo ?? false;
           if (moved !== null) {
             const { checkout, worktree, branch, kept } = moved;
-            Object.assign(one, { switchFromNotes: moved.continued?.switchFromNotes ?? one.switchFromNotes, checkout, worktree, branch, kept, queued: !moved.undo && !moved.returning });
+            Object.assign(one, { earlier: moved.continued?.earlier, notesMissing: moved.continued?.notesMissing, switchFromNotes: moved.continued?.switchFromNotes ?? one.switchFromNotes, checkout, worktree, branch, kept, queued: !moved.undo && !moved.returning });
           }
           return save();
         }
@@ -524,7 +524,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         // session whose history has no time for its last turn.
         if (ran) row.activeAt ??= lastActive(row);
         holding = true;
-        const claim = await holdOn(token, row.project, first.device, () => cancelled(token), first.takesMessages);
+        const claim = await holdOn(token, row.project, first.device, () => cancelled(token), first.takesMessages, first.takesNotes ? first.notesOn : undefined);
         held = claim !== undefined;
         offered = { claim: claim ?? "", target: first.device };
         if (claim !== undefined && !cancelled(token)) {
@@ -589,7 +589,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       ? (outcome?.lines.map(line => line.text).join(" ") ?? null)
       : whyStopped(outcome, name));
     if (cloned) fail(token, null, true, withClone(`The session is still here. ${reason || "The move stopped."}`));
-    else if (holdFailed && reason) fail(token, null, true, reason);
+    else if (holdFailed && reason) fail(token, null, true, `It could not move to ${name}, so it is still here. ${reason}`);
     else fail(token, reason);
     return false;
   }

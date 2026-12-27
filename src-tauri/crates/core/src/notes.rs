@@ -120,6 +120,13 @@ pub struct Listed {
     pub more: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Snapshot {
+    pub brief: Option<Brief>,
+    pub notes: Vec<Note>,
+    pub items: Vec<Item>,
+}
+
 /// A note to keep.
 #[derive(Debug, Clone, Default)]
 pub struct NewNote<'a> {
@@ -381,59 +388,56 @@ impl Notes {
         })
     }
 
-    /// Rebuilds the briefing with local note and item numbers. A recovered
-    /// arrival can bring the same list again, as can a move back here.
-    pub fn take_in(&self, owner: &str, list: &Listed) -> Result<(), String> {
+    /// One consistent snapshot, including superseded notes and closed items.
+    pub fn snapshot(&self, owner: &str) -> Result<Snapshot, String> {
+        self.at_once(|store| {
+            Ok(Snapshot {
+                brief: store.brief(owner)?,
+                notes: store.all(owner)?,
+                items: store.items(owner)?,
+            })
+        })
+    }
+
+    /// Numbers are local to each database. Match each occurrence once,
+    /// oldest first, so replacements can refer to their local predecessors.
+    pub fn take_in(&self, owner: &str, list: &Snapshot) -> Result<(), String> {
         self.at_once(|store| {
             if let Some(brief) = &list.brief {
-                store.set_brief(owner, &brief.text, brief.at)?;
+                if store.brief(owner)?.is_none_or(|here| here.at < brief.at) {
+                    store.set_brief(owner, &brief.text, brief.at)?;
+                }
             }
-            let kept = store.all(owner)?;
+            let mut ids = std::collections::HashMap::new();
+            let mut kept = store.all(owner)?;
             for note in list.notes.iter().rev() {
-                if kept.iter().any(|here| {
-                    here.at == note.at
-                        && here.title == note.title
-                        && here.summary == note.summary
-                        && here.body == note.body
+                let parent = note.replaces.map(|id| ids.get(&id).copied().ok_or("Missing replaced note.")).transpose()?;
+                let id = if let Some(index) = kept.iter().rposition(|here| {
+                    here.at == note.at && here.title == note.title && here.summary == note.summary
+                        && here.body == note.body && here.replaces == parent
                 }) {
-                    continue;
-                }
-                let id = store.add(
-                    owner,
-                    &NewNote {
-                        title: &note.title,
-                        summary: &note.summary,
-                        body: &note.body,
-                        replaces: None,
-                    },
-                    note.at,
-                )?;
-                store
-                    .conn
-                    .execute(
-                        "UPDATE notes SET reads = ?1 WHERE owner = ?2 AND id = ?3",
-                        params![note.reads, owner, id],
-                    )
-                    .map_err(failed)?;
-            }
-            // The source is the current home. Its open items replace
-            // those still open here from an earlier stay.
-            let mut kept = store.open_items(owner)?;
-            let mut missing = Vec::new();
-            for item in &list.items {
-                if let Some(index) = kept
-                    .iter()
-                    .position(|here| here.at == item.at && here.text == item.text)
-                {
-                    kept.swap_remove(index);
+                    kept.remove(index).id
                 } else {
-                    missing.push(item);
+                    store.conn.execute("INSERT INTO notes(owner,title,summary,body,at,replaces) VALUES (?1,?2,?3,?4,?5,?6)",
+                        params![owner,note.title,note.summary,note.body,note.at,parent]).map_err(failed)?;
+                    store.conn.last_insert_rowid()
+                };
+                ids.insert(note.id,id);
+                store.conn.execute("UPDATE notes SET reads = max(reads, ?1) WHERE owner = ?2 AND id = ?3", params![note.reads,owner,id]).map_err(failed)?;
+                if let Some(old) = parent {
+                    store.conn.execute("UPDATE notes SET replaced_by = ?1 WHERE owner = ?2 AND id = ?3 AND replaced_by IS NULL", params![id,owner,old]).map_err(failed)?;
                 }
             }
-            let close: Vec<_> = kept.iter().map(|item| item.id).collect();
-            store.change_items(owner, &[], &close, now())?;
-            for item in missing {
-                store.change_items(owner, &[&item.text], &[], item.at)?;
+            let mut kept = store.items(owner)?;
+            for item in &list.items {
+                if let Some(index) = kept.iter().position(|here| here.at == item.at && here.text == item.text) {
+                    let local = kept.remove(index);
+                    if local.closed.is_none() && item.closed.is_some() {
+                        store.conn.execute("UPDATE items SET closed = ?1 WHERE owner = ?2 AND id = ?3", params![item.closed, owner, local.id]).map_err(failed)?;
+                    }
+                } else {
+                    store.conn.execute("INSERT INTO items(owner,text,at,closed) VALUES (?1,?2,?3,?4)", params![owner,item.text,item.at,item.closed]).map_err(failed)?;
+                }
             }
             Ok(())
         })

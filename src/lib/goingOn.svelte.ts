@@ -615,6 +615,12 @@ export function lostAt(key: string): Lost | null {
 }
 
 /** The row's run went on from notes, and from what. */
+export function pendingBriefingFrom(session: Session): string | undefined {
+  if (!session.id) return;
+  const went = going.runs[session.key] ?? heldBriefings()[session.id];
+  if (went?.briefing && (!went.id || went.id === session.id)) return went.from;
+}
+
 export function wentOn(key: string): Went | null {
   return going.runs[key] ?? null;
 }

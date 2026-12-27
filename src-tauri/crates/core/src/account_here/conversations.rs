@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use super::streams::{fetch_stream, upload_sealed, FetchError};
 use super::Inner;
 use crate::account_crypto::envelope::SegmentPlace;
-use crate::account_sync::moving::Carrying;
+use crate::account_sync::moving::{Carrying, Earlier, MoveNotes};
 use crate::account_sync::Engine;
 use crate::carry::{self, CarryCtx, Content, Entry, Growth, Origin, Platform, TakenOut};
 
@@ -17,16 +17,23 @@ const MAX_ENTRIES: usize = 10_000;
 
 pub(super) struct Upload<'a> {
     pub stream: crate::account_crypto::wire::Id,
+    pub notes: Option<crate::account_crypto::wire::Id>,
+    pub arrival_details: bool,
     pub work_bytes: u64,
     pub active: &'a dyn Fn() -> bool,
 }
 
-/// Only an absent transcript lets the move look further back. A damaged
-/// or inaccessible conversation must not silently lose its latest turns.
+/// A pending briefing belongs to the earlier conversation. The destination
+/// rebuilds it with local note numbers and the path of the placed transcript.
 fn with_conversation<T>(
     inner: &Inner,
     row: &super::SessionRow,
-    use_found: impl FnOnce(&dyn carry::Carry, &CarryCtx, carry::Conversation, bool) -> Result<T, String>,
+    use_found: impl FnOnce(
+        &dyn carry::Carry,
+        &CarryCtx,
+        carry::Conversation,
+        Option<Earlier>,
+    ) -> Result<T, String>,
 ) -> Result<T, String> {
     let registry = inner.settings.registry();
     let harness = registry.adapter_for(&row.harness).ok_or("Unknown agent.")?;
@@ -64,23 +71,42 @@ fn with_conversation<T>(
         Err(carry::Error::NotFound(_)) => Ok(None),
         Err(error) => Err(error.to_string()),
     };
-    if let Some(found) = find(session)? {
-        return use_found(carry, &ctx, found, false);
+    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone()).get()?;
+    if store.unreadable {
+        return Err("The session history could not be checked.".into());
     }
-    let store = crate::session_store::SessionStore::new(&inner.home, inner.sink.clone());
-    let links = store.get()?.data.continuations;
-    let mut seen = BTreeSet::from([session]);
-    let mut id = session;
-    while let Some(from) = links.get(id).and_then(|link| link.from.as_deref()) {
-        if !seen.insert(from) {
+    let data = store.data;
+    let mut seen = BTreeSet::new();
+    let mut id = session.to_owned();
+    let mut earlier = None;
+    while seen.insert(id.clone()) && !data.quarantined.contains(&id) {
+        let pending = match crate::briefings::load(&inner.home, &row.token, &id) {
+            Some(state) => state.message.is_none().then_some(state.from),
+            None if id == session => row.briefing_from.clone(),
+            None => None,
+        };
+        let found = find(&id)?;
+        if let Some(from) = pending {
+            if found.is_some() {
+                earlier = Some(Earlier::Command);
+            } else {
+                earlier.get_or_insert(Earlier::Briefing);
+            }
+            id = from;
+        } else if let Some(found) = found {
+            return use_found(carry, &ctx, found, earlier);
+        } else if let Some(from) = data
+            .continuations
+            .get(&id)
+            .and_then(|link| link.from.clone())
+        {
+            earlier = Some(Earlier::Missing);
+            id = from;
+        } else {
             break;
         }
-        if let Some(found) = find(from)? {
-            return use_found(carry, &ctx, found, true);
-        }
-        id = from;
     }
-    Err("This machine has no stored conversation for this session.".into())
+    Err("No stored conversation was found for this session.".into())
 }
 
 pub(super) fn check(inner: &Inner, row: &super::SessionRow) -> Result<(), String> {
@@ -111,21 +137,22 @@ pub(super) fn for_move(
         platform: Platform::current(),
     };
     let stream = upload.stream;
-    let parts =
-        transfer(engine, &taken, upload.active, stream, upload.work_bytes).map_err(|error| {
+    let (parts, used) = transfer(engine, &taken, upload.active, stream, upload.work_bytes)
+        .map_err(|error| {
             format!(
                 "Could not upload the final conversation. {}",
                 error.reason()
             )
         })?;
     let details = crate::account_sync::moving::Details {
-        notes: if earlier {
-            crate::notes::Notes::existing(&inner.home)?
-                .map(|notes| notes.listed(&row.token))
-                .transpose()?
-        } else {
-            None
-        },
+        earlier: earlier.filter(|_| upload.arrival_details),
+        notes: upload
+            .notes
+            .filter(|_| inner.settings.load().settings.notes_on)
+            .map(|id| {
+                send_notes(inner, engine, &row.token, id, used, upload.active)
+                    .unwrap_or(MoveNotes::Unavailable)
+            }),
         identity,
         worktree,
         harness: row.harness.clone(),
@@ -215,13 +242,61 @@ fn hash_range(reader: &mut dyn ReadSeek, offset: u64, length: u64) -> Result<[u8
     Ok(hash.finalize().into())
 }
 
+fn send_notes(
+    inner: &Inner,
+    engine: &Engine,
+    token: &str,
+    id: crate::account_crypto::wire::Id,
+    used: u64,
+    active: &dyn Fn() -> bool,
+) -> Option<MoveNotes> {
+    let notes = crate::notes::Notes::existing(&inner.home)
+        .ok()??
+        .snapshot(token)
+        .ok()?;
+    let taken = TakenOut {
+        root: inner.home.clone(),
+        entries: vec![Entry {
+            path: carry::RelativePath::new("notes.json").ok()?,
+            growth: Growth::Replace,
+            content: Content::Bytes(serde_json::to_vec(&notes).ok()?),
+        }],
+    };
+    let (parts, _) = transfer(engine, &taken, active, id, used).ok()?;
+    let head = crate::account_crypto::envelope::transcript_head(&id, parts);
+    Some(MoveNotes::Stream {
+        id: id.to_string(),
+        head: head.iter().map(|b| format!("{b:02x}")).collect(),
+    })
+}
+
+pub(super) fn fetch_notes(engine: &Engine, notes: &MoveNotes) -> Option<crate::notes::Snapshot> {
+    let MoveNotes::Stream { id, head } = notes else {
+        return None;
+    };
+    let archives = fetch_stream(
+        engine.api(),
+        &engine.epoch_keys().ok()?,
+        &engine.account_id(),
+        &id.parse().ok()?,
+        head,
+        CONVERSATION_MOST,
+        &|_, _| false,
+    )
+    .ok()?;
+    let files = unpack(&archives).ok()?;
+    serde_json::from_slice(&files.first()?.bytes).ok()
+}
+
+type Parts = Vec<(u32, [u8; 32])>;
+
 pub(super) fn transfer(
     engine: &Engine,
     taken: &TakenOut,
     active: &dyn Fn() -> bool,
     stream: crate::account_crypto::wire::Id,
     work_bytes: u64,
-) -> Result<Vec<(u32, [u8; 32])>, Failure> {
+) -> Result<(Parts, u64), Failure> {
     if taken.entries.is_empty() || taken.entries.len() > MAX_ENTRIES {
         return Err(Failure::Read);
     }
@@ -332,7 +407,7 @@ pub(super) fn transfer(
         .map_err(Failure::because)?;
         parts.push((seq, sha));
     }
-    Ok(parts)
+    Ok((parts, bytes))
 }
 
 /// The format of the frames a conversation stream's segments hold.

@@ -660,11 +660,28 @@ test("Move here reports a completed clone when placement fails", async ({ page }
 });
 
 test("Move here refuses a missing conversation before cloning or holding", async ({ page }) => {
-  const reason = "This machine has no stored conversation for this session.";
+  const reason = "No stored conversation was found for this session.";
   await setup(page, { missing: true, fake: { __missingConversation: reason } });
   await openLive(page);
   await moveFromTag(page);
-  await expect(says(page)).toHaveText(reason);
+  await expect(says(page)).toHaveText(`It could not move here, so it is still on Juniper. ${reason}`);
   expect(await named(page, "sessionHold")).toHaveLength(0);
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);
 });
+
+for (const look of ["modern", "terminal"]) {
+  test(`arrival names what stayed behind in ${look}`, async ({ page }) => {
+    await setup(page, { fake: { __continueOutcome: { [tide.token]: {
+      ...continued, earlier: "command", notesMissing: true,
+    } } } });
+    await page.evaluate(look =>
+      (window as unknown as { __settingsChanged(settings: unknown): void }).__settingsChanged({ look }), look);
+    await openLive(page);
+    await moveFromRow(page);
+    const arrival = page.getByTestId("moved-here").filter({ visible: true });
+    await expect(arrival).toContainText("Command history stayed behind");
+    await expect(arrival).toContainText("Notes couldn’t be moved");
+    await expect(composer(page)).toBeEditable();
+    await shoot(page, "notes-" + look);
+  });
+}

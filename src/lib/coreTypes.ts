@@ -3696,7 +3696,7 @@ export type MovedBack =
     device id an offer to it names, before it is given a claim; then how
     far it is, and how it ended. `older` and `server` cannot take one in. */
 export type TakenIn =
-  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; signedOut?: boolean; notesOn?: boolean; takesMessages?: boolean }
+  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; signedOut?: boolean; notesOn?: boolean; takesMessages?: boolean; takesNotes?: boolean }
   | { state: "working"; progress: ContinueProgress | null; late: boolean }
   | { state: "ended"; outcome: ContinueOutcome }
   | { state: "failed"; reason: string }
@@ -3782,6 +3782,8 @@ export interface ContinueProgress {
 
 /** The session continued here: what resuming it needs. */
 export interface Continued {
+  notesMissing?: boolean;
+  earlier?: "briefing" | "command" | "missing";
   /** Present only for a change of login. */
   switchFromNotes?: boolean;
   token: string;
@@ -3846,6 +3848,7 @@ export interface HeldSessionFields {
 }
 
 export interface SessionHereRow extends HeldSessionFields {
+  briefingFrom?: string;
   lastLine?: string | null;
   detached?: boolean;
   seenTurn?: number;
@@ -5349,7 +5352,7 @@ export interface Core {
   accountStayHere(token: string): Promise<void>;
   /** Holds a session for a move: one on the host of `project` for this
       machine, or this machine's own for the device `target`. */
-  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean; check?: boolean; takesMessages?: boolean }):
+  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean; check?: boolean; reportsFailure?: boolean; takesMessages?: boolean; takesNotes?: boolean }):
     Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" | "ready" } | { state: "failed"; reason: string }>;
   /** Asks the machine `host` to take in a session of this one, or how far
       it is. */
