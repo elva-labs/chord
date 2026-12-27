@@ -35,6 +35,7 @@ export interface Creation {
   query: string;
   repo?: Repository;
   pending?: Make;
+  error?: string;
 }
 export interface Tracked { machine: string; job: Job; at: number; label?: string }
 
@@ -128,6 +129,10 @@ export class Projects {
     this.active = true;
   }
 
+  forget(machine: string, id: string) {
+    this.jobs = this.jobs.filter(row => row.machine !== machine || row.job.id !== id);
+  }
+
   remember(machine: string, job: Job, label?: string) {
     const old = this.jobs.find(row => row.machine === machine && row.job.id === job.id);
     const rest = this.jobs.filter(row => row !== old);
@@ -136,16 +141,18 @@ export class Projects {
     ];
   }
 
-  follow(host: FollowedMachine) {
+  follow(host: FollowedMachine, sessions: ListedSession[] = []) {
     if (host.state === "closed") {
       this.jobs = this.jobs.filter(row => row.machine !== host.device);
       return;
     }
     if (!host.projectJobs) return;
     if (host.follows !== "held" && this.jobs.some(row => row.machine === host.device)) return;
-    const ids = new Set(host.projectJobs.map(job => job.id));
+    const jobs = host.projectJobs.filter(job => job.state !== "ready" || job.agent ||
+      !sessions.some(s => s.machine === host.device && s.project === job.project));
+    const ids = new Set(jobs.map(job => job.id));
     this.jobs = this.jobs.filter(row => row.machine !== host.device || ids.has(row.job.id));
-    for (const job of host.projectJobs) this.remember(host.device, job);
+    for (const job of jobs) this.remember(host.device, job);
   }
 
   async retryStart(phone: Phone, { machine, job }: Tracked) {
@@ -175,8 +182,10 @@ export class Projects {
       }
       const job = await projectCall<Job>(scoped, machine, $state.snapshot(edit.pending));
       this.remember(machine, job, label);
-      this.editing = undefined;
-      this.active = false;
+      if (this.editing === edit) {
+        this.editing = undefined;
+        this.active = false;
+      }
       return job;
     } catch (error) {
       if (error instanceof ProjectError) {

@@ -19,10 +19,13 @@
   const unknown = $derived(reason || form.loading || (form.error && !form.projects.length));
   const creation = form.creation;
   const blocked = $derived(reason ?? (!host?.phoneMakeProjects ? "Update Chord on this computer." : null));
-  let trusting = $state(false);
+  let trusting = $state<string>();
+  $effect(() => {
+    if (trusting && (trusting !== form.job?.id || !form.chosen)) trusting = undefined;
+  });
   const options = $derived({
     On: machines.map(m => ({ name: machineName(m), value: m.device, about: unavailable(m), off: !!unavailable(m), on: m === host })),
-    Project: [...form.available.map(p => ({ name: p.name, value: p.value, on: p.value === form.project,
+    Project: [...form.available.map(p => ({ name: p.name, value: "project:" + p.value, on: p.value === form.project,
       about: form.available.some(other => other !== p && other.name === p.name) ? p.value : null })),
       { value: "make", name: "New project", icon: "plus", rule: true, off: !!blocked, about: blocked ?? "An empty folder on " + machineName(host) },
       { value: "clone", name: "Clone a repository", icon: "branch", off: !!blocked, about: blocked ?? "From GitHub or any Git address" },
@@ -42,7 +45,7 @@
     else if (field === "Project" && (value === "make" || value === "clone")) {
       if (!blocked) creation.begin(value === "clone");
     }
-    else if (field === "Project") form.pick(value, following.list?.sessions ?? []);
+    else if (field === "Project") form.pick(value.slice("project:".length), following.list?.sessions ?? []);
     else form.agent = value;
     form.error = "";
   }
@@ -59,7 +62,7 @@
   async function start(trust = false) {
     if (reason || (form.job && blocked)) return;
     if (form.job?.url && !form.retryJob && !trust) {
-      trusting = true;
+      trusting = form.job.id;
       return;
     }
     const result = await form.start(phone(), saveStart, trust);
@@ -71,7 +74,7 @@
 
 {#snippet field(title: Field, choices: Choice[], empty: string)}
   {const canPick = $derived(choices.length > 1 || (choices.length === 1 && !choices[0].on))}
-  <button class="field" data-testid="pick-{title}" disabled={!canPick || form.sending || creation.making} onclick={() => show(title)}>
+  <button class="field" data-testid="pick-{title}" disabled={!canPick || form.sending || form.taking || creation.making} onclick={() => show(title)}>
     <span>{title}</span><b class={{ faint: !choices.some(c => c.on) }}>{choices.find(c => c.on)?.name ?? empty}</b>
     {#if canPick}<Icon name="chev" size={16} />{/if}
   </button>
@@ -88,7 +91,7 @@
       {@render field("Project", options.Project, unknown ? "–" : form.project || "Choose")}
       {@render field("Agent", options.Agent, unknown || !form.selected ? "–" : form.agent || "None available")}
     </div>
-    <textarea aria-label="Message" data-testid="new-message" placeholder="Message" bind:value={form.text} readonly={form.sending}></textarea>
+    <textarea aria-label="Message" data-testid="new-message" placeholder="Message" bind:value={form.text} readonly={form.sending || form.taking}></textarea>
     {#if form.job?.state === "cloning"}<CloneProgress job={form.job} away={!!reason} />{/if}
     {#if form.uncertain}
       <p role="status">The session may already be running. Changing the message or choices starts a new session.</p>
@@ -116,10 +119,10 @@
 {#if sheet}
   <ChoiceSheet title={sheet} choices={options[sheet]} testid="new-choices" onClose={() => sheet = null} onPick={pick} />
 {/if}
-{#if trusting && form.job && form.chosen}
+{#if form.job && trusting === form.job.id && form.chosen}
   <ChoiceSheet title={`Trust ${form.job.name} in ${form.chosen.name}?`} choices={[]} testid="trust-project"
     confirm={{ detail: `Settings in this folder can run hooks and MCP servers on ${machineName(host)}. Trust it if you know who wrote it.`, cancel: "Not now", accept: "Trust and start" }}
-    onClose={() => trusting = false} onPick={() => start(true)} />
+    onClose={() => trusting = undefined} onPick={() => start(true)} />
 {/if}
 {/if}
 

@@ -62,6 +62,13 @@ export function whenHome(open: () => void) {
   open();
 }
 
+/** A new history entry must follow the traversal that dismisses a sheet. */
+export async function sheetClosed() {
+  while (leaving) {
+    await new Promise<void>(resolve => window.addEventListener("popstate", () => resolve(), { once: true }));
+  }
+}
+
 /** Goes back one screen, as the system's back does. */
 export function back() {
   if (leaving) { afterCover = true; return; }

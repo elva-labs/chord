@@ -2,8 +2,8 @@
   import { draft, unavailable } from "../newSession.svelte";
   import { saveStart } from "../outbox.svelte";
   import { accountPhone, phone, words, type FollowedMachine } from "../phone";
-  import { canRetryStart, problem, projectCall, repository, type Job, type Tracked } from "../projects.svelte";
-  import { current, push } from "../route.svelte";
+  import { canRetryStart, problem, projectCall, repository, type Choices, type Job, type Tracked } from "../projects.svelte";
+  import { current, push, sheetClosed } from "../route.svelte";
   import { machineName, timeWords } from "../sessions.svelte";
   import ChoiceSheet from "./ChoiceSheet.svelte";
   import CloneProgress from "./CloneProgress.svelte";
@@ -19,6 +19,17 @@
   let busy = $state(false);
   let error = $state("");
 
+  let place = $state("");
+  $effect(() => {
+    const { machine, label, job } = row;
+    if (away || label || !failed || !job.url || folderMade || place) return;
+    let live = true;
+    void projectCall<Choices>(phone(), machine, { op: "choices" }).then(data => {
+      if (live) place = data.places.find(p => p.path === job.path)?.label ?? "";
+    }).catch(() => {});
+    return () => live = false;
+  });
+
   function resume() {
     draft.current.resume(row.machine, job);
     push({ screen: "new" });
@@ -31,8 +42,9 @@
     const form = draft.current;
     const creation = form.creation;
     const scoped = accountPhone(phone());
-    const { machine, job: original, label } = row;
-    const { id, url, path, name, text, agent } = original;
+    const source = row;
+    const { machine, job: original, label } = source;
+    const { id, url, path, name, agent } = original;
     try {
       if (action === "retry" && canRetryStart(original)) {
         const result = await creation.retryStart(scoped, row);
@@ -42,18 +54,14 @@
         }
         return;
       }
-      if (text && text !== form.text) form.text = [text, form.text].filter(Boolean).join("\n");
-      if (form.machine === machine && form.project === original.project) form.pick("", []);
-      await saveStart();
+      let stopped = original;
       if (action === "cancel") {
-        const result = await projectCall<Job>(scoped, machine, { op: "cancel", id });
-        if (result.state !== "cancelled" && result.state !== "failed") {
-          creation.remember(machine, result);
-          return;
-        }
+        stopped = await projectCall<Job>(scoped, machine, { op: "cancel", id });
+        if (draft.current !== form) return;
+        creation.remember(machine, stopped, label);
+        if (stopped.state !== "cancelled" && stopped.state !== "failed") return;
       }
-      await projectCall(scoped, machine, { op: "remove", id });
-      creation.jobs = creation.jobs.filter(r => r.machine !== machine || r.job.id !== id);
+      await form.takeStopped(scoped, { ...source, job: stopped }, saveStart);
       if (draft.current !== form || action === "remove") return;
       form.pickMachine(machine);
       if (action === "retry" && url) {
@@ -61,11 +69,15 @@
         creation.active = true;
         try {
           const fresh = await creation.make(scoped, machine, saveStart, url, label);
-          if (fresh) form.resume(machine, { ...fresh, agent });
+          if (fresh && form.machine === machine) {
+            if (fresh.state === "failed") form.error = problem(fresh.kind ?? "cloneFailed");
+            else form.resume(machine, { ...fresh, agent });
+          }
         } catch (e) {
-          form.error = words(e);
+          if (creation.editing) creation.editing.error = words(e);
         }
       }
+      await sheetClosed();
       if (draft.current === form && current().screen === "sessions") {
         push({ screen: "new" });
       }
@@ -92,7 +104,7 @@
           {problem(job.kind)}
         {/if}
       </p>
-      <p>{#if job.url && !folderMade && job.kind !== "invalidPlace"}Nothing is left in {row.label ?? job.path}.{/if} {job.text ? "Your message is kept." : ""}</p>
+      <p>{#if job.url && !folderMade && job.kind !== "invalidPlace"}{#if row.label || place}Nothing is left in {row.label || place}.{/if}{/if} {job.text ? "Your message is kept." : ""}</p>
       <div>
         <button class="btn" disabled={busy || away} onclick={() => finish("remove")}>Remove</button>
         {#if canRetryStart(job) || (job.url && !folderMade)}
@@ -108,7 +120,7 @@
       <span>{job.text}<small>{failed ? "Not started" : job.state === "starting" ? "Starting…" : "Starts when the clone is done"}</small></span>
       <time>{timeWords({ started: row.at, lastTurn: null, running: false }, now)}</time>
     </div>
-  {:else if !failed}
+  {:else if job.state === "cloning"}
     <button class="btn" data-testid="resume-project" disabled={away || busy} onclick={resume}>New session</button>
   {/if}
 </div>

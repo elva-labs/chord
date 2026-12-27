@@ -67,7 +67,7 @@
 
   $effect(() => {
     const address = edit.repo?.address;
-    const path = place?.path;
+    const path = choices && untrack(() => place?.path);
     void refresh;
     check = refusal = undefined;
     diagnostic = false;
@@ -132,11 +132,14 @@
       return;
     }
     makeError = "";
+    edit.error = undefined;
+    const machine = form.machine;
     try {
-      const job = await creation.make(phone(), form.machine, saveStart, check?.url, place?.label);
+      const job = await creation.make(phone(), machine, saveStart, check?.url, place?.label);
+      if (form.machine !== machine) return;
       if (job?.state === "failed") {
         form.error = job.kind ? problem(job.kind) : "This project could not be made.";
-      } else if (job) form.resume(form.machine, job);
+      } else if (job) form.resume(machine, job);
     } catch (e) {
       makeError = words(e);
     }
@@ -182,12 +185,12 @@
               {#if readable}
                 <Icon name="check" size={16} /> {computer} can read it
               {:else if key || refusal}
-                <Icon name="circle" size={16} />
+                <Icon name="info" size={16} />
                 <span>
                   {#if key && wrong}
-                    This is not the key <b>{key.host}</b> publishes. Someone may be in between.
+                    <b>This is not the key {key.host} publishes.</b> Someone may be in between.
                   {:else if key}
-                    {computer} has never connected to <b>{key.host}</b> over SSH. Check that this is the server’s key before you trust it.
+                    <b>{computer} has never connected to {key.host} over SSH.</b> Check that this is the server’s key before you trust it.
                   {:else if refusal?.kind === "refused"}
                     <b>{computer} can’t read it.</b> It may lack access, or the address may be wrong.
                   {:else}
@@ -227,6 +230,7 @@
         {:else if !reason && !edit.clone && !places}<p>Makes an empty folder on {computer}.</p>{/if}
       {/if}
     {/if}
+    {#if edit.error}<p class="bad" role="alert">{edit.error}</p>{/if}
     {#if reason}
       <p role="alert">{reason}{edit.pending ? "" : " Nothing was made."}</p>
     {:else if loadError}

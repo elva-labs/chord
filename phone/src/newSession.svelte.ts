@@ -33,6 +33,8 @@ export interface SavedStart {
   editing?: Creation;
   active?: boolean;
   jobs?: Tracked[];
+  taking?: Tracked;
+  chooseProject?: boolean;
 }
 
 export class NewSession {
@@ -45,6 +47,37 @@ export class NewSession {
   loading = $state(false);
   sending = $state(false);
   creation = new Projects();
+  #taking = $state.raw<Tracked>();
+  taking = $derived(!!this.#taking);
+  #chooseProject = false;
+
+  async takeStopped(phone: Phone, row: Tracked, save: () => Promise<void>) {
+    const { machine, job } = row;
+    const own = this.#attempt?.machine === machine && this.#attempt.job?.id === job.id;
+    if (this.sending || this.taking || this.creation.making ||
+        (this.text && !(own && this.text === job.text)) || (this.#attempt && !own)) {
+      throw new Error("Finish or clear your draft in New session first. Your message stays here.");
+    }
+    // Seal a separate copy before dismissal. The visible draft stays unchanged until acknowledgement.
+    this.#taking = row;
+    try {
+      await save();
+      await projectCall(phone, machine, { op: "remove", id: job.id });
+      this.creation.forget(machine, job.id);
+      this.acceptStopped(row);
+    } finally {
+      this.#taking = undefined;
+    }
+  }
+
+  private acceptStopped({ machine, job }: Tracked) {
+    if (this.#attempt?.machine === machine && this.#attempt.job?.id === job.id) this.#attempt = undefined;
+    if (!job.text && (this.machine !== machine || this.project !== job.project)) return;
+    this.pickMachine(machine);
+    this.pick("", []);
+    this.#chooseProject = true;
+    this.text = job.text ?? this.text;
+  }
   available = $derived.by(() => {
     const byPath = new Map<string, Project>();
     for (const { machine, job } of this.creation.jobs) {
@@ -57,21 +90,23 @@ export class NewSession {
     return [...byPath.values()];
   });
   #attempt = $state.raw<Attempt>();
-  retryJob = $derived(this.#attempt?.machine === this.machine && this.#attempt.project === this.project &&
-    this.#attempt.agent === this.agent && this.#attempt.text === this.text ? this.#attempt.job : undefined);
-  job = $derived(this.retryJob ?? this.creation.jobs.find(row => row.machine === this.machine && row.job.project === this.project &&
+  private activeJob = $derived(this.creation.jobs.find(row => row.machine === this.machine && row.job.project === this.project &&
     (row.job.state === "ready" || row.job.state === "cloning") && !row.job.text)?.job);
+  retryJob = $derived((!this.activeJob || this.activeJob.id === this.#attempt?.job?.id) && this.#attempt?.machine === this.machine && this.#attempt.project === this.project &&
+    this.#attempt.agent === this.agent && this.#attempt.text === this.text ? this.#attempt.job : undefined);
+  job = $derived(this.retryJob ?? this.activeJob);
   selected = $derived(this.available.find(p => p.value === this.project));
   agents = $derived(this.selected?.agents ?? []);
   chosen = $derived(this.agents.find(a => a.value === this.agent));
-  canStart = $derived(!this.loading && !this.sending && (!!this.chosen || !!this.retryJob) && !!this.text.trim());
+  canStart = $derived(!this.loading && !this.sending && !this.taking && (!!this.chosen || !!this.retryJob) && !!this.text.trim());
   #load = 0;
   uncertain = $derived(!!this.#attempt && !this.sending);
 
   saved(): SavedStart | undefined {
     const { editing, active, jobs } = this.creation;
-    if (!this.text && !this.#attempt && !editing && !jobs.length) return;
+    if (!this.#taking && !this.text && !this.#attempt && !editing && !jobs.length) return;
     return {
+      taking: this.#taking, chooseProject: this.#chooseProject,
       editing: $state.snapshot(editing), active, jobs, text: this.text,
       machine: this.machine, project: this.project, agent: this.agent, attempt: this.#attempt,
     };
@@ -89,16 +124,20 @@ export class NewSession {
       this.agent = saved.agent ?? saved.attempt?.agent ?? "";
     }
     this.#attempt = saved.attempt;
+    this.#chooseProject = !!saved.chooseProject;
+    if (saved.taking && !this.text) this.acceptStopped(saved.taking);
   }
 
   open(list: SessionsList, chip: string | null) {
-    if (this.sending || this.creation.editing || (this.machine && (this.text || this.#attempt || this.project))) return;
+    const edit = this.creation.editing;
+    if (this.sending || this.taking || this.creation.active || edit?.name || edit?.query || edit?.pending || this.text || this.#attempt) return;
     const latest = recent(list.sessions).find(row => list.machines.some(m => m.device === row.machine));
-    this.machine = chip ?? latest?.machine ?? list.machines.find(m => !unavailable(m))?.device ?? list.machines[0]?.device ?? "";
+    this.pickMachine(chip ?? latest?.machine ?? list.machines.find(m => !unavailable(m))?.device ?? list.machines[0]?.device ?? "");
   }
 
   pickMachine(machine: string) {
     if (this.machine === machine) return;
+    this.#chooseProject = false;
     this.creation.editing = undefined;
     this.creation.active = false;
     this.projects = [];
@@ -123,7 +162,7 @@ export class NewSession {
         return index < 0 ? order.length : index;
       };
       this.projects = projects.sort((a, b) => rank(a) - rank(b));
-      if (!this.project) this.pick(this.projects[0]?.value ?? "", rows);
+      if (!this.project && !this.#chooseProject) this.pick(this.projects[0]?.value ?? "", rows);
       else if (!this.agent && this.selected) this.pick(this.project, rows);
     } catch (error) {
       if (load === this.#load) this.error = words(error);
@@ -133,6 +172,7 @@ export class NewSession {
   }
 
   pick(project: string, rows: ListedSession[]) {
+    this.#chooseProject = false;
     this.project = project;
     const last = recent(rows).find(row => row.machine === this.machine && row.project === project &&
       this.agents.some(agent => agent.value === row.harness));
@@ -157,10 +197,10 @@ export class NewSession {
   async start(phone: Phone, save: () => Promise<void>, trust = false) {
     if (!this.canStart) return;
     const { machine, project, agent, text } = this;
-    const job = this.job;
+    let job = this.job;
     if (job?.url && !trust && !this.retryJob) return;
     const retry = this.#attempt;
-    const same = retry && retry.machine === machine && retry.project === project && retry.agent === agent && retry.text === text;
+    const same = retry && retry.job?.id === job?.id && retry.machine === machine && retry.project === project && retry.agent === agent && retry.text === text;
     const now = Date.now();
     if (same && now - retry.at >= 30 * 86400_000) {
       this.error = "This start is too old to retry safely. Check the session list before starting another.";
@@ -168,7 +208,7 @@ export class NewSession {
     }
     const scoped = accountPhone(phone);
     this.#attempt = same ? retry : { machine, project, agent, text, job, id: job?.id ?? crypto.randomUUID(), at: now };
-    const { id } = this.#attempt;
+    let { id } = this.#attempt;
     this.sending = true;
     this.error = "";
     try {
@@ -179,19 +219,31 @@ export class NewSession {
         this.error = "Could not save this start on the phone. Nothing was sent. Try again.";
         return;
       }
-      let token: string | null;
+      let token: string | null = null;
       if (job) {
-        const result = await projectCall<Job>(scoped, machine, { op: "start", id: job.id, agent, text, trust: !!job.url });
-        this.creation.remember(machine, result);
-        token = result.token;
-      } else {
+        try {
+          const result = await projectCall<Job>(scoped, machine, { op: "start", id: job.id, agent, text, trust: !!job.url });
+          this.creation.remember(machine, result);
+          token = result.token;
+        } catch (error) {
+          if (!(error instanceof ProjectError) || error.kind !== "unknownJob") throw error;
+          this.creation.forget(machine, job.id);
+          job = undefined;
+          id = crypto.randomUUID();
+          this.#attempt = { machine, project, agent, text, id, at: now };
+          await save();
+        }
+      }
+      if (!job) {
         ({ token } = await scoped.conversationCall<{ token: string }>(
           machine, "", "phone_start", { id, project, agent, text },
         ));
       }
       this.#attempt = undefined;
-      this.text = "";
-      this.pickMachine("");
+      if (this.text === text && this.machine === machine && this.project === project && this.agent === agent) {
+        this.text = "";
+        this.pickMachine("");
+      }
       await save().catch(() => {});
       if (!token) return { queued: true as const };
       // A project job has a private start id. Its first message comes from history.

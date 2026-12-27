@@ -122,7 +122,7 @@
     if (!open || !outgoing.ready) return;
     const machines = following.list?.machines ?? [];
     untrack(() => {
-      for (const host of machines) draft.current.creation.follow(host);
+      for (const host of machines) draft.current.creation.follow(host, following.list?.sessions);
     });
   });
   const top = $derived(current());
