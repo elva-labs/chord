@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onDestroy, tick } from "svelte";
   import {
     MASKED_KEY,
@@ -115,8 +116,8 @@
   <div class="s-card">
     <div bind:this={row} class="s-row" data-testid="account-key-row" data-shown={shown === null ? null : "true"}>
       <span class="who">
-        <span class="ic" class:on={shown !== null}><AccountGlyph name="key" size={14} /></span>
-        <span class="key" class:masked={shown === null} data-testid="account-key-text">{shown ?? MASKED_KEY}</span>
+        <span class={["ic", { on: shown !== null }]}><AccountGlyph name="key" size={14} /></span>
+        <span class={["key", { masked: shown === null }]} data-testid="account-key-text">{shown ?? MASKED_KEY}</span>
       </span>
       <div class="s-ctl">
         {#if shown === null}
@@ -180,7 +181,7 @@
         </div>
       </div>
       {#if flow?.stage === "ask"}
-        <div class="s-inset" use:revealAsk data-testid="new-key-ask">
+        <div class="s-inset" {@attach fromAction(revealAsk)} data-testid="new-key-ask">
           <p>
             <b>Make a new account key?</b> The key you saved stops working at once. Your machines stay signed in and
             nothing needs doing on them. A machine you removed can still read what it had already downloaded.

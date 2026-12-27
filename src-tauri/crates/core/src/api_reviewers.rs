@@ -114,7 +114,7 @@ impl Core {
             if *shown != grants(&self.settings()?.load().settings) {
                 return Err(STALE.into());
             }
-            const INVALID: &str = "Refresh the reviewer accounts and choose each login once.";
+            const INVALID: &str = "Check the accounts again and choose each login once.";
             if hosted
                 .iter()
                 .enumerate()

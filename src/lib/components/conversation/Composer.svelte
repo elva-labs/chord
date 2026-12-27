@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { holdSend, transfers } from "$lib/draftTransfer.svelte";
   import ImageOf from "./ImageOf.svelte";
   import { runs } from "$lib/runs.svelte";
@@ -2109,7 +2110,7 @@
       const label = activePolicy?.label ?? "Mode";
       const host = hostOf(row?.project ?? "");
       const fallback = activePolicy?.id === "auto" && reviewerOutages.has(host)
-        ? "Rules only · " + (host ? machineName(host) : isMac() ? "This Mac" : "This machine")
+        ? "Ask me · " + (host ? machineName(host) : isMac() ? "This Mac" : "This machine")
         : null;
       const text = [label, limit ?? fallback].filter(Boolean).join(" · ");
       list.push({ key: "mode", name: "Mode", value: label, text, label: `Mode: ${text}`,
@@ -2371,18 +2372,19 @@
 
 {#snippet plusFace(count: number, measure = false)}
   <Icon name="plus" size={13} />
-  {#if count > 0}<span class="num" data-width={measure ? "digit" : undefined} use:measured>{count}</span>{/if}
+  {#if count > 0}<span class="num" data-width={measure ? "digit" : undefined} {@attach fromAction(measured)}>{count}</span>{/if}
 {/snippet}
 
 {#snippet whereFace()}<Icon name="folder" size={12} />{whereName}{/snippet}
 
 {#snippet picker(chip: Chip)}
-  <div class="picker" class:short={(chip.key === "model" && fitted.short) || (chip.brief !== undefined && fitted.cut)}
+  <div class={["picker", {
+    short: (chip.key === "model" && fitted.short) || (chip.brief !== undefined && fitted.cut),
+  }]}
     style:min-width={chip.key === "model" && fitted.cut ? `${wide("least")}px` : undefined}>
     {#if chip.held !== undefined}
       <button
-        class="chip"
-        class:lit={chip.lit}
+        class={["chip", { lit: chip.lit }]}
         tabindex="0"
         aria-disabled="true"
         aria-label={chip.label}
@@ -2393,9 +2395,7 @@
       >
     {:else}
       <button
-        class="chip"
-        class:lit={chip.lit}
-        class:dim={chip.idle !== undefined}
+        class={["chip", { lit: chip.lit, dim: chip.idle !== undefined }]}
         tabindex="0"
         onclick={(e) => openMenu(chip.key, e)}
         disabled={chip.disabled}
@@ -2414,7 +2414,7 @@
 <!-- The choices of one setting, over its chip, or over the plus where the
      chip has no room in the row. -->
 {#snippet menuOf(which: "model" | Setting, end: boolean)}
-  {@const setting = ownOf(which)}
+  {const setting = $derived(ownOf(which))}
   {#if setting !== undefined}
     <ChoiceMenu
       label={setting.name}
@@ -2447,7 +2447,7 @@
       asides={(value) => value.startsWith(TEAM)}
     >
       {#snippet aside(value)}
-        {@const team = teamByName(value.slice(TEAM.length), teamsFor(projectPath))}
+        {const team = $derived(teamByName(value.slice(TEAM.length), teamsFor(projectPath)))}
         {#if team !== undefined}<TeamFlow {team} self={!fresh} notes={notesFor(value)} testid="team-preview" />{/if}
       {/snippet}
     </ChoiceMenu>
@@ -2525,7 +2525,7 @@
   {/if}
 {/snippet}
 
-<div class="composer" class:sh={shell !== null} class:forking class:away={onWay} bind:this={box} data-drop={dropId} class:target={drops.over === dropId} data-testid="composer">
+<div class={["composer", { sh: shell !== null, forking, away: onWay, target: drops.over === dropId }]} bind:this={box} data-drop={dropId} data-testid="composer">
   {#if reviewing !== null}
     <ReviewPicker
       id="review-{sessionKey.replace(/[^\w-]/g, '_')}"
@@ -2553,10 +2553,10 @@
     >
       {#snippet head()}<p class="back-head">Go back to before</p>{/snippet}
       {#snippet row(row)}
-        {@const files = previewFiles(back.previews[row.message])}
-        {@const preview = back.previews[row.message]}
+        {const files = $derived(previewFiles(back.previews[row.message]))}
+        {const preview = $derived(back.previews[row.message])}
         <span class="back-time num">{row.at === null ? "" : clock(row.at)}<span class="sep">,</span></span>
-        <span class="back-line" class:off={!row.conversation}><Plain text={row.line} /></span>
+        <span class={["back-line", { off: !row.conversation }]}><Plain text={row.line} /></span>
         <span class="back-files" data-testid="back-files"
           >{#if capsOf(harness).filesBack}{#if preview === "reading"}…{:else if files.length > 0}<span class="sep">,</span>{files.length === 1
                 ? "1 file"
@@ -2593,7 +2593,7 @@
         <p class="back-quote">“<Plain text={backRow.line} />”</p>
       {/snippet}
       {#snippet row(choice)}
-        {@const at = backChoices.indexOf(choice)}
+        {const at = $derived(backChoices.indexOf(choice))}
         <span class="back-n" aria-hidden="true">{at + 1}</span>
         <span class="back-choice"
           ><b>{choice.label}</b><span class="sep">,</span>
@@ -2609,7 +2609,7 @@
       {/snippet}
       {#snippet foot()}
         {#if backCostOf(sessionKey) !== ""}
-          <p class="back-said" class:warn={capsOf(harness).filesBack} data-testid="back-cost"><Plain text={backCostOf(sessionKey)} /></p>
+          <p class={["back-said", { warn: capsOf(harness).filesBack }]} data-testid="back-cost"><Plain text={backCostOf(sessionKey)} /></p>
         {/if}
       {/snippet}
       {#snippet keys()}
@@ -2643,7 +2643,7 @@
       testid="slash-menu"
     >
       {#snippet row(match)}
-        {@const source = sourceOf(match.item)}
+        {const source = $derived(sourceOf(match.item))}
         <!-- A screen reader hears the parts apart, by commas drawn at no
              size at the end of each. -->
         <span class="cmd-name" data-testid="slash-name"
@@ -2681,8 +2681,8 @@
       testid="file-menu"
     >
       {#snippet row(found)}
-        {@const cut = split(found)}
-        {@const changed = changedBy.get(found.path)}
+        {const cut = $derived(split(found))}
+        {const changed = $derived(changedBy.get(found.path))}
         <!-- A screen reader hears the parts apart, by commas drawn at no
              size at the end of each. -->
         <span class="file-name" data-testid="file-name"
@@ -2761,12 +2761,12 @@
         </span>
       {/each}
       {#each link.files as file (file.path)}
-        {@const about = [
+        {const about = $derived([
           file.dir ? "Folder" : file.size === null ? null : size(file.size),
           file.from === null ? null : `from ${file.from}`,
         ]
           .filter((part) => part !== null)
-          .join(", ")}
+          .join(", "))}
         <span class="card" title={file.path} data-testid="attached-file">
           <Icon name={file.dir ? "folder" : "file"} />
           <span class="card-text"
@@ -2802,7 +2802,7 @@
     <textarea
       bind:this={field}
       bind:value={link.draft}
-      class:drawn
+      class={{ drawn }}
       {onkeydown}
       {onpaste}
       onscroll={scrolled}
@@ -2899,7 +2899,7 @@
   {:else if link.compactAsked && running && !conversation.compacting}
     <p class="hint" data-testid="composer-compact">Compacts once {agent} is done with this turn.</p>
   {:else if nowHint !== null}
-    <p class="hint" class:bad={link.nowError !== null} data-testid="composer-now"><Plain text={nowHint} /></p>
+    <p class={["hint", { bad: link.nowError !== null }]} data-testid="composer-now"><Plain text={nowHint} /></p>
   {/if}
   <!-- Why a message could not be sent now, or taken back, said aloud. -->
   <p class="sr" aria-live="polite" data-testid="composer-now-said">{link.nowError ?? ""}</p>
@@ -2922,7 +2922,7 @@
     class="bar"
     role="group"
     data-width="row"
-    use:measured
+    {@attach fromAction(measured)}
     onpointerenter={() => (pointerIn = true)}
     onpointerleave={() => (pointerIn = false)}
     onfocusin={() => (focusIn = true)}
@@ -2936,7 +2936,7 @@
       aria-label="Attach files"
       title={shell !== null ? "A command takes no files" : "Attach files"}
       data-width="attach"
-      use:measured
+      {@attach fromAction(measured)}
       data-testid="attach"><Icon name="clip" /></button
     >
     {#each inTheRow.filter((chip) => chip.key === "agent") as chip (chip.key)}{@render picker(chip)}{/each}
@@ -2944,7 +2944,7 @@
     {#if chat}
       <!-- A long account can shrink immediately on resize, before the row
            is measured. Once fitted, the model gives up its room first. -->
-      <div class="picker chat-start" class:short={!fitted.short || fitted.cut}>
+      <div class={["picker chat-start", { short: !fitted.short || fitted.cut }]}>
         <ChatStartChip session={chat} within={box}>{@render accountFace(accountLabel(chat.account))}</ChatStartChip>
       </div>
     {/if}
@@ -3018,19 +3018,19 @@
   <!-- Everything the row may hold, whole and out of sight, for its widths. -->
   <div class="widths" aria-hidden="true" inert>
     {#each [modelChip, ...chips] as chip (chip.key)}
-      <span class="chip" data-width={chip.key} use:measured>{@render face(chip)}</span>
-      {#if chip.brief !== undefined}<span class="chip" data-width="brief" use:measured>{@render face(chip, true)}</span>{/if}
+      <span class="chip" data-width={chip.key} {@attach fromAction(measured)}>{@render face(chip)}</span>
+      {#if chip.brief !== undefined}<span class="chip" data-width="brief" {@attach fromAction(measured)}>{@render face(chip, true)}</span>{/if}
     {/each}
     {#if chat}
-      <span class="chip" data-width="account" use:measured>{@render accountFace(accountLabel(chat.account))}</span>
+      <span class="chip" data-width="account" {@attach fromAction(measured)}>{@render accountFace(accountLabel(chat.account))}</span>
     {/if}
-    <span class="chip" data-width="least" use:measured><span>A…</span><Icon name="down" size={12} /></span>
-    <span class="chip bare" data-width="plus" use:measured>{@render plusFace(0)}</span>
-    <span class="chip counting" data-width="counting" use:measured>{@render plusFace(8, true)}</span>
-    <span class="round" data-width="round" use:measured></span>
-    {#if afterWords !== null}<span class="after" data-width="after" use:measured><Plain text={afterWords} /></span>{/if}
-    {#if context !== null}<span class="ctx" data-width="context" use:measured>{context.text}</span>{/if}
-    {#if shell !== null}<span class="ctx where" data-width="where" use:measured>{@render whereFace()}</span>{/if}
+    <span class="chip" data-width="least" {@attach fromAction(measured)}><span>A…</span><Icon name="down" size={12} /></span>
+    <span class="chip bare" data-width="plus" {@attach fromAction(measured)}>{@render plusFace(0)}</span>
+    <span class="chip counting" data-width="counting" {@attach fromAction(measured)}>{@render plusFace(8, true)}</span>
+    <span class="round" data-width="round" {@attach fromAction(measured)}></span>
+    {#if afterWords !== null}<span class="after" data-width="after" {@attach fromAction(measured)}><Plain text={afterWords} /></span>{/if}
+    {#if context !== null}<span class="ctx" data-width="context" {@attach fromAction(measured)}>{context.text}</span>{/if}
+    {#if shell !== null}<span class="ctx where" data-width="where" {@attach fromAction(measured)}>{@render whereFace()}</span>{/if}
   </div>
 </div>
 

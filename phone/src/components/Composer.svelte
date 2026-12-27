@@ -145,7 +145,7 @@
   }
 </script>
 
-<div class="composer" class:answer class:dark={screen.dark} data-testid="composer">
+<div class={["composer", { answer, dark: screen.dark }]} data-testid="composer">
   <div class="draft" bind:this={draft}>
   {#if images.length > 0 || reading > 0}
     <div class="images" data-testid="composer-images">
@@ -190,7 +190,7 @@
         <button class="round stop tap" aria-label="Stop" data-testid="stop" disabled={conversation.interrupting || off !== null} onclick={onStop}><span class="stop-mark"></span></button>
       {/if}
       {#if answer || conversation.turn === null || text.trim() !== "" || images.length > 0}
-      <button class="round tap" class:off={!canSend} aria-label="Send" disabled={!canSend} data-testid="send" onclick={send}
+      <button class={["round tap", { off: !canSend }]} aria-label="Send" disabled={!canSend} data-testid="send" onclick={send}
         ><Icon name="up" size={16} /></button
       >
       {/if}

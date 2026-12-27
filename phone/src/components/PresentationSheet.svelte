@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, type Snippet } from "svelte";
   let { line, children }: { line: string; children: Snippet } = $props();
   let folded = $state(false);
@@ -72,8 +73,8 @@
   }
 </script>
 
-<section bind:this={sheet} style:height={height === undefined ? undefined : height+"px"} class:typing={!!activeQuestion} class:compact={fits && !!activeQuestion} data-testid="presentation-sheet" aria-label="Answer">
-  <button class:folded data-testid="sheet-toggle" aria-expanded={!folded}
+<section bind:this={sheet} style:height={height === undefined ? undefined : height+"px"} class={{ typing: !!activeQuestion, compact: fits && !!activeQuestion }} data-testid="presentation-sheet" aria-label="Answer">
+  <button class={{ folded }} data-testid="sheet-toggle" aria-expanded={!folded}
     aria-label={folded ? `Answer: ${line}` : "Collapse answer"}
     onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}
     onclick={event => { if (!dragged || !event.detail) folded = !folded; dragged = false; }}
@@ -85,8 +86,8 @@
     }}>
     {#if folded}<span dir="auto">{line}</span><b>Answer</b>{/if}
   </button>
-  {#if activeQuestion && !folded}<p use:measure data-testid="focused-question" dir="auto">{activeQuestion}</p>{/if}
-  <div use:keepFieldVisible hidden={folded}>{@render children()}</div>
+  {#if activeQuestion && !folded}<p {@attach fromAction(measure)} data-testid="focused-question" dir="auto">{activeQuestion}</p>{/if}
+  <div {@attach fromAction(keepFieldVisible)} hidden={folded}>{@render children()}</div>
 </section>
 
 <style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { resolvedTheme } from "$lib/themePaint.svelte";
   import { drawFences } from "../drawFences";
   import { contents, pageExcerpt, dataUrl, kind, type Copy, type Files, type Presented } from "../presentations";
@@ -32,7 +33,7 @@
     <img alt="" src={dataUrl(copy)} />
   {:else if copy && file.kind === "diagram"}
     {#key resolvedTheme()}
-      <span class="diagram" use:preview><pre hidden><code class="language-mermaid">{contents(copy)}</code></pre>Diagram</span>
+      <span class="diagram" {@attach fromAction(preview)}><pre hidden><code class="language-mermaid">{contents(copy)}</code></pre>Diagram</span>
     {/key}
   {:else if copy && file.kind === "page"}
     <span class="paper" data-testid="page-preview">{pageExcerpt(copy) || file.name || "Mockup"}</span>

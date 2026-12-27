@@ -1272,7 +1272,7 @@
   });
 </script>
 
-<svelte:window on:keydown|capture={onSequenceKey} on:keydown={onKeydown} />
+<svelte:window onkeydowncapture={onSequenceKey} onkeydown={onKeydown} />
 
 <div
   class="frame"
@@ -1293,11 +1293,12 @@
          than that cuts it off at the right and no row moves. Folded, the
          splitter gives way to a plain edge: there is nothing to drag. -->
     <div
-      class="sessions-slot"
-      class:folded={!compact.on && !sessionsDrawnOpen()}
-      class:peeking={layout.sessionsPeek && !compact.on}
-      class:compact={compact.on}
-      class:out={compact.on && !layout.sessionsPeek}
+      class={["sessions-slot", {
+        folded: !compact.on && !sessionsDrawnOpen(),
+        peeking: layout.sessionsPeek && !compact.on,
+        compact: compact.on,
+        out: compact.on && !layout.sessionsPeek,
+      }]}
       inert={compact.on && !layout.sessionsPeek}
       style:--sessions-w="{layout.sessionsDrawn}px"
       style:--peek-w={peekWidth}
@@ -1323,7 +1324,7 @@
          terminal; hiding leaves the pane at its width, so the PTY is never
          resized and the agent comes back exactly as it was. While editing
          the same slot is placed last, on the right. -->
-    <div class="agent-slot" class:hidden={!agentVisible()} class:right={editing}>
+    <div class={["agent-slot", { hidden: !agentVisible(), right: editing }]}>
       <AgentPane />
     </div>
 
@@ -1365,9 +1366,10 @@
        tall as the share of them that is up; the panel keeps its own height
        inside, so it slides rather than squeezes. -->
   <div
-    class="terminal-group"
-    class:hidden={!terminalVisible() && terminalOpen.current === 0}
-    class:sliding={terminalOpen.current !== 1}
+    class={["terminal-group", {
+      hidden: !terminalVisible() && terminalOpen.current === 0,
+      sliding: terminalOpen.current !== 1,
+    }]}
     style:height="calc({layout.terminalDrawn * terminalOpen.current}px + var(--splitter-w) * {terminalOpen.current})"
   >
     {#if terminalVisible() || terminalOpen.current > 0}

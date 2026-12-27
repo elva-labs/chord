@@ -149,11 +149,12 @@
 {#snippet button(choice: AskChoice)}
   <button
     type="button"
-    class="choice"
-    class:primary={choice.primary}
-    class:quiet={choice.quiet}
-    class:danger={choice.danger}
-    class:keyed={choice.key != null}
+    class={["choice", {
+      primary: choice.primary,
+      quiet: choice.quiet,
+      danger: choice.danger,
+      keyed: choice.key != null,
+    }]}
     tabindex={choice.id === stop ? 0 : -1}
     disabled={choice.disabled}
     aria-disabled={takes ? undefined : "true"}

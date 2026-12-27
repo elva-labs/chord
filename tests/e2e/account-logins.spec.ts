@@ -17,7 +17,7 @@ for (const look of ["modern", "terminal"]) for (const theme of ["light", "dark"]
     await page.goto("/");
     await expect(page.locator("section[data-pane='agent']")).toBeVisible();
     await page.keyboard.press("ControlOrMeta+,");
-    await page.getByTestId("settings-tab-accounts").click();
+    await page.getByTestId("settings-tab-harnesses").click();
     const mode = look === "modern" ? theme : `terminal-${theme}`;
     const capture = async (view: string) => {
       if (process.env.CHORD_ACCOUNT_CAPTURE) await page.screenshot({path: path.join(process.env.CHORD_ACCOUNT_CAPTURE, `${view}-${mode}.png`)});
@@ -66,7 +66,7 @@ for (const look of ["modern", "terminal"]) for (const theme of ["light", "dark"]
     await capture("limits");
     await page.keyboard.press("Escape");
     await page.keyboard.press("ControlOrMeta+,");
-    await page.getByTestId("settings-tab-accounts").click();
+    await page.getByTestId("settings-tab-harnesses").click();
 
 
     await page.getByTestId("account-add-open").click();

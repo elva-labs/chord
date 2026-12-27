@@ -7,7 +7,7 @@
   let { name, testid, moved = false }: { name: string; testid?: string; moved?: boolean } = $props();
 </script>
 
-<span class="machine-tag" class:moved data-testid={testid}>{name}</span>
+<span class={["machine-tag", { moved }]} data-testid={testid}>{name}</span>
 
 <style>
   .machine-tag {

@@ -212,8 +212,8 @@
             <label for="account-name">Name</label>
             <input id="account-name" class="s-field" bind:value={name} data-testid="account-name" />
             {#each accountHarnesses() as harness (harness)}
-              {@const tag = harnessTag(harness)}
-              {@const isHome = harnessDescriptor(harness)?.dirVar === "HOME"}
+              {const tag = $derived(harnessTag(harness))}
+              {const isHome = $derived(harnessDescriptor(harness)?.dirVar === "HOME")}
               <label for="login-{tag}">{harnessLabel(harness)}</label>
               <select id="login-{tag}" class="s-field" bind:value={choices[harness]} data-testid="account-{tag}-login">
                 {#if choices[harness] === "missing"}
@@ -270,8 +270,9 @@
     </div>
   </div>
 {:else}
-  <p class="s-lede">Choose a login for each harness. Accounts can share one.</p>
   <div class="s-grp">
+    <div class="s-head"><h3 class="s-title">Accounts</h3></div>
+    <p class="s-lede">Choose a login for each harness. Accounts can share one.</p>
     <div class="s-card">
       <div class="s-row" data-testid="account-row" data-account="">
         <span class="s-name">Default<small>The harnesses’ own logins</small></span>
@@ -280,9 +281,11 @@
         <div class="s-row" data-testid="account-row" data-account={account}>
           <span class="s-name">
             {account}
-            <small class="s-line logins">
-              {#each accountHarnesses() as agent (agent)}
-                <span>{harnessLabel(agent)} · {Object.hasOwn(accounts.list[account], agent) ? loginLabel({ project: "", agent, account }) : "No login chosen"}</span>
+            <small>
+              {#each accountHarnesses() as agent, index (agent)}
+                {const owner = $derived(loginLabel({ project: "", agent, account }))}
+                {const login = $derived(owner === account ? "separate login" : owner + (owner.endsWith("s") ? "’ login" : "’s login"))}
+                {index ? ", " : ""}{harnessLabel(agent)} · {Object.hasOwn(accounts.list[account], agent) ? login : "No login chosen"}
               {/each}
             </small>
           </span>
@@ -302,15 +305,5 @@
   .remove {
     margin-left: auto;
     color: var(--error);
-  }
-
-  .logins {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
-
-  .logins span + span::before {
-    content: "/";
-    margin-right: 8px;
   }
 </style>

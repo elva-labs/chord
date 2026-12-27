@@ -59,8 +59,7 @@
 </script>
 
 <button
-  class="copy {place}"
-  class:done={copied}
+  class={["copy", place, { done: copied }]}
   tabindex="-1"
   data-thread-item
   data-copy={host}
@@ -71,8 +70,8 @@
   data-testid={testid}
   data-copied={copied}
 >
-  <span class="face" class:off={copied} aria-hidden="true"><Icon name="copy" size={12} />{label}</span>
-  <span class="face" class:off={!copied} aria-hidden="true"><Icon name="check" size={12} />Copied</span>
+  <span class={["face", { off: copied }]} aria-hidden="true"><Icon name="copy" size={12} />{label}</span>
+  <span class={["face", { off: !copied }]} aria-hidden="true"><Icon name="check" size={12} />Copied</span>
 </button>
 <span class="heard" role="status" data-find-skip>{copied ? "Copied" : ""}</span>
 

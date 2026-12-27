@@ -130,7 +130,7 @@
               >{editor.comparing ? "Back to editing" : "Compare"}</button
             >
           {/if}
-          <button class="btn" class:primary={disk !== "changed"} onclick={() => void keepMine()} data-testid="disk-keep"
+          <button class={["btn", { primary: disk !== "changed" }]} onclick={() => void keepMine()} data-testid="disk-keep"
             >{disk === "gone" ? "Keep mine, write it back" : "Keep mine"}</button
           >
           {#if disk === "changed"}
@@ -186,7 +186,7 @@
       {:else if editable}
         <span class="num" data-testid="editor-position">Ln {editor.cursor.line}, Col {editor.cursor.col}</span>
         <span>{languageOf(tab.path)}</span>
-        <span class="end" class:warn={buffer.changed !== null} data-testid="editor-state">
+        <span class={["end", { warn: buffer.changed !== null }]} data-testid="editor-state">
           {#if buffer.changed !== null}
             Unsaved, and changed on disk
           {:else if buffer.saving}

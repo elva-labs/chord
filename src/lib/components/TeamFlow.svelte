@@ -31,9 +31,9 @@
   {#if named}<p class="name" data-testid="{testid}-name">{team.name}</p>{/if}
   <div class="rows">
     {#each flow.rows as row, at (at)}
-      <div class="row" class:gate={row.step === "approves"} class:todo={row.step === "hand"} data-step={row.step} data-testid="{testid}-row">
+      <div class={["row", { gate: row.step === "approves", todo: row.step === "hand" }]} data-step={row.step} data-testid="{testid}-row">
         <span class="node" aria-hidden="true"
-          >{#if row.step === "approves"}<Icon name="shield" size={12} />{:else}<i class="dot" class:open={row.step === "hand"}></i>{/if}</span
+          >{#if row.step === "approves"}<Icon name="shield" size={12} />{:else}<i class={["dot", { open: row.step === "hand" }]}></i>{/if}</span
         >
         <span class="step">{STEP_NAMES[row.step]}</span>
         <span class="who"

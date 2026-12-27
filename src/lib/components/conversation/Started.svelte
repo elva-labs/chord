@@ -41,22 +41,23 @@
 </script>
 
 {#if rows.length > 0}
-  <div class="card" class:stepped data-testid="started-sessions">
+  <div class={["card", { stepped }]} data-testid="started-sessions">
     {#each rows as session (session.key)}
-      {@const at = placeTextOf(session.key)}
-      {@const model = session.runsOn ?? session.model}
+      {const at = $derived(placeTextOf(session.key))}
+      {const model = $derived(session.runsOn ?? session.model)}
       <div class="row" data-testid="started-session">
         <span
-          class="dot"
-          class:recent={dotAge(session, now) === "recent"}
-          class:working={conducting(session)}
-          class:asking={session.needs === "permission"}
-          class:stale={dotAge(session, now) === "stale"}
+          class={["dot", {
+            recent: dotAge(session, now) === "recent",
+            working: conducting(session),
+            asking: session.needs === "permission",
+            stale: dotAge(session, now) === "stale",
+          }]}
           title={stateWord(session)}
         ></span>
         {#if stepped}<span class="step" data-testid="started-step">{at?.step ?? ""}</span>{/if}
         <span class="name"><Plain text={shownName(session)} /></span>
-        <span class="state" class:asking={session.needs === "permission"} data-testid="started-state">
+        <span class={["state", { asking: session.needs === "permission" }]} data-testid="started-state">
           {at?.round == null ? "" : `${at.round}, `}{session.needs === "permission" ? "asking" : stateWord(session)}
         </span>
         <span class="model"><Plain text={model !== null ? modelLabel(session.agent, model, session.account, hostOf(session.project)) : harnessLabel(session.agent)} /></span>

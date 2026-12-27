@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { registerOpenInfoTip } from "$lib/infoTip";
 
   /**
@@ -160,7 +161,7 @@
   aria-label={label}
   aria-describedby={open ? tipId : undefined}
   bind:this={button}
-  use:directEvents
+  {@attach fromAction(directEvents)}
   onmouseenter={onEnter}
   onmouseleave={onLeave}
   onfocus={onFocus}
@@ -180,7 +181,7 @@
     id={tipId}
     role="tooltip"
     bind:this={tipEl}
-    use:topLayer
+    {@attach fromAction(topLayer)}
     style:left="{left}px"
     style:top="{top}px"
     data-testid={testid ? `${testid}-tip` : "info-tip"}

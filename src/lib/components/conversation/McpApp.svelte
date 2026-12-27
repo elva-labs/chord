@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { getContext, onDestroy, tick, untrack } from "svelte";
   import Plain from "./Plain.svelte";
   import AskCard from "$lib/components/AskCard.svelte";
@@ -237,8 +238,8 @@
       </div>
       {#if refusal}<p role="status">{refusal}</p>{/if}
       {#if pending}
-        {@const question = pending}
-        <div use:focusQuestion data-testid="app-consent">
+        {const question = $derived(pending)}
+        <div {@attach fromAction(focusQuestion)} data-testid="app-consent">
           <AskCard whatId={questionId} role="alertdialog" aria-modal="false" aria-labelledby={questionId}
             onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
             {#snippet what()}Run <bdi>{question.name}</bdi> on <Plain text={appServerName(app.server)} />?{/snippet}

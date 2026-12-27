@@ -1197,7 +1197,10 @@ fn automatic_consent_is_for_one_machine_and_one_version_of_the_endpoint() {
     assert!(page()["routes"][0]["order"].is_null());
     let enable =
         json!({"change":{"choice":{"kind":"automatic"},"hosted_before":[],"hosted":[grant]}});
-    assert!(call(&there, "reviewer_configure", enable.clone()).is_err());
+    assert_eq!(
+        call(&there, "reviewer_configure", enable.clone()).unwrap_err(),
+        "Check the accounts again and choose each login once."
+    );
     call(&here, "reviewer_configure", enable.clone()).unwrap();
     let enabled = page();
     assert!(call(&here, "reviewer_configure", json!({"change":{"hosted":[]}})).is_err());

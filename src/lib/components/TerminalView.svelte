@@ -559,16 +559,17 @@
 <!-- A click in a terminal sized for another window sizes it for this one. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="term"
+  class={["term", {
+    off: off !== null,
+    elsewhere: elsewhereSize !== null,
+    "with-kept": kept !== null,
+    hidden: !active,
+    target: drops.over === id,
+  }]}
   onmousedown={() => {
     if (elsewhereSize !== null) fitHere();
   }}
-  class:off={off !== null}
-  class:elsewhere={elsewhereSize !== null}
   style:--shift={shift > 0 ? `${shift * rowHeight}px` : null}
-  class:with-kept={kept !== null}
-  class:hidden={!active}
-  class:target={drops.over === id}
   bind:this={host}
   data-testid="terminal"
   data-session={id}

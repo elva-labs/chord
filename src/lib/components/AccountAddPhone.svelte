@@ -51,7 +51,7 @@
 {#if !asked}
   <div class="s-row" data-testid="phone-row" data-status={phone?.status ?? null}>
     <span class="who">
-      <span class="ic" class:on={open !== null}><AccountGlyph name="phone" size={14} /></span>
+      <span class={["ic", { on: open !== null }]}><AccountGlyph name="phone" size={14} /></span>
       <span class="s-name"
         ><span>Add a phone</span><small data-testid="phone-row-line"
           >{#if open !== null}Scan this with Chord on the phone, or type the code under it. It works once, for 5 minutes.{:else if expired}The

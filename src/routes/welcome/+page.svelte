@@ -153,7 +153,7 @@
 
 <svelte:head><title>Welcome to Chord</title></svelte:head>
 
-<div class="window no-select" class:mac data-testid="welcome">
+<div class={["window no-select", { mac }]} data-testid="welcome">
   {#if mac}<div class="strip" data-tauri-drag-region></div>{/if}
   {#if signingIn}
     <div class="welcome browser" data-testid="welcome-browser">
@@ -206,7 +206,7 @@
           {#if askReady}
             <div class="ask" style={piece(3)} data-testid="welcome-ask">
               {#if fault}
-                <p class="fault" class:failed={fault.failed} role="status" data-testid="welcome-ask-fault">
+                <p class={["fault", { failed: fault.failed }]} role="status" data-testid="welcome-ask-fault">
                   <AccountGlyph name={fault.failed ? "info" : "none"} size={14} /><span>{fault.text}</span>
                 </p>
               {:else}
@@ -246,8 +246,7 @@
         <div class="btns">
           <button
             type="button"
-            class="btn"
-            class:pri={!found && !doubt}
+            class={["btn", { pri: !found && !doubt }]}
             disabled={setup.busy}
             onclick={() => void checkSetup(true)}
           >

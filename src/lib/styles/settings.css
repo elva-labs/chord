@@ -47,6 +47,10 @@
   margin-top: 22px;
 }
 
+.s-head + .s-lede {
+  margin: -2px 2px 8px;
+}
+
 .s-lede + .s-grp {
   margin-top: 18px;
 }

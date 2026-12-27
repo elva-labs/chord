@@ -230,9 +230,7 @@
     >
       {#each rows as row, at (row.id)}
         <button
-          class="row"
-          class:on={at === mark}
-          class:off={row.off}
+          class={["row", { on: at === mark, off: row.off }]}
           id={rowId(at)}
           role="option"
           tabindex="-1"
@@ -328,8 +326,7 @@
         {#if step === "base"}
           {#each branches as branch, at (branch.name)}
             <button
-              class="row"
-              class:on={at === pick}
+              class={["row", { on: at === pick }]}
               id={rowId(at)}
               role="option"
               tabindex="-1"
@@ -353,8 +350,7 @@
         {:else}
           {#each commits as commit, at (commit.sha)}
             <button
-              class="row"
-              class:on={at === pick}
+              class={["row", { on: at === pick }]}
               id={rowId(at)}
               role="option"
               tabindex="-1"

@@ -2,7 +2,7 @@ import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import Settings from "$lib/components/Settings.svelte";
-import { openSettings } from "$lib/settings.svelte";
+import { openSettings, openAgentAccounts, openReviewer } from "$lib/settings.svelte";
 import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { reset as resetHook } from "$lib/hook.svelte";
 import { describeHarnesses, forgetHarnesses } from "$lib/harness.svelte";
@@ -23,6 +23,8 @@ vi.mock("$lib/persist", () => ({
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
+    reviewerStatus: async () => ({ supported: false }),
+    reviewerServices: async () => [],
     hookStatus: async () => ({ installed: false, settings: "", events: "" }),
     hookStatusMany: async (projects: string[]) =>
       projects.map(() => ({ installed: false, settings: "", events: "" })),
@@ -53,7 +55,7 @@ function adopt() {
 /** The card of accounts as drawn, without the comments the framework
     leaves between blocks and the hashes of its scoped styles. */
 function card(): string {
-  const card = screen.getByTestId("settings-accounts").querySelector(".s-card");
+  const card = screen.getByTestId("settings-harnesses").querySelector(".s-card");
   return (card?.outerHTML ?? "").replace(/<!--[^]*?-->/g, "").replace(/ svelte-[a-z0-9]+/g, "");
 }
 
@@ -75,7 +77,7 @@ function focusOrder(): string[] {
 
 async function openAccounts() {
   render(Settings);
-  await fireEvent.click(screen.getByTestId("settings-tab-accounts"));
+  await fireEvent.click(screen.getByTestId("settings-tab-harnesses"));
 }
 
 describe("account login controls", () => {
@@ -124,4 +126,14 @@ describe("account login controls", () => {
       expect(screen.getByTestId("account-third-dir")).toHaveValue("~/.third-lab");
     } finally { forgetHarnesses(); describeHarnesses(today); }
   });
+});
+
+
+it.each([() => openAgentAccounts(), () => openReviewer("")])("lands both openers on Harnesses", async open => {
+  open();
+  render(Settings);
+  expect(screen.getByTestId("settings-tab-harnesses")).toHaveAttribute("aria-current", "page");
+  expect(screen.queryByTestId("settings-tab-accounts")).toBeNull();
+  expect(screen.getByTestId("account-add-open")).toBeVisible();
+  expect(screen.getByTestId("command-review")).toBeVisible();
 });

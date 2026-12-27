@@ -12,7 +12,7 @@
   let { away, onTry, onClose }: { away: Away; onTry: () => void; onClose: () => void } = $props();
 </script>
 
-<div class="away" class:quiet={away.quiet} class:light={!screen.dark} class:closable={away.closable} data-testid="away-card" data-device={away.device}>
+<div class={["away", { quiet: away.quiet, light: !screen.dark, closable: away.closable }]} data-testid="away-card" data-device={away.device}>
   {#if away.closable}
     <button class="x" aria-label="Put away" data-testid="away-close" onclick={onClose}><Icon name="x" size={16} /></button>
   {/if}

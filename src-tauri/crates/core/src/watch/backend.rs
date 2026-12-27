@@ -47,7 +47,7 @@ impl Backend {
         self,
         path: &Path,
         mode: RecursiveMode,
-        handler: impl EventHandler,
+        handler: impl EventHandler + Clone,
     ) -> notify::Result<FileWatcher> {
         match self {
             #[cfg(target_os = "macos")]
@@ -68,9 +68,19 @@ impl Backend {
                         {
                             return;
                         }
-                        if let Err(error) = live_stream(&path, mode, handler, ending) {
-                            eprintln!("could not watch {}: {error}", path.display());
-                        }
+                        let mut handler = handler;
+                        let events = handler.clone();
+                        maintain_stream(
+                            mode,
+                            |marker| live_stream(&path, mode, events.clone(), &ending, marker),
+                            || handler.handle_event(Ok(super::rescan(&path))),
+                            |interval| {
+                                matches!(
+                                    ending.recv_timeout(interval),
+                                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                                )
+                            },
+                        );
                     })?;
                 Ok(Box::new(stop))
             }
@@ -82,27 +92,60 @@ impl Backend {
     }
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn maintain_stream(
+    mode: RecursiveMode,
+    mut run: impl FnMut(bool) -> notify::Result<()>,
+    mut rescan: impl FnMut(),
+    mut wait: impl FnMut(std::time::Duration) -> bool,
+) {
+    // A recursive watch can cover arbitrarily many folders. Ask the normal
+    // readers to refresh at the slowest polling pace without walking them all.
+    let interval = match mode {
+        RecursiveMode::Recursive => super::POLL_MOST,
+        RecursiveMode::NonRecursive => super::POLL_EVERY,
+    };
+    loop {
+        // A failed batch can hide a stream startup error behind a marker
+        // error. Only a fresh root-only registration confirms coverage.
+        if run(true).is_ok() {
+            return;
+        }
+        rescan();
+        match run(false) {
+            Ok(()) => return,
+            Err(error) => eprintln!("could not start file watch: {error}"),
+        }
+        if !wait(interval) {
+            return;
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn live_stream(
     path: &Path,
     mode: RecursiveMode,
-    mut handler: impl EventHandler,
-    ending: std::sync::mpsc::Receiver<()>,
+    mut handler: impl EventHandler + Clone,
+    ending: &std::sync::mpsc::Receiver<()>,
+    marker: bool,
 ) -> notify::Result<()> {
+    use notify::{PathOp, WatchPathConfig};
     use std::sync::mpsc::{sync_channel, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
     // The marker shares the stream even for read-only trees and watches
     // on individual files. A temporary directory is optional.
-    let scratch = tempfile::tempdir()
-        .or_else(|_| tempfile::tempdir_in("/tmp"))
-        .ok();
+    let scratch = marker
+        .then(|| tempfile::tempdir().or_else(|_| tempfile::tempdir_in("/tmp")))
+        .and_then(Result::ok);
     let directory = scratch
         .as_ref()
         .and_then(|dir| dir.path().canonicalize().ok());
     let (ready, waiting) = sync_channel(1);
     let (closed, delivered) = sync_channel(1);
     let mut stream = notify::recommended_watcher({
+        let mut handler = handler.clone();
         let directory = directory.clone();
         let root = path.to_owned();
         let mut seen = false;
@@ -127,15 +170,20 @@ fn live_stream(
             handler.handle_event(event);
         }
     })?;
-    let mut paths = stream.paths_mut();
-    paths.add(path, mode)?;
-    let marker = directory.filter(|dir| paths.add(dir, RecursiveMode::NonRecursive).is_ok());
-    paths.commit()?;
-    let Some(directory) = marker else {
+    // FSEvents reports the spelling registered here. File events use the
+    // resolved root, while startup rescans identify the subscription.
+    let resolved = path.canonicalize()?;
+    let mut paths = vec![PathOp::Watch(resolved.clone(), WatchPathConfig::new(mode))];
+    if let Some(dir) = &directory {
+        paths.push(PathOp::watch_non_recursive(dir));
+    }
+    stream.update_paths(paths).map_err(|error| error.source)?;
+    let Some(directory) = directory else {
         eprintln!(
             "watching {} without a temporary readiness marker",
             path.display()
         );
+        handler.handle_event(Ok(super::rescan(path)));
         let _ = ending.recv();
         return Ok(());
     };
@@ -166,12 +214,71 @@ fn live_stream(
         }
     }
     let _ = ending.recv();
-    // notify purges pending device events at shutdown. Give earlier
-    // writes a chance to reach other streams before releasing this one.
-    // The callback stays active during shutdown, so events can arrive
-    // after drop (up to 1.4 seconds observed under load).
+    // The callback remains active during shutdown. Wait briefly for the
+    // closing marker so earlier events can reach it before the stream drops.
     if std::fs::write(directory.join("closing"), b"").is_ok() {
         let _ = delivered.recv_timeout(Duration::from_secs(2));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::{Error, ErrorKind};
+
+    #[test]
+    fn a_rejected_marker_requires_a_fresh_root_watch() {
+        let mut attempts = Vec::new();
+        let mut rescans = 0;
+        maintain_stream(
+            RecursiveMode::NonRecursive,
+            |marker| {
+                attempts.push(marker);
+                if marker {
+                    Err(Error::path_not_found())
+                } else {
+                    Ok(())
+                }
+            },
+            || rescans += 1,
+            |_| panic!("root watch succeeded"),
+        );
+        assert_eq!(attempts, [true, false]);
+        assert_eq!(rescans, 1);
+    }
+
+    #[test]
+    fn failed_start_rescans_before_waiting_and_retries_until_live() {
+        for (mode, pace) in [
+            (RecursiveMode::Recursive, super::super::POLL_MOST),
+            (RecursiveMode::NonRecursive, super::super::POLL_EVERY),
+        ] {
+            let rescans = std::cell::Cell::new(0);
+            let mut attempts = Vec::new();
+            let mut waits = 0;
+            maintain_stream(
+                mode,
+                |marker| {
+                    attempts.push(marker);
+                    match attempts.len() {
+                        1 => Err(Error::path_not_found()),
+                        2 => Err(Error::new(ErrorKind::WatchStartFailed)),
+                        3 | 4 => Err(Error::new(ErrorKind::MaxFilesWatch)),
+                        5 => Ok(()),
+                        _ => panic!("retried a live stream"),
+                    }
+                },
+                || rescans.set(rescans.get() + 1),
+                |interval| {
+                    waits += 1;
+                    assert_eq!(rescans.get(), waits);
+                    assert_eq!(interval, pace);
+                    true
+                },
+            );
+            assert_eq!(attempts, [true, false, true, false, true]);
+            assert_eq!(waits, 2);
+        }
+    }
 }

@@ -271,8 +271,7 @@
 
 <button
   bind:this={button}
-  class="mark"
-  class:open
+  class={["mark", { open }]}
   data-tone={told.tone}
   data-state={told.state}
   onclick={toggle}
@@ -290,9 +289,10 @@
     <span class="blank" data-testid="account-mark-blank"></span>
   {:else if overview.signedIn}
     <span
-      class="badge"
-      class:dot={told.tone === "warn" || told.tone === "accent" || count !== null}
-      class:offline={told.state === "offline"}
+      class={["badge", {
+        dot: told.tone === "warn" || told.tone === "accent" || count !== null,
+        offline: told.state === "offline",
+      }]}
     >
       <AccountPicture
         login={overview.login}
@@ -423,8 +423,7 @@
         <div class="ft">
           {#each answerTold.buttons as button (button)}
             <button
-              class="btn"
-              class:pri={button === "makeNewKey"}
+              class={["btn", { pri: button === "makeNewKey" }]}
               onclick={() => press(button)}
               data-testid="account-answer-button"
               data-button={button}>{ANSWER_BUTTONS[button]}</button
@@ -452,11 +451,10 @@
         <p class="bd bad" role="alert" data-testid="account-popover-error">{signInError}</p>
       {/if}
       {#if told.action !== null && told.action !== "signOut"}
-        {@const action = told.action}
+        {const action = $derived(told.action)}
         <div class="ft">
           <button
-            class="btn"
-            class:pri={action !== "cancel"}
+            class={["btn", { pri: action !== "cancel" }]}
             onclick={() => act(action)}
             data-testid="account-popover-action"
             >{#if action === "signInAgain"}<AccountGlyph name="github" size={13} />{/if}{ACTIONS[action]}</button

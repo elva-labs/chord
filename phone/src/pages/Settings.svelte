@@ -78,11 +78,11 @@
 
 <main data-testid="settings" class="settings">
   <PushedBar title="Settings" />
-  <div class="set" class:noted={failed}>
+  <div class={["set", { noted: failed }]}>
     <h3>Chord account</h3>
     <section data-card>
       <div class="row">
-        <span class="avatar" class:waiting={!status.data} data-testid="settings-avatar">
+        <span class={["avatar", { waiting: !status.data }]} data-testid="settings-avatar">
           <ProfilePicture {picture}>
             {#snippet fallback()}{status.data ? (who ?? 'C').slice(0, 1) : ''}{/snippet}
           </ProfilePicture>
@@ -121,7 +121,7 @@
         </span>
       </div>
       {#if offers().notifications && status.data?.notifications !== null}
-        {@const choices = status.data?.notifications?.choices}
+        {const choices = $derived(status.data?.notifications?.choices)}
         <button class="row" data-testid="settings-notifications" disabled={!status.data} onclick={()=>push({screen:"notifications"})}>
           <span>Notifications<small>Questions, permissions, finished turns</small></span>
           <span class="value">{!choices ? "" : !choices.on ? "Off" : blocked ? `Off in ${says.noticesIn}` : "On"}<Chevron open={false} size={14}/></span>

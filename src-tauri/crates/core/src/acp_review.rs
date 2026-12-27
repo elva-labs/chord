@@ -39,11 +39,8 @@ fn reviewer_outage() -> Event {
     Event::Notice {
         reviewer_outage: Some(uuid::Uuid::new_v4().to_string()),
         level: NoticeLevel::Warning,
-        message: concat!(
-            "Auto is using rules only. No reviewer is available on this machine. ",
-            "Chord will ask about unfamiliar commands."
-        )
-        .into(),
+        message: "No reviewer is available on this machine. In Auto, Chord asks you about unfamiliar commands."
+            .into(),
     }
 }
 

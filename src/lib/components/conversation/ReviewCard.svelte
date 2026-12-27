@@ -45,7 +45,7 @@
   });
 </script>
 
-<section class="card" class:clean data-testid="review-card" data-clean={clean ? "" : undefined}>
+<section class={["card", { clean }]} data-testid="review-card" data-clean={clean ? "" : undefined}>
   <header class="head">
     <span class="ic"><Icon name={clean ? "goal-met" : "review"} size={13} /></span>
     <b>Review</b>

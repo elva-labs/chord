@@ -2,13 +2,12 @@ import { defineConfig } from "vitest/config";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { svelteTesting } from "@testing-library/svelte/vite";
 import path from "node:path";
-import { warningFilter } from "./svelte-warnings.js";
 
 // Unit and component tests run against the Svelte components directly rather
 // than through SvelteKit: there is no router to exercise, and skipping the kit
 // plugin keeps $lib the only alias the tests need.
 export default defineConfig({
-  plugins: [svelte({ compilerOptions: { hmr: false, warningFilter } }), svelteTesting()],
+  plugins: [svelte({ compilerOptions: { hmr: false } }), svelteTesting()],
   resolve: {
     alias: {
       $lib: path.resolve("./src/lib"),
