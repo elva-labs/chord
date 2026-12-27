@@ -80,3 +80,41 @@ it("cancels the outstanding claim before the next poll", async () => {
   await releaseSource(one.token, true);
   expect(hold.mock.calls.at(-1)?.[1]).toMatchObject({ cancel: true, claim: hold.mock.calls[0][1].claim });
 });
+
+it("ends a failed upload with its reason after one upload", async () => {
+  install();
+  vi.useFakeTimers();
+  hold.mockImplementation(async () => hold.mock.calls.length % 2
+    ? { state: "uploading" }
+    : { state: "failed", reason: "Account full" });
+  const result = holdSource(one, () => false).catch(error => error.message);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(await result).toBe("Account full");
+  expect(hold).toHaveBeenCalledTimes(2);
+});
+
+it("bounds alternating uploads and errors from an older source", async () => {
+  install();
+  vi.useFakeTimers();
+  hold.mockImplementation(async () => {
+    if (hold.mock.calls.length % 2) return { state: "uploading" };
+    throw new Error("Account full");
+  });
+  const result = holdSource(one, () => hold.mock.calls.length >= 12).catch(error => error.message);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(await result).toBe("Account full");
+});
+
+it.each(["waiting", "uploading"])("waits through scattered lost polls while %s on a source reporting failures", async (state) => {
+  install();
+  vi.useFakeTimers();
+  hold.mockImplementation(async () => {
+    const poll = hold.mock.calls.length;
+    if (poll > 12) return { state: "held" };
+    if (poll % 2 === 0) throw new Error("lost");
+    return { state, reportsFailure: true };
+  });
+  const result = holdSource(one, () => false).catch(() => null);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(await result).toBe(hold.mock.calls[0][1].claim);
+});

@@ -438,6 +438,11 @@ pub struct RunChanged {
 pub enum Request {
     Show(ShowRequest),
     Present(PresentRequest),
+    /// A committed journal row. Only the serving hub needs its identity.
+    Presented {
+        token: String,
+        id: String,
+    },
     Diff(DiffRequest),
     Terminal(TerminalRequest),
     Notify(NotifyRequest),
@@ -616,6 +621,7 @@ pub fn classify(line: &str) -> Option<Request> {
                 ..show
             }))
         }
+        Request::Presented { .. } => Some(request),
         Request::Present(present) => {
             if present.files.is_empty() || present.files.iter().any(String::is_empty) {
                 return None;
@@ -770,6 +776,10 @@ fn watch_with(
             Request::Show(show) => serde_json::to_value(show)
                 .ok()
                 .map(|value| (SHOW_REQUEST.to_string(), value)),
+            Request::Presented { token, id } => Some((
+                chord_link::protocol::PRESENTATION_EVENT.to_owned(),
+                serde_json::json!({ "token": token, "id": id }),
+            )),
             Request::Present(present) => serde_json::to_value(present)
                 .ok()
                 .map(|value| (PRESENT_REQUEST.to_string(), value)),
@@ -924,6 +934,7 @@ mod tests {
         match classify(line)? {
             Request::Show(show) => Some(show),
             Request::Present(_)
+            | Request::Presented { .. }
             | Request::Diff(_)
             | Request::Terminal(_)
             | Request::Notify(_)

@@ -64,7 +64,9 @@
 </script>
 
 <svelte:window onkeydown={key} />
-<MediaScreen title={row ? title(row) : "Presented files"} {subtitle} {close} count={total > 1 ? `${index + 1} of ${total}` : undefined}>
+<MediaScreen title={row ? title(row, index) : "Presented files"} {subtitle} {close}
+  filename={row?.files[index]?.name}
+  count={total > 1 ? `${index + 1} of ${total}` : undefined}>
   <div class="stage" role="group" aria-label="Presented files" onpointerdown={down} onpointerup={e => pointer(e, true)} onpointermove={e => pointer(e, false)} onpointercancel={() => settle(offset)}>
     {#if adjacent}
       <div aria-hidden="true" class="adjacent" style:transform={`translateX(calc(${offset}px + ${offset > 0 ? -100 : 100}%))`}>

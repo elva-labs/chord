@@ -133,6 +133,8 @@ export const SESSIONS_CHANGED = "chord-sessions";
     core that numbers them, its place among the session's events. */
 export type FollowedEvent = IntegratedEventBody & { id: string; seq?: number };
 
+export type FollowAnswer = number | { n: number; presentationEvents: boolean };
+
 /** What the app tells of the conversation the page follows, numbered from
     one follow to the next: one of its events, or that it is to be read
     again, because what came while the connection was down was missed, or
@@ -143,7 +145,8 @@ export interface ConversationItem {
   machine: string;
   token: string;
   event?: FollowedEvent;
-  again?: "missed" | "run";
+  presentation?: import("./presentations").Presentation;
+  again?: "missed" | "run" | "journal";
 }
 
 /** The event the conversation's items come in. */
@@ -161,6 +164,7 @@ export type ConversationMethod =
   | "phone_start"
   | "integrated_snapshot"
   | "integrated_history"
+  | "phone_presentation_follow"
   | "phone_presentations"
   | "phone_presented_file"
   | "history_images"
@@ -391,9 +395,9 @@ export interface Phone {
   /** Tries every machine of the account again now. */
   tryNow(): Promise<void>;
   /** Follows the conversation of `token` on `machine`, and no other.
-      Resolves to the number of the last item told, after which its items
-      come. */
-  conversationFollow(machine: string, token: string): Promise<number>;
+      Returns the last item number and whether journal events are active.
+      Older bridges return just the number. */
+  conversationFollow(machine: string, token: string): Promise<FollowAnswer>;
   /** Follows the conversation of `token` on `machine` no more; another
       followed since stays. */
   conversationUnfollow(machine: string, token: string): Promise<void>;
@@ -526,7 +530,7 @@ function scopedPhone(account: number | null): Phone {
     keptSettings: () => ask<AccountSettings | null>("account_settings_kept", {}),
     rename: (name) => ask<void>("account_rename", { name }),
     signOut: () => ask<void>("account_sign_out", {}),
-    conversationFollow: (machine, token) => ask<number>("conversation_follow", { machine, token }),
+    conversationFollow: (machine, token) => ask<FollowAnswer>("conversation_follow", { machine, token }),
     conversationUnfollow: (machine, token) => ask<void>("conversation_unfollow", { machine, token }),
     conversationSince: (n) => ask<ConversationItem[] | null>("conversation_since", { n }),
     sessionAction: (machine, token, method, params) => ask("session_action", { machine, token, method, params }),
@@ -554,7 +558,7 @@ const tauriPhone: Phone = {
   sessions: () => invoke<SessionsList>("sessions"),
   onSessions: (heard) => listen<SessionsList>(SESSIONS_CHANGED, (event) => heard(event.payload)),
   tryNow: () => invoke("sessions_try_now"),
-  conversationFollow: (machine, token) => invoke<number>("conversation_follow", { machine, token }),
+  conversationFollow: (machine, token) => invoke<FollowAnswer>("conversation_follow", { machine, token }),
   conversationUnfollow: (machine, token) => invoke("conversation_unfollow", { machine, token }),
   conversationSince: (n) => invoke<ConversationItem[] | null>("conversation_since", { n }),
   onConversation: (heard) => listen<ConversationItem>(CONVERSATION_CHANGED, (event) => heard(event.payload)),

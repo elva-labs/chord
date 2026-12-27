@@ -387,6 +387,12 @@ pub struct ContinueProgress {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Continued {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes_missing: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes_too_large: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<crate::account_sync::moving::Earlier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer: Option<Transfer>,
     /// That offer was found in the record rather than made for this
@@ -396,8 +402,8 @@ pub struct Continued {
     pub token: String,
     pub harness: String,
     pub harness_account: Option<String>,
-    /// Only for a change of login. True starts a fresh conversation from
-    /// the notes. False resumes the placed conversation whole.
+    /// A change of login or a pending briefing can choose how to resume.
+    /// True rebuilds the briefing, false resumes the placed conversation whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_from_notes: Option<bool>,
     /// The placed conversation: the value to keep for the session and
@@ -1514,7 +1520,7 @@ impl Inner {
         if self.took_in(&unsure.continued) {
             // Only its arrival or its own record was left to write.
             if unsure.settled.is_none() {
-                if let Err(reason) = self.arrive(token, &unsure) {
+                if let Err(reason) = self.recover_arrival(token, &mut unsure) {
                     let outcome = unsure.outcome(reason);
                     self.settle_unsure(token, Some(unsure));
                     return Ok(outcome);
@@ -1561,7 +1567,7 @@ impl Inner {
             Ok(Claim::Claimed) => {
                 let kept = self
                     .keep_transfer(&unsure.continued)
-                    .and_then(|()| self.arrive(token, &unsure));
+                    .and_then(|()| self.recover_arrival(token, &mut unsure));
                 if let Err(reason) = kept {
                     let outcome = unsure.outcome(reason);
                     self.settle_unsure(token, Some(unsure));
@@ -1646,7 +1652,7 @@ impl Inner {
         }
 
         if unsure.settled.is_none() && self.took_in(&unsure.continued) {
-            if let Err(error) = self.arrive(token, &unsure) {
+            if let Err(error) = self.recover_arrival(token, &mut unsure) {
                 self.settle_unsure(token, None);
                 return Err(error);
             }
@@ -2022,6 +2028,34 @@ impl Inner {
             crate::held_moves::take_in(&self.home, &continued.token, &ticket.id, &ticket.queue)?;
         }
         Ok(())
+    }
+
+    /// A claim can be confirmed after a restart. Its optional stream may
+    /// already have been retired by the source.
+    fn recover_arrival(&self, token: &str, unsure: &mut Unsure) -> Result<(), String> {
+        let continued = &mut unsure.continued;
+        continued.notes_missing &= self.settings.load().settings.notes_on;
+        continued.notes_too_large &= continued.notes_missing;
+        if continued.notes_missing {
+            let snapshot = continued
+                .transfer
+                .as_ref()
+                .and_then(|offer| offer.details.as_ref()?.notes.as_ref())
+                .and_then(|notes| {
+                    super::conversations::fetch_notes(self.engine_now().ok()?.as_ref(), notes)
+                });
+            self.merge_notes(continued, snapshot);
+        }
+        self.arrive(token, unsure)
+    }
+
+    fn merge_notes(&self, continued: &mut Continued, snapshot: Option<crate::notes::Snapshot>) {
+        if let Some(snapshot) = snapshot {
+            continued.notes_missing = self.settings.load().settings.notes_on
+                && crate::notes::Notes::open(&self.home)
+                    .and_then(|store| store.take_in(&continued.token, &snapshot))
+                    .is_err();
+        }
     }
 
     /// Finishes a move the account has here now. An error says why the move
@@ -3187,22 +3221,52 @@ impl Run<'_> {
                 staged,
                 at: snapshot.map(|s| s.at),
             });
-        let continued = Continued {
+        let details = self
+            .transfer
+            .as_ref()
+            .and_then(|offer| offer.details.as_ref());
+        let earlier = details.and_then(|details| details.earlier);
+        let notes_on = self.inner.settings.load().settings.notes_on;
+        let notes = details
+            .and_then(|details| details.notes.as_ref())
+            .filter(|_| notes_on);
+        // Fetch before the claim lets the source retire the streams. An
+        // interrupted arrival keeps a warning until the local merge succeeds.
+        let notes_snapshot =
+            notes.and_then(|notes| super::conversations::fetch_notes(self.engine, notes));
+        let mut continued = Continued {
+            earlier,
+            notes_missing: notes.is_some(),
+            notes_too_large: matches!(
+                notes,
+                Some(crate::account_sync::moving::MoveNotes::TooLarge)
+            ),
             transfer: self.transfer.clone(),
             transfer_found: self.transfer.is_some() && self.transfer_found,
             token: self.token.clone(),
             harness: harness_id,
             harness_account: self.account.clone(),
-            switch_from_notes: (self.account != carrying.harness_account).then(|| {
-                switch_from_notes(
-                    self.inner.settings.load().settings.notes_on,
-                    &registry,
-                    harness,
-                    &self.account_dir,
-                    &target,
-                    &placed.session,
-                )
-            }),
+            switch_from_notes: if notes_on
+                && matches!(
+                    earlier,
+                    Some(
+                        crate::account_sync::moving::Earlier::Command
+                            | crate::account_sync::moving::Earlier::Briefing
+                    )
+                ) {
+                Some(true)
+            } else {
+                (self.account != carrying.harness_account).then(|| {
+                    switch_from_notes(
+                        self.inner.settings.load().settings.notes_on,
+                        &registry,
+                        harness,
+                        &self.account_dir,
+                        &target,
+                        &placed.session,
+                    )
+                })
+            },
             placed: placed.clone(),
             folder: folder.to_string_lossy().to_string(),
             project: project_root.to_string_lossy().to_string(),
@@ -3235,7 +3299,7 @@ impl Run<'_> {
         self.tell(Step::Home, StepState::Started, None, None);
         // A crash after the account accepts the claim must leave enough
         // information to reopen the exact placement and recover the queue.
-        let pending = Unsure {
+        let mut pending = Unsure {
             account_dir: self.account_dir.clone(),
             login_directory: Some(self.login_directory.clone()),
             home: carrying.home,
@@ -3265,10 +3329,11 @@ impl Run<'_> {
         }
         let claim = self.claim(carrying.home, &continued);
         if let Ok(Claim::Claimed) = claim {
-            let kept = self
-                .inner
-                .keep_transfer(&continued)
-                .and_then(|()| self.inner.arrive(&self.token, &pending));
+            let kept = self.inner.keep_transfer(&continued).and_then(|()| {
+                self.inner.merge_notes(&mut continued, notes_snapshot);
+                pending.continued.notes_missing = continued.notes_missing;
+                self.inner.arrive(&self.token, &pending)
+            });
             if let Err(reason) = kept {
                 return Err(Stop::Unsure(reason, carrying.home, Box::new(continued)));
             }

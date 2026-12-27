@@ -1,4 +1,5 @@
 import { core, type ElsewhereSession } from "$lib/core";
+import { switches } from "$lib/switches.svelte";
 import { openOnOf } from "$lib/openable";
 
 type Source = {
@@ -45,8 +46,26 @@ export function cancelHold(token: string): void {
   wake.get(token)?.();
 }
 
-/** How many polls in a row can fail while waiting for the turn or upload. */
+/** Older sources report upload failures like lost polls and start again
+    on the next poll. Count errors across uploads under one claim. */
 const POLL_ERRORS = 5;
+
+export class HoldFailure extends Error {
+  constructor(reason: string) {
+    super(reason.replace(/^./, first => first.toUpperCase()));
+  }
+}
+
+/** Check before a clone. A renewal of a new claim cannot start a hold
+    on an older source, which rejects the request. */
+export async function checkSource(token: string, host: string, target?: string): Promise<void> {
+  const reply = await core().sessionHold(host, { token, target, claim: crypto.randomUUID(), check: true, renew: true, reportsFailure: true })
+    .catch(error => {
+      if (target !== undefined) throw error;
+      return null;
+    });
+  if (reply?.state === "failed") throw new HoldFailure(reply.reason);
+}
 
 function nextPoll(token: string): Promise<void> {
   return new Promise((resolve) => {
@@ -79,6 +98,7 @@ export async function holdOn(
   target: string | undefined,
   cancelled: () => boolean,
   takesMessages = false,
+  takesNotes?: boolean,
 ): Promise<string | undefined> {
   sources[token] = {
     host,
@@ -92,18 +112,23 @@ export async function holdOn(
   const source = sources[token];
   let uploading = false;
   let failed = 0;
+  let uploadErrors = 0;
   while (!cancelled() && !source.cancelled) {
     let result;
     try {
-      result = await core().sessionHold(host, { ...named(token, source), now: source.now });
-      failed = 0;
+      result = await core().sessionHold(host, { ...named(token, source), now: source.now,
+        reportsFailure: true, takesNotes: target === undefined ? switches.notes : takesNotes });
     } catch (error) {
       // A lost poll can be retried under the same claim.
-      failed += 1;
-      if ((!uploading && !source.waiting) || failed >= POLL_ERRORS) throw error;
+      const errors = uploading ? ++uploadErrors : ++failed;
+      if (!uploading && !source.waiting) throw error;
+      if (errors >= POLL_ERRORS) throw new HoldFailure(error instanceof Error ? error.message : String(error));
       await nextPoll(token);
       continue;
     }
+    failed = 0;
+    if (result.state === "failed") throw new HoldFailure(result.reason);
+    if (result.reportsFailure) uploadErrors = 0;
     if (result.state === "legacy") {
       delete sources[token];
       throw new Error("The other machine needs a newer Chord.");

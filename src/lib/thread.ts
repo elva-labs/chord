@@ -30,6 +30,43 @@ import type {
  * so the wording is tested apart from the drawing.
  */
 
+/** Results from a separate record whose tool step isn't in the thread. */
+export type TimedResult = { id: string; at: number; render: import("svelte").Snippet<[string]> };
+type ResultRow = TimedResult & { kind: "result"; key: string; wentOn?: false };
+
+/** Keep the transcript's order. A result between steps of one run belongs
+    inside it. All others get rows of their own, even before history arrives. */
+export function placeResults(entries: Entry[], results: TimedResult[], writtenAt: (entry: Entry) => number | null, endedAt?: (entry: Extract<Entry, { kind: "agent" }>) => number | null, earlier = false) {
+  const within = new Map<string, TimedResult[]>();
+  if (!results.length) return { rows: entries, within };
+  const rows: (Entry | ResultRow)[] = [];
+  let next = 0;
+  if (earlier) {
+    // Recompute the boundary from the joined transcript on every page.
+    const first = entries.find(entry => writtenAt(entry) !== null);
+    const from = first ? writtenAt(first) ?? Infinity : Infinity;
+    while (next < results.length && results[next].at < from) next++;
+  }
+  function before(at: number) {
+    while (next < results.length && results[next].at < at) {
+      const result = results[next++];
+      rows.push({ ...result, kind: "result", key: "result-" + result.id });
+    }
+  }
+  for (const entry of entries) {
+    before(writtenAt(entry) ?? -Infinity);
+    rows.push(entry);
+    if (entry.kind !== "agent" || next === results.length) continue;
+    // A card can be the final item, even in the same millisecond as the end.
+    const end = endedAt?.(entry) ?? entry.parts.at(-1)?.at ?? -Infinity;
+    const start = next;
+    while (next < results.length && results[next].at <= end) next++;
+    if (next > start) within.set(entry.key, results.slice(start, next));
+  }
+  before(Infinity);
+  return { rows, within };
+}
+
 /** A run as it is drawn: text as written, plans and questions in sight,
     and every stretch of work between them folded into one line. */
 export type Segment =

@@ -68,6 +68,13 @@ const RELEASED: &[(&Store, &str, &str)] = &[
 /// [`digests`] gives.
 const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     (
+        "notes",
+        2,
+        "brief history",
+        "f81aaf9e3888fbee",
+        "61379c8ebba7bd13",
+    ),
+    (
         "runs",
         8,
         "taken messages",

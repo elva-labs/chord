@@ -373,3 +373,21 @@ fn codex_says_it_carries_and_gives_its_carrier() {
     assert!(Codex.describe().caps.carries);
     assert!(Codex.carry().is_some());
 }
+
+#[test]
+fn a_fresh_thread_without_a_rollout_leaves_the_previous_one_for_a_move() {
+    let root = home();
+    let state = Scratch::new("move-codex");
+    let vars = HashMap::new();
+    let ctx = ctx(&root, &state, &vars);
+    write(
+        &root,
+        &format!("sessions/2026/12/01/{}", name(ID, "10-00-00", None)),
+        &first(ID, "/a", None, "paginated"),
+    );
+    assert!(matches!(
+        Codex.conversation(&ctx, OTHER, Path::new("/a")),
+        Err(Error::NotFound(_))
+    ));
+    assert!(Codex.conversation(&ctx, ID, Path::new("/a")).is_ok());
+}

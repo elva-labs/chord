@@ -1,5 +1,5 @@
 import { question } from "../conduct";
-import { journal, turn } from "../presentationTurn";
+import { images, journal, pictures, turn } from "../presentationTurn";
 import { machine as listedMachine, session } from "../lists";
 import { flushSync } from "svelte";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedSnapshot } from "../../src/core";
@@ -73,7 +73,7 @@ function machine(running: IntegratedSnapshot | null = snapshot()) {
     if (run === null) throw { message: NOT_RUNNING };
     return run;
   });
-  fake.answerCall("integrated_history", () => HISTORY);
+  fake.answerCall("integrated_history", () => structuredClone(HISTORY));
   fake.answerCall("integrated_send", (params) => {
     if (run === null) throw { message: NOT_RUNNING };
     fake.tellItem({ event: { ...said(params.message as string, params.text as string), id: "run-2" } });
@@ -1063,7 +1063,7 @@ test("a first failed history read explains the failure and can be retried", asyn
   await talk.open();
   expect(talk.phase).toBe("failed");
   expect(talk.why).toBe("Timed out");
-  fake.answerCall("integrated_history", () => HISTORY);
+  fake.answerCall("integrated_history", () => structuredClone(HISTORY));
   await talk.retry();
   expect(talk.phase).toBe("open");
   expect(words(talk)).toContain("Three files.");
@@ -1080,7 +1080,7 @@ test("a failed refresh retries by itself", async () => {
     fake.answerCall("integrated_history", () => { throw { message: "Timed out" }; });
     await talk.retry();
     expect(talk.conversation).toBe(shown);
-    fake.answerCall("integrated_history", () => HISTORY);
+    fake.answerCall("integrated_history", () => structuredClone(HISTORY));
     await vi.advanceTimersByTimeAsync(1000);
     expect(talk.catchingUp).toBe(false);
     expect(words(talk)).toContain("Three files.");
@@ -1142,7 +1142,7 @@ for (const missing of [null, "The session has no conversation to read."]) {
       expect(talk.running).toBe(false);
       expect(talk.phase).toBe("open");
       expect(words(talk)).toContain("Three files.");
-      fake.answerCall("integrated_history", () => HISTORY);
+      fake.answerCall("integrated_history", () => structuredClone(HISTORY));
       await vi.advanceTimersByTimeAsync(120_000);
       expect(words(talk)).toContain("Three files.");
       expect(talk.catchingUp).toBe(false);
@@ -1170,7 +1170,7 @@ for (const background of ["locked", "hidden", "disconnected"] as const) {
       const calls = fake.calls.length;
       await vi.advanceTimersByTimeAsync(120_000);
       expect(fake.calls).toHaveLength(calls);
-      fake.answerCall("integrated_history", () => HISTORY);
+      fake.answerCall("integrated_history", () => structuredClone(HISTORY));
       active(true);
       await vi.advanceTimersByTimeAsync(0);
       expect(talk.catchingUp).toBe(false);
@@ -1180,7 +1180,7 @@ for (const background of ["locked", "hidden", "disconnected"] as const) {
       fake.answerCall("integrated_history", () => { throw { message: "Timed out" }; });
       await talk.retry();
       active(false);
-      fake.answerCall("integrated_history", () => HISTORY);
+      fake.answerCall("integrated_history", () => structuredClone(HISTORY));
       active(true);
       await vi.advanceTimersByTimeAsync(0);
       expect(talk.catchingUp).toBe(false);
@@ -1231,7 +1231,7 @@ test("sending and answering survive a failed reading followed by a good one", as
     await talk.retry();
     expect(words(talk)).toContain("Still sending");
     expect(talk.conversation.open[0].answering).toBe(true);
-    fake.answerCall("integrated_history", () => HISTORY);
+    fake.answerCall("integrated_history", () => structuredClone(HISTORY));
     await talk.retry();
     expect(words(talk)).toContain("Still sending");
     expect(talk.conversation.open[0].answering).toBe(true);
@@ -1561,4 +1561,217 @@ it.each(["take", "put"])("keeps the briefing out of the draft on %s back", async
     await talk.takeBack(message);
   }
   expect(outboxOf(MACHINE, TOKEN).text).toBe("Keep this text");
+});
+
+test("a missed subagent presentation is read on catch-up without a capability on the list", async () => {
+  const fake = machine(null);
+  fake.answerCall("phone_presentations", () => [images]);
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    for (const { event } of pictures("nested")) fake.tellItem({ event: { ...event, id: "run" } }, true);
+    await talk.catchUp();
+    await vi.waitFor(() => expect(talk.presentations).toEqual([images]));
+    expect(talk.presented.size).toBe(0);
+  } finally { await talk.close(); }
+});
+
+test("a failed live journal read retries on reconnect even without another event", async () => {
+  const fake = machine(null);
+  const list = (online: boolean) => ({ inAccount: true, relay: { state: "connected" as const }, sessions: [],
+    machines: [listedMachine(MACHINE, "Studio", { follows: online ? "held" : "away", phonePresentations: online })] });
+  fake.setSessions(list(true));
+  fake.answerCall("integrated_history", () => ({ ...HISTORY, presentations: [] }));
+  fake.answerCall("phone_presentations", () => { throw Error("offline"); });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    fake.setSessions(list(false));
+    for (const { event } of pictures("direct")) fake.tellItem({ event: { ...event, id: "run" } });
+    await vi.waitFor(() => expect(fake.calls.some(call => call.method === "phone_presentations")).toBe(true));
+    fake.answerCall("phone_presentations", () => [images]);
+    fake.setSessions(list(true));
+    await vi.waitFor(() => expect(talk.presented.get("pictures-call")).toEqual(images));
+  } finally { await talk.close(); }
+});
+
+test("an earlier part replaces the timed card with its scoped call exactly once", async () => {
+  const fake = machine(null);
+  const part = { head: "now", after: false, missing: false, shortened: false };
+  const old = pictures("direct").map(item => ({ ...item, scope: "old" }));
+  fake.answerCall("integrated_history", params => (params.part as {before?: string}).before
+    ? { items: old, cut: false, presentations: [images], part: { ...part, before: false, ids: old.map((_,i) => "old" + i) } }
+    : { items: [{ at: images.at + 100, event: said("next", "Next"), scope: "now" }], cut: true,
+        presentations: [images], part: { ...part, before: true, ids: ["new"] } });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    expect(talk.presentations).toEqual([images]);
+    expect(talk.presented.size).toBe(0);
+    await talk.earlier();
+    expect([...talk.presented]).toEqual([["old:pictures-call", images]]);
+  } finally { await talk.close(); }
+});
+
+test("a turn without a tool event still reads its journal and keeps it through a reread without descriptions", async () => {
+  const fake = machine(null);
+  fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [],
+    machines: [listedMachine(MACHINE, "Studio", { phonePresentations: true })] });
+  fake.answerCall("integrated_history", () => ({ ...HISTORY, presentations: [] }));
+  fake.answerCall("phone_presentations", () => [images]);
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    for (const { event } of pictures("absent")) fake.tellItem({ event: { ...event, id: "run" } });
+    await vi.waitFor(() => expect(talk.presentations).toEqual([images]));
+    fake.answerCall("integrated_history", () => ({ items: pictures("changed"), cut: false }));
+    fake.answerCall("phone_presentations", () => { throw Error("offline"); });
+    await talk.retry();
+    expect(talk.presentations).toEqual([images]);
+    expect(talk.presented.size).toBe(0);
+  } finally { await talk.close(); }
+});
+
+test("a live step takes its existing card even if the journal cannot be read again", async () => {
+  const fake = machine(null);
+  fake.answerCall("integrated_history", () => ({ ...HISTORY, presentations: [images] }));
+  fake.answerCall("phone_presentations", () => { throw Error("offline"); });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    expect(talk.presented.size).toBe(0);
+    for (const { event } of pictures("direct")) fake.tellItem({ event: { ...event, id: "run" } });
+    expect([...talk.presented]).toEqual([["pictures-call", images]]);
+  } finally { await talk.close(); }
+});
+
+test("a journal event crossing history stays beside earlier rows and follows its call without polling", async () => {
+  const fake = machine(null);
+  fake.enablePresentationEvents();
+  const row = { ...images, call: "pictures-call" };
+  const earlier = { ...images, at: images.at - 1, id: "earlier", call: null };
+  fake.answerCall("integrated_history", () => {
+    fake.tellItem({ presentation: row });
+    return { ...HISTORY, presentations: [earlier] };
+  });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    expect(talk.presentations).toEqual([earlier, row]);
+    fake.tellItem({ presentation: row }, true);
+    for (const { event } of pictures("changed")) fake.tellItem({ event: { ...event, id: "run" } }, true);
+    await talk.catchUp();
+    expect(talk.presentations).toEqual([earlier, row]);
+    expect([...talk.presented]).toEqual([["pictures-call", row]]);
+    expect(fake.calls.some(call => call.method === "phone_presentations")).toBe(false);
+  } finally { await talk.close(); }
+});
+
+test("a pending journal subscription leaves history open and a refusal falls back to asking for rows", async () => {
+  const fake = machine(null);
+  fake.enablePresentationEvents();
+  let refuse!: () => void;
+  fake.answerCall("phone_presentation_follow", () => new Promise((_, reject) => {
+    refuse = () => reject(Error("unavailable"));
+  }));
+  fake.answerCall("phone_presentations", () => [images]);
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    expect(talk.phase).toBe("open");
+    expect(words(talk)).toContain("Three files.");
+    refuse();
+    await vi.waitFor(() => expect(talk.presentations).toEqual([images]));
+  } finally { await talk.close(); }
+});
+
+test("resuming a complete replay renews only the journal at the latest id", async () => {
+  const fake = machine(null);
+  fake.enablePresentationEvents();
+  fake.answerCall("integrated_history", () => ({ ...HISTORY, presentations: [images] }));
+  const next = { ...images, id: "next", at: images.at + 1 };
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    fake.calls.length = 0;
+    fake.answerCall("phone_presentation_follow", () => [next]);
+    fake.tellItem({ again: "journal" });
+    await vi.waitFor(() => expect(talk.presentations).toEqual([images, next]));
+    fake.answerCall("phone_presentation_follow", () => []);
+    fake.tellItem({ again: "journal" });
+    await settle();
+    expect(fake.calls.map(c => [c.method, c.params.after])).toEqual([
+      ["phone_presentation_follow", images.id], ["phone_presentation_follow", next.id],
+    ]);
+  } finally { await talk.close(); }
+});
+
+test("older computers get one check across quiet turns and another for a possible presentation", async () => {
+  const fake = machine(null);
+  fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [],
+    machines: [listedMachine(MACHINE, "Studio", { phonePresentations: true })] });
+  fake.answerCall("integrated_history", () => ({ ...HISTORY, presentations: [] }));
+  fake.answerCall("phone_presentations", () => []);
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    for (const shape of ["absent", "absent", "absent", "changed"] as const) {
+      for (const { event } of pictures(shape)) fake.tellItem({ event: { ...event, id: "run" } });
+    }
+    await settle();
+    expect(fake.calls.filter(c => c.method === "phone_presentations")).toHaveLength(2);
+  } finally { await talk.close(); }
+});
+
+test("paging back keeps the live clock while accepting updated journal details", async () => {
+  const fake = machine(null);
+  fake.enablePresentationEvents();
+  const part = { after: false, missing: false, shortened: false };
+  const row = { ...images, at: Date.now() - 300000, call: null };
+  fake.answerCall("integrated_history", params => (params.part as { before?: string }).before
+    ? { items: [{ at: 100, event: said("old", "Earlier") }], cut: false,
+        presentations: [{ ...row, caption: "Updated" }], part: { ...part, before: false, ids: ["old"] } }
+    : { ...HISTORY, presentations: [], part: { ...part, before: true, ids: HISTORY.items.map((_, i) => String(i)) } });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    fake.tellItem({ event: { type: "turnStarted", messages: [], id: "run" } });
+    fake.tellItem({ presentation: row });
+    const liveAt = talk.presentations[0].liveAt;
+    expect(liveAt).toBeGreaterThan(row.at);
+    await talk.earlier();
+    expect(talk.presentations).toEqual([{ ...row, caption: "Updated", liveAt }]);
+  } finally { await talk.close(); }
+});
+
+test("replayed messages precede journal renewal and a delayed reply keeps the replay time", async () => {
+  const fake = machine(null);
+  fake.enablePresentationEvents();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  const clock = vi.spyOn(Date, "now");
+  try {
+    await talk.open();
+    const at = Date.now();
+    clock.mockReturnValue(at);
+    const row = { ...images, at: at - 300000, call: "pictures-call" };
+    let release!: () => void;
+    let seen: string[] = [];
+    fake.answerCall("phone_presentation_follow", () => {
+      seen = words(talk);
+      return new Promise(resolve => { release = () => resolve([row]); });
+    });
+    fake.tellItem({ event: { ...said("ask", "Show pictures"), id: "run" } }, true);
+    fake.tellItem({ event: { type: "turnStarted", messages: ["ask"], id: "run" } }, true);
+    for (const { event } of pictures("nested").slice(1)) fake.tellItem({ event: { ...event, id: "run" } }, true);
+    fake.tellItem({ again: "journal" }, true);
+    await talk.catchUp();
+    expect(seen).toContain("Pictures ready.");
+    expect(talk.presentations).toHaveLength(0);
+    clock.mockReturnValue(at + 10000);
+    fake.tellItem({ event: { type: "turnStarted", messages: [], id: "run" } });
+    release();
+    await settle();
+    expect(talk.presentations).toEqual([{ ...row, liveAt: at }]);
+    expect(talk.presented.size).toBe(0);
+  } finally { clock.mockRestore(); await talk.close(); }
 });

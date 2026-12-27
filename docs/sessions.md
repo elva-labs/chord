@@ -158,7 +158,16 @@ machine and opens the session live there. Undo brings
 it back until your first message there. See [moving a session to another
 machine](reference/sessions.md#moving-a-session-to-another-machine).
 
-In either direction, Chord asks about a missing account before cloning
+In either direction, notes travel with the session when both machines
+support it and have notes on. A conversation waiting for its briefing
+moves with the earlier conversation it needs when available. Otherwise
+the newest stored conversation moves. When both machines edited the
+brief independently, the older brief becomes a note. The arrival line
+says when command history stayed behind. It reports missing notes when
+the session record has room for the warning. Without a stored
+conversation the session stays where it is.
+
+Chord asks about a missing account before cloning
 when it can check the account in advance. When known, the question and
 arrival line say whether the whole conversation comes along or the
 session goes on from its notes. The earlier messages stay readable either
