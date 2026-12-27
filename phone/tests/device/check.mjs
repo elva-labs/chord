@@ -18,8 +18,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import { ADB, APP, Page, adb, covered, pid, shell, shielded, start, stop, until } from "./device.mjs";
+import { APP, Page, adb, covered, leaveTrace, pid, shell, shielded, start, stop, until } from "./device.mjs";
 
 const PIN = "1590";
 
@@ -201,38 +200,6 @@ function snapshot() {
 /** The page the check drives now, for the trace a failure leaves. */
 let page = null;
 
-/** Leaves in `folder` what the device and the page showed when the check
-    failed, and what the app, its WebView and the system's prompt logged.
-    Each part is left out when it cannot be had. */
-async function leaveTrace(folder) {
-  mkdirSync(folder, { recursive: true });
-  const keep = (name, take) => {
-    try {
-      writeFileSync(join(folder, name), take());
-      console.log(`  left ${join(folder, name)}`);
-    } catch (error) {
-      console.log(`  no ${name}: ${error.message}`);
-    }
-  };
-  keep("focus.txt", () => `${focus()}\n`);
-  keep("device.png", () => execFileSync(ADB, ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }));
-  try {
-    // A page that has stopped answering must not hold the trace up.
-    const within = (promise) => Promise.race([promise, sleep(5000).then(() => Promise.reject(new Error("the page did not answer")))]);
-    writeFileSync(join(folder, "page.txt"), `${await within(page.eval("document.body.innerText"))}\n`);
-    writeFileSync(join(folder, "page.png"), await within(page.screenshot()));
-    console.log(`  left the page in ${folder}`);
-  } catch (error) {
-    console.log(`  no page: ${error?.message}`);
-  }
-  // The app's process holds the app's own lines, its WebView's and Rust's.
-  keep("app.log", () => adb("logcat", "-d", "-v", "threadtime", `--pid=${pid()}`));
-  keep("system.log", () => adb("logcat", "-d", "-v", "threadtime", "-s",
-    "BiometricService", "BiometricPrompt", "AuthController", "AuthService", "ActivityTaskManager", "WindowManager",
-    "InputDispatcher", "AndroidRuntime",
-    "Tauri/Console", "chromium", "RustStdoutStderr"));
-}
-
 async function main() {
   shell(`pm clear ${APP}`);
   // The font size its step changes starts where that step expects it.
@@ -364,6 +331,6 @@ async function main() {
 
 main().catch(async (error) => {
   console.error(error);
-  if (process.env.CHORD_SCREENSHOTS) await leaveTrace(join(process.env.CHORD_SCREENSHOTS, "failure"));
+  if (process.env.CHORD_SCREENSHOTS) await leaveTrace(join(process.env.CHORD_SCREENSHOTS, "failure"), page, focus);
   process.exit(1);
 });

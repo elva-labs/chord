@@ -961,6 +961,8 @@ jobs:
       - name: Notifications on Android 11
         if: needs.gate.outputs.warm != 'true'
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          CHORD_SCREENSHOTS: ${{ github.workspace }}/phone-screenshots
         with:
           api-level: 30
           target: google_apis
