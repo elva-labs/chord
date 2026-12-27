@@ -91,6 +91,7 @@ pub(crate) struct Segment<'a> {
     pub older: bool,
     pub first: bool,
     pub reset: bool,
+    pub unlinked: bool,
     /// A gap in a forward read cannot prove that a message was never taken.
     pub gap: bool,
 }
@@ -271,6 +272,15 @@ pub(crate) fn page(
         if let Some(s) = &segment {
             let part = &mut answer["part"];
             part["head"] = json!(s.head);
+            if s.unlinked {
+                part["unlinked"] = json!(true);
+            }
+            if s.older {
+                if let Some(first) = original_ids.first() {
+                    part["start"] = json!(first);
+                    part["startCut"] = json!(history.cut);
+                }
+            }
             part["missing"] = json!(missing || s.reset);
             part["shortened"] = json!(shortened || s.gap);
             part["before"] = json!(range.start > 0 || s.older);
@@ -280,8 +290,11 @@ pub(crate) fn page(
             }
             for (at, item) in range.clone().zip(answer["items"].as_array_mut().unwrap()) {
                 item["scope"] = json!(s.scope);
-                if s.older && at == 0 && !addition_read && !history.cut {
+                if s.older && at == 0 && !addition_read {
                     item["wentOn"] = json!(true);
+                    if history.cut {
+                        item["startCut"] = json!(true);
+                    }
                 }
                 if let Some(images) = item["event"]
                     .get_mut("images")
@@ -585,6 +598,39 @@ mod tests {
     }
 
     #[test]
+    fn linked_start_is_reported_even_on_an_empty_delta_and_a_cut_transcript() {
+        let mut history = transcript(1, 16);
+        history.cut = true;
+        let segment = || {
+            Some(Segment {
+                scope: "new",
+                head: "new",
+                older: true,
+                first: false,
+                reset: false,
+                unlinked: false,
+                gap: false,
+            })
+        };
+        let tail = page(history.clone(), Read::default(), None, segment()).unwrap();
+        assert_eq!(tail["items"][0]["wentOn"], true);
+        assert_eq!(tail["items"][0]["startCut"], true);
+        let after = tail["part"]["cursor"].as_str().map(str::to_owned);
+        let delta = page(
+            history,
+            Read {
+                after,
+                before: None,
+            },
+            None,
+            segment(),
+        )
+        .unwrap();
+        assert_eq!(delta["items"], json!([]));
+        assert_eq!(delta["part"]["start"], tail["part"]["ids"][0]);
+    }
+
+    #[test]
     fn entering_a_long_conversation_reads_its_first_part_within_both_bounds() {
         let history = transcript(15, 12000);
         let scope = "a".repeat(64);
@@ -596,6 +642,7 @@ mod tests {
                 older: true,
                 first,
                 reset: false,
+                unlinked: false,
                 gap: false,
             })
         };

@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { GOING_ON_HEAD, GOING_ON_END } from "../../../src/lib/instructions";
 import type { ReadHistory } from "../../src/historyParts";
 import { NOW, STUDIO, machine, session } from "../lists";
-import { heard, installFakePhone } from "./fake";
+import { heard, installFakePhone, tellEvent } from "./fake";
 import type { SessionsList } from "../../src/phone";
 
 const list = (away = false): SessionsList => ({ inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio", away ? { state: "asleep", follows: "away" } : {})], sessions: [session("parts", "Read a long conversation", { projectName: "chord", harness: "claude-code", running: false, ...(away ? { held: false, live: false } : {}) })] });
@@ -72,6 +72,7 @@ for (const look of ["modern", "terminal"] as const) {
         const item = items[i * 4];
         const answer = items[i * 4 + 2].event;
         item.wentOn = i > 0;
+        item.startCut = i === 1;
         if (item.event.type === "message") item.event.text = i === 0 ? questions[i] :
           [GOING_ON_HEAD, "The session is about reading messages on the phone.", GOING_ON_END, "", questions[i]].join("\n");
         if (answer.type === "text") answer.text = replies[i];
@@ -95,6 +96,7 @@ for (const look of ["modern", "terminal"] as const) {
         expect(line.y).toBeGreaterThan((await page.getByText(replies[i]).boundingBox())!.y);
         expect(line.y + line.height).toBeLessThanOrEqual((await page.getByText(questions[i + 1]).boundingBox())!.y);
       }
+      await expect(page.getByTestId("linked-start-cut")).toBeVisible();
       const folded = page.getByTestId("workbench-briefing-text");
       await expect(folded).toHaveCount(0);
       if (process.env.SHOTS) await page.screenshot({ scale: "css", path: `${process.env.SHOTS}/notes-${look}-${scheme}.png` });
@@ -103,3 +105,19 @@ for (const look of ["modern", "terminal"] as const) {
     });
   }
 }
+
+test("an open thread marks a live switch before the next history read", async ({ page }) => {
+  const items = history().items.slice(0, 4);
+  await installFakePhone(page, { sessions: list(), conversations: { parts: { history: { items, cut: false }, snapshot: null } } });
+  await page.goto("/");
+  await page.locator('[data-testid="session-row"][data-token="parts"]').click();
+  await expect(page.getByTestId("user-message")).toBeVisible();
+  await tellEvent(page, {
+    type: "message", message: "next", state: "sent", error: null, images: [],
+    text: [GOING_ON_HEAD, "Continue reading", GOING_ON_END, "", "Go on"].join("\n"),
+  });
+  const line = page.getByTestId("went-on");
+  await expect(line).toBeVisible();
+  await expect(page.getByTestId("workbench-briefing")).toBeVisible();
+  expect((await line.boundingBox())!.y).toBeLessThan((await page.getByText("Go on", { exact: true }).boundingBox())!.y);
+});

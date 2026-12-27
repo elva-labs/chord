@@ -1,6 +1,6 @@
 import type { IntegratedHistory } from "./core";
 
-type Item = IntegratedHistory["items"][number] & { scope?: string; wentOn?: boolean };
+type Item = IntegratedHistory["items"][number] & { scope?: string; wentOn?: boolean; startCut?: boolean };
 
 /** Harness ids are local to a transcript. Only the current transcript
     shares its ids with events from the live run. Keep saved items intact
@@ -33,7 +33,7 @@ export type ReadHistory = {
   /** The list of steps made before what this holds, from a computer that
       tells it. */
   plan?: import("./core").CurrentPlan;
-  part?: { head?: string; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
+  part?: { head?: string; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
 
 /** Joins only answers from the same cursor chain. A missing cursor replaces it,
@@ -76,6 +76,10 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
       edges?.splice(slot, 0, read.part!.edges?.[n] ?? false);
     } else { items[at] = read.items[n]; ids[at] = id; }
   });
-  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
-    shortened: kept.part.shortened || read.part.shortened, before: kept.part.before } };
+  // A link may be recorded after the phone saved the first message.
+  // An empty delta can still tell us that this item has a predecessor.
+  const linked = read.part.start !== undefined && read.part.start === ids[0];
+  if (linked) items[0] = { ...items[0], wentOn: true, startCut: read.part.startCut };
+  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut || linked, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
+    shortened: kept.part.shortened || read.part.shortened, before: kept.part.before || linked } };
 }

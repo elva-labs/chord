@@ -536,6 +536,10 @@ earlier conversation. “Went on from its notes here” marks the start of
 each fresh conversation. Tap **Briefing** under the message that carried
 it to read what the agent was told. Going back leaves out the conversation
 it replaced. A missing transcript does not hide the ones before it.
+When a transcript exceeds the reader’s limit, the divider above its
+first available message also says that the start is missing.
+An open thread marks the switch as soon as the computer reports a
+linked run or the message carrying the briefing arrives.
 
 Compaction uses the same divider as the desktop, with its reason and token
 counts when reported. Earlier items stay above that divider. When a
@@ -608,6 +612,10 @@ the recorded `from` links, stopping at a repeated id. Each item carries
 its conversation’s opaque `scope`, and the first item of a fresh
 conversation carries `wentOn`. The part names the current scope in `head`.
 Cursors and image references belong to their original conversation.
+Even an empty catch-up can name the first retained item of a linked
+conversation in `start`. When that item starts the phone’s saved history,
+the phone offers earlier messages again. A new id with no recorded
+link gets the same retries as an empty read before replacing saved text.
 After a switch the phone keeps what it read, catches up to the end of
 that conversation and reads forward into the next. With an older phone
 or computer the history covers only the current conversation.

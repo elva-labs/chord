@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 struct Conversation {
     id: String,
     scope: String,
+    recorded: bool,
 }
 
 fn chain(core: &Core, head: &str) -> Result<Vec<Conversation>, String> {
@@ -22,6 +23,7 @@ fn chain(core: &Core, head: &str) -> Result<Vec<Conversation>, String> {
         }
         result.push(Conversation {
             id: id.into(),
+            recorded: store.data.continuations.contains_key(id),
             scope: crate::history_part::hex(Sha256::digest(id)),
         });
         next = store
@@ -124,6 +126,7 @@ pub(crate) fn read(
                 older: index + 1 < conversations.len(),
                 first,
                 reset,
+                unlinked: reset && !conversation.recorded,
                 gap: forward && (unavailable.is_some() || (first && history_cut)),
             }),
         )?;

@@ -116,7 +116,7 @@ export function waitsLine(waits: import("$lib/coreTypes").MessageWaits): string 
 /** What was said before, as it is laid: each item with the agent's id for
     the conversation it was read from, where known. */
 export interface Earlier {
-  items: (IntegratedHistory["items"][number] & { conversationId?: string; wentOn?: boolean })[];
+  items: (IntegratedHistory["items"][number] & { conversationId?: string; wentOn?: boolean; startCut?: boolean })[];
   cut: boolean;
 }
 
@@ -353,7 +353,7 @@ export function signInNote(signIn: SignIn): { text: string; tone: "info" | "erro
   }
 }
 
-export type Entry = { wentOn?: boolean } & (
+export type Entry = { wentOn?: boolean; startCut?: boolean } & (
   | { kind: "user"; key: string; message: string }
   | { kind: "command"; key: string; command: string }
   | { kind: "agent"; key: string; turn: number; parts: Part[]; at: number | null }
@@ -1202,14 +1202,10 @@ export class Conversation {
     const stoppedAt = this.stoppedAt;
     const limitHeard = this.#limitHeard;
     this.#laying = true;
-    let wentOn = false;
     for (const item of history.items) {
-      if (item.wentOn) {
-        if (this.current !== null) {
-          this.#endRead(this.current, "stopped");
-          this.current = null;
-        }
-        wentOn = true;
+      if (item.wentOn && this.current !== null) {
+        this.#endRead(this.current, "stopped");
+        this.current = null;
       }
       const main = !("parent" in item.event) || item.event.parent === null;
       for (; main && line < lines.length && lines[line].at <= item.at; line++)
@@ -1219,9 +1215,9 @@ export class Conversation {
       this.#layingIn = item.conversationId ?? null;
       const start = this.entries.length;
       this.apply(item.event, item.at);
-      if (wentOn && this.entries.length > start) {
+      if (item.wentOn && this.entries.length > start) {
         this.entries[start].wentOn = true;
-        wentOn = false;
+        this.entries[start].startCut = item.startCut;
       }
       if (item.event.type === "turnStarted" && item.model !== undefined) {
         const turn = this.turn;

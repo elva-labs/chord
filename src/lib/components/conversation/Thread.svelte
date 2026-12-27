@@ -1551,6 +1551,9 @@
       {/if}
       {#if entry.wentOn}
         <div class="divider" data-testid="went-on"><span>Went on from its notes here</span></div>
+        {#if entry.startCut}
+          <p class="intro" data-testid="linked-start-cut">The start of this conversation is too long to show here.</p>
+        {/if}
       {:else if breaks.has(entry.key)}
         {@const when = writtenAt(entry)}
         <div class="divider quiet" data-testid="time-divider">
