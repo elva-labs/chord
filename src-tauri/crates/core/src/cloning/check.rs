@@ -90,20 +90,7 @@ fn classify(host: &str, url: &str, raw: &str, ssh: bool) -> Check {
             fingerprint: key.fingerprint,
         };
     }
-    let lower = diagnostic(raw).to_ascii_lowercase();
-    if [
-        "could not resolve host",
-        "could not resolve hostname",
-        "connection timed out",
-        "connection refused",
-        "network is unreachable",
-        "no route to host",
-        "failed to connect to",
-        "operation timed out",
-    ]
-    .iter()
-    .any(|s| lower.contains(s))
-    {
+    if unreachable(raw) {
         return Check::Unreachable;
     }
     Check::Refused {
@@ -238,4 +225,29 @@ fn review_preserves_ordinary_words_and_the_last_error() {
     ))
     .ends_with(reason));
     assert_eq!(diagnostic(reason), reason);
+}
+
+pub(crate) fn unreachable(raw: &str) -> bool {
+    let lower = diagnostic(raw).to_ascii_lowercase();
+    [
+        "could not resolve host",
+        "could not resolve hostname",
+        "connection timed out",
+        "connection refused",
+        "connection reset",
+        "connection closed",
+        "remote end hung up",
+        "network connection was lost",
+        "could not connect",
+        "couldn't connect",
+        "broken pipe",
+        "early eof",
+        "clone stopped",
+        "network is unreachable",
+        "no route to host",
+        "failed to connect to",
+        "operation timed out",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
 }

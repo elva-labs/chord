@@ -183,3 +183,17 @@ test("a live stop closes only the named child on the host", async ({ page }) => 
   await expect(first).toBeHidden();
   await expect(sessionRowOf(page, 2)).toBeVisible();
 });
+
+test("a project made by a phone opens beside the current project without selecting it", async ({ page }) => {
+  await installFakeCore(page, { open: ["/work/current"], keepWorkspace: true });
+  await page.goto("/");
+  const current = page.getByTestId("project-head").filter({ hasText: "current" });
+  await expect(current).toHaveClass(/\bon\b/);
+  await page.waitForFunction(() => "__phoneProject" in window);
+  await page.evaluate(() => (window as unknown as { __phoneProject(path: string): void }).__phoneProject("/work/recipes"));
+  await expect(page.getByTestId("project-head").filter({ hasText: "recipes" })).toBeVisible();
+  await expect(current).toHaveClass(/\bon\b/);
+  await page.reload();
+  await expect(page.getByTestId("project-head").filter({ hasText: "recipes" })).toBeVisible();
+  await expect(current).toHaveClass(/\bon\b/);
+});

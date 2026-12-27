@@ -3535,6 +3535,10 @@ export async function installFakeCore(
         remoteRunning: async () =>
           (window as unknown as { __running?: unknown[] }).__running ?? [],
         remoteClient: async () => ({ client: "c-laptop", label: "laptop" }),
+        onPhoneProject: async (handler: (path: string) => void) => {
+          (window as unknown as Record<string, unknown>).__phoneProject = handler;
+          return () => {};
+        },
         onStarted: async (handler: (entry: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__started = handler;
           return () => {};

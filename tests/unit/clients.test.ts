@@ -11,6 +11,7 @@ const shells: { key: string; ptyId: string | null; project: string; session: str
 const open = new SvelteSet<string>();
 const offline = new SvelteSet<string>();
 let startedListener: (entry: ReturnType<typeof started>) => void = () => {};
+let projectListener = (_path: string) => {};
 const running: unknown[] = [];
 
 vi.mock("$lib/core", () => ({
@@ -18,6 +19,7 @@ vi.mock("$lib/core", () => ({
     remoteClient: async () => ({ client: "c-laptop", label: "laptop" }),
     onClients: async () => () => {},
     onPtySized: async () => () => {},
+    onPhoneProject: async (listen: typeof projectListener) => { projectListener = listen; return () => {}; },
     onStarted: async (listener: typeof startedListener) => {
       startedListener = listener;
       return () => {};
@@ -74,7 +76,16 @@ vi.mock("$lib/terminals.svelte", () => ({
   takingUpShell: () => null,
 }));
 
+vi.mock("$lib/projects.svelte", () => ({
+  touch: (path: string) => calls.push(`used ${path}`),
+}));
+
 vi.mock("$lib/workspace.svelte", () => ({
+  openProject: async (path: string, where: string) => {
+    calls.push(`open ${where} ${path}`);
+    open.add(path);
+    return path;
+  },
   isOpen: (path: string) => open.has(path) && !offline.has(path),
   workspace: {
     get open() { return [...open].map((path) => ({ path })); },
@@ -267,4 +278,21 @@ describe("the other computers", () => {
     heardClients({ host: "chord://box", clients: [{ ...studio, since: 2 }, { client: "c-3", label: "lab", since: 3 }, { client: "c-4", label: "mini", since: 4 }] });
     expect(othersNamed("chord://box")).toBe("studio, lab and mini");
   });
+});
+
+it("opens a phone project in the background and adopts a start that arrived first", async () => {
+  const stop = await followClients(Promise.resolve());
+  try {
+    flushSync();
+    const entry = started({ id: "int-8", sessionId: null }, { project: "/new", phoneStart: true });
+    startedListener(entry);
+    expect(rows).toHaveLength(0);
+    running.push(entry);
+    projectListener("/new");
+    flushSync();
+    expect(calls).toContain("open background /new");
+    await vi.waitFor(() => expect(calls).toContain("reattach k0 int-8"));
+    expect(calls).toContain("used /new");
+    expect(rows).toMatchObject([{ project: "/new", token: "tok-1", unread: true }]);
+  } finally { stop(); }
 });

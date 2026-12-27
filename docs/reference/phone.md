@@ -1932,8 +1932,9 @@ the fields shown. Paths are opaque strings returned by this computer.
   `{state:"removed"}`. Save its message locally first. Try again with a
   fresh id and confirm trust for the new clone.
 
-A Job has `{id, path, name, project, url, state, percent, agent, text,
-token, kind, agents, signedOut}`. Path is the parent, project the full
+A Job has `{id, at, path, name, project, url, state, percent, agent, text,
+token, kind, agents, signedOut}`. The start time `at` is in Unix milliseconds.
+Path is the parent, project the full
 folder, url null for an empty folder. Percent is 0 to 100. Agent, text,
 session token and failure kind are nullable strings. Agents and signedOut
 match a phone_projects entry. State is `cloning`, `ready`, `starting`,
@@ -1945,5 +1946,24 @@ A refusal returns `{state:"error", kind, message?}`. Kinds are
 `invalidName`, `taken`, `invalidPlace`, `invalidAddress`, `refused`
 (with Git's diagnostic in message), `changedKey`, `wrongKey`,
 `unreachable`, `noGit`, `trustRequired`, `agentUnavailable`, `unknownJob`,
-`conflict`, `interrupted`, `cloneFailed`, `startFailed` and `failed`.
+`tooMany`, `conflict`, `interrupted`, `cloneFailed`, `startFailed` and `failed`.
 A rejected call can mean the connection was lost.
+
+Each phone can run three clones at once and keep 4,096 jobs for 30 days.
+Removed jobs do not count. A limit returns `tooMany`. A name too long
+for the file system returns `invalidName`. Accepting the same key again
+returns `trusted`. A connection failure during key acceptance or cloning
+gives `unreachable`. Other clone failures give `cloneFailed`. Quitting
+during a clone gives `interrupted`.
+
+Making a folder or finishing a clone opens the project on the computer
+without selecting it or changing the default clone location. After a
+failed or interrupted start, repeat `start` on the same job with the
+same or edited message while the original folder remains. The ordinary
+`phone_start` call also accepts that project and checks agent trust.
+
+Waiting and failed jobs keep the message. Once started, text is null
+and a hash identifies retries. Removing the phone or closing the computer
+to other devices stops its clones, fails waiting jobs and clears their
+messages. An unreadable job is skipped. When the job list cannot be read,
+the session list omits `projectJobs`.

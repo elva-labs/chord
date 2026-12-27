@@ -12,6 +12,8 @@ use std::sync::Mutex;
 #[derive(Default)]
 pub(super) struct Starts {
     daemon: bool,
+    removed: Mutex<std::collections::HashSet<String>>,
+    peers: Mutex<Option<crate::relay_host::Peers>>,
     host: std::sync::OnceLock<std::sync::Weak<Core>>,
     picks: Mutex<Picks>,
     awaiting_window: Mutex<std::collections::HashSet<String>>,
@@ -100,10 +102,10 @@ struct Receipt {
     sent: bool,
 }
 
-// The lock covers the lookup, durable reservation, launch and acknowledgement.
+// The lock protects each reservation or acknowledgement, never the launch.
 // An interrupted launch leaves the reservation in place.
 struct Receipts {
-    _lock: std::fs::File,
+    _lock: Option<std::fs::File>,
     path: PathBuf,
     entries: Vec<Receipt>,
 }
@@ -112,6 +114,13 @@ impl Receipts {
     fn open(home: &Path, now: u64) -> Result<Self, String> {
         let path = crate::session_store::store_path(home).with_file_name("phone-starts.json");
         let lock = crate::session_store::lock_resolved(&path)?;
+        let mut receipts = Self::snapshot(home, now)?;
+        receipts._lock = Some(lock);
+        Ok(receipts)
+    }
+
+    fn snapshot(home: &Path, now: u64) -> Result<Self, String> {
+        let path = crate::session_store::store_path(home).with_file_name("phone-starts.json");
         let mut entries: Vec<Receipt> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|_| "Cannot read the record of phone starts.")?,
@@ -120,7 +129,7 @@ impl Receipts {
         };
         entries.retain(|entry| now.saturating_sub(entry.at) < LIFETIME);
         Ok(Self {
-            _lock: lock,
+            _lock: None,
             path,
             entries,
         })
@@ -147,13 +156,14 @@ impl Receipts {
         Ok(Some(json!({"token":entry.token})))
     }
 
-    fn release(&mut self) {
-        self.entries.pop();
-        let _ = self.save();
-    }
-
     fn reserve(&mut self, entry: Receipt) -> Result<(), String> {
-        if self.entries.len() >= LIMIT {
+        if self
+            .entries
+            .iter()
+            .filter(|r| r.device == entry.device)
+            .count()
+            >= LIMIT
+        {
             return Err("The computer's phone start record is full. Try again later.".into());
         }
         self.entries.push(entry);
@@ -201,6 +211,16 @@ impl Core {
         let home = self.home().ok_or("No home directory.")?;
         let chats = dunce::canonicalize(crate::chats::path(home)).ok();
         let mut folders = self.plugins()?.open_projects();
+        for path in self
+            .phone_opened_projects()
+            .unwrap_or_default()
+            .into_iter()
+            .map(PathBuf::from)
+        {
+            if !folders.contains(&path) {
+                folders.push(path);
+            }
+        }
         if self.phone_starts.daemon {
             let data = self.session_store_get()?.data;
             folders.extend(data.mine.into_keys().map(PathBuf::from));
@@ -321,7 +341,8 @@ impl Core {
             return Err("Give the session a message and a valid start id.".into());
         }
         let now = super::now_secs();
-        let mut receipts = Receipts::open(self.home().ok_or("No home directory.")?, now)?;
+        let home = self.home().ok_or("No home directory.")?;
+        let mut receipts = Receipts::open(home, now)?;
         if let Some(answer) = receipts.lookup(&device, &id)? {
             return Ok(answer);
         }
@@ -406,22 +427,39 @@ impl Core {
             });
         let token = super::new_session_id();
         receipts.reserve(Receipt {
-            device,
+            device: device.clone(),
             id: id.clone(),
             token: token.clone(),
             at: now,
             sent: false,
         })?;
+        drop(receipts);
+        let release = || {
+            if let Ok(mut receipts) = Receipts::open(home, now) {
+                receipts.entries.retain(|entry| entry.token != token);
+                let _ = receipts.save();
+            }
+        };
+        let access = || {
+            if self.phone_allowed(&device) {
+                Ok(())
+            } else {
+                release();
+                Err("Phone access ended".to_string())
+            }
+        };
         if let Some(job) = created {
             if !job.matches_folder(&folder) {
-                receipts.release();
+                release();
                 return Err("The project folder changed.".into());
             }
             if needs_trust {
+                access()?;
                 self.integrated_trust(&agent, &folder, config.as_deref(), Some(&folder))
-                    .inspect_err(|_| receipts.release())?;
+                    .inspect_err(|_| release())?;
             }
         }
+        access()?;
         let started = self
             .integrated_start(
                 None,
@@ -458,10 +496,10 @@ impl Core {
                 chosen.agent_settings,
                 policy,
             )
-            .inspect_err(|_| receipts.release())?;
+            .inspect_err(|_| release())?;
         if let Err(error) = self.integrated_send(&started.id, &id, &text, &[], &[]) {
             if self.integrated_stop(&started.id).is_ok() {
-                receipts.release();
+                release();
             }
             return Err(error);
         }
@@ -489,7 +527,13 @@ impl Core {
                 .insert(token.clone());
         }
         self.tell_sessions_held();
-        receipts.entries.last_mut().expect("reserved start").sent = true;
+        let mut receipts = Receipts::open(home, now)?;
+        receipts
+            .entries
+            .iter_mut()
+            .find(|r| r.token == token)
+            .ok_or("Missing reservation")?
+            .sent = true;
         receipts.save().map_err(|_| {
             "The message was sent but the computer could not save its receipt. Check the session list."
         })?;

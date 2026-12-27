@@ -896,7 +896,7 @@ fn media_io_holds_neither_transfer_nor_journal_lock() {
                 .write(true)
                 .open(path.with_extension("lock"))
                 .unwrap();
-            lock.try_lock().unwrap();
+            take_journal(&lock, || {});
         })))
     });
     desk.read(&request).unwrap();
@@ -947,7 +947,7 @@ fn overlapping_resource_reads_share_the_allowance_without_losing_names() {
                 .write(true)
                 .open(concurrent.with_extension("lock"))
                 .unwrap();
-            lock.try_lock().unwrap();
+            take_journal(&lock, || {});
             let mut calls = load(&concurrent).unwrap();
             calls[0].files[0].resources.push("second.css".into());
             save(&concurrent, &calls).unwrap();
@@ -994,4 +994,27 @@ fn preview_is_a_single_small_still_and_never_a_document_or_resource() {
     assert!(desk.read(&p).is_err());
     p["path"] = json!("map.png");
     assert!(desk.read(&p).is_err());
+}
+
+fn take_journal(file: &File, mut blocked: impl FnMut()) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return,
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                blocked();
+                std::thread::park_timeout(Duration::from_millis(1));
+            }
+            Err(error) => panic!("journal lock unavailable: {error}"),
+        }
+    }
+}
+#[test]
+fn journal_retry_waits_for_an_inherited_lock() {
+    let home = Scratch::new("journal-contention");
+    let path = home.join("journal");
+    let first = File::create(&path).unwrap();
+    first.lock().unwrap();
+    let next = File::options().write(true).open(path).unwrap();
+    take_journal(&next, || first.unlock().unwrap());
 }

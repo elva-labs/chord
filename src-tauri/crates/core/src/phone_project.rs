@@ -73,6 +73,14 @@ fn address(raw: &str, complete: bool) -> bool {
 
 fn child(path: &str, name: &str) -> Option<PathBuf> {
     project::folder_name(name).ok()?;
+    #[cfg(windows)]
+    if name.encode_utf16().count() > 255 {
+        return None;
+    }
+    #[cfg(unix)]
+    if name.len() > 255 {
+        return None;
+    }
     if name.trim() != name || name.starts_with('.') || name.contains(':') {
         return None;
     }
@@ -153,12 +161,25 @@ pub(super) struct Job {
     kind: Option<String>,
     agent: Option<String>,
     text: Option<String>,
+    #[serde(default)]
+    digest: Option<String>,
     start: String,
     token: Option<String>,
     agents: Value,
     signed_out: bool,
 }
 
+fn digest(text: &str) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    base64::engine::general_purpose::STANDARD.encode(Sha256::digest(text.as_bytes()))
+}
+fn millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 impl Job {
     fn project(&self) -> PathBuf {
         Path::new(&self.path).join(&self.name)
@@ -176,20 +197,13 @@ impl Job {
     fn view(&self, core: &Core) -> Value {
         let percent = if self.state == State::Cloning {
             core.clones
-                .list()
-                .as_array()
-                .and_then(|list| {
-                    list.iter()
-                        .find(|j| j["id"].as_str() == self.worker.as_deref())
-                })
-                .and_then(|j| j["percent"].as_u64())
-                .unwrap_or_default()
+                .percent(self.worker.as_deref().unwrap_or_default())
         } else if self.folder.is_some() {
             100
         } else {
             0
         };
-        json!({"id":self.id,"path":self.path,"name":self.name,"project":self.project(),
+        json!({"id":self.id,"at":self.at,"path":self.path,"name":self.name,"project":self.project(),
             "url":self.url,"state":self.state,"percent":percent,"agent":self.agent,
             "text":self.text,"token":self.token,"kind":self.kind,"agents":self.agents,"signedOut":self.signed_out})
     }
@@ -197,9 +211,9 @@ impl Job {
         self.state = State::Failed;
         self.kind = Some(kind.into());
     }
-    fn installed(&mut self) {
+    fn installed(&mut self, core: &Core) {
         self.folder = identity(&self.project());
-        if self.folder.is_some() {
+        if self.folder.is_some() && core.record_open(&self.project()).is_ok() {
             self.state = State::Ready;
         } else {
             self.fail("invalidPlace");
@@ -207,7 +221,7 @@ impl Job {
     }
     fn recover(&mut self, home: &Path) -> Result<(), String> {
         match self.state {
-            State::Cloning
+            State::Cloning | State::Starting
                 if self.lease.as_ref().is_some_and(|path| {
                     File::options()
                         .read(true)
@@ -219,7 +233,7 @@ impl Job {
                 }) => {}
             State::Cloning | State::Making => self.fail("interrupted"),
             State::Starting => {
-                let receipts = Receipts::open(home, super::super::now_secs())?;
+                let receipts = Receipts::snapshot(home, super::super::now_secs())?;
                 if let Ok(Some(answer)) = receipts.lookup(&self.device, &self.start) {
                     self.sent(answer);
                 } else {
@@ -232,51 +246,83 @@ impl Job {
     }
     fn sent(&mut self, answer: Value) {
         self.token = answer["token"].as_str().map(str::to_owned);
+        self.digest = self.text.take().as_deref().map(digest);
         self.state = State::Started;
     }
 }
 
-// Hold the same cross-process lock through reservation, installation or
-// launch, and the final acknowledgement. A clone releases it while Git runs.
+// Atomic replacement lets readers take a snapshot during any mutation.
+// A live worker owns a separate lease while Git or the agent starts.
 struct Book {
-    _lock: File,
+    _lock: Option<File>,
     path: PathBuf,
     jobs: Vec<Job>,
+    unknown: Vec<Value>,
 }
-
 impl Book {
     fn open(core: &Core) -> Result<Self, String> {
+        Self::read(core, true)
+    }
+    fn read(core: &Core, write: bool) -> Result<Self, String> {
         let home = core.home().ok_or("Missing home")?;
         let path = session_store::store_path(home).with_file_name("phone-projects.json");
-        let lock = session_store::lock_resolved(&path)?;
-        let mut jobs: Vec<Job> = match fs::read(&path) {
+        let lock = write
+            .then(|| session_store::lock_resolved(&path))
+            .transpose()?;
+        let records: Vec<Value> = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
             Err(e) => return Err(e.to_string()),
         };
-        let now = super::super::now_secs();
-        jobs.retain(|j| now.saturating_sub(j.at) < LIFETIME);
+        let mut jobs = vec![];
+        let mut unknown = vec![];
+        let now = millis();
         let mut recovered = false;
-        for job in &mut jobs {
+        for value in records {
+            let Ok(mut job) = serde_json::from_value::<Job>(value.clone()) else {
+                unknown.push(value);
+                continue;
+            };
+            if job.at < 1_000_000_000_000 {
+                job.at *= 1000;
+            }
+            if now.saturating_sub(job.at) >= LIFETIME * 1000 {
+                continue;
+            }
+            if job.state == State::Started && job.text.is_some() {
+                job.digest = job.text.take().as_deref().map(digest);
+                recovered = true;
+            }
             let state = job.state;
-            job.recover(home)?;
+            if (write || state != State::Making) && job.recover(home).is_err() {
+                unknown.push(value);
+                continue;
+            }
             recovered |= state != job.state;
+            jobs.push(job);
         }
         let book = Self {
             _lock: lock,
             path,
             jobs,
+            unknown,
         };
-        if recovered {
+        if write && recovered {
             book.save()?;
         }
         Ok(book)
     }
-
     fn save(&self) -> Result<(), String> {
+        assert!(self._lock.is_some());
+        let data: Vec<_> = self
+            .jobs
+            .iter()
+            .map(|j| json!(j))
+            .chain(self.unknown.iter().cloned())
+            .collect();
         session_store::write_atomic_resolved(
             &self.path,
-            &serde_json::to_string(&self.jobs).map_err(|e| e.to_string())?,
+            &serde_json::to_string(&data).map_err(|e| e.to_string())?,
         )
     }
 
@@ -286,31 +332,51 @@ impl Book {
             .position(|j| j.device == owner && j.id == id && j.state != State::Removed)
     }
 
-    fn finish(&mut self, core: &Core, i: usize) -> Result<Value, String> {
+    fn finish(mut self, core: &Core, i: usize) -> Result<Value, String> {
         let job = &mut self.jobs[i];
-        if job.state == State::Ready && job.agent.is_some() {
-            job.state = State::Starting;
+        if job.state != State::Ready || job.agent.is_none() {
             self.save()?;
-            let job = &mut self.jobs[i];
-            let project = job.project();
-            if !job.matches_folder(&project) {
-                job.fail("invalidPlace");
-            } else {
-                let request = Request {
-                    id: job.start.clone(),
-                    project: project.to_string_lossy().into_owned(),
-                    agent: job.agent.clone().unwrap(),
-                    text: job.text.clone().unwrap(),
-                };
-                match core.launch_phone(job.device.clone(), request, Some(job)) {
-                    Ok(answer) => job.sent(answer),
-                    Err(_) => job.fail("startFailed"),
-                }
-            }
+            let result = self.jobs[i].view(core);
+            drop(self);
+            core.jobs_changed();
+            return Ok(result);
         }
+        let lease = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())
+            .map_err(|e| e.to_string())?;
+        lease.as_file().try_lock().map_err(|e| e.to_string())?;
+        job.lease = Some(lease.path().into());
+        job.state = State::Starting;
         self.save()?;
+        let job = self.jobs.swap_remove(i);
+        drop(self);
         core.jobs_changed();
-        Ok(self.jobs[i].view(core))
+        let project = job.project();
+        let result = if !job.matches_folder(&project) {
+            Err("invalidPlace")
+        } else {
+            let request = Request {
+                id: job.start.clone(),
+                project: project.to_string_lossy().into_owned(),
+                agent: job.agent.clone().unwrap(),
+                text: job.text.clone().unwrap(),
+            };
+            core.launch_phone(job.device.clone(), request, Some(&job))
+                .map_err(|_| "startFailed")
+        };
+        let mut book = Self::open(core)?;
+        let i = book.find(&job.device, &job.id).ok_or("Missing job")?;
+        let row = &mut book.jobs[i];
+        if row.state == State::Starting && row.start == job.start {
+            match result {
+                Ok(answer) => row.sent(answer),
+                Err(kind) => row.fail(kind),
+            }
+            book.save()?;
+        }
+        let result = book.jobs[i].view(core);
+        drop(book);
+        core.jobs_changed();
+        Ok(result)
     }
 }
 
@@ -334,8 +400,12 @@ impl Sink for Progress {
                     return;
                 }
                 match update["state"].as_str() {
-                    Some("complete") => job.installed(),
+                    Some("complete") => job.installed(&self.core),
+                    Some("cancelled") if self.core.clones.stopping() => job.fail("interrupted"),
                     Some("cancelled") => job.state = State::Cancelled,
+                    _ if update["message"].as_str().is_some_and(cloning::unreachable) => {
+                        job.fail("unreachable")
+                    }
                     _ => job.fail("cloneFailed"),
                 }
                 let _ = book.finish(&self.core, i);
@@ -345,6 +415,130 @@ impl Sink for Progress {
 }
 
 impl Core {
+    pub(crate) fn phone_allowed(&self, owner: &str) -> bool {
+        if self.phone_starts.removed.lock().unwrap().contains(owner) {
+            return false;
+        }
+        self.phone_starts
+            .peers
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|peers| {
+                owner.parse().is_ok_and(|id| {
+                    matches!(
+                        peers.platform(&id),
+                        Some(
+                            crate::account_crypto::wire::Platform::Android
+                                | crate::account_crypto::wire::Platform::Ios
+                        )
+                    )
+                })
+            })
+    }
+
+    pub fn phone_host_closed(&self) {
+        self.phone_peers(&crate::relay_host::Peers::default());
+    }
+    pub(crate) fn phone_peers(&self, peers: &crate::relay_host::Peers) {
+        *self.phone_starts.peers.lock().unwrap() = Some(peers.clone());
+        self.prune_phone_jobs();
+    }
+
+    pub fn phone_removed(&self, owner: &str) {
+        self.phone_starts
+            .removed
+            .lock()
+            .unwrap()
+            .insert(owner.to_owned());
+        self.prune_phone_jobs();
+    }
+
+    fn prune_phone_jobs(&self) {
+        let Ok(mut book) = Book::open(self) else {
+            return;
+        };
+        let mut changed = false;
+        for job in &mut book.jobs {
+            if self.phone_allowed(&job.device)
+                || matches!(job.state, State::Removed | State::Started)
+            {
+                continue;
+            }
+            if job.state == State::Cloning {
+                if let Some(worker) = &job.worker {
+                    let _ = self.clones.cancel(worker);
+                }
+            }
+            if matches!(
+                job.state,
+                State::Cloning | State::Making | State::Starting | State::Ready
+            ) || job.text.is_some()
+            {
+                job.fail("refused");
+                job.text = None;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = book.save();
+            self.jobs_changed();
+        }
+    }
+
+    fn opened_path(&self) -> Result<PathBuf, String> {
+        Ok(
+            session_store::store_path(self.home().ok_or("Missing home")?)
+                .with_file_name("phone-opened.json"),
+        )
+    }
+    fn opened(&self) -> Result<std::collections::BTreeMap<String, Identity>, String> {
+        match fs::read(self.opened_path()?) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    pub fn phone_opened_projects(&self) -> Result<Vec<String>, String> {
+        Ok(self
+            .opened()?
+            .into_iter()
+            .filter_map(|(path, stamp)| (identity(Path::new(&path)) == Some(stamp)).then_some(path))
+            .collect())
+    }
+    pub(crate) fn phone_adopted(&self, paths: &[String]) {
+        if self.phone_starts.daemon || paths.is_empty() {
+            return;
+        }
+        let Ok(file) = self.opened_path() else { return };
+        if !file.exists() {
+            return;
+        }
+        let Ok(_lock) = session_store::lock_resolved(&file) else {
+            return;
+        };
+        if let Ok(mut opened) = self.opened() {
+            let before = opened.len();
+            opened.retain(|p, _| !paths.contains(p));
+            if before != opened.len() {
+                let _ = session_store::write_atomic_resolved(&file, &json!(opened).to_string());
+            }
+        }
+    }
+    fn record_open(&self, path: &Path) -> Result<(), String> {
+        let file = self.opened_path()?;
+        let lock = session_store::lock_resolved(&file)?;
+        let mut opened = self.opened()?;
+        opened.insert(
+            path.to_string_lossy().into_owned(),
+            identity(path).ok_or("Missing project")?,
+        );
+        session_store::write_atomic_resolved(&file, &json!(opened).to_string())?;
+        drop(lock);
+        self.sink.emit("phone_project_opened", json!(path));
+        Ok(())
+    }
+
     pub(crate) fn serve_phone_projects(self: &Arc<Self>) {
         let _ = self.phone_starts.host.set(Arc::downgrade(self));
     }
@@ -358,12 +552,13 @@ impl Core {
 
     pub(crate) fn phone_jobs(&self) -> Result<Value, String> {
         let owner = device()?;
-        let book = Book::open(self)?;
+        let book = Book::read(self, false)?;
         Ok(Value::Array(
             book.jobs
                 .iter()
                 .filter(|j| {
-                    j.device == owner && !matches!(j.state, State::Started | State::Removed)
+                    j.device == owner
+                        && !matches!(j.state, State::Started | State::Removed | State::Making)
                 })
                 .map(|j| j.view(self))
                 .collect(),
@@ -432,6 +627,9 @@ impl Core {
 
     pub(crate) fn phone_project(&self, params: Value) -> Result<Value, String> {
         let owner = device()?;
+        if !self.phone_allowed(&owner) {
+            return Ok(error("refused"));
+        }
         let call: Call =
             serde_json::from_value(params).map_err(|_| "Invalid phone project request")?;
         Ok(self
@@ -507,12 +705,31 @@ impl Core {
                     return Ok(error("wrongKey"));
                 }
                 let input = json!({"op":"trust","path":path,"url":url,"host":host,"port":port,"fingerprint":fingerprint});
-                Ok(
-                    match cloning::with_sink(self, input, self.sink.clone(), Some(&owner)) {
-                        Ok(_) => json!({"state":"trusted"}),
-                        Err(_) => error("changedKey"),
-                    },
-                )
+                let receipt = digest(&json!([owner, input]).to_string());
+                let accepted = session_store::store_path(self.home().ok_or("Missing home")?)
+                    .with_file_name("phone-host-keys.json");
+                let _lock = session_store::lock_resolved(&accepted)?;
+                let mut keys: Vec<String> = match fs::read(&accepted) {
+                    Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string())?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+                    Err(e) => return Err(e.to_string()),
+                };
+                if !keys.contains(&receipt) {
+                    if let Err(why) =
+                        cloning::with_sink(self, input, self.sink.clone(), Some(&owner))
+                    {
+                        return Ok(error(match why.as_str() {
+                            "unreachable" | "Could not read the server key" => "unreachable",
+                            "Server key no longer matches the check" | "The server key changed" => {
+                                "changedKey"
+                            }
+                            _ => "refused",
+                        }));
+                    }
+                    keys.push(receipt);
+                    session_store::write_atomic_resolved(&accepted, &json!(keys).to_string())?;
+                }
+                Ok(json!({"state":"trusted"}))
             }
             Call::Make { id, path, name } => self.make_job(owner, id, path, name, None),
             Call::Clone {
@@ -523,6 +740,9 @@ impl Core {
             } => self.make_job(owner, id, path, name, Some(url)),
             Call::Start { ref id, .. } | Call::Cancel { ref id } | Call::Remove { ref id } => {
                 let mut book = Book::open(self)?;
+                if !self.phone_allowed(&owner) {
+                    return Ok(error("refused"));
+                }
                 let Some(i) = book.find(&owner, id) else {
                     return Ok(error("unknownJob"));
                 };
@@ -534,10 +754,21 @@ impl Core {
                         if job.url.is_some() && !trust {
                             return Ok(error("trustRequired"));
                         }
+                        if job.state == State::Failed
+                            && job.folder.is_some()
+                            && job.matches_folder(&job.project())
+                            && matches!(job.kind.as_deref(), Some("interrupted" | "startFailed"))
+                        {
+                            job.start = uuid::Uuid::new_v4().to_string();
+                            job.state = State::Ready;
+                            job.agent = None;
+                            job.kind = None;
+                        }
                         if job.agent.is_some() {
                             return Ok(
                                 if job.agent.as_ref() == Some(&agent)
-                                    && job.text.as_ref() == Some(&text)
+                                    && (job.text.as_ref() == Some(&text)
+                                        || job.digest.as_ref() == Some(&digest(&text)))
                                 {
                                     job.view(self)
                                 } else {
@@ -604,6 +835,9 @@ impl Core {
             return Ok(error("conflict"));
         }
         let mut book = Book::open(self)?;
+        if !self.phone_allowed(&owner) {
+            return Ok(error("refused"));
+        }
         if let Some(j) = book.jobs.iter().find(|j| j.id == id) {
             if j.device != owner {
                 return Ok(error("unknownJob"));
@@ -616,8 +850,14 @@ impl Core {
                 },
             );
         }
-        if book.jobs.len() >= LIMIT {
-            return Ok(error("failed"));
+        let own = book
+            .jobs
+            .iter()
+            .filter(|j| j.device == owner && j.state != State::Removed);
+        if own.clone().count() >= LIMIT
+            || (url.is_some() && own.filter(|j| j.state == State::Cloning).count() >= 3)
+        {
+            return Ok(error("tooMany"));
         }
         if url.as_ref().is_some_and(|s| !address(s, true)) {
             return Ok(error("invalidAddress"));
@@ -638,7 +878,7 @@ impl Core {
         book.jobs.push(Job {
             device: owner.clone(),
             id: id.clone(),
-            at: super::super::now_secs(),
+            at: millis(),
             path: path.clone(),
             name: name.clone(),
             url: url.clone(),
@@ -649,6 +889,7 @@ impl Core {
             kind: None,
             agent: None,
             text: None,
+            digest: None,
             start: uuid::Uuid::new_v4().to_string(),
             token: None,
             agents: offered["agents"].clone(),
@@ -689,7 +930,7 @@ impl Core {
             }
         } else {
             match self.create_project(&path, &name) {
-                Ok(result) if !result.taken => job.installed(),
+                Ok(result) if !result.taken => job.installed(self),
                 Ok(_) => job.fail("taken"),
                 Err(_) => job.fail("failed"),
             }
@@ -707,7 +948,7 @@ mod tests {
         scratch::Scratch,
     };
 
-    fn host(home: &Path) -> Arc<Core> {
+    pub(super) fn host(home: &Path) -> Arc<Core> {
         let core = Arc::new(Core::with_store(
             crate::hub::Hub::new(Default::default()),
             Some(dunce::canonicalize(home).unwrap()),
@@ -883,7 +1124,7 @@ mod tests {
         ] {
             assert!(address(url, false));
         }
-        for (host, kind) in [("github.com", "wrongKey"), ("forge.test", "changedKey")] {
+        for (host, kind) in [("github.com", "wrongKey"), ("forge.test", "refused")] {
             let url = format!("git@{host}:team/repo");
             core.clone_keys.remember(&url, host, 22, "SHA256:different");
             assert_eq!(
@@ -981,6 +1222,7 @@ esac
 mkdir checkout
 printf 'Receiving objects:  64%%\r' >&2
 read -r action < "$HOME/gate"
+if test "$action" = network; then echo "fatal: connection reset by peer" >&2; exit 1; fi
 test "$action" = finish
 "#,
         )
@@ -1007,7 +1249,7 @@ test "$action" = finish
             )]))
             .unwrap();
         let ask = |params| super::tests::call(&core, 1, params);
-        for action in ["finish", "fail", "cancel"] {
+        for action in ["network", "finish", "fail", "cancel", "remove"] {
             let id = uuid::Uuid::new_v4().to_string();
             let clone = json!({"op":"clone","path":home,"name":action,"url":"https://forge.test/team/repo","id":id});
             let start =
@@ -1025,16 +1267,36 @@ test "$action" = finish
             assert_eq!(ask(start.clone())["state"], "cloning");
             if action == "cancel" {
                 assert_eq!(ask(json!({"op":"cancel","id":id}))["state"], "cancelled");
+            } else if action == "remove" {
+                let owner = Book::open(&core).unwrap().jobs[0].device.clone();
+                core.phone_removed(&owner);
                 core.stop_clones();
                 core.wait_clones();
+                let book = Book::open(&core).unwrap();
+                let row = &book.jobs[book.find(&owner, &id).unwrap()];
+                assert_eq!(row.kind.as_deref(), Some("refused"));
+                assert!(row.text.is_none());
+                assert!(!home.join(action).exists());
+                break;
             } else {
                 writeln!(writer, "{action}").unwrap();
             }
-            while job()["state"] == "cloning" {
+            while matches!(job()["state"].as_str(), Some("cloning" | "starting")) {
                 wait();
             }
             let done = job();
-            assert_eq!(done["text"], "First");
+            if action == "network" {
+                assert_eq!(done["kind"], "unreachable");
+            }
+            assert_eq!(
+                crate::cloning::request(&core, json!({"op":"jobs"})).unwrap(),
+                json!([])
+            );
+            if action == "finish" {
+                assert!(done["text"].is_null());
+            } else {
+                assert_eq!(done["text"], "First");
+            }
             if action == "finish" {
                 assert_eq!(done["state"], "started", "{done}");
                 assert_eq!(ask(start), done);
@@ -1054,7 +1316,7 @@ test "$action" = finish
             } else {
                 assert_eq!(
                     done["state"],
-                    if action == "fail" {
+                    if action != "cancel" {
                         "failed"
                     } else {
                         "cancelled"
@@ -1064,4 +1326,280 @@ test "$action" = finish
             }
         }
     }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::tests::{call, host};
+    use super::*;
+    use crate::{
+        account_crypto::wire::Platform,
+        caller::{from_device, RelayDevice},
+        scratch::Scratch,
+    };
+    fn made() -> (Scratch, Arc<Core>, Value) {
+        let home = Scratch::new("review-project");
+        let core = host(&home);
+        let job = call(
+            &core,
+            1,
+            json!({"op":"make","id":uuid::Uuid::new_v4().to_string(),"path":core.home(),"name":"made"}),
+        );
+        (home, core, job)
+    }
+    fn list(core: &Core) -> Value {
+        from_device(
+            Some(RelayDevice {
+                id: [1; 16].into(),
+                platform: Some(Platform::Android),
+            }),
+            || {
+                crate::protocol::dispatch(core, "sessions_held", json!({}), |_| unreachable!())
+                    .unwrap()
+            },
+        )
+    }
+    #[test]
+    fn opened_project_survives_restart() {
+        let (home, _, job) = made();
+        assert!(host(&home)
+            .phone_folders()
+            .unwrap()
+            .contains(&PathBuf::from(job["project"].as_str().unwrap())));
+    }
+    #[test]
+    fn job_begins_at_unix_milliseconds() {
+        let (_, _, job) = made();
+        assert!(job["at"].as_u64().unwrap_or_default() > 1_000_000_000_000);
+    }
+    #[test]
+    fn rejects_overlong_names() {
+        let (_h, c, _) = made();
+        assert_eq!(
+            call(
+                &c,
+                1,
+                json!({"op":"target","path":c.home(),"name":"x".repeat(256)})
+            )["kind"],
+            "invalidName"
+        );
+    }
+    #[test]
+    fn list_does_not_wait_for_a_writer() {
+        let (_h, c, _) = made();
+        let held = Book::open(&c).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let run = std::thread::spawn(move || tx.send(list(&c)).unwrap());
+        let reply = rx.recv_timeout(std::time::Duration::from_secs(3));
+        drop(held);
+        run.join().unwrap();
+        assert_eq!(reply.unwrap()["projectJobs"].as_array().unwrap().len(), 1);
+    }
+    #[test]
+    fn list_preserves_unknown_records_and_survives_an_unreadable_book() {
+        let (_h, c, _) = made();
+        let path = Book::open(&c).unwrap().path.clone();
+        let mut data: Vec<Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let future = json!({"state":"future","other":42});
+        data.push(future.clone());
+        fs::write(&path, json!(data).to_string()).unwrap();
+        assert_eq!(list(&c)["projectJobs"].as_array().unwrap().len(), 1);
+        Book::open(&c).unwrap().save().unwrap();
+        assert!(
+            serde_json::from_slice::<Vec<Value>>(&fs::read(&path).unwrap())
+                .unwrap()
+                .contains(&future)
+        );
+        fs::write(path, "{").unwrap();
+        assert!(list(&c).get("projectJobs").is_none());
+    }
+    #[test]
+    fn removed_jobs_do_not_use_the_allowance() {
+        let (_h, c, _) = made();
+        let mut b = Book::open(&c).unwrap();
+        b.jobs[0].state = State::Removed;
+        let row = json!(b.jobs[0]);
+        b.jobs = (0..LIMIT)
+            .map(|_| serde_json::from_value(row.clone()).unwrap())
+            .collect();
+        b.save().unwrap();
+        drop(b);
+        assert_eq!(
+            call(
+                &c,
+                1,
+                json!({"op":"make","path":c.home(),"name":"more","id":uuid::Uuid::new_v4().to_string()})
+            )["state"],
+            "ready"
+        );
+    }
+    #[test]
+    fn failed_start_accepts_an_edited_message() {
+        let (_h, c, j) = made();
+        let mut b = Book::open(&c).unwrap();
+        let job = &mut b.jobs[0];
+        job.url = Some("git@forge.test:x".into());
+        job.agent = Some("missing".into());
+        job.text = Some("old".into());
+        job.agents = json!([{"value":"missing"}]);
+        job.fail("startFailed");
+        b.save().unwrap();
+        drop(b);
+        let reply = call(
+            &c,
+            1,
+            json!({"op":"start","id":j["id"],"trust":true,"text":"edited","agent":"missing"}),
+        );
+        assert_eq!(reply["text"], "edited");
+    }
+    #[test]
+    fn sent_jobs_forget_the_message() {
+        let (_h, c, _) = made();
+        let mut b = Book::open(&c).unwrap();
+        let job = &mut b.jobs[0];
+        job.text = Some("private message here".into());
+        job.sent(json!({"token":"done"}));
+        assert!(!json!(job).to_string().contains("private message here"));
+    }
+    #[test]
+    fn key_without_offer_is_not_changed() {
+        let (_h, c, _) = made();
+        assert_eq!(
+            call(
+                &c,
+                1,
+                json!({"op":"trustKey","path":c.home(),"url":"git@forge.test:x","host":"forge.test","port":22,"fingerprint":"unknown"})
+            )["kind"],
+            "refused"
+        );
+    }
+    #[test]
+    fn closing_access_discards_waiting_messages() {
+        let (_h, c, _) = made();
+        let mut b = Book::open(&c).unwrap();
+        b.jobs[0].text = Some("secret".into());
+        b.jobs[0].state = State::Starting;
+        b.save().unwrap();
+        drop(b);
+        c.phone_host_closed();
+        assert!(Book::open(&c).unwrap().jobs[0].text.is_none());
+    }
+    #[test]
+    fn shutdown_interrupts_a_clone() {
+        let (_h, c, j) = made();
+        let lease = tempfile::NamedTempFile::new_in(c.home().unwrap()).unwrap();
+        lease.as_file().try_lock().unwrap();
+        let mut b = Book::open(&c).unwrap();
+        let job = &mut b.jobs[0];
+        job.lease = Some(lease.path().into());
+        job.state = State::Cloning;
+        job.worker = Some("w".into());
+        let sink = Progress {
+            core: c.clone(),
+            device: job.device.clone(),
+            id: job.id.clone(),
+            _lease: lease,
+        };
+        b.save().unwrap();
+        drop(b);
+        c.stop_clones();
+        sink.emit("clone_progress", json!({"state":"cancelled","id":"w"}));
+        assert_eq!(list(&c)["projectJobs"][0]["kind"], "interrupted", "{j}");
+    }
+    #[test]
+    fn three_clones_per_phone() {
+        let (_h, c, _) = made();
+        let lease = tempfile::NamedTempFile::new_in(c.home().unwrap()).unwrap();
+        lease.as_file().try_lock().unwrap();
+        let mut b = Book::open(&c).unwrap();
+        b.jobs[0].state = State::Cloning;
+        b.jobs[0].lease = Some(lease.path().into());
+        let row = json!(b.jobs[0]);
+        for _ in 0..2 {
+            b.jobs.push(serde_json::from_value(row.clone()).unwrap());
+        }
+        b.save().unwrap();
+        drop(b);
+        assert_eq!(
+            call(
+                &c,
+                1,
+                json!({"op":"clone","path":c.home(),"name":"made","url":"git@forge.test:x","id":uuid::Uuid::new_v4().to_string()})
+            )["kind"],
+            "tooMany"
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn key_acceptance_replays_and_reports_network_failure() {
+    use base64::{
+        engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+        Engine,
+    };
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+    let home = crate::scratch::Scratch::new("phone-key");
+    let core = tests::host(&home);
+    let path = core.home().unwrap();
+    core.clones
+        .test_env
+        .set(std::collections::HashMap::from([(
+            "PATH".into(),
+            format!("{}:/bin:/usr/bin", path.display()),
+        )]))
+        .unwrap();
+    let mut blob = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+    blob.extend([7; 32]);
+    let fp = format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(&blob)));
+    fs::write(
+        home.join("line"),
+        format!("forge.test ssh-ed25519 {}\n", STANDARD.encode(blob)),
+    )
+    .unwrap();
+    fs::write(home.join("fp"), &fp).unwrap();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    for (name, body) in [
+        (
+            "git",
+            r#"case "$*" in
+*--get-url*) for last do :; done; echo "$last";exit 0;;
+*"config --get"*) exit 1;;
+esac
+if test -f "$HOME/offline"; then echo 'connection refused' >&2; exit 1;fi
+echo "debug1: Server host key: ssh-ed25519 $(cat "$HOME/fp")" >&2
+echo 'No ED25519 host key is known for forge.test and you have requested strict checking.' >&2
+exit 1"#,
+        ),
+        (
+            "ssh",
+            r#"case "$*" in *-G*) echo 'hostname forge.test'; echo 'userknownhostsfile ~/.ssh/known_hosts';exit 0;;esac
+for arg do
+case "$arg" in UserKnownHostsFile=*) cat "$HOME/line" > "$(printf '%s' "$arg" | cut -d '"' -f 2)";; esac
+done"#,
+        ),
+        ("ssh-keygen", r#"cat "$HOME/.ssh/known_hosts""#),
+    ] {
+        let file = home.join(name);
+        fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let url = "git@forge.test:team/demo";
+    let check = || tests::call(&core, 1, json!({"op":"check","path":path,"address":url}));
+    let trust = || {
+        tests::call(
+            &core,
+            1,
+            json!({"op":"trustKey","path":path,"url":url,"host":"forge.test","port":22,"fingerprint":fp}),
+        )
+    };
+    assert_eq!(check()["state"], "unknownKey");
+    fs::write(home.join("offline"), "").unwrap();
+    let failure = trust();
+    fs::remove_file(home.join("offline")).unwrap();
+    check();
+    assert_eq!(trust()["state"], "trusted");
+    assert_eq!(trust()["state"], "trusted");
+    assert_eq!(failure["kind"], "unreachable");
 }

@@ -241,6 +241,9 @@ impl Relay {
         if let Some(client) = self.client.get() {
             client.host(None);
         }
+        if access.owner.is_some() {
+            self.served.core.phone_host_closed();
+        }
         access.owner = owner;
         access.current = access
             .book
@@ -305,6 +308,9 @@ impl Relay {
             &owner,
             next,
         )?;
+        if !next.open {
+            self.served.core.phone_host_closed();
+        }
         access.current = next;
         self.apply(app, &access);
         Ok(())
