@@ -98,7 +98,7 @@ Each session keeps short notes of its conversation through the app: a brief of w
 
 Conversations that go on share one row across restarts and windows, with their earlier conversations readable from it. The core keeps that relationship with the session record.
 
-A Claude Code, Codex or Antigravity CLI conversation that is large and has gone cold, past its prompt cache, goes on from its notes in a fresh conversation rather than being read again whole. So does a Claude Code conversation another session started, once its context reaches the figure started sessions compact at, in place of compacting. Resume whole, in the row's menu, reads it all again instead, and with notes switched off in the settings every stored conversation is resumed whole. A row whose conversation was never stored, as a fresh one that nothing was said to, goes on with the last one before it that was, or fresh, and a conversation row says so in its thread. See [going on from the notes](reference/sessions.md#going-on-from-the-notes).
+A Claude Code, Codex or Antigravity CLI conversation that is large and has gone cold, past its prompt cache, goes on from its notes in a fresh conversation rather than being read again whole. A move to another login always counts as cold. At 100,000 tokens or more the first message there carries the notes. An agent that cannot resume across logins uses the notes even for a shorter conversation. So does a Claude Code conversation another session started, once its context reaches the figure started sessions compact at, in place of compacting. Resume whole, in the row's menu, reads it all again instead, and with notes switched off in the settings every stored conversation is resumed whole. A row whose conversation was never stored, as a fresh one that nothing was said to, goes on with the last one before it that was, or fresh, and a conversation row says so in its thread. See [going on from the notes](reference/sessions.md#going-on-from-the-notes).
 
 ## Secrets
 
@@ -153,6 +153,11 @@ needs an answer or fails. Once the session moves, its row names the
 machine and opens the session live there. Undo brings
 it back until your first message there. See [moving a session to another
 machine](reference/sessions.md#moving-a-session-to-another-machine).
+
+In either direction, Chord asks about a missing account before cloning
+when it can check the account in advance. The question and the arrival
+line say whether the whole conversation comes along or the session goes
+on from its notes. The earlier messages stay readable either way.
 
 Both desktops must be awake and reachable. Chord can clone the git
 project on the other computer when needed. The source [holds the

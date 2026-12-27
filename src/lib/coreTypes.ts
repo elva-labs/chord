@@ -55,6 +55,7 @@ export interface HarnessCaps {
       goes on from its notes, so the window asks before the next message.
       One whose records cannot is always taken up whole. */
   goesOnFromNotes: boolean;
+  resumesAcrossAccounts?: boolean;
   /** A session can run under one of the named profiles in its configuration. */
   hasProfiles: boolean;
   /** It lists its models at run time, and they go by that list's names. */
@@ -3674,7 +3675,7 @@ export type MovedBack =
     device id an offer to it names, before it is given a claim; then how
     far it is, and how it ended. `older` and `server` cannot take one in. */
 export type TakenIn =
-  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; signedOut?: boolean; takesMessages?: boolean }
+  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; signedOut?: boolean; notesOn?: boolean; takesMessages?: boolean }
   | { state: "working"; progress: ContinueProgress | null; late: boolean }
   | { state: "ended"; outcome: ContinueOutcome }
   | { state: "failed"; reason: string }
@@ -3760,6 +3761,8 @@ export interface ContinueProgress {
 
 /** The session continued here: what resuming it needs. */
 export interface Continued {
+  /** Present only for a change of login. */
+  switchFromNotes?: boolean;
   token: string;
   harness: string;
   harnessAccount: string | null;

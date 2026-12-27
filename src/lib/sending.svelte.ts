@@ -23,6 +23,7 @@ import {
   cancelled,
   cancelMove,
   continuing,
+  explainSwitch,
   leftWords,
   moveDrafts,
   moving,
@@ -404,6 +405,7 @@ function keepSent(token: string, sent: Pick<Sent, "device" | "machine" | "claim"
   sending.sent[token] = {
     ...sent,
     at,
+    switchFromNotes: there?.switchFromNotes,
     checkout: there?.checkout ?? null,
     worktree: there?.worktree ?? false,
     branch: there?.branch ?? null,
@@ -437,7 +439,7 @@ export async function hearUndo(token: string): Promise<void> {
           one.undo = moved?.undo ?? false;
           if (moved !== null) {
             const { checkout, worktree, branch, kept } = moved;
-            Object.assign(one, { checkout, worktree, branch, kept, queued: !moved.undo && !moved.returning });
+            Object.assign(one, { switchFromNotes: moved.continued?.switchFromNotes ?? one.switchFromNotes, checkout, worktree, branch, kept, queued: !moved.undo && !moved.returning });
           }
           return save();
         }
@@ -470,6 +472,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
   const ran = isLive(row);
   let folder: string | undefined;
   let cloned: string | undefined;
+  let notes = true;
   const withClone = (text: string) => cloned ? `${text} The project was cloned to ${cloned} on ${name}.` : text;
   for (let rounds = 1; ; rounds++) {
     continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: false };
@@ -487,6 +490,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       if (first.state !== "checks") throw new Error(`${atStart(name)} did not say whether it can take it.`);
       const identity = identityOf(row.project);
       if (!identity) throw new Error("This project has no git remote.");
+      notes = first.notesOn ?? true;
       question = ways(beforeCopy(first), "sends");
       if (!question && first.signedOut) {
         const login = account ?? row.account ?? OWN_LABEL;
@@ -558,7 +562,13 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       return false;
     }
     if (question !== null) {
-      const answer = await ask(token, { ...question, text: withClone(question.text) });
+      const explained = await explainSwitch(question, asListed(row), notes, row);
+      if (cancelled(token)) {
+        delete continuing.moves[token];
+        delete continuing.to[token];
+        return false;
+      }
+      const answer = await ask(token, { ...explained, text: withClone(explained.text) });
       if (answer === "cancel") {
         delete continuing.moves[token];
         delete continuing.to[token];

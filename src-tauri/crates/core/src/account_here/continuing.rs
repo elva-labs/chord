@@ -396,6 +396,10 @@ pub struct Continued {
     pub token: String,
     pub harness: String,
     pub harness_account: Option<String>,
+    /// Only for a change of login. True starts a fresh conversation from
+    /// the notes. False resumes the placed conversation whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_from_notes: Option<bool>,
     /// The placed conversation: the value to keep for the session and
     /// the harness's session id to resume.
     pub placed: Placed,
@@ -2702,6 +2706,53 @@ struct Run<'a> {
     warnings: Vec<String>,
 }
 
+/// A different login has no prompt cache. Read the placed copy, which
+/// includes any turn that ended while the move waited on its source.
+fn switch_from_notes(
+    notes_on: bool,
+    registry: &crate::adapter::Registry,
+    harness: &dyn crate::adapter::Harness,
+    account_dir: &Path,
+    target: &Target,
+    session: &str,
+) -> bool {
+    if !notes_on {
+        return false;
+    }
+    if !harness.caps().resumes_across_accounts {
+        return true;
+    }
+    let Some(records) = harness.records() else {
+        return false;
+    };
+    let held = crate::rewind::Held::new(Some(&target.home));
+    let ctx = crate::records::RecordsCtx::new(
+        registry,
+        harness.describe(),
+        &target.home,
+        account_dir.to_str(),
+        &crate::env::environment().vars,
+        &held,
+    );
+    let take = crate::records::TakeUp {
+        notes_on: true,
+        notes: &|_| None,
+        // Only the context is needed here. The first run reads the briefing.
+        now: 0,
+        always: false,
+    };
+    let judged = records.going_on(
+        &ctx,
+        &target.project_root,
+        Some(&target.folder),
+        session,
+        &take,
+    );
+    judged
+        .context
+        .is_some_and(|size| size >= crate::going_on::LARGE)
+}
+
 /// What the agents' own login goes by where an account is named, which no
 /// account of the user's can be called.
 pub(super) const OWN_ACCOUNT: &str = "Default";
@@ -2918,9 +2969,11 @@ impl Run<'_> {
         })?;
         let bytes: u64 = carried.files.iter().map(|f| f.bytes.len() as u64).sum();
         let registry = self.inner.settings.registry();
-        let carry = registry
+        let harness = registry
             .adapter_for(&harness_id)
-            .and_then(|harness| harness.carry())
+            .ok_or_else(|| Stop::Failed("Its agent is not installed here.".into()))?;
+        let carry = harness
+            .carry()
             .ok_or_else(|| Stop::Failed("Its agent cannot carry conversations here.".into()))?;
         let (state_dir, vars) = self.ctx();
         let ctx = CarryCtx {
@@ -3113,6 +3166,16 @@ impl Run<'_> {
             token: self.token.clone(),
             harness: harness_id,
             harness_account: self.account.clone(),
+            switch_from_notes: (self.account != carrying.harness_account).then(|| {
+                switch_from_notes(
+                    self.inner.settings.load().settings.notes_on,
+                    &registry,
+                    harness,
+                    &self.account_dir,
+                    &target,
+                    &placed.session,
+                )
+            }),
             placed: placed.clone(),
             folder: folder.to_string_lossy().to_string(),
             project: project_root.to_string_lossy().to_string(),

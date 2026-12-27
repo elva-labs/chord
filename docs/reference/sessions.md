@@ -2504,6 +2504,15 @@ minutes of an hour or thirty seconds of five minutes; large is a context
 of a hundred thousand tokens or more, as its last request read it. Warm
 or small, it is resumed whole, as before, and so is one whose last
 request does not say when it was.
+
+A move to another login always counts as cold. The prompt cache belongs
+to the old login. With notes on at the destination, Claude Code and Codex
+resume a conversation under 100,000 tokens whole. At 100,000 tokens or
+more, the first message there takes the notes into a fresh conversation.
+An agent that cannot resume across logins uses the notes at any size.
+With notes off, Chord asks the agent to resume the whole conversation.
+The earlier messages remain readable in the thread either way.
+
 A Codex conversation is read from the file Codex writes its thread to,
 which stands for its transcript here. Its rest is counted from the end of
 the last request Codex recorded there, or the start or end of its last
@@ -3644,6 +3653,13 @@ missing here:
   there is one;
 - placing the conversation replaces an older copy the agent has here.
 
+When the source lists an account missing here, Move here asks before
+cloning the project. You can sign in or choose another account, such as
+Use Default. The question says whether the whole conversation comes along
+or the first message [goes on from the notes](#going-on-from-the-notes).
+The receiving machine checks the size again after any running turn ends.
+The line where the session arrived says which happened.
+
 Once a missing agent or account is there, the move goes on by itself. The
 other machine is let go while a question stands, so the session can still
 be used there. Cancel leaves the session where it is.
@@ -3799,7 +3815,10 @@ its version and the session's account, even when the session has not yet
 appeared there. The menu names a missing account or a login the machine
 can tell is signed out without asking for access to its keychain. You can
 still pick that machine. The line asks about the account before the clone
-starts. An older Chord that cannot check an unlisted session checks for
+starts. It offers another login there and says whether the conversation
+will resume whole or [go on from its notes](#going-on-from-the-notes).
+The arrival line says which happened.
+An older Chord that cannot check an unlisted session checks for
 the agent first and may only find a missing account after cloning.
 
 A move this way is the same move as [one made from the other

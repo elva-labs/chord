@@ -446,6 +446,7 @@ impl Two {
             description: {
                 let mut description = crate::claude_harness::CLAUDE_CODE_HARNESS.clone();
                 description.id = HARNESS.into();
+                description.caps.resumes_across_accounts = false;
                 description
             },
             placed: home.join("placed"),
@@ -4168,6 +4169,37 @@ fn an_upload_that_fails_says_so_and_releases_the_session() {
 }
 
 #[test]
+fn a_switch_of_login_counts_a_warm_conversation_as_cold_at_the_size_limit() {
+    let home = Scratch::new("switched-login");
+    let registry = crate::adapter::test_registry();
+    let claude = registry.adapter_for("claude-code").unwrap();
+    let codex = registry.adapter_for("codex").unwrap();
+    assert!(codex.caps().resumes_across_accounts);
+    let account = home.join("login");
+    let project = home.join("repo");
+    let target = Target {
+        project_root: project.clone(),
+        folder: project.clone(),
+        home: home.path().to_owned(),
+        platform: Platform::current(),
+        agreed: Default::default(),
+    };
+    let folder = account
+        .join("projects")
+        .join(crate::claude_records::writing_name(&project));
+    fs::create_dir_all(&folder).unwrap();
+    let switched = |on| switch_from_notes(on, registry, claude, &account, &target, TOKEN);
+    for size in [crate::going_on::LARGE - 1, crate::going_on::LARGE] {
+        let turn = json!({"type":"assistant", "timestamp":"2026-11-19T08:00:00.000Z",
+            "message":{"role":"assistant", "content":[], "usage":{"input_tokens":size, "output_tokens":0,
+            "cache_creation_input_tokens":0, "cache_read_input_tokens":0}}});
+        fs::write(folder.join(format!("{TOKEN}.jsonl")), format!("{turn}\n")).unwrap();
+        assert_eq!(switched(true), size >= crate::going_on::LARGE);
+        assert!(!switched(false));
+    }
+}
+
+#[test]
 fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
     let two = Two::new("chosen-account");
     two.local_conversation();
@@ -4195,6 +4227,19 @@ fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
         panic!("not continued: {outcome:?}");
     };
     assert_eq!(continued.harness_account, None);
+    // This carrier does not support a whole resume across logins.
+    assert_eq!(continued.switch_from_notes, Some(true));
+    let mut legacy = serde_json::to_value(&continued).unwrap();
+    assert_eq!(
+        legacy.as_object_mut().unwrap().remove("switchFromNotes"),
+        Some(json!(true))
+    );
+    assert_eq!(
+        serde_json::from_value::<Continued>(legacy)
+            .unwrap()
+            .switch_from_notes,
+        None
+    );
 }
 
 use crate::account_here::taking::{TakeIn, TakenIn};

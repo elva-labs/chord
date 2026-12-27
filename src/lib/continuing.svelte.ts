@@ -27,7 +27,7 @@
  * the same, once they confirmed it.
  */
 import { untrack } from "svelte";
-import { accounts, OWN_LABEL } from "$lib/accounts.svelte";
+import { accounts, known, OWN_LABEL } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { keepLine } from "$lib/continuedLines";
 import {
@@ -45,7 +45,10 @@ import {
 } from "$lib/core";
 import { closeElsewhere, elsewhere, leaveHosted, samePath, showElsewhere } from "$lib/elsewhere.svelte";
 import { sayError } from "$lib/flash.svelte";
-import { installed } from "$lib/harness.svelte";
+import { capsOf, installed } from "$lib/harness.svelte";
+import { LARGE } from "$lib/goingOn.svelte";
+import { loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
+import { switches } from "$lib/switches.svelte";
 import { broughtBack, movedAwayOf } from "$lib/movedAway.svelte";
 import { questionOf, toldLine, type Question } from "$lib/moveWords";
 import { openOnOf } from "$lib/openable";
@@ -80,6 +83,7 @@ export type Move =
 
 /** Where a session that moved here came from, for the line that says so. */
 export interface Arrived {
+  switchFromNotes?: boolean;
   machineId: string;
   machine: string;
   at: number;
@@ -245,6 +249,40 @@ async function found(one: ElsewhereSession): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 250));
 }
 
+/** Preview the change from the source transcript. The receiving core
+    checks the final copy again after any outstanding turn finishes. */
+export async function explainSwitch(question: Question, one: ElsewhereSession, notes: boolean, local?: Session) {
+  if (!question.other || !one.harness) return question;
+  const agent = one.harness;
+  let fromNotes = notes && capsOf(agent).resumesAcrossAccounts === false;
+  if (notes && !fromNotes) {
+    const machine = machineLists.machines.find(m => m.machine === one.machineId);
+    const listed = machine?.rows.find(r => r.token === one.token);
+    const live = local ?? sessions.all.find(r => r.token === one.token && hostOf(r.project) !== null);
+    const row = live ?? (machine && listed && {
+      agent, token: one.token, id: listed.conversation, account: listed.harnessAccount,
+      project: besideProject(hostFor(machine), listed.project),
+      startIn: listed.cwd ? besideProject(hostFor(machine), listed.cwd) : null,
+    });
+    if (row?.id) {
+      try {
+        if (loginUnread(row)) await readLoginStore(row.project);
+        const { context } = await core().goingOn({
+          agent, project: row.project, cwd: row.startIn ?? undefined, session: row.id,
+          token: one.token, configDir: sessionDir(row),
+        });
+        fromNotes = context !== null && context >= LARGE;
+      } catch {
+        // An unknown context is taken up whole.
+      }
+    }
+  }
+  const action = fromNotes
+    ? "the first message starts a new conversation from its notes. You can still read the earlier messages."
+    : "the whole conversation comes along.";
+  return { ...question, text: `${question.text} With ${question.other}, ${action}` };
+}
+
 /** Moves the session here after its machine offers a fresh copy. */
 export async function moveHere(token: string): Promise<Session | null> {
   const one = thereOf(token);
@@ -259,7 +297,8 @@ export async function moveHere(token: string): Promise<Session | null> {
   };
   /** Asks what stands in the way; whether the move goes on. */
   const settled = async (question: Question): Promise<boolean> => {
-    const answer = await ask(token, question);
+    const explained = await explainSwitch(question, one, switches.notes);
+    const answer = cancelled(token) ? "cancel" : await ask(token, explained);
     if (answer === "cancel") {
       delete continuing.moves[token];
       return false;
@@ -280,7 +319,12 @@ export async function moveHere(token: string): Promise<Session | null> {
       const ways = (lines: ContinueChecks["lines"], stage: "sends" | "held") =>
         questionOf(lines, one, accepted, stage, otherAccount);
       const access = openOnOf(one);
-      if (access?.kind === "open") {
+      const source = machineLists.machines.find(m => m.machine === one.machineId)?.rows.find(r => r.token === token);
+      const login = source ? source.harnessAccount : one.harnessAccount;
+      if (access?.kind === "open" && account === null && login && !known(login)) {
+        question = ways([{ kind: "noAccount", account: login, id: "account", level: "refuse", text: "" }], "sends");
+      }
+      if (access?.kind === "open" && !question) {
         const identity = sourceOf(token, one.machineId) ??
           identityOf(one.project);
         if (identity && !projectAt(identity, null)) {
@@ -473,6 +517,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
     undefined,
     integrated ? "integrated" : undefined,
   );
+  if (continued.switchFromNotes !== undefined) session.switchFromNotes = continued.switchFromNotes;
   if (claim !== null) unrecorded.set(token, { claim, key: session.key });
   if (integrated) drafts.put(session.key, unsent);
   if (held !== undefined && at >= 0) {
@@ -481,6 +526,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
   }
   if (title !== null && title.trim() !== "") named(session.key, title.trim());
   continuing.arrived[token] = {
+    switchFromNotes: continued.switchFromNotes,
     machineId: continued.machineId,
     machine: nameOf(continued.machine),
     at: Date.now(),
@@ -601,7 +647,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
     const { token, at, checkout, worktree, branch, kept, returning, undo } = one;
     if (stayed.get(token) === claimOf(one.continued) && !returning) continue;
     const queued = !undo && !returning;
-    continuing.arrived[token] = { machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
+    continuing.arrived[token] = { switchFromNotes: one.continued.switchFromNotes, machineId: one.machineId, machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
     if (returning && !moving(token)) {
       continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0, anyway: null };
       askBack(token);

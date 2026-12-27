@@ -48,7 +48,7 @@ const working = (late = false, count: number | null = null): TakenIn => ({
   progress: count === null ? null : { token, step: "conversation", state: "loading", count, total: 11, remote: null },
 });
 const TOO_LARGE = { kind: "leftOut", files: [{ path: "a.mov", reason: "tooLarge", size: 5e7 }], more: 0, level: "warn", text: "a.mov stays.", id: "left:a.mov" } as unknown as ContinueCheckLine;
-const NO_ACCOUNT: ContinueCheckLine = { kind: "noAccount", account: "Side projects", level: "refuse", text: "Not here.", id: "account" };
+const NO_ACCOUNT: ContinueCheckLine = { kind: "noAccount", account: "Work", level: "refuse", text: "Not here.", id: "account" };
 
 /** What the other machine answers to its checks, and to each poll of a
     claim; the last one stays. */
@@ -72,6 +72,7 @@ const claimed = () => calls().filter((request) => request.claim !== undefined &&
 const cancels = () => fake.sessionHold.mock.calls.filter(([, request]) => request.cancel);
 
 const fake = {
+  goingOn: async () => ({ context: 100_000, idle: 0, goesOn: false, briefing: null }),
   setupChecks: async () => ({ checks: [{ id: row.agent, agent: true, path: "/bin/agent", version: "2.0.0" }] }),
   cloneAvailable: vi.fn(async () => ({ supported: false })),
   relayOpen: vi.fn(async () => ({ host: "chord://m2" })),
@@ -155,6 +156,7 @@ describe("sending a session to another machine", () => {
     const reply: TakenIn = listed
       ? asked([NO_ACCOUNT, { kind: "noProject", level: "refuse", text: "", id: "project" }])
       : { state: "checks", device: "d2-id", checks: null, prerequisites: [NO_ACCOUNT] };
+    if (reply.state === "checks") reply.notesOn = listed;
     fake.sessionTakeIn.mockResolvedValueOnce(reply).mockResolvedValueOnce(reply);
     askTargets(row);
     await settled();
@@ -165,7 +167,9 @@ describe("sending a session to another machine", () => {
     })));
     expect(fake.cloneAvailable).not.toHaveBeenCalled();
     expect(targetsFor(token)[0]).toMatchObject({ why: null, hint: expect.stringContaining(NO_ACCOUNT.account) });
-    expect(move()).toMatchObject({ phase: "asking", question: { other: "Default" } });
+    expect(move()).toMatchObject({ phase: "asking", question: {
+      other: "Default", text: expect.stringContaining(listed ? "from its notes" : "whole conversation"),
+    } });
     expect(fake.sessionHold).not.toHaveBeenCalled();
     answerMove(token, "cancel");
     expect(await went).toBe(false);

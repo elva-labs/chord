@@ -60,6 +60,7 @@ pub enum TakenIn {
         #[serde(skip_serializing_if = "Option::is_none")]
         prerequisites: Option<Vec<CheckLine>>,
         signed_out: bool,
+        notes_on: bool,
         /// The messages of other devices are taken in as such, which the
         /// hold of the session is to say.
         takes_messages: bool,
@@ -241,6 +242,7 @@ impl AccountHere {
             return Ok(TakenIn::Checks {
                 prerequisites,
                 signed_out,
+                notes_on: self.inner.settings.load().settings.notes_on,
                 device,
                 checks,
                 takes_messages: true,

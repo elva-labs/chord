@@ -327,7 +327,7 @@ test("an account missing there is asked about before anything stops, and another
     __takeIn: { [HOST]: { lines: [{ kind: "noAccount", account: "Harbour", level: "refuse", text: "Not here.", id: "account" }] } },
   });
   await moveToJuniper(page);
-  await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on Juniper.");
+  await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on Juniper. With Default, the whole conversation comes along.");
   await expect(page.getByTestId("move-go")).toHaveCount(0);
   await expect(composer(page)).toBeEditable();
   expect(await calls(page, "sessionHold")).toEqual([]);
@@ -408,14 +408,20 @@ for (const look of ["modern", "terminal"]) {
     const other = rows.first();
     const part = row(page).getByTestId("session-move");
     const missing = { kind: "noAccount", account: "Work", level: "refuse", text: "", id: "account" };
-    await set(page, { __takeIn: { [HOST]: { unlisted: true, prerequisites: [missing] } } });
+    await set(page, {
+      __goingOn: { context: look === "modern" ? 100_000 : 99_999, idle: 0, goesOn: false, briefing: null },
+      __takeIn: { [HOST]: { unlisted: true, prerequisites: [missing] } },
+    });
     await openMenu(page);
     const item = page.getByTestId("session-menu-move-to-d-juniper");
     await expect(item).toContainText("Missing account: Work");
     await expect(item).toBeEnabled();
     await shoot(page, `missing-menu-${look}`);
     await item.click();
-    await expect(says(page)).toHaveText("Its Claude account, Work, is not on Juniper.");
+    await expect(says(page)).toContainText("Its Claude account, Work, is not on Juniper. With Default,");
+    await expect(says(page)).toContainText(look === "modern"
+      ? "the first message starts a new conversation from its notes"
+      : "the whole conversation comes along");
     await expect(part).toBeVisible();
     await expect(page.getByTestId("move-other")).toBeVisible();
     expect(await calls(page, "sessionHold")).toEqual([]);

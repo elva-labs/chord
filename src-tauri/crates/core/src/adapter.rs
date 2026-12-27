@@ -84,6 +84,8 @@ pub struct Caps {
     /// goes on from its notes, so the window asks before the next message.
     /// One whose records cannot is always taken up whole.
     pub goes_on_from_notes: bool,
+    /// A conversation placed in a different login can resume there whole.
+    pub resumes_across_accounts: bool,
     /// A session can run under one of the named profiles in its
     /// configuration.
     pub has_profiles: bool,
@@ -192,6 +194,7 @@ impl Caps {
         restarts_on_going_back: false,
         goes_on_after_limit: false,
         goes_on_from_notes: false,
+        resumes_across_accounts: false,
         has_profiles: false,
         lists_models: false,
         default_model_only: false,

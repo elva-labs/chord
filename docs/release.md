@@ -132,8 +132,10 @@ snapshot. Earlier builds ignore those records and cannot enforce a hold.
 They also ignore the optional transfer in the account's session record,
 and the list there of the claims that carried a queue. When such a build
 continues a held session, its queued messages stay on the source. A
-waiting placement can carry a transfer in its continuation details. The
-local sync mirror names the device ids this machine had before, which
+waiting placement can carry a transfer in its continuation details.
+Those details can also say whether a change of login starts a conversation
+from notes. Older builds ignore that field. Without it, Chord applies the
+usual rules for resuming a conversation. The local sync mirror names the device ids this machine had before, which
 older versions preserve.
 
 The desktop snapshot can include starters by conversation id. Older

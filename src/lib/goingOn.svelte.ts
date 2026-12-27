@@ -28,6 +28,9 @@ import { core, type SessionContinuation, type SessionStoreData, type GoingOn } f
 import { logUsage } from "$lib/usageLog";
 import type { Session } from "$lib/sessions.svelte";
 
+/** The context from which the core treats a cold conversation as large. */
+export const LARGE = 100_000;
+
 /** A row's run that went on from notes: the conversation it went on from,
     that conversation's context in tokens when its transcript said, the
     briefing until a message that is not a command takes it, and whether
@@ -442,13 +445,17 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
     return await takeUpStored(session, from, judged?.missing === true ? judged : nothing, always, true);
   }
   try {
-    const judged = await judge(session, from, always);
+    const switched = session.switchFromNotes;
+    const judged = await judge(session, from, always || switched === true);
+    delete session.switchFromNotes;
     // Under an account the window does not know, the core looked in the
     // agent's own folder, which says nothing of the account's.
     const missing = judged.missing === true && how.running !== true && known(session.account);
     if (kept !== undefined && !missing) return holding(kept);
     if (kept !== undefined) letGo({ ...kept, id: from });
     if (judged.missing !== true) {
+      if (switched !== undefined && !always)
+        return took(session, from, switched ? judged : { ...judged, goesOn: false }, false, { switched: true });
       const goes = judged.goesOn && judged.briefing !== null;
       if (!always && !goes && how.figure !== undefined && judged.context !== null && judged.context >= how.figure) {
         const atFigure = await judgeAtFigure(session, from).catch(() => null);

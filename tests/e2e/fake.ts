@@ -2791,7 +2791,8 @@ export async function installFakeCore(
           (window as unknown as { __briefings?: Record<string, string> }).__briefings?.[token] ?? null,
         // How a conversation is taken up again: whole unless a test says
         // it goes on from its notes.
-        goingOn: async () =>
+        goingOn: async (options: { always?: boolean }) =>
+          (options.always ? (window as unknown as { __goingOnAlways?: unknown }).__goingOnAlways : undefined) ??
           (window as unknown as { __goingOn?: unknown }).__goingOn ?? {
             context: null,
             idle: null,

@@ -98,6 +98,25 @@ beforeEach(() => {
   onWentOn(null);
 });
 
+describe("moving to another login", () => {
+  it("uses the briefing on the first run even while the old login is warm", async () => {
+    const session = row({ switchFromNotes: true });
+    always = { ...COLD, idle: 0, context: 100_000 };
+    expect(await takeUp(session)).toBeNull();
+    expect(session.switchFromNotes).toBeUndefined();
+    expect(wentOn(session.key)).toMatchObject({ from: "old-id", briefing: "BRIEFING" });
+    identified(session.key, "new-id");
+    expect(lineageOf("new-id")).toEqual(["old-id", "new-id"]);
+  });
+
+  it("resumes whole when the receiver chose the whole conversation", async () => {
+    const session = row({ switchFromNotes: false });
+    expect(await takeUp(session)).toBe("old-id");
+    expect(wentOn(session.key)).toBeNull();
+    expect(session.switchFromNotes).toBeUndefined();
+  });
+});
+
 describe("core lineage", () => {
   it("keeps more than 500 links in memory while bounding only the legacy copy", async () => {
     for (let i = 0; i < 700; i++) going.lineage[`new-${i}`] = `old-${i}`;

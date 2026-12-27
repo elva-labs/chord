@@ -119,6 +119,7 @@ import {
   goOnAtFigure,
   identified,
   judgeAtFigure,
+  LARGE,
   lostAt,
   neverAnswered,
   rejoinedRun,
@@ -3123,9 +3124,6 @@ export function restoreCommand(key: string, command: Command) {
   });
 }
 
-/** The context from which a cold conversation is large, as the core
-    judges it: a row with less is not looked at again. */
-const LARGE = 100_000;
 /** How often a running row is looked at again for having gone cold, as
     it comes on screen or the window comes forward. */
 const LOOK_EVERY = 5 * 60_000;
