@@ -17,6 +17,8 @@ import { accounts } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import {
   answerMove,
+  ask,
+  nextMoveQuestion,
   cancelMove,
   continuing,
   dismissMove,
@@ -258,6 +260,19 @@ describe("moving a session here", () => {
     moveNow("t1");
     expect(await going).not.toBeNull();
     expect(fake.sessionHold.mock.calls.some(([, request]) => request.now)).toBe(true);
+  });
+
+  it("shows questions in the order they arrive and drops answered ones", async () => {
+    const question = { text: "Missing agent", tip: null, way: null, other: null, missing: null, ids: [] };
+    const first = ask("2", question);
+    const second = ask("1", question);
+    expect(nextMoveQuestion()?.token).toBe("2");
+    cancelMove("2");
+    expect(await first).toBe("cancel");
+    expect(nextMoveQuestion()?.token).toBe("1");
+    cancelMove("1");
+    expect(await second).toBe("cancel");
+    expect(nextMoveQuestion()).toBeNull();
   });
 
   it("asks about a file left behind after releasing the machine, and goes on past it", async () => {

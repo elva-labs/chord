@@ -20,6 +20,10 @@ export interface Still {
 
 /** Something the user settles before a session moves. */
 export interface Question {
+  title?: string;
+  consequence?: string;
+  clone?: string;
+  left?: { files: LeftOutFile[]; more: number };
   text: string;
   tip: string | null;
   /** The checks that raised it, which going on accepts. */
@@ -33,6 +37,20 @@ export interface Question {
   other: string | null;
 }
 
+export function fileReason(file: LeftOutFile): string {
+  switch (file.reason) {
+    case "tooLarge": return file.size == null ? "too large" : `too large, ${formatBytes(file.size)}`;
+    case "snapshotLimit": return "snapshot size limit";
+    case "neverCarry": return "never leaves this machine";
+    case "projectNever": return "excluded by the project";
+    case "inCommit": return "excluded file in an unpushed commit";
+    case "ignored": return "ignored by Git";
+    case "lfs": return "Git LFS object not pushed";
+    case "unreadable": return "Git could not add it";
+    case "nestedRepo": return "nested repository";
+    case "scanLimit": return file.pattern === "noRemote" ? "no remote to compare with" : "too many commits to check";
+  }
+}
 
 function filesQuestion(files: LeftOutFile[], more: number, machine: string, sent: boolean): { text: string; tip: string } {
   const count = files.length + more;
@@ -70,6 +88,8 @@ export function questionOf(
   const machine = to === null ? machineName(one) : "this machine";
   const stays = to === null ? `stays on ${machine}` : "stays here";
   const there = to ?? "this machine";
+  const direction = to === null ? "here" : `to ${to}`;
+  const move = `Move ${direction}`;
   const open = lines.filter(
     (line) =>
       line.level !== "info" &&
@@ -82,18 +102,26 @@ export function questionOf(
   const line = open.find((each) => each.level === "refuse") ?? open[0];
   if (line === undefined) return null;
   const question = (text: string, more: Partial<Question> = {}): Question => ({
+    title: line.level === "refuse" ? `Cannot move ${direction}` : `${move}?`,
     text,
     // The other machine's own words are about itself.
     tip: line.text === text || to !== null ? null : line.text,
     ids: [line.id],
-    way: line.level === "refuse" ? null : { kind: "accept", label: to === null ? "Move here" : `Move to ${to}` },
+    way: line.level === "refuse" ? null : { kind: "accept", label: move },
     missing: null,
     other: null,
     ...more,
   });
   switch (line.kind) {
-    case "leftOut":
-      return question("", { ...filesQuestion(line.files, line.more, machine, to !== null), way: { kind: "accept", label: line.files.length + line.more === 1 ? "Move without it" : "Move without them" } });
+    case "leftOut": {
+      const count = line.files.length + line.more;
+      return question("", {
+        ...filesQuestion(line.files, line.more, machine, to !== null),
+        title: `${move} without ${plural(count, "file", "files")}?`,
+        left: { files: line.files, more: line.more },
+        way: { kind: "accept", label: count === 1 ? "Move without it" : "Move without them" },
+      });
+    }
     case "workNotCarried": {
       const why = {
         tooLarge: "is too large to move",
@@ -101,23 +129,27 @@ export function questionOf(
         none: "has not reached your account",
       }[line.why];
       return question(`Its work ${why} and ${stays}.`, {
+        ...(line.level === "warn" && { title: `${move} without its work?` }),
         way: line.level === "refuse" ? null : { kind: "accept", label: "Move without it" },
       });
     }
     case "noHarness": {
       const name = line.harness === null ? "Its agent" : harnessName(line.harness);
       return question(`${name} is not installed on ${there}.`, {
+        ...(line.harness && to === null && { title: `Install ${name} to move here?` }),
         way: line.harness === null || to !== null ? null : { kind: "install", label: `Install ${name}…` },
         missing: line.harness === null || to !== null ? null : { harness: line.harness, account: null },
       });
     }
     case "noAccount": {
       const harness = one.harness ?? "";
-      const name = harness === "" ? "account" : `${harnessName(harness)} account`;
-      return question(`Its ${name}, ${line.account}, is not on ${there}.`, {
+      const other = accounts(harness, line.account);
+      return question(`The ${line.account} account is not on ${there}.`, {
+        ...(other ? { title: `${move} with the ${other} account?` }
+          : to === null ? { title: `Sign in to move here?` } : {}),
         way: to === null ? { kind: "account", label: "Sign in…" } : null,
         missing: to === null ? { harness, account: line.account } : null,
-        other: accounts(harness, line.account),
+        other,
       });
     }
     case "cannotCarry":

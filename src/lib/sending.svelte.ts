@@ -495,6 +495,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       if (!question && first.signedOut && !accepted.has("signed-out")) {
         const login = account ?? row.account ?? OWN_LABEL;
         question = {
+          title: `Move to ${name} anyway?`,
           text: `${signedOut(row, account)} on ${name}.`,
           tip: null, way: { kind: "accept", label: "Move anyway" }, ids: ["signed-out"], missing: null, other: other(row.agent, login),
         };
@@ -568,7 +569,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         delete continuing.to[token];
         return false;
       }
-      const answer = await ask(token, { ...explained, text: withClone(explained.text) });
+      const answer = await ask(token, { ...explained, clone: cloned && withClone("").trim() });
       if (answer === "cancel") {
         delete continuing.moves[token];
         delete continuing.to[token];

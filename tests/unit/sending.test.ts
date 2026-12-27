@@ -168,7 +168,7 @@ describe("sending a session to another machine", () => {
     expect(fake.cloneAvailable).not.toHaveBeenCalled();
     expect(targetsFor(token)[0]).toMatchObject({ why: null, hint: expect.stringContaining(NO_ACCOUNT.account) });
     expect(move()).toMatchObject({ phase: "asking", question: {
-      other: "Default", text: expect.stringContaining(listed ? "from its notes" : "whole conversation"),
+      other: "Default", consequence: expect.stringContaining(listed ? "from its notes" : "whole conversation"),
     } });
     expect(fake.sessionHold).not.toHaveBeenCalled();
     answerMove(token, "cancel");
@@ -197,7 +197,7 @@ describe("sending a session to another machine", () => {
     fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: checks([NO_ACCOUNT]), notesOn: true });
     const went = moveTo(token, "d2");
     await settled();
-    expect(move()).toMatchObject({ question: { text: expect.stringContaining("read the earlier messages") } });
+    expect(move()).toMatchObject({ question: { consequence: expect.stringContaining("read the earlier messages") } });
     cancelMove(token);
     await went;
   });
@@ -206,7 +206,7 @@ describe("sending a session to another machine", () => {
     lines = [NO_ACCOUNT];
     const went = moveTo(token, "d2");
     await settled();
-    expect(move()).toMatchObject({ question: { text: expect.not.stringContaining("from its notes") } });
+    expect(move()).toMatchObject({ question: { consequence: expect.not.stringContaining("from its notes") } });
     cancelMove(token);
     await went;
   });

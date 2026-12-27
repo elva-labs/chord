@@ -74,6 +74,8 @@
   });
 
   let items = $derived(paletteItems());
+  const moveList = $derived(palette.mode === "move" || (items.length === 1 && items[0].kind === "command" &&
+    (items[0].command === "moveHere" || items[0].command === "moveTo")));
 
   // The cursor follows the item chosen, wherever the list moves it. When the
   // item chosen is gone it sits on the first item that does something.
@@ -191,9 +193,9 @@
         void run(items[cursor], isMac() ? e.metaKey : e.ctrlKey);
         break;
       case "Backspace":
-        // An empty field steps back through a new session's questions, one
+        // An empty field steps back through the questions, one
         // step to a press, however long the key is held.
-        if (palette.mode !== "new" || palette.query !== "") return;
+        if ((palette.mode !== "new" && palette.mode !== "move") || palette.query !== "") return;
         if (e.repeat) break;
         stepBack();
         break;
@@ -213,6 +215,7 @@
       ? "Go to a session or project"
       : palette.mode === "commands"
         ? "Run a command"
+        : palette.mode === "move" ? "Which machine"
         : palette.ready && palette.as
           ? AS_WHICH
           : palette.ready
@@ -244,6 +247,7 @@
       ? "Sessions and projects"
       : palette.mode === "commands"
         ? "Commands"
+        : palette.mode === "move" ? "Move to"
         : chat
           ? "New chat"
           : "New session",
@@ -285,7 +289,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
-    class="dialog"
+    class={["dialog", { moveList }]}
     data-card
     role="dialog"
     aria-modal={palette.open ? "true" : undefined}
@@ -300,6 +304,8 @@
     <div class="entry">
       {#if palette.mode === "commands"}
         <span class="prefix" data-testid="palette-prefix">&gt;</span>
+      {:else if palette.mode === "move"}
+        <span class="chip" data-testid="palette-chip">Move to</span>
       {:else if palette.mode === "goto"}
         <svg class="search" viewBox="0 0 16 16" aria-hidden="true" data-testid="palette-search">
           <circle cx="7" cy="7" r="4.5" />
@@ -404,6 +410,9 @@
               {:else if item.kind === "past"}
                 <span class="detail" data-testid="palette-detail">{item.project}</span>
                 <span class="end" data-testid="palette-end">{item.when}</span>
+              {:else if item.kind === "target"}
+                <span class="detail"></span>
+                <span class="end" data-testid="palette-end">{item.target.why ?? item.target.hint ?? ""}</span>
               {:else if item.kind === "choice"}
                 <span class="detail" data-testid="palette-detail">{item.detail}</span>
                 <span class="end" data-testid="palette-end"
@@ -516,6 +525,17 @@
     box-shadow: 0 18px 48px color-mix(in srgb, black 35%, transparent);
     outline: none;
     overflow: hidden;
+  }
+
+  .dialog.moveList { width: min(520px, calc(100vw - 32px)); }
+  .moveList .foot { display: none; }
+  .moveList .row { line-height: 1.5; }
+  .moveList .end {
+    flex: 0 1 auto;
+    font-size: inherit;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: right;
   }
 
   .entry {

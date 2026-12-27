@@ -99,6 +99,9 @@ import { unfoldSessions } from "$lib/viewers.svelte";
 import { reduced } from "$lib/motion";
 import { chatRows, chats, isChat, isChatsFolder, pastChats } from "$lib/chats.svelte";
 import { canGoBack, openBack } from "$lib/rewind.svelte";
+import { moveHere } from "$lib/continuing.svelte";
+import { moveCommand } from "$lib/moveCommands";
+import { askTargets, moveTo, targetsFor, type Target } from "$lib/sending.svelte";
 import { canFork, fork } from "$lib/forks.svelte";
 import { compact } from "$lib/compact.svelte";
 import { browser } from "$lib/browser.svelte";
@@ -152,7 +155,7 @@ import { lead, workAs } from "$lib/integrated.svelte";
  * asks the same questions after it.
  */
 
-export type Mode = "goto" | "commands" | "new";
+export type Mode = "move" | "goto" | "commands" | "new";
 
 export type CommandId =
   | "new"
@@ -162,6 +165,8 @@ export type CommandId =
   | "open"
   | "newProject"
   | "goBack"
+  | "moveTo"
+  | "moveHere"
   | "fork"
   | "preview"
   | "source"
@@ -184,6 +189,7 @@ export type Step =
 export type StepKind = Step["kind"];
 
 export type PaletteItem =
+  | { kind: "target"; id: string; label: string; group: null; target: Target; token: string }
   | {
       kind: "attention";
       id: "attention";
@@ -336,6 +342,7 @@ export const palette = $state({
   scope: null as ProjectScope | null,
   open: false,
   mode: "goto" as Mode,
+  destination: null as { token: string; order: string[] } | null,
   query: "",
   /** The answers given so far to a new session's questions. */
   steps: [] as Step[],
@@ -369,6 +376,7 @@ function stopLeaving() {
 
 export function openGoTo() {
   readPastForGoTo();
+  palette.destination = null;
   palette.mode = "goto";
   palette.query = "";
   palette.steps = [];
@@ -382,6 +390,7 @@ export function openGoTo() {
 }
 
 export function openCommands() {
+  palette.destination = null;
   palette.mode = "commands";
   palette.query = "";
   palette.steps = [];
@@ -415,6 +424,7 @@ export function resetPalette() {
   stopLeaving();
   palette.scope = null;
   palette.open = false;
+  palette.destination = null;
   palette.mode = "goto";
   palette.query = "";
   palette.steps = [];
@@ -493,6 +503,8 @@ const COMMAND_LABELS = {
   new: "New session",
   goBack: "Go back to an earlier message",
   fork: "Fork this conversation",
+  moveTo: "Move this session to…",
+  moveHere: "Move here",
   preview: "Preview file",
   source: "Show source",
   wrapOn: "Turn word wrap on",
@@ -764,6 +776,7 @@ export function commandItems(query: string): PaletteItem[] {
   const other = here === null ? null : otherWay(here);
   const view = viewCommand();
   const wrapping = wrapCommand();
+  const move = moveCommand();
   const commands: PaletteItem[] = [
     ...(workspace.open.length === 0 ? [] : [command("new", COMMAND_LABELS.new)]),
     ...(chats.dir === null ? [] : [command("newChat", "New chat")]),
@@ -792,6 +805,7 @@ export function commandItems(query: string): PaletteItem[] {
       : []),
     ...(view === null ? [] : [view]),
     ...(wrapping === null ? [] : [wrapping]),
+    ...(move ? [command(move.command, COMMAND_LABELS[move.command])] : []),
     // The file tree's, while a project's files are listed.
     ...(watchRoot() === null ? [] : [command("collapseFolders", COMMAND_LABELS.collapseFolders)]),
     // Each secret the session on screen holds, forgotten on its own.
@@ -1328,6 +1342,13 @@ export function stepItems(
 
 /** What the palette lists now, in the order it draws them. */
 export function paletteItems(): PaletteItem[] {
+  if (palette.mode === "move") {
+    const dest = palette.destination;
+    if (!dest) return [];
+    return targetsFor(dest.token, dest.order)
+      .filter(target => matches(target.name, palette.query))
+      .map(target => ({ kind: "target", token: dest.token, id: target.device, label: target.name, group: null, target }));
+  }
   if (palette.mode === "new") return stepItems(palette.query);
   return palette.mode === "goto"
     ? goToItems(palette.query)
@@ -1338,6 +1359,7 @@ export function paletteItems(): PaletteItem[] {
     does not, nor a new session while no agent is ready, nor As where the
     session asks no agent. */
 export function pickable(item: PaletteItem): boolean {
+  if (item.kind === "target") return item.target.why === null;
   if (item.kind === "attention") return item.waiting > 0;
   if (item.kind === "past") return isReady();
   if (item.kind === "as") return !item.off;
@@ -1519,7 +1541,7 @@ export function beginNew(path: string | null, scope: ProjectScope | null = null)
     stopLeaving();
     palette.from = "commands";
     palette.came = "";
-  } else if (palette.mode !== "new") {
+  } else if (palette.mode === "commands" || palette.mode === "goto") {
     palette.from = palette.mode;
     palette.came = palette.query;
   }
@@ -1560,6 +1582,12 @@ export function askingChat(): boolean {
     where it was asked, and otherwise the commands list is where the
     question came from. */
 export function stepBack() {
+  if (palette.mode === "move") {
+    palette.mode = "commands";
+    palette.destination = null;
+    palette.query = palette.came;
+    return;
+  }
   palette.query = "";
   if (palette.mode === "new" && palette.ready && palette.as) {
     palette.as = false;
@@ -1614,6 +1642,8 @@ function keyboardToSessions() {
 export function pickItem(item: PaletteItem, alone = false): Outcome {
   if (!pickable(item)) return { type: "stay" };
   switch (item.kind) {
+    case "target":
+      return { type: "close", then: () => void moveTo(item.token, item.target.device) };
     case "listed":
       return { type: "close", then: () => {
         const listed = watched.listed.get(item.id);
@@ -1747,6 +1777,19 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
           const name = item.secret;
           if (session === null || name === undefined) return { type: "stay" };
           return { type: "close", then: () => void forgetSecret(session, name) };
+        }
+        case "moveHere":
+        case "moveTo": {
+          const move = moveCommand();
+          if (!move || move.command !== item.command) return { type: "stay" };
+          if (move.command === "moveHere") return { type: "close", then: () => void moveHere(move.token) };
+          askTargets(move.row);
+          const token = move.row.token;
+          palette.destination = { token, order: targetsFor(token).map(target => target.device) };
+          palette.came = palette.query;
+          palette.query = "";
+          palette.mode = "move";
+          return { type: "stay" };
         }
         case "fork": {
           const key = sessions.active;

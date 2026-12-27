@@ -8,10 +8,6 @@
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import Switch from "$lib/components/Switch.svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
-  import {
-    ACCOUNT_SHOWN,
-    chordAccount,
-  } from "$lib/chordAccount.svelte";
   import { hasOpenInfoTip } from "$lib/infoTip";
   import { stopsIn } from "$lib/tabStops";
   import { putAway } from "$lib/popover";
@@ -122,7 +118,7 @@
   import { thisKind } from "$lib/hosting.svelte";
   import { clones, cancelClone, diagnostic, dismissClone, type CloneRow } from "$lib/cloneJobs.svelte";
   import { hostOf, openNewProject, openMachine, openRemote, remote, switchChoice, type Choice, pathOn, retryClone } from "$lib/remote.svelte";
-  import { apart, relay } from "$lib/relay.svelte";
+  import { apart } from "$lib/relay.svelte";
   import {
     actOnReach,
     cloneConnection,
@@ -178,7 +174,7 @@
   import { chordFor, describe } from "$lib/keys.svelte";
   import { tick, untrack } from "svelte";
   import { rowFade, rowMove } from "$lib/motion";
-  import { linkOf, reviewingOf, unspoken } from "$lib/integrated.svelte";
+  import { linkOf, reviewingOf } from "$lib/integrated.svelte";
   import type { SessionKind } from "$lib/sessionKind.svelte";
   import { subagentNote, subagentSaid, subagentWords, subagentsOf, type Subagent } from "$lib/subagents";
   import { showCall } from "$lib/callShown.svelte";
@@ -200,10 +196,11 @@
     showElsewhere,
     waitingAlone,
   } from "$lib/elsewhere.svelte";
-  import { movedAwayOf, movedMachine, movedNote, movingHere } from "$lib/movedAway.svelte";
+  import { movedAwayOf, movedMachine, movedNote } from "$lib/movedAway.svelte";
   import { canMoveHere } from "$lib/elsewhere.svelte";
   import { openOnOf } from "$lib/openable";
   import { startingThere } from "$lib/draftTransfer.svelte";
+  import { sendable } from "$lib/moveCommands";
   import { askTargets, moveTo as sendTo, targetsFor, thereOf } from "$lib/sending.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
@@ -569,12 +566,6 @@
       pointer; one that no longer applies is disabled. */
   let projectMenu = $state<{ path: string; up: boolean; other: SessionKind | null; fileable: boolean } | null>(null);
   let projectMenuAt = $state(0);
-
-  /** Whether the account sync controls are shown for open projects. */
-  function accountAvailable(): boolean {
-    return ACCOUNT_SHOWN && chordAccount.overview.signedIn && chordAccount.overview.keys === "held";
-  }
-
 
   let projectItems = $derived.by((): MenuItem[] => {
     if (projectMenu === null) return [];
@@ -980,23 +971,6 @@
   /** What the row of a session that went from here says of it there. */
   const partsThere = (one: ElsewhereSession, note: string | null) =>
     note === null && one.turn === "idle" && openOnOf(one)?.kind === "open" ? [] : rowParts(one, note);
-
-  /** Whether a session can be sent to another machine: one of this machine
-      that nothing started, with a conversation to go on with. */
-  function sendable(session: Session): boolean {
-    return (
-      hostOf(session.project) === null &&
-      session.id !== null &&
-      !unspoken(session) &&
-      !isChat(session) &&
-      startedFor(session.key) === null &&
-      !moving(session.token) &&
-      !movingHere(session.token) &&
-      movedAwayOf(session.token) === null &&
-      relay.machines.length > 0 &&
-      accountAvailable()
-    );
-  }
 
   function openSessionMenu(id: string, e: MouseEvent | null) {
     e?.preventDefault();

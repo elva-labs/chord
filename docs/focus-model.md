@@ -185,6 +185,10 @@ file tree. Picking an action does what its shortcut does. The first entry
 goes to the next session that needs you, as <kbd>Cmd</kbd><kbd>.</kbd> does (see
 [sessions](reference/sessions.md#active-and-inactive)). It shows how many are waiting, and with none it
 cannot be picked.
+For the session on screen, [Move this session to…](reference/sessions.md#moving-a-session-to-another-machine)
+asks which machine. A session on another machine offers
+[Move here](reference/sessions.md#moving-a-session-here) when available.
+
 After the app's come the commands that the
 [plugins](plugins.md#palette-commands) running where the project on screen is
 put there for it,

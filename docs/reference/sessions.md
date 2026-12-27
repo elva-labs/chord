@@ -3631,8 +3631,8 @@ A session is on one machine at a time. A tag beside its name says which
 when it is not this one. Selecting the session [opens it on its
 machine](#opening-a-session-on-its-machine), and its row stays where it is
 while it is open. The row's menu can mark a session read or unread on its
-machine. Where a move is available, Move here appears in that menu and
-in the menu of the tag in the conversation's header. For an open session,
+machine. Where a move is available, Move here appears in that menu, in
+the menu of the tag in the conversation's header and in the command palette. For an open session,
 Close here leaves it running there. Stop on its machine, named as in
 “Stop on Studio”, ends its run there. While the session is
 moving here, the menu has no Stop, since the move ends the run itself.
@@ -3642,10 +3642,15 @@ agent the move stops and offers to start a new session from the notes
 instead, when the session has any. A session leaves the list once it has
 moved here.
 
-What a move has to say stands on one line above the composer, also when
-you started it from the row. The conversation stays readable meanwhile,
-and the row says in short how the move stands. Nothing is asked in the
-ordinary case.
+A move starts at once unless it needs an answer. One line above the
+composer shows progress and the row says how the move stands. A failure
+appears there without opening a dialog.
+
+In either direction, a question opens in a dialog over the session on
+screen. It names the session being moved and its project. Questions wait
+for other dialogs and appear one at a time. Enter alone answers nothing.
+Tab reaches the buttons. Escape cancels the move and clicking outside
+leaves the question open. The keyboard returns to where it was.
 
 Antigravity CLI keeps a conversation bound to the folder it was started
 in, and runs its commands there wherever it is resumed. So its session
@@ -3673,10 +3678,10 @@ moves at once, and the request comes along. The machine then [holds the
 session](#holding-a-session-for-a-move) and sends its latest conversation
 and work, so nothing done there is missed.
 
-The line asks before a move goes on when something would be lost or is
+The dialog asks before a move goes on when something would be lost or is
 missing here:
 
-- files that cannot move, by name, or work that is not carried at all.
+- files that cannot move, with a reason for each, or work that is not carried at all.
   Move without it goes on and leaves them on the other machine;
 - the agent is not installed here. Install opens the setup;
 - its account is not on this machine. Sign in opens the agent accounts,
@@ -3686,12 +3691,14 @@ missing here:
 
 When the source lists an account missing here, Move here asks before
 cloning the project. You can sign in or choose another account, such as
-Use Default. The question says whether the whole conversation comes along
+Move with Default. The question says whether the whole conversation comes along
 or the first message [goes on from the notes](#going-on-from-the-notes).
 The receiving machine checks the size again after any running turn ends.
 The line where the session arrived says which happened.
 
-Once a missing agent or account is there, the move goes on by itself. The
+Install and Sign in open settings. Closing settings without finishing
+brings the question back so you can cancel. Once the missing agent or
+account is there, the move goes on by itself. The
 other machine is let go while a question stands, so the session can still
 be used there. Cancel leaves the session where it is.
 
@@ -3832,6 +3839,11 @@ that you started yourself and that has a conversation to go on with,
 once your account has another machine. A
 session in a terminal can be sent as well.
 
+Move this session to… in the command palette lists the same machines for
+the session on screen. Type to narrow the list. Backspace in the empty
+field returns to the commands. Neither move command appears while that
+session is moving.
+
 A machine that can take the session is listed first when the menu opens,
 and the order stays while it is open. One that cannot is grey, with the reason under its name, such as since when it is asleep or
 offline, that it is not open to your other machines, that it is a server or
@@ -3844,7 +3856,7 @@ why if it could not take the session.
 Before cloning the project, Chord asks the other machine about the agent,
 its version and the session's account, even when the session has not yet
 appeared there. The menu names a missing account. You can still pick that
-machine. The line asks about the account before the clone starts. It
+machine. The dialog asks about the account before the clone starts. It
 offers another login there and says whether the conversation
 will resume whole or [go on from its notes](#going-on-from-the-notes).
 When the source cannot read the size or the destination does not report
@@ -3867,7 +3879,7 @@ writing until then. What stands in the composer by then goes along, not
 sent, with its pictures, its mentions and the files of the project, and
 comes back with Undo. A file from outside the project stays here, since an
 agent on another machine cannot read it, and the composer names it. Queued
-messages go along and are sent there. The line asks before the move goes on when:
+messages go along and are sent there. The dialog asks before the move goes on when:
 
 - files cannot move, or the work is not carried at all. Move without it
   leaves them on this machine;
@@ -3887,9 +3899,9 @@ account's answer says where the session is. Until the account answers, the
 session goes on nowhere here. A session that was running goes on here
 when the move fails. Its row keeps its place and says when the move
 needs an answer or failed, even while another conversation is open.
-Select the row to answer, try again or dismiss the message. When a move
-stops after cloning, the line says why and where the clone remains.
-Opening the row lets you read and write while a question stands.
+Select the row to try again or dismiss a failure. After cloning, the
+dialog names the clone location. When a move stops after cloning, the
+line says why and where the clone remains.
 In both directions, a restart brings an unanswered question back as a
 stopped move. The line keeps the question and any clone location. Dismiss
 clears it. Try again checks the move afresh. An arrival or removal of the

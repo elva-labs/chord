@@ -6,8 +6,8 @@
  * the conversation under the session's own token, with the one line of
  * what came ahead of the first message the user sends it.
  *
- * All of it is one state per session, drawn as one line above the
- * composer. Nothing is asked in the ordinary case. A question comes when
+ * Each session has its own progress line. Questions share a dialog.
+ * Nothing is asked in the ordinary case. A question comes when
  * work would stay behind, or when the agent or account is missing, which
  * once it is there lets the move go on by itself. The machine is let go
  * while a question stands, so the session can still be used there.
@@ -26,6 +26,7 @@
  * machine. Where the account cannot be asked, the user can start it here all
  * the same, once they confirmed it.
  */
+import { SvelteMap } from "svelte/reactivity";
 import { untrack } from "svelte";
 import { accounts, known, OWN_LABEL } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
@@ -139,7 +140,7 @@ export function moveDrafts(from: string[], to: string) {
 /** How the user answers a question: go on past it, give the move up, or
     move under another account. */
 export type Answer = "go" | "cancel" | { account: string };
-const answers = new Map<string, (answer: Answer) => void>();
+const answers = new SvelteMap<string, (answer: Answer) => void>();
 
 /** The attempt of each move whose request has gone to the core, by token:
     a cancel names it. */
@@ -229,7 +230,15 @@ export const cancelled = (token: string) => {
 /** Whether the user cancelled the move of `token` on its way. */
 const givenUp = (token: string) => continuing.moves[token]?.phase === "moving" && cancelled(token);
 
-/** Shows `question` on the line until the user answers it. */
+/** The oldest unanswered question, even when another move started first. */
+export function nextMoveQuestion() {
+  for (const token of answers.keys()) {
+    const move = continuing.moves[token];
+    if (move?.phase === "asking") return { token, question: move.question };
+  }
+  return null;
+}
+
 export function ask(token: string, question: Question): Promise<Answer> {
   continuing.moves[token] = { phase: "asking", question };
   return new Promise((resolve) => answers.set(token, resolve)).then((answer) => {
@@ -279,12 +288,12 @@ export async function explainSwitch(question: Question, one: ElsewhereSession, n
       }
     }
   }
-  const action = fromNotes === undefined
-    ? "you can still read the earlier messages there."
+  const consequence = fromNotes === undefined
+    ? "You can still read the earlier messages there."
     : fromNotes
-    ? "the first message starts a new conversation from its notes. You can still read the earlier messages."
-    : "the whole conversation comes along.";
-  return { ...question, text: `${question.text} With ${question.other}, ${action}` };
+    ? "Your first message there starts a new conversation from its notes. You can still read the earlier messages."
+    : "The whole conversation comes along.";
+  return { ...question, consequence };
 }
 
 /** Moves the session here after its machine offers a fresh copy. */
@@ -310,7 +319,7 @@ export async function moveHere(token: string): Promise<Session | null> {
   /** Asks what stands in the way; whether the move goes on. */
   const settled = async (question: Question): Promise<boolean> => {
     const explained = await explainSwitch(question, one, switches.notes);
-    const answer = cancelled(token) ? "cancel" : await ask(token, { ...explained, text: withClone(explained.text) });
+    const answer = cancelled(token) ? "cancel" : await ask(token, { ...explained, clone: cloned && withClone("").trim() });
     if (answer === "cancel") {
       delete continuing.moves[token];
       return false;
@@ -1006,7 +1015,7 @@ export function followContinuing(): () => void {
     for (const [token, move, to] of saved) {
       if (move.phase !== "asking" && move.phase !== "failed") continue;
       continuing.moves[token] = move.phase === "asking"
-        ? { phase: "failed", text: move.question.text, tip: move.question.tip, again: true, restored: true }
+        ? { phase: "failed", text: [move.question.text, move.question.clone].filter(Boolean).join(" "), tip: move.question.tip, again: true, restored: true }
         : { ...move, restored: true };
       if (to) continuing.to[token] = to;
     }

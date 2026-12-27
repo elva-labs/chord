@@ -136,18 +136,18 @@ where it runs. Both windows can follow and answer the same turn.
 An asleep or offline machine shows its last list dimmed. You can open the conversation once the machine returns.
 
 To bring a session to this machine, choose Move here in the menu of the
-tag that names its machine, or in the row's menu. A Claude Code, Codex or
+tag that names its machine, in the row's menu or in the command palette. A Claude Code, Codex or
 Antigravity CLI conversation moves with its work, into this checkout or a
 new worktree. Antigravity CLI needs the same folder on both machines. A
 running turn finishes first, unless you choose Move now. One line above the
-composer says how the move stands, and asks only when files would stay
-behind or the agent or its account is missing here. Undo moves the session
+composer says how the move stands. A dialog asks about files that would
+stay behind or an agent or account missing here. Undo moves the session
 back until work goes on here, such as your first message from any device.
 The agent is told in one line what came along, and a question or permission
 it waited on comes back on its card.
 
-To send a session to another machine, choose Move to in its row's menu and
-pick the machine. One that cannot take it is grey and says why. A machine
+To send a session to another machine, choose Move to in its row's menu or
+Move this session to… in the command palette and pick the machine. One that cannot take it is grey and says why. A machine
 missing the session's account stays available so you can choose another
 account there. The line follows the move, and queued messages go along,
 as do words not sent yet. The row keeps its place and says when the move

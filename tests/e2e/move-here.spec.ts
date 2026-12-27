@@ -175,6 +175,7 @@ async function setup(
 
 const rowOf = (page: Page) => page.getByTestId("elsewhere-row").filter({ hasText: tide.title });
 const line = (page: Page) => page.getByTestId("move-line").filter({ visible: true });
+const dialog = (page: Page) => page.getByTestId("move-dialog");
 const says = (page: Page) => page.getByTestId("move-text").filter({ visible: true });
 const composer = (page: Page) => page.getByTestId("composer-input").filter({ visible: true });
 
@@ -439,15 +440,15 @@ test("a file left behind is asked about, and Move without goes on", async ({ pag
   await setup(page, { fake: { __continueChecks: { [tide.token]: checks([leftOut]) } } });
   await openLive(page);
   await moveFromTag(page);
-  await expect(line(page)).toHaveAttribute("data-phase", "asking");
-  await expect(says(page)).toContainText("tides.sqlite");
-  await expect(page.getByTestId("move-go")).toHaveText("Move without it");
+  await expect(line(page)).toHaveCount(0);
+  await expect(dialog(page)).toContainText("tides.sqlite");
+  await expect(dialog(page).getByTestId("move-go")).toHaveText("Move without it");
   await shoot(page, "09-left");
-  await page.getByTestId("move-cancel").click();
+  await dialog(page).getByTestId("move-cancel").click();
   await expect(line(page)).toHaveCount(0);
 
   await moveFromTag(page);
-  await page.getByTestId("move-go").click();
+  await dialog(page).getByTestId("move-go").click();
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
   const [, choice] = (await named(page, "continue"))[0] as [string, { warnings: string[] }];
   expect(choice.warnings).toContain("left");
@@ -458,18 +459,20 @@ test("an account missing here offers to sign in or to use another", async ({ pag
   await setup(page, { fake: { __goingOn: { context: 99_999 }, __continueChecks: { [tide.token]: checks([line10]) } } });
   await openLive(page);
   await moveFromTag(page);
-  await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on this machine. With Default, the whole conversation comes along.");
-  await expect(page.getByTestId("move-go")).toHaveText("Sign in…");
+  await expect(dialog(page)).toContainText("The Harbour account is not on this machine.");
+  await expect(dialog(page)).toContainText("The whole conversation comes along.");
+  await expect(dialog(page).getByTestId("move-go")).toHaveText("Sign in…");
   await shoot(page, "10-account");
-  await page.getByTestId("move-go").click();
+  await dialog(page).getByTestId("move-go").click();
   await expect(page.getByTestId("settings-tab-harnesses")).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("account-add-open")).toBeInViewport();
+  await expect(dialog(page)).toHaveCount(0);
   await page.keyboard.press("Escape");
   await set(page, {
     __continueChecks: { [tide.token]: checks() },
     __continueOutcome: { [tide.token]: { ...continued, switchFromNotes: false } },
   });
-  await page.getByTestId("move-other").click();
+  await dialog(page).getByTestId("move-other").click();
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toContainText("Whole conversation resumed");
   await expect(said(page)).toBeVisible();
   const [, choice] = (await named(page, "continue"))[0] as [string, { account: string }];
@@ -622,11 +625,12 @@ test("Move here asks before cloning and sends the notes with the first message o
   });
   await openLive(page);
   await moveFromTag(page);
-  await expect(says(page)).toContainText("Work, is not on this machine. With Default, the first message starts a new conversation from its notes");
+  await expect(dialog(page)).toContainText("The Work account is not on this machine.");
+  await expect(dialog(page)).toContainText("Your first message there starts a new conversation from its notes");
   expect(await named(page, "sessionHold")).toHaveLength(0);
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);
-  await expect(page.getByTestId("move-other")).toHaveText("Use Default");
-  await page.getByTestId("move-other").click();
+  await expect(dialog(page).getByTestId("move-other")).toHaveText("Move with Default");
+  await dialog(page).getByTestId("move-other").click();
   await expect(says(page)).toContainText("Cloning chord");
   await page.evaluate(() => {
     const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
@@ -644,8 +648,9 @@ test("Move here asks before cloning and sends the notes with the first message o
 
 test("Move here reports a completed clone when placement fails", async ({ page }) => {
   const project = "/home/user/chord";
+  const files = Array.from({ length: 60 }, (_, i) => ({ ...leftOut.files[0], path: `data/tides-${i}.sqlite` }));
   await setup(page, { missing: true, fake: {
-    __continueChecks: { [tide.token]: { ...checks(), project } },
+    __continueChecks: { [tide.token]: { ...checks([{ ...leftOut, files }]), project } },
     __continueOutcome: { [tide.token]: { outcome: "failed", step: "files", reason: "Disk full", left: null } },
   } });
   await openLive(page);
@@ -655,6 +660,44 @@ test("Move here reports a completed clone when placement fails", async ({ page }
     const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
     (window as unknown as { __clone(job: unknown): void }).__clone({ ...job, state: "complete" });
   });
+  await expect(dialog(page)).toContainText("Move here without 60 files?");
+  await expect(dialog(page).getByRole("listitem").last()).not.toBeInViewport();
+  await expect(dialog(page).getByTestId("move-go")).toBeInViewport();
+  await dialog(page).getByText("The project was cloned to " + project + ".").scrollIntoViewIfNeeded();
+  await expect(dialog(page).getByRole("listitem").last()).toBeInViewport();
+  await dialog(page).getByTestId("move-go").click();
   await expect(says(page)).toContainText("Disk full");
   await expect(says(page)).toContainText("cloned to " + project);
+});
+
+
+test("Move here in the palette asks about the remote session on screen", async ({ page }) => {
+  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([leftOut]) } } });
+  await openLive(page);
+  await page.keyboard.press("ControlOrMeta+Shift+P");
+  await page.getByTestId("palette-field").fill("move");
+  await page.getByTestId("palette-row").filter({ hasText: "Move here" }).click();
+  await expect(dialog(page)).toContainText(tide.title);
+  await expect(dialog(page)).toContainText("Move here without 1 file?");
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+});
+
+test("Install yields to setup and an unresolved move can still be cancelled", async ({ page }) => {
+  const absent = { kind: "noHarness", id: "agent", level: "refuse", harness: "missing-agent", text: "" };
+  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([absent]) } } });
+  await openLive(page);
+  await moveFromTag(page);
+  await dialog(page).getByRole("button", { name: /^Install/ }).click();
+  await expect(page.getByTestId("settings-setup")).toBeVisible();
+  await expect(dialog(page)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  await set(page, { __continueChecks: { [tide.token]: checks([{ ...absent, harness: null }]) } });
+  await moveFromTag(page);
+  await expect(dialog(page).getByRole("button")).toHaveText(["Cancel"]);
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
 });
