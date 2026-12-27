@@ -2,8 +2,8 @@
 //
 //   iphone-screen <device> <picture> <expected> [unwanted...]
 //     Waits for the expected text, keeping the last screen in the picture.
-//     Fails at once when a screen on the way there shows a text that must
-//     not be seen.
+//     Exits 1 at once when a screen on the way there shows a text that must
+//     not be seen, and 2 when the expected text never came.
 //   iphone-screen --picture <picture> <expected>
 //     Says whether a picture shows the text.
 //
@@ -49,7 +49,12 @@ while Date() < min(deadline, changed.addingTimeInterval(wait)) {
                          CommandLine.arguments[1], "screenshot", image.path]
     try capture.run()
     capture.waitUntilExit()
-    guard capture.terminationStatus == 0 else { exit(1) }
+    // A busy virtual Mac can hang on a single screenshot.
+    guard capture.terminationStatus == 0 else {
+        print("The screenshot failed with status \(capture.terminationStatus)")
+        Thread.sleep(forTimeInterval: 1)
+        continue
+    }
 
     read = try lines(of: image)
     let text = read.joined(separator: " | ")
@@ -69,4 +74,4 @@ while Date() < min(deadline, changed.addingTimeInterval(wait)) {
     }
 }
 print("Did not see \(expected). The screen says: \(read.joined(separator: " | "))")
-exit(1)
+exit(2)
