@@ -4199,6 +4199,41 @@ fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
 
 use crate::account_here::taking::{TakeIn, TakenIn};
 
+#[test]
+fn an_unlisted_session_checks_the_agent_version_and_account_before_a_hold() {
+    let two = Two::new("before-hold");
+    let mut request = TakeIn {
+        token: TOKEN.into(),
+        harness: Some(CODEX.into()),
+        harness_account: Some("Work".into()),
+        version: Some(Version::new("99.0.0")),
+        ..Default::default()
+    };
+    let check = |request: &TakeIn| {
+        let TakenIn::Checks {
+            checks: None,
+            prerequisites: Some(lines),
+            ..
+        } = two.asks(request)
+        else {
+            panic!("expected only agent checks");
+        };
+        lines
+    };
+    let lines = check(&request);
+    assert!(lines
+        .iter()
+        .any(|line| matches!(&line.check, Check::NoAccount { account } if account == "Work")));
+    assert!(lines
+        .iter()
+        .any(|line| matches!(line.check, Check::Version { .. })));
+    request.account = Some("Default".into());
+    request.version = Some(codex_version());
+    assert!(check(&request).is_empty());
+    request.harness = Some("unknown".into());
+    assert!(matches!(check(&request)[0].check, Check::NoHarness { .. }));
+}
+
 impl Two {
     /// Holds the session on its machine for this one, as sending it does.
     fn sent(&self, queue: Vec<serde_json::Value>) -> (AccountHere, TakeIn, Request) {

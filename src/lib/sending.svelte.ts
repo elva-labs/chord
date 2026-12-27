@@ -35,7 +35,7 @@ import {
   words,
   type Arrived,
 } from "$lib/continuing.svelte";
-import { core, type ContinueChecks, type ContinueOutcome, type ElsewhereSession, type MovedBack, type RelayMachine } from "$lib/core";
+import { core, type ContinueChecks, type ContinueOutcome, type ElsewhereSession, type MovedBack, type RelayMachine, type TakenIn } from "$lib/core";
 import { clock, closeElsewhere, leaveHosted } from "$lib/elsewhere.svelte";
 import { movedAwayOf } from "$lib/movedAway.svelte";
 import { cannotTake, questionOf, type Question } from "$lib/moveWords";
@@ -45,7 +45,7 @@ import { harnessLabel } from "$lib/harness.svelte";
 import { machineLists } from "$lib/machineLists.svelte";
 import { destinationHint, cloneHint, identityOf, prepareProject, projectAt } from "$lib/sessionProject.svelte";
 import { hostOf, pathOn } from "$lib/remotePath";
-import { byKey, close, isLive, leftToStart, sessions, wake, type Session } from "$lib/sessions.svelte";
+import { byKey, close, isLive, lastActive, leftToStart, sessions, wake, type Session } from "$lib/sessions.svelte";
 import { askedWhere, endHold, holdOn } from "$lib/sourceHold.svelte";
 import { goTo } from "$lib/workspace.svelte";
 
@@ -209,6 +209,25 @@ const asListed = (row: Session) =>
     notes: { brief: null, notes: [], items: [] },
   }) as unknown as ElsewhereSession;
 
+/** The receiving machine can check the login and version before the
+    account lists the session. Older machines ignore these fields. */
+async function agentOf(row: Session) {
+  const local = await core().setupChecks(false).catch(() => null);
+  const release = local?.checks.find(check => check.id === row.agent)?.version;
+  return { harness: row.agent, harnessAccount: row.account, version: release ? { release } : undefined };
+}
+
+type Checked = Extract<TakenIn, { state: "checks" }>;
+
+function beforeCopy(answer: Checked) {
+  return [...(answer.prerequisites ?? []), ...(answer.checks?.lines ?? [])]
+    .filter(line => line.kind !== "noProject");
+}
+
+function signedOut(row: Session, account: string | null) {
+  return `${harnessLabel(row.agent)} is signed out of ${account ?? row.account ?? OWN_LABEL}`;
+}
+
 /** Which asking of the machines is the latest. */
 let asked = 0;
 
@@ -220,6 +239,7 @@ export function askTargets(row: Session) {
   const ask = ++asked;
   sending.cannot = {};
   sending.hints = {};
+  const agent = agentOf(row);
   for (const machine of relay.machines) {
     if (machine.state !== "online" || !machine.choosable) continue;
     const key = `${machine.device} ${row.token}`;
@@ -227,21 +247,24 @@ export function askTargets(row: Session) {
     if (hint) sending.hints[key] = hint;
     void (async () => {
       const { host } = await core().relayOpen(machine.device);
-      const answer = await core().sessionTakeIn(host, { token: row.token });
+      const answer = await core().sessionTakeIn(host, { token: row.token, ...await agent });
       if (ask !== asked) return;
       if (answer.state === "older") sending.cannot[key] = "Needs a newer Chord";
       else if (answer.state === "server") sending.cannot[key] = "A server cannot take sessions yet";
       else if (answer.state === "checks") {
         const identity = identityOf(row.project);
-        const lines = answer.checks?.lines ?? [];
-        const why = cannotTake(lines.filter(line => line.kind !== "noProject"), asListed(row));
+        const lines = beforeCopy(answer);
+        const account = lines.find(line => line.kind === "noAccount");
+        const why = cannotTake(lines, asListed(row));
         if (why) sending.cannot[key] = why;
         else if (!identity) sending.cannot[key] = "This project has no git remote";
+        else if (account) sending.hints[key] = `Missing account: ${account.account}`;
+        else if (answer.signedOut) sending.hints[key] = signedOut(row, null);
         else if (!needsCopy(answer.checks)) delete sending.hints[key];
         else {
           const missing = !projectAt(identity, host);
           if (missing) sending.hints[key] = cloneHint(identity);
-          if (!answer.checks) {
+          if (!answer.checks && !answer.prerequisites) {
             const reason = await missingHarness(host, row);
             if (ask === asked && reason) sending.cannot[key] = reason;
           }
@@ -286,7 +309,7 @@ async function checksThere(host: string, name: string, token: string, account: s
     if (answer.state === "checks" && answer.checks !== null) return answer.checks;
     await pause(POLL);
   }
-  throw new Error(`${atStart(name)} could not read the offer for this move.`);
+  throw new Error(`${atStart(name)} could not find this session in your account in time.`);
 }
 
 /** Has the machine of `host` take the session in under `claim`, and says
@@ -339,20 +362,21 @@ async function whereItIs(token: string, end = endHold(token)): Promise<"moved" |
 }
 
 /** Starts the session of `row` here again, as the user finds it. */
-function goesOnHere(row: Session) {
+function goesOnHere(row: Session, wasRunning = false) {
   const { token } = row;
   const { moving: held } = chordAccount.overview;
   if (held?.includes(token)) chordAccount.overview.moving = held.filter((one) => one !== token);
   if (row.kind === "integrated") return resumeRow(row.key);
-  // A terminal starts on its conversation once it is on screen.
-  if (leftToStart(row.key) && onScreen(token)) wake(row.key);
+  // A running terminal keeps its place among the live rows even when
+  // the user switched conversations while the other machine answered.
+  if (leftToStart(row.key) && (wasRunning || onScreen(token))) wake(row.key);
 }
 
-function fail(token: string, tip: string | null, again = true) {
+function fail(token: string, tip: string | null, again = true, text?: string) {
   const name = continuing.to[token]?.name ?? "the other machine";
   continuing.moves[token] = {
     phase: "failed",
-    text: `It could not move to ${name}, so it is still here.`,
+    text: text ?? `It could not move to ${name}, so it is still here.`,
     tip,
     again,
   };
@@ -445,29 +469,40 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
   // A session at rest here stays at rest when it does not go.
   const ran = isLive(row);
   let folder: string | undefined;
+  let cloned: string | undefined;
+  const withClone = (text: string) => cloned ? `${text} The project was cloned to ${cloned} on ${name}.` : text;
   for (let rounds = 1; ; rounds++) {
     continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: false };
     let question: Question | null = null;
     let outcome: ContinueOutcome | null = null;
     let trouble: string | null = null;
     let held = false;
+    let holding = false;
     let offered = { claim: "", target: "" };
     try {
       const { host } = await core().relayOpen(device);
-      let first = await core().sessionTakeIn(host, { token, account, folder });
+      let first = await core().sessionTakeIn(host, { token, account, folder, ...await agentOf(row) });
       if (first.state === "older") throw new Error(`${atStart(name)} needs a newer Chord before it can take sessions.`);
       if (first.state === "server") throw new Error(`${atStart(name)} is a server, which cannot take sessions yet.`);
       if (first.state !== "checks") throw new Error(`${atStart(name)} did not say whether it can take it.`);
       const identity = identityOf(row.project);
       if (!identity) throw new Error("This project has no git remote.");
-      if (needsCopy(first.checks) && !folder && !cancelled(token)) {
-        const missing = first.checks === null ? await missingHarness(host, row) : null;
+      question = ways(beforeCopy(first), "sends");
+      if (!question && first.signedOut) {
+        const login = account ?? row.account ?? OWN_LABEL;
+        question = {
+          text: `${signedOut(row, account)} on ${name}. Sign in there to continue.`,
+          tip: null, way: null, ids: [], missing: null, other: other(row.agent, login),
+        };
+      }
+      if (!question && needsCopy(first.checks) && !folder && !cancelled(token)) {
+        const missing = first.checks === null && !first.prerequisites ? await missingHarness(host, row) : null;
         if (missing) throw new Error(missing);
         if (cancelled(token)) throw new Error("Cancelled");
         const target = machineLists.machines.find(m => m.device === device) ??
           (machine && { ...machine, state: "online" as const, projects: [], rows: [] });
         if (!target || host !== "chord://" + target.machine) throw new Error("The machine changed. Pick it again.");
-        const path = await prepareProject(token, identity, target);
+        const path = await prepareProject(token, identity, target, undefined, path => { cloned = pathOn(path); });
         if (!path) {
           cancelMove(token);
           throw new Error("Cancelled");
@@ -476,8 +511,12 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         first = await core().sessionTakeIn(host, { token, account, folder });
         if (first.state !== "checks") throw new Error("The machine could not check the project.");
       }
-      question = ways(first.checks?.lines ?? [], "sends");
+      question ??= ways(first.checks?.lines ?? [], "sends");
       if (question === null && !cancelled(token)) {
+        // The end of a process updates changedAt, the fallback for a
+        // session whose history has no time for its last turn.
+        if (ran) row.activeAt ??= lastActive(row);
+        holding = true;
         const claim = await holdOn(token, row.project, first.device, () => cancelled(token), first.takesMessages);
         held = claim !== undefined;
         offered = { claim: claim ?? "", target: first.device };
@@ -507,10 +546,11 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       delete continuing.to[token];
       return true;
     }
-    if (ran && (held || !isLive(row)) && byKey(row.key) !== null) goesOnHere(row);
+    if (ran && holding && (held || !isLive(row)) && byKey(row.key) !== null) goesOnHere(row, true);
     if (stopped) {
       const left = outcome?.outcome === "cancelled" ? outcome.left : null;
-      if (left !== null) fail(token, leftWords(left).trim(), false);
+      if (cloned) fail(token, null, false, withClone(`Move cancelled.${leftWords(left)}`));
+      else if (left !== null) fail(token, leftWords(left).trim(), false);
       else {
         delete continuing.moves[token];
         delete continuing.to[token];
@@ -518,7 +558,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       return false;
     }
     if (question !== null) {
-      const answer = await ask(token, question);
+      const answer = await ask(token, { ...question, text: withClone(question.text) });
       if (answer === "cancel") {
         delete continuing.moves[token];
         delete continuing.to[token];
@@ -531,13 +571,11 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
     }
     // What changed there is nothing to ask about: the next round reads it.
     if (outcome?.outcome === "refused" && rounds < 3) continue;
-    fail(
-      token,
-      trouble ??
-        (outcome === null || outcome.outcome === "refused"
-          ? (outcome?.lines.map((line) => line.text).join(" ") ?? null)
-          : whyStopped(outcome, name)),
-    );
+    const reason = trouble ?? (outcome === null || outcome.outcome === "refused"
+      ? (outcome?.lines.map(line => line.text).join(" ") ?? null)
+      : whyStopped(outcome, name));
+    if (cloned) fail(token, null, true, withClone(`The session is still here. ${reason || "The move stopped."}`));
+    else fail(token, reason);
     return false;
   }
 }

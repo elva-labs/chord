@@ -4637,7 +4637,7 @@ export async function installFakeCore(
         sessionTakeIn: async (host: string, request: { token: string; folder?: string; claim?: string; cancel?: boolean; arrival?: boolean }) => {
           accountCalls.push(["takeIn", host, request]);
           const w = window as unknown as {
-            __takeIn?: Record<string, { state?: string; lines?: unknown[]; unlisted?: boolean }>;
+            __takeIn?: Record<string, { state?: string; lines?: unknown[]; unlisted?: boolean; prerequisites?: unknown[] }>;
             __taking?: unknown;
             __checksWait?: boolean;
             __takenIn?: { outcome: { outcome: string } };
@@ -4648,7 +4648,7 @@ export async function installFakeCore(
           const there = w.__takeIn?.[host];
           if (there?.state !== undefined) return { state: there.state };
           if (request.claim === undefined)
-            return { state: "checks", device: `id-${host}`, checks: there?.unlisted ? null : {
+            return { state: "checks", device: `id-${host}`, prerequisites: there?.prerequisites, checks: there?.unlisted ? null : {
               token: request.token, project: request.folder,
               lines: request.folder ? there?.lines?.filter(line => (line as {kind: string}).kind !== "noProject") ?? [] : there?.lines ?? [],
             } };

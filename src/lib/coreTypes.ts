@@ -3674,7 +3674,7 @@ export type MovedBack =
     device id an offer to it names, before it is given a claim; then how
     far it is, and how it ended. `older` and `server` cannot take one in. */
 export type TakenIn =
-  | { state: "checks"; device: string; checks: ContinueChecks | null; takesMessages?: boolean }
+  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; signedOut?: boolean; takesMessages?: boolean }
   | { state: "working"; progress: ContinueProgress | null; late: boolean }
   | { state: "ended"; outcome: ContinueOutcome }
   | { state: "failed"; reason: string }
@@ -3685,6 +3685,9 @@ export type TakenIn =
   | { state: "server" };
 
 export interface TakeInRequest {
+  harness?: string;
+  harnessAccount?: string | null;
+  version?: { release: string };
   token: string;
   folder?: string;
   /** The claim this machine holds the session under. */

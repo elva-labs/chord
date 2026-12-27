@@ -145,15 +145,17 @@ The agent is told in one line what came along, and a question or permission
 it waited on comes back on its card.
 
 To send a session to another machine, choose Move to in its row's menu and
-pick the machine. One that cannot take it is grey and says why. The same
-line follows the move, and queued messages go along, as do words not sent
-yet. The row stays where it
-was, with the machine's name, and opens the session live there. Undo brings
+pick the machine. One that cannot take it is grey and says why. A machine
+missing the session's account stays available so you can choose another
+account there. The line follows the move, and queued messages go along,
+as do words not sent yet. The row keeps its place and says when the move
+needs an answer or fails. Once the session moves, its row names the
+machine and opens the session live there. Undo brings
 it back until your first message there. See [moving a session to another
 machine](reference/sessions.md#moving-a-session-to-another-machine).
 
-Both desktops must be awake and reachable. Open the same git project on
-both computers. The source [holds the
+Both desktops must be awake and reachable. Chord can clone the git
+project on the other computer when needed. The source [holds the
 session](reference/sessions.md#holding-a-session-for-a-move) and sends a
 fresh encrypted copy through the account. Take back there cancels a
 pending move. Chord deletes the copies made for a move once it settles.

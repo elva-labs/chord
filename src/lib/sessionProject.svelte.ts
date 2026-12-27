@@ -84,11 +84,12 @@ type Copy = {
   tokens: Set<string>;
   result: Promise<string | null>;
   job?: string;
+  cloned?: string;
   waiting?: boolean;
 };
 const copies = new Map<string, Copy>();
 
-export function shareCopy(key: string, token: string, signal: AbortSignal, start: (copy: Copy) => Promise<string | null>) {
+export function shareCopy(key: string, token: string, signal: AbortSignal, start: (copy: Copy) => Promise<string | null>, onCloned?: (path: string) => void) {
   let task = copies.get(key);
   if (!task) {
     const created: Copy = { controller: new AbortController(), tokens: new Set(), result: Promise.resolve(null) };
@@ -111,7 +112,9 @@ export function shareCopy(key: string, token: string, signal: AbortSignal, start
       resolve(null);
     };
     signal.addEventListener("abort", cancel, { once: true });
-    current.result.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+    current.result.finally(() => {
+      if (current.cloned && !signal.aborted) onCloned?.(current.cloned);
+    }).then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
   });
 }
 
@@ -150,12 +153,13 @@ async function copy(task: Copy, identity: ProjectIdentity, machine: MachineList 
   if (target !== "absent" || answer.state !== "readable") {
     task.waiting = true;
     showCopy(task);
-    return finishCloneInDialog(machine, parent, { name, address, source: identity }, answer, target, signal);
+    return finishCloneInDialog(machine, parent, { name, address, source: identity }, answer, target, signal, path => { task.cloned = path; });
   }
 
   let finish!: (job: CloneJob, error?: string) => void;
   const done = new Promise<string>((resolve, reject) => {
     finish = (job, error) => {
+      if (job.state === "complete") task.cloned = job.path;
       if (job.state === "complete" && !error) resolve(job.project);
       else {
         dismissClone(job.id);
@@ -175,7 +179,7 @@ async function copy(task: Copy, identity: ProjectIdentity, machine: MachineList 
 }
 
 /** All paths are qualified until the take-in request crosses the relay. */
-export async function prepareProject(token: string, identity: ProjectIdentity, machine?: MachineList, controller?: AbortController) {
+export async function prepareProject(token: string, identity: ProjectIdentity, machine?: MachineList, controller?: AbortController, onCloned?: (path: string) => void) {
   const host = machine ? hostFor(machine) : null;
   const abort = controller ?? new AbortController();
   const where = machine ? " on " + (machine.name || "another computer") : "";
@@ -183,7 +187,7 @@ export async function prepareProject(token: string, identity: ProjectIdentity, m
   const action = existing ? "Opening" : "Cloning";
   preparations[token] = { text: `${action} ${lastSegment(identity.remote)}${where}…`, cancel: preparations[token]?.cancel ?? (() => abort.abort()) };
   try {
-    const path = existing ?? await shareCopy(JSON.stringify([host, identity.remote, identity.subpath ?? null]), token, abort.signal, task => copy(task, identity, machine));
+    const path = existing ?? await shareCopy(JSON.stringify([host, identity.remote, identity.subpath ?? null]), token, abort.signal, task => copy(task, identity, machine), onCloned);
     if (!path || abort.signal.aborted) return null;
     if (hostOf(path) !== host) throw new Error("The project is on another machine.");
     const opened = await openProject(path, "background");

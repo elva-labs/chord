@@ -933,6 +933,81 @@ impl Inner {
         })
     }
 
+    /// Checks that need neither a checkout nor an offer in the account.
+    pub(super) fn agent_checks(
+        &self,
+        id: Option<&str>,
+        account: Option<&str>,
+        from: Option<&crate::carry::Version>,
+    ) -> (Vec<CheckLine>, Option<PathBuf>) {
+        let registry = self.settings.registry();
+        let Some((id, harness)) = id.and_then(|id| Some((id, registry.adapter_for(id)?))) else {
+            return (
+                vec![line(
+                    Check::NoHarness {
+                        harness: id.map(str::to_string),
+                    },
+                    Level::Refuse,
+                    "Its agent is not one this version of Chord runs.",
+                )],
+                None,
+            );
+        };
+        let name = &harness.describe().name;
+        let Some(carry) = harness.carry() else {
+            return (vec![line(Check::CannotCarry { harness: id.into() }, Level::Refuse,
+                format!("{name} cannot carry a conversation to another machine. Go on from its notes instead."))], None);
+        };
+        let settings = self.settings.load().settings;
+        let named = account.and_then(|name| settings.accounts.list.get(name));
+        let mut lines = Vec::new();
+        if let (Some(account), None) = (account, named) {
+            lines.push(line(
+                Check::NoAccount {
+                    account: account.into(),
+                },
+                Level::Refuse,
+                format!(
+                    "The {name} account {account} is not on this machine. Add it, or pick another."
+                ),
+            ));
+        }
+        let vars = &crate::env::environment().vars;
+        let dir = crate::account::harness_dir(
+            harness.describe(),
+            &self.home,
+            named.and_then(|a| a.directories.of(id)),
+            vars,
+        );
+        let ctx = CarryCtx {
+            account_dir: &dir,
+            state_dir: &crate::home::dir(&self.home),
+            vars,
+        };
+        let Ok(here) = carry.version(&ctx) else {
+            lines.push(line(
+                Check::NoHarness {
+                    harness: Some(id.into()),
+                },
+                Level::Refuse,
+                format!("{name} is not installed here. Install it to continue."),
+            ));
+            return (lines, None);
+        };
+        if let Some(from) = from {
+            let check = Check::Version {
+                from: from.to_string(),
+                here: here.to_string(),
+            };
+            match carry.can_place(from, &here) {
+                CanPlace::Yes => {}
+                CanPlace::Warn(text) => lines.push(line(check, Level::Warn, text)),
+                CanPlace::No(text) => lines.push(line(check, Level::Refuse, text)),
+            }
+        }
+        (lines, (account.is_none() || named.is_some()).then_some(dir))
+    }
+
     fn read_checks(
         &self,
         token: &str,
@@ -961,88 +1036,16 @@ impl Inner {
         let there = machine
             .clone()
             .unwrap_or_else(|| "the other machine".into());
-        let mut lines = Vec::new();
-
-        let settings = self.settings.load().settings;
+        let (mut lines, account_dir) = self.agent_checks(
+            carrying.harness.as_deref(),
+            account_of(account, &carrying).as_deref(),
+            carrying.version.as_ref(),
+        );
         let registry = self.settings.registry();
         let harness = carrying
             .harness
             .as_deref()
             .and_then(|id| registry.adapter_for(id));
-        let mut account_dir = None;
-        match (harness, carrying.harness.as_deref()) {
-            (None, named) => lines.push(line(
-                Check::NoHarness {
-                    harness: named.map(str::to_string),
-                },
-                Level::Refuse,
-                "Its agent is not one this version of Chord runs.",
-            )),
-            (Some(harness), Some(id)) => {
-                let name = harness.describe().name.to_string();
-                match harness.carry() {
-                    None => lines.push(line(
-                        Check::CannotCarry { harness: id.into() },
-                        Level::Refuse,
-                        format!("{name} cannot carry a conversation to another machine. Go on from its notes instead."),
-                    )),
-                    Some(carry) => {
-                        let account = account_of(account, &carrying);
-                        let named = account.as_ref().and_then(|name| settings.accounts.list.get(name));
-                        if let (Some(account), None) = (&account, named) {
-                            lines.push(line(
-                                Check::NoAccount {
-                                    account: account.clone(),
-                                },
-                                Level::Refuse,
-                                format!("The {name} account {account} is not on this machine. Add it, or pick another."),
-                            ));
-                        } else {
-                            let vars = &crate::env::environment().vars;
-                            let dir = crate::account::harness_dir(
-                                harness.describe(),
-                                &self.home,
-                                named.and_then(|a| a.directories.of(id)),
-                                vars,
-                            );
-                            let ctx = CarryCtx {
-                                account_dir: &dir,
-                                state_dir: &crate::home::dir(&self.home),
-                                vars,
-                            };
-                            match carry.version(&ctx) {
-                                Err(_) => lines.push(line(
-                                    Check::NoHarness {
-                                        harness: Some(id.into()),
-                                    },
-                                    Level::Refuse,
-                                    format!("{name} is not installed here. Install it to continue."),
-                                )),
-                                Ok(here) => {
-                                    if let Some(from) = &carrying.version {
-                                        let check = Check::Version {
-                                            from: from.to_string(),
-                                            here: here.to_string(),
-                                        };
-                                        match carry.can_place(from, &here) {
-                                            CanPlace::Yes => {}
-                                            CanPlace::Warn(text) => {
-                                                lines.push(line(check, Level::Warn, text))
-                                            }
-                                            CanPlace::No(text) => {
-                                                lines.push(line(check, Level::Refuse, text))
-                                            }
-                                        }
-                                    }
-                                    account_dir = Some(dir);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            (Some(_), None) => {}
-        }
         if let Some(stream) = &carrying.stream {
             let slot = self.slot();
             if let Some((_, _, cost)) = slot
@@ -2701,7 +2704,7 @@ struct Run<'a> {
 
 /// What the agents' own login goes by where an account is named, which no
 /// account of the user's can be called.
-const OWN_ACCOUNT: &str = "Default";
+pub(super) const OWN_ACCOUNT: &str = "Default";
 
 /// The harness account a session goes on under here: the one `chosen`, or
 /// else the one it ran under. None is the agent's own login.

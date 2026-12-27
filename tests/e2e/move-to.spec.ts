@@ -396,3 +396,56 @@ test("a move without a machine list can be cancelled before the hold", async ({p
   await expect(line(page)).toHaveCount(0);
   expect(await calls(page, "sessionHold")).toHaveLength(0);
 });
+
+for (const look of ["modern", "terminal"]) {
+  test(`an unlisted session asks before cloning and reports a later failure in ${look}`, async ({ page }) => {
+    await setup(page, "over", false, look);
+    await page.getByTestId("project-new-session").click();
+    await startNew(page);
+    const rows = page.getByTestId("session-row");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText(ASKED);
+    const other = rows.first();
+    const part = row(page).getByTestId("session-move");
+    const missing = { kind: "noAccount", account: "Work", level: "refuse", text: "", id: "account" };
+    await set(page, { __takeIn: { [HOST]: { unlisted: true, prerequisites: [missing] } } });
+    await openMenu(page);
+    const item = page.getByTestId("session-menu-move-to-d-juniper");
+    await expect(item).toContainText("Missing account: Work");
+    await expect(item).toBeEnabled();
+    await shoot(page, `missing-menu-${look}`);
+    await item.click();
+    await expect(says(page)).toHaveText("Its Claude account, Work, is not on Juniper.");
+    await expect(part).toBeVisible();
+    await expect(page.getByTestId("move-other")).toBeVisible();
+    expect(await calls(page, "sessionHold")).toEqual([]);
+    expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.jobs") ?? "[]"))).toHaveLength(0);
+    await shoot(page, `missing-question-${look}`);
+    await other.click();
+    await expect(line(page)).toHaveCount(0);
+    await expect(part).toHaveText("Its move needs an answer");
+    await row(page).click();
+    await set(page, {
+      __takeIn: { [HOST]: { lines: [{ kind: "noProject", level: "refuse", id: "p", text: "" }] } },
+      __takenIn: { state: "ended", outcome: { outcome: "failed", step: "files", reason: "No space left", left: null } },
+    });
+    await page.getByTestId("move-other").click();
+    await expect(says(page)).toContainText("24%");
+    await other.click();
+    const folder = await page.evaluate(() => {
+      const job = JSON.parse(sessionStorage.getItem("fake.jobs")!).at(-1);
+      (window as unknown as { __clone(job: unknown): void }).__clone({ ...job, state: "complete" });
+      return job.path.replace(/^chord:\/\/[^/]+/, "");
+    });
+    await expect(part).toHaveText("Could not move to Juniper");
+    await expect(part).toBeInViewport();
+    await expect(rows.nth(1)).toContainText(ASKED);
+    await expect(line(page)).toHaveCount(0);
+    await row(page).click();
+    await expect(says(page)).toContainText("No space left");
+    await expect(says(page)).toContainText(`cloned to ${folder} on Juniper`);
+    await shoot(page, `missing-failed-${look}`);
+    await page.getByTestId("move-dismiss").click();
+    await expect(part).toHaveCount(0);
+  });
+}

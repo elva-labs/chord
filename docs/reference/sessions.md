@@ -3794,6 +3794,14 @@ out unable goes grey in its place, and the keyboard stays on the machine it
 was on. One that has not answered can still be picked, and the line says
 why if it could not take the session.
 
+Before cloning the project, Chord asks the other machine about the agent,
+its version and the session's account, even when the session has not yet
+appeared there. The menu names a missing account or a login the machine
+can tell is signed out without asking for access to its keychain. You can
+still pick that machine. The line asks about the account before the clone
+starts. An older Chord that cannot check an unlisted session checks for
+the agent first and may only find a missing account after cloning.
+
 A move this way is the same move as [one made from the other
 machine](#moving-a-session-here), and the line above the composer says how
 it stands in the same way. A running turn finishes first, and so do the
@@ -3819,9 +3827,11 @@ The other machine places the conversation and the work, and goes on with
 that if the connection is lost. When it has not been heard from for a
 while, this machine ends [the hold](#holding-a-session-for-a-move), and the
 account's answer says where the session is. Until the account answers, the
-session goes on nowhere here. A move that did not happen says that the
-session is still here, with the reason in the tip and Try again, and a
-session that was running goes on.
+session goes on nowhere here. A session that was running goes on here
+when the move fails. Its row keeps its place and says when the move
+needs an answer or failed, even while another conversation is open.
+Select the row to answer, try again or dismiss the message. When a move
+stops after cloning, the line says why and where the clone remains.
 
 The row of a session that went stays in its place, with the machine's name
 as a tag and what the session is doing there. It is not listed under On

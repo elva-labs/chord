@@ -19,7 +19,7 @@ import { bringUnsent, linkFor } from "$lib/integrated.svelte";
 import { relay } from "$lib/relay.svelte";
 import { reopen } from "$lib/reopen.svelte";
 import { askTargets, followSent, moveTo, opensThere, resetSending, sending, sendingAway, sentOf, targetsFor, undoSent, wentOnThere } from "$lib/sending.svelte";
-import { close, create, reset as resetSessions, sessions, type Session } from "$lib/sessions.svelte";
+import { close, create, lastActive, reset as resetSessions, sessions, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 vi.mock("$lib/persist", () => ({ persist: () => {} }));
@@ -72,6 +72,8 @@ const claimed = () => calls().filter((request) => request.claim !== undefined &&
 const cancels = () => fake.sessionHold.mock.calls.filter(([, request]) => request.cancel);
 
 const fake = {
+  setupChecks: async () => ({ checks: [{ id: row.agent, agent: true, path: "/bin/agent", version: "2.0.0" }] }),
+  cloneAvailable: vi.fn(async () => ({ supported: false })),
   relayOpen: vi.fn(async () => ({ host: "chord://m2" })),
   relayMachines: vi.fn(async () => ({ relay: relay.standing, machines: relay.machines })),
   sessionTakeIn: vi.fn(async (_host: string, request: TakeInRequest): Promise<TakenIn> => {
@@ -148,6 +150,43 @@ afterEach(() => {
 });
 
 describe("sending a session to another machine", () => {
+  it.each([true, false])("asks about the missing account before cloning (listed %s)", async (listed) => {
+    row.account = NO_ACCOUNT.account;
+    const reply: TakenIn = listed
+      ? asked([NO_ACCOUNT, { kind: "noProject", level: "refuse", text: "", id: "project" }])
+      : { state: "checks", device: "d2-id", checks: null, prerequisites: [NO_ACCOUNT] };
+    fake.sessionTakeIn.mockResolvedValueOnce(reply).mockResolvedValueOnce(reply);
+    askTargets(row);
+    await settled();
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(calls()).toEqual(Array(2).fill(expect.objectContaining({
+      harness: row.agent, harnessAccount: row.account, version: { release: "2.0.0" },
+    })));
+    expect(fake.cloneAvailable).not.toHaveBeenCalled();
+    expect(targetsFor(token)[0]).toMatchObject({ why: null, hint: expect.stringContaining(NO_ACCOUNT.account) });
+    expect(move()).toMatchObject({ phase: "asking", question: { other: "Default" } });
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    answerMove(token, "cancel");
+    expect(await went).toBe(false);
+  });
+
+  it("reports a signed-out login without cloning or stopping the session", async () => {
+    row.account = "Work";
+    const reply: TakenIn = { state: "checks", device: "d2-id", checks: null, prerequisites: [], signedOut: true };
+    fake.sessionTakeIn.mockResolvedValueOnce(reply).mockResolvedValueOnce(reply);
+    askTargets(row);
+    await settled();
+    expect(targetsFor(token)[0]).toMatchObject({ why: null, hint: "Claude Code is signed out of Work" });
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(move()).toMatchObject({ phase: "asking", question: { other: "Default", text: expect.stringContaining("signed out") } });
+    expect(fake.cloneAvailable).not.toHaveBeenCalled();
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    cancelMove(token);
+    expect(await went).toBe(false);
+  });
+
   it.each([true, undefined])("holds the session for what that machine says of phone messages: %s", async (takesMessages) => {
     fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: checks(), takesMessages });
     const went = moveTo(token, "d2");
@@ -332,6 +371,26 @@ describe("sending a session to another machine", () => {
     await settled();
     expect(move()).toBeUndefined();
     expect(claimed()).toHaveLength(0);
+  });
+
+  it("keeps a running terminal in place when a move fails off screen", async () => {
+    row.kind = "terminal";
+    row.id = "conv";
+    row.activeAt = null;
+    row.changedAt = T0 - 5000;
+    sessions.active = null;
+    where = ["released"];
+    answers = [working(), ended({ outcome: "failed", step: "files", reason: "No space left", left: null } as never)];
+    const went = moveTo(token, "d2");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(claimed()).toHaveLength(1);
+    row.status = "exited";
+    row.changedAt = T0;
+    await settled();
+    expect(await went).toBe(false);
+    expect(row.status).toBe("starting");
+    expect(lastActive(row)).toBe(T0 - 5000);
+    expect(move()?.phase).toBe("failed");
   });
 
   it("cancels on its way, and is here once the account said so", async () => {
