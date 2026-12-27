@@ -1260,7 +1260,9 @@ transport constructors before app scripts run.
 Chord removes embedded documents from the page and from shadow roots
 created with `attachShadow`. In Chromium and WebKit, an iframe inside a
 declarative shadow root (`<template shadowrootmode="…">`) can still run
-scripts and create an `RTCPeerConnection` without a click.
+scripts without a click. Chord applies the same
+[WebRTC and network restrictions](../hooks.md) to that frame as to
+other frames in a presented page.
 
 Apps can use inline scripts and add script elements at runtime. Event
 attributes such as `onclick` work in the supplied HTML and in markup
@@ -2231,6 +2233,14 @@ phones and windows on other computers. This is separate from the computer
 recorded as `by`. Names are plain text, at most 100 characters, with control
 and invisible formatting characters removed.
 
+For a plugin's start, send or tell, the core gives the window a one-use
+message id. It remembers up to 2,000 deliveries for an hour. When the id,
+project, session and exact text match, including the lead on a tell, the
+core names the plugin itself. The delivery report can arrive before the
+message. A window that adds instructions to the text or an older window
+that chooses its own message id keeps the author locally. A first prompt
+sent again after sign-in also has a new id and keeps its author locally.
+
 The first message event and waiting snapshots carry the author. The core
 loads a separate author file in Chord's folder once and holds the newest
 2,000 authored messages in memory. It keeps no entry for the user's own
@@ -2249,9 +2259,9 @@ the cache, including after a persistence failure.
 
 An explicit null author marks a message the core knows is the user's own
 and overrides the desktop's saved sender. A message another client sent
-carries no author at all, so the window that sent it goes on naming its
-author from what it saved, and others read it as the user's. A structured core author also
-wins over the desktop's storage. When the field is absent, as with an older
+without a matching delivery carries no author. The sending window uses
+its saved author and others read the message as the user's. A structured
+core author also wins over the desktop's storage. When the field is absent, as with an older
 core, a message sent before core authors, or history with no cached author,
 the desktop uses its saved sender by message id. Without either source the
 message is the user's. The phone has no legacy sender storage. Older peers
@@ -2636,26 +2646,36 @@ messages are those up to that point, and a note kept or an item opened
 after it is marked as kept on a turn the conversation went back on. An
 item opened before that point and closed after it is given again among
 the open ones, marked as closed on such a turn, since its work may be
-undone; it does not count toward the twelve. The briefing goes ahead of the first message the fresh
-conversation is sent, the user's, a line from the session's starter, or
-Chord's own. A message Claude Code or Antigravity CLI would run as a
-slash command goes alone, as typed, and the briefing waits for the next
-message that is not one. Such a message starts with a slash as its very
+undone; it does not count toward the twelve.
+
+The core running the conversation keeps its briefing and joins it once
+to the first message that is not a command. That can be a message from
+the window, a phone, the account, another session or Chord itself.
+The core orders simultaneous sends. Queued messages keep the sender's
+words until the core hands the first eligible message to the agent.
+Removing a message or setting it aside leaves the briefing for the next
+one. The core records delivery when the agent takes the message. A failed
+send or a run that ends before then leaves the briefing due, including
+when the same message is tried again. The window and phone show the
+sender's words with the briefing folded. On a machine with an older core the window
+joins the briefing to the first message it sends. A phone sending
+directly to that core cannot supply the briefing.
+
+A slash command goes alone, as typed. The briefing waits for the next
+message that is not a command. A command starts with a slash as its very
 first character, followed by the name of a command the agent lists or
 another name the agent takes for one, or, before
 it has listed any, a name shaped as one, and carries no images. A
 command the agent answered or used a tool for counts as speaking to the
 fresh conversation; one that did neither, such as a rename, leaves resume
-whole going back to the old one. Going back to before the fresh
-conversation's first message takes the briefing back with that message,
-so it goes ahead of the next one, and undoing that takes it away again.
+whole going back to the old one. Going back to before the message
+that carried the briefing returns it for the next message, even when a
+command came first. Undoing that restores the record of delivery.
 Resumed whole, the old conversation takes the fresh one's place, which is
 then listed nowhere. A briefing still waiting is kept with
 the fresh conversation, so a row stopped and resumed, a window
 reloaded while it runs, or Chord started again, still briefs it, for 30 days from when it was last kept,
-and for at most 100 conversations. Codex takes no slash commands here, so
-its briefing goes with whatever is sent first. A
-terminal session is given it as its first prompt,
+and for at most 100 conversations. A terminal session is given it as its first prompt,
 told to wait for the user when nothing else goes with it. Where the
 harness's command runs through the Windows command interpreter, as a
 script other than an npm shim does, a first
@@ -2682,8 +2702,7 @@ since a stop would end them. A terminal row left running at rest is not
 weighed at all: its next message reads the whole conversation. In the
 conversation view the earlier messages are still drawn above, read
 from each conversation the row went on through, the line where the run
-began says it went on from its notes, and the briefing is folded under
-the first message.
+began says it went on from its notes.
 A line of Chord's own that says "the workbench" where it now says Chord, as one written by an earlier version does, is read and folded the same way.
 The old conversation is no longer listed among the
 earlier sessions from the moment the row goes on: the row goes on with

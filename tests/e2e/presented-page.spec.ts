@@ -1,3 +1,4 @@
+import { guardProbe } from "../frameGuard";
 import { expect, test, type Page } from "@playwright/test";
 import { FRAME_ROOT, PROJECT, installFakeCore } from "./fake";
 
@@ -336,4 +337,18 @@ test("tells a page's script no reason from the disk and lists no words of its ow
   for (const name of names) expect(name).not.toContain(" ");
   for (const words of ["ession expired", "Terminal", "run fix", "click here"])
     await expect(missed).not.toContainText(words);
+});
+
+test("the frame guard covers nested documents and JavaScript URLs", async ({ page }) => {
+  await page.evaluate(([path, html]) => {
+    (window as unknown as { __pages: Record<string, string> }).__pages[path] = html;
+  }, [PAGE, `<!doctype html>${guardProbe}<p>Ready</p>`]);
+  await present(page);
+  const inner = page.getByTestId("media-page").contentFrame().frameLocator("iframe").first();
+  await expect(inner.getByText("Ready")).toBeVisible();
+  const root = inner.locator("html");
+  await expect(root).toHaveAttribute("data-loaded", "yes");
+  await expect(root).toHaveAttribute("data-rtc", "true");
+  await expect(root).toHaveAttribute("data-nested", "true");
+  await expect(root).toHaveAttribute("data-url", "blocked");
 });

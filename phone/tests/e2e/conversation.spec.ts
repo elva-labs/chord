@@ -1737,3 +1737,16 @@ test("offscreen pictures wait for the user to scroll to them", async ({ page }) 
   await expect(tile.locator("img")).toBeVisible();
   expect((await tile.boundingBox())!.height).toBe(before!.height);
 });
+
+test("a queued message keeps its words when the core adds the briefing", async ({ page }) => {
+  const { GOING_ON_HEAD, GOING_ON_END } = await import("../../../src/lib/instructions");
+  const words = "Check the queue";
+  const waiting = said("m-wait", words, "queued");
+  await openConversation(page, { snapshot: { ...relaySnapshot(true), messages: [waiting as never] }, history: relayDone() });
+  const mine = page.getByTestId("user-message").filter({ hasText: words });
+  await expect(mine).toHaveCount(1);
+  await tellEvent(page, said("m-wait", `${GOING_ON_HEAD}\nNotes\n${GOING_ON_END}\n\n${words}`, "queued"));
+  await expect(mine.getByTestId("workbench-briefing")).toBeVisible();
+  await expect(mine.getByTestId("workbench-briefing-text")).toHaveCount(0);
+  await expect(mine.locator(".bubble")).toHaveText(words);
+});

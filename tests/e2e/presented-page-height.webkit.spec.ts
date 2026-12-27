@@ -306,11 +306,19 @@ test("a card as tall as the viewport fills the frame, with what follows it scrol
 });
 
 test("several pages presented at once are each held to the pane", async ({ page }) => {
+  // A sibling can send its height before another frame has its child.
+  // Listen in the app window alone, outside the sandboxed documents.
+  const errors = await page.evaluateHandle(() => {
+    const messages: string[] = [];
+    window.addEventListener("error", (event) => messages.push(event.message));
+    return messages;
+  });
   await present(page, "stage", "short", "long");
   await expect(page.getByTestId("media-page")).toHaveCount(3);
   const room = await roomIn(page);
   for (const [at, tall] of [room, 258, room].entries())
     await expect.poll(() => settled(page, "media-page", at), SETTLING).toBe(tall);
+  expect(await errors.jsonValue()).toEqual([]);
 });
 
 test("a plugin's page as tall as the pane leaves the pane nothing to scroll", async ({ page }) => {

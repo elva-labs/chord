@@ -100,6 +100,7 @@ const start = (extra: Partial<PluginStartEvent> = {}): PluginStartEvent => ({
   plugin: "github",
   project: A,
   request: "req-1",
+  message: "00000000-0000-4000-8000-000000000000",
   prompt: "Fix issue 12: the cache is stale",
   name: "Issue 12",
   worktree: false,
@@ -113,6 +114,7 @@ const line = (extra: Partial<PluginSendEvent> = {}): PluginSendEvent => ({
   plugin: "github",
   project: A,
   request: "send-1",
+  message: "00000000-0000-4000-8000-000000000001",
   started: "req-1",
   session: "sid-1",
   text: "The review asked for a test as well.",
@@ -445,6 +447,7 @@ describe("a plugin's start", () => {
     expect(begun?.method === "start" && begun.options.pluginStart).toBe("req-1");
     await until(() => fake.calls.some((call) => call.method === "send"));
     const first = fake.calls.find((call) => call.method === "send");
+    expect(first).toMatchObject({ message: "00000000-0000-4000-8000-000000000000" });
     expect(first?.method === "send" && senderOf({ id: first.message })).toMatchObject({ plugin: true, name: "the github plugin" });
   });
 });
@@ -1000,6 +1003,7 @@ describe("a plugin's line", () => {
     const sends = fake.calls.filter((call) => call.method === "send");
     expect(sends).toHaveLength(before + 1);
     const last = sends.at(-1)!;
+    expect(last).toMatchObject({ message: "00000000-0000-4000-8000-000000000001" });
     expect(last.method === "send" && last.text).toBe("First line\nsecond line");
     expect(last.method === "send" && senderOf({ id: last.message })).toMatchObject({ plugin: true });
   });
@@ -1016,6 +1020,7 @@ describe("a plugin's tell", () => {
     plugin: "github",
     project: A,
     request: "tell-1",
+    message: "00000000-0000-4000-8000-000000000002",
     session: "sid-7",
     text: "#42 in o/r: a check failed, test.",
     ...extra,
@@ -1124,6 +1129,7 @@ describe("a plugin's tell", () => {
     await launch(row.key);
     expect(await telling).toBe("delivered");
     const last = fake.calls.filter((call) => call.method === "send").at(-1)!;
+    expect(last).toMatchObject({ message: "00000000-0000-4000-8000-000000000002" });
     expect(last.method === "send" && last.text).toBe(`${LEAD}#42 in o/r: a check failed, test.`);
     expect(last.method === "send" && senderOf({ id: last.message })).toMatchObject({ plugin: true });
     expect(sessions.active).toBe(shown.key);
@@ -1164,7 +1170,7 @@ describe("a plugin's tell", () => {
     const id = byKey(row.key)!.id!;
     heard(id);
     const before = fake.calls.filter((call) => call.method === "send").length;
-    expect(await pluginTellAsked(tell({ session: id, text: "#42 in o/r: merged.\nThe watch has ended." }))).toBe("delivered");
+    expect(await pluginTellAsked(tell({ session: id, message: undefined, text: "#42 in o/r: merged.\nThe watch has ended." }))).toBe("delivered");
     const sends = fake.calls.filter((call) => call.method === "send");
     expect(sends).toHaveLength(before + 1);
     const last = sends.at(-1)!;

@@ -53,6 +53,7 @@ pub mod antigravity_models;
 pub mod antigravity_pty;
 pub mod antigravity_records;
 pub mod api;
+pub mod briefings;
 pub mod browser;
 pub mod caller;
 pub mod carry;
@@ -111,6 +112,7 @@ mod harness_conformance;
 #[cfg(test)]
 mod harness_literals;
 mod held_moves;
+mod history_chain;
 pub mod history_part;
 mod history_picture;
 pub mod home;
