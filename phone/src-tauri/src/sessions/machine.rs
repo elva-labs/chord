@@ -112,6 +112,7 @@ pub struct Machine {
     starts: AtomicBool,
     makes_projects: AtomicBool,
     presentations: AtomicBool,
+    large_parts: AtomicBool,
     composer: AtomicBool,
     composer_harnesses: Mutex<Value>,
 }
@@ -203,6 +204,7 @@ impl Machine {
             starts: AtomicBool::new(false),
             makes_projects: AtomicBool::new(false),
             presentations: AtomicBool::new(false),
+            large_parts: AtomicBool::new(false),
             composer: AtomicBool::new(false),
             composer_harnesses: Mutex::new(Value::Null),
         });
@@ -391,6 +393,10 @@ impl Machine {
                 can(answer, chord_link::protocol::PHONE_PRESENTATIONS),
                 Ordering::SeqCst,
             );
+            self.large_parts.store(
+                can(answer, chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS),
+                Ordering::SeqCst,
+            );
             self.conduct.store(
                 can(answer, chord_link::protocol::CONDUCT_QUESTIONS),
                 Ordering::SeqCst,
@@ -535,11 +541,17 @@ impl Machine {
         &self,
         opening: u64,
         method: &str,
-        params: Value,
+        mut params: Value,
     ) -> Result<Value, crate::edge::Failure> {
         use crate::edge::Failure;
         if !PHONE_METHODS.contains(&method) {
             return Err(Failure::new(format!("the phone does not call {method}")));
+        }
+        if method == "phone_presented_file"
+            && params["preview"] != true
+            && self.large_parts.load(Ordering::SeqCst)
+        {
+            params["large"] = json!(true);
         }
         self.connection
             .call_on_answer(opening, method, params)
@@ -1009,6 +1021,41 @@ pub(crate) mod tests {
             Some("not allowed".to_string())
         );
         until("the stream is ended", || far.ended.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn large_parts_require_the_computers_capability_and_skip_previews() {
+        for supported in [false, true] {
+            let (carried, far) = FarEnd::start(Box::new(move |method, _| {
+                if method == "hello" {
+                    let mut answer = hello_ok()?;
+                    answer["can"] = json!([chord_link::protocol::PHONE_PRESENTATIONS]);
+                    if supported {
+                        answer["can"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS));
+                    }
+                    return Ok(answer);
+                }
+                Ok(json!({"rows":[]}))
+            }));
+            let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
+            for preview in [false, true] {
+                machine
+                    .call_for_phone(
+                        machine.connection.opening(),
+                        "phone_presented_file",
+                        json!({"preview":preview}),
+                    )
+                    .unwrap();
+                let params = lock(&far.params);
+                assert_eq!(
+                    params.last().unwrap().get("large"),
+                    (supported && !preview).then_some(&Value::Bool(true))
+                );
+            }
+        }
     }
 
     #[test]

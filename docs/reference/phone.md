@@ -1337,9 +1337,14 @@ first. A row from another day includes the date. An older computer needs
 an update to show Media.
 
 The phone keeps up to 64 previews in memory per open conversation,
-totalling at most 6 MiB of base64 data. Opening a file pauses preview
-requests until the viewer closes. A preview already in memory can appear
-while the full file loads.
+totalling at most 6 MiB of base64 data. Opening a file pauses background
+previews until the viewer closes. The viewer shows an image preview while
+the full image loads. When neither a preview nor a saved copy is available,
+it asks the computer for a preview first. Some formats only open at full size.
+
+Online, the phone waits up to half a second for a saved copy before
+reading from the computer. When a part takes more than 15 seconds,
+the viewer offers **Try again**. Changing files stops the wait immediately.
 
 A card replaces a successful call to Chord’s `present` tool only when the
 caption and ordered file names match a presentation. For repeated matches, the
@@ -1520,9 +1525,15 @@ send that copy's digest as `knownDigest` at offset zero. A match returns
 
 Otherwise each part carries base64 `data`. Ask for the next byte after
 the decoded data on the same connection. All parts come from the version
-read at offset zero, even when the file is edited between parts. Parts
-hold at most 24 KiB before encoding so they match the 32 KiB parts used
-for pictures. Conversation traffic goes first. A connection can have two
+read at offset zero, even when the file is edited between parts.
+
+Parts hold up to 24 KiB before encoding. A computer advertising
+`phonePresentedLargeParts` accepts `large: true` on each request for a
+full file or resource. Each data reply then includes `large: true` and
+holds up to 384 KiB before encoding. Previews keep the smaller limit.
+
+The computer sends up to 16 ordinary lines before taking the next
+waiting picture or presented file reply. A connection can have two
 requests in progress and one unfinished file. Starting at offset zero
 replaces that connection's unfinished file. The computer reserves up to
 four slots per device, dropping the least recently used unfinished file

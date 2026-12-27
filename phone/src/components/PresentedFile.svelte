@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { contents, dataUrl, description, kind, title, type Swipe, type Copy, type Files, type Presentation, type Presented } from "../presentations";
+  import { Stalled, contents, dataUrl, description, kind, title, type Swipe, type Copy, type Files, type Presentation, type Presented } from "../presentations";
   import ZoomImage from "./ZoomImage.svelte";
   import Page from "./PresentedPage.svelte";
   import Document from "./PresentedDocument.svelte";
@@ -22,9 +22,17 @@
     // Until that check completes, its images can still open from disk.
     checked = false;
     failed = false;
-    void files.open(row.id, file, online, controller.signal, value => copy = value)
+    let placeholder = false;
+    void files.open(row.id, file, online, controller.signal, (value, temporary) => {
+      placeholder = !!temporary;
+      copy = value;
+    })
       .then(() => { if (!controller.signal.aborted) checked = true; })
-      .catch(() => { if (!controller.signal.aborted) failed = true; });
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        if (placeholder || error instanceof Stalled) copy = null;
+        failed = true;
+      });
     return () => controller.abort();
   });
 </script>

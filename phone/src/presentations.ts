@@ -13,7 +13,7 @@ export type Presented = {
 };
 export type Presentation = { id: string; caption: string | null; at: number; files: Presented[] };
 export type Copy = { data: string; mime: string; digest: string; changed: boolean };
-type Part = Copy & { start: number; total: number; unchanged?: boolean };
+type Part = Copy & { start: number; total: number; unchanged?: boolean; large?: boolean };
 
 export function title(row: Presentation) {
   return row.caption?.trim() || row.files[0]?.name || "Presented file";
@@ -116,6 +116,7 @@ export function cards(conversation: Conversation, rows: Presentation[]) {
 }
 
 const PART = 24 * 1024;
+const LARGE = 16 * PART;
 const MAX = 8 * 1024 * 1024;
 const image = /^image\/(png|jpeg|gif|webp|avif|x-icon|svg\+xml|bmp)$/;
 /** A document can only ask the computer for decoded names below it. */
@@ -136,8 +137,44 @@ export function contents(copy: Copy) {
   return new TextDecoder().decode(Uint8Array.from(atob(copy.data), c => c.charCodeAt(0)));
 }
 
+const READ_TIMEOUT = 15_000;
+export class Stalled extends Error {}
+
+// A native call can outlive the view or its deadline. Only its timely
+// answer can advance the transfer or update the saved copy.
+async function within<T>(signal: AbortSignal, ms: number, call: (active: AbortSignal) => Promise<T>) {
+  signal.throwIfAborted();
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  signal.addEventListener("abort", abort);
+  const timer = setTimeout(() => controller.abort(new Stalled()), ms);
+  const stopped = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+  });
+  try { return await Promise.race([call(controller.signal), stopped]); }
+  finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+// A cancelled native request may still own the computer's transfer slot.
+// Retry only an explicit busy refusal, within the same part deadline.
+function readPart(signal: AbortSignal, request: () => Promise<Part>) {
+  return within(signal, READ_TIMEOUT, async active => {
+    for (let delay = 100; ; delay = Math.min(1000, delay * 2)) {
+      active.throwIfAborted();
+      try { return await request(); }
+      catch (error) {
+        if ((error as { message?: string })?.message !== "Another presentation is still transferring.") throw error;
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+  });
+}
+
 // A new offset-zero request replaces the connection’s unfinished file.
-// Keep active transfers separate and abandon cancelled ones between parts.
+// Serialize live reads, releasing the queue on cancellation or timeout.
 const queues = new Map<string, Promise<void>>();
 async function serial<T>(machine: string, read: () => Promise<T>) {
   const result = (queues.get(machine) ?? Promise.resolve()).then(read);
@@ -172,7 +209,7 @@ export class Files {
   constructor(private phone: Phone, private machine: string, private token: string) {}
 
   async open(id: string, file: Presented, online: boolean, signal: AbortSignal,
-    show: (copy: Copy) => void, preview = false, path?: string) {
+    show: (copy: Copy, placeholder?: boolean) => void, preview = false, path?: string) {
     const { phone, machine, token } = this;
     const key = JSON.stringify([id, file.index, path]);
     const memory = this.previews.get(key);
@@ -182,9 +219,10 @@ export class Files {
       show(memory);
       return;
     }
-    if (memory && online) show(memory);
-    const saved = preview && still && online ? null
-      : await phone.presentedCache?.(machine, token, key, preview).catch(() => null);
+    if (memory && online) show(memory, still);
+    const saved = !phone.presentedCache || (preview && still && online) ? null
+      : await within(signal, online ? 500 : READ_TIMEOUT,
+          () => phone.presentedCache!(machine, token, key, preview)).catch(() => null);
     const known = saved ?? (still ? undefined : memory);
     signal.throwIfAborted();
     if (saved) {
@@ -192,30 +230,43 @@ export class Files {
       show(saved);
     }
     if (!online || (preview && (saved || !still && file.size > 1024 * 1024))) return;
+    if (still && !preview && !memory && !saved) {
+      // The card may only have fetched the first two images.
+      try {
+        await this.open(id, file, online, signal, value => show(value, true), true);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof Stalled) throw error;
+        // Some formats can only be opened at full size.
+      }
+    }
     const copy = await serial(machine, async () => {
       let first: Part | undefined;
       let data = "";
-      for (let offset = 0; ; offset += PART) {
+      for (let offset = 0; ;) {
         signal.throwIfAborted();
-        const part: Part = await phone.conversationCall(machine, token, "phone_presented_file", {
+        const part = await readPart(signal, () => phone.conversationCall<Part>(machine, token, "phone_presented_file", {
           id, index: file.index, path, offset, ...(preview && still ? { preview: true } : {}), knownDigest: offset === 0 ? known?.digest : undefined,
-        });
+        }));
         first ??= part;
+        const size = part.large === true ? LARGE : PART;
         const mime = part.mime;
         const valid = path ? image.test(mime) || (file.kind === "page" && /^(text\/css|font\/(woff2?|ttf|otf))$/.test(mime))
           : file.kind === "page" ? mime === "text/html"
           : file.kind === "image" ? image.test(mime)
           : file.kind === "document" ? mime === "text/markdown" : file.kind === "diagram" && mime === "text/vnd.mermaid";
-        if (!valid || part.start !== offset || !Number.isInteger(part.total) || part.total < offset ||
+        if (!valid || part.large !== first.large || (preview && still && (part.large || part.total > PART)) ||
+            part.start !== offset || !Number.isInteger(part.total) || part.total < offset ||
             part.total > MAX || part.total !== first.total || mime !== first.mime ||
             typeof first.digest !== "string" || !first.digest || typeof part.changed !== "boolean") {
           throw new Error("Invalid presented file.");
         }
         if (part.unchanged && !offset && known && known.digest === part.digest) return { ...known, changed: part.changed };
-        if (typeof part.data !== "string" || part.data.length > 32768 ||
-            atob(part.data).length !== Math.min(PART, part.total - offset)) throw new Error("Invalid file part.");
+        if (typeof part.data !== "string" || part.data.length > size / 3 * 4 ||
+            atob(part.data).length !== Math.min(size, part.total - offset)) throw new Error("Invalid file part.");
         data += part.data;
-        if (offset + PART >= part.total) return { mime, data, digest: first.digest, changed: first.changed };
+        offset += size;
+        if (offset >= part.total) return { mime, data, digest: first.digest, changed: first.changed };
       }
     });
     signal.throwIfAborted();

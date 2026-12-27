@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Files, cards, closingFor, questionFor, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
+import { Files, Stalled, cards, closingFor, questionFor, description, relativeImage, type Copy, type Presented } from "../../src/presentations";
 import { fakePhone } from "./fakePhone";
 import { Conversation } from "$lib/conversation.svelte";
 import { end, finish, text } from "../../src/demo/sample";
@@ -218,4 +218,110 @@ it("reuses bounded stills for large previews and shows one before the full read"
   for (let n=0;n<64;n++) await preview(String(n));
   await preview("one");
   expect(phone.conversationCall).toHaveBeenCalledTimes(67);
+});
+
+describe("viewer transfers", () => {
+  const picture = { ...file, kind: "image" as const, size: 4_000_000 };
+  const still = { ...saved, mime: "image/jpeg", digest: "small", start: 0, total: 2 };
+  const full = { ...still, mime: "image/png", digest: "full" };
+  const never = new Promise<never>(() => {});
+
+  it.each([24576, 393216])("joins %i-byte parts after showing the requested preview", async size => {
+    const { phone } = fakePhone();
+    const offsets: number[] = [];
+    const seen: string[] = [];
+    phone.conversationCall = vi.fn(async (_m, _t, _method, p) => {
+      if (p.preview) return still;
+      offsets.push(p.offset);
+      expect(seen).toEqual(["small"]);
+      const data = btoa("x".repeat(p.offset ? 2 : size));
+      return { ...full, start: p.offset, total: size + 2, data, large: size > 24576 || undefined };
+    }) as typeof phone.conversationCall;
+    await new Files(phone, "m", "t").open("three", picture, true, new AbortController().signal, copy => {
+      seen.push(copy.digest);
+      if (copy.digest === "full") expect(atob(copy.data)).toBe("x".repeat(size + 2));
+    });
+    expect(offsets).toEqual([0, size]);
+    expect(seen).toEqual(["small", "full"]);
+  });
+
+  it("releases a never answered read on navigation and on inactivity", async () => {
+    vi.useFakeTimers();
+    try {
+      const { phone } = fakePhone();
+      const files = new Files(phone, "m", "t");
+      const calls: number[] = [];
+      phone.conversationCall = vi.fn(async (_m, _t, _method, p) => {
+        if (p.preview) return still;
+        calls.push(p.index);
+        return p.index === 2 ? full : never;
+      }) as typeof phone.conversationCall;
+      const seen: string[] = [];
+      const open = (index: number, controller = new AbortController()) =>
+        files.open("a", { ...picture, index }, true, controller.signal, copy => seen.push(copy.digest));
+      const first = new AbortController();
+      const abandoned = expect(open(0, first)).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([0]);
+      first.abort();
+      await abandoned;
+      const stalled = expect(open(1)).rejects.toBeInstanceOf(Stalled);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([0, 1]);
+      const next = open(2);
+      await vi.advanceTimersByTimeAsync(15000);
+      await Promise.all([stalled, next]);
+      expect(calls).toEqual([0, 1, 2]);
+      expect(seen).toEqual(["small", "small", "small", "full"]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("retries a busy transfer slot without extending the part deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const { phone } = fakePhone();
+      const busy = { message: "Another presentation is still transferring." };
+      phone.conversationCall = vi.fn().mockRejectedValue(busy)
+        .mockRejectedValueOnce(busy).mockResolvedValueOnce(still).mockResolvedValueOnce(full);
+      const files = new Files(phone, "m", "t");
+      const show = vi.fn();
+      const open = () => files.open("a", picture, true, new AbortController().signal, show);
+      const first = open();
+      await vi.advanceTimersByTimeAsync(100);
+      await first;
+      expect(show.mock.lastCall?.[0].digest).toBe("full");
+      const next = expect(open()).rejects.toBeInstanceOf(Stalled);
+      await vi.advanceTimersByTimeAsync(15000);
+      await next;
+      const calls = vi.mocked(phone.conversationCall).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(phone.conversationCall).toHaveBeenCalledTimes(calls);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("opens the next two images while a save holds up cache lookups", async () => {
+    vi.useFakeTimers();
+    try {
+      const { phone } = fakePhone();
+      const files = new Files(phone, "m", "t");
+      let saving = false;
+      phone.presentedCache = async (_m, _t, _key, _preview, copy) => {
+        if (copy) saving = true;
+        return saving ? never : null;
+      };
+      phone.conversationCall = vi.fn(async (_m, _t, _method, p) =>
+        p.preview ? still : full) as typeof phone.conversationCall;
+      const shown: number[] = [];
+      const open = (index: number) => files.open("a", { ...picture, index }, true,
+        new AbortController().signal, copy => { if (copy.digest === "full") shown.push(index); });
+      await open(0);
+      expect(saving).toBe(true);
+      for (const index of [1, 2]) {
+        const opening = open(index);
+        await vi.advanceTimersByTimeAsync(500);
+        await opening;
+      }
+      expect(shown).toEqual([0, 1, 2]);
+    } finally { vi.useRealTimers(); }
+  });
 });

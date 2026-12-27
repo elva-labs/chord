@@ -34,7 +34,8 @@ that carried the notes to read them. The phone keeps read text and recently view
 and available offline. Tap a thumbnail to open an image and pinch to zoom.
 Tap a presentation card or choose **Media** in the conversation’s menu to
 see [images, documents, diagrams and HTML pages](reference/phone.md#presented-files)
-the agent showed. Pinch a wide page to zoom in. Recently opened files are
+the agent showed. The viewer shows a preview when available while an image
+loads. Pinch a wide page to zoom in. Recently opened files are
 available offline while the phone keeps their saved copies.
 Drafts and waiting messages keep their attachments across restarts.
 Where the account service offers it, words and images you send are also left sealed in

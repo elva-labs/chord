@@ -1018,3 +1018,30 @@ fn journal_retry_waits_for_an_inherited_lock() {
     let next = File::options().write(true).open(path).unwrap();
     take_journal(&next, || first.unlock().unwrap());
 }
+
+#[test]
+fn large_parts_are_opt_in_and_recheck_the_live_file() {
+    let desk = Desk::new();
+    let data = vec![42; LARGE_PART + 7];
+    desk.put("one.png", &data);
+    let mut p = desk.present(&["one.png"], "parts");
+    let legacy = desk.read(&p).unwrap();
+    assert!(legacy.get("large").is_none());
+    assert_eq!(legacy["data"], STANDARD.encode(&data[..PART]));
+
+    p["large"] = json!(true);
+    let first = desk.read(&p).unwrap();
+    assert_eq!(first["large"], true);
+    assert_eq!(first["digest"], legacy["digest"]);
+    assert_eq!(first["data"], STANDARD.encode(&data[..LARGE_PART]));
+    p["offset"] = json!(LARGE_PART);
+    let last = desk.read(&p).unwrap();
+    assert_eq!(last["large"], true);
+    assert_eq!(last["data"], STANDARD.encode(&data[LARGE_PART..]));
+
+    p["offset"] = json!(0);
+    desk.read(&p).unwrap();
+    fs::remove_file(desk.folder.join("one.png")).unwrap();
+    p["offset"] = json!(LARGE_PART);
+    assert!(desk.read(&p).is_err());
+}

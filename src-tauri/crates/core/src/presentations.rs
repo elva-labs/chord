@@ -423,6 +423,7 @@ pub(crate) fn history(core: &Core, token: &str) -> Result<Value, String> {
 }
 
 const PART: usize = 24 * 1024;
+const LARGE_PART: usize = PART * 16;
 pub(crate) const BUSY: &str = "Another presentation is still transferring.";
 const EXPIRED: &str = "This transfer expired. Open the file again.";
 
@@ -438,6 +439,8 @@ pub(crate) struct Request {
     known_digest: Option<String>,
     #[serde(default)]
     preview: bool,
+    #[serde(default)]
+    large: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -748,10 +751,12 @@ impl Transfers {
             offset,
             known_digest,
             preview,
+            large,
         } = request;
+        let part = if large { LARGE_PART } else { PART };
         let store = authorized(core, &token)?;
-        if (preview && (offset != 0 || path.is_some() || known_digest.is_some()))
-            || !offset.is_multiple_of(PART)
+        if (preview && (large || offset != 0 || path.is_some() || known_digest.is_some()))
+            || !offset.is_multiple_of(part)
             || offset as u64 >= show::MEDIA_CAP
             || known_digest
                 .as_ref()
@@ -854,7 +859,10 @@ impl Transfers {
             previous.ok_or(EXPIRED)?
         };
         let total = transfer.data.len();
-        let end = (offset + PART).min(total);
+        let end = (offset + part).min(total);
+        if large {
+            answer["large"] = json!(true);
+        }
         use base64::{engine::general_purpose::STANDARD, Engine};
         answer["data"] = json!(STANDARD.encode(&transfer.data[offset..end]));
         answer["changed"] = json!(transfer.changed);

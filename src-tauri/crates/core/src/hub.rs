@@ -2039,6 +2039,10 @@ impl Ring {
     }
 }
 
+// Conversation traffic goes first, but a continuously busy session
+// must still leave room for picture replies.
+const LINE_BURST: usize = 16;
+
 /// What waits for one client, in order.
 #[derive(Default)]
 struct Queue {
@@ -2049,8 +2053,9 @@ struct Queue {
 #[derive(Default)]
 struct Waiting {
     lines: VecDeque<Line>,
-    /// Picture parts are independent replies. Events and ordinary answers
-    /// retain their order ahead of them until the writer takes a line.
+    /// Ordinary lines taken while a picture is waiting.
+    ahead: usize,
+    /// Picture replies are independent of the order of ordinary lines.
     pictures: VecDeque<Line>,
     /// How much waits, answers included.
     bytes: usize,
@@ -2173,11 +2178,18 @@ impl Queue {
             if waiting.closed {
                 return None;
             }
-            if let Some(line) = waiting
-                .lines
-                .pop_front()
-                .or_else(|| waiting.pictures.pop_front())
+            let next = if !waiting.pictures.is_empty()
+                && (waiting.lines.is_empty() || waiting.ahead >= LINE_BURST)
             {
+                waiting.ahead = 0;
+                waiting.pictures.pop_front()
+            } else {
+                if !waiting.pictures.is_empty() {
+                    waiting.ahead += 1;
+                }
+                waiting.lines.pop_front()
+            };
+            if let Some(line) = next {
                 waiting.bytes -= line.text.len();
                 if line.answer {
                     waiting.answers -= line.text.len();
@@ -3606,6 +3618,22 @@ mod tests {
         let heard = lines.until(|lines| joined(lines, "pty-g").0 == chunks * chunk);
         assert_eq!(joined(&heard, "pty-g"), (chunks * chunk, 0));
         assert_eq!(hub.attached(), 1);
+    }
+
+    #[test]
+    fn continuous_events_cannot_starve_picture_replies() {
+        let q = Queue::default();
+        for picture in ["first", "second"] {
+            assert!(q.put_answer(picture.into(), 1024, Duration::ZERO, true));
+        }
+        for picture in ["first", "second"] {
+            for _ in 0..LINE_BURST {
+                assert!(q.put("event".into(), 1024));
+                assert_eq!(q.next().as_deref(), Some("event"));
+            }
+            assert!(q.put("event".into(), 1024));
+            assert_eq!(q.next().as_deref(), Some(picture));
+        }
     }
 
     #[test]

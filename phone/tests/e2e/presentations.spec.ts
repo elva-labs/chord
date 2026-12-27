@@ -840,6 +840,51 @@ test("local headings scroll and email links use the system opener",async ({page}
   await expect(article.locator("h1")).toBeInViewport();
 });
 
+test("the second and third images open while the first read is pending", async ({ page }) => {
+  await open(page);
+  const files = [0, 1, 2].map(index => ({ ...rows[0].files[0], index, name: index + ".png", size: 4_000_000 }));
+  const three = { ...rows[0], id: "three", files };
+  const presented = Object.fromEntries(files.map(({ index }) => [
+    "three/" + index, copy(drawing(false).replace('height="500"', 'height="' + (400 + index) + '"')),
+  ]));
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented,
+    media: [three, ...rows.slice(1)], holdFull: true });
+  await media(page);
+  await page.getByTestId("media-row").first().click();
+  const viewer = page.getByTestId("presentation-viewer");
+  for (const { index } of files) {
+    if (index) await viewer.getByTestId("choose-file").nth(index).click();
+    await expect.poll(async () => (await heard(page)).calls.some(c =>
+      c.params.id === "three" && c.params.index === index && !c.params.preview)).toBe(true);
+    await expect(viewer.locator("img")).toBeVisible();
+    await expect.poll(() => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(400 + index);
+  }
+  await page.evaluate(() => window.dispatchEvent(new Event("release-full")));
+  await expect(viewer.getByText("3 of 3")).toBeVisible();
+});
+
+test("the viewer shows stills during stalled reads, allows navigation and retries", async ({page}) => {
+  await page.clock.install();
+  await open(page);
+  await expect(page.getByTestId("presentation-card").locator("img")).toHaveCount(2);
+  const presented = { "two/0": copy(drawing(false)), "two/1": copy(drawing(true).replace('height="500"', 'height="640"')) };
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented, holdFull: true });
+  await page.getByTestId("presentation-card").click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const full = async () => (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && !c.params.preview);
+  await expect.poll(full).toHaveLength(1);
+  await expect(viewer.locator("img")).toBeVisible();
+  await viewer.getByTestId("choose-file").last().click();
+  await expect.poll(full).toHaveLength(2);
+  const height = () => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalHeight);
+  await expect.poll(height).toBe(500);
+  await page.clock.fastForward(16000);
+  await expect(viewer.getByRole("alert")).toContainText("Couldn’t open this file.");
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented });
+  await viewer.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(height).toBe(640);
+});
+
 test("opening a row pauses pending previews and takes the next read", async ({page}) => {
   await open(page);
   await expect(page.getByTestId("presentation-card").locator("img")).toHaveCount(2);
@@ -851,13 +896,16 @@ test("opening a row pauses pending previews and takes the next read", async ({pa
   await expect.poll(async () => (await reads()).length).toBe(1);
   await page.getByTestId("media-row").nth(2).click();
   await expect(page.getByTestId("presentation-viewer")).toBeVisible();
+  await expect.poll(async () => (await reads()).length).toBe(2);
   await page.evaluate(()=>window.dispatchEvent(new Event("release-preview")));
   await expect(page.getByTestId("presentation-viewer").locator("img")).toBeVisible();
+  await expect.poll(async () => (await reads()).length).toBe(3);
   const calls = await reads();
-  expect(calls).toHaveLength(2);
   expect(calls[0].params.preview).toBe(true);
   expect(calls[1].params.id).toBe("large2");
-  expect(calls[1].params.preview).toBeUndefined();
+  expect(calls[1].params.preview).toBe(true);
+  expect(calls[2].params.id).toBe("large2");
+  expect(calls[2].params.preview).toBeUndefined();
 });
 
 test("HTML keeps its controls and reading position while files are rechecked", async ({page}) => {
