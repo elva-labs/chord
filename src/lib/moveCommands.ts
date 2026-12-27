@@ -4,6 +4,7 @@ import { unspoken } from "$lib/integrated.svelte";
 import { ACCOUNT_SHOWN, chordAccount } from "$lib/chordAccount.svelte";
 import { moving, thereOf } from "$lib/continuing.svelte";
 import { canMoveHere, elsewhere } from "$lib/elsewhere.svelte";
+import { machineLists } from "$lib/machineLists.svelte";
 import { movedAwayOf, movingHere } from "$lib/movedAway.svelte";
 import { relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
@@ -31,5 +32,8 @@ export function moveCommand() {
   if (elsewhere.open === null && row && sendable(row)) return { command: "moveTo" as const, row };
   const token = elsewhere.open ?? row?.token;
   const one = token && thereOf(token);
-  return one && !moving(one.token) && canMoveHere(one) ? { command: "moveHere" as const, token: one.token } : null;
+  if (!one || moving(one.token) || !canMoveHere(one)) return null;
+  const machine = machineLists.machines.find(m => m.machine === one.machineId);
+  if (machine?.rows.find(r => r.token === one.token)?.starter) return null;
+  return { command: "moveHere" as const, token: one.token };
 }

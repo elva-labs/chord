@@ -41,7 +41,7 @@ export function fileReason(file: LeftOutFile): string {
   switch (file.reason) {
     case "tooLarge": return file.size == null ? "too large" : `too large, ${formatBytes(file.size)}`;
     case "snapshotLimit": return "snapshot size limit";
-    case "neverCarry": return "never leaves this machine";
+    case "neverCarry": return "never leaves its machine";
     case "projectNever": return "excluded by the project";
     case "inCommit": return "excluded file in an unpushed commit";
     case "ignored": return "ignored by Git";
@@ -144,7 +144,10 @@ export function questionOf(
     case "noAccount": {
       const harness = one.harness ?? "";
       const other = accounts(harness, line.account);
-      return question(`The ${line.account} account is not on ${there}.`, {
+      const reason = to === null && line.text.includes(line.account)
+        ? line.text
+        : `The ${line.account} account is not on ${there}.`;
+      return question(reason, {
         ...(other ? { title: `${move} with the ${other} account?` }
           : to === null ? { title: `Sign in to move here?` } : {}),
         way: to === null ? { kind: "account", label: "Sign in…" } : null,

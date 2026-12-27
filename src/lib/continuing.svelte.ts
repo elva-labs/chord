@@ -44,7 +44,7 @@ import {
   type MovedBack,
   type MovedHere,
 } from "$lib/core";
-import { closeElsewhere, elsewhere, leaveHosted, samePath, showElsewhere } from "$lib/elsewhere.svelte";
+import { closeElsewhere, elsewhere, leaveHosted, machineName, samePath, showElsewhere } from "$lib/elsewhere.svelte";
 import { sayError } from "$lib/flash.svelte";
 import { capsOf, installed } from "$lib/harness.svelte";
 import { LARGE } from "$lib/goingOn.svelte";
@@ -60,7 +60,7 @@ import { machineLists } from "$lib/machineLists.svelte";
 import { hostFor } from "$lib/machineGroups";
 import { besideProject, hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
-import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
+import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, toldName, type Session } from "$lib/sessions.svelte";
 import { cancelHold, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
 import { startup } from "$lib/startup.svelte";
 import { handOver } from "$lib/terminals.svelte";
@@ -72,7 +72,7 @@ export type Move =
       late to cancel, and `reason` why the account has not said yet where a
       session sent from here is. */
   | { phase: "moving"; count: number | null; total: number | null; cancelling: boolean; late: boolean; reason?: string }
-  | { phase: "asking"; question: Question }
+  | { phase: "asking"; question: Question; waitingForSetup?: boolean }
   /** It stopped, and everything is put back but what `tip` names. */
   | { phase: "failed"; text: string; tip: string | null; again: boolean; restored?: boolean }
   /** Whether its home moved here is not known yet. */
@@ -140,7 +140,12 @@ export function moveDrafts(from: string[], to: string) {
 /** How the user answers a question: go on past it, give the move up, or
     move under another account. */
 export type Answer = "go" | "cancel" | { account: string };
-const answers = new SvelteMap<string, (answer: Answer) => void>();
+const answers = new SvelteMap<string, {
+  resolve: (answer: Answer) => void;
+  name: string;
+  project: string;
+  source: string;
+}>();
 
 /** The attempt of each move whose request has gone to the core, by token:
     a cancel names it. */
@@ -232,24 +237,35 @@ const givenUp = (token: string) => continuing.moves[token]?.phase === "moving" &
 
 /** The oldest unanswered question, even when another move started first. */
 export function nextMoveQuestion() {
-  for (const token of answers.keys()) {
+  for (const [token, { name, project, source }] of answers) {
     const move = continuing.moves[token];
-    if (move?.phase === "asking") return { token, question: move.question };
+    if (move?.phase !== "asking" || move.waitingForSetup) continue;
+    if (continuing.to[token] && !rowHere(token)) continue;
+    return { token, question: move.question, name, project, source };
   }
   return null;
 }
 
-export function ask(token: string, question: Question): Promise<Answer> {
+export function waitForSetup(token: string, waiting: boolean) {
+  const move = continuing.moves[token];
+  if (move?.phase === "asking") move.waitingForSetup = waiting;
+}
+
+export function ask(token: string, question: Question, one?: ElsewhereSession): Promise<Answer> {
+  const row = sessions.all.find(session => session.token === token);
+  const name = row ? toldName(row) : one?.title || "New session";
+  const project = row?.project ?? (elsewhere.listed?.session.token === token ? elsewhere.listed.project : one?.project ?? "");
+  const source = one ? machineName(one) : chordAccount.overview.machineName || "this machine";
   continuing.moves[token] = { phase: "asking", question };
-  return new Promise((resolve) => answers.set(token, resolve)).then((answer) => {
+  return new Promise<Answer>(resolve => answers.set(token, { resolve, name, project, source })).then((answer) => {
     answers.delete(token);
-    return answer as Answer;
+    return answer;
   });
 }
 
 /** Answers the question of the session `token`. */
 export function answerMove(token: string, answer: Answer) {
-  answers.get(token)?.(answer);
+  answers.get(token)?.resolve(answer);
 }
 
 /** Waits while the relay finds out whether the machine of `one` is there. */
@@ -288,12 +304,16 @@ export async function explainSwitch(question: Question, one: ElsewhereSession, n
       }
     }
   }
+  const at = local ? "there" : "here";
   const consequence = fromNotes === undefined
-    ? "You can still read the earlier messages there."
+    ? `You can still read the earlier messages ${at}.`
     : fromNotes
-    ? "Your first message there starts a new conversation from its notes. You can still read the earlier messages."
+    ? `Your first message ${at} starts a new conversation from its notes. You can still read the earlier messages.`
     : "The whole conversation comes along.";
-  return { ...question, consequence };
+  return {
+    ...question,
+    consequence: question.way ? `With ${question.other}, ${consequence[0].toLowerCase()}${consequence.slice(1)}` : consequence,
+  };
 }
 
 /** Moves the session here after its machine offers a fresh copy. */
@@ -319,7 +339,7 @@ export async function moveHere(token: string): Promise<Session | null> {
   /** Asks what stands in the way; whether the move goes on. */
   const settled = async (question: Question): Promise<boolean> => {
     const explained = await explainSwitch(question, one, switches.notes);
-    const answer = cancelled(token) ? "cancel" : await ask(token, { ...explained, clone: cloned && withClone("").trim() });
+    const answer = cancelled(token) ? "cancel" : await ask(token, { ...explained, clone: cloned && withClone("").trim() }, one);
     if (answer === "cancel") {
       delete continuing.moves[token];
       return false;
@@ -1060,8 +1080,11 @@ export function followContinuing(): () => void {
       if (startup.settled) untrack(() => Object.keys(continuing.moves).forEach(askNow));
     });
     $effect(() => {
-      for (const [token, move] of Object.entries(continuing.moves))
-        if (move.phase === "asking" && there(move.question)) untrack(() => answerMove(token, "go"));
+      for (const [token, move] of Object.entries(continuing.moves)) {
+        if (move.phase !== "asking") continue;
+        if (continuing.to[token] && !rowHere(token)) untrack(() => cancelMove(token));
+        else if (there(move.question)) untrack(() => answerMove(token, "go"));
+      }
     });
     // A terminal does not say when something is first written in it, so a
     // session reopened in one has gone on here.

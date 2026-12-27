@@ -141,7 +141,9 @@ Antigravity CLI conversation moves with its work, into this checkout or a
 new worktree. Antigravity CLI needs the same folder on both machines. A
 running turn finishes first, unless you choose Move now. One line above the
 composer says how the move stands. A dialog asks about files that would
-stay behind or an agent or account missing here. Undo moves the session
+stay behind or an agent or account missing here. After Install or Sign in,
+the line lets you cancel or reopen the question until the move resumes
+automatically. Undo moves the session
 back until work goes on here, such as your first message from any device.
 The agent is told in one line what came along, and a question or permission
 it waited on comes back on its card.

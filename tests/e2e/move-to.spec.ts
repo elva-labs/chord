@@ -562,6 +562,7 @@ for (const look of ["modern", "terminal"]) {
     await expect(dialog(page)).toContainText("Move to Juniper with the Default account?");
     await expect(dialog(page)).toContainText(ASKED);
     await shoot(page, `account-${look}`);
+    await expect(dialog(page).getByTestId("move-cancel")).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(dialog(page)).toHaveCount(0);
     expect(await calls(page, "sessionHold")).toEqual([]);
@@ -620,8 +621,22 @@ test("late questions wait for the palette and each other over a different sessio
   await expect(dialog(page)).toContainText("The Work account");
   await page.keyboard.press("Tab");
   await expect(dialog(page).getByTestId("move-cancel")).toBeFocused();
-  await page.keyboard.press("Escape");
+  await expect(dialog(page).getByTestId("move-cancel")).toBeEnabled();
+  // Deliver the second click as soon as the replacement takes focus.
+  await page.evaluate(() => {
+    document.addEventListener("focusin", function clickAgain(event) {
+      const node = event.target as HTMLElement;
+      if (node.dataset.testid !== "move-dialog") return;
+      document.removeEventListener("focusin", clickAgain);
+      node.querySelector<HTMLButtonElement>('[data-testid="move-other"]')!.click();
+    });
+  });
+  await page.keyboard.down("Escape");
   await expect(dialog(page)).toContainText("The Personal account");
+  await expect(dialog(page)).toBeFocused();
+  await expect(dialog(page).getByTestId("move-other")).toBeEnabled();
+  await page.keyboard.down("Escape");
+  await page.keyboard.up("Escape");
   await expect(dialog(page)).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toHaveCount(0);
@@ -656,6 +671,7 @@ for (const look of ["modern", "terminal"]) {
     await expect(dialog(page)).toBeFocused();
     await expect(dialog(page)).toContainText("Move to Attic with the Default account?");
     await shoot(page, `dialog-${look}`);
+    await expect(dialog(page).getByTestId("move-cancel")).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(dialog(page)).toHaveCount(0);
   });

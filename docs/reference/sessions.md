@@ -3632,7 +3632,9 @@ when it is not this one. Selecting the session [opens it on its
 machine](#opening-a-session-on-its-machine), and its row stays where it is
 while it is open. The row's menu can mark a session read or unread on its
 machine. Where a move is available, Move here appears in that menu, in
-the menu of the tag in the conversation's header and in the command palette. For an open session,
+the menu of the tag in the conversation's header and in the command palette.
+For a session another session started, only the tag offers Move here.
+For an open session,
 Close here leaves it running there. Stop on its machine, named as in
 “Stop on Studio”, ends its run there. While the session is
 moving here, the menu has no Stop, since the move ends the run itself.
@@ -3649,8 +3651,11 @@ appears there without opening a dialog.
 In either direction, a question opens in a dialog over the session on
 screen. It names the session being moved and its project. Questions wait
 for other dialogs and appear one at a time. Enter alone answers nothing.
-Tab reaches the buttons. Escape cancels the move and clicking outside
-leaves the question open. The keyboard returns to where it was.
+Tab reaches the file list when there is one, then the buttons as a group.
+Use the arrow keys to choose a button. A new question waits half a second
+before taking an answer. Escape cancels the move. Holding Escape cancels
+only one move. Clicking outside leaves the question open. The keyboard
+returns to where it was.
 
 Antigravity CLI keeps a conversation bound to the folder it was started
 in, and runs its commands there wherever it is resumed. So its session
@@ -3696,10 +3701,11 @@ or the first message [goes on from the notes](#going-on-from-the-notes).
 The receiving machine checks the size again after any running turn ends.
 The line where the session arrived says which happened.
 
-Install and Sign in open settings. Closing settings without finishing
-brings the question back so you can cancel. Once the missing agent or
-account is there, the move goes on by itself. The
-other machine is let go while a question stands, so the session can still
+Install and Sign in open settings and put the question away. The row
+shows that the move is waiting. The line above the composer names the
+missing agent or account and offers Cancel and Show question. Once the
+agent or account is there, the move goes on by itself.
+The other machine is let go while a question stands, so the session can still
 be used there. Cancel leaves the session where it is.
 
 A Codex conversation in which a message was taken back on the other
@@ -3899,6 +3905,7 @@ account's answer says where the session is. Until the account answers, the
 session goes on nowhere here. A session that was running goes on here
 when the move fails. Its row keeps its place and says when the move
 needs an answer or failed, even while another conversation is open.
+Closing a session here cancels an unanswered Move to question.
 Select the row to try again or dismiss a failure. After cloning, the
 dialog names the clone location. When a move stops after cloning, the
 line says why and where the clone remains.

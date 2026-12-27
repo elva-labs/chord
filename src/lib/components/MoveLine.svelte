@@ -20,8 +20,10 @@
     moveHere,
     moveNow,
     startReturning,
+    waitForSetup,
   } from "$lib/continuing.svelte";
   import { machineName } from "$lib/elsewhere.svelte";
+  import { harnessLabel } from "$lib/harness.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { bothDetail } from "$lib/movedAway.svelte";
   import { cannotAskWords, partWords, unansweredWords, type Still } from "$lib/moveWords";
@@ -103,6 +105,19 @@
       if (move?.phase === "moving") cancelMove(token);
       cancelPreparation(token);
     }}>{line.cancel ? "Cancel" : "Dismiss"}</button></div>
+  </div>
+{:else if move?.phase === "asking" && move.waitingForSetup && move.question.missing}
+  {const missing = $derived(move.question.missing)}
+  <div class="line" data-testid="move-line" data-phase="waiting">
+    <div class="say" role="status">
+      <span data-testid="move-text">{missing.account === null
+        ? `Waiting for ${harnessLabel(missing.harness)} to be installed`
+        : `Waiting for the ${missing.account} account`}</span>
+    </div>
+    <div class="acts">
+      <button onclick={cancel} data-testid="move-cancel">Cancel</button>
+      <button onclick={() => waitForSetup(token, false)} data-testid="move-reopen">Show question</button>
+    </div>
   </div>
 {:else if move?.phase !== "asking" && (move !== null || still !== null)}
   <div class="line" data-testid="move-line" data-phase={waiting ? "waiting" : (move?.phase ?? "still")}>

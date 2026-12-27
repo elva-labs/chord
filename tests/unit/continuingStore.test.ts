@@ -13,12 +13,15 @@ import type {
   MovedBack,
   MovedHere,
 } from "$lib/core";
+import { machineLists } from "$lib/machineLists.svelte";
+import { moveCommand } from "$lib/moveCommands";
 import { accounts } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import {
   answerMove,
   ask,
   nextMoveQuestion,
+  waitForSetup,
   cancelMove,
   continuing,
   dismissMove,
@@ -283,6 +286,27 @@ describe("moving a session here", () => {
     answerMove("t1", "go");
     expect(await going).not.toBeNull();
     expect(fake.accountContinue.mock.calls[0][0].warnings).toContain(TOO_LARGE.id);
+    fake.accountContinueChecks.mockResolvedValue(checks());
+  });
+
+  it("omits Move here in the palette for a session another one started", () => {
+    showElsewhere(ONE.token);
+    expect(moveCommand()).toMatchObject({ command: "moveHere" });
+    vi.spyOn(machineLists, "machines", "get").mockReturnValue([{
+      machine: ONE.machineId, rows: [{ token: ONE.token, starter: "parent" }],
+    } as never]);
+    expect(moveCommand()).toBeNull();
+  });
+
+  it("keeps the session and source on the question after the live listing goes", async () => {
+    fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
+    const going = moveHere("t1");
+    await vi.waitFor(() => expect(nextMoveQuestion()?.token).toBe("t1"));
+    closeElsewhere();
+    relay.machines = [];
+    expect(nextMoveQuestion()).toMatchObject({ name: ONE.title, project: PROJECT, source: "Juniper" });
+    cancelMove("t1");
+    expect(await going).toBeNull();
     fake.accountContinueChecks.mockResolvedValue(checks());
   });
 
@@ -895,6 +919,8 @@ describe("a move whose home is not known", () => {
     const stop = followContinuing();
     const going = moveHere("t1");
     await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
+    waitForSetup("t1", true);
+    expect(nextMoveQuestion()).toBeNull();
     accounts.list = { "Side projects": { "claude-code": "/a" } };
     flushSync();
     expect(await going).not.toBeNull();

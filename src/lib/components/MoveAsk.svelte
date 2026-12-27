@@ -2,36 +2,40 @@
   import { onMount, tick } from "svelte";
   import { fromAction } from "svelte/attachments";
   import AskCard from "$lib/components/AskCard.svelte";
-  import AskChoices, { type AskChoice } from "$lib/components/AskChoices.svelte";
+  import AskChoices, { SETTLE, type AskChoice } from "$lib/components/AskChoices.svelte";
   import { coversBrowser } from "$lib/browser.svelte";
-  import { chordAccount } from "$lib/chordAccount.svelte";
-  import { answerMove, cancelMove, thereOf } from "$lib/continuing.svelte";
-  import { elsewhere, machineName } from "$lib/elsewhere.svelte";
+  import { answerMove, cancelMove, waitForSetup } from "$lib/continuing.svelte";
   import { returnFocus } from "$lib/layout.svelte";
   import { fileReason, type Question } from "$lib/moveWords";
   import { lastSegment } from "$lib/paths";
-  import { sessions, toldName } from "$lib/sessions.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
   import { tabWithin } from "$lib/tabStops";
 
-  let { token, question }: { token: string; question: Question } = $props();
-  const row = $derived(sessions.all.find(one => one.token === token));
-  const remote = $derived(thereOf(token));
-  const name = $derived((row && toldName(row)) || remote?.title || "New session");
-  const project = $derived(row?.project ?? (elsewhere.listed?.session.token === token ? elsewhere.listed.project : remote?.project));
-  const source = $derived(remote ? machineName(remote) : chordAccount.overview.machineName || "this machine");
+  let { token, question, name, project, source }: {
+    token: string; question: Question; name: string; project: string; source: string;
+  } = $props();
+
+  function setup(kind: "install" | "account") {
+    waitForSetup(token, true);
+    if (kind === "install") openSetup();
+    else openAgentAccounts();
+  }
+
   const choices = $derived.by(() => {
     const { other, way } = question;
     const buttons: AskChoice[] = [
       { id: "cancel", label: "Cancel", testid: "move-cancel", quiet: true, run: () => cancelMove(token) },
     ];
+    if (way) {
+      const kind = way.kind;
+      buttons.push({
+        id: "go", label: way.label, testid: "move-go", primary: !other, quiet: !!other,
+        run: kind === "accept" ? () => answerMove(token, "go") : () => setup(kind),
+      });
+    }
     if (other) buttons.push({
-      id: "other", label: `Move with ${other}`, testid: "move-other", primary: !way,
+      id: "other", label: `Move with ${other}`, testid: "move-other", primary: true,
       run: () => answerMove(token, { account: other }),
-    });
-    if (way) buttons.push({
-      id: "go", label: way.label, testid: "move-go", primary: true,
-      run: way.kind === "install" ? openSetup : way.kind === "account" ? openAgentAccounts : () => answerMove(token, "go"),
     });
     return buttons;
   });
@@ -48,6 +52,14 @@
     };
   });
 
+  let ready = $state.raw<Question | null>(null);
+  const armed = $derived(ready === question);
+  $effect(() => {
+    const current = question;
+    const timer = setTimeout(() => ready = current, SETTLE);
+    return () => clearTimeout(timer);
+  });
+
   $effect(() => {
     sheet?.focus();
   });
@@ -57,7 +69,7 @@
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      cancelMove(token);
+      if (armed && !event.repeat) cancelMove(token);
     }
   }
 </script>
@@ -68,7 +80,8 @@
     <AskCard variant="sheet" role="alertdialog" aria-modal="true" aria-labelledby="move-title" whatId="move-title"
       aria-describedby="move-body" bind:element={sheet} tabindex={-1} onkeydown={keys} data-testid="move-dialog">
       {#snippet what()}<b>{question.title}</b>{/snippet}
-      <div id="move-body">
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div id="move-body" role="region" aria-label="Move details" tabindex={question.left ? 0 : undefined}>
         <p class="which">{name}{#if project}{" · "}{lastSegment(project)}{/if}</p>
         {#if question.left}
           <p>{question.left.files.length + question.left.more === 1 ? "This stays" : "These stay"} on {source}:</p>
@@ -80,11 +93,12 @@
           </ul>
         {:else}
           <p>{question.text}</p>
+          {#if question.tip}<p>{question.tip}</p>{/if}
           {#if question.consequence}<p>{question.consequence}</p>{/if}
         {/if}
         {#if question.clone}<p>{question.clone}</p>{/if}
       </div>
-      {#snippet actions()}<AskChoices {choices} />{/snippet}
+      {#snippet actions()}<AskChoices {choices} {armed} />{/snippet}
     </AskCard>
   {/key}
 </div>

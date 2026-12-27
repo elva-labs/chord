@@ -494,10 +494,11 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       question = ways(beforeCopy(first), "sends");
       if (!question && first.signedOut && !accepted.has("signed-out")) {
         const login = account ?? row.account ?? OWN_LABEL;
+        const alternative = other(row.agent, login);
         question = {
-          title: `Move to ${name} anyway?`,
+          title: alternative ? `Move to ${name} with the ${alternative} account?` : `Move to ${name} anyway?`,
           text: `${signedOut(row, account)} on ${name}.`,
-          tip: null, way: { kind: "accept", label: "Move anyway" }, ids: ["signed-out"], missing: null, other: other(row.agent, login),
+          tip: null, way: { kind: "accept", label: "Move anyway" }, ids: ["signed-out"], missing: null, other: alternative,
         };
       }
       if (!question && needsCopy(first.checks) && !folder && !cancelled(token)) {
@@ -564,13 +565,13 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
     }
     if (question !== null) {
       const explained = await explainSwitch(question, asListed(row), notes, row);
-      if (cancelled(token)) {
+      if (cancelled(token) || !byKey(row.key)) {
         delete continuing.moves[token];
         delete continuing.to[token];
         return false;
       }
       const answer = await ask(token, { ...explained, clone: cloned && withClone("").trim() });
-      if (answer === "cancel") {
+      if (answer === "cancel" || !byKey(row.key)) {
         delete continuing.moves[token];
         delete continuing.to[token];
         return false;
