@@ -5,6 +5,7 @@ export interface Project extends Option { agents: Option[]; signedOut?: boolean 
 export interface Place { path: string; label: string; count: number; home: boolean }
 export interface Repository { name: string; remote: string; address: string }
 export interface Job {
+  at: number;
   id: string;
   path: string;
   name: string;
@@ -37,6 +38,11 @@ export interface Creation {
 }
 export interface Tracked { machine: string; job: Job; at: number; label?: string }
 
+export function canRetryStart(job: Job) {
+  return job.state === "failed" && job.percent === 100 && !!job.agent && !!job.text &&
+    (job.kind === "startFailed" || job.kind === "interrupted");
+}
+
 export class ProjectError extends Error {
   constructor(public kind: string, message?: string) {
     super(message || problem(kind));
@@ -55,6 +61,7 @@ export function problem(kind: string) {
     case "noGit": return "Install Git on this computer.";
     case "agentUnavailable": return "Choose an available agent.";
     case "trustRequired": return "Trust this folder before starting.";
+    case "tooMany": return "This computer has reached its project limit for this phone. Remove a stopped project or try again later.";
     case "unknownJob": return "This computer no longer has this project request.";
     case "conflict": return "This request has already been used. Check the session list.";
     case "cloneFailed": return "Check access to the repository on the computer and try again.";
@@ -125,7 +132,7 @@ export class Projects {
     const old = this.jobs.find(row => row.machine === machine && row.job.id === job.id);
     const rest = this.jobs.filter(row => row !== old);
     this.jobs = job.state === "started" ? rest : [
-      { machine, job, label: label ?? old?.label, at: old?.at ?? Date.now() }, ...rest,
+      { machine, job, label: label ?? old?.label, at: job.at ?? old?.at ?? Date.now() }, ...rest,
     ];
   }
 
@@ -139,6 +146,15 @@ export class Projects {
     const ids = new Set(host.projectJobs.map(job => job.id));
     this.jobs = this.jobs.filter(row => row.machine !== host.device || ids.has(row.job.id));
     for (const job of host.projectJobs) this.remember(host.device, job);
+  }
+
+  async retryStart(phone: Phone, { machine, job }: Tracked) {
+    const { id, agent, text, url } = job;
+    if (!agent || !text || !canRetryStart(job)) return;
+    // The same phone already confirmed this agent for this clone.
+    const result = await projectCall<Job>(phone, machine, { op: "start", id, agent, text, trust: !!url });
+    this.remember(machine, result);
+    return result;
   }
 
   async make(phone: Phone, machine: string, save: () => Promise<void>, url?: string, label?: string) {
@@ -163,7 +179,12 @@ export class Projects {
       this.active = false;
       return job;
     } catch (error) {
-      if (error instanceof ProjectError) edit.pending = undefined;
+      if (error instanceof ProjectError) {
+        edit.pending = undefined;
+        if (error.kind === "tooMany" && url) {
+          throw new ProjectError("tooMany", "This phone can run three clones at a time on this computer. Wait for one to finish or cancel one, then try again.");
+        }
+      }
       throw error;
     } finally {
       this.making = false;

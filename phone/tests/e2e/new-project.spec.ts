@@ -7,7 +7,7 @@ const host = machine(STUDIO, "attic-server", { phoneStart: true, phoneMakeProjec
 const other = machine(LAB, "harbor-mac", { phoneStart: true, phoneMakeProjects: true });
 const list = { inAccount: true, relay: { state: "connected" as const }, machines: [host, other], sessions: [] };
 const clone: Job = {
-  id: "job", path: "/dev", project: "/dev/recipes", name: "recipes", state: "cloning", percent: 71,
+  at: Date.now() - 180000, id: "job", path: "/dev", project: "/dev/recipes", name: "recipes", state: "cloning", percent: 71,
   text: "Add a page for soups", url: "team/recipes", agent: "claude-code", token: null, kind: null,
   agents: [{ value: "claude-code", name: "Claude Code" }], signedOut: false,
 };
@@ -152,12 +152,52 @@ for (const look of ["modern", "terminal"]) for (const appearance of ["light", "d
     await shot(page, 24);
     await setSessions(page, { ...running, machines: [{ ...host, projectJobs: [{ ...clone, state: "failed", kind: "unreachable" }] }, other] });
     await expect(page.getByTestId("project-job")).toContainText("Your message is kept.");
+    await expect(page.getByTestId("project-job")).toContainText("attic-server lost its connection to github.com.");
     await shot(page, 20);
     await page.getByTestId("project-job").getByText("Try again").click();
     await expect(page.getByTestId("new-message")).toHaveValue(clone.text!);
     await page.getByTestId("start-session").click();
     await expect(page.getByTestId("trust-project")).toBeVisible();
     expect((await heard(page)).calls.find(c => c.params.op === "clone")?.params.id).not.toBe(clone.id);
+  });
+
+  test(`${look} ${appearance} retry a failed start in the existing folder`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 560 });
+    const failed: Job = { ...clone, at: Date.now() - 180000, percent: 100, state: "failed", kind: "startFailed" };
+    await page.clock.setFixedTime(failed.at + 180000);
+    await installFakePhone(page, { appearance: style, sessions: { ...list, machines: [{ ...host, projectJobs: [failed] }] } });
+    await page.goto("/");
+    const row = page.getByTestId("project-job");
+    await expect(row.locator("time")).toHaveText("3m");
+    await expect(row).toContainText("Try again in the same folder.");
+    await shot(page, 25);
+    await row.getByText("Try again", { exact: true }).click();
+    await expect(row).toContainText("Starting…");
+    await expect(row).toContainText(failed.text!);
+    expect((await heard(page)).calls.filter(c => c.method === "phone_project").map(c => c.params)).toEqual([
+      { op: "start", id: failed.id, agent: failed.agent, text: failed.text, trust: true },
+    ]);
+  });
+
+  test(`${look} ${appearance} the fourth clone keeps its name and explains the limit`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 560 });
+    const jobs = [1, 2, 3].map(n => ({ ...clone, id: "job" + n, project: "/dev/repo" + n, name: "repo" + n }));
+    const ready: Job = { ...clone, id: "ready", state: "ready", percent: 100, text: null, agent: null };
+    await installFakePhone(page, { appearance: style, sessions: { ...list, machines: [{ ...host, projectJobs: [...jobs, ready] }] } });
+    await page.goto("/");
+    await page.getByTestId("new-session-button").click();
+    await expect(page.getByTestId("pick-Project")).toContainText("recipes");
+    await page.getByTestId("pick-Project").click();
+    await expect(page.getByRole("option", { name: "recipes" })).toHaveCount(1);
+    await shot(page, 26);
+    await page.getByRole("option", { name: /Clone a repository/ }).click();
+    await page.getByTestId("repo-address").fill("team/tides");
+    await page.getByTestId("check-repository").click();
+    await page.getByTestId("make-project").click();
+    await expect(page.getByRole("alert")).toContainText("three clones");
+    await expect(page.getByTestId("project-name")).toHaveValue("tides");
+    await expect(page.getByTestId("make-project")).toBeEnabled();
+    await shot(page, 27);
   });
 
   test(`${look} ${appearance} older and unavailable computers`, async ({ page }) => {

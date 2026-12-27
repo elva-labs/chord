@@ -1888,12 +1888,18 @@ Choose the name and place and tap **Clone**. You can write the first
 message while the clone runs. Starting in a clone asks whether you
 trust the folder for the selected agent. Creating an empty folder
 counts as trusting it. The computer starts the agent when the clone
-finishes, even with the phone disconnected.
+finishes, even with the phone disconnected. Each phone can run up to
+three clones at once on a computer. Wait for one to finish or cancel
+one before starting another. The computer records a new folder or a
+finished clone as a project. It appears once in **Project**.
 
 In the sessions list, tap the percentage to cancel. A sleeping computer
 shows its last known progress. A stopped clone keeps the message.
+A lost connection names the server the computer could no longer reach.
+The time beside the message counts from when the computer began the job.
 **Try again** starts a fresh clone and asks for trust again when you
-start. Cancelling or removing the clone returns the message to New
+start. When the folder is ready but the agent failed to start, **Try
+again** starts the same agent there with the saved message. Cancelling or removing the clone returns the message to New
 session. Back leaves a name or address available when you choose the
 same action again.
 

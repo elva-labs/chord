@@ -38,7 +38,9 @@ export function demoPhone(): Phone & { dispose(): void } {
     if (job.text) {
       job.state = "started";
       job.token = job.id;
-      call("", "phone_start", { id: job.id, agent: job.agent, project: job.name, text: job.text });
+      const text = job.text;
+      job.text = null;
+      call("", "phone_start", { id: job.id, agent: job.agent, project: job.name, text });
     }
     publish();
   }
@@ -52,6 +54,7 @@ export function demoPhone(): Phone & { dispose(): void } {
       places: [{ label: "~/dev", path: "~/dev", count: projects.size, home: false }, { label: "~", path: "~", count: 0, home: true }],
       repositories: [], jobs: [...jobs.values()],
     };
+    if (op === "trustKey") return { state: "trusted" };
     if (op === "check") return { state: "readable", url: address };
     if (op === "target") {
       if (/[/\\]/.test(name) || name === "." || name === "..") return { state: "error", kind: "invalidName" };
@@ -59,8 +62,9 @@ export function demoPhone(): Phone & { dispose(): void } {
     }
     let job = jobs.get(id);
     if (!job && (op === "clone" || op === "make")) {
-      job = { id, name, project: name, path, url: url ? String(url) : null, agents, signedOut: false, state: url ? "cloning" : "ready",
-        agent: null, text: null, percent: 0, token: null, kind: null };
+      if (url && timers.size >= 3) return { state: "error", kind: "tooMany" };
+      job = { id, at: Date.now(), name, project: name, path, url: url ? String(url) : null, agents, signedOut: false, state: url ? "cloning" : "ready",
+        agent: null, text: null, percent: url ? 0 : 100, token: null, kind: null };
       jobs.set(id, job);
       const created = job;
       if (url) timers.set(id, setInterval(() => advance(created), 750));
@@ -79,6 +83,11 @@ export function demoPhone(): Phone & { dispose(): void } {
     }
     if (op === "start") {
       if (job.url && !params.trust) return { state: "error", kind: "trustRequired" };
+      if (job.state === "started") return { ...job };
+      if (job.state === "failed" && job.percent === 100) {
+        job.state = "ready";
+        job.kind = null;
+      }
       job.agent = String(params.agent);
       job.text = String(text);
       if (job.state === "ready") advance(job);

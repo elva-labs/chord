@@ -1,11 +1,12 @@
 import { expect, test } from "vitest";
 import { NewSession } from "../../src/newSession.svelte";
 import { repository, suggestions, type Job } from "../../src/projects.svelte";
+import { demoPhone } from "../../src/demo/phone";
 import { fakePhone } from "./fakePhone";
 import { LAB, machine, session, STUDIO } from "../lists";
 
 const job: Job = {
-  id: "job", name: "recipes", path: "/dev", project: "/dev/recipes", state: "cloning", url: "team/recipes",
+  at: Date.now() - 180000, id: "job", name: "recipes", path: "/dev", project: "/dev/recipes", state: "cloning", url: "team/recipes",
   agents: [{ value: "codex", name: "Codex" }], signedOut: false, text: null, agent: null, token: null, kind: null, percent: 24,
 };
 
@@ -67,4 +68,47 @@ test("repository suggestions use the latest copy and omit remotes already here",
     session("b", "Two", { machine: LAB, projectName: "notes", lastTurn: 20 }),
     session("c", "Three", { machine: STUDIO, projectName: "recipes", lastTurn: 30 }),
   ])).toEqual([other, notes]);
+});
+
+test("the computer supplies job time and a recorded folder appears only once", () => {
+  const form = new NewSession();
+  const ready: Job = { ...job, state: "ready", percent: 100, at: 1234567890000 };
+  form.creation.remember(STUDIO, job);
+  form.creation.follow(machine(STUDIO, "Studio", { projectJobs: [ready] }));
+  form.resume(STUDIO, ready);
+  form.projects = [{ name: job.name, value: job.project, agents: job.agents }];
+  expect(form.creation.jobs[0].at).toBe(ready.at);
+  expect(form.available.map(p => p.value)).toEqual([job.project]);
+  expect(form.job?.id).toBe(job.id);
+});
+
+test("only an installed folder with a confirmed message can retry a start", async () => {
+  const fake = fakePhone();
+  const form = new NewSession();
+  const failed: Job = { ...job, state: "failed", percent: 100, kind: "interrupted", agent: "codex", text: "Hello" };
+  const row = { job: failed, machine: STUDIO, at: failed.at };
+  form.creation.remember(STUDIO, failed);
+  await form.creation.retryStart(fake.phone, { ...row, job: { ...failed, percent: 0 } });
+  expect(fake.calls).toHaveLength(0);
+  fake.answerCall("phone_project", () => ({ ...failed, state: "started", token: "session", text: null }));
+  await form.creation.retryStart(fake.phone, row);
+  expect(fake.calls.map(c => c.params)).toEqual([{ op: "start", id: job.id, agent: "codex", text: "Hello", trust: true }]);
+  expect(form.creation.jobs).toEqual([]);
+});
+
+test("the demo accepts a repeated key and limits distinct active clones", async () => {
+  const demo = demoPhone();
+  const ask = (params: Record<string, unknown>) => demo.conversationCall(STUDIO, "", "phone_project", params);
+  try {
+    const key = { op: "trustKey", path: "~/dev", url: "git@forge.example:team/recipes", host: "forge.example", port: 22, fingerprint: "SHA256:ExampleOnly" };
+    expect(await ask(key)).toEqual({ state: "trusted" });
+    expect(await ask(key)).toEqual({ state: "trusted" });
+    const clone = (id: string) => ask({ op: "clone", id, path: key.path, name: id, url: key.url });
+    for (const id of ["one", "two", "three", "one"]) expect(await clone(id)).toMatchObject({ id, state: "cloning", at: expect.any(Number) });
+    expect(await clone("four")).toEqual({ state: "error", kind: "tooMany" });
+    await ask({ op: "cancel", id: "two" });
+    expect(await clone("four")).toMatchObject({ state: "cloning" });
+  } finally {
+    demo.dispose();
+  }
 });

@@ -2,7 +2,7 @@
   import { draft, unavailable } from "../newSession.svelte";
   import { saveStart } from "../outbox.svelte";
   import { accountPhone, phone, words, type FollowedMachine } from "../phone";
-  import { problem, projectCall, repository, type Job, type Tracked } from "../projects.svelte";
+  import { canRetryStart, problem, projectCall, repository, type Job, type Tracked } from "../projects.svelte";
   import { current, push } from "../route.svelte";
   import { machineName, timeWords } from "../sessions.svelte";
   import ChoiceSheet from "./ChoiceSheet.svelte";
@@ -34,6 +34,14 @@
     const { machine, job: original, label } = row;
     const { id, url, path, name, text, agent } = original;
     try {
+      if (action === "retry" && canRetryStart(original)) {
+        const result = await creation.retryStart(scoped, row);
+        if (result?.state === "failed") error = problem(result.kind ?? "startFailed");
+        if (result?.state === "started" && result.token && draft.current === form && current().screen === "sessions") {
+          push({ screen: "session", machine, token: result.token });
+        }
+        return;
+      }
       if (text && text !== form.text) form.text = [text, form.text].filter(Boolean).join("\n");
       if (form.machine === machine && form.project === original.project) form.pick("", []);
       await saveStart();
@@ -76,7 +84,9 @@
     <div class="fail">
       <p>
         <b>{job.state === "cancelled" ? "The clone was cancelled." : folderMade ? "The session could not start." : job.url ? "The clone stopped." : "The folder could not be made."}</b>
-        {#if job.kind === "unreachable" && job.url}
+        {#if canRetryStart(job)}
+          Try again in the same folder.
+        {:else if job.kind === "unreachable" && job.url}
           {computer} lost its connection to {repository(job.url)?.remote.split("/")[0] ?? "the server"}.
         {:else if job.kind && job.kind !== "startFailed"}
           {problem(job.kind)}
@@ -85,7 +95,7 @@
       <p>{#if job.url && !folderMade && job.kind !== "invalidPlace"}Nothing is left in {row.label ?? job.path}.{/if} {job.text ? "Your message is kept." : ""}</p>
       <div>
         <button class="btn" disabled={busy || away} onclick={() => finish("remove")}>Remove</button>
-        {#if job.url && !folderMade}
+        {#if canRetryStart(job) || (job.url && !folderMade)}
           <button class="btn" disabled={busy || away} onclick={() => finish("retry")}>Try again</button>
         {/if}
       </div>

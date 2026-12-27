@@ -229,22 +229,32 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         if (params.op === "check") return { state: "readable", url: params.address };
         const host = sessions.machines.find(m => m.device === device)!;
         const before = host.projectJobs?.find(j => j.id === params.id);
+        if (!before && params.op === "clone" && (host.projectJobs ?? []).filter(j => j.state === "cloning").length >= 3)
+          return { state: "error", kind: "tooMany" };
         const job = before ? { ...before } : {
-          id: String(params.id), path: String(params.path), project: params.path + "/" + params.name,
+          id: String(params.id), at: Date.now(), path: String(params.path), project: params.path + "/" + params.name,
           name: String(params.name), url: params.url ? String(params.url) : null,
-          state: params.url ? "cloning" as const : "ready" as const, percent: 64,
+          state: params.url ? "cloning" as const : "ready" as const, percent: params.url ? 64 : 100,
           agent: null, text: null, kind: null, token: null, signedOut: false, agents: [{ value: "claude-code", name: "Claude Code" }],
         };
         if (params.op === "cancel") Object.assign(job, { state: "cancelled" });
-        if (params.op === "start") Object.assign(job, { text: params.text, agent: params.agent });
+        if (params.op === "start") Object.assign(job, {
+          text: params.text, agent: params.agent, state: job.percent === 100 ? "starting" : "cloning", kind: null,
+        });
         host.projectJobs = (host.projectJobs ?? []).filter(j => j.id !== job.id);
         if (params.op !== "remove") host.projectJobs.push(job);
         for (const listener of sessionListeners) listener(structuredClone(sessions));
         return params.op === "remove" ? { state: "removed" } : job;
       }
-      if (method === "phone_projects") return (options.noProjects ? [] : ["shop", "empty"]).map(name => ({
-        name, value: "/" + name, agents: [{ value: "codex", name: "Codex" }, { value: "claude-code", name: "Claude Code" }],
-      }));
+      if (method === "phone_projects") {
+        const jobs = sessions.machines.find(m => m.device === device)?.projectJobs ?? [];
+        return [
+          ...jobs.filter(job => job.percent === 100).map(job => ({ value: job.project, name: job.name, agents: job.agents })),
+          ...(options.noProjects ? [] : ["shop", "empty"]).map(name => ({
+            name, value: "/" + name, agents: [{ value: "codex", name: "Codex" }, { value: "claude-code", name: "Claude Code" }],
+          })),
+        ];
+      }
       if (method === "phone_start" && options.lostStart) {
         if (accepted === params.id) return { token: options.lostStart };
         accepted = params.id;

@@ -46,10 +46,15 @@ export class NewSession {
   sending = $state(false);
   creation = new Projects();
   available = $derived.by(() => {
-    const jobs = this.creation.jobs.filter(row => row.machine === this.machine && !row.job.text &&
-      (row.job.state === "ready" || row.job.state === "cloning")).map(row => row.job);
-    return [...jobs.map(job => ({ value: job.project, name: job.name, agents: job.agents, signedOut: job.signedOut })),
-      ...this.projects.filter(p => !jobs.some(job => job.project === p.value))];
+    const byPath = new Map<string, Project>();
+    for (const { machine, job } of this.creation.jobs) {
+      if (machine !== this.machine || job.text || (job.state !== "ready" && job.state !== "cloning")) continue;
+      byPath.set(job.project, { value: job.project, name: job.name, agents: job.agents, signedOut: job.signedOut });
+    }
+    for (const project of this.projects) {
+      if (!byPath.has(project.value)) byPath.set(project.value, project);
+    }
+    return [...byPath.values()];
   });
   #attempt = $state.raw<Attempt>();
   retryJob = $derived(this.#attempt?.machine === this.machine && this.#attempt.project === this.project &&
