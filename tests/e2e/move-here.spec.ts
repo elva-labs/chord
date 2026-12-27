@@ -476,7 +476,7 @@ for (const look of ["modern", "terminal"]) {
     await expect(page.getByTestId("account-add-open")).toBeInViewport();
     await expect(dialog(page)).toHaveCount(0);
     await page.keyboard.press("Escape");
-    await expect(says(page)).toHaveText("Waiting for the Work account");
+    await expect(says(page)).toHaveText("Moves here once the Work account is added.");
     await expect(rowOf(page)).toContainText("Move waiting");
     await expect(dialog(page)).toHaveCount(0);
     await shoot(page, `waiting-${look}`);
@@ -702,15 +702,18 @@ test("Move here in the palette asks about the remote session on screen", async (
 });
 
 test("Install yields to setup and an unresolved move can still be cancelled", async ({ page }) => {
-  const absent = { kind: "noHarness", id: "agent", level: "refuse", harness: "missing-agent", text: "" };
+  const absent = { kind: "noHarness", id: "agent", level: "refuse", harness: "antigravity", text: "Antigravity CLI is not installed here. Install it to continue." };
   await setup(page, { fake: { __continueChecks: { [tide.token]: checks([absent]) } } });
   await openLive(page);
   await moveFromTag(page);
-  await dialog(page).getByRole("button", { name: /^Install/ }).click();
+  await expect(dialog(page)).toContainText("Install Antigravity CLI to move here?");
+  await expect(dialog(page)).toContainText("Antigravity CLI is not installed on this machine.");
+  await expect(dialog(page)).not.toContainText(absent.text);
+  await dialog(page).getByRole("button", { name: "Install Antigravity CLI…" }).click();
   await expect(page.getByTestId("settings-setup")).toBeVisible();
   await expect(dialog(page)).toHaveCount(0);
   await page.keyboard.press("Escape");
-  await expect(says(page)).toHaveText(/^Waiting for .+ to be installed$/);
+  await expect(says(page)).toHaveText("Moves here once Antigravity CLI is installed.");
   await expect(dialog(page)).toHaveCount(0);
   await line(page).getByTestId("move-cancel").click();
   await expect(line(page)).toHaveCount(0);

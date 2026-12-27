@@ -111,8 +111,8 @@
   <div class="line" data-testid="move-line" data-phase="waiting">
     <div class="say" role="status">
       <span data-testid="move-text">{missing.account === null
-        ? `Waiting for ${harnessLabel(missing.harness)} to be installed`
-        : `Waiting for the ${missing.account} account`}</span>
+        ? `Moves here once ${harnessLabel(missing.harness)} is installed.`
+        : `Moves here once the ${missing.account} account is added.`}</span>
     </div>
     <div class="acts">
       <button onclick={cancel} data-testid="move-cancel">Cancel</button>

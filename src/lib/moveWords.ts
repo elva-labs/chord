@@ -134,8 +134,9 @@ export function questionOf(
       });
     }
     case "noHarness": {
-      const name = line.harness === null ? "Its agent" : harnessName(line.harness);
+      const name = line.harness === null ? "Its agent" : harnessLabel(line.harness);
       return question(`${name} is not installed on ${there}.`, {
+        tip: null,
         ...(line.harness && to === null && { title: `Install ${name} to move here?` }),
         way: line.harness === null || to !== null ? null : { kind: "install", label: `Install ${name}…` },
         missing: line.harness === null || to !== null ? null : { harness: line.harness, account: null },
@@ -166,7 +167,7 @@ export function questionOf(
     case "noProject":
       return question(`Its project is not open on ${there}.`);
     case "noCommit":
-      return question(`There is no commit ${to === null ? "here" : `on ${to}`} for its work to go on from.`);
+      return question(`There is no commit ${to === null ? "here" : `on ${to}`} for its work to go on from.`, { tip: null });
     case "version":
       return question(`It needs ${one.harness === null ? "its agent" : harnessName(one.harness)} ${line.from}, and ${there} has ${line.here}.`);
     case "placing":

@@ -3704,7 +3704,8 @@ The line where the session arrived says which happened.
 Install and Sign in open settings and put the question away. The row
 shows that the move is waiting. The line above the composer names the
 missing agent or account and offers Cancel and Show question. Once the
-agent or account is there, the move goes on by itself.
+agent or account is there, the move goes on by itself. Restarting Chord
+turns the wait into a stopped move. Try again checks the move anew.
 The other machine is let go while a question stands, so the session can still
 be used there. Cancel leaves the session where it is.
 
