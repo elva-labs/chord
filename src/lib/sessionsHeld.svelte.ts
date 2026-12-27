@@ -10,6 +10,7 @@
  */
 
 import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
+import { putAwayHere, retryPutAways } from "$lib/conductor.svelte";
 import { inEarlier } from "$lib/earlier.svelte";
 import { drawnIn, isActive } from "$lib/projects.svelte";
 import { onScreen } from "$lib/workspace.svelte";
@@ -95,9 +96,13 @@ export async function followReadMarks(): Promise<() => void> {
     stops.push(await core().onSessionsHeld(heardFrom));
     stops.push(
       await core().onRemoteState((news) => {
-        if (news.state === "connected" && !news.resumed) forget(news.host);
+        if (news.state === "connected") {
+          if (!news.resumed) forget(news.host);
+          void retryPutAways(news.host);
+        }
       }),
     );
+    stops.push(await core().onSessionsHeldPutAway(putAwayHere));
   } catch {
     // A core that cannot tell leaves the marks unshared.
   }

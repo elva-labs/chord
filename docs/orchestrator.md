@@ -425,6 +425,22 @@ so a reload starts it over too. A start that would pass the cap, or a work
 step's room, puts away at once the caller's sessions whose work is over,
 never one the user has not read.
 
+For a session on another computer, the starter keeps the decision to put
+it away. The other computer checks the project, conversation, child and
+starter before closing its run and filing the row with the finished
+sessions. A question, work in progress, an unread result, words waiting
+to be sent or a session on screen on either computer keeps it open.
+A computer running a terminal without a window cannot tell whether it
+is at work and leaves it alone.
+
+Chord tries again when the computers reconnect and every five minutes,
+including after a restart. This also covers a session already recorded as
+put away. Closing a row by hand gives no such instruction. A starter's
+`stop` can reach a session that has left its list of open rows. It removes
+the session from the starter's list and keeps the request until the other
+computer confirms the session is gone. A conversation opened separately
+by hand stays open.
+
 A line its starter sends brings it back under the account it ran under and
 in the permission mode it ran in, whatever mode the starter runs in by
 then. Lines that arrive while it comes back wait for it, and then go to it

@@ -41,6 +41,9 @@ pub const SESSIONS_HELD_UNREAD: &str = "sessions_held_unread";
 /// Another device marked a session read.
 pub const SESSIONS_HELD_READ: &str = "sessions_held_read";
 
+/// The host window checks its drafts and selection before closing this row.
+pub const PUT_AWAY: &str = "sessions_held_put_away";
+
 /// How often a machine with no window looks whether what it holds
 /// changed, in milliseconds.
 pub const CHECK_EVERY_MS: u64 = 2_000;

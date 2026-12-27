@@ -5615,6 +5615,69 @@ impl Core {
             .ok_or_else(|| "notification store unavailable".into())
     }
 
+    /// True once the host no longer holds the child. A window gets the
+    /// request for its exact row and checks its own state before closing.
+    pub fn sessions_held_put_away(
+        &self,
+        project: &str,
+        token: &str,
+        conversation: &str,
+        starter: &str,
+    ) -> Result<bool, String> {
+        let window = self.sessions_held.window_tells();
+        let host = self.integrated.notifications.as_ref();
+        if (!window && !host.is_some_and(|h| h.daemon)) || host.is_some_and(|h| h.on_screen(token))
+        {
+            return Ok(false);
+        }
+        let rows = self.sessions_held();
+        let mut matches = rows.iter().filter(|r| r.token == token);
+        let Some(row) = matches.next() else {
+            // The restored window may still be taking up an existing run.
+            return Ok(!self.token_live(token));
+        };
+        if matches.next().is_some()
+            || row.project != project
+            || row.conversation.as_deref() != Some(conversation)
+            || row.detached == Some(true)
+            || row.running != Some(false)
+            || row.waits.is_some()
+            || row.unread
+            || token.is_empty()
+            || starter.is_empty()
+            || conversation.is_empty()
+        {
+            return Ok(false);
+        }
+        if window {
+            if let Some(run) = self.live_run(token) {
+                if row.run.as_ref() != Some(&run)
+                    || !crate::integrated::idle_in(&self.integrated, &run, conversation)?
+                {
+                    return Ok(false);
+                }
+            }
+            if row.starter.as_deref() == Some(starter) {
+                crate::events::emit(&self.sink, crate::sessions_held::PUT_AWAY, row);
+            }
+            return Ok(false);
+        }
+        let Some(run) = row.run.as_deref() else {
+            return Ok(true);
+        };
+        let store = self.session_store_get()?.data;
+        if !row.terminal
+            && self
+                .session_store()?
+                .held_starters(&store)
+                .get(conversation)
+                .is_some_and(|owner| owner == starter)
+        {
+            return crate::integrated::stop_idle(&self.integrated, run, conversation);
+        }
+        Ok(false)
+    }
+
     pub fn sessions_held_seen(
         &self,
         token: &str,

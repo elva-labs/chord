@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushSync } from "svelte";
-import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
-import { loadWaiting, byKey, create, lastActive, reset as resetSessions, sessions, started, type Session } from "$lib/sessions.svelte";
+import { linkFor, handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
+import { reopened, rememberStart, leftOnLine, loadWaiting, byKey, create, lastActive, reset as resetSessions, sessions, started, type Session } from "$lib/sessions.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
@@ -14,6 +14,7 @@ import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 const A = "/home/ada/dev/one";
 const B = "chord://box/srv/api";
 
+let putAway: (row: SessionHereRow & { host?: string }) => void;
 let fake: FakeIntegrated;
 let stop = () => {};
 let unreadMark: (event: { token: string; host?: string }) => void = () => {};
@@ -54,6 +55,8 @@ beforeEach(async () => {
     integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
     integratedStop: async (id: string) => fake.stop(id),
     onIntegratedEvent: async (handler: Parameters<FakeIntegrated["subscribe"]>[0]) => fake.subscribe(handler),
+    sessionsHeldPutAway: async () => false,
+    onSessionsHeldPutAway: async (handler: typeof putAway) => { putAway = handler; return () => {}; },
     sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
       sent.push({ project, token, turn });
     },
@@ -81,6 +84,76 @@ beforeEach(async () => {
 afterEach(() => {
   stop();
   delete (window as unknown as { __CHORD_CORE__?: unknown }).__CHORD_CORE__;
+});
+
+it("checks the host window again before stopping the matching child", async () => {
+  const end = await followReadMarks();
+  const row = await integrated();
+  rememberStart(A, row.id!, "lead");
+  const request = heldRowOf(row);
+  expect(request.starter).toBe("lead");
+  sessions.active = row.key;
+  putAway(request);
+  sessions.active = null;
+  putAway({ ...request, host: "chord://lab" });
+  putAway({ ...request, starter: "someone-else" });
+  putAway({ ...request, run: "previous" });
+  putAway({ ...request, lastTurn: 1 });
+  row.unread = true;
+  putAway(request);
+  row.unread = false;
+  row.working = true;
+  putAway(request);
+  row.working = false;
+  row.needs = "permission";
+  putAway(request);
+  row.needs = null;
+  expect(byKey(row.key)).toBe(row);
+  putAway(request);
+  expect(byKey(row.key)).toBeNull();
+  expect(fake.calls).toContainEqual({ method: "stop", id: request.run });
+  end();
+});
+
+it("keeps a host child until its composer is clear", async () => {
+  const end = await followReadMarks();
+  const row = await integrated();
+  sessions.active = null;
+  rememberStart(A, row.id!, "lead");
+  const link = linkFor(row.key);
+  link.draft = "unsent words";
+  putAway(heldRowOf(row));
+  expect(byKey(row.key)).toBe(row);
+  link.draft = "";
+  putAway(heldRowOf(row));
+  expect(byKey(row.key)).toBeNull();
+  end();
+});
+
+it("files a dormant host row after restart without starting the session", async () => {
+  const end = await followReadMarks();
+  const row = reopened(A, "child", "claude-code", null, null, null, "integrated");
+  rememberStart(A, "child", "lead");
+  sessions.active = null;
+  row.unread = true;
+  putAway(heldRowOf(row));
+  expect(byKey(row.key)).toBe(row);
+  row.unread = false;
+  putAway(heldRowOf(row));
+  expect(byKey(row.key)).toBeNull();
+  expect(fake.calls).toEqual([]);
+  end();
+});
+
+it("leaves a host terminal with unsent words alone", async () => {
+  const end = await followReadMarks();
+  const row = terminal();
+  sessions.active = null;
+  rememberStart(A, row.id!, "lead");
+  leftOnLine(row.key);
+  putAway(heldRowOf(row));
+  expect(byKey(row.key)).toBe(row);
+  end();
 });
 
 describe("what the window tells its core of a session it holds", () => {

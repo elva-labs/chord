@@ -78,6 +78,7 @@ import { keepMode } from "$lib/sessionModes";
 
 import {
   core,
+  type SessionHereRow,
   type ConductRequest,
   type ProjectInfo,
   type TakeUncommitted,
@@ -94,6 +95,9 @@ import {
   byKey,
   byToken,
   close,
+  closeHere,
+  lastActive,
+  rowStarter,
   stopAndClose,
   accountSettled,
   create,
@@ -154,6 +158,8 @@ import {
   effortRunsAt,
   effortScale,
   handleOf,
+  runIdOf,
+  waitsOn,
   linkOf,
   modeNow,
   notesFrom,
@@ -342,14 +348,17 @@ export async function typeLine(
     never the user's own to come back to, and a row for every piece of
     work an orchestrator finished would bury the ones that are. The caller
     is done with it, so it is not offered back to resume either. */
-export function stopStarted(key: string): void {
+export function stopStarted(key: string, byCaller = false): void {
   const session = byKey(key);
   if (session === null) return;
   const { project, id } = session;
   const owner = startedFor(key);
   // What the caller's reports said of it keeps its name.
   keepName(session);
-  stopAndClose(key);
+  if (byCaller && owner !== null && id !== null && hostOf(project) !== null) {
+    closeHere(key);
+    stopThere(project, id, owner, session.token);
+  } else stopAndClose(key);
   // Stopped for good, it does not go on from its notes.
   forgetNotes([{ project, token: session.token }]);
   if (id === null) return;
@@ -403,14 +412,122 @@ function putAway(key: string) {
   const unknown = kept && modeUnknown(session);
   const mode = !kept ? null : unknown ? session.modeGiven : (modeNow(session) ?? session.modeNamed);
   if (id !== null && (mode !== null || unknown)) keepMode(id, mode, mode !== null);
-  close(key);
+  const remote = hostOf(project) !== null && id !== null && owner !== null && sharedStarter(owner) !== "";
+  if (remote) closeHere(key);
+  else close(key);
   if (id === null) return;
   disown(project, id, false);
   if (owner === null) return;
   const entry = remembered(owner, id);
   if (entry === null) return;
   entry.left = "done";
+  if (remote) entry.heldToken = session.token;
   remember(owner, entry);
+  if (remote) void retryPutAways(hostOf(project), id);
+}
+
+/** A stop removes the start from the caller's list. Keep the delivery
+    separately until the host confirms the child has gone. Older versions
+    ignore this key and the optional fields on a put-away start. */
+const STOP_THERE = "chord.stoppedElsewhere";
+type RemoteStop = { project: string; id: string; starter: string; token?: string };
+let stoppedThere: RemoteStop[] = [];
+const delivering = new Set<string>();
+
+function saveStops() {
+  try {
+    localStorage.setItem(STOP_THERE, JSON.stringify(stoppedThere));
+  } catch {
+    // The window can still deliver while it stays open.
+  }
+}
+
+function loadStops() {
+  stoppedThere = [];
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(STOP_THERE) ?? "[]");
+    if (Array.isArray(stored)) stoppedThere = stored.filter(item =>
+      isRecord(item) && typeof item.project === "string" && hostOf(item.project) !== null &&
+      typeof item.id === "string" && typeof item.starter === "string" &&
+      (item.token === undefined || typeof item.token === "string"));
+  } catch {
+    // No readable stops.
+  }
+}
+
+function stopThere(project: string, id: string, starter: string, token?: string) {
+  stoppedThere.push({ project, id, starter, token });
+  saveStops();
+  void retryPutAways(hostOf(project), id);
+}
+
+/** Only an explicit stop or a completed start authorizes cleanup. A
+    missing row alone can also mean the user closed a follower. */
+export async function retryPutAways(host: string | null = null, only?: string) {
+  const pending: (RemoteStop & { entry?: Started })[] = [...stoppedThere];
+  const listings = new Map<string, Promise<{ rows: SessionHereRow[] }>>();
+  for (const [starter, list] of Object.entries(conductor.started))
+    for (const entry of list)
+      if (entry.left === "done" && entry.hostClosed !== true && hostOf(entry.project) !== null)
+        pending.push({ starter, project: entry.project, id: entry.id, token: entry.heldToken, entry });
+
+  for (const item of pending) {
+    const { starter, project, id, entry } = item;
+    const machine = hostOf(project);
+    if (!machine || (host && machine !== host) || (only && id !== only) || delivering.has(id)) continue;
+    const owner = sharedStarter(tokenOf(starter));
+    if (!owner) continue;
+    const kept = sessions.tokens[id];
+    if (sessions.quarantined.includes(id) || (kept && kept.project !== project)) continue;
+    if (item.token && kept && item.token !== kept.token) continue;
+    const pendingStill = () => entry
+      ? remembered(starter, id) === entry && entry.left === "done" && !entry.hostClosed
+      : stoppedThere.includes(item);
+    if (!pendingStill()) continue;
+    delivering.add(id);
+    try {
+      let token = item.token ?? kept?.token;
+      if (!token) {
+        const listing = listings.get(machine) ?? core().sessionsHeld(machine);
+        listings.set(machine, listing);
+        const { rows } = await listing;
+        const children = rows.filter(row => row.project === project && row.conversation === id &&
+          row.starter === owner && !row.detached);
+        if (children.length !== 1) continue;
+        token = children[0].token;
+      }
+      if (sessions.all.some(row => row.token === token || row.id === id) || (entry && calledFor(id))) continue;
+      if (!pendingStill() || !await core().sessionsHeldPutAway(project, token, id, owner)) continue;
+      if (!pendingStill()) continue;
+      if (entry) {
+        entry.hostClosed = true;
+        saveStarted();
+      } else {
+        stoppedThere = stoppedThere.filter(stop => stop !== item);
+        saveStops();
+      }
+    } catch {
+      // The record survives a lost connection or an older host.
+    } finally {
+      delivering.delete(id);
+    }
+  }
+}
+
+/** The host window owns the selection, unsent words and live handle.
+    A delayed request cannot close a different run or a later turn. */
+export function putAwayHere(request: SessionHereRow & { host?: string }) {
+  if (request.host !== undefined || hostOf(request.project) !== null || !request.starter) return;
+  const row = byToken(request.token);
+  if (!row || row.project !== request.project || !row.id || row.id !== request.conversation) return;
+  if (rowStarter(row) !== request.starter || row.detached || runIdOf(row) !== request.run) return;
+  if (lastActive(row) !== request.lastTurn || row.status === "starting" || reopeningRow(row.key)) return;
+  if (row.working || row.needs !== null || waitsOn(row) !== null || openToUser(row) || calledFor(row.id)) return;
+  if (isLive(row) && (request.run === null || restWay(row).way !== "done")) return;
+  if (startedBy(row.token).some(kid => atWork(kid) || untold(kid))) return;
+  keepName(row);
+  stopAndClose(row.key);
+  disown(row.project, row.id, false);
 }
 
 /** Whether something of a row is the user's still: it is unread or on
@@ -770,6 +887,10 @@ export interface Started {
       know it reads the record without it, or a value it does not know as
       none. */
   left?: "closed" | "ended" | "done";
+  /** The child token while its machine may still hold the run, and
+      whether that machine confirmed the row is gone. */
+  heldToken?: string;
+  hostClosed?: boolean;
   /** It was started in its caller's own project without the user being
       asked, so it takes no command but /compact from its caller. A version
       that does not know it reads the record without it. */
@@ -902,6 +1023,7 @@ export interface MadeTree {
     nothing remembered rather than a broken pane. */
 export function loadStarted() {
   loadStartedList();
+  loadStops();
   loadRuns();
   loadTrees();
   loadLater();
@@ -2435,6 +2557,8 @@ function cameBack(caller: string, id: string) {
   const entry = remembered(caller, id);
   if (entry?.left === undefined) return;
   delete entry.left;
+  delete entry.hostClosed;
+  delete entry.heldToken;
   saveStarted();
 }
 
@@ -2481,6 +2605,7 @@ function keepUnheard(key: string) {
  * function it returns stops the watching.
  */
 export function watchStops(): () => void {
+  const retry = setInterval(() => void retryPutAways(), PUT_AWAY_AFTER);
   const stop = $effect.root(() => {
     $effect(observeAll);
     $effect(watchTeamNews);
@@ -2491,6 +2616,7 @@ export function watchStops(): () => void {
   });
   return () => {
     stop();
+    clearInterval(retry);
     for (const wake of wakes.values()) clearTimeout(wake.timer);
     wakes.clear();
     restingSince.clear();
@@ -4626,18 +4752,25 @@ function stopSession(request: Placed): Answered {
   if (id === null) return refused("Stopping needs a session to stop.");
   const session = byId(id);
   if (session === null) {
-    // One the caller started that is not running has nothing to stop; the
-    // stop still says the caller is done with it, so it is not offered back.
+    // A row gone from this window may still run on its own machine.
     const entry = remembered(callerOf(request), id);
     if (entry === null) return refused(`Chord has no session ${id}.`);
+    const remote = hostOf(entry.project) !== null;
+    if (remote) stopThere(entry.project, id, callerOf(request), entry.heldToken ?? sessions.tokens[id]?.token);
     forget(callerOf(request), entry.project, id);
     forgetNotes([{ project: entry.project, token: sessions.tokens[entry.id]?.token ?? "" }]);
+    if (remote) return said(`Session ${idText(id)} is off your list. Its machine will close it when it is idle and read.`);
     return said(
       `Session ${idText(id)} was not running: ${goneWhy(entry)}. It is off your list now, and not offered to resume.`,
     );
   }
   if (!mine(request, session)) return notMine(id);
-  stopStarted(session.key);
+  if (hostOf(session.project) !== null && (openToUser(session) || session.working || session.needs !== null ||
+      waitsOn(session) !== null || session.status === "starting"))
+    return refused("The session is still in use.");
+  stopStarted(session.key, true);
+  if (hostOf(session.project) !== null)
+    return said(`Session ${idText(id)} is off your list. Its machine will close it when it is idle and read.`);
   return said(`Stopped session ${id}. It is off your list now, and not offered to resume.`);
 }
 
@@ -6234,6 +6367,7 @@ function number(
 
 /** Test seam. */
 export function resetConductor() {
+  stoppedThere = [];
   resetTeamNews();
   conductor.asking = null;
   for (const key of Object.keys(conductor.startedBy))

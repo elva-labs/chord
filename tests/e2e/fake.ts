@@ -4395,6 +4395,11 @@ export async function installFakeCore(
           if (!rows) throw new Error("no such method: sessions_held");
           return { rows: structuredClone(rows.filter((one) => hostFromProject(one.project) === host)) };
         },
+        sessionsHeldPutAway: async () => false,
+        onSessionsHeldPutAway: async (handler: (row: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__sessionsHeldPutAway = handler;
+          return () => {};
+        },
         sessionsHeldResume: async (project: string, token: string) => {
           remoteCalls().push(`sessions_held_resume ${token}`);
           const row = heldRows()?.find((one) => one.project === project && one.token === token);

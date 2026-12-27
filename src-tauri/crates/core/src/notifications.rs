@@ -616,6 +616,16 @@ impl Host {
         let _ = self.wake_pending();
     }
 
+    pub(crate) fn on_screen(&self, token: &str) -> bool {
+        let now = self.now();
+        self.quiet
+            .lock()
+            .unwrap()
+            .open
+            .iter()
+            .any(|((id, _), until)| id == token && *until > now)
+    }
+
     pub(crate) fn report_open(&self, token: &str, client: String, open: bool) -> Result<()> {
         let key = (token.to_string(), client);
         let mut quiet = self.quiet.lock().unwrap();

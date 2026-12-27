@@ -57,6 +57,7 @@ import {
   runStanding,
   refuse,
   resetConductor,
+  retryPutAways,
   revoke,
   roundQuestion,
   NAME_MOST,
@@ -233,10 +234,14 @@ let accountsHere: string[] | "unknown" | null = null;
 /** How many times a machine was asked for its accounts. */
 let accountsAsked = 0;
 let remoteHarnesses: () => Promise<import("$lib/core").HarnessDescriptor[]>;
+const listHeld = vi.fn(async (_host: string): Promise<{ rows: Partial<import("$lib/core").SessionHereRow>[] }> => ({ rows: [] }));
+const retire = vi.fn(async (_project: string, _token: string, _id: string, _starter: string) => false);
 let setupAsked = false;
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
+    sessionsHeldPutAway: retire,
+    sessionsHeld: listHeld,
     harnesses: () => remoteHarnesses(),
     setupChecks: () => { setupAsked = true; return new Promise(() => {}); },
     async accountsHere(_agent: string, _project: string, given: Record<string, unknown>) {
@@ -278,6 +283,7 @@ vi.mock("$lib/core", () => ({
       if (id === writeFails) throw "the process has gone";
       written.push([id, data]);
     },
+    async ptyDetach() {},
     async kill(id: string) {
       killed.push(id);
     },
@@ -516,6 +522,7 @@ beforeEach(() => {
   past = {};
   calls = 0;
   localStorage.removeItem("chord.started");
+  localStorage.removeItem("chord.stoppedElsewhere");
   localStorage.removeItem("chord.runs");
   localStorage.removeItem("chord.tokens");
   localStorage.removeItem("chord.carried");
@@ -8110,6 +8117,71 @@ describe("a session the user closed or the app lost", () => {
     expect(last().content).toContain("None of the sessions you started is running.");
   });
 
+  it("asks the host to put away a restored follower and retries after a restart", async () => {
+    const project = "chord://lab" + A;
+    conductor.started["caller-1"] = [{ project, id: "sid-1", agent: "claude-code", worktree: null, name: null }];
+    sessions.tokens["sid-1"] = { project, token: "kid" };
+    const row = reopened(project, "sid-1", "claude-code", null, null, null);
+    row.following = true;
+    cameBackOver(row.key);
+    flushSync();
+    retire.mockClear();
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(forProject(project)).toEqual([]);
+    expect(retire).toHaveBeenCalledWith(project, "kid", "sid-1", "caller-1");
+    retire.mockClear();
+    restarted();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(retire).toHaveBeenCalled();
+  });
+
+  it("reconciles only old put-aways and delivers a stop even after its list entry is gone", async () => {
+    const project = "chord://lab" + A;
+    const owner = callerKey("caller-1");
+    const rows = (["done", "closed", "ended", undefined] as const).map((left, i) => {
+      const id = "child-" + i;
+      sessions.tokens[id] = { project, token: "kid-" + i };
+      return { project, id, agent: "claude-code", worktree: null, name: null, left };
+    });
+    conductor.started[owner] = rows;
+    retire.mockClear();
+    retire.mockRejectedValueOnce(new Error("offline"));
+    await retryPutAways();
+    expect(retire.mock.calls).toEqual([[project, "kid-0", "child-0", owner]]);
+    await handle(call("stop", { session: "child-0" }, as));
+    expect(last().content).toContain("off your list");
+    expect(retire).toHaveBeenCalledTimes(2);
+    restarted();
+    retire.mockResolvedValueOnce(true);
+    await retryPutAways("chord://lab");
+    expect(retire).toHaveBeenCalledTimes(3);
+    await retryPutAways();
+    expect(retire).toHaveBeenCalledTimes(3);
+  });
+
+  it("recovers a missing child token only from a unique matching host row", async () => {
+    const project = "chord://lab" + A;
+    const entry = { project, id: "child", agent: "claude-code", worktree: null, name: null };
+    localStorage.setItem("chord.started", JSON.stringify({ lead: [{ ...entry, left: "done" }] }));
+    loadStarted();
+    retire.mockClear();
+    const row = { project, conversation: "child", starter: "lead", token: "kid" };
+    for (const rows of [[row, row], [{ ...row, detached: true }], [{ ...row, starter: "other" }]]) {
+      listHeld.mockResolvedValueOnce({ rows });
+      await retryPutAways();
+    }
+    expect(retire).not.toHaveBeenCalled();
+    listHeld.mockResolvedValueOnce({ rows: [row] });
+    retire.mockResolvedValueOnce(true);
+    await retryPutAways();
+    expect(retire.mock.calls).toEqual([[project, "kid", "child", "lead"]]);
+    restarted();
+    listHeld.mockClear();
+    await retryPutAways();
+    expect(listHeld).not.toHaveBeenCalled();
+  });
+
   // One whose work was over at the quit rests on toward being put away as
   // it did before. A line from its starter is work, so that one stays.
   it("puts away a row whose work was over at the quit after the usual rest, and not one its starter sent a line", async () => {
@@ -9157,6 +9229,30 @@ describe("a session whose work is over", () => {
     flushSync();
     await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
     expect(byKey(row.key)).not.toBeNull();
+  });
+
+  it("resumes a remote child on a line and stops retrying its old put-away", async () => {
+    const project = "chord://lab" + A;
+    workspace.open.push(repo(project));
+    const row = await told("chord://lab#pty-1", "sid-1", { project });
+    row.following = true;
+    retire.mockClear();
+    row.unread = true;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(retire).not.toHaveBeenCalled();
+    row.unread = false;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(byKey(row.key)).toBeNull();
+    expect(retire).toHaveBeenCalledWith(project, row.token, "sid-1", callerKey(ME));
+    const back = await resumed(call("send", { session: "sid-1", text: "Check the docs" }), "chord://lab#pty-2");
+    expect(back.project).toBe(project);
+    expect(back.resumedFrom).toBe("sid-1");
+    expect(back.prompt).toContain("Check the docs");
+    close(back.key);
+    await retryPutAways();
+    expect(retire).toHaveBeenCalledTimes(1);
   });
 
   it("is brought back by a line its starter sends it", async () => {

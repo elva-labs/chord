@@ -4278,6 +4278,30 @@ async fn sessions_held_resume(
     .await
 }
 
+#[tauri::command]
+async fn sessions_held_put_away(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    conversation: String,
+    starter: String,
+) -> Result<Value, String> {
+    let mut params = json!({ "token": token, "conversation": conversation, "starter": starter });
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_put_away",
+        move |path| {
+            params["project"] = Value::String(path);
+            params
+        },
+        move |core, path| core.sessions_held_put_away(path, &token, &conversation, &starter),
+    )
+    .await
+}
+
 /// Marks the session `token` of `project` read as of its turn at `turn`
 /// on the machine that holds it, this one or another.
 #[tauri::command]
@@ -6008,6 +6032,7 @@ pub fn run() {
             session_move_back,
             session_take_back,
             session_start_here_anyway,
+            sessions_held_put_away,
             sessions_held_read,
             sessions_held_unread,
             sessions_held_seen,

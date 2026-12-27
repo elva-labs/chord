@@ -964,6 +964,13 @@ struct OpenParams {
     open: bool,
 }
 #[derive(Deserialize)]
+struct PutAwayParams {
+    project: String,
+    token: String,
+    conversation: String,
+    starter: String,
+}
+#[derive(Deserialize)]
 struct ReadParams {
     token: String,
     /// When the last turn the reader saw was, in milliseconds.
@@ -1844,6 +1851,10 @@ fn run(
         "phone_presentations" => crate::presentations::list(core, parse(params)?),
         "phone_presented_file" => core.presentations.read(core, parse(params)?),
         "phone_start" => core.phone_start(parse(params)?),
+        "sessions_held_put_away" => {
+            let p: PutAwayParams = parse(params)?;
+            value(core.sessions_held_put_away(&p.project, &p.token, &p.conversation, &p.starter)?)
+        }
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;
             value(core.sessions_held_resume(&p.token)?)
@@ -4808,6 +4819,52 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(text.contains("marker-42"), "{text}");
+    }
+
+    #[test]
+    fn sessions_held_put_away_names_only_a_matching_idle_child() {
+        let home = crate::scratch::Scratch::new("put-away");
+        let heard = Arc::new(Recorder::default());
+        let core = Core::in_home(heard.clone(), home.path().to_path_buf());
+        let request =
+            json!({"project":"/work","token":"child","conversation":"c","starter":"parent"});
+        let ask = || dispatch(&core, "sessions_held_put_away", request.clone(), no_output).unwrap();
+        let row = json!({
+            "project": "/work", "token": "child", "conversation": "c", "starter": "parent",
+            "harness": "claude", "run": "int-1", "running": false, "unread": false, "terminal": false
+        });
+        core.sessions_held_here(vec![serde_json::from_value(row.clone()).unwrap()]);
+        core.sessions_held_open("child", true, false).unwrap();
+        assert_eq!(ask(), false);
+        core.sessions_held_open("child", false, false).unwrap();
+        for change in [
+            json!({"starter":"other"}),
+            json!({"token":"other"}),
+            json!({"conversation":"other"}),
+            json!({"project":"/elsewhere"}),
+            json!({"running":true}),
+            json!({"waits":"permission"}),
+            json!({"unread":true}),
+            json!({"detached":true}),
+            json!({}),
+        ] {
+            let mut item = row.clone();
+            item.as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            core.sessions_held_here(vec![serde_json::from_value(item).unwrap()]);
+            ask();
+        }
+        let events = heard.events.lock().unwrap();
+        let requests: Vec<_> = events
+            .iter()
+            .filter(|(event, _)| event == crate::sessions_held::PUT_AWAY)
+            .collect();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].1["run"], "int-1");
+        drop(events);
+        core.sessions_held_here(vec![]);
+        assert_eq!(ask(), true);
     }
 
     #[test]
