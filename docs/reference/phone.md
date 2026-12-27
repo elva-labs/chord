@@ -1912,7 +1912,8 @@ the fields shown. Paths are opaque strings returned by this computer.
   remote and a usable address. Combine the other computers' lists in
   project order, excluding remotes already here. Jobs are Job records.
 * `{op:"target", path, name}` returns `{state:"free"}` or
-  `{state:"project", project}` with an existing phone_projects value.
+  `{state:"project", project}` with the path matching an existing project’s
+  `value` in `phone_projects`.
 * `{op:"check", path, address}` takes owner/repo or a Git address.
   It returns `{state:"readable", url}` or
   `{state:"unknownKey", url, host, port, fingerprint, published}`.

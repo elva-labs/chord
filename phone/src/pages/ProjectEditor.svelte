@@ -8,7 +8,7 @@
   import { covered } from "../route.svelte";
   import { following, machineName } from "../sessions.svelte";
   import { phone, words, type FollowedMachine } from "../phone";
-  import { projectCall, ProjectError, repository, suggestions, type Suggestion, type Choices, type Creation, type Check, type Target, type Repository } from "../projects.svelte";
+  import { problem, projectCall, ProjectError, repository, suggestions, type Suggestion, type Choices, type Creation, type Check, type Target, type Repository } from "../projects.svelte";
 
   let { form, edit = $bindable(), machines, reason, computer }: {
     form: NewSession; edit: Creation; machines: FollowedMachine[]; reason: string | null; computer: string;
@@ -125,11 +125,18 @@
 
   async function make() {
     if (reason || busy) return;
-    if (existing) return form.use(existing, following.list?.sessions ?? []);
+    if (existing) {
+      const rows = following.list?.sessions ?? [];
+      form.use(existing, rows);
+      if (!form.selected) await form.load(phone(), rows, reason);
+      return;
+    }
     makeError = "";
     try {
       const job = await creation.make(phone(), form.machine, saveStart, check?.url, place?.label);
-      if (job) form.resume(form.machine, job);
+      if (job?.state === "failed") {
+        form.error = job.kind ? problem(job.kind) : "This project could not be made.";
+      } else if (job) form.resume(form.machine, job);
     } catch (e) {
       makeError = words(e);
     }

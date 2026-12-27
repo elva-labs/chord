@@ -13,6 +13,7 @@
   const job = $derived(row.job);
   const computer = $derived(machineName(host));
   const away = $derived(!!unavailable(host) || !host.phoneMakeProjects);
+  const folderMade = $derived(job.percent === 100 || job.kind === "startFailed");
   const failed = $derived(job.state === "failed" || job.state === "cancelled");
   let menu = $state(false);
   let busy = $state(false);
@@ -74,17 +75,17 @@
   {:else if failed}
     <div class="fail">
       <p>
-        <b>{job.state === "cancelled" ? "The clone was cancelled." : job.kind === "startFailed" ? "The session could not start." : "The clone stopped."}</b>
+        <b>{job.state === "cancelled" ? "The clone was cancelled." : folderMade ? "The session could not start." : job.url ? "The clone stopped." : "The folder could not be made."}</b>
         {#if job.kind === "unreachable" && job.url}
           {computer} lost its connection to {repository(job.url)?.remote.split("/")[0] ?? "the server"}.
         {:else if job.kind && job.kind !== "startFailed"}
           {problem(job.kind)}
         {/if}
       </p>
-      <p>{#if job.kind !== "startFailed"}Nothing is left in {row.label ?? job.path}.{/if} {job.text ? "Your message is kept." : ""}</p>
+      <p>{#if job.url && !folderMade && job.kind !== "invalidPlace"}Nothing is left in {row.label ?? job.path}.{/if} {job.text ? "Your message is kept." : ""}</p>
       <div>
         <button class="btn" disabled={busy || away} onclick={() => finish("remove")}>Remove</button>
-        {#if job.url && job.kind !== "startFailed"}
+        {#if job.url && !folderMade}
           <button class="btn" disabled={busy || away} onclick={() => finish("retry")}>Try again</button>
         {/if}
       </div>

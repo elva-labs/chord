@@ -21,7 +21,7 @@ export interface Job {
 }
 
 export interface Choices { places: Place[]; repositories: Repository[]; jobs: Job[] }
-export type Target = { state: "free" } | { state: "project"; project: Project };
+export type Target = { state: "free" } | { state: "project"; project: string };
 export type Check = { state: "readable"; url: string } | {
   state: "unknownKey"; url: string; host: string; port: number; fingerprint: string; published: boolean | null;
 };
@@ -57,6 +57,7 @@ export function problem(kind: string) {
     case "trustRequired": return "Trust this folder before starting.";
     case "unknownJob": return "This computer no longer has this project request.";
     case "conflict": return "This request has already been used. Check the session list.";
+    case "cloneFailed": return "Check access to the repository on the computer and try again.";
     case "interrupted": return "Chord stopped before the clone was done.";
     case "startFailed": return "The session could not start.";
     default: return "The request failed. Try again.";
@@ -73,12 +74,20 @@ export async function projectCall<T>(phone: Phone, machine: string, params: Reco
 
 export function repository(address: string): Repository | undefined {
   address = address.trim();
+  if (/^[.-]|[?#%\s]/.test(address)) return;
   const short = /^[\w.-]+\/[\w.-]+$/.test(address);
-  if (!short && !/^(?:(?:https?|ssh|git):\/\/[^/\s]+\/|[\w.-]+@[\w.-]+:)[^\s]+$/i.test(address)) return;
-  if (/^(?:\.{1,2}|-.*)\//.test(address) || /^ssh:\/\/[^/]*:[^/]*@/i.test(address)) return;
-  if (/^https?:\/\/[^/]*@|[?#]/i.test(address)) return;
-  const remote = (short ? "github.com/" + address : address.replace(/^\w+:\/\//, "").replace(/^[^/]*@/, "").replace(/:([^0-9])/, "/$1"))
-    .replace(/\/$/, "").replace(/\.git$/, "");
+  const url = /^(https|ssh):\/\/([^/]+)\/(.+)$/.exec(address);
+  const scp = /^(?:[\w.-]+@)?([\w.-]{2,}|\[[\da-f:]+\]):(?![:/]{2})(.+)$/i.exec(address);
+  let remote: string;
+  if (short) remote = "github.com/" + address;
+  else if (url) {
+    const [, protocol, authority, path] = url;
+    if (authority.includes("@") && (protocol === "https" || !/^[\w.-]+@[^@]+$/.test(authority))) return;
+    remote = authority.replace(/^[^@]+@/, "") + "/" + path;
+  } else if (scp && scp[1].toLowerCase() !== "file") {
+    remote = scp[1] + "/" + scp[2].replace(/^\//, "");
+  } else return;
+  remote = remote.replace(/\/$/, "").replace(/\.git$/, "");
   return { name: remote.split("/").at(-1)!, remote, address };
 }
 

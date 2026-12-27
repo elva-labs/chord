@@ -134,9 +134,8 @@ export class NewSession {
     this.agent = last?.harness ?? this.agents[0]?.value ?? "";
   }
 
-  use(project: Project, rows: ListedSession[]) {
-    if (!this.available.some(p => p.value === project.value)) this.projects.push(project);
-    this.pick(project.value, rows);
+  use(project: string, rows: ListedSession[]) {
+    this.pick(project, rows);
     this.creation.active = false;
     this.creation.editing = undefined;
     this.error = "";
@@ -190,7 +189,8 @@ export class NewSession {
       this.pickMachine("");
       await save().catch(() => {});
       if (!token) return { queued: true as const };
-      return { machine, token, first: { id, text } };
+      // A project job has a private start id. Its first message comes from history.
+      return { machine, token, first: job ? undefined : { id, text } };
     } catch (error) {
       if (!same && (refused(error) || error instanceof ProjectError)) this.#attempt = retry;
       this.error = words(error);

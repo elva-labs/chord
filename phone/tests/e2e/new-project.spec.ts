@@ -27,7 +27,7 @@ for (const look of ["modern", "terminal"]) for (const appearance of ["light", "d
     await page.setViewportSize({ width: 360, height: 520 });
     await installFakePhone(page, { sessions: list, appearance: style, noProjects: true, projectReplies: {
       target: [{ state: "free" }, { state: "free" }, { state: "error", kind: "taken" },
-        { state: "project", project: { name: "inbox-rules", value: "/dev/inbox-rules", agents: [] } }],
+        { state: "project", project: "/dev/inbox-rules" }],
     } });
     await page.goto("/");
     const by = (id: string) => page.getByTestId(id);
@@ -218,4 +218,35 @@ test("remove saves the failed clone message in New session", async ({ page }) =>
   await expect(page.getByTestId("project-job")).toHaveCount(0);
   await page.getByTestId("new-session-button").click();
   await expect(page.getByTestId("new-message")).toHaveValue(clone.text!);
+});
+
+test("an existing target selects its path and agent without making another folder", async ({ page }) => {
+  await installFakePhone(page, { sessions: list, projectReplies: { target: [{ state: "project", project: "/empty" }] } });
+  await page.goto("/");
+  await page.getByTestId("new-session-button").click();
+  await page.getByTestId("pick-Project").click();
+  await page.getByRole("option", { name: /New project/ }).click();
+  await page.getByTestId("project-name").fill("empty");
+  await page.getByRole("button", { name: "Use empty" }).click();
+  await expect(page.getByTestId("pick-Project")).toContainText("empty");
+  await expect(page.getByTestId("pick-Agent")).toContainText("Codex");
+  expect((await heard(page)).calls.some(c => c.params.op === "make")).toBe(false);
+});
+
+test("the completed demo clone opens the first message from session history once", async ({ page }) => {
+  await installFakePhone(page);
+  await page.goto("/");
+  await page.getByTestId("try-demo").click();
+  await page.getByTestId("new-session-button").click();
+  await page.getByTestId("pick-Project").click();
+  await page.getByRole("option", { name: /Clone a repository/ }).click();
+  await page.getByTestId("repo-address").fill("forge.example:team/tides.git");
+  await page.getByTestId("check-repository").click();
+  await page.getByTestId("make-project").click();
+  await expect(page.getByTestId("pick-Project")).toContainText("tides");
+  await page.getByTestId("new-message").fill("List the ports");
+  await expect(page.getByTestId("start-session")).toHaveText("Start on Sample computer", { timeout: 24000 });
+  await page.getByTestId("start-session").click();
+  await page.getByTestId("trust-project-accept").click();
+  await expect(page.getByTestId("conversation-card").getByText("List the ports", { exact: true })).toHaveCount(1);
 });

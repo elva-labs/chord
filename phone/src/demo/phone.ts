@@ -55,7 +55,7 @@ export function demoPhone(): Phone & { dispose(): void } {
     if (op === "check") return { state: "readable", url: address };
     if (op === "target") {
       if (/[/\\]/.test(name) || name === "." || name === "..") return { state: "error", kind: "invalidName" };
-      return projects.has(name) ? { state: "project", project: { name, value: name, agents } } : { state: "free" };
+      return projects.has(name) ? { state: "project", project: name } : { state: "free" };
     }
     let job = jobs.get(id);
     if (!job && (op === "clone" || op === "make")) {
