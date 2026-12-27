@@ -1,10 +1,10 @@
 # Direct connections on a local network
 
-This is a design for issue #1167. Nothing in it is built. It describes how a
-phone and a Mac on the same local network move one session's traffic from the
-relay to a connection between themselves, and how it returns to the relay.
-"Today" means what Chord does with the send limit of issue #1166 in place.
-That limit is written and not yet merged. The rest says what is to be built.
+This is a design for issue #1167, which holds the parts it is built in. Nothing
+in it is built. It describes how a phone and a Mac on the same local network
+move one session's traffic from the relay to a connection between themselves,
+and how it returns to the relay. "Today" means what Chord does with the send
+limit of issue #1166 in place. The rest says what is to be built.
 
 Words used here:
 
@@ -416,57 +416,6 @@ The pace, the pause behind large uploads and the unit limit do not apply to
 the link. Packing, the 100 ms batches and the frame, record and session limits
 do, since any frame may have to go over the relay.
 
-## What has been tried
-
-A trial ran the session code in virtual time over a relay that lost, repeated
-and reordered frames, and a link that died about every three seconds. It
-joined without a confirmed cut and had no send limit. Each case is 1,000 runs.
-
-- Without a replay on return 427 passed with no relay loss. With it, all did.
-- At 2% loss, 18 lost the end of the output without a sign when the checks did
-  not start over, and 20 ended when requests used one path only.
-- A link that died silently paused output for 2 to 3 seconds.
-
-The cut, the send limit across paths, renewal during a replay and everything on
-real networks and phones are untried. The times and sizes in this document are
-starting values.
-
-## Building it
-
-Each part is one pull request. The app offers `directPath` only from part 11,
-so nothing changes for anyone before that, except by parts 4 and 5, which are
-improvements by themselves.
-
-**Can start now**
-
-| Part | What | Tests |
-|---|---|---|
-| 1. Records | Ask and offer in the shared wire format, with a release of it and its description. | Fixed examples both ways. Cut, long and unknown input is refused. An older reader skips it. |
-| 2. Addresses | Choosing and checking the address on each end, from given interfaces and routes. The Mac's route lookup. | Tables: cable and Wi-Fi, VPN, several matches, own, broadcast and public addresses, wide prefixes. |
-| 3. Link | Listener, dial, TLS, proof, ready, messages, bounds. Not connected to a session. | Wrong key; wrong, spent and late secret; two dials at once; ready lost; slow, silent and many strangers; wrong source; largest frame; cut and blocked writes; listener gone on expiry. |
-
-**Must wait for the send limit of #1166 to be merged**
-
-| Part | What | Tests |
-|---|---|---|
-| 4. Removal and authority | Emptying all queues at a forced end. Time of the last good read, on a clock that counts sleep. | Queued output and a removal: nothing more is submitted. Failed and withheld reads do not extend the time. |
-| 5. Life | Only newly delivered frames count. Probe timed from its own frame. | Duplicates and held frames after the host detached; unrelated traffic; a probe stuck in the queue. |
-| 6. One queue and two paths | Queue, window, cut, replay, stall rule, and submission kept apart from relay units. No sockets. Needs 5. | Seeded runs in virtual time: a frame waiting behind a broker check at a switch; a failure before the first receipt; blocked in one direction; a request overtaken by a check; a lost last frame; the limit expiring during a replay. |
-| 7. Relay renewal | One replay for a session that has had a link, in the schedulers of both ends. Needs 6. | Either end renews during a replay; the first relay copy is lost with the old connection; reservations are released; another session is undisturbed. |
-| 8. Normal end | Flush, confirm, close. Expiry before handling. Needs 6. | A line in the last batch; both closes arrive; the wait runs out; input after 24 hours. |
-| 9. Joining the parts | Attempts, ready, both runners, background, relay loss, leaving. Offered only in tests. Needs 1 to 8. | With the fake relay: late offers and dials, a network change during an attempt, removal between proof and ready, either relay lost. |
-| 10. Two processes | A test with two real processes and the fake relay. Needs 9. | The link cut during an image each way; one process stopped without notice; relay bytes, time to the first image and longest pause counted. |
-| 11. Android | Permission, network binding, front and background, and offering `directPath`. Reference docs. Needs 10 and the owner's yes. | Granted, refused, allowed later, taken back; returning with waiting events; and the owner's list below. |
-
-In every run of parts 6 to 11 numbered lines arrive once and in order, or the
-run ends in a reported interruption followed by a checked catch-up.
-
-What the owner tries with part 11, on their Android phone and Mac: open a large
-image with and without the link; walk out of Wi-Fi range while an agent is
-writing, and back; close and open the Mac's lid; refuse the permission and
-allow it later; use a guest network and a VPN; lock the phone for ten minutes;
-remove the phone from the account while it shows an open session.
-
 ## Later
 
 | Left out | Taken up when |
@@ -484,13 +433,6 @@ remove the phone from the account while it shows an open session.
 
 Addresses have a type, choosing them is separate from the session, and frames
 are routed by session id, so none of these changes how frames are numbered.
-
-## For the owner
-
-| Question | Recommendation |
-|---|---|
-| May Android's own question appear the first time the phone could connect directly, with nothing from Chord before it? A mockup comes before part 11. | Yes |
-| Is a pause of 2 to 3 seconds acceptable when a link dies without notice, and of up to 1 second when joining? | Yes to begin with; decide again after trying part 11 |
 
 ## Sources
 
