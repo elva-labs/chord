@@ -112,6 +112,7 @@ mod harness_conformance;
 #[cfg(test)]
 mod harness_literals;
 mod held_moves;
+mod history_chain;
 pub mod history_part;
 mod history_picture;
 pub mod home;

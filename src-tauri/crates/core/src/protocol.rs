@@ -1609,8 +1609,28 @@ fn run(
                         && can(&params, chord_link::protocol::PHONE_PRESENTATIONS)
                 })
                 .map(str::to_owned);
-            let p: IntegratedHistoryParams = parse(history_params(core, params)?)?;
+            let linked = params["heldToken"].is_string() && can(&params, "historyContinuations");
+            let mut p: IntegratedHistoryParams = parse(history_params(core, params)?)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
+            if let Some(part) = p.part.take_if(|_| linked) {
+                let presentations =
+                    token.and_then(|token| crate::presentations::history(core, &token).ok());
+                return crate::history_chain::read(
+                    core,
+                    &p.session,
+                    part,
+                    presentations,
+                    |session| {
+                        core.integrated_history_apart(
+                            &p.agent,
+                            &p.project,
+                            p.cwd.as_deref(),
+                            session,
+                            config_dir.as_deref(),
+                        )
+                    },
+                );
+            }
             let read = if p.images_apart || p.part.is_some() {
                 Core::integrated_history_apart
             } else {
@@ -1646,8 +1666,26 @@ fn run(
             if params.get("picture").is_some() {
                 return core.pictures.read(core, parse(params)?);
             }
+            let held = params["heldToken"].is_string();
             let p: HistoryImagesParams = parse(history_params(core, params)?)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
+            if held && p.refs.iter().any(|r| r.starts_with("chord:")) {
+                return value(crate::history_chain::images(
+                    core,
+                    &p.session,
+                    &p.refs,
+                    |id, refs| {
+                        core.history_images(
+                            &p.agent,
+                            &p.project,
+                            p.cwd.as_deref(),
+                            id,
+                            config_dir.as_deref(),
+                            refs,
+                        )
+                    },
+                )?);
+            }
             value(core.history_images(
                 &p.agent,
                 &p.project,
@@ -2936,6 +2974,107 @@ mod tests {
         )
         .unwrap();
         assert_eq!(images, json!([]));
+    }
+
+    #[test]
+    fn phone_history_pages_across_notes_in_both_directions_on_the_held_account() {
+        crate::scratch::isolate();
+        let home = Scratch::new("phone-history-chain");
+        let project = std::path::Path::new("/projects/demo");
+        let work = home.join("work");
+        let folder = crate::claude_records::directory_for(&work, project);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut bytes = Vec::new();
+        image::DynamicImage::new_rgb8(2, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        for id in ["first", "middle", "last", "replaced"] {
+            let mut content = vec![json!({"type":"text","text":"same words"})];
+            if id == "first" {
+                content.push(json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}));
+            }
+            let entry = json!({"type":"user","uuid":"u-1","parentUuid":null,"timestamp":"2026-03-04T10:00:00Z","message":{"role":"user","content":content}});
+            std::fs::write(folder.join(format!("{id}.jsonl")), format!("{entry}\n")).unwrap();
+        }
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        core.settings_set(
+            &json!({"accounts":{"list":{"Work":{"directories":{"claude-code":work}}}}}),
+        )
+        .unwrap();
+        core.session_store_hand_over(
+            serde_json::from_value(json!({"continuations":{
+                "last":{"from":"middle","back":"replaced","took":"replaced"},
+                "middle":{"from":"gone"}, "gone":{"from":"first"}, "first":{"from":"middle"}
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+        let hold = |id: &str| {
+            let row = json!({
+                "token":"t", "project":project, "harness":"claude-code",
+                "conversation":id, "harnessAccount":"Work"
+            });
+            core.sessions_held_here(vec![serde_json::from_value(row).unwrap()])
+        };
+        let ask = |part: Value| {
+            dispatch(
+                &core,
+                "integrated_history",
+                json!({
+                    "heldToken":"t","can":["historyContinuations"],"part":part
+                }),
+                no_output,
+            )
+            .unwrap()
+        };
+        hold("middle");
+        let kept = ask(json!({}));
+        hold("last");
+        let tail = ask(json!({}));
+        assert_eq!(tail["part"]["before"], true);
+        assert_eq!(tail["items"][0]["wentOn"], true);
+        let middle = ask(json!({"before":tail["part"]["ids"][0]}));
+        assert_eq!(middle["part"]["ids"], kept["part"]["ids"]);
+        assert_ne!(middle["part"]["keys"], tail["part"]["keys"]);
+        let first = ask(json!({"before":middle["part"]["ids"][0]}));
+        assert_eq!(first["part"]["before"], false);
+        assert!(first["items"][0].get("wentOn").is_none());
+        let next = ask(json!({"after":first["part"]["cursor"]}));
+        assert_eq!(next["part"]["ids"], middle["part"]["ids"]);
+        assert_eq!(next["part"]["after"], true);
+        let fresh = ask(json!({"after":kept["part"]["cursor"]}));
+        assert_eq!(fresh["part"]["ids"], tail["part"]["ids"]);
+        assert_eq!(fresh["part"]["missing"], false);
+        assert_eq!(fresh["part"]["after"], false);
+        let image = &first["items"][0]["event"]["images"][0];
+        let found = dispatch(
+            &core,
+            "history_images",
+            json!({"heldToken":"t","refs":["chord:unknown:x", image["ref"]]}),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(found[0], Value::Null);
+        assert_eq!(found[1]["data"], data);
+        let params = json!({
+            "token":"t","scope":first["items"][0]["scope"],
+            "picture":image["picture"]["id"],"full":true,"offset":0
+        });
+        let picture = dispatch(&core, "history_images", params, no_output).unwrap();
+        assert_eq!(picture["data"], data);
+        let legacy = dispatch(
+            &core,
+            "integrated_history",
+            json!({"heldToken":"t","part":{}}),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(legacy["part"]["before"], false);
+        assert!(legacy["items"][0].get("scope").is_none());
     }
 
     #[test]
