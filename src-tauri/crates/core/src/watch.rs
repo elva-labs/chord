@@ -46,9 +46,8 @@ fn tree_watcher(
     backend.open(move |event| drop(sender.send(event)))
 }
 
-// Changing the paths of an FSEvents stream stops and recreates it from
-// "now", losing pending changes on unrelated paths. The recursive tree and
-// each additional location keep their streams until that watch ends.
+// Each location owns its FSEvents stream so changing one subscription
+// leaves the other streams and their readiness markers alone.
 #[cfg(target_os = "macos")]
 struct TreeWatcher {
     backend: Backend,
