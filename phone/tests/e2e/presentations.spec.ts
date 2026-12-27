@@ -871,6 +871,85 @@ for (const caption of [null, "Harbour"]) test(`the viewer identifies each file d
   await expect(viewer.getByText("3 of 3")).toBeVisible();
 });
 
+test("a stalled check keeps the complete saved image", async ({ page }) => {
+  await page.clock.install();
+  await open(page);
+  const card = page.getByTestId("presentation-card");
+  await expect(card.locator("img")).toHaveCount(2);
+  const presented = { "two/0": copy(drawing(false).replace('height="500"', 'height="640"')) };
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented });
+  await card.click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const height = () => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalHeight);
+  await expect.poll(height).toBe(640);
+  await viewer.getByTestId("media-close").click();
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented, holdFull: true });
+  await card.click();
+  await expect.poll(async () => (await heard(page)).calls.some(c => c.params.knownDigest)).toBe(true);
+  await expect.poll(height).toBe(640);
+  await page.clock.fastForward(16000);
+  await expect(viewer.getByText("Couldn’t check the saved copy.")).toBeVisible();
+  await expect(viewer.locator("img")).toBeVisible();
+  expect(await height()).toBe(640);
+});
+
+for (const theme of ["light", "dark"]) test(`preview status stays over the image in ${theme}`, async ({ page }) => {
+  await open(page, "modern", theme);
+  const card = page.getByTestId("presentation-card");
+  await expect(card.locator("img")).toHaveCount(2);
+  const presented = { "two/0": copy(drawing(true)) };
+  await setConversation(page, "ferry", { snapshot: null, history: null, presented, holdFull: true });
+  await card.click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const image = viewer.locator("img");
+  const status = viewer.getByRole("status").filter({ hasText: "Loading…" });
+  await expect(status).toBeVisible();
+  await expect(image).toBeVisible();
+  await expect.poll(async () => (await heard(page)).calls.some(c =>
+    c.method === "phone_presented_file" && !c.params.preview)).toBe(true);
+  await image.evaluate((img: HTMLImageElement) => img.decode());
+  const before = (await image.boundingBox())!;
+  const label = (await status.boundingBox())!;
+  expect(label.y).toBeGreaterThanOrEqual(before.y);
+  expect(label.y + label.height).toBeLessThan(before.y + before.height);
+  if (process.env.CHORD_PREVIEW_SHOTS) {
+    await page.screenshot({ scale: "css", path: process.env.CHORD_PREVIEW_SHOTS + "/" + theme + ".png" });
+  }
+  const preview = await image.getAttribute("src");
+  await page.evaluate(() => {
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = async function () {
+      if (!this.isConnected) {
+        document.body.dataset.decoding = "yes";
+        await new Promise(resolve => window.addEventListener("release-decode", resolve, { once: true }));
+      }
+      return decode.call(this);
+    };
+    window.dispatchEvent(new Event("release-full"));
+  });
+  await expect(page.locator("body")).toHaveAttribute("data-decoding", "yes");
+  await expect(status).toBeVisible();
+  expect(await image.getAttribute("src")).toBe(preview);
+  await page.evaluate(() => window.dispatchEvent(new Event("release-decode")));
+  await expect(status).toHaveCount(0);
+  await expect(image).toHaveAttribute("src", "data:image/svg+xml;base64," + presented["two/0"].data);
+  expect(await image.boundingBox()).toEqual(before);
+});
+
+test("going offline with only a preview shows the asleep notice", async ({ page }) => {
+  await open(page);
+  const card = page.getByTestId("presentation-card");
+  await expect(card.locator("img")).toHaveCount(2);
+  await setConversation(page, "ferry", { snapshot: null, history: null, holdFull: true });
+  await card.click();
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer.locator("img")).toBeVisible();
+  await expect(viewer.getByText("Loading…")).toBeVisible();
+  await setSessions(page, list(false));
+  await expect(viewer.getByText("Studio is asleep")).toBeVisible();
+  await expect(viewer.locator("img")).toHaveCount(0);
+});
+
 test("the viewer shows stills during stalled reads, allows navigation and retries", async ({page}) => {
   await page.clock.install();
   await open(page);
@@ -891,12 +970,13 @@ test("the viewer shows stills during stalled reads, allows navigation and retrie
   await setConversation(page, "ferry", { snapshot: null, history: null, presented });
   await viewer.getByRole("button", { name: "Try again" }).click();
   await expect.poll(height).toBe(640);
+  expect((await full()).at(-1)?.params.smallParts).toBe(true);
 });
 
 test("opening a row pauses pending previews and takes the next read", async ({page}) => {
   await open(page);
   await expect(page.getByTestId("presentation-card").locator("img")).toHaveCount(2);
-  const pictures = rows.map((row,i) => ({...row,id:"large"+i,files:[{...rows[0].files[0],size:2_000_000}]}));
+  const pictures = rows.map((row,i) => ({...row,id:"large"+i,files:[{...rows[0].files[0],name:"large.png",size:2_000_000}]}));
   await setConversation(page,"ferry",{snapshot:null,history:null,media:pictures,holdPreview:true,
     presented:Object.fromEntries(pictures.map(row=>[row.id+"/0",copy(drawing(true))]))});
   await media(page);

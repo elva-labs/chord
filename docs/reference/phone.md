@@ -1338,13 +1338,18 @@ an update to show Media.
 
 The phone keeps up to 64 previews in memory per open conversation,
 totalling at most 6 MiB of base64 data. Opening a file pauses background
-previews until the viewer closes. The viewer shows an image preview while
-the full image loads. When neither a preview nor a saved copy is available,
-it asks the computer for a preview first. Some formats only open at full size.
+previews until the viewer closes. The viewer shows **Loading…** over the
+preview until the full image is ready to display. When neither a preview
+nor a saved copy is available, the viewer asks for a preview first,
+except for SVGs and images that fit in one part. Offline, a preview
+alone leaves the computer’s connection status visible.
 
 Online, the phone waits up to half a second for a saved copy before
-reading from the computer. When a part takes more than 15 seconds,
-the viewer offers **Try again**. Changing files stops the wait immediately.
+reading from the computer. A saved copy that arrives later can still
+finish the read when its digest matches. A stalled check leaves a saved
+copy on screen. Without a saved copy, a part taking more than 15 seconds
+brings up **Try again**. Retrying after a stall uses 24 KiB parts.
+Changing files stops the wait immediately.
 
 A card replaces a successful call to Chord’s `present` tool only when the
 caption and ordered file names match a presentation. For repeated matches, the
@@ -1532,7 +1537,7 @@ read at offset zero, even when the file is edited between parts.
 Parts hold up to 24 KiB before encoding. A computer advertising
 `phonePresentedLargeParts` accepts `large: true` on each request for a
 full file or resource. Each data reply then includes `large: true` and
-holds up to 384 KiB before encoding. Previews keep the smaller limit.
+holds up to 96 KiB before encoding. Previews keep the smaller limit.
 
 The computer sends up to 16 ordinary lines before taking the next
 waiting picture or presented file reply. A connection can have two
