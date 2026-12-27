@@ -13,4 +13,5 @@ manifest-src 'none'
 form-action 'none'
 base-uri PAGES
 webrtc 'block'
+require-trusted-types-for 'script'
 sandbox allow-scripts

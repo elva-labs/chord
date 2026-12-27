@@ -17,6 +17,7 @@ mod browser_page;
 mod chrome;
 mod earlier;
 mod ending;
+mod frame_guard;
 #[cfg(target_os = "macos")]
 mod frame_ipc;
 mod keep_awake;
@@ -5717,6 +5718,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(move |app| {
+            frame_guard::create_main(app)?;
             // The core's events reach the window and the hub the machines
             // attached to this desktop hear it from; the window conducts.
             // The hub hears each event first, so a call the window answers

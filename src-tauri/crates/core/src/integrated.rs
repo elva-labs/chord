@@ -5900,17 +5900,34 @@ pub fn send_written(
     written: Option<(u64, crate::late::Before)>,
 ) -> Result<(), String> {
     let request = request.filter(|_| sender.is_none());
-    deliver_as(
+    send_attributed(
         sessions,
         id,
         message,
         text,
         images,
         answering,
-        None,
         sender.and_then(MessageSender::trusted),
         request,
         written,
+    )
+}
+
+/// The core has checked the author and reserved it for history.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn send_attributed(
+    sessions: &Sessions,
+    id: &str,
+    message: &str,
+    text: &str,
+    images: &[Image],
+    answering: &[String],
+    sender: Option<MessageSender>,
+    request: Option<&str>,
+    written: Option<(u64, crate::late::Before)>,
+) -> Result<(), String> {
+    deliver_as(
+        sessions, id, message, text, images, answering, None, sender, request, written,
     )?;
     moved_on(sessions, id, message);
     Ok(())
@@ -6405,9 +6422,9 @@ fn deliver_as(
         }
         let text = joined.as_deref().unwrap_or(text);
         let told = Event::Message {
-            // What another client sends is not vouched for here, neither as
-            // the user's nor as anyone else's: the window that sent it knows.
-            sender: crate::caller::current().is_none().then_some(sender),
+            // An unverified remote author stays absent so the originating
+            // window can use its own record. A core author travels with it.
+            sender: (sender.is_some() || crate::caller::current().is_none()).then_some(sender),
             message: message.to_string(),
             state: if queued {
                 MessageState::Queued
@@ -9241,6 +9258,53 @@ pub(crate) mod tests {
         assert!(events
             .iter()
             .any(|e| e["message"] == M2 && e["sender"]["name"] == "Calendar"));
+        let snapshot = snapshot(&bench.sessions, "int-bench").unwrap();
+        assert!(snapshot.messages.iter().any(|event| matches!(event, Event::Message { sender: Some(Some(author)), .. } if author == &sender)));
+    }
+
+    #[test]
+    fn a_core_author_survives_remote_delivery_but_a_remote_claim_does_not() {
+        let bench = Bench::new(fake());
+        bench.live.take("ready c1");
+        let sender = MessageSender::Plugin {
+            name: "board".into(),
+        };
+        let by = By {
+            client: "desk".into(),
+            label: "Desk".into(),
+        };
+        crate::caller::acting(Some(by.clone()), || {
+            send_as(
+                &bench.sessions,
+                "int-bench",
+                M1,
+                "same words",
+                &[],
+                &[],
+                Some(sender.clone()),
+            )
+            .unwrap();
+            bench.live.take(&format!("start {M1}"));
+            send_attributed(
+                &bench.sessions,
+                "int-bench",
+                M2,
+                "same words",
+                &[],
+                &[],
+                Some(sender.clone()),
+                None,
+                None,
+            )
+            .unwrap();
+        });
+        let events = bench.events();
+        assert!(events
+            .iter()
+            .any(|e| e["message"] == M1 && e.get("sender").is_none()));
+        assert!(events.iter().any(|e| e["message"] == M2
+            && e["sender"]["name"] == "board"
+            && e["by"]["client"] == "desk"));
         let snapshot = snapshot(&bench.sessions, "int-bench").unwrap();
         assert!(snapshot.messages.iter().any(|event| matches!(event, Event::Message { sender: Some(Some(author)), .. } if author == &sender)));
     }

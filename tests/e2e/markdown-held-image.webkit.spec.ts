@@ -1,3 +1,4 @@
+import { boundedDiagrams } from "../fixtures/diagrams";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { columnsAtRest, FRAME_ROOT, installFakeCore, PROJECT, type GitFixture } from "./fake";
 
@@ -277,5 +278,18 @@ test("draws a diagram file that names the web as a picture, and fetches nothing"
   expect(svgs[3]).toContain("plain");
   await expect(page.getByTestId("diagram-frame")).toHaveCount(0);
   await settle(page);
+  expect(await fetched()).toEqual([]);
+});
+
+test("diagram text cannot change the viewer's limits, links or theme", async ({ page }) => {
+  const fetched = await watch(page);
+  await preview(page, boundedDiagrams);
+  const doc = page.getByTestId("media-document");
+  const svg = await picture(doc.getByTestId("document-diagram"));
+  await expect(doc.locator("pre[title]")).toHaveCount(2);
+  expect(svg).toContain("Read");
+  expect(svg).toContain("file");
+  expect(svg).not.toMatch(/invalid\.example|OutsideFont|#abcdef|<foreignObject|<script/i);
+  await expect(page.getByTestId("diagram-frame")).toHaveCount(0);
   expect(await fetched()).toEqual([]);
 });

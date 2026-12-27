@@ -1,6 +1,6 @@
 /** Only bundled scripts receive the nonce. Content arrives after load as data. */
 export function opaqueFrame(frame: HTMLIFrameElement, scripts: string[]) {
-  frame.sandbox.add("allow-scripts");
+  frame.setAttribute("sandbox", "allow-scripts");
   frame.referrerPolicy = "no-referrer";
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
   const policy = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'; connect-src 'none'`;

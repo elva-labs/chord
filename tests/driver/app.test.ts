@@ -1,3 +1,4 @@
+import { guardProbe } from "../frameGuard";
 import { appDocument } from "../../src/lib/mcpApp";
 import { execFileSync } from "node:child_process";
 import {
@@ -1014,7 +1015,7 @@ describe("the real app", () => {
     writeFileSync(join(repo, "out", "shots", "under.png"), picture);
     writeFileSync(
       join(repo, "out", "page.html"),
-      '<!doctype html><h1>Shots</h1><img id="beside" src="beside.png"><img id="under" src="shots/under.png"><img id="above" src="../shot.png">',
+      `<!doctype html>${guardProbe}<h1>Shots</h1><img id="beside" src="beside.png"><img id="under" src="shots/under.png"><img id="above" src="../shot.png">`,
     );
     const messages = [
       {
@@ -1056,6 +1057,16 @@ describe("the real app", () => {
     await driver.wait(async () => (await shown("beside")) === "loaded", 10_000, "beside.png never loaded");
     await driver.wait(async () => (await shown("under")) === "loaded", 10_000, "shots/under.png never loaded");
     await driver.wait(async () => (await shown("above")) === "why", 10_000, "../shot.png was not refused");
+    await driver.wait(
+      () => driver.executeScript<boolean>("return document.documentElement.dataset.loaded && document.documentElement.dataset.nested !== undefined"),
+      10_000,
+      "the nested page never reported its WebRTC constructor",
+    );
+    expect(await driver.executeScript("return document.documentElement.dataset.rtc")).toBe("true");
+    expect(await driver.executeScript("return document.documentElement.dataset.nested")).toBe("true");
+    const url = await driver.executeScript<string>("return document.documentElement.dataset.url");
+    if (process.platform === "win32") expect(url).toBe("blocked");
+    else expect(url).toMatch(/^(blocked|guarded)$/);
     await driver.switchTo().defaultContent();
     expect(await textOf(driver, "[data-testid='media-page-missed']")).toContain(
       "../shot.png is outside the page's folder",
