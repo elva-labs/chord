@@ -194,6 +194,7 @@ async function startFor(asked: PluginStartEvent): Promise<string | null> {
     null,
   );
   session.madeTree = startIn !== null;
+  if (!terminal) session.pluginPrompt = asked.message;
   // The agent's effort is its own harness's, so it goes only with its model
   // or where it names none.
   if (role !== null)
@@ -281,6 +282,7 @@ async function deliver(event: PluginSendEvent): Promise<PluginSentOutcome> {
     const now = byKey(row.key);
     if (now === null || now.status !== "dormant") return "refused";
     now.prompt = typed;
+    if (integrated) now.pluginPrompt = event.message;
     now.engaged = true;
     wake(now.key);
     goTo(now.key);
@@ -292,7 +294,7 @@ async function deliver(event: PluginSendEvent): Promise<PluginSentOutcome> {
   if (up === null || up.status !== "running") return "refused";
   if (integrated) {
     if (!takesMessage(up.key)) return "refused";
-    if (sendIntegrated(up.key, typed, [], from) === null) return "refused";
+    if (sendIntegrated(up.key, typed, [], from, [], undefined, event.message) === null) return "refused";
     up.turnEnd = null;
     goTo(up.key);
     return "delivered";
@@ -532,7 +534,7 @@ async function tell(event: PluginTellEvent, later: (outcome: PluginToldOutcome) 
   if (up === null || up.status !== "running") return "away";
   if (up.kind === "integrated") {
     if (!takesMessage(up.key)) return "away";
-    if (sendIntegrated(up.key, `${lead}${event.text}`, [], pluginMark(event.source, event.plugin)) === null)
+    if (sendIntegrated(up.key, `${lead}${event.text}`, [], pluginMark(event.source, event.plugin), [], undefined, event.message) === null)
       return "refused";
     up.turnEnd = null;
     return "delivered";

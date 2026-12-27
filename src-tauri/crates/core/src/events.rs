@@ -9,9 +9,26 @@ use std::sync::Arc;
 
 pub use chord_link::protocol::Output;
 
+/// The connection that made a gesture and the time its reply expires.
+/// A named desktop can reclaim a missed reply after reconnecting.
+#[derive(Clone)]
+pub struct PluginOrigin {
+    pub connection: crate::hub::ClientId,
+    pub client: String,
+    pub until: std::time::Instant,
+}
+
 /// Named events with a JSON payload, the shape the window listens to.
 pub trait Sink: Send + Sync + 'static {
     fn emit(&self, event: &str, payload: serde_json::Value);
+
+    /// A reply to a gesture goes back over its own connection. A window
+    /// listening directly to the core takes only its own replies.
+    fn plugin_reply(&self, origin: Option<&PluginOrigin>, event: &str, payload: serde_json::Value) {
+        if origin.is_none() {
+            self.emit(event, payload);
+        }
+    }
 
     /// The window takes the full event. A hub can also serve a phone's view.
     fn held(
@@ -35,6 +52,11 @@ pub struct Both {
 }
 
 impl Sink for Both {
+    fn plugin_reply(&self, origin: Option<&PluginOrigin>, event: &str, payload: serde_json::Value) {
+        self.first.plugin_reply(origin, event, payload.clone());
+        self.second.plugin_reply(origin, event, payload);
+    }
+
     fn held(&self, changes: &crate::sessions_held::Changes, phone: &crate::sessions_held::Changes) {
         self.first.held(changes, phone);
         self.second.held(changes, phone);
