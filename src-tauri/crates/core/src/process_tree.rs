@@ -562,8 +562,10 @@ mod tests {
     fn what_a_program_leaves_behind_is_ended_with_it() {
         let dir = Scratch::new("tree-left");
         let file = dir.join("pid");
-        // It holds the output open, so the run ends only once it is gone.
-        let deadline = Instant::now() + Duration::from_secs(60);
+        // It holds the output open for ten minutes, so the run ends in time
+        // only once it is gone. A busy Windows machine can take more than a
+        // minute to start PowerShell.
+        let deadline = Instant::now() + Duration::from_secs(240);
         let ran = run(command(&file, "exit 0;"), vec![], deadline, 100, None).unwrap();
         assert!(ran.success);
         assert_eq!(ran.output, b"said");
