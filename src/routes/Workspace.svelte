@@ -1272,7 +1272,7 @@
   });
 </script>
 
-<svelte:window on:keydown|capture={onSequenceKey} on:keydown={onKeydown} />
+<svelte:window onkeydowncapture={onSequenceKey} onkeydown={onKeydown} />
 
 <div
   class="frame"
