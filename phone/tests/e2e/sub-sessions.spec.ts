@@ -17,6 +17,24 @@ function fixture(asking = false): SessionsList {
     session("export", "Make the export easier to find", { project: "/journal", projectName: "Pocket journal", lastTurn: NOW - 3 * 3_600_000, live: false }),
   ] };
 }
+for (const look of ["modern", "terminal"] as const) for (const scheme of ["dark", "light"] as const) {
+  test(`an idle open child folds under Done in ${look} ${scheme}`, async ({ page }) => {
+    await page.clock.install({ time: NOW });
+    const list = fixture();
+    Object.assign(list.sessions[1], { running: false, lastTurn: NOW - 12 * 86_400_000 });
+    await installFakePhone(page, { sessions: list, appearance: { look: { look, appearance: scheme, palette: "indigo" }, themes: [] } });
+    await page.goto("/");
+    const fold = page.locator('[data-testid="session-branch"][data-token="parent"]').getByTestId("sub-sessions-fold").first();
+    await expect(fold).toHaveText("7 done");
+    await fold.click();
+    const child = page.locator('[data-testid="session-row"][data-token="kid-0"]');
+    await expect(child).toBeHidden();
+    await page.getByTestId("done-fold").click();
+    await expect(child).toBeVisible();
+    if (process.env.CHORD_PHONE_SHOTS)
+      await page.screenshot({ scale: "css", path: process.env.CHORD_PHONE_SHOTS + "/idle-" + look + "-" + scheme + ".png" });
+  });
+}
 for (const scheme of ["dark", "light"] as const) {
   test("sub-session mockup cases in " + scheme, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
@@ -84,7 +102,7 @@ for (const scheme of ["dark", "light"] as const) {
     await expect(page.getByText("Started by Polish the checkout flow")).toBeVisible();
     await page.getByTestId("sessions-search").fill("");
     const nested = fixture();
-    nested.sessions.push(session("grandchild", "Check the smallest receipt breakpoint and its translated labels", { starter: "kid-0", projectName: "Willow shop" }));
+    nested.sessions.push(session("grandchild", "Check the smallest receipt breakpoint and its translated labels", { starter: "kid-0", projectName: "Willow shop", running: true }));
     await setSessions(page, nested);
     await fold.click();
     const inner = page.locator('[data-testid="session-branch"][data-token="kid-0"]').getByTestId("sub-sessions-fold");
@@ -129,7 +147,7 @@ test("cycles and unknown starters keep every row reachable", async ({ page }) =>
 
 test("rounded rails connect dots and end at each level's last child", async ({ page }) => {
   const list = fixture();
-  list.sessions.push(session("grandchild", "Nested review", { starter: "kid-0", projectName: "Willow shop" }));
+  list.sessions.push(session("grandchild", "Nested review", { starter: "kid-0", projectName: "Willow shop", running: true }));
   await installFakePhone(page, { sessions: list });
   await page.goto("/");
   const branch = (token: string) => page.locator('[data-testid="session-branch"][data-token="' + token + '"]');

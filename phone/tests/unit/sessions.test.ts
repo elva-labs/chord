@@ -304,6 +304,10 @@ it("looks for an unheard machine before showing it offline", () => {
 });
 
 describe("sub-session trees", () => {
+  it("counts an open child at rest as done", async () => {
+    const { startedWords } = await import("../../src/sessions.svelte");
+    expect(startedWords([session("kid", "Review", { live: true, running: false })])).toBe("1 done");
+  });
   it("folds descendants, retaining every cycle member and orphan", async () => {
     const { sessionForest, startedWords } = await import("../../src/sessions.svelte");
     const rows = [session("a", "Starter"), session("b", "Child", { starter: "a", running: true }), session("c", "Grandchild", { starter: "b" }), session("x", "Cycle", { starter: "y" }), session("y", "Cycle", { starter: "x" }), session("z", "Orphan", { starter: "missing" })];

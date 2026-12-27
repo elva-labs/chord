@@ -4,7 +4,7 @@
   import SessionRow from "./SessionRow.svelte";
   import Chevron from "$lib/components/Chevron.svelte";
   import type { ListedSession } from "../phone";
-  import { display, view, expanded, liveTree, needsYou, sessionKey, startedWords, type SessionTree } from "../sessions.svelte";
+  import { display, view, expanded, currentChild, needsYou, sessionKey, startedWords, type SessionTree } from "../sessions.svelte";
   let { node, now, pinned = false, dim = false, nested = false, machine, onOpen }: {
     node: SessionTree; now: number; pinned?: boolean;
     dim?: boolean; nested?: boolean; machine?: string; onOpen: (session: ListedSession) => void;
@@ -15,8 +15,8 @@
   const starter = $derived(node.starter);
   const searching = $derived(view.query.trim() !== "");
   const open = $derived(searching || Boolean(expanded[key]));
-  const current = $derived(searching ? node.children : node.children.filter(liveTree));
-  const done = $derived(searching ? [] : node.children.filter(child => !liveTree(child)));
+  const current = $derived(searching ? node.children : node.children.filter(currentChild));
+  const done = $derived(searching ? [] : node.children.filter(child => !currentChild(child)));
   const showDone = $derived(Boolean(expanded["done:" + key]));
   function requests(nodes: SessionTree[]): SessionTree[] {
     return nodes.flatMap(n => [...(needsYou(n.session) ? [n] : []), ...requests(n.children)]);
