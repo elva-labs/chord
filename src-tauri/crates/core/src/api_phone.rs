@@ -11,6 +11,8 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub(super) struct Starts {
+    #[cfg(all(test, unix))]
+    before_send: std::sync::OnceLock<fn(&Core)>,
     daemon: bool,
     removed: Mutex<std::collections::HashSet<String>>,
     peers: Mutex<Option<crate::relay_host::Peers>>,
@@ -454,6 +456,10 @@ impl Core {
                 return Err("The project folder changed.".into());
             }
             if needs_trust {
+                if !job.confirmed && job.made_with_settings(self) {
+                    release();
+                    return Err("Review folder trust on this computer first.".into());
+                }
                 access()?;
                 self.integrated_trust(&agent, &folder, config.as_deref(), Some(&folder))
                     .inspect_err(|_| release())?;
@@ -497,7 +503,16 @@ impl Core {
                 policy,
             )
             .inspect_err(|_| release())?;
-        if let Err(error) = self.integrated_send(&started.id, &id, &text, &[], &[]) {
+        #[cfg(all(test, unix))]
+        if let Some(hook) = self.phone_starts.before_send.get() {
+            hook(self);
+        }
+        let sent = if self.phone_allowed(&device) {
+            self.integrated_send(&started.id, &id, &text, &[], &[])
+        } else {
+            Err("Phone access ended".into())
+        };
+        if let Err(error) = sent {
             if self.integrated_stop(&started.id).is_ok() {
                 release();
             }

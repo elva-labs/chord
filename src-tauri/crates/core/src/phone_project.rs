@@ -157,6 +157,8 @@ pub(super) struct Job {
     worker: Option<String>,
     lease: Option<PathBuf>,
     folder: Option<Identity>,
+    #[serde(skip)]
+    pub(super) confirmed: bool,
     state: State,
     kind: Option<String>,
     agent: Option<String>,
@@ -188,10 +190,23 @@ impl Job {
         self.folder.is_some()
             && self.project().as_os_str() == project.as_os_str()
             && identity(project) == self.folder
-            && (self.url.is_some()
-                || project
-                    .read_dir()
-                    .is_ok_and(|mut entries| entries.next().is_none()))
+    }
+
+    fn unused(&self) -> bool {
+        self.state == State::Ready && self.agent.is_none()
+    }
+
+    pub(super) fn made_with_settings(&self, core: &Core) -> bool {
+        self.url.is_none()
+            && core.home().is_none_or(|home| {
+                !crate::chats::foreign_in(
+                    &core.registry.snapshot(),
+                    home,
+                    &self.project(),
+                    &crate::env::environment().vars,
+                )
+                .is_empty()
+            })
     }
 
     fn view(&self, core: &Core) -> Value {
@@ -213,8 +228,11 @@ impl Job {
     }
     fn installed(&mut self, core: &Core) {
         self.folder = identity(&self.project());
-        if self.folder.is_some() && core.record_open(&self.project()).is_ok() {
+        if self.folder.is_some() {
             self.state = State::Ready;
+            let path = self.project();
+            let _ = core.record_open(&path);
+            core.sink.emit("phone_project_opened", json!(path));
         } else {
             self.fail("invalidPlace");
         }
@@ -288,6 +306,10 @@ impl Book {
             }
             if now.saturating_sub(job.at) >= LIFETIME * 1000 {
                 continue;
+            }
+            if job.unused() && now.saturating_sub(job.at) > 86_400_000 {
+                job.state = State::Removed;
+                recovered = true;
             }
             if job.state == State::Started && job.text.is_some() {
                 job.digest = job.text.take().as_deref().map(digest);
@@ -486,22 +508,58 @@ impl Core {
         }
     }
 
+    pub(in crate::api) fn retire_phone_project(&self, project: &Path) {
+        let Some(home) = self.home() else { return };
+        if !session_store::store_path(home)
+            .with_file_name("phone-projects.json")
+            .exists()
+        {
+            return;
+        }
+        let Ok(mut book) = Book::open(self) else {
+            return;
+        };
+        let mut changed = false;
+        for job in &mut book.jobs {
+            if job.unused() && job.project() == project {
+                job.state = State::Removed;
+                changed = true;
+            }
+        }
+        if changed && book.save().is_ok() {
+            drop(book);
+            self.jobs_changed();
+        }
+    }
+
     fn opened_path(&self) -> Result<PathBuf, String> {
         Ok(
             session_store::store_path(self.home().ok_or("Missing home")?)
                 .with_file_name("phone-opened.json"),
         )
     }
-    fn opened(&self) -> Result<std::collections::BTreeMap<String, Identity>, String> {
+    fn opened(&self, repair: bool) -> Result<std::collections::BTreeMap<String, Identity>, String> {
         match fs::read(self.opened_path()?) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(opened) => Ok(opened),
+                Err(_) if repair => {
+                    let path = self.opened_path()?;
+                    let mut aside = path.with_extension("damaged");
+                    if aside.exists() {
+                        aside = path.with_extension(format!("{}.damaged", uuid::Uuid::new_v4()));
+                    }
+                    fs::rename(path, aside).map_err(|e| e.to_string())?;
+                    Ok(Default::default())
+                }
+                Err(e) => Err(e.to_string()),
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
             Err(e) => Err(e.to_string()),
         }
     }
     pub fn phone_opened_projects(&self) -> Result<Vec<String>, String> {
         Ok(self
-            .opened()?
+            .opened(false)?
             .into_iter()
             .filter_map(|(path, stamp)| (identity(Path::new(&path)) == Some(stamp)).then_some(path))
             .collect())
@@ -517,7 +575,7 @@ impl Core {
         let Ok(_lock) = session_store::lock_resolved(&file) else {
             return;
         };
-        if let Ok(mut opened) = self.opened() {
+        if let Ok(mut opened) = self.opened(false) {
             let before = opened.len();
             opened.retain(|p, _| !paths.contains(p));
             if before != opened.len() {
@@ -527,15 +585,13 @@ impl Core {
     }
     fn record_open(&self, path: &Path) -> Result<(), String> {
         let file = self.opened_path()?;
-        let lock = session_store::lock_resolved(&file)?;
-        let mut opened = self.opened()?;
+        let _lock = session_store::lock_resolved(&file)?;
+        let mut opened = self.opened(true)?;
         opened.insert(
             path.to_string_lossy().into_owned(),
             identity(path).ok_or("Missing project")?,
         );
         session_store::write_atomic_resolved(&file, &json!(opened).to_string())?;
-        drop(lock);
-        self.sink.emit("phone_project_opened", json!(path));
         Ok(())
     }
 
@@ -789,6 +845,13 @@ impl Core {
                         {
                             return Ok(error("agentUnavailable"));
                         }
+                        if !trust
+                            && job.matches_folder(&job.project())
+                            && job.made_with_settings(self)
+                        {
+                            return Ok(error("trustRequired"));
+                        }
+                        job.confirmed = trust;
                         job.agent = Some(agent);
                         job.text = Some(text);
                     }
@@ -885,6 +948,7 @@ impl Core {
             worker: None,
             lease: None,
             folder: None,
+            confirmed: false,
             state: State::Making,
             kind: None,
             agent: None,
@@ -1359,6 +1423,168 @@ mod job_tests {
             },
         )
     }
+    #[test]
+    fn damaged_open_list_is_kept_aside_without_failing_creation() {
+        let (_h, c, _) = made();
+        let file = c.opened_path().unwrap();
+        fs::write(&file, b"{").unwrap();
+        let job = call(
+            &c,
+            1,
+            json!({"op":"make","id":uuid::Uuid::new_v4().to_string(),"path":c.home(),"name":"next"}),
+        );
+        assert_eq!(job["state"], "ready");
+        assert_eq!(fs::read(file.with_extension("damaged")).unwrap(), b"{");
+        assert_eq!(
+            json!(c.phone_opened_projects().unwrap()),
+            json!([job["project"]])
+        );
+    }
+
+    #[test]
+    fn unused_ready_job_expires_after_one_day() {
+        let (_h, c, j) = made();
+        let mut b = Book::open(&c).unwrap();
+        b.jobs[0].at -= 86_400_001;
+        b.save().unwrap();
+        drop(b);
+        assert_eq!(list(&c)["projectJobs"], json!([]));
+        assert_eq!(
+            call(
+                &c,
+                1,
+                json!({"op":"start","id":j["id"],"agent":"agent","trust":false,"text":"go"})
+            )["kind"],
+            "unknownJob"
+        );
+        assert!(c
+            .phone_folders()
+            .unwrap()
+            .contains(&PathBuf::from(j["project"].as_str().unwrap())));
+    }
+
+    #[cfg(unix)]
+    fn with_agent() -> (Scratch, Arc<Core>, Value) {
+        let home = Scratch::new("phone-made");
+        let core = Arc::new(Core::with_store(
+            crate::hub::Hub::new(Default::default()),
+            Some(dunce::canonicalize(&home).unwrap()),
+            crate::api::tests::phone_test_registry(),
+            true,
+        ));
+        let job = call(
+            &core,
+            1,
+            json!({"op":"make","id":uuid::Uuid::new_v4().to_string(),"path":core.home(),"name":"made"}),
+        );
+        (home, core, job)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn access_lost_during_launch_stops_before_delivery() {
+        let (home, c, j) = with_agent();
+        c.phone_starts
+            .before_send
+            .set(Core::phone_host_closed)
+            .unwrap();
+        let reply = call(
+            &c,
+            1,
+            json!({"op":"start","id":j["id"],"agent":"reforking","trust":false,"text":"go"}),
+        );
+        assert!(home.join("made/launched").exists());
+        assert_eq!(reply["kind"], "refused");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !c.integrated_standings().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "revoked session still running"
+            );
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            Receipts::snapshot(c.home().unwrap(), crate::api::now_secs())
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_start_retires_the_unused_job() {
+        let (_home, c, j) = with_agent();
+        let answer = from_device(
+            Some(RelayDevice {
+                id: [2; 16].into(),
+                platform: Some(Platform::Android),
+            }),
+            || {
+                c.phone_start(Request {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    project: j["project"].as_str().unwrap().to_string(),
+                    agent: "reforking".into(),
+                    text: "message".into(),
+                })
+            },
+        )
+        .unwrap();
+        let row = c
+            .sessions_held()
+            .into_iter()
+            .find(|row| row.token == answer["token"])
+            .unwrap();
+        crate::integrated::stop_for_takeover(&c.integrated, row.run.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            call(
+                &c,
+                1,
+                json!({"op":"start","id":j["id"],"agent":"reforking","trust":false,"text":"go"})
+            )["kind"],
+            "unknownJob"
+        );
+        assert_eq!(list(&c)["projectJobs"], json!([]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn made_folder_allows_ordinary_files_and_asks_for_instructions() {
+        for (instructions, retry) in [(true, false), (false, false), (false, true)] {
+            let (home, c, j) = with_agent();
+            if retry {
+                let mut book = Book::open(&c).unwrap();
+                let job = &mut book.jobs[0];
+                job.agent = Some("reforking".into());
+                job.text = Some("first try".into());
+                job.fail("startFailed");
+                book.save().unwrap();
+            }
+            fs::write(home.join("made/.DS_Store"), "ordinary").unwrap();
+            let start = |trust: bool| {
+                call(
+                    &c,
+                    1,
+                    json!({"op":"start","id":j["id"],"agent":"reforking","trust":trust,"text":"go"}),
+                )
+            };
+            if instructions {
+                fs::write(home.join("made/GEMINI.md"), "instructions").unwrap();
+                assert_eq!(start(false)["kind"], "trustRequired");
+                assert!(!home.join("made/launched").exists());
+            }
+            let done = start(instructions);
+            assert_eq!(done["state"], "started", "{done}");
+            let row = c
+                .sessions_held()
+                .into_iter()
+                .find(|row| row.token == done["token"])
+                .unwrap();
+            crate::integrated::stop_for_takeover(&c.integrated, row.run.as_deref().unwrap())
+                .unwrap();
+        }
+    }
+
     #[test]
     fn opened_project_survives_restart() {
         let (home, _, job) = made();
