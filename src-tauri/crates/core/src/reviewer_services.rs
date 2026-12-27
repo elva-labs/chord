@@ -638,6 +638,14 @@ impl Services<'_> {
         })
     }
 
+    pub(crate) fn load(&self, pin: &Pin, cancel: &crate::short_lived::Cancel) -> Option<bool> {
+        if pin.account.is_some() || !valid_model(&pin.model) {
+            return None;
+        }
+        self.api(chosen(self.list, pin).ok()??)?
+            .load(&pin.model, cancel)
+    }
+
     pub(crate) fn still_local(&self, pin: &Pin, deadline: Instant, digest: Option<&str>) -> bool {
         chosen(self.list, pin)
             .ok()

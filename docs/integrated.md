@@ -1086,6 +1086,16 @@ between reviews, with a new conversation for each. The process ends after
 ten minutes without a review, when the reviewer, its configuration or its
 login changes, and when Chord quits.
 
+When an Auto turn starts, Chord asks a verified local Ollama server to
+load the selected local model without sending a question. Chord renews
+the load every 90 seconds during the turn and for ten minutes after the
+last turn ends. A failed load is retried after 15 seconds. Loading can
+continue after a review times out and does not count as a review.
+
+Each load and review asks Ollama to keep the model for three minutes.
+Leaving Auto, changing reviewers or quitting stops renewals. Chord lets
+the timer expire so another application can keep using the model.
+
 The conversation's record keeps the outcome, the reviewer, its reason, the
 time and the tokens, not the command or your message.
 

@@ -16,7 +16,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, Weak,
     },
     time::{Duration, Instant},
 };
@@ -71,6 +71,11 @@ pub(crate) trait Reviewers: Send + Sync {
     /// Gets ready for a review soon to come, unless `cancel` is set. It may
     /// take its time.
     fn prepare(&self, _pin: &Pin, _cancel: &Cancel) {}
+    /// None for a route without a local lease. A failed load is retried
+    /// independently of reviews and their failure accounting.
+    fn load(&self, _pin: &Pin, _cancel: &Cancel) -> Option<bool> {
+        None
+    }
     /// What a review for `pin` would run as now: its service or its harness,
     /// login and settings. A verdict holds only while this stays the same.
     fn standing(&self, pin: &Pin) -> Result<String, AskUser>;
@@ -118,8 +123,37 @@ struct Work {
     ended: Condvar,
 }
 
+/// Owned by one Auto turn. The desk records its end and drops it on
+/// leaving Auto, closing the session or starting another turn.
+type Turn = Mutex<Option<Instant>>;
+const GRACE: Duration = Duration::from_secs(600);
+const RENEW: Duration = Duration::from_secs(90);
+const RETRY: Duration = Duration::from_secs(15);
+
+struct Load {
+    choice: u64,
+    turns: Vec<Weak<Turn>>,
+    next: Instant,
+}
+
+impl Load {
+    fn needed(&mut self, now: Instant, choice: u64) -> bool {
+        self.turns.retain(|turn| {
+            turn.upgrade().is_some_and(|end| {
+                open(&end).is_none_or(|at| now.saturating_duration_since(at) < GRACE)
+            })
+        });
+        choice == self.choice && !self.turns.is_empty()
+    }
+
+    fn renewed(&mut self, now: Instant, ok: bool) {
+        self.next = now + if ok { RENEW } else { RETRY };
+    }
+}
+
 #[derive(Default)]
 struct Threads {
+    loads: HashMap<Pin, Load>,
     closed: bool,
     ids: u64,
     /// What ends each thread that runs, with the choice it reviews under.
@@ -269,6 +303,8 @@ impl Host {
         {
             let mut threads = open(&self.work.state);
             threads.closed = true;
+            threads.loads.clear();
+            self.work.ended.notify_all();
             // Stop the page scans already running. A remote core may
             // still serve Settings after stopping its last session.
             std::mem::take(&mut *open(&self.discovery)).store(true, Ordering::SeqCst);
@@ -300,7 +336,9 @@ impl Host {
     /// no file, so whoever hears of new settings may call it.
     pub(crate) fn moved(&self) {
         let now = self.reviewers.choice();
-        for (cancel, under) in open(&self.work.state).running.values() {
+        let threads = open(&self.work.state);
+        self.work.ended.notify_all();
+        for (cancel, under) in threads.running.values() {
             if under.is_some_and(|under| under != now) {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -344,7 +382,7 @@ impl Host {
         self.spawn("reviewer-settings", Cancel::default(), move || {
             host.refresh();
             if has_recommendations() && host.reviewers.automatic().is_some() {
-                host.prepare(Context::default());
+                host.prepare(Context::default(), None);
             }
         });
     }
@@ -450,8 +488,72 @@ impl Host {
         open(&self.outages).observe(context, pin, announce)
     }
 
+    /// One worker per pin. A new turn wakes a waiting worker immediately.
+    /// A turn arriving during a load requests a refresh once it finishes.
+    fn load(&self, pin: Pin, turn: Weak<Turn>, cancel: &Cancel) {
+        let mut threads = open(&self.work.state);
+        if cancel.load(Ordering::SeqCst) || threads.closed {
+            return;
+        }
+        let now = Instant::now();
+        let choice = self.reviewers.choice();
+        if let Some(load) = threads.loads.get_mut(&pin) {
+            if load.choice != choice {
+                load.turns.clear();
+                load.choice = choice;
+            }
+            if !load.turns.iter().any(|old| old.ptr_eq(&turn)) {
+                load.turns.push(turn);
+                load.next = now;
+                self.work.ended.notify_all();
+            }
+            return;
+        }
+        threads.loads.insert(
+            pin.clone(),
+            Load {
+                choice,
+                turns: vec![turn],
+                next: now,
+            },
+        );
+        loop {
+            let now = Instant::now();
+            let load = threads.loads.get_mut(&pin).expect("registered load");
+            if !load.needed(now, self.reviewers.choice()) {
+                break;
+            }
+            let wait = load.next.saturating_duration_since(now);
+            if wait.is_zero() {
+                let joined = load.turns.len();
+                drop(threads);
+                let result = self.reviewers.load(&pin, cancel);
+                threads = open(&self.work.state);
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Some(ok) = result else { break };
+                let load = threads.loads.get_mut(&pin).unwrap();
+                if load.turns.len() == joined {
+                    load.renewed(Instant::now(), ok);
+                }
+            } else {
+                threads = self
+                    .work
+                    .ended
+                    .wait_timeout(threads, wait)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+        }
+        threads.loads.remove(&pin);
+    }
+
     /// Gets the selected reviewer ready, without the caller waiting.
-    fn prepare(self: &Arc<Self>, context: Context) {
+    fn prepare(self: &Arc<Self>, context: Context, turn: Option<Weak<Turn>>) {
         let (host, cancel) = (Arc::clone(self), Cancel::default());
         self.spawn("review-prepare", cancel.clone(), move || {
             if cancel.load(Ordering::SeqCst) {
@@ -471,7 +573,13 @@ impl Host {
                 host.reviewers.selected()
             };
             if let Some(pin) = selected.filter(|_| !cancel.load(Ordering::SeqCst)) {
-                host.reviewers.prepare(&pin, &cancel);
+                if crate::reviewer::services::Services::has(&pin.route) {
+                    if let Some(turn) = turn {
+                        host.load(pin, turn, &cancel);
+                    }
+                } else {
+                    host.reviewers.prepare(&pin, &cancel);
+                }
             }
         });
     }
@@ -765,6 +873,7 @@ pub(crate) struct Desk {
     pub(crate) context: Context,
     pub(crate) reassessing: Option<Pin>,
     host: Option<Arc<Host>>,
+    local: Option<Arc<Turn>>,
     /// Wakes the session's driver at a time.
     wake: Option<Sender<Instant>>,
     done: Sender<Done>,
@@ -788,6 +897,7 @@ impl Default for Desk {
             context: Context::default(),
             reassessing: None,
             host: None,
+            local: None,
             wake: None,
             done,
             answers,
@@ -841,9 +951,22 @@ impl Desk {
             .is_some_and(|host| host.reviewers.choice() == running.choice)
     }
 
+    pub(crate) fn auto_turn(&mut self, running: bool) {
+        self.local = running.then(Arc::default);
+        if !running {
+            if let Some(host) = &self.host {
+                let _state = open(&host.work.state);
+                host.work.ended.notify_all();
+            }
+        }
+    }
+
     pub(crate) fn prepare(&self) {
         if let Some(host) = &self.host {
-            host.prepare(self.context.clone());
+            host.prepare(
+                self.context.clone(),
+                self.local.as_ref().map(Arc::downgrade),
+            );
         }
     }
 
@@ -863,6 +986,9 @@ impl Desk {
     }
 
     pub(crate) fn turn_over(&mut self) {
+        if let Some(turn) = &self.local {
+            open(turn).get_or_insert_with(Instant::now);
+        }
         self.cache.clear();
         self.used = 0;
         self.turns += 1;
@@ -1030,6 +1156,7 @@ pub(crate) mod tests {
 
     #[derive(Default)]
     struct State {
+        loads: usize,
         asked: Vec<Value>,
         answers: HashMap<usize, Result<Response, AskUser>>,
         cancelled: std::collections::HashSet<usize>,
@@ -1098,6 +1225,13 @@ pub(crate) mod tests {
             self.choice.load(Ordering::SeqCst)
         }
 
+        fn load(&self, _: &Pin, _: &Cancel) -> Option<bool> {
+            let mut state = open(&self.state);
+            state.loads += 1;
+            self.moved.notify_all();
+            Some(state.loads != 2)
+        }
+
         fn standing(&self, _: &Pin) -> Result<String, AskUser> {
             if self.moves.load(Ordering::SeqCst) {
                 self.choice.fetch_add(2, Ordering::SeqCst);
@@ -1154,6 +1288,79 @@ pub(crate) mod tests {
 
     fn done(desk: &Desk) -> Done {
         desk.answers.recv_timeout(Duration::from_secs(30)).unwrap()
+    }
+
+    #[test]
+    fn a_failed_renewal_retries_and_the_last_turn_sets_the_grace_period() {
+        let fake = Fake::pinned();
+        let pin = fake.selected().unwrap();
+        let first = Arc::new(Turn::default());
+        let second = Arc::new(Turn::default());
+        let now = Instant::now();
+        let mut load = Load {
+            choice: 0,
+            turns: vec![Arc::downgrade(&first), Arc::downgrade(&second)],
+            next: now,
+        };
+        *open(&first) = Some(now);
+        let mut at = now + GRACE;
+        for delay in [RENEW, RETRY, RENEW] {
+            assert!(load.needed(at, 0));
+            let success = fake.load(&pin, &Cancel::default()).unwrap();
+            load.renewed(at, success);
+            assert_eq!(load.next, at + delay);
+            at = load.next;
+        }
+        *open(&second) = Some(at);
+        assert!(load.needed(at + GRACE - Duration::from_secs(1), 0));
+        assert!(!load.needed(at + GRACE, 0));
+        assert_eq!(open(&fake.state).loads, 3);
+    }
+
+    #[test]
+    fn idle_sessions_do_not_load_and_a_new_turn_wakes_the_lease() {
+        let fake = Fake::pinned();
+        open(&fake.pin).as_mut().unwrap().route = "service:local".into();
+        let host = Host::new(fake.clone());
+        let (mut session, _wake) = desk(&host);
+        let idle = || {
+            let (_state, waited) = host
+                .work
+                .ended
+                .wait_timeout_while(open(&host.work.state), LONG, |threads| {
+                    !threads.running.is_empty()
+                })
+                .unwrap();
+            assert!(!waited.timed_out());
+        };
+        session.prepare();
+        idle();
+        assert_eq!(open(&fake.state).loads, 0);
+        session.auto_turn(true);
+        session.prepare();
+        fake.until(|state| (state.loads >= 1).then_some(()));
+        session.turn_over();
+        assert!(open(session.local.as_ref().unwrap()).is_some());
+        session.auto_turn(true);
+        session.prepare();
+        fake.until(|state| (state.loads >= 2).then_some(()));
+        session.auto_turn(false);
+        idle();
+        assert!(open(&host.work.state).loads.is_empty());
+        session.auto_turn(true);
+        session.prepare();
+        fake.until(|state| (state.loads >= 3).then_some(()));
+        fake.choice.fetch_add(1, Ordering::SeqCst);
+        host.moved();
+        idle();
+        assert!(open(&host.work.state).loads.is_empty());
+        session.auto_turn(true);
+        session.prepare();
+        fake.until(|state| (state.loads >= 4).then_some(()));
+        host.end_all();
+        idle();
+        assert!(open(&host.work.state).loads.is_empty());
+        assert!(open(&host.failed).is_empty());
     }
 
     #[test]

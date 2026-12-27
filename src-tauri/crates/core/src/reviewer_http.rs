@@ -28,6 +28,7 @@ const ANSWER_MOST: u64 = 1024 * 1024;
 /// The context Ollama is to give a review, in tokens: more than the longest
 /// question and answer can take.
 const CONTEXT: u32 = 8192;
+const KEEP_ALIVE: &str = "3m";
 /// The most read of a list of models.
 const LIST_MOST: u64 = 8 * 1024 * 1024;
 /// The most models taken from a list.
@@ -184,6 +185,51 @@ impl Api<'_> {
             })
     }
 
+    /// None means the server or its catalogue is temporarily unavailable.
+    fn local_model(
+        &self,
+        model: &str,
+        deadline: Instant,
+        cancel: Option<crate::short_lived::Cancel>,
+    ) -> Option<bool> {
+        if !self.serves_here() {
+            return None;
+        }
+        let list = self.models(deadline, cancel).ok()?;
+        list.all
+            .iter()
+            .any(|id| id == model)
+            .then(|| list.local.iter().any(|id| id == model))
+    }
+
+    /// An empty chat loads the same context as a review without generating
+    /// tokens. Only a verified local model may be loaded speculatively.
+    pub(super) fn load(&self, model: &str, cancel: &crate::short_lived::Cancel) -> Option<bool> {
+        if !self.ollama || !is_loopback(&address(self.endpoint).ok()?) {
+            return None;
+        }
+        let deadline = Instant::now() + Duration::from_secs(120);
+        match self.local_model(model, deadline, Some(cancel.clone())) {
+            None => return Some(false),
+            Some(false) => return None,
+            Some(true) => {}
+        }
+        let body = json!({
+            "model": model, "messages": [], "stream": false,
+            "options": {"num_ctx": CONTEXT}, "keep_alive": KEEP_ALIVE,
+        });
+        Some(
+            self.call(
+                "api/chat",
+                Some(&body),
+                (deadline, Some(cancel)),
+                ANSWER_MOST,
+            )
+            .and_then(|(answer, _)| answer.read(Some(model)))
+            .is_ok_and(|reply| reply["done"] == true && reply["model"] == model),
+        )
+    }
+
     pub fn send(&self, model: &str, request: &Request) -> Result<Response, AskUser> {
         let system = format!(
             "{}\n\nAnswer with one JSON document and nothing else. It must match this JSON schema:\n{}",
@@ -198,6 +244,9 @@ impl Api<'_> {
             "stream": false,
         });
         let path = if self.ollama {
+            if self.local_model(model, request.deadline, request.cancel.clone()) == Some(true) {
+                body["keep_alive"] = json!(KEEP_ALIVE);
+            }
             body["options"] =
                 json!({"temperature": 0, "num_predict": OUTPUT_TOKENS, "num_ctx": CONTEXT});
 
