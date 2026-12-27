@@ -1854,3 +1854,53 @@ selected. Two fingers do not zoom the page. Text follows the iPhone's text
 size setting, also while the app runs. The larger sizes for accessibility
 show as the largest of the ordinary ones. The page names Face ID, Touch ID, the
 passcode and Settings where the Android app names Android's own.
+
+## Making projects from a phone
+
+The hello capability is `phoneMakeProjects`. The phone list exposes it
+as `machine.phoneMakeProjects` and includes `machine.projectJobs` (an
+array of Job records for this phone, both fields optional on old lists).
+Use `conversationCall(machine, "", "phone_project", params)`. Send only
+the fields shown. Paths are opaque strings returned by this computer.
+
+* `{op:"choices"}` returns `{places, repositories, jobs}`. Each place is
+  `{path, label, count, home}` with a display label such as `~/dev`, a
+  project count and a boolean. The most recent project's parent comes
+  first. Each repository is `{name, remote, address}` with a normalized
+  remote and a usable address. Combine the other computers' lists in
+  project order, excluding remotes already here. Jobs are Job records.
+* `{op:"target", path, name}` returns `{state:"free"}` or
+  `{state:"project", project}` with an existing phone_projects value.
+* `{op:"check", path, address}` takes owner/repo or a Git address.
+  It returns `{state:"readable", url}` or
+  `{state:"unknownKey", url, host, port, fingerprint, published}`.
+  A false published value means a wrong key. Only null or true allows
+  `{op:"trustKey", path, url, host, port, fingerprint}`, which returns
+  `{state:"trusted"}`. Check again after accepting.
+* `{op:"make", id, path, name}` or `{op:"clone", id, path, name, url}`
+  returns a Job. Use the readable URL. Save a fresh UUID as id before
+  sending. Repeat unchanged after losing a reply.
+* `{op:"start", id, agent, text, trust}` uses the Job id and an agent
+  value from the Job. Send true for trust only after confirmation for
+  a clone. False suffices for an empty folder. Returns the Job, including
+  while waiting for the clone. Repeat unchanged to recover the result.
+* `{op:"cancel", id}` stops a clone and returns the Job.
+  `{op:"remove", id}` dismisses a failed or cancelled Job and returns
+  `{state:"removed"}`. Save its message locally first. Try again with a
+  fresh id and confirm trust for the new clone.
+
+A Job has `{id, path, name, project, url, state, percent, agent, text,
+token, kind, agents, signedOut}`. Path is the parent, project the full
+folder, url null for an empty folder. Percent is 0 to 100. Agent, text,
+session token and failure kind are nullable strings. Agents and signedOut
+match a phone_projects entry. State is `cloning`, `ready`, `starting`,
+`started`, `failed` or `cancelled`. A started job gives the session token.
+The list can omit started jobs once the session appears. An interrupted
+clone fails with its message kept.
+
+A refusal returns `{state:"error", kind, message?}`. Kinds are
+`invalidName`, `taken`, `invalidPlace`, `invalidAddress`, `refused`
+(with Git's diagnostic in message), `changedKey`, `wrongKey`,
+`unreachable`, `noGit`, `trustRequired`, `agentUnavailable`, `unknownJob`,
+`conflict`, `interrupted`, `cloneFailed`, `startFailed` and `failed`.
+A rejected call can mean the connection was lost.
