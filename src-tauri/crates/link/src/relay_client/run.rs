@@ -350,17 +350,16 @@ enum ProbeReason {
 
 impl ProbeReason {
     fn needs_ping(self, pending: Option<&mut Probe>, now: Instant) -> bool {
-        match self {
-            Self::Screen => false,
-            Self::Foreground => true,
-            Self::Liveness => pending.is_none(),
-            Self::Renewal => {
-                if let Some(probe) = pending {
-                    probe.restart_queue_wait(now);
-                    false
-                } else {
-                    true
-                }
+        match (self, pending) {
+            (Self::Screen, _) => false,
+            (_, None) => true,
+            (Self::Liveness, Some(_)) => false,
+            (Self::Foreground, Some(probe)) if probe.reply.is_none() => true,
+            (Self::Foreground | Self::Renewal, Some(probe)) => {
+                // A broker check or takeover can block the queue. Once the ping
+                // has left, another return cannot extend its answer deadline.
+                probe.restart_queue_wait(now);
+                false
             }
         }
     }
@@ -1363,7 +1362,7 @@ impl<H: Hosts> Running<H> {
         }
     }
 
-    /// A foreground check needs an answer to a ping sent after the return.
+    /// Successive foreground checks share the outstanding ping until its reply arrives.
     fn probe(&mut self, peer: Option<Id>, reason: ProbeReason, now: Instant) {
         let ids: Vec<_> = self
             .sessions

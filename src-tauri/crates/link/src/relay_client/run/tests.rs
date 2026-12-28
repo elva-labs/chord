@@ -201,3 +201,52 @@ fn an_issued_broker_check_pauses_only_a_queued_probe() {
         Some(now + PROBE_WAIT)
     );
 }
+
+#[test]
+fn foreground_returns_every_six_seconds_still_expire_a_forgotten_session_at_ten() {
+    use super::{Duration, Instant, Probe, ProbeReason, PROBE_WAIT};
+    let start = Instant::now();
+    let mut pending: Option<Probe> = None;
+    for seconds in (0..=30).step_by(6) {
+        let now = start + Duration::from_secs(seconds);
+        if pending
+            .as_ref()
+            .and_then(|p| p.deadline(false))
+            .is_some_and(|due| due <= now)
+        {
+            break;
+        }
+        if ProbeReason::Foreground.needs_ping(pending.as_mut(), now) {
+            let mut probe = Probe {
+                queued: Some(5),
+                reply: Some(91),
+                due: now + PROBE_WAIT,
+            };
+            probe.submitted(5, now);
+            pending = Some(probe);
+        }
+    }
+    assert_eq!(
+        pending.unwrap().deadline(false),
+        Some(start + Duration::from_secs(10))
+    );
+}
+
+#[test]
+fn a_return_keeps_a_queued_foreground_ping_until_it_can_go() {
+    use super::{Incoming, Instant, Probe, ProbeReason, PROBE_WAIT};
+    let start = Instant::now();
+    let mut probe = Probe {
+        queued: Some(5),
+        reply: Some(91),
+        due: start + PROBE_WAIT,
+    };
+    let returned = start + 3 * PROBE_WAIT;
+    assert_eq!(probe.deadline(true), None);
+    assert!(!ProbeReason::Foreground.needs_ping(Some(&mut probe), returned));
+    assert_eq!(probe.deadline(false), Some(returned + PROBE_WAIT));
+    probe.submitted(5, returned);
+    assert_eq!(probe.deadline(false), Some(returned + PROBE_WAIT));
+    let reply = Incoming::Line(r#"{"id":91,"result":null}"#.into());
+    assert!(probe.answered(&[reply], returned + PROBE_WAIT / 2));
+}

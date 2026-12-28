@@ -1075,6 +1075,8 @@ The wait for an answer starts when the client hands the ping’s own frame
 to the relay writer. The client allows ten seconds for newly delivered
 data on that session. Duplicates and frames waiting for a gap do not count.
 After a foreground check the client needs the reply to that particular ping.
+Returning to the foreground again while the reply is pending keeps the
+same ping and its answer deadline.
 Each frame delivered in order on that session gives the reply another
 ten seconds, since other output can be ahead of it in the queue.
 

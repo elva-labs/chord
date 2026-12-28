@@ -3347,6 +3347,36 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_foreground_reply_in_flight_before_sleep_still_settles_on_return() {
+        let world = desktops();
+        world.host();
+        let (connection, _) = world.open();
+        let pause = world._broker.pause_upload(world.here.id);
+        pause.wait();
+        let path = world._scratch.path().join("there/remote/relay-events.log");
+        let journal = || std::fs::read_to_string(&path).unwrap_or_default();
+        world.opening.check();
+        until("first foreground ping", || {
+            journal().contains("probe-queued")
+        });
+        // The runner has not drained any input during the pause.
+        world
+            .opening
+            .tell(Event::PollClientForTest(Duration::from_secs(120)));
+        world.opening.check();
+        until("the broker answers the return check", || {
+            journal().matches("check-answered").count() >= 2
+        });
+        world.opening.pace_for_test(80);
+        drop(pause);
+        until("the pending ping is answered", || {
+            journal().contains("probe-answered")
+        });
+        assert_eq!(journal().matches("probe-queued").count(), 1);
+        assert!(connection.is_alive());
+    }
+
+    #[test]
     fn a_probe_stuck_in_the_outbox_ends_the_session() {
         let world = desktops();
         world.host();
