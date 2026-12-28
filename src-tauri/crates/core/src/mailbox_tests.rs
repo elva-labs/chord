@@ -1290,6 +1290,38 @@ fn waits_behind_a_turn(
 }
 
 #[test]
+fn idle_expiry_releases_the_run_but_keeps_its_alert_and_queued_message() {
+    let place = Place::new("mail-idle-expiry");
+    let account = Account::new();
+    let sink = Arc::new(crate::events::testing::Recorder::default());
+    let core = collecting_telling(&place, &account, Arc::clone(&sink));
+    visit(&core);
+    let id = start(&core);
+    core.integrated.hears(&id, "start first");
+    let second = account.deposit(M2, "Open a PR", None);
+    direct(&core, &id, M2, &second).unwrap();
+    assert_eq!(state(&core, M2), Some(State::Held));
+    let host = core.integrated.notifications.as_ref().unwrap();
+    host.conduct(&id, "t-1", "ask", "Continue?").unwrap();
+    let unseen = host.unseen("t-1").unwrap();
+    assert_eq!(unseen["requests"].as_array().unwrap().len(), 1);
+
+    crate::integrated::expire(&core.integrated, &id).unwrap();
+    assert!(until(|| sink.events.lock().unwrap().iter().any(
+        |(_, event)| { event["id"] == id && event["type"] == "ended" && event["stopped"] != true }
+    )));
+    assert_eq!(host.unseen("t-1").unwrap(), unseen);
+    host.reconcile(&[]).unwrap();
+    assert_eq!(
+        host.unseen("t-1").unwrap()["requests"],
+        serde_json::json!([])
+    );
+    visit(&core);
+    assert!(until(|| state(&core, M2) == Some(State::Given)));
+    end(core);
+}
+
+#[test]
 fn a_requested_stop_drops_queued_phone_messages_before_the_next_visit() {
     let place = Place::new("mail-requested-stop");
     let account = Account::new();
