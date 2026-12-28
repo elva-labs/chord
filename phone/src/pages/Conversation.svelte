@@ -250,9 +250,11 @@
     const current = talk;
     const view = thread;
     if (!current || !view) return;
-    current.beforeHistoryInsert = () => {
+    current.beforeHistoryInsert = async () => {
       const spot = view.spot();
-      if (spot) void tick().then(() => thread === view && talk === current ? view.goToSpot(spot) : undefined);
+      if (!spot) return;
+      await tick();
+      if (thread === view && talk === current) await view.goToSpot(spot);
     };
     return () => { current.beforeHistoryInsert = undefined; };
   });

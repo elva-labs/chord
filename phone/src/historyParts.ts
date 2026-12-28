@@ -33,7 +33,7 @@ export type ReadHistory = {
   /** The list of steps made before what this holds, from a computer that
       tells it. */
   plan?: import("./core").CurrentPlan;
-  part?: { head?: string; chain?: string[]; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
+  part?: { head?: string; chain?: string[]; partialBefore?: string; unavailable?: string[]; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
 
 /** Joins only answers from the same cursor chain. A missing cursor replaces it,
@@ -80,16 +80,15 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
   // An empty delta can still tell us that this item has a predecessor.
   const linked = read.part.start !== undefined && read.part.start === ids[0];
   if (linked) items[0] = { ...items[0], wentOn: true, startCut: read.part.startCut };
-  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut || linked, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
+  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut || linked, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, partialBefore: kept.part.partialBefore, unavailable: kept.part.unavailable, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
     shortened: kept.part.shortened || read.part.shortened, before: kept.part.before || linked } };
 }
 
-/** A saved boundary can skip a whole conversation while both of its
-    cursors still work. Read backwards from the newer side until reaching
-    the older scope. Keep the two outside cursors and the live tail. */
-export async function fillHistoryGaps(history: ReadHistory, before: (cursor: string) => Promise<ReadHistory | null>): Promise<ReadHistory> {
+/** Only a boundary still present in the saved items needs backfilling.
+    When the cache trims its older side, ordinary earlier paging takes over. */
+export function historyGap(history: ReadHistory) {
   const part = history.part;
-  if (!part?.chain) return history;
+  if (!part?.chain) return;
   const order = new Map(part.chain.map((scope, index) => [scope, index]));
   for (let at = history.items.length - 1; at > 0; at--) {
     const older = history.items[at - 1].scope;
@@ -97,32 +96,38 @@ export async function fillHistoryGaps(history: ReadHistory, before: (cursor: str
     if (!older || !newer || older === newer) continue;
     const end = order.get(older);
     const start = order.get(newer);
-    if (start === undefined || end === undefined || end <= start + 1) continue;
-    let cursor = part.ids[at];
-    const seen = new Set<string>();
-    const pages: ReadHistory[] = [];
-    while (true) {
-      if (seen.has(cursor)) throw new Error("History did not advance.");
-      seen.add(cursor);
-      const page = await before(cursor);
-      if (!page?.part || page.part.missing) throw new Error("History changed during catch-up.");
-      const scope = page.items[0]?.scope;
-      const index = scope && order.get(scope);
-      if (typeof index !== "number" || index <= start || index >= end) break;
-      pages.push(page);
-      if (!page.part.before || (page.part.start === page.part.ids[0] && index === end - 1)) break;
-      cursor = page.part.ids[0];
-    }
-    if (!pages.length) continue;
-    const anchor = part.keys?.[at] ?? part.ids[at];
-    for (const page of pages.reverse()) {
-      // Insert this page at the saved boundary using the same stable
-      // item keys as a late subagent addition.
-      history = joinHistory(history, { ...history, items: page.items, part: {
-        ...history.part!, ids: page.part!.ids, keys: page.part!.keys, edges: page.part!.edges,
-        anchors: page.items.map(() => anchor), shortened: page.part!.shortened,
-      } }, "after");
-    }
+    const cursor = part.ids[at];
+    const partial = cursor === part.partialBefore;
+    if (start === undefined || end === undefined || end <= start + (partial ? 0 : 1)) continue;
+    const key = part.chain.slice(start, end + 1).join("/");
+    if (!part.unavailable?.includes(key)) return { at, cursor, start, end, partial, key };
   }
-  return history;
+}
+
+export function insertHistoryPage(history: ReadHistory, gap: NonNullable<ReturnType<typeof historyGap>>, page: ReadHistory) {
+  const part = history.part!;
+  const read = page.part;
+  if (!read || read.missing || read.unlinked) throw new Error("History boundary unavailable.");
+  const chain = part.chain!;
+  const scope = page.items[0]?.scope;
+  const index = scope ? chain.indexOf(scope) : -1;
+  const unavailable = new Set(part.unavailable);
+  // A before read skips deleted transcripts. Remember the exact skipped
+  // sequence so a different chain can be checked independently.
+  if (!page.items.length || index >= gap.end) {
+    unavailable.add(gap.key);
+    part.unavailable = [...unavailable];
+    return history;
+  }
+  if (index < gap.start || (index === gap.start && !gap.partial) || !read.ids[0] || part.ids.includes(read.ids[0]))
+    throw new Error("History did not advance.");
+  if (index > gap.start + 1) unavailable.add(chain.slice(gap.start, index + 1).join("/"));
+  const anchor = part.keys?.[gap.at] ?? gap.cursor;
+  const joined = joinHistory(history, { ...history, items: page.items, part: {
+    ...part, ids: read.ids, keys: read.keys, edges: read.edges,
+    anchors: page.items.map(() => anchor), shortened: read.shortened,
+  } }, "after");
+  joined.part!.partialBefore = read.before && read.start !== read.ids[0] ? read.ids[0] : undefined;
+  joined.part!.unavailable = [...unavailable];
+  return joined;
 }

@@ -1,5 +1,5 @@
 import { cards, Files, type Presentation } from "./presentations";
-import { fillHistoryGaps, forThread, joinHistory, type ReadHistory } from "./historyParts";
+import { historyGap, insertHistoryPage, forThread, joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -88,7 +88,7 @@ export class Talk {
   readonly machine: string;
   readonly token: string;
   conversation = $state(new Conversation());
-  beforeHistoryInsert?: () => void;
+  beforeHistoryInsert?: () => Promise<void>;
   /** A snapshot from the machine has settled the initial request list. */
   requestsLoaded = $state(false);
   cacheRead = $state(false);
@@ -566,6 +566,7 @@ export class Talk {
   /** Lets the session go. What was written to it stays in its outbox. */
   close() {
     if (this.#closed) return this.#closing;
+    clearTimeout(this.#gapRetry);
     this.#saveNow();
     this.#closed = true;
     if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
@@ -768,6 +769,7 @@ export class Talk {
         while (this.#again && !this.#closed && this.#active) {
           this.#again = false;
           await this.#readOnce();
+          void this.#fillGap();
         }
       } catch (error) {
         const open = this.phase === "open";
@@ -785,6 +787,54 @@ export class Talk {
       if (this.#again && !this.#closed) await this.#readAgain();
     })();
     return this.#reading;
+  }
+
+  #gapRetry?: ReturnType<typeof setTimeout>;
+  #filling = false;
+  #failures = 0;
+
+  async #fillGap() {
+    if (this.#filling || this.#closed || !this.#active) return;
+    clearTimeout(this.#gapRetry);
+    this.#filling = true;
+    try {
+      while (this.#history && !this.#closed && this.#active) {
+        const kept = this.#history;
+        const gap = historyGap(kept);
+        if (!gap) return;
+        const page = await this.#call<ReadHistory | null>("integrated_history", { part: { before: gap.cursor } });
+        if (this.#closed || !this.#active) return;
+        if (kept !== this.#history) continue;
+        if (this.#reading || this.readingEarlier || !page) throw new Error("History busy");
+        const joined = insertHistoryPage(kept, gap, page);
+        if (joined !== kept) {
+          const boundary = forThread(kept.items[gap.at], kept.part?.head).event;
+          const entries = this.conversation.entries;
+          let at = entries.findIndex(entry => entry.kind === "user" && boundary.type === "message" && entry.message === boundary.message);
+          if (at < 0) {
+            // A page can begin inside a reply. Its loose parts belong to
+            // the newer side until the start of that turn arrives.
+            const older = new Conversation();
+            older.lay(this.#thread(kept, kept.items.slice(0, gap.at)), null);
+            at = older.entries.length;
+          }
+          const restored = this.beforeHistoryInsert?.();
+          // Lay the page against the newer turns, preserving live state.
+          const prefix = entries.slice(0, at);
+          this.conversation.entries = entries.slice(at);
+          this.conversation.lay(this.#thread(joined, page.items), null);
+          this.conversation.entries = [...prefix, ...this.conversation.entries];
+          this.#history = joined;
+          this.#earlierState();
+          await restored;
+        }
+        this.#failures = 0;
+        this.#keepHistory();
+      }
+    } catch {
+      if (!this.#closed && this.#active && this.#failures++ < 3)
+        this.#gapRetry = setTimeout(() => void this.#fillGap(), 1000 * 2 ** (this.#failures - 1));
+    } finally { this.#filling = false; }
   }
 
   async #readOnce() {
@@ -820,7 +870,6 @@ export class Talk {
     const waiting = snapshot?.messages ?? [];
     let readSince: IntegratedHistory["items"] = [];
     let completeSince = false;
-    let inserted = false;
     const collect = async (read: ReadHistory | null): Promise<ReadHistory | null> => {
       // The row can name a new run before the computer records its link.
       // Keep the old cursor through the empty-history retries. A recorded
@@ -841,11 +890,7 @@ export class Talk {
         completeSince &&= next.part !== undefined && !next.part.missing && !next.part.shortened;
         combined = joinHistory(combined, next, "after");
       }
-      if (!combined) return null;
-      const filled = await fillHistoryGaps(combined, (before) =>
-        this.#call<ReadHistory | null>("integrated_history", { part: { before } }));
-      inserted = filled !== combined;
-      return filled;
+      return combined;
     };
     // Delivery checks outside the thread read only the current transcript.
     const current = (history: ReadHistory | null) => history?.part?.head
@@ -920,7 +965,6 @@ export class Talk {
     this.#retryDelay = 1000;
     if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = live; }
     this.hasEarlier = this.#history?.part?.before ?? false;
-    if (inserted) this.beforeHistoryInsert?.();
     if (fresh !== this.conversation) carrySteps(this.conversation, fresh);
     this.conversation = fresh;
     if (earlier.read !== null) {

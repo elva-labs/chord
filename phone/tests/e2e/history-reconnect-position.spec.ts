@@ -39,7 +39,7 @@ for (const partItems of [undefined, 16]) test(`the text read stays put through a
   expect(Math.abs(box!.y - before)).toBeLessThan(3);
 });
 
-test("repair inserts B above the visible turn of C without moving it", async ({ page }) => {
+for (const anchor of [1, 10]) test(`repair inserts B without moving question ${anchor}`, async ({ page }) => {
   const pageOf = (start: number, end: number, scope: string): ReadHistory => {
     const items = history().items.slice(4 * start, 4 * end).map(item => ({ ...item, scope }));
     return { items, cut: false, part: { head: "c", before: start > 0, after: false, missing: false,
@@ -54,17 +54,19 @@ test("repair inserts B above the visible turn of C without moving it", async ({ 
   await page.locator('[data-testid="session-row"][data-token="parts"]').click();
   const question = (n: number) => page.getByTestId("user-message").filter({ hasText: "Question " + n + ":" });
   await expect(question(13)).toBeVisible();
-  await question(10).evaluate(el => {
+  await question(anchor).evaluate(el => {
     el.closest('[data-testid="thread"]')!.dispatchEvent(new WheelEvent("wheel"));
     el.scrollIntoView({ block: "center" });
   });
-  await expect(question(10)).toBeInViewport();
-  const y = (await question(10).boundingBox())!.y;
+  await expect(question(anchor)).toBeInViewport();
+  const y = (await question(anchor).boundingBox())!.y;
   const delta = pageOf(0, 0, "c");
   delta.part!.chain = ["c", "b", "a"];
-  await setConversation(page, "parts", { snapshot: null, history: delta, beforePages: { c0: pageOf(3, 5, "b") } });
+  const last = pageOf(4, 5, "b");
+  last.part!.ids = last.items.map((_, n) => "b" + (n + 4));
+  await setConversation(page, "parts", { snapshot: null, history: delta, beforePages: { c0: last, b4: pageOf(3, 4, "b") } });
   await tellAgain(page);
-  await expect(question(4)).toHaveCount(1);
-  await expect.poll(async () => Math.abs((await question(10).boundingBox())!.y - y)).toBeLessThan(3);
+  await expect(question(3)).toHaveCount(1);
+  await expect.poll(async () => Math.abs((await question(anchor).boundingBox())!.y - y)).toBeLessThan(3);
   await expect(page.getByTestId("user-message")).toHaveText(Array.from({ length: 14 }, (_, n) => new RegExp("Question " + n + ":")));
 });

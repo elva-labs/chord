@@ -273,9 +273,127 @@ test("an empty catch-up fills a saved A to C gap in pages and keeps both cursors
     return b;
   });
   await talk.open();
+  await vi.waitFor(() => expect(questions(talk)).toHaveLength(4));
   await talk.retry();
   expect(calls).toEqual(["tail", "3:0", "2:0", "tail"]);
   expect(questions(talk)).toEqual(["Question 0", "Question 1", "Question 2", "Question 3"]);
   expect(talk.conversation.entries.filter(e => e.wentOn)).toHaveLength(2);
   expect(talk.hasEarlier).toBe(false);
+});
+
+function gapSetup(beforePage: (cursor: string) => ReadHistory | Promise<ReadHistory>) {
+  const { fake, talk } = setup();
+  const saved = joinHistory(scoped(3, true), scoped(0), "before");
+  fake.phone.historyCache = async () => saved;
+  const calls: string[] = [];
+  fake.answerCall("integrated_history", ({part}) => {
+    const {before} = part as {before?: string};
+    if (before) { calls.push(before); return beforePage(before); }
+    const next = scoped(4);
+    for (const item of next.items) item.scope = "3";
+    next.part!.head = "3";
+    next.part!.chain = ["3", "b", "0"];
+    return next;
+  });
+  return { talk, calls, fake };
+}
+function middle(n: number) {
+  const page = scoped(n, true);
+  for (const item of page.items) item.scope = "b";
+  page.part!.start = "1:0";
+  return page;
+}
+
+test("a drop halfway through 31 pages keeps the new tail and resumes from the last page", async () => {
+  let offline = true;
+  const { talk, calls } = gapSetup(cursor => {
+    const n = cursor === "3:0" ? 41 : Number(cursor.split(":")[0]) - 1;
+    if (offline && n === 25) throw Error("offline");
+    const page = middle(n);
+    page.part!.start = "11:0";
+    const answer = page.items[2].event;
+    if (answer.type === "text") answer.text = "x".repeat(185000);
+    return page;
+  });
+  const expected = (first: number) => [0, ...Array.from({ length: 42 - first }, (_, i) => first + i), 3, 4]
+    .map(n => "Question " + n);
+  await talk.open();
+  await vi.waitFor(() => expect(calls).toHaveLength(17));
+  expect(questions(talk)).toEqual(expected(26));
+  expect(talk.catchingUp).toBe(false);
+  offline = false;
+  await talk.retry();
+  await vi.waitFor(() => expect(questions(talk)).toEqual(expected(11)));
+  expect(calls).toHaveLength(32);
+  expect(calls.slice(16, 18)).toEqual(["26:0", "26:0"]);
+});
+
+test("close stops a pending fill without holding up new messages", async () => {
+  let release!: (value: ReadHistory) => void;
+  const pending = new Promise<ReadHistory>(resolve => release = resolve);
+  const { talk, calls } = gapSetup(() => pending);
+  const opening = talk.open();
+  await vi.waitFor(() => expect(calls.length).toBe(1));
+  const shown = questions(talk);
+  await talk.close();
+  release(middle(2));
+  await opening;
+  expect(shown).toContain("Question 4");
+  expect(calls).toEqual(["3:0"]);
+});
+
+test("an obsolete boundary cannot block catch-up", async () => {
+  const { talk } = gapSetup(() => { const p = scoped(0); p.part!.missing = true; return p; });
+  await talk.open();
+  expect(questions(talk)).toContain("Question 4");
+  expect(talk.catchingUp).toBe(false);
+});
+
+test("a deleted middle is remembered across catch-ups", async () => {
+  const { talk, calls } = gapSetup(() => scoped(0));
+  await talk.open();
+  await vi.waitFor(() => expect(calls.length).toBe(1));
+  await talk.retry();
+  expect(calls).toEqual(["3:0"]);
+});
+
+test("the fill stops retrying an unknown boundary", async () => {
+  vi.useFakeTimers();
+  try {
+    const { talk, calls } = gapSetup(() => { const p = scoped(0); p.part!.missing = true; return p; });
+    await talk.open();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(calls).toEqual(Array(4).fill("3:0"));
+    expect(questions(talk)).toContain("Question 4");
+    expect(talk.catchingUp).toBe(false);
+  } finally { vi.useRealTimers(); }
+});
+
+test("a cache trimmed through the older side of a partial fill uses ordinary earlier paging", async () => {
+  const { fake, talk, calls } = gapSetup(() => middle(2));
+  const saved = joinHistory(scoped(3, true), middle(2), "before");
+  saved.part!.partialBefore = "2:0";
+  fake.phone.historyCache = async () => saved;
+  await talk.open();
+  await talk.retry();
+  expect(talk.hasEarlier).toBe(true);
+  expect(calls).toEqual([]);
+});
+
+test("the first half of a split turn precedes its agent reply", async () => {
+  const { talk } = gapSetup(cursor => {
+    const page = middle(1);
+    const range = cursor === "3:0" ? [2] : [0, 2];
+    page.items = page.items.slice(...range);
+    page.part!.ids = page.part!.ids.slice(...range);
+    return page;
+  });
+  await talk.open();
+  await vi.waitFor(() => expect(questions(talk)).toContain("Question 1"));
+  const words = talk.conversation.entries.flatMap(entry => {
+    if (entry.kind === "user") return [talk.conversation.messages[entry.message].text];
+    if (entry.kind === "agent") return entry.parts.flatMap(part => part.kind === "text" ? [part.text] : []);
+    return [];
+  });
+  expect(words).toEqual([0, 1, 3, 4].flatMap(n => ["Question " + n, "Answer " + n]));
 });

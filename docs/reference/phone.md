@@ -645,8 +645,12 @@ conversation carries `wentOn`. The part names the current scope in `head`.
 Cursors and image references belong to their original conversation.
 An answer to `after` can include the newest 256 scopes in `chain`, newest
 first. When a repaired link puts a conversation between two saved scopes,
-the phone reads the missing pages backwards from the newer one. It
-keeps the rest of the thread and the reader’s place.
+the phone shows the saved thread and new messages first. It reads
+backwards from the newer scope in the background, keeping each page
+and the reader’s place. A failed read gets up to three retries. Closing
+the thread stops the fill. The phone remembers skipped transcripts for
+that sequence of scopes. Once the cache trims the older side of a gap,
+earlier messages are available through ordinary paging.
 Even an empty catch-up can name the first retained item of a linked
 conversation in `start`. When that item starts the phone’s saved history,
 the phone offers earlier messages again. A new id with no recorded
