@@ -501,6 +501,10 @@ impl Overheard {
 }
 
 impl Sink for Overheard {
+    fn pty_stop_flag(&self, id: &str, flag: &Arc<std::sync::atomic::AtomicBool>) {
+        self.inner.pty_stop_flag(id, flag);
+    }
+
     fn held(&self, changes: &crate::sessions_held::Changes, phone: &crate::sessions_held::Changes) {
         self.inner.held(changes, phone);
     }

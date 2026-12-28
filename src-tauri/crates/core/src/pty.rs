@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,7 @@ pub struct SessionEnded {
 }
 
 struct Session {
+    stop_requested: Arc<AtomicBool>,
     stopped_by: Option<Option<crate::caller::By>>,
     moving: bool,
     master: Box<dyn MasterPty + Send>,
@@ -216,6 +218,8 @@ pub fn spawn(
 
     let id = next_id();
     let mut output = make_output(&id);
+    let stop_requested = Arc::new(AtomicBool::new(false));
+    sink.pty_stop_flag(&id, &stop_requested);
     // The reader holds this for as long as it reads, so the end of the
     // session can wait for the last of the output to have gone out first.
     let (reading, read_done) = std::sync::mpsc::channel::<()>();
@@ -230,6 +234,7 @@ pub fn spawn(
             pid,
             ended: false,
             stopped_by: None,
+            stop_requested,
             active: Arc::clone(&active),
             shell: false,
             token: None,
@@ -450,11 +455,17 @@ pub fn kill(sessions: &Sessions, id: &str) -> Result<(), String> {
 fn hang_up(sessions: &Sessions, id: &str, requested: bool) -> Result<(), String> {
     let mut guard = sessions.inner.lock().expect("sessions lock");
     let session = guard.get_mut(id).ok_or("no such session")?;
-    session
-        .killer
-        .kill()
-        .map_err(|e| format!("could not stop the agent: {e}"))?;
-    if requested && !session.ended && session.stopped_by.is_none() {
+    let stopping = requested && !session.ended && session.stopped_by.is_none();
+    if stopping {
+        session.stop_requested.store(true, Ordering::Release);
+    }
+    if let Err(error) = session.killer.kill() {
+        if stopping {
+            session.stop_requested.store(false, Ordering::Release);
+        }
+        return Err(format!("could not stop the agent: {error}"));
+    }
+    if stopping {
         session.stopped_by = Some(crate::caller::current());
     }
     Ok(())
