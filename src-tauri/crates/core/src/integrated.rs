@@ -7922,6 +7922,7 @@ pub(crate) fn stop_requested(sessions: &Arc<Sessions>, id: &str) -> Result<(), S
     shut_down(sessions, id, Shutdown::Requested)
 }
 
+#[cfg(unix)]
 pub(crate) fn expire(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
     shut_down(sessions, id, Shutdown::Idle)
 }
@@ -7929,6 +7930,8 @@ pub(crate) fn expire(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shutdown {
     Internal,
+    /// The daemon's idle limit, and the daemon runs on Unix alone.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Idle,
     Requested,
     Core,

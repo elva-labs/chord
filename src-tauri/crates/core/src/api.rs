@@ -6283,6 +6283,7 @@ impl Core {
     }
 
     /// Ends one pty for the daemon's idle limit.
+    #[cfg(unix)]
     pub(crate) fn pty_expire(&self, id: &str, grace: std::time::Duration) {
         pty::expire(&self.sessions, id, grace);
     }

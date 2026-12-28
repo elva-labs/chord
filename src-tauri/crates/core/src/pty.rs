@@ -378,6 +378,7 @@ pub fn end(sessions: &Sessions, ids: &[String], grace: Duration) {
     wait_for_end(sessions, ids, grace);
 }
 
+#[cfg(unix)]
 pub(crate) fn expire(sessions: &Sessions, id: &str, grace: Duration) {
     let _ = hang_up(sessions, id, false);
     wait_for_end(sessions, &[id.to_owned()], grace);
