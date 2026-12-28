@@ -5966,44 +5966,12 @@ impl Core {
             .as_ref()
             .and_then(|dirs| dirs.of(&row.harness))
             .map(str::to_string);
-        let pending = row.briefing_from.is_some()
-            || self
-                .home()
-                .and_then(|home| crate::briefings::load(home, token, &conversation))
-                .is_some_and(|state| state.message.is_none());
-        let briefing = if pending {
-            None
-        } else {
-            self.taken_up(
-                &row.harness,
-                Path::new(&row.project),
-                row.cwd.as_deref().map(Path::new),
-                &conversation,
-                config_dir.as_deref(),
-                token,
-                false,
-            )
-            .ok()
-            .filter(|judged| judged.goes_on && !judged.missing)
-            .and_then(|judged| {
-                Some(crate::briefings::Briefing {
-                    from: conversation.clone(),
-                    context: judged.context,
-                    briefing: judged.briefing?,
-                    spoken: false,
-                    lost: false,
-                    alone: false,
-                    message: None,
-                })
-            })
-        };
-        let resume = briefing.is_none().then_some(conversation);
         let started = self.integrated_start(
-            briefing,
+            None,
             &row.harness,
             Path::new(&row.project),
             row.cwd.as_deref().map(Path::new),
-            resume,
+            Some(conversation.clone()),
             Some(token),
             row.model.as_deref(),
             row.mode.as_deref(),
@@ -6048,7 +6016,7 @@ impl Core {
                 serde_json::json!({
                     "kind": "integrated",
                     "agent": row.harness,
-                    "id": started.session_id,
+                    "id": conversation,
                     "token": token,
                     "project": row.project,
                     "startIn": row.cwd,

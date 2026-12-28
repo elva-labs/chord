@@ -1343,7 +1343,16 @@ fn briefed(place: &Place, core: &Core) -> String {
 }
 
 #[test]
-fn phone_starts_c_from_cold_b_without_a_window_identifying_it() {
+fn opening_a_cold_large_session_from_another_computer_resumes_the_requested_id() {
+    let place = Place::new("remote-cold");
+    let core = place.core_on("cold-b");
+    let started = core.sessions_held_resume("t-1").unwrap();
+    assert_eq!(started.session_id.as_deref(), Some("cold-b"));
+    crate::integrated::stop(&core.integrated, &started.id).unwrap();
+}
+
+#[test]
+fn phone_starts_c_from_a_briefing_without_a_window_identifying_it() {
     let place = Place::new("phone-cold");
     let core = place.core_on("cold-b");
     let store = core.session_store().unwrap();
@@ -1363,13 +1372,25 @@ fn phone_starts_c_from_cold_b_without_a_window_identifying_it() {
             .unwrap();
     };
     identify("cold-b", "a");
-    let id = acting(phone(), || start(&core));
+    let started = acting(phone(), || {
+        crate::protocol::dispatch(
+            &core,
+            "integrated_start",
+            serde_json::json!({"project":place.project,"agent":"keeper","token":"t-1",
+            "briefing":{"from":"cold-b","briefing":"The notes","spoken":false}}),
+            |_| unreachable!(),
+        )
+    })
+    .unwrap();
+    let id = started["id"].as_str().unwrap().to_owned();
+    assert!(until(|| core
+        .integrated_snapshot(&id)
+        .is_ok_and(|s| s.ready.is_some())));
     sends(&core, &id, M1, None).unwrap();
     assert!(until(|| state(&core, M1) == Some(State::Given)));
     let given = place.project.join("given");
     assert!(until(|| {
-        std::fs::read_to_string(&given)
-            .is_ok_and(|text| text.contains("Earlier conversation id: \"cold-b\"."))
+        std::fs::read_to_string(&given).is_ok_and(|text| text.contains("The notes"))
     }));
     stop(&core, &id);
     identify("c-1", "a");
