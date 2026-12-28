@@ -70,6 +70,59 @@ fn frame(kind: FrameKind, counter: u64) -> Vec<u8> {
     .unwrap()
 }
 
+#[test]
+fn outgoing_window_respects_both_limits() {
+    let broker = Broker::start(false);
+    let options = options(&broker, Carrier::PlainTcp, id(1), id(2), "token");
+    let mqtt = super::mqtt::mqtt_options(&options).unwrap();
+    let mut state = rumqttc::EventLoop::new(mqtt, 1).state;
+    assert_eq!(state.outbound_diagnostics().max_inflight, 100);
+
+    // Successful CONNACK with Receive Maximum (0x21) of three.
+    let mut bytes = bytes::BytesMut::from(&[0x20, 6, 0, 0, 3, 0x21, 0, 3][..]);
+    let packet = rumqttc::Packet::read(&mut bytes, None).unwrap();
+    state.handle_incoming_packet(packet).unwrap();
+    assert_eq!(state.outbound_diagnostics().max_inflight, 3);
+}
+
+#[test]
+fn acknowledged_burst_crosses_the_window_in_order() {
+    let broker = Broker::start(false);
+    let (account, from, to) = (id(1), id(2), id(3));
+    let connect = |device| {
+        broker.allow(account, device, "token");
+        Connection::connect(&options(
+            &broker,
+            Carrier::PlainTcp,
+            account,
+            device,
+            "token",
+        ))
+        .unwrap()
+    };
+    let sender = connect(from);
+    let receiver = connect(to);
+    let pause = broker.pause_upload(from);
+    pause.wait();
+    let count = u64::from(super::mqtt::OUTGOING_INFLIGHT) * 2 + 1;
+    for counter in 0..count {
+        sender
+            .publish(Some(to), frame(FrameKind::Here, counter))
+            .unwrap();
+    }
+    drop(pause);
+    for counter in 0..count {
+        assert_eq!(broker.next_published().qos, QoS::AtLeastOnce);
+        assert_eq!(
+            heard(&receiver),
+            Heard::Frame {
+                topic: Topic::Device { account, from, to },
+                frame: frame(FrameKind::Here, counter),
+            }
+        );
+    }
+}
+
 /// Two devices of one account carry frames to each other, one to one and
 /// to every device, and each frame goes at the QoS of its kind.
 fn two_devices_carry_frames(carrier: Carrier) {
