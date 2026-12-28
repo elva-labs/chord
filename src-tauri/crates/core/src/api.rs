@@ -6282,9 +6282,9 @@ impl Core {
         pty::end(&self.sessions, &self.sessions.ids(), grace);
     }
 
-    /// Ends one pty as [`Core::pty_end_all`] does.
-    pub fn pty_end(&self, id: &str, grace: std::time::Duration) {
-        pty::end(&self.sessions, &[id.to_string()], grace);
+    /// Ends one pty for the daemon's idle limit.
+    pub(crate) fn pty_expire(&self, id: &str, grace: std::time::Duration) {
+        pty::expire(&self.sessions, id, grace);
     }
 
     /// Describes a folder the user picked. The dialog itself is the window's

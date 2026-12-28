@@ -373,8 +373,17 @@ pub fn pid(sessions: &Sessions, id: &str) -> Result<Option<u32>, String> {
 /// process group and the terminal's foreground group.
 pub fn end(sessions: &Sessions, ids: &[String], grace: Duration) {
     for id in ids {
-        let _ = kill_by(sessions, id, crate::caller::current());
+        let _ = kill(sessions, id);
     }
+    wait_for_end(sessions, ids, grace);
+}
+
+pub(crate) fn expire(sessions: &Sessions, id: &str, grace: Duration) {
+    let _ = hang_up(sessions, id, false);
+    wait_for_end(sessions, &[id.to_owned()], grace);
+}
+
+fn wait_for_end(sessions: &Sessions, ids: &[String], grace: Duration) {
     let until = Instant::now() + grace;
     let mut guard = sessions.inner.lock().expect("sessions lock");
     loop {
@@ -434,18 +443,18 @@ pub(crate) fn kill_idle(sessions: &Sessions, id: &str) -> bool {
 }
 
 pub fn kill(sessions: &Sessions, id: &str) -> Result<(), String> {
-    kill_by(sessions, id, crate::caller::current())
+    hang_up(sessions, id, true)
 }
 
-fn kill_by(sessions: &Sessions, id: &str, by: Option<crate::caller::By>) -> Result<(), String> {
+fn hang_up(sessions: &Sessions, id: &str, requested: bool) -> Result<(), String> {
     let mut guard = sessions.inner.lock().expect("sessions lock");
     let session = guard.get_mut(id).ok_or("no such session")?;
     session
         .killer
         .kill()
         .map_err(|e| format!("could not stop the agent: {e}"))?;
-    if !session.ended && session.stopped_by.is_none() {
-        session.stopped_by = Some(by);
+    if requested && !session.ended && session.stopped_by.is_none() {
+        session.stopped_by = Some(crate::caller::current());
     }
     Ok(())
     // The entry is removed by the waiter thread once the process actually goes,

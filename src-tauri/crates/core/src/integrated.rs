@@ -7922,9 +7922,14 @@ pub(crate) fn stop_requested(sessions: &Arc<Sessions>, id: &str) -> Result<(), S
     shut_down(sessions, id, Shutdown::Requested)
 }
 
+pub(crate) fn expire(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
+    shut_down(sessions, id, Shutdown::Idle)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shutdown {
     Internal,
+    Idle,
     Requested,
     Core,
     Move,
@@ -7937,7 +7942,9 @@ fn shut_down(sessions: &Arc<Sessions>, id: &str, reason: Shutdown) -> Result<(),
         if !machine.ended && !live.stopping.swap(true, Ordering::SeqCst) {
             *live.stopped_by.lock().expect("stopped lock") = crate::caller::current();
             if reason != Shutdown::Internal {
-                live.put(Out::Stop);
+                if reason != Shutdown::Idle {
+                    live.put(Out::Stop);
+                }
                 if let Some(keeping) = &mut machine.tracker.keeping {
                     keeping.leaving = Some(reason);
                 }

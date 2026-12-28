@@ -985,8 +985,9 @@ count. The daemon's [idle limit](#the-idle-limit) still applies.
 
 The optional stop names those runs by id. The host checks the ids, its own
 process and the starter again. A new run, even in the same conversation,
-keeps running. The question says when a machine is out of reach or needs
-an update to stop individual runs. Work on that machine stays running.
+keeps running. After a host restart the named runs are already gone.
+Work stays running on a machine that does not answer the count. The
+question suggests an update only for a host that lacks this kind of stop.
 When a stop goes unanswered for 10 seconds, the question stays open.
 
 ### Reconnecting to the relay
@@ -1254,7 +1255,13 @@ For a run another device started on a remote machine, the row's menu
 offers Close here and a separate Stop action that names the machine.
 Stopping a run stops it for everyone. A requested stop leaves
 [unread marks](reference/sessions.md#what-a-row-says) unchanged on
-every device and sends no notification. The project's menu says which
+every device and sends no notification. When a follower has been away
+too long for replay, the host checks its last event number. A turn that
+finished or a question that arrived in the meantime still makes the row
+unread, even when someone stopped the run afterwards. The daemon's
+idle limit is separate from a requested stop.
+
+The project's menu says which
 other computers are connected, and the
 Stop sessions and quit questions say that they are following the sessions too.
 

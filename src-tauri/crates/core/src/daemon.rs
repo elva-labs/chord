@@ -579,8 +579,8 @@ impl Served {
             // its own so the limit's reading goes on meanwhile.
             let core = Arc::clone(&self.core);
             let id = id.to_string();
-            std::thread::spawn(move || core.pty_end(&id, HANGUP_GRACE));
-        } else if let Err(error) = self.core.integrated_stop(id) {
+            std::thread::spawn(move || core.pty_expire(&id, HANGUP_GRACE));
+        } else if let Err(error) = crate::integrated::expire(&self.core.integrated, id) {
             eprintln!("stopping {id} after the idle limit: {error}");
         }
     }
