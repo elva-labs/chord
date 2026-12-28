@@ -30,6 +30,12 @@ use crate::account_crypto::wire::{
 
 use super::pace::{BEHIND_BYTES, BEHIND_FRAMES};
 
+/// Opens, accepts and presence share one connection across all peers.
+/// Neither pacing nor the replay queues bound how many can await PUBACK.
+/// AWS IoT Core accepts 100 outstanding QoS 1 publishes per client and
+/// Chord advertises 100 in CONNACK. rumqttc applies any lower receive maximum.
+pub const OUTGOING_INFLIGHT: u16 = 100;
+
 /// How a connection reaches the broker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Carrier {
@@ -650,9 +656,9 @@ fn ending_of_disconnect(code: DisconnectReasonCode) -> Ending {
     }
 }
 
-fn mqtt_options(options: &ConnectOptions) -> Result<MqttOptions, ConnectError> {
+pub(super) fn mqtt_options(options: &ConnectOptions) -> Result<MqttOptions, ConnectError> {
     let id = options.device.to_string();
-    let mqtt = match options.carrier {
+    let mut mqtt = match options.carrier {
         Carrier::Tls => {
             let mut mqtt = MqttOptions::new(id, Broker::tcp(options.host.clone(), options.port));
             mqtt.set_transport(Transport::tls_with_config(TlsConfiguration::Rustls(
@@ -681,6 +687,7 @@ fn mqtt_options(options: &ConnectOptions) -> Result<MqttOptions, ConnectError> {
             .map_err(|error| ConnectError::Network(error.to_string()))?,
         ),
     };
+    mqtt.set_outgoing_inflight_upper_limit(OUTGOING_INFLIGHT);
     Ok(mqtt)
 }
 
