@@ -87,6 +87,7 @@ export function followGate(phone: Phone): () => void {
     app, or null when there is nothing to say. */
 export function unlockWords(said: Unlocked | null): string | null {
   if (said === "failed") return "That was not recognised. Try again.";
+  if (said === "still-locked") return "The phone says it is still locked. Lock it, unlock it and try again.";
   if (said === "unavailable") return "The phone could not ask. Try again.";
   return null;
 }

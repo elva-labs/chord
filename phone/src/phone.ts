@@ -35,7 +35,7 @@ export interface GateView {
 }
 
 /** How an unlock ended. */
-export type Unlocked = "opened" | "failed" | "cancelled" | "unavailable" | "not-locked";
+export type Unlocked = "opened" | "failed" | "cancelled" | "still-locked" | "unavailable" | "not-locked";
 
 /** The event the app's Rust sends each change of the lock in. */
 export const GATE_CHANGED = "chord-gate";

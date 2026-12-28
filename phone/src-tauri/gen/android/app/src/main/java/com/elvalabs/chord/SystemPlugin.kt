@@ -50,6 +50,17 @@ private const val COVER = "cover"
 private const val GOOGLE_SERVICES = "com.google.android.gms"
 
 /**
+ * Whether the phone is locked. Android can go on saying that the device is locked after the person at the phone has
+ * passed the keyguard, until it is locked and unlocked again. With the screen on and no keyguard on it, not even one
+ * under an activity shown over it, the phone is in use.
+ */
+internal fun deviceLocked(deviceLocked: Boolean, keyguardUp: Boolean, screenOn: Boolean): Boolean =
+  deviceLocked && (keyguardUp || !screenOn)
+
+internal fun deviceLocked(keyguard: KeyguardManager, power: PowerManager): Boolean =
+  deviceLocked(keyguard.isDeviceLocked, keyguard.isKeyguardLocked, power.isInteractive)
+
+/**
  * What the phone's system says to the app's Rust: whether the phone is locked and has a screen lock, and the
  * network it is on, asked for or followed; the shield that keeps the app's screen out of the recent apps and
  * screenshots; and the settings where a screen lock is set. The screen going off counts as the phone locking. The
@@ -206,7 +217,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
     val (online, metered, identity) = online()
     invoke.resolve(
       JSObject()
-        .put("locked", keyguard.isDeviceLocked)
+        .put("locked", deviceLocked(keyguard, power))
         .put("secured", keyguard.isDeviceSecure)
         .put("online", online)
         .put("metered", metered)

@@ -74,6 +74,8 @@ pub enum Unlocked {
     Failed,
     /// The prompt was put away, or the phone locked while it was up.
     Cancelled,
+    /// The prompt was passed, and the phone says it is locked all the same.
+    StillLocked,
     /// The prompt could not be shown.
     Unavailable,
     /// The app was not locked, or a prompt was already up.
@@ -474,8 +476,22 @@ impl Gate {
             // A lock is either counted in `locks` or still unheard, and one
             // reported after this is counted once `inner` is free, so it
             // closes the app again.
-            if !unchanged || self.platform.standing() != passed || self.platform.lock_unheard() {
+            let standing = self.platform.standing();
+            if self.platform.lock_unheard() {
                 return Some(Unlocked::Cancelled);
+            }
+            if standing != passed {
+                let locked = unchanged && standing.secured;
+                return Some(if locked {
+                    Unlocked::StillLocked
+                } else {
+                    Unlocked::Cancelled
+                });
+            }
+            if !unchanged {
+                // The phone locked while the prompt was up, or Android said
+                // so late, and is in use again: only a new prompt opens.
+                return (inner.state != State::Locked).then_some(Unlocked::Cancelled);
             }
             self.set(&mut inner, State::Open, false);
         }
@@ -1015,9 +1031,35 @@ mod tests {
     fn a_prompt_passed_across_a_phone_lock_does_not_open_the_app() {
         let started = started(StandIn::default());
         started.platform.answer(Ok(Prompted::Passed));
-        started.platform.set_lock(Lock::Locked);
+        let platform = started.platform.clone();
+        started
+            .platform
+            .during_next_prompt(move || platform.set_lock(Lock::Locked));
         assert_eq!(started.gate.unlock(), Unlocked::Cancelled);
         assert_eq!(started.gate.view().state, State::Locked);
+    }
+
+    #[test]
+    fn a_prompt_passed_while_the_phone_says_it_is_locked_says_so() {
+        let started = started(StandIn::default());
+        started.platform.answer(Ok(Prompted::Passed));
+        started.platform.set_lock_unheard(Lock::Locked);
+        assert_eq!(started.gate.unlock(), Unlocked::StillLocked);
+        assert_eq!(started.gate.view().state, State::Locked);
+    }
+
+    #[test]
+    fn a_lock_heard_late_during_a_prompt_asks_again() {
+        let started = started(StandIn::default());
+        let platform = started.platform.clone();
+        started.platform.answer(Ok(Prompted::Passed));
+        started.platform.answer(Ok(Prompted::Passed));
+        started.platform.during_next_prompt(move || {
+            platform.set_lock(Lock::Locked);
+            platform.set_lock(Lock::Unlocked);
+        });
+        assert_eq!(started.gate.unlock(), Unlocked::Opened);
+        assert_eq!(started.platform.reasons(), vec![REASON; 2]);
     }
 
     #[test]

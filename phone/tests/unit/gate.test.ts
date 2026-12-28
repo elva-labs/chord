@@ -114,6 +114,7 @@ describe("unlockWords", () => {
   it("says something only for a failure the person can act on", () => {
     expect(unlockWords("failed")).toBe("That was not recognised. Try again.");
     expect(unlockWords("unavailable")).toBe("The phone could not ask. Try again.");
+    expect(unlockWords("still-locked")).toBe("The phone says it is still locked. Lock it, unlock it and try again.");
     expect(unlockWords("cancelled")).toBeNull();
     expect(unlockWords("opened")).toBeNull();
     expect(unlockWords(null)).toBeNull();
