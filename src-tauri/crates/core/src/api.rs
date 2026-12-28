@@ -5492,6 +5492,10 @@ impl Core {
     /// be gone: for the end of the app or the daemon.
     pub fn integrated_stop_all(&self) {
         crate::integrated::stop_all(&self.integrated);
+        self.end_reviews();
+    }
+
+    pub(crate) fn end_reviews(&self) {
         if let Some(reviews) = &self.reviews {
             reviews.end_all();
         }

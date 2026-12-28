@@ -2026,7 +2026,8 @@ fn run(
         "sessions_stop_all" => {
             // Every agent and terminal this core runs, for a desktop that
             // asked to stop what runs on the machine.
-            core.integrated_stop_all();
+            crate::integrated::stop_selected(&core.integrated, core.integrated.ids());
+            core.end_reviews();
             core.pty_end_all(STOP_ALL_GRACE);
             Ok(Value::Null)
         }

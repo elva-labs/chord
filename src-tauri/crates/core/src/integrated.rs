@@ -2353,9 +2353,8 @@ struct Tracker {
 #[derive(Debug)]
 struct Keeping {
     file: PathBuf,
-    /// Set once the session is stopped with every other, as the core ends
-    /// or the desktop asks: a request withdrawn from then on is kept.
-    leaving: bool,
+    /// A shutdown that preserves unanswered requests for the next run.
+    leaving: Option<Shutdown>,
     /// The session resumes its conversation at its end: once ready, it
     /// puts back the requests kept for it. A conversation resumed from an
     /// earlier point lets them go instead.
@@ -2837,7 +2836,9 @@ impl Tracker {
 
     /// Whether the core is ending, so that what it ends is kept.
     fn leaving(&self) -> bool {
-        self.keeping.as_ref().is_some_and(|keeping| keeping.leaving)
+        self.keeping
+            .as_ref()
+            .is_some_and(|keeping| keeping.leaving.is_some())
     }
 
     /// Keeps a request the agent asked, for its conversation. One that
@@ -5225,7 +5226,7 @@ pub(crate) fn start_for_account(
     machine.tracker.settings.reads_only = launch.reads_only;
     machine.tracker.keeping = launch.home.map(|home| Keeping {
         file: crate::kept_asks::path(home),
-        leaving: false,
+        leaving: None,
         restore: (launch.resume && launch.fork.is_none()).then_some(launch.resume_at.is_none()),
     });
     machine.run = launch
@@ -5794,7 +5795,13 @@ fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, sai
     // What the core's own end cuts off is kept for the session's next run,
     // and its sender is not told that it was let go.
     let mut kept = Vec::new();
-    if let Some(taken) = live.taken.as_ref().filter(|_| machine.tracker.leaving()) {
+    if let Some(taken) = live.taken.as_ref().filter(|_| {
+        machine
+            .tracker
+            .keeping
+            .as_ref()
+            .is_some_and(|k| matches!(k.leaving, Some(Shutdown::Core | Shutdown::Move)))
+    }) {
         for message in &machine.tracker.pending {
             let words = taken.row(message).ok().flatten().and_then(|row| row.body);
             if !taken.is_open(message) {
@@ -7907,24 +7914,32 @@ pub(crate) fn stop_idle(sessions: &Arc<Sessions>, id: &str, conversation: &str) 
 /// and killed with its group if it is still there after that. Comes back
 /// at once; [`Event::Ended`] says when it is gone.
 pub fn stop(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
-    shut_down(sessions, id, false)
+    shut_down(sessions, id, Shutdown::Internal)
 }
 
 /// A user stopping a run keeps its unanswered requests for the next run.
 pub(crate) fn stop_requested(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
-    shut_down(sessions, id, true)
+    shut_down(sessions, id, Shutdown::Requested)
 }
 
-fn shut_down(sessions: &Arc<Sessions>, id: &str, requested: bool) -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shutdown {
+    Internal,
+    Requested,
+    Core,
+    Move,
+}
+
+fn shut_down(sessions: &Arc<Sessions>, id: &str, reason: Shutdown) -> Result<(), String> {
     let live = sessions.get(id)?;
     {
         let mut machine = live.machine.lock().expect("machine lock");
         if !machine.ended && !live.stopping.swap(true, Ordering::SeqCst) {
             *live.stopped_by.lock().expect("stopped lock") = crate::caller::current();
-            if requested {
+            if reason != Shutdown::Internal {
                 live.put(Out::Stop);
                 if let Some(keeping) = &mut machine.tracker.keeping {
-                    keeping.leaving = true;
+                    keeping.leaving = Some(reason);
                 }
             }
         }
@@ -7983,13 +7998,17 @@ pub fn stop_for_takeover(sessions: &Arc<Sessions>, id: &str) -> Result<(), Strin
 /// no agent outlives either. The requests each waits on the user for are
 /// kept for its conversation's next run.
 pub fn stop_all(sessions: &Arc<Sessions>) {
-    stop_selected(sessions, sessions.ids());
+    stop_runs(sessions, sessions.ids(), Shutdown::Core);
 }
 
 /// Only the runs named in the confirmation can be stopped or waited on.
 pub(crate) fn stop_selected(sessions: &Arc<Sessions>, ids: Vec<String>) {
+    stop_runs(sessions, ids, Shutdown::Requested);
+}
+
+fn stop_runs(sessions: &Arc<Sessions>, ids: Vec<String>, reason: Shutdown) {
     for id in &ids {
-        let _ = stop_requested(sessions, id);
+        let _ = shut_down(sessions, id, reason);
     }
     let d = sessions.deadlines;
     let deadline = std::time::Instant::now()
