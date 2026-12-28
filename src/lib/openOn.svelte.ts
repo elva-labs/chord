@@ -116,8 +116,6 @@ export function openingFailed(token: string, why: string, overdue = false) {
 export function machineAway(token: string) {
   const why = openOn.failed[token];
   if (why !== undefined) lose(token, why);
-  const lost = openOn.lost[token];
-  if (lost && movedAwayOf(token)) lost.waits = false;
 }
 
 /** Why `one` is not open though its machine is there or looked for, to be

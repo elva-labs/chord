@@ -337,7 +337,7 @@ describe("opening a session on its machine", () => {
       }
     });
 
-    it("backs off a moved session after resets and retries on reconnect", async () => {
+    it("backs off a moved session after resets, also across a reconnect", async () => {
       fake.refuse = "connection reset";
       chordAccount.overview.movedAway = [
         { token: "t-relay", machineId: "d-studio", machine: "Studio", at: NOW, stage: "done", kept: null },
@@ -350,6 +350,9 @@ describe("opening a session on its machine", () => {
         looking();
         machineAway("t-relay");
         there();
+        // A connection that keeps dropping must not open over and over.
+        expect(lost().waits).toBe(true);
+        vi.advanceTimersByTime(2000);
         expect(lost().waits).toBe(false);
         fake.refuse = "no such method";
         await openOnMachine(one());
