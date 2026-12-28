@@ -125,7 +125,8 @@ impl Server {
                 db,
                 storage: Storage::Memory(bucket.clone()),
                 // As in a service with no relay and nothing sent to phones.
-                relay: Relay::None,
+                relay: Relay::NONE,
+                tickets: None,
                 keys: Keys::default(),
                 queue: Queue::None,
                 fcm: None,

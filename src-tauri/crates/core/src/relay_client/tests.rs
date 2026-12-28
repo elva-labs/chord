@@ -400,6 +400,13 @@ mod through_the_broker {
         keys: DeviceKeys,
         aspk: SigningPublicKey,
         token: String,
+        status: Arc<Status>,
+        wall_gate: AccountReadGate,
+        wall: Mutex<std::time::SystemTime>,
+        signed_out: Mutex<bool>,
+        token_gate: AccountReadGate,
+        clock: Mutex<Option<Instant>>,
+        ticket: Mutex<Result<Option<String>, Unready>>,
         relay_gate: AccountReadGate,
         account_gate: Arc<AccountReadGate>,
         address: Address,
@@ -410,6 +417,9 @@ mod through_the_broker {
 
     impl HostAccount for FakeAccount {
         fn identity(&self) -> Result<Identity, Unready> {
+            if *self.signed_out.lock().unwrap() {
+                return Err(Unready::SignedOut);
+            }
             Ok(Identity {
                 account: account(),
                 device: self.device,
@@ -426,11 +436,20 @@ mod through_the_broker {
         }
 
         fn token(&self, _stale: Option<&str>) -> Result<Token, Unready> {
+            self.token_gate.pass();
             Ok(Token {
                 access: Zeroizing::new(self.token.clone()),
                 iat: UNIX,
                 exp: u64::MAX / 2,
             })
+        }
+
+        fn relay_wall(&self) -> std::time::SystemTime {
+            self.wall_gate.pass();
+            *self.wall.lock().unwrap()
+        }
+        fn relay_now(&self) -> Instant {
+            self.clock.lock().unwrap().unwrap_or_else(Instant::now)
         }
 
         fn relay(&self) -> Result<RelayConfig, Unready> {
@@ -439,6 +458,7 @@ mod through_the_broker {
                 state: *self.state.lock().unwrap(),
                 host: "127.0.0.1".into(),
                 port: self.address.read()?,
+                ticket: self.ticket.lock().unwrap().clone()?,
                 websocket_path: "/mqtt".into(),
                 authorizer: None,
                 topic_prefix: TOPIC_PREFIX.into(),
@@ -479,6 +499,13 @@ mod through_the_broker {
         devices: DeviceList,
     ) -> FakeAccount {
         FakeAccount {
+            status: Arc::new(Status::default()),
+            wall_gate: AccountReadGate::default(),
+            wall: Mutex::new(std::time::SystemTime::now()),
+            signed_out: Mutex::new(false),
+            token_gate: AccountReadGate::default(),
+            clock: Mutex::new(None),
+            ticket: Mutex::new(Ok(None)),
             relay_gate: AccountReadGate::default(),
             account_gate: Arc::new(AccountReadGate::default()),
             device: of.id,
@@ -490,6 +517,790 @@ mod through_the_broker {
             devices: Mutex::new(devices),
             removals: Vec::new(),
         }
+    }
+
+    const TICKET: &str = "relay-only-test-marker";
+    const FRESH: &str = "replacement-relay-marker";
+
+    impl FakeAccount {
+        fn issue(&self, password: &str) {
+            *self.ticket.lock().unwrap() = Ok(Some(password.to_owned()));
+        }
+
+        fn advance(&self, seconds: u64) {
+            *self.clock.lock().unwrap().get_or_insert_with(Instant::now) +=
+                Duration::from_secs(seconds);
+        }
+    }
+
+    impl World {
+        fn deadline(&self, host: bool) -> Instant {
+            let start = Instant::now();
+            loop {
+                let (send, recv) = std::sync::mpsc::channel();
+                if host {
+                    self.handle.as_ref().unwrap().deadline_for_test(send);
+                } else {
+                    self.client.tell(Event::DeadlineForTest(send));
+                }
+                let (due, carrier) = recv
+                    .recv_timeout(PATIENCE.saturating_sub(start.elapsed()))
+                    .expect("still connected");
+                assert_eq!(carrier, 0, "authentication cannot rotate the carrier");
+                if let Some(due) = due {
+                    return due;
+                }
+                assert!(start.elapsed() < PATIENCE);
+                std::thread::yield_now();
+            }
+        }
+
+        fn renew_at(&self, host: bool) -> Instant {
+            if host {
+                self.handle.as_ref().unwrap().renew()
+            } else {
+                self.client.tell(Event::RenewForTest)
+            }
+            self.deadline(host)
+        }
+    }
+
+    fn renewal_outage(host: bool, refusal: bool) {
+        let (world, connection) = opened_world();
+        let api = if host {
+            &world.host_account
+        } else {
+            &world.reading
+        };
+        api.advance(100);
+        while world._broker.connected.try_recv().is_ok() {}
+        if refusal {
+            api.issue(TICKET);
+        } else {
+            *api.ticket.lock().unwrap() = Err(Unready::RelayUnavailable(Duration::from_secs(37)));
+        }
+        let due = world.renew_at(host);
+        let delay = due.duration_since(api.relay_now());
+        if refusal {
+            assert_eq!(delay, Duration::from_secs(15));
+            for _ in 0..2 {
+                assert!(world._broker.next_connected().password == TICKET.as_bytes());
+            }
+        } else {
+            assert!((Duration::from_secs(37)..Duration::from_secs(38)).contains(&delay));
+        }
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+        api.address.set(None);
+        let before = api.address.calls();
+        *api.clock.lock().unwrap() = Some(due);
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+        let retry = world.deadline(host);
+        assert!(retry > due && retry <= due + Duration::from_secs(60));
+        assert_eq!(api.address.calls(), before + 1);
+        assert!(world._broker.connected.try_recv().is_err());
+        api.issue(FRESH);
+        api.address.set(Some(world.port));
+        world._broker.allow(account(), api.device, FRESH);
+        *api.clock.lock().unwrap() = Some(retry);
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+        assert!(world._broker.next_connected().password == FRESH.as_bytes());
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+    }
+
+    #[test]
+    fn ticket_client_waits_on_503_and_survives_timeout() {
+        renewal_outage(false, false)
+    }
+    #[test]
+    fn ticket_host_waits_on_503_and_survives_timeout() {
+        renewal_outage(true, false)
+    }
+    #[test]
+    fn ticket_client_survives_refusal_then_timeout() {
+        renewal_outage(false, true)
+    }
+    #[test]
+    fn ticket_host_survives_refusal_then_timeout() {
+        renewal_outage(true, true)
+    }
+
+    #[test]
+    fn ticket_client_does_not_renew_with_the_old_ticket() {
+        failed_renewal(false);
+    }
+    #[test]
+    fn ticket_host_does_not_renew_with_the_old_ticket() {
+        failed_renewal(true);
+    }
+
+    fn failed_renewal(host: bool) {
+        let (world, connection) = opened_world();
+        let api = if host {
+            &world.host_account
+        } else {
+            &world.reading
+        };
+        api.issue(TICKET);
+        world._broker.allow(account(), api.device, TICKET);
+        while world._broker.connected.try_recv().is_ok() {}
+        world.renew_at(host);
+        assert!(world._broker.next_connected().password == TICKET.as_bytes());
+        api.address.set(None);
+        let retry = world.renew_at(host);
+        assert!(retry < api.relay_now() + Duration::from_secs(6));
+        assert!(world._broker.connected.try_recv().is_err());
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+    }
+
+    #[test]
+    fn ticket_address_check_upgrades_a_token_connection() {
+        let (world, connection) = opened_world();
+        while world._broker.connected.try_recv().is_ok() {}
+        let hold = world.reading.relay_gate.hold();
+        world.client.woke();
+        until("address check", || world.reading.relay_gate.entered());
+        assert!(world._broker.next_connected().password == b"desktop-token");
+        world.reading.issue(TICKET);
+        world._broker.allow(account(), world.desktop.id, TICKET);
+        drop(hold);
+        world.deadline(false);
+        assert!(world
+            ._broker
+            .connected
+            .try_recv()
+            .is_ok_and(|sent| sent.password == TICKET.as_bytes()));
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+    }
+
+    fn ticket_fixture() -> (
+        Broker,
+        FakeAccount,
+        chord_link::relay_client::lookup::Lookup,
+    ) {
+        let device = machine(0xd1, &ask(1));
+        let broker = Broker::start(false);
+        let api = fake(
+            &device,
+            "access",
+            broker.port,
+            RelayState::On,
+            listed(&[&device]),
+        );
+        api.advance(0);
+        (broker, api, Default::default())
+    }
+
+    #[test]
+    fn ticket_answer_supersedes_a_blocked_access_token_refresh() {
+        for unavailable in [false, true] {
+            let (broker, api, lookup) = ticket_fixture();
+            let read = || lookup.read(api.device, || api.relay_now(), &api, None, || 0);
+            read().unwrap();
+            broker.allow(account(), api.device, TICKET);
+            std::thread::scope(|scope| {
+                let hold = api.token_gate.hold();
+                let attempt = scope.spawn(|| {
+                    lookup.connect(
+                        &api,
+                        account(),
+                        api.device,
+                        (&[Carrier::PlainTcp], &mut 0),
+                        1,
+                        Some("access"),
+                    )
+                });
+                until("refresh", || api.token_gate.entered());
+                if unavailable {
+                    *api.ticket.lock().unwrap() =
+                        Err(Unready::RelayUnavailable(Duration::from_secs(2)));
+                    assert!(read().is_err());
+                } else {
+                    api.issue(TICKET);
+                    read().unwrap();
+                }
+                drop(hold);
+                let result = attempt.join().unwrap();
+                if unavailable {
+                    assert!(matches!(result, Err(Unready::RelayUnavailable(_))));
+                } else {
+                    assert!(result.is_ok());
+                    assert!(broker.next_connected().password == TICKET.as_bytes());
+                }
+                assert!(broker.connected.try_recv().is_err());
+            });
+        }
+    }
+
+    #[test]
+    fn ticket_failure_needs_a_successful_ticketless_answer_before_using_access() {
+        for unavailable in [false, true] {
+            let (broker, api, lookup) = ticket_fixture();
+            let read = || lookup.read(api.device, || api.relay_now(), &api, None, || 0);
+            let connect = || {
+                lookup.connect(
+                    &api,
+                    account(),
+                    api.device,
+                    (&[Carrier::PlainTcp], &mut 0),
+                    1,
+                    None,
+                )
+            };
+            broker.allow(account(), api.device, "access");
+            if unavailable {
+                read().unwrap();
+                *api.ticket.lock().unwrap() =
+                    Err(Unready::RelayUnavailable(Duration::from_secs(2)));
+                assert!(read().is_err());
+                assert!(connect().is_err());
+                api.advance(60);
+            } else {
+                api.issue(TICKET);
+                read().unwrap();
+                lookup.refused();
+            }
+            api.address.set(None);
+            assert!(connect().is_err());
+            assert!(broker.connected.try_recv().is_err());
+
+            api.address.set(Some(broker.port));
+            *api.ticket.lock().unwrap() = Ok(None);
+            read().unwrap();
+            let calls = api.address.calls();
+            let _up = connect().unwrap();
+            assert!(broker.next_connected().password == b"access");
+            assert_eq!(api.address.calls(), calls);
+        }
+    }
+
+    #[test]
+    fn ticket_issuance_can_be_switched_off_without_restarting_discovery() {
+        for relay_off in [false, true] {
+            let (broker, api, lookup) = ticket_fixture();
+            let read = || lookup.read(api.device, || api.relay_now(), &api, None, || 0);
+            api.issue(TICKET);
+            read().unwrap();
+            *api.ticket.lock().unwrap() = Ok(None);
+            if relay_off {
+                *api.state.lock().unwrap() = RelayState::Off;
+                assert_eq!(read().unwrap().state, RelayState::Off);
+                *api.state.lock().unwrap() = RelayState::On;
+            }
+            assert_eq!(read().unwrap().state, RelayState::On);
+            assert!(!lookup.ticketed());
+            api.address.set(None);
+            read().unwrap();
+            // The cached address uses the longer access-token retry delay again.
+            let calls = api.address.calls();
+            api.advance(2);
+            read().unwrap();
+            assert_eq!(api.address.calls(), calls);
+            broker.allow(account(), api.device, "access");
+            let _up = lookup
+                .connect(
+                    &api,
+                    account(),
+                    api.device,
+                    (&[Carrier::PlainTcp], &mut 0),
+                    1,
+                    None,
+                )
+                .unwrap();
+            assert!(broker.next_connected().password == b"access");
+        }
+    }
+
+    #[test]
+    fn ticket_rollback_keeps_the_session_on_both_runners() {
+        let (world, connection) = opened_world();
+        while world._broker.connected.try_recv().is_ok() {}
+        for host in [true, false] {
+            let api = if host {
+                &world.host_account
+            } else {
+                &world.reading
+            };
+            api.issue(TICKET);
+            world._broker.allow(account(), api.device, TICKET);
+            world.renew_at(host);
+            assert!(world._broker.next_connected().password == TICKET.as_bytes());
+
+            *api.ticket.lock().unwrap() = Ok(None);
+            world._broker.allow(account(), api.device, &api.token);
+            world.renew_at(host);
+            assert!(world._broker.next_connected().password == api.token.as_bytes());
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn ticket_is_withheld_after_signing_in_as_another_device() {
+        let (broker, mut api, lookup) = ticket_fixture();
+        let original = api.device;
+        api.issue(TICKET);
+        lookup
+            .read(original, || api.relay_now(), &api, None, || 0)
+            .unwrap();
+        broker.allow(account(), original, TICKET);
+        api.device = id(1);
+        assert!(matches!(
+            lookup.connect(
+                &api,
+                account(),
+                original,
+                (&[Carrier::PlainTcp], &mut 0),
+                1,
+                None
+            ),
+            Err(Unready::SignedOut)
+        ));
+        assert!(broker.connected.try_recv().is_err());
+    }
+
+    #[test]
+    fn ticket_age_includes_the_request_and_sleep_on_the_client() {
+        ticket_age(false);
+    }
+    #[test]
+    fn ticket_age_includes_the_request_and_sleep_on_the_host() {
+        ticket_age(true);
+    }
+
+    fn ticket_age(host: bool) {
+        let (world, connection) = opened_world();
+        let api = if host {
+            &world.host_account
+        } else {
+            &world.reading
+        };
+        api.advance(100);
+        api.issue(TICKET);
+        world._broker.allow(account(), api.device, TICKET);
+        let hold = api.relay_gate.hold();
+        if host {
+            world.handle.as_ref().unwrap().renew()
+        } else {
+            world.client.tell(Event::RenewForTest)
+        }
+        until("ticket lookup", || api.relay_gate.entered());
+        api.advance(40);
+        *api.wall.lock().unwrap() += Duration::from_secs(100);
+        drop(hold);
+        let left = world
+            .deadline(host)
+            .duration_since(api.relay_now())
+            .as_secs();
+        assert!((665..680).contains(&left));
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+    }
+
+    #[test]
+    fn ticket_takeover_uses_the_answer_already_in_flight() {
+        let (broker, api, lookup) = ticket_fixture();
+        let read = || lookup.read(api.device, || api.relay_now(), &api, None, || 0);
+        api.issue(TICKET);
+        read().unwrap();
+        api.advance(900);
+        api.issue(FRESH);
+        broker.allow(account(), api.device, FRESH);
+        std::thread::scope(|scope| {
+            let request = api.relay_gate.hold();
+            let pending = scope.spawn(read);
+            until("background read", || api.relay_gate.entered());
+            // The takeover checks the old answer under the cache lock.
+            let check = api.wall_gate.hold();
+            let attempt = scope.spawn(|| {
+                lookup.connect(
+                    &api,
+                    account(),
+                    api.device,
+                    (&[Carrier::PlainTcp], &mut 0),
+                    1,
+                    None,
+                )
+            });
+            until("cached ticket check", || api.wall_gate.entered());
+            drop(request);
+            drop(check);
+            pending.join().unwrap().unwrap();
+            let up = attempt.join().unwrap().unwrap();
+            assert!(up.discovered);
+            assert!(broker.next_connected().password == FRESH.as_bytes());
+            assert_eq!(api.address.calls(), 2);
+        });
+    }
+
+    #[test]
+    fn ticket_lookup_cannot_reuse_an_answer_for_another_device() {
+        let (broker, api, lookup) = ticket_fixture();
+        lookup
+            .read(api.device, || api.relay_now(), &api, None, || 0)
+            .unwrap();
+        api.address.set(None);
+        assert!(lookup
+            .connect(
+                &api,
+                account(),
+                id(1),
+                (&[Carrier::PlainTcp], &mut 0),
+                1,
+                None
+            )
+            .is_err());
+        assert_eq!(api.address.calls(), 2);
+        assert!(lookup
+            .read(id(1), || api.relay_now(), &api, None, || 0)
+            .is_err());
+        assert!(broker.connected.try_recv().is_err());
+    }
+
+    #[test]
+    fn ticket_failed_address_check_preserves_the_original_deadline() {
+        let (world, connection) = opened_world();
+        let api = &world.reading;
+        api.advance(100);
+        api.issue(TICKET);
+        world._broker.allow(account(), api.device, TICKET);
+        let due = world.renew_at(false);
+        api.address.set(None);
+        world.client.woke();
+        let retry = world.deadline(false);
+        assert!(retry < due);
+        api.address.set(Some(world.port));
+        *api.clock.lock().unwrap() = Some(retry);
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+        assert_eq!(world.deadline(false), due);
+    }
+
+    #[test]
+    fn ticket_backoff_grows_diverges_caps_and_resets() {
+        let (_, api, lookup) = ticket_fixture();
+        let sample = |random| {
+            api.issue(TICKET);
+            let read = || lookup.read(api.device, || api.relay_now(), &api, None, || random);
+            let config = read().unwrap();
+            *api.ticket.lock().unwrap() = Err(Unready::RelayUnavailable(Duration::from_secs(2)));
+            let mut delays = Vec::new();
+            for _ in 0..10 {
+                let Err(Unready::RelayUnavailable(delay)) = lookup.read(
+                    api.device,
+                    || api.relay_now(),
+                    &api,
+                    Some(&config),
+                    || random,
+                ) else {
+                    panic!("expected a delay")
+                };
+                assert!(delay > Duration::from_secs(2) && delay <= Duration::from_secs(60));
+                let calls = api.address.calls();
+                lookup.retry_now();
+                api.advance(1);
+                assert!(read().is_ok());
+                assert_eq!(api.address.calls(), calls);
+                api.advance(60);
+                delays.push(delay);
+            }
+            assert!(delays[..7].windows(2).all(|pair| pair[0] < pair[1]));
+            delays
+        };
+        let slow = sample(0);
+        assert_ne!(slow, sample(u32::MAX));
+        assert_eq!(slow, sample(0));
+    }
+
+    #[test]
+    fn ticket_during_503_needs_the_same_signed_in_device_and_wall_time_left() {
+        let (broker, api, lookup) = ticket_fixture();
+        api.issue(TICKET);
+        broker.allow(account(), api.device, TICKET);
+        let read = || lookup.read(api.device, || api.relay_now(), &api, None, || 0);
+        let config = read().unwrap();
+        *api.ticket.lock().unwrap() = Err(Unready::RelayUnavailable(Duration::from_secs(7)));
+        assert!(lookup
+            .read(api.device, || api.relay_now(), &api, Some(&config), || 0)
+            .is_err());
+        let connect = || {
+            lookup.connect(
+                &api,
+                account(),
+                api.device,
+                (&[Carrier::PlainTcp], &mut 0),
+                1,
+                None,
+            )
+        };
+        assert!(read().is_ok());
+        let up = connect().unwrap();
+        assert!(broker.next_connected().password == TICKET.as_bytes());
+        drop(up);
+        *api.signed_out.lock().unwrap() = true;
+        assert!(matches!(connect(), Err(Unready::SignedOut)));
+        *api.signed_out.lock().unwrap() = false;
+        *api.wall.lock().unwrap() += Duration::from_secs(900);
+        assert!(matches!(connect(), Err(Unready::RelayUnavailable(_))));
+        assert_eq!(api.address.calls(), 2);
+        assert!(broker.connected.try_recv().is_err());
+        api.advance(60);
+        api.address.set(None);
+        for _ in 0..12 {
+            let Err(Unready::RelayUnavailable(delay)) = read() else {
+                panic!("expired ticket")
+            };
+            assert!(delay <= Duration::from_secs(60));
+            api.advance(60);
+        }
+    }
+
+    #[test]
+    fn ticket_renewals_keep_the_session_and_secrets_out_of_diagnostics() {
+        // Capture the runners' actual stdout and stderr in an isolated test process.
+        const CHILD: &str = "CHORD_RELAY_LOG_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let logs = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!logs.contains(TICKET) && !logs.contains(FRESH));
+            assert!(
+                output.status.success() && logs.contains("1 passed"),
+                "{logs}"
+            );
+            return;
+        }
+
+        let (mut world, connection) = opened_world();
+        while world._broker.connected.try_recv().is_ok() {}
+        for host in [true, false] {
+            let api = if host {
+                &world.host_account
+            } else {
+                &world.reading
+            };
+            api.issue(TICKET);
+            world._broker.allow(account(), api.device, TICKET);
+            let renew = || {
+                if host {
+                    world.handle.as_ref().unwrap().renew()
+                } else {
+                    world.client.tell(Event::RenewForTest)
+                }
+            };
+            renew();
+            let sent = world._broker.next_connected();
+            assert!(sent.password == TICKET.as_bytes());
+            assert!(!format!("{sent:?}").contains(TICKET));
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+
+            api.issue(FRESH);
+            world._broker.allow(account(), api.device, FRESH);
+            api.advance(780);
+            // Ordinary traffic wakes the runner after the supplied clock advances.
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+            assert!(world._broker.next_connected().password == FRESH.as_bytes());
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+            assert_eq!(api.address.calls(), 3);
+        }
+        let diagnostics = json!([
+            world.client.standing().json(),
+            world.host_account.status.json()
+        ])
+        .to_string();
+        assert!(world.client.quit(PATIENCE));
+        world.handle.take().unwrap().stop();
+        let journal =
+            std::fs::read_to_string(world._scratch.path().join("remote/relay-events.log")).unwrap();
+        assert!(journal.contains("renewed"));
+        for secret in [TICKET, FRESH] {
+            assert!(!diagnostics.contains(secret) && !journal.contains(secret));
+        }
+    }
+
+    #[test]
+    fn ticket_takeovers_reuse_a_recent_answer_and_refresh_before_connecting_after_sleep() {
+        for event in [Event::Woke, Event::Network] {
+            let (world, connection) = opened_world();
+            while world._broker.connected.try_recv().is_ok() {}
+            world.reading.issue(TICKET);
+            world._broker.allow(account(), world.desktop.id, TICKET);
+            world.client.tell(Event::RenewForTest);
+            assert!(world._broker.next_connected().password == TICKET.as_bytes());
+            let hold = world.reading.relay_gate.hold();
+            world.client.tell(event);
+            assert!(world._broker.next_connected().password == TICKET.as_bytes());
+            until("background read", || world.reading.relay_gate.entered());
+            drop(hold);
+            until("address read", || world.reading.address.calls() == 3);
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+            world.reading.issue(FRESH);
+            world._broker.allow(account(), world.desktop.id, FRESH);
+            *world.reading.wall.lock().unwrap() += Duration::from_secs(900);
+            world.client.woke();
+            assert!(world._broker.next_connected().password == FRESH.as_bytes());
+            world.deadline(false);
+            assert_eq!(world.reading.address.calls(), 4);
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn ticket_connections_start_and_reconnect_with_the_latest_answer_on_both_runners() {
+        for host in [true, false] {
+            crate::scratch::isolate();
+            let scratch = Scratch::new("ticket-reconnect");
+            let broker = Broker::start(false);
+            let device = machine(0xd1, &ask(1));
+            let api = Arc::new(fake(
+                &device,
+                "access",
+                broker.port,
+                RelayState::On,
+                listed(&[&device]),
+            ));
+            api.issue(TICKET);
+            broker.allow(account(), device.id, TICKET);
+            let handle = host.then(|| start_host_account(api.clone(), &scratch));
+            let client = (!host).then(|| {
+                RelayClient::start(
+                    api.clone(),
+                    vec![Carrier::PlainTcp],
+                    map_path(scratch.path()),
+                    removals_path(scratch.path()),
+                    Arc::new(|| {}),
+                )
+            });
+            assert!(broker.next_connected().password == TICKET.as_bytes());
+            broker.next_published();
+            let hold = api.relay_gate.hold();
+            broker.drop_socket(device.id);
+            until("new discovery after the drop", || api.relay_gate.entered());
+            api.advance(900);
+            api.issue(FRESH);
+            broker.allow(account(), device.id, FRESH);
+            drop(hold);
+            assert!(broker.next_connected().password == FRESH.as_bytes());
+            broker.next_published();
+            // Sleep covered the request itself, so its answer also aged out.
+            assert_eq!(api.address.calls(), 3);
+            if let Some(handle) = handle {
+                handle.stop();
+            }
+            if let Some(client) = client {
+                assert!(client.quit(PATIENCE));
+            }
+        }
+    }
+
+    #[test]
+    fn ticket_failures_never_select_a_token_and_refusal_refreshes_once() {
+        use chord_link::relay_client::lookup::Lookup;
+        let device = machine(0xd1, &ask(1));
+        let broker = Broker::start(false);
+        let api = fake(
+            &device,
+            "access",
+            broker.port,
+            RelayState::On,
+            listed(&[&device]),
+        );
+        api.advance(0);
+        let lookup = Lookup::default();
+        let read = || lookup.read(device.id, || api.relay_now(), &api, None, || 0);
+        let connect = || {
+            lookup.connect(
+                &api,
+                account(),
+                device.id,
+                (&[Carrier::PlainTcp], &mut 0),
+                1,
+                None,
+            )
+        };
+        read().unwrap();
+        *api.ticket.lock().unwrap() = Err(Unready::RelayUnavailable(Duration::from_secs(7)));
+        assert!(read().is_err());
+        lookup.retry_now();
+        api.advance(6);
+        assert!(connect().is_err());
+        assert_eq!(api.address.calls(), 2);
+        api.advance(2);
+        api.address.set(None);
+        assert!(read().is_err());
+        assert!(broker.connected.try_recv().is_err());
+
+        api.address.set(Some(broker.port));
+        api.issue(TICKET);
+        broker.allow(account(), device.id, TICKET);
+        let config = read().unwrap();
+        assert!(!format!("{config:?}").contains(TICKET));
+        api.address.set(None);
+        read().unwrap();
+        let up = connect().unwrap();
+        assert!(broker.next_connected().password == TICKET.as_bytes());
+        assert!((765..780).contains(
+            &up.renew_at
+                .saturating_duration_since(api.relay_now())
+                .as_secs()
+        ));
+        drop(up);
+        api.advance(780);
+        assert!(connect().is_err());
+        assert!(broker.connected.try_recv().is_err());
+
+        api.address.set(Some(broker.port));
+        lookup.retry_now();
+        read().unwrap();
+        api.issue(FRESH);
+        broker.allow(account(), device.id, FRESH);
+        let up = connect().unwrap();
+        assert!(broker.next_connected().password == TICKET.as_bytes());
+        assert!(broker.next_connected().password == FRESH.as_bytes());
+        drop(up);
+        broker.allow(account(), device.id, "access");
+        let before = api.address.calls();
+        assert!(connect().is_err());
+        assert_eq!(api.address.calls(), before + 1);
+        for _ in 0..2 {
+            assert!(broker.next_connected().password == FRESH.as_bytes());
+        }
+        assert!(broker.connected.try_recv().is_err());
     }
 
     #[test]
@@ -650,7 +1461,7 @@ mod through_the_broker {
         let hub = Hub::new(Limits::default());
         let core = Arc::new(Core::new(hub.clone()));
         let served = Served::new(core, hub, Duration::from_secs(60), None);
-        let status = Arc::new(Status::default());
+        let status = account.status.clone();
         served.host_over_relay(MACHINE, Arc::clone(&status));
         let handle = Runner {
             account,
@@ -2145,6 +2956,46 @@ mod through_the_broker {
     }
 
     #[test]
+    fn renewing_the_client_probes_its_own_session() {
+        let world = desktops();
+        world.host();
+        let (_live, _) = world.open();
+        world.opening.network_changed();
+        let path = world._scratch.path().join("there/remote/relay-events.log");
+        until("a probe after renewal", || {
+            std::fs::read_to_string(&path).is_ok_and(|log| {
+                log.split_once("renewed 1")
+                    .is_some_and(|(_, tail)| tail.contains("probe-queued"))
+            })
+        });
+    }
+
+    #[test]
+    fn offline_desktop_holds_output_until_the_repair_queue_overflows() {
+        let world = desktops();
+        world.host();
+        let (_live, _) = world.open();
+        let (reply, wait) = std::sync::mpsc::channel();
+        world.opening.tell(Event::SessionsForTest(reply));
+        let sessions = wait.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(world.served.hub.attached(), 1);
+        world._broker.allow(account(), world.here.id, "disabled");
+        world._broker.refuse(world.here.id);
+        until("the host disconnects", || {
+            world.hosting.standing() != Standing::Connected
+        });
+        for _ in 0..257 {
+            world
+                .hosting
+                .tell(Event::HostLine(sessions[0], r#"{"result":1}"#.into()));
+        }
+        // A round trip through the runner puts the assertion after every line.
+        world.hosting.pace_for_test(80);
+        assert!(world.hosting.attached().is_empty());
+    }
+
+    #[test]
     fn renewal_logs_only_the_number_of_sessions_in_each_direction() {
         let world = desktops();
         world.host();
@@ -2170,6 +3021,86 @@ mod through_the_broker {
         live.call("ping", Value::Null).unwrap();
     }
 
+    #[test]
+    fn a_cut_reader_reopens_from_the_last_delivered_line() {
+        use crate::events::Sink;
+        let world = desktops();
+        world.host();
+        let (connection, events) = world.open();
+        let emit = |n: u32| {
+            world
+                .sink
+                .emit("integrated_event", json!({"id":"s0","delta":n}))
+        };
+        let lines = || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, data)| name == "integrated_event" && data["id"] == "s0")
+                .map(|(_, data)| data["delta"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        emit(1);
+        until("last line before the cut", || lines() == [1]);
+        world._broker.deafen(world.there.id);
+        let before = world.hosting.published().len();
+        emit(2);
+        until("host publishes into the gap", || {
+            world.hosting.published().len() > before
+        });
+        world.hosting.poll_host_for_test(Duration::from_secs(21));
+        until("the host detaches the silent reader", || {
+            world.served.hub.attached() == 0
+        });
+        emit(3);
+        world.opening.network_changed();
+        until("renewal ends the cut session", || !connection.is_alive());
+        connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+        let hello = connection.hello(json!({"client":"desk-there","label":"there",
+            "protocol":[RANGE.oldest,RANGE.newest],"daemon":true,"conducts":true,"can":["frameRepair"]}), PATIENCE).unwrap();
+        assert_eq!(hello["resumed"], true);
+        emit(4);
+        connection.call("ping", Value::Null).unwrap();
+        until("live output after replay", || lines().contains(&4));
+        assert_eq!(lines(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn foreground_and_quiet_probes_find_a_cut_without_a_socket_change() {
+        use crate::events::Sink;
+        for foreground in [true, false] {
+            let world = desktops();
+            world.host();
+            let (connection, _) = world.open();
+            let pause = world._broker.pause_upload(world.there.id);
+            pause.wait();
+            let before = world.hosting.published().len();
+            world
+                .sink
+                .emit("integrated_event", json!({"id":"s0","delta":1}));
+            until("output during suspension", || {
+                world.hosting.published().len() > before
+            });
+            world.hosting.poll_host_for_test(Duration::from_secs(21));
+            until("host cut", || world.served.hub.attached() == 0);
+            drop(pause);
+            if foreground {
+                world.opening.check();
+                world.opening.look();
+            } else {
+                assert_eq!(
+                    world.opening.quiet_for_test(Duration::from_millis(100)),
+                    Duration::from_secs(900)
+                );
+            }
+            until("missing session is detected", || !connection.is_alive());
+            let journal = world._scratch.path().join("here/remote/relay-events.log");
+            until("distinct cut reason", || {
+                std::fs::read_to_string(&journal).is_ok_and(|s| s.contains("peer-silent"))
+            });
+        }
+    }
     #[test]
     fn reopening_without_a_close_leaves_one_relay_client() {
         let world = desktops();
@@ -2420,8 +3351,6 @@ mod through_the_broker {
                     .iter()
                     .any(|(_, size)| *size > 64 * 1024)
             });
-            world.opening.foreground(false);
-            world.opening.foreground(true);
             world.opening.check();
             world.opening.look();
             if pause.is_some() {

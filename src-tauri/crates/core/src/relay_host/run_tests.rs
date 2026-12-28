@@ -89,6 +89,7 @@ impl HostAccount for FakeAccount {
 
     fn relay(&self) -> Result<RelayConfig, Unready> {
         Ok(RelayConfig {
+            ticket: None,
             state: *self.state.lock().unwrap(),
             host: "127.0.0.1".into(),
             port: self.address.read()?,
@@ -1239,6 +1240,28 @@ fn after_rotations_a_device_removed_under_an_earlier_key_stays_out() {
 }
 
 #[test]
+fn disconnected_daemon_holds_output_until_the_repair_queue_overflows() {
+    let (hosting, handle) = hosting(false);
+    let mut session = hosting.opened(id(7));
+    hosting.hello_with(&mut session, json!({"client":"test","label":"test","protocol":[PROTOCOL_OLDEST,PROTOCOL],"daemon":true,"can":["frameRepair"]}));
+    assert_eq!(hosting.served.hub.attached(), 1);
+    hosting
+        ._broker
+        .allow(account(), hosting.host.id, "disabled");
+    hosting._broker.refuse(hosting.host.id);
+    until("the host disconnects", || {
+        hosting.status.json()["state"] != "connected"
+    });
+    for _ in 0..257 {
+        handle.line_for_test(session.id(), r#"{"result":1}"#.into());
+    }
+    handle.read_peers(false);
+    assert_eq!(hosting.status.json()["attached"], json!([]));
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
 fn relay_address_after_broker_loss() {
     move_host(false);
 }
@@ -1324,7 +1347,7 @@ fn relay_address_reads_in_a_steady_hour() {
     use crate::relay::connect::TokenLife;
     let host = machine(0x40, &ask(1));
     let api = reading(&host, listed(&[&host]), vec![]);
-    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let lookup = chord_link::relay_client::lookup::Lookup::default();
     let mut now = Instant::now();
     let end = now + Duration::from_secs(3600);
     while now < end {
@@ -1341,7 +1364,7 @@ fn relay_address_reads_in_an_hour_of_outage() {
     for (jitter, expected) in [(0, 17), (u32::MAX, 29)] {
         let host = machine(0x40, &ask(1));
         let api = reading(&host, listed(&[&host]), vec![]);
-        let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+        let lookup = chord_link::relay_client::lookup::Lookup::default();
         let mut now = Instant::now();
         let end = now + Duration::from_secs(3600);
         let mut broker = Backoff::default();
@@ -1395,7 +1418,7 @@ fn relay_address_host_renewal_honors_disabled_states() {
 fn relay_address_without_a_fallback_reads_on_every_attempt() {
     let host = machine(0x40, &ask(1));
     let api = reading(&host, listed(&[&host]), vec![]);
-    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let lookup = chord_link::relay_client::lookup::Lookup::default();
     let now = Instant::now();
     api.address.set(None);
     for _ in 0..10 {
@@ -1413,7 +1436,7 @@ fn relay_address_without_a_fallback_reads_on_every_attempt() {
 fn relay_address_delay_starts_when_a_slow_read_finishes() {
     let host = machine(0x40, &ask(1));
     let api = reading(&host, listed(&[&host]), vec![]);
-    let mut lookup = chord_link::relay_client::lookup::Lookup::default();
+    let lookup = chord_link::relay_client::lookup::Lookup::default();
     let start = Instant::now();
     let finish = start + Duration::from_secs(8);
     lookup.read(host.id, || start, &api, None, || 0).unwrap();

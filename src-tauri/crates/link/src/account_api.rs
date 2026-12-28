@@ -149,6 +149,8 @@ pub enum Error {
     RateLimited {
         retry_after: Option<Duration>,
     },
+    /// The relay cannot issue a ticket. Discovery must wait.
+    RelayUnavailable(Duration),
     /// `upgrade_required`: the API is newer than this Chord, and accepts
     /// none older than `min_version`.
     UpgradeRequired {
@@ -225,6 +227,7 @@ impl fmt::Display for Error {
             Error::UpgradeRequired { min_version: None } => {
                 f.write_str("the account needs a later Chord")
             }
+            Error::RelayUnavailable(_) => f.write_str("the relay is temporarily unavailable"),
             Error::BadRequest => f.write_str("the account could not take the request"),
             Error::Server(status) => write!(f, "the account's server failed with status {status}"),
             Error::Status(status) => write!(f, "the account answered with status {status}"),
@@ -562,6 +565,9 @@ fn refusal(response: &Response) -> Error {
         ErrorCode::UpgradeRequired => Error::UpgradeRequired {
             min_version: body.min_version,
         },
+        ErrorCode::RelayUnavailable => Error::RelayUnavailable(Duration::from_secs(
+            body.retry_after.unwrap_or(2).clamp(1, u32::MAX.into()),
+        )),
         ErrorCode::RateLimited => Error::RateLimited {
             retry_after: body.retry_after.map(Duration::from_secs),
         },

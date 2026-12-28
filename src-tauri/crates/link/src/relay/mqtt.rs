@@ -55,7 +55,7 @@ pub struct ConnectOptions {
     pub account: Id,
     pub device: Id,
     pub chord_version: String,
-    /// The access token, the MQTT password.
+    /// The MQTT password, a relay ticket or an access token.
     pub token: String,
     /// The connection's number, which its `gone` carries.
     pub connection: u64,

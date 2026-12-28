@@ -111,7 +111,11 @@ impl<H: Hosts> Running<H> {
 
     /// What the hosting has due at `now`.
     pub(super) fn host_poll(&mut self, now: Instant) {
-        let out = self.host.poll(now);
+        self.host_poll_through(now, now);
+    }
+
+    pub(super) fn host_poll_through(&mut self, now: Instant, drained: Instant) {
+        let out = self.host.poll(now, drained);
         self.apply_host(out);
     }
 

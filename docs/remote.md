@@ -935,22 +935,44 @@ rather than quitting.
 
 The desktop, phone and headless host ask the account service for the
 relay address on startup, on reconnect after a drop or failed setup, and
-before scheduled token renewal. Each lookup request has a five-second
-timeout. The scheduled lookup runs in the background so sessions can keep
-carrying traffic. When it fails, the device renews on its current broker.
+before scheduled renewal. Each lookup has a five-second timeout. The
+scheduled lookup runs in the background so sessions can keep carrying traffic.
+
+When the account service supplies a relay ticket, the device uses it as
+the MQTT password. The ticket opens only the relay and stays in memory.
+Tickets and account access tokens both last 15 minutes. Each device picks
+a ticket renewal time between 12 minutes 45 seconds and 12 minutes 59
+seconds from the start of the request. Time asleep counts. The device
+keeps the old connection while opening the new one.
+
+A successful `on` answer without a ticket allows the device to use its
+access token, including when the service stops issuing tickets. A failed
+lookup, `relay_unavailable`, a broker refusal or an expired ticket never
+grants that permission.
 
 On wake or a network change the desktop and phone immediately try the
-current address, then check it in the background. They keep that connection
-when the address and relay state are unchanged. Replacing a stalled upload
-also uses the current address.
+current address, then check it in the background. A stalled upload can
+also trigger a takeover. Before reusing a ticket the device checks that
+it is still signed in as the same device. Once renewal is due, it waits
+for a fresh answer before connecting. A lookup already in progress can
+supply that answer. Reusing a ticket never extends its life.
 
-Without a saved address a device asks on every connection attempt. With
-a saved address it can keep trying that broker while the account service
-is unavailable. After a failed lookup it waits a random 2.5 to 5 seconds
-before asking again. Each failure doubles that range up to 2.5 to 5
-minutes. A successful lookup resets the delay. Asking to look again, waking or
-changing networks ends the wait early. Connection attempts keep their own
-backoff.
+A lookup failure leaves a working connection open. A ticket can still
+open a connection before its renewal time, including while the device
+waits to retry discovery. A broker refusal with a ticket prompts one fresh
+lookup and connection attempt before the normal retry delay.
+
+After `relay_unavailable` the device waits at least `retry_after` seconds.
+A random delay on top grows with each failure up to a total of about one
+minute. A longer service minimum still applies. Waking or changing networks
+cannot shorten that wait.
+
+For other lookup failures a device with a saved token-based address waits a random
+2.5 to 5 seconds before asking again. Each failure doubles that range up
+to 2.5 to 5 minutes. With tickets or no usable fallback the delay grows to
+30 to 60 seconds. Asking to look again, waking or changing networks can
+end these waits early. A successful lookup resets the delay. Broker
+connection attempts keep their own backoff.
 
 A change of host, port or WebSocket path sends the device to the new
 broker. Once connected, a host sends session closes through the old
@@ -961,8 +983,8 @@ The device announces its new connection and asks every peer to answer.
 Only a renewal on the same broker can be announced as uninterrupted.
 
 Two devices can reach each other only once both are on the same broker.
-Each renews on its own schedule, so with one-hour tokens they can be apart
-for nearly an hour. To move an account promptly, disconnect all its devices
+Each renews on its own schedule, so they can be apart until both have
+renewed. To move an account promptly, disconnect all its devices
 from the old broker after changing the address.
 
 While a machine is out of reach for a reason the relay knows, its rows say so
@@ -980,21 +1002,17 @@ lists as there is tried and shown as any other. The moment the relay hears an as
 again, its connection is tried at once rather than after the wait between
 tries.
 
-A machine heard on a new connection to the relay may be the same daemon
-reconnected or a new one, as after its service restarted it, and a new daemon
-drops the frames of a session it never held without a word. So whenever a
-machine is heard on a new connection, the desktop sends a `ping` on each
-session it holds with it and ends any session no frame of comes back within
-ten seconds of that `ping` leaving, which may be well after it is sent when a
-large request is going out ahead of it. Any frame of the session counts,
-including one part of a large answer. Its connection is then lost and
-reconnects as any other: a daemon that kept its sessions takes it up where it
-was, and a new one is another instance, so what ran on the machine shows as
-ended and can be resumed. A machine renewing its connection on time before
-its token runs out says so, and is not probed: it is the same daemon, and its
-connection before was open throughout. A renewal on waking, or one tried again
-after a renewal failed, asks every device to answer instead, as the connection
-before may have dropped and missed who came online meanwhile.
+A new connection can belong to the same daemon or to a new one that
+has no record of the session. The desktop probes each session with a
+`ping` when the peer announces a new connection, except when the peer
+reports an uninterrupted ticket or access token renewal. The opening
+device also probes its sessions on return to the foreground and after its own renewal.
+
+A large request can delay the ping. Once it leaves the queue the client
+allows ten seconds for fresh ordered data on that session, including part
+of a large answer. Without an answer the session ends and the client
+reconnects. A daemon that kept its sessions can resume them. With a new
+daemon the previous runs show as ended and can be resumed.
 
 Relay connections start with no subscriptions. A data frame published
 between the broker taking over a connection and the new subscription
@@ -1042,14 +1060,19 @@ the start.
 Phones and desktops offer `frameRepair` in their greeting, and a machine
 accepts it in its answer. When both do, each side
 acknowledges the contiguous frames it has read and requests the first
-missing one. The sender retains the original sealed frames until acknowledged,
-up to 256 frames or 4,096,000 bytes per session direction. The oldest leave
-first. A requested frame goes ahead of new traffic at the usual pace.
+missing one. For streamed output the receiver waits 250 milliseconds
+from the first arrival and acknowledges all contiguous frames received
+by then. A gap shortens the wait to at most 50 milliseconds. A client
+acknowledges a completed reply promptly so the receipt can leave before
+the next upload. The sender retains the original sealed frames until
+acknowledged, up to 256 frames or 4,096,000 bytes per session direction.
+The oldest leave first. A requested frame goes ahead of new traffic at
+the usual pace.
 
 Controls use the session’s authenticated data frames with the high bit of
 the counter set and their own increasing sequence. A repeated or older
 control has no effect. Controls travel outside the ordered stream and need
-no acknowledgement. After 500 milliseconds without another publish, a
+no acknowledgement. After one second without another publish, a
 sender still awaiting acknowledgement can report its last counter up to
 three times. This exposes loss even at the end of a reply. A gap exposed
 by later data ends the session after two seconds without advancing the
@@ -1057,6 +1080,37 @@ next missing counter. The receiver holds at most 256 frames and keeps
 each for at most four seconds. A peer without repair uses only the
 renewal cache, and a loss of about 0.65 to 1.6 seconds near the full
 sending rate can end its session, which then reconnects.
+
+A connected host allows 20 seconds for a sign of life after it publishes
+the first unconfirmed frame on a session with repair. An advancing
+acknowledgement or new ordered data from that client restarts the timer.
+Fresh authenticated frames on another session of that device can extend
+the deadline up to one minute from the last progress on this session.
+Confirmation of all outstanding data stops the timer. The host processes
+waiting frames before cutting a reader. A new host connection gives
+outstanding data a fresh window for replay. While disconnected the host
+holds each session for up to 20 seconds. It ends the session sooner if
+more than 256 frames or 4,096,000 bytes are waiting for that session.
+
+Each unanswered interval allows at most 800 units, counting each frame
+in blocks of 5 KiB rounded up, including repairs and replays. The host
+pauses while there is too little room for a full-sized frame. Other
+sessions can still send. Acknowledgements and gap requests can pass
+queued upload parts after the current batch clears.
+
+On expiry the host drops that reader and its queued frames. The agent
+continues locally. The host remembers up to 64 sealed closes until the
+original sessions reach their 24-hour limit. The host can resend a close
+when the device announces itself, opens a session or sends an authenticated
+frame on a cut session. Each close goes at most once per 30 seconds and
+at most three times in total. The host forgets the device’s closes when
+it answers on a new session. Removal, identity changes and sign-out clear
+the relevant records.
+
+A client using repair also probes after 15 minutes without session data.
+It waits ten seconds from publication for a reply before reopening and
+requesting missed events or a fresh snapshot. Without repair the ordinary
+session lifetime of up to 24 hours still applies.
 
 ## When the app opens again
 

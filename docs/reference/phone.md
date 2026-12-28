@@ -422,16 +422,16 @@ a complete list or when replay is unavailable, the phone requests the
 A foreground check has a 30-second limit. Each socket write while a
 publish is pending restarts that limit until the check is issued. After
 the check is sent, only socket reads extend its three-second response
-window, within the remaining limit. The broker's reply starts ten-second peer probes. Any
-valid session frame or verified presence from a peer counts as life.
-A peer on a new connection still has to demonstrate possession of its
-retained sessions.
+window, within the remaining limit. The phone probes retained sessions
+on return to the foreground, after the broker check and on renewal.
+Each probe needs fresh ordered data on its own session within ten seconds
+of leaving the queue. Presence and replies on other sessions do not count.
 
 A metered flag change under one network handle checks the broker without
 renewing. A new handle, or online after offline, renews on the current
-broker and checks the relay address in the background. The phone moves
-again only when the address changes and disconnects when the account
-no longer allows the relay. Repeated reports neither renew nor add
+broker and checks the relay address in the background. A ticket due for
+renewal requires a fresh lookup before connecting. The phone disconnects
+when the account no longer allows the relay. Repeated reports neither renew nor add
 journal entries. A local VPN can conceal
 underlying moves, so socket failure and foreground checks remain necessary.
 
@@ -454,10 +454,11 @@ application session ping is added for background retention. Android may
 suspend the app earlier; three minutes is a retention limit, not a wake lock.
 
 Before scheduled renewal the phone
-[checks the relay address](../remote.md#when-the-connection-goes-away)
-and moves to the new broker when it changes. When the lookup fails, the
-phone renews on its current broker. Sessions continue across a renewal on
-the same broker. A move ends the sessions and marks computers offline
+[checks the relay address and requests a fresh ticket](../remote.md#when-the-connection-goes-away).
+A ticket lasts 15 minutes and the phone renews before minute 13. When
+discovery fails, the phone keeps the connection and retries. It uses an
+access token only when the service supplies an address without a ticket.
+Sessions continue across a renewal on the same broker. A move ends the sessions and marks computers offline
 until the phone hears them on the new broker. The phone ignores presence
 and disconnect messages from connections older than the latest verified
 one for that computer. A failed network switch closes the old connection
@@ -479,6 +480,14 @@ connection releases a paused producer without waiting for the consumer.
 
 Devices that both advertise [frame repair](../remote.md#frame-repair)
 can fill a gap or recover a missing last frame without starting over.
+With output outstanding a connected host can drop the reader after
+20 seconds of silence. Upload progress can extend this limit as described
+under frame repair. On return even older phones can receive a sealed
+close while the host still remembers the session. A missing frame can
+delay that close until the gap times out. The phone then retries with
+replay or a new list. If the close is lost or forgotten, current phones
+also probe after 15 minutes of quiet. Older phones can remain stale until
+a disconnect or session expiry.
 The phone keeps [large uploads](../remote.md#when-the-connection-goes-away)
 available across a broker takeover, including a change during an image send.
 Older devices rely on renewal to resend recent frames. A large record and
