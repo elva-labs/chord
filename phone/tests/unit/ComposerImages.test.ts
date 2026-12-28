@@ -222,3 +222,50 @@ test("clearing the account while choosing discards the result before reading", a
   expect(attachments.awaitingPicker).toBe(false);
   expect(attachments.failed).toBe(false);
 });
+
+test.each(["input", "cancel", "focus", "retry"])("a populated picker without change attaches once on %s", async (event) => {
+  vi.useFakeTimers();
+  try {
+    const send = open();
+    vi.mocked(readyImage).mockResolvedValue(image);
+    await fireEvent.click(screen.getByTestId("attach"));
+    const input = screen.getByTestId("attach-input");
+    Object.defineProperty(input, "files", { value: [new File(["photo"], "photo.png")] });
+    if (event === "focus") await fireEvent.focus(window);
+    else if (event === "retry") await fireEvent.click(screen.getByTestId("attach"));
+    else await fireEvent(input, new Event(event));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.getByAltText("Attached image 1")).toBeVisible();
+    await fireEvent.change(input);
+    expect(readyImage).toHaveBeenCalledOnce();
+    await fireEvent.click(screen.getByTestId("send"));
+    expect(send).toHaveBeenCalledWith("My draft", [image], "My draft");
+  } finally { vi.useRealTimers(); }
+});
+
+test("session removal while reading cannot leave a sendable text-only draft", async () => {
+  const box = new Outbox("m", "s");
+  let finish!: (value: typeof image) => void;
+  vi.mocked(readyImage).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const reading = box.attachments.pick([new Blob(["photo"])]);
+  box.forgetImages();
+  finish(image);
+  await reading;
+  expect(box.images).toEqual([]);
+  expect(box.saved().missingImages).toBe(true);
+  expect(box.attachments.problem).toMatch(/session/i);
+});
+
+test("a stalled read names the file and holds Send until a decision", async () => {
+  vi.useFakeTimers();
+  try {
+    open();
+    vi.mocked(readyImage).mockImplementationOnce(() => new Promise(() => {}));
+    await pick();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(screen.getByRole("alert")).toHaveTextContent(/photo.png.*too long/i);
+    expect(screen.getByTestId("send")).toBeDisabled();
+    await fireEvent.click(screen.getByRole("button", { name: "continue without it" }));
+    expect(screen.getByTestId("send")).toBeEnabled();
+  } finally { vi.useRealTimers(); }
+});

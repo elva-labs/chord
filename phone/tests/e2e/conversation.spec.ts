@@ -1750,3 +1750,16 @@ test("a queued message keeps its words when the core adds the briefing", async (
   await expect(mine.getByTestId("workbench-briefing-text")).toHaveCount(0);
   await expect(mine.locator(".bubble")).toHaveText(words);
 });
+
+test("the first photo reaches the message when the WebView delivers only input", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.getByTestId("composer-field").fill("Include the photo");
+  const chooser = await openPicker(page);
+  await chooser.element().evaluate(input => {
+    input.addEventListener("change", event => event.stopImmediatePropagation(), { capture: true });
+  });
+  await chooser.setFiles(photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0].params.images).toHaveLength(1);
+});

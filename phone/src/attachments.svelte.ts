@@ -19,9 +19,15 @@ export class Attachments {
   failed = $state(false);
   #timedOut = $state(false);
   #generation = 0;
-  #closePicker = $state<(() => void) | null>(null);
+  #picker = $state.raw<{ close(): void; takeFiles(): boolean } | null>(null);
 
-  get awaitingPicker() { return this.#closePicker !== null; }
+  get awaitingPicker() { return this.#picker !== null; }
+  get warning() {
+    if (this.problem) return this.problem;
+    if (this.released) return MADE_ROOM;
+    if (this.#timedOut) return "Could not attach an image. The picker hasn’t returned a result.";
+    return "Could not attach an image. The attachment was interrupted.";
+  }
   get needsChoice() { return this.failed || this.#timedOut; }
 
   /** An interrupted pick needs a decision even when earlier images survived. */
@@ -32,9 +38,10 @@ export class Attachments {
   /** Each chooser owns its input until Android answers or the writer
       abandons it. Neither navigation nor a lock changes its destination. */
   openPicker() {
-    if (this.#closePicker) {
+    if (this.#picker) {
+      if (this.#picker.takeFiles()) return;
       // Cancelling a retry still leaves the first pick unresolved.
-      this.#closePicker();
+      this.#picker.close();
       this.failed = true;
     }
     const input = document.createElement("input");
@@ -45,8 +52,12 @@ export class Attachments {
     input.dataset.testid = "attach-input";
     document.body.append(input);
 
-    const listeners = new AbortController();
-    const { signal } = listeners;
+    // Older Android WebViews ignore the signal option on event listeners.
+    const removals: (() => void)[] = [];
+    function listen(target: EventTarget, type: string, handler: EventListener) {
+      target.addEventListener(type, handler);
+      removals.push(() => target.removeEventListener(type, handler));
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const watch = (event: Event) => {
       if (event.type === "blur" || document.visibilityState === "hidden") {
@@ -54,47 +65,69 @@ export class Attachments {
         timer = undefined;
         return;
       }
-      if (timer !== undefined || this.needsChoice) return;
+      if (timer !== undefined) return;
       timer = setTimeout(() => {
+        timer = undefined;
+        if (takeFiles() || this.needsChoice) return;
         this.#timedOut = true;
         console.warn("chord-phone: picker-no-result-on-return");
       }, 1000);
     };
     const close = () => {
       clearTimeout(timer);
-      listeners.abort();
+      for (const remove of removals) remove();
       input.remove();
-      this.#closePicker = null;
+      this.#picker = null;
       this.#timedOut = false;
     };
-    this.#closePicker = close;
-    input.addEventListener("cancel", close, { signal });
-    input.addEventListener("change", () => {
-      const files = [...(input.files ?? [])];
+    const takeFiles = () => {
+      const files = Array.from(input.files ?? []);
+      if (!files.length) return false;
       close();
-      if (files.length === 0) console.warn("chord-phone: picker-empty-result");
       if (files.some(file => file.size === 0)) console.warn("chord-phone: picker-zero-byte-file");
       void this.pick(files);
-    }, { signal });
-    window.addEventListener("focus", watch, { signal });
-    window.addEventListener("blur", watch, { signal });
-    document.addEventListener("visibilitychange", watch, { signal });
+      return true;
+    };
+    this.#picker = { close, takeFiles };
+    listen(input, "input", takeFiles);
+    listen(input, "cancel", () => {
+      if (!takeFiles()) close();
+    });
+    listen(input, "change", () => {
+      if (takeFiles()) return;
+      close();
+      console.warn("chord-phone: picker-empty-result");
+      void this.pick([]);
+    });
+    listen(window, "focus", watch);
+    listen(window, "blur", watch);
+    listen(document, "visibilitychange", watch);
     // A tap or keystroke also confirms a return on WebViews that keep
     // the page visible and focused throughout the pick.
-    window.addEventListener("pointerdown", watch, { signal, once: true });
-    window.addEventListener("keydown", watch, { signal, once: true });
-    input.click();
+    listen(window, "pointerdown", watch);
+    listen(window, "keydown", watch);
+    try {
+      input.click();
+    } catch {
+      close();
+      this.failed = true;
+      this.problem = "Could not open the photo picker.";
+    }
   }
 
   continueWithout() {
-    this.#closePicker?.();
+    this.#picker?.close();
     this.released = false;
     this.problem = null;
     this.failed = false;
   }
 
   async pick(files: readonly Blob[]) {
-    if (files.length === 0) { this.failed = true; return; }
+    if (files.length === 0) {
+      this.failed = true;
+      this.problem = "Could not attach an image. The picker returned no files.";
+      return;
+    }
     const generation = this.#generation;
     this.released = false;
     this.problem = null;
@@ -109,10 +142,16 @@ export class Attachments {
         problems.push(`Could not attach ${name}. ${reason}`);
         this.problem = problems.join(" ");
       };
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const image = file.size === 0 ? null : await readyImage(file);
+        const image = file.size === 0 ? null : await Promise.race([
+          readyImage(file),
+          new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 30_000); }),
+        ]);
         if (generation !== this.#generation) return;
-        if (image === null) reject("The image could not be read.");
+        if (image === undefined) reject("Preparing the image took too long.");
+        else if (file.size === 0) reject("The file is empty.");
+        else if (!image?.data) reject("The image could not be read or resized.");
         else if (!this.fits(image)) reject("It would exceed the phone’s limit for saved images.");
         else {
           this.images = [...this.images, image];
@@ -121,6 +160,7 @@ export class Attachments {
       } catch {
         if (generation === this.#generation) reject("The image could not be read.");
       } finally {
+        clearTimeout(timer);
         if (generation === this.#generation) this.reading -= 1;
       }
     }
@@ -137,7 +177,7 @@ export class Attachments {
   clear() {
     this.#generation += 1;
     this.released = false;
-    this.#closePicker?.();
+    this.#picker?.close();
     this.images = [];
     this.reading = 0;
     this.problem = null;
