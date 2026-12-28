@@ -119,6 +119,7 @@
     offered as resumeOffered,
     resumesWords,
   } from "$lib/autoResume.svelte";
+  import { movedAwayOf } from "$lib/movedAway.svelte";
   import { byKey } from "$lib/sessions.svelte";
   import { heldBy, swapSecrets, type Swapped } from "$lib/secrets.svelte";
   import { cutLeft, hasPlaceholder, keptWhole, placeholderPieces, placeholderSpans, swappedWords } from "$lib/secretText";
@@ -1709,6 +1710,7 @@
   // ---- going on by itself after a usage limit ----
 
   let row = $derived(byKey(sessionKey));
+  const editingDraft = $derived(row && !onWay && hostOf(row.project) && movedAwayOf(row.token));
   /** Offered only where the session's account has a session window. */
   let resumable = $derived(row !== null && resumeOffered(row));
   let resumeOn = $derived(row !== null && resumeIsOn(row));
@@ -2822,7 +2824,7 @@
       }}
       onblur={() => (focused = false)}
       rows="1"
-      readonly={offLine !== null || forking}
+      readonly={(offLine !== null && !editingDraft) || forking}
       placeholder={offLine !== null
         ? offLine
         : forking

@@ -337,6 +337,29 @@ describe("opening a session on its machine", () => {
       }
     });
 
+    it("backs off a moved session after resets and retries on reconnect", async () => {
+      fake.refuse = "connection reset";
+      chordAccount.overview.movedAway = [
+        { token: "t-relay", machineId: "d-studio", machine: "Studio", at: NOW, stage: "done", kept: null },
+      ];
+      try {
+        await openOnMachine(one());
+        expect(lost().waits).toBe(false);
+        await openOnMachine(one());
+        expect(lost().waits).toBe(true);
+        looking();
+        machineAway("t-relay");
+        there();
+        expect(lost().waits).toBe(false);
+        fake.refuse = "no such method";
+        await openOnMachine(one());
+        expect(lost()).toBeUndefined();
+        expect(openingSaid(one())).toContain("needs Chord updated");
+      } finally {
+        chordAccount.overview.movedAway = [];
+      }
+    });
+
     it("counts the time its machine was away as waited", async () => {
       await drop();
       there();

@@ -739,7 +739,7 @@ test("a long reason wraps inside a disabled machine row", async ({ page }) => {
   expect(await row.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
 });
 
-async function juniper(page: Page, state: "online" | "asleep") {
+async function juniper(page: Page, state: "online" | "asleep" | "closed") {
   await page.evaluate(({ state, relay }) => {
     const host = relay.machines.find(m => m.machine === "m-juniper")!;
     host.state = state;
@@ -773,6 +773,9 @@ test("typing survives the machine sleeping and waking after a move", async ({ pa
   await juniper(page, "asleep");
   await expect(says(page)).toContainText("Juniper is asleep");
   await expect(says(page)).toContainText("live");
+  await expect(says(page)).toContainText(/copy from \d+:\d+/);
+  await expect(page.getByTestId("moved-composer")).toHaveText("Finish this later");
+  await expect(page.getByText("Changes on this Mac", { exact: true })).toBeVisible();
   await expect(composer(page)).toHaveCount(0);
   await expect(page.getByTestId("moved-bring-back")).toBeDisabled();
   await chip(page, "This Mac").click();
@@ -942,3 +945,91 @@ test("sending a background row leaves the foreground draft in place", async ({ p
   await expect(composer(page)).toHaveValue("Still writing");
   await expect(chip(page, "This Mac")).toHaveAttribute("aria-pressed", "true");
 });
+
+async function newHome(page: Page, token: string, name: string, stage = "done", deleted = false) {
+  await page.evaluate(({ token, name, stage, deleted }) => {
+    const w = window as unknown as { __setAccountOverview(input: object): void };
+    w.__setAccountOverview({
+      signedIn: true, login: "ada", keys: "held", sync: { state: "running" },
+      movedAway: [{ token, machineId: "d-" + name.toLowerCase(), machine: name, stage, at: Date.now(), deleted, kept: null }],
+    });
+  }, { token, name, stage, deleted });
+}
+
+test("brief reconnects keep the composer focused and the machine selected", async ({ page }) => {
+  await setup(page);
+  await chip(page, "This Mac").click();
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await composer(page).fill("Half");
+  for (const kind of ["relay", "host"]) {
+    if (kind === "host") await tellRemote(page, dropped(HOST));
+    else await page.evaluate(r => (window as unknown as { __setRelay(input: object): void }).__setRelay({
+      ...r, relay: { state: "connecting" },
+    }), RELAY);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.keyboard.type(" more");
+    await expect(composer(page)).toBeFocused();
+    if (kind === "host") await shoot(page, "reconnecting");
+    await expect(chip(page, "Juniper")).toHaveAttribute("aria-pressed", "true");
+    if (kind === "host") await tellRemote(page, { host: HOST, state: "connected", resumed: true, ended: [] });
+    else await juniper(page, "online");
+  }
+  await expect(composer(page)).toHaveValue("Half more more");
+});
+
+test("a connection reset retries without another pick", async ({ page }) => {
+  const token = await setup(page);
+  await page.evaluate(() => {
+    const w = window as unknown as { __goesTo: { held: object }; __heldRows: object[] };
+    w.__heldRows = [w.__goesTo.held];
+    localStorage.setItem("fake.relayOpenFails", "connection reset");
+  });
+  await newHome(page, token, "Juniper");
+  await expect(says(page)).toContainText("connection reset");
+  await shoot(page, "retry");
+  await page.evaluate(() => localStorage.removeItem("fake.relayOpenFails"));
+  await expect(composer(page)).toBeEditable({ timeout: 15000 });
+});
+
+test("the draft follows a third machine", async ({ page }) => {
+  const token = await setup(page);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await composer(page).fill("Draft for Attic");
+  await page.evaluate(() => {
+    const w = window as unknown as { __heldRows: object[] };
+    w.__heldRows = [{ ...w.__heldRows[0], project: "chord://m-attic/Users/ada/harbor-map", run: null }];
+  });
+  await newHome(page, token, "Attic");
+  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Attic");
+  await expect(composer(page)).toHaveValue("Draft for Attic");
+  await shoot(page, "third");
+});
+
+test("a closed machine explains how to open it without promising a reconnect", async ({ page }) => {
+  await setup(page);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await juniper(page, "closed");
+  await expect(says(page)).toContainText("not open");
+  await expect(says(page)).not.toContainText("turns live");
+  await page.getByTestId("move-info").hover();
+  await expect(page.getByTestId("move-info-tip")).toContainText("Settings");
+  await shoot(page, "closed");
+});
+
+for (const problem of ["old", "terminal"] as const) {
+  test(`a blocked ${problem} opening gives a next step`, async ({ page }) => {
+    const token = await setup(page);
+    await page.evaluate(problem => {
+      const w = window as unknown as { __goesTo: { held: object }; __heldRows: object[] };
+      w.__heldRows = [{ ...w.__goesTo.held, terminal: true, run: null }];
+      if (problem === "old") localStorage.setItem("fake.relayOpenFails", "no such method");
+    }, problem);
+    await newHome(page, token, "Juniper");
+    await expect(says(page)).toContainText(problem === "old" ? "updated" : "started on Juniper");
+    await expect(says(page)).not.toContainText("turns live");
+    await shoot(page, problem + "-blocked");
+  });
+}

@@ -118,13 +118,24 @@
     if (current === null || hostOf(current.project) === null) return null;
     return thereOf(current.token);
   });
-  const lostHome = $derived(current && moved && source && current !== source &&
-    (hostOf(current.project) !== movedHost(moved) || !live || openOnOf(live)?.kind !== "open"));
+  const access = $derived(live ? openOnOf(live)?.kind ?? null : null);
+  const attached = $derived(current && moved && source && current !== source ? current : null);
+  const reconnecting = $derived(attached && moved && !moved.deleted && hostOf(attached.project) === movedHost(moved) &&
+    (access === "looking" || access === null || offFor(attached.project) === "reconnecting") ? attached.key : null);
+  let prolonged = $state<string | null>(null);
+  $effect(() => {
+    const key = reconnecting;
+    if (!key) return;
+    const timer = setTimeout(() => { prolonged = key; }, 3000);
+    return () => { clearTimeout(timer); prolonged = null; };
+  });
+  const lostHome = $derived(attached && moved && (moved.deleted || hostOf(attached.project) !== movedHost(moved) ||
+    access === "off" || access === "closed" || attached.key === prolonged || offFor(attached.project) === "disconnected"));
   // The attachment keeps its draft while the source shows a copy.
   $effect(() => {
     const row = source;
     if (!current || !row || current === row || away || continuing.moves[current.token]) return;
-    if (lostHome || current.status === "dormant") untrack(() => goTo(row.key));
+    if ((lostHome && !reconnecting) || current.status === "dormant") untrack(() => goTo(row.key));
   });
   const selectedMove = $derived(current === source && moved && !moved.deleted ? moved.at : null);
   $effect(() => {
@@ -134,7 +145,7 @@
   const goneFrom = (session: Session) =>
     hostOf(session.project) === null
       ? heldAway(session.token) && !sendingAway(session.token)
-      : session === current && !!source && (!!lostHome || offFor(session.project) !== null);
+      : session === current && !!lostHome;
   /** The read-only view stands in its place. */
   let covered = $derived(current !== null && goneFrom(current));
   /** The session whose opening on its machine the user gave up: it reads

@@ -157,10 +157,10 @@ needs an answer or fails. When the session on screen moves, Chord opens
 it live and selects it on the other computer. All stays selected if you
 were looking at All. The tagged row under this computer opens the same
 session, even after a restart. Removing that row leaves the session
-running on the other computer. While the
-machine is out of reach, the last copy stays on screen. The line above
-the composer says why. The session turns live again with your draft when
-the machine returns. Undo brings it back until your first message there.
+running on the other computer. You can keep typing during a brief
+reconnect. While the machine sleeps, you can read the last copy and
+see your draft. The session turns live again when the machine returns.
+Undo brings it back until your first message there.
 See [moving a session to another machine](reference/sessions.md#moving-a-session-to-another-machine).
 
 In either direction, notes travel with the session when both machines

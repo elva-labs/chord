@@ -10,12 +10,12 @@ import { movedAwayOf, movedHost, movedMachineId } from "$lib/movedAway.svelte";
 import { onItsWay, onReattach } from "$lib/continuing.svelte";
 import { core, type ElsewhereSession, type SessionHereRow } from "$lib/core";
 import { closeElsewhere, closeElsewhereIfMoved, elsewhere, host, leaveHosted, showElsewhere } from "$lib/elsewhere.svelte";
-import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
+import { bringUnsent, dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { openOnOf } from "$lib/openable";
 import { atStart, readRelay } from "$lib/relay.svelte";
 import { keepSpot } from "$lib/spot";
 import { hostOf } from "$lib/remotePath";
-import { byKey, close, followTerminal, reopened, sessions, type Session } from "$lib/sessions.svelte";
+import { byKey, close, closeHere, followTerminal, reopened, sessions, type Session } from "$lib/sessions.svelte";
 import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
@@ -101,8 +101,8 @@ export function openingFailed(token: string, why: string, overdue = false) {
   streak.last = now;
   streak.told ||= overdue;
   streaks.set(token, streak);
-  // Only a wait for the machine ends with no opening begun.
-  if (attempts.get(token)?.retry ?? overdue) lose(token, why);
+  const attempt = attempts.get(token);
+  if (attempt?.retry || (overdue && (!attempt || movedAwayOf(token)))) lose(token, why);
   else {
     delete openOn.lost[token];
     openOn.failed[token] = why;
@@ -116,6 +116,8 @@ export function openingFailed(token: string, why: string, overdue = false) {
 export function machineAway(token: string) {
   const why = openOn.failed[token];
   if (why !== undefined) lose(token, why);
+  const lost = openOn.lost[token];
+  if (lost && movedAwayOf(token)) lost.waits = false;
 }
 
 /** Why `one` is not open though its machine is there or looked for, to be
@@ -278,6 +280,14 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     if (!isOpen(path) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
     const row = await followHeld(path, held, run);
     if (!current()) return null;
+    if (followsMove) {
+      for (const previous of [...sessions.all]) {
+        if (previous.token !== token || !hostOf(previous.project) || hostOf(previous.project) === opened.host) continue;
+        bringUnsent(row, previous);
+        closeHere(previous.key);
+        leaveHosted(previous.project);
+      }
+    }
     forget(token);
     keepSpot(token);
     goTo(row.key);
@@ -286,6 +296,8 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
   } catch (error) {
     if (!current()) return null;
     const why = String(error).replace(/^Error: /, "");
+    if (followsMove && /connection (reset|lost|closed|refused)|disconnected|timed? out|timeout|broken pipe|still starting|network (error|unreachable)/i.test(why))
+      attempt.retry = true;
     openingFailed(
       token,
       why.startsWith("no such method")

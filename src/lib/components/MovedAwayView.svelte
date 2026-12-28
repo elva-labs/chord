@@ -1,7 +1,8 @@
 <script lang="ts">
   import { linkOf } from "$lib/integrated.svelte";
   import { openOnOf } from "$lib/openable";
-  import { openingSaid } from "$lib/openOn.svelte";
+  import { clock } from "$lib/elsewhere.svelte";
+  import { openOn, openingSaid } from "$lib/openOn.svelte";
   import { hostOf } from "$lib/remotePath";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
@@ -36,16 +37,27 @@
   });
 
   const there = $derived(thereOf(moved.token));
+  const draft = $derived((remote && linkOf(remote.key)?.draft) || linkOf(session.key)?.draft);
   const still = $derived.by(() => {
     if (moved.deleted) return null;
     const access = there && openOnOf(there);
     const reason = access?.kind === "off" || access?.kind === "closed"
       ? access.line
       : (there && openingSaid(there)) ?? `${movedMachine(moved)} is unavailable.`;
-    const text = moved.stage !== "done"
-      ? "Keeping its work here."
-      : `${reason} This copy turns live when the connection returns.`;
-    return { text, tip: stripTip(moved), move: access?.kind === "open" };
+    const last = conversation.entries.findLast(entry => "at" in entry && entry.at != null);
+    const at = last && "at" in last && last.at != null ? last.at : moved.at;
+    const permanent = access?.kind === "closed" || (access?.kind === "off" && !access.word) ||
+      (access?.kind === "open" && openOn.failed[moved.token] !== undefined);
+    const time = clock(at);
+    const text = moved.stage !== "done" ? "Keeping its work here."
+      : permanent ? `${reason} Copy from ${time}.`
+      : access?.kind === "off" && access.word
+        ? `${access.name} is ${access.word.toLowerCase()}, and this is its copy from ${time}. It turns live when the machine returns.`
+        : openOn.lost[moved.token] ? `${reason} Trying again…`
+        : `${reason} This copy turns live when the connection returns.`;
+    const help = access?.kind === "closed" || access?.kind === "off" ? access.tip : null;
+    const tip = help && !moved.kept ? help : [help, stripTip(moved)].filter(Boolean).join(" ");
+    return { text, tip, move: access?.kind === "open" };
   });
   let failed = $derived(movedAway.failed[moved.token] ?? null);
   let starting = $derived(movedAway.starting === moved.token);
@@ -106,7 +118,7 @@
       <p class="failed" role="alert" data-testid="moved-failed">{failed}</p>
     {/if}
     <MoveLine copy token={moved.token} {still} />
-    <div class="compose off" aria-disabled="true" data-testid="moved-composer">{moved.deleted ? "This session is no longer in the account" : `Message ${harnessName(session.agent)}`}</div>
+    <div class="compose off" aria-disabled="true" data-testid="moved-composer">{moved.deleted ? "This session is no longer in the account" : draft || `Message ${harnessName(session.agent)}`}</div>
   </div>
 </div>
 
@@ -182,6 +194,9 @@
   }
   .compose {
     height: 64px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     padding: 10px 12px;
     border-radius: var(--radius);
     background: var(--surface-2);

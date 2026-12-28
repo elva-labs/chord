@@ -4156,10 +4156,13 @@ row, Chord asks again. The live connection supplies the row until the
 computer's list includes it. The same [rules for opening a terminal](#opening-a-session-on-its-machine)
 apply after a move.
 
-While the destination is asleep, offline or closed to other machines,
-the row shows the last conversation available here. The line above the
-disabled composer says why. Leave the row open and it turns live again
-when the machine returns. An unsent draft stays in the live composer.
+During a brief reconnect you can keep typing in the same composer.
+Chord retries a failed connection with increasing waits. While the
+destination is asleep or offline, the row shows the last conversation
+available here and the disabled composer shows your draft. The Changes
+pane names the computer whose files it shows. Leave the row open and it
+turns live again when the machine returns. When a setting, update or stopped terminal
+prevents opening, the line above the composer explains what to do.
 The source never resumes the session or sends its queue. Choose **Move
 here** from the machine tag or the row menu once the machine is reachable.
 

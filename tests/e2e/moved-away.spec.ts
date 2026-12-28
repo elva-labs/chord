@@ -137,12 +137,15 @@ test("a session still up here takes no keys once it went on elsewhere", async ({
   expect(after).not.toMatch(/[helo\r]/);
 });
 
-test("Move here waits for the machine to be awake", async ({ page }) => {
+test("Move here stays disabled with opening machines turned off", async ({ page }) => {
   await setup(page);
   await sessionRowOf(page, 1).click();
   await expect(page.getByTestId("moved-away")).toBeVisible();
   await expect(page.getByTestId("moved-bring-back")).toBeDisabled();
-  await expect(page.getByTestId("move-text")).toContainText("This copy turns live");
+  await expect(page.getByTestId("move-text")).toContainText("Copy from");
+  await expect(page.getByTestId("move-text")).not.toContainText("turns live");
+  await page.getByTestId("move-info").hover();
+  await expect(page.getByTestId("move-info-tip")).toContainText("Opening machines through your Chord account is off");
 });
 
 test("one deleted on its machine starts here only once the user confirms it", async ({ page }) => {
