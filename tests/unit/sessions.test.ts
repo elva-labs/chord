@@ -443,6 +443,12 @@ describe("the exit policy", () => {
     expect(statusMessage(session)).toContain("code 127");
   });
 
+  it("names the other computer that stopped the session", () => {
+    const row = live(A, "pty-1");
+    ended({ id: "pty-1", code: 0, clean: true, by: { client: "other", label: "studio" } });
+    expect(statusMessage(row)).toBe("Stopped from studio.");
+  });
+
   it("reports a signal kill without inventing a code", () => {
     const session = live(A, "pty-1");
     ended({ id: "pty-1", code: null, clean: false });

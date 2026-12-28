@@ -353,6 +353,7 @@ export const noopCore = (): Core => {
     onHostingChanged: listening,
     remoteDisconnect: nothing,
     remoteRetry: nothing,
+    remoteStopChecked: async () => null,
     remoteStopSessions: nothing,
     remoteStates: nothing,
     onRemoteState: listening,

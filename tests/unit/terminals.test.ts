@@ -666,6 +666,13 @@ describe("the exit policy", () => {
     expect(statusMessage(shell)).toContain("code 130");
   });
 
+  it("names the other computer that stopped the shell", () => {
+    const row = live(A, "pty-1");
+    ended({ id: "pty-1", code: 0, clean: true, by: { client: "other", label: "studio" } });
+    expect(statusMessage(row)).toBe("Stopped from studio.");
+    expect(byKey(row.key)).not.toBeNull();
+  });
+
   it("reports a signal kill without inventing a code", () => {
     const shell = live(A, "pty-1");
     ended({ id: "pty-1", code: null, clean: false });

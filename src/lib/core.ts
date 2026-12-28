@@ -129,6 +129,7 @@ import {
   type ReviewAttempt,
   type RunWaiver,
   type RunningEntry,
+  type StopPreview,
   SIGNED_OUT,
   type SecretRequest,
   type SecretsChanged,
@@ -926,6 +927,7 @@ const tauriCore: Core = {
   },
   remoteDisconnect: (host) => invoke<void>("remote_disconnect", { host }),
   remoteRetry: (host) => invoke<void>("remote_retry", { host }),
+  remoteStopChecked: (host, confirmed) => invoke<StopPreview | null>("remote_stop_checked", { host, confirmed }),
   remoteStopSessions: (host) => invoke<void>("remote_stop_sessions", { host }),
   remoteRestart: (host) => invoke<void>("remote_restart", { host }),
   remoteRetire: (host) => invoke<boolean>("remote_retire", { host }),
@@ -1823,6 +1825,9 @@ const detachedCore: Core = {
   },
   async remoteDisconnect() {},
   async remoteRetry() {},
+  async remoteStopChecked() {
+    return null;
+  },
   async remoteStopSessions() {},
   async remoteRestart() {},
   async remoteRetire() {

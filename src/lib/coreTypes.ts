@@ -1487,6 +1487,14 @@ export interface RunningEntry {
   sessionId?: string | null;
 }
 
+/** Run ids on one host process, grouped by the kind of work they stop. */
+export interface StopPreview {
+  run: string;
+  integrated: string[];
+  agents: string[];
+  terminals: string[];
+}
+
 /** An event with the session it belongs to, and `seq`, its place among
     that session's events counted from 1, absent from a core that does not
     say. */
@@ -2785,6 +2793,7 @@ export interface HookStatus {
 
 export interface SessionEnded {
   id: string;
+  by?: By;
   code: number | null;
   clean: boolean;
 }
@@ -5703,6 +5712,8 @@ export interface Core {
   remoteDisconnect(target: string): Promise<void>;
   /** Tries a host whose connection was lost, or let go of, again now. */
   remoteRetry(host: string): Promise<void>;
+  /** Lists what would stop. With confirmation, returns a fresh list if anything joined, null on success. */
+  remoteStopChecked(host: string, confirmed: StopPreview | null): Promise<StopPreview | null>;
   /** Stops every session and terminal on a host. */
   remoteStopSessions(host: string): Promise<void>;
   /** Starts the daemon on a host again on the newer build the machine

@@ -3495,6 +3495,14 @@ export async function installFakeCore(
           (window as unknown as Record<string, unknown>).__remoteDaemon = handler;
           return () => {};
         },
+        remoteStopChecked: async (host: string, confirmed: unknown) => {
+          const preview = (window as unknown as { __stopPreview?: unknown }).__stopPreview ??
+            { run: "host", integrated: [], agents: ["pty-1"], terminals: [] };
+          if (preview === "unsupported") throw new Error("unknown method");
+          if (JSON.stringify(confirmed) !== JSON.stringify(preview)) return preview;
+          remoteCalls().push(`stop ${host}`);
+          return null;
+        },
         remoteStopSessions: async (host: string) => {
           remoteCalls().push(`stop ${host}`);
           if ((window as unknown as { __stopFails?: boolean }).__stopFails === true)

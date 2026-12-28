@@ -2,6 +2,8 @@ import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
+const preview = { run: "daemon", integrated: ["int-1"], agents: ["pty-1"], terminals: ["pty-2"] };
+const checked = vi.fn();
 const handles: Record<string, string> = {};
 /** The handles rows were kept under while their machine was out of reach
     or refused this app. */
@@ -22,6 +24,7 @@ vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
     remoteRetry: async (host: string) => void calls.push(`retry ${host}`),
     remoteDisconnect: async (host: string) => void calls.push(`disconnect ${host}`),
+    remoteStopChecked: checked,
     remoteStopSessions: async (host: string) => void calls.push(`stop ${host}`),
     remoteRestart: async (host: string) => {
       calls.push(`restart ${host}`);
@@ -108,7 +111,7 @@ import {
   truncatedFor,
 } from "$lib/reconnect.svelte";
 import { sessions, type Session } from "$lib/sessions.svelte";
-import { create, reset as resetShells, started, terminals } from "$lib/terminals.svelte";
+import { create, reset as resetShells, started } from "$lib/terminals.svelte";
 import { workspace } from "$lib/workspace.svelte";
 import { heardDaemon, machines, resetMachines } from "$lib/machines.svelte";
 import type { RelayMachine, RemoteDaemon } from "$lib/core";
@@ -565,49 +568,62 @@ describe("a window that starts while a machine is away", () => {
 });
 
 describe("stopping a machine's sessions", () => {
-  it("counts what stops, what works and what waits", () => {
-    sessions.all = [
-      row("a", { working: true }),
-      row("b", { needs: "permission" }),
-      row("c"),
-      row("d", { status: "exited" }),
-      row("here", { project: HERE, working: true }),
-    ];
-    const one = create({ project: PROJECT, session: null });
-    started(one.key, `${HOST}#pty-1`);
-    const two = create({ project: PROJECT, session: null });
-    started(two.key, `${HOST}#pty-2`);
-    expect(terminals.all).toHaveLength(2);
-    expect(stopLine(HOST)).toBe("End its 3 sessions and 2 shells there.");
-    expect(stopQuestion(HOST)).toEqual({
-      title: "Stop 3 sessions on box?",
-      fact: "1 is working and 1 is waiting on you. 2 shells close with them. Their conversations stay here to resume.",
-    });
+  beforeEach(() => {
+    checked.mockReset().mockResolvedValueOnce(preview).mockResolvedValue(null);
   });
 
-  it("speaks of one session as it", () => {
-    sessions.all = [row("a")];
-    expect(stopQuestion(HOST)).toEqual({
-      title: "Stop 1 session on box?",
-      fact: "Its conversation stays here to resume.",
-    });
+  it("asks about agents and terminals there even with nothing open here", async () => {
+    await askStopSessions(HOST);
+    expect(calls).toEqual([]);
+    expect(checked).toHaveBeenCalledExactlyOnceWith(HOST, null);
+    expect(stopQuestion(reconnect.stopping!).title).toBe("Stop 2 agents and 1 terminal on box?");
+    await stopSessions(false);
+    expect(checked).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
   });
 
-  it("asks first, and stops only on yes", async () => {
+  it("counts beyond this project and asks again when the host reports another start", async () => {
     sessions.all = [row("a")];
-    askStopSessions(HOST);
-    expect(reconnect.stopping).toBe(HOST);
+    expect(stopLine(HOST)).toContain("every project");
+    const more = { ...preview, terminals: ["pty-2", "pty-3"] };
+    checked.mockResolvedValueOnce(more);
+    await askStopSessions(HOST);
+    expect(stopQuestion(reconnect.stopping!).fact).toContain("across every project");
+    await stopSessions(true);
+    expect(checked).toHaveBeenLastCalledWith(HOST, preview);
+    expect(stopQuestion(reconnect.stopping!).title).toBe("Stop 2 agents and 2 terminals on box?");
+    await stopSessions(true);
+    expect(checked).toHaveBeenLastCalledWith(HOST, more);
+    expect(reconnect.stopping).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("never sends a stop when the machine reports zero", async () => {
+    checked.mockReset().mockResolvedValue({ ...preview, integrated: [], agents: [], terminals: [] });
+    await askStopSessions(HOST);
+    expect(stopQuestion(reconnect.stopping!).dismissOnly).toBe(true);
+    await stopSessions(true);
+    expect(calls).toEqual([]);
+    expect(checked).toHaveBeenCalledTimes(1);
+  });
+
+  it("never falls back to stopping everything after a counted confirmation fails", async () => {
+    checked.mockRejectedValueOnce(new Error("connection lost"));
+    await askStopSessions(HOST);
+    await stopSessions(true);
+    expect(stopQuestion(reconnect.stopping!).dismissOnly).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it("asks without a count before using an older host's stop", async () => {
+    sessions.all = [row("a")];
+    checked.mockReset().mockRejectedValue(new Error("unknown method"));
+    await askStopSessions(HOST);
+    expect(stopQuestion(reconnect.stopping!).title).toBe("Stop all agents and terminals on box?");
     await stopSessions(false);
     expect(calls).toEqual([]);
-    askStopSessions(HOST);
+    await askStopSessions(HOST);
     await stopSessions(true);
-    expect(calls).toEqual([`stop ${HOST}`]);
-    expect(reconnect.stopping).toBeNull();
-  });
-
-  it("stops without asking where nothing runs", () => {
-    askStopSessions(HOST);
-    expect(reconnect.stopping).toBeNull();
     expect(calls).toEqual([`stop ${HOST}`]);
   });
 });

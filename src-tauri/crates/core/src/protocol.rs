@@ -1326,6 +1326,47 @@ pub fn dispatch_by(
     crate::caller::acting(by, || run(core, method, params, make_output))
 }
 
+/// Run ids are unique within a process. A restarted host can reuse them.
+#[derive(Serialize, Deserialize)]
+struct StopPreview {
+    run: String,
+    integrated: Vec<String>,
+    agents: Vec<String>,
+    terminals: Vec<String>,
+}
+
+impl StopPreview {
+    fn here(core: &Core) -> Self {
+        static RUN: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+        let mut preview = Self {
+            run: RUN.clone(),
+            integrated: core
+                .integrated_standings()
+                .into_iter()
+                .map(|s| s.id)
+                .collect(),
+            agents: Vec::new(),
+            terminals: Vec::new(),
+        };
+        for pty in core.pty_standings() {
+            if pty.shell {
+                preview.terminals.push(pty.id);
+            } else {
+                preview.agents.push(pty.id);
+            }
+        }
+        preview
+    }
+
+    fn covers(&self, now: &Self) -> bool {
+        self.run == now.run
+            && now.integrated.iter().all(|id| self.integrated.contains(id))
+            && now.agents.iter().all(|id| self.agents.contains(id))
+            && now.terminals.iter().all(|id| self.terminals.contains(id))
+    }
+}
+
 fn run(
     core: &Core,
     method: &str,
@@ -1934,6 +1975,18 @@ fn run(
         "sessions_held_read" => {
             let p: ReadParams = parse(params)?;
             core.sessions_held_read(&p.token, p.turn)?;
+            Ok(Value::Null)
+        }
+        "sessions_stop_checked" => {
+            let confirmed: Option<StopPreview> = parse(params)?;
+            let mut now = StopPreview::here(core);
+            if !confirmed.is_some_and(|seen| seen.covers(&now)) {
+                return value(now);
+            }
+            // A start during shutdown must not join either list.
+            crate::integrated::stop_selected(&core.integrated, now.integrated);
+            now.terminals.extend(now.agents);
+            crate::pty::end(&core.sessions, &now.terminals, STOP_ALL_GRACE);
             Ok(Value::Null)
         }
         "sessions_stop_all" => {

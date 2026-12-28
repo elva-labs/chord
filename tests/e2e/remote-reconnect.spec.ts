@@ -223,13 +223,69 @@ test.describe("letting go of a machine", () => {
     await expect(page.getByTestId("session-off")).toHaveText("Reconnecting");
   });
 
+  test("a terminal agent names the computer that stopped it in its end message", async ({ page }) => {
+    await terminal(page);
+    await page.evaluate((id) => {
+      const w = window as unknown as { __endPty: (event: unknown) => void };
+      w.__endPty({ id, code: 1, clean: false, by: { client: "other", label: "studio" } });
+    }, `${HOST}#pty-1`);
+    await expect(page.getByTestId("agent-status")).toContainText("Stopped from studio.");
+  });
+
+  test("Stop sessions counts the whole machine with no rows here and asks again for new work", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT] });
+    await page.goto("/");
+    const report = (terminals: string[]) => page.evaluate((terminals) => {
+      Object.assign(window, { __stopPreview: { run: "host", integrated: ["int-1"], agents: [], terminals } });
+    }, terminals);
+    await report(["pty-1"]);
+    await menu(page);
+    await page.getByTestId("project-menu-stop-sessions").click();
+    const sheet = page.getByTestId("stop-sessions");
+    await expect(sheet).toContainText("Stop 1 agent and 1 terminal on lab?");
+    await expect(sheet).toContainText("all sessions on lab across every project");
+    await report(["pty-1", "pty-2"]);
+    await page.getByTestId("stop-sessions-confirm").click();
+    await expect(sheet).toContainText("Stop 1 agent and 2 terminals on lab?");
+    await expect(page.getByTestId("stop-sessions-cancel")).toBeFocused();
+    expect(await remoteCalls(page)).not.toContain(`stop ${HOST}`);
+  });
+
+  test("Stop sessions on an older host asks about everything without a local count", async ({ page }) => {
+    await terminal(page);
+    await page.evaluate(() => { Object.assign(window, { __stopPreview: "unsupported" }); });
+    await menu(page);
+    await page.getByTestId("project-menu-stop-sessions").click();
+    const sheet = page.getByTestId("stop-sessions");
+    await expect(sheet).toContainText("Stop all agents and terminals on lab?");
+    await expect(sheet).toContainText("including those started on lab itself");
+    expect(await remoteCalls(page)).not.toContain(`stop ${HOST}`);
+    await page.getByTestId("stop-sessions-confirm").click();
+    await expect(sheet).toHaveCount(0);
+    expect(await remoteCalls(page)).toContain(`stop ${HOST}`);
+  });
+
+  test("Stop sessions only offers OK when the host is empty", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT] });
+    await page.goto("/");
+    await page.evaluate(() => {
+      Object.assign(window, { __stopPreview: { run: "host", integrated: [], agents: [], terminals: [] } });
+    });
+    await menu(page);
+    await page.getByTestId("project-menu-stop-sessions").click();
+    await expect(page.getByTestId("stop-sessions")).toContainText("Nothing is running on lab.");
+    await expect(page.getByTestId("stop-sessions-confirm")).toHaveCount(0);
+    await page.getByTestId("stop-sessions-ok").click();
+    expect(await remoteCalls(page)).not.toContain(`stop ${HOST}`);
+  });
+
   test("Stop sessions asks first, counting what stops, with Cancel holding the keyboard", async ({ page }) => {
     await terminal(page);
     await menu(page);
-    await expect(page.getByTestId("project-menu-stop-sessions")).toContainText("End its 1 session there.");
+    await expect(page.getByTestId("project-menu-stop-sessions")).toContainText("End all sessions in every project.");
     await page.getByTestId("project-menu-stop-sessions").click();
     const sheet = page.getByTestId("stop-sessions");
-    await expect(sheet).toContainText("Stop 1 session on lab?");
+    await expect(sheet).toContainText("Stop 1 agent on lab?");
     await expect(page.getByTestId("stop-sessions-cancel")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
@@ -490,7 +546,7 @@ test.describe("another computer connected to the machine", () => {
     await studioJoins(page);
     await menu(page);
     await expect(page.getByTestId("project-menu-also")).toHaveText("Also connected from studio");
-    await expect(page.getByTestId("project-menu-stop-sessions")).toContainText("End its 1 session there, for studio too.");
+    await expect(page.getByTestId("project-menu-stop-sessions")).toContainText("End all sessions in every project, for studio too.");
     await page.getByTestId("project-menu-stop-sessions").click();
     await expect(page.getByTestId("stop-sessions")).toContainText("studio is following it too.");
   });

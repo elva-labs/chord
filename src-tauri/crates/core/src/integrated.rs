@@ -7954,15 +7954,20 @@ pub fn stop_for_takeover(sessions: &Arc<Sessions>, id: &str) -> Result<(), Strin
 /// no agent outlives either. The requests each waits on the user for are
 /// kept for its conversation's next run.
 pub fn stop_all(sessions: &Arc<Sessions>) {
-    for id in sessions.ids() {
+    stop_selected(sessions, sessions.ids());
+}
+
+/// Only the runs named in the confirmation can be stopped or waited on.
+pub(crate) fn stop_selected(sessions: &Arc<Sessions>, ids: Vec<String>) {
+    for id in &ids {
         // What the session waits on the user for is kept for its next run.
-        if let Ok(live) = sessions.get(&id) {
+        if let Ok(live) = sessions.get(id) {
             let mut machine = live.machine.lock().expect("machine lock");
             if let Some(keeping) = &mut machine.tracker.keeping {
                 keeping.leaving = true;
             }
         }
-        let _ = stop(sessions, &id);
+        let _ = stop(sessions, id);
     }
     let d = sessions.deadlines;
     let deadline = std::time::Instant::now()
@@ -7970,7 +7975,7 @@ pub fn stop_all(sessions: &Arc<Sessions>) {
         + d.term_grace
         + d.group_grace
         + Duration::from_secs(1);
-    while !sessions.ids().is_empty() && std::time::Instant::now() < deadline {
+    while ids.iter().any(|id| sessions.get(id).is_ok()) && std::time::Instant::now() < deadline {
         std::thread::sleep(POLL);
     }
 }

@@ -33,9 +33,12 @@ pub struct SessionEnded {
     /// A clean exit is code 0. Anything else is a crash as far as the pane is
     /// concerned, and it says so rather than quietly clearing itself.
     pub clean: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<crate::caller::By>,
 }
 
 struct Session {
+    stopped_by: Option<crate::caller::By>,
     moving: bool,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -224,6 +227,7 @@ pub fn spawn(
             killer,
             pid,
             ended: false,
+            stopped_by: None,
             active: Arc::clone(&active),
             shell: false,
             token: None,
@@ -277,7 +281,12 @@ pub fn spawn(
             // Bounded: a grandchild that kept the pty open would otherwise
             // hold the end back for as long as it lived.
             let _ = read_done.recv_timeout(std::time::Duration::from_secs(2));
-            sessions.inner.lock().expect("sessions lock").remove(&id);
+            let by = sessions
+                .inner
+                .lock()
+                .expect("sessions lock")
+                .remove(&id)
+                .and_then(|session| session.stopped_by);
             sessions.gone.notify_all();
 
             let (code, clean) = match status {
@@ -288,7 +297,16 @@ pub fn spawn(
                 Err(_) => (None, false),
             };
 
-            events::emit(&sink, SESSION_ENDED, &SessionEnded { id, code, clean });
+            events::emit(
+                &sink,
+                SESSION_ENDED,
+                &SessionEnded {
+                    id,
+                    code,
+                    clean,
+                    by,
+                },
+            );
         }
     });
 
@@ -352,7 +370,7 @@ pub fn pid(sessions: &Sessions, id: &str) -> Result<Option<u32>, String> {
 /// process group and the terminal's foreground group.
 pub fn end(sessions: &Sessions, ids: &[String], grace: Duration) {
     for id in ids {
-        let _ = kill(sessions, id);
+        let _ = kill_by(sessions, id, crate::caller::current());
     }
     let until = Instant::now() + grace;
     let mut guard = sessions.inner.lock().expect("sessions lock");
@@ -413,12 +431,20 @@ pub(crate) fn kill_idle(sessions: &Sessions, id: &str) -> bool {
 }
 
 pub fn kill(sessions: &Sessions, id: &str) -> Result<(), String> {
+    kill_by(sessions, id, None)
+}
+
+fn kill_by(sessions: &Sessions, id: &str, by: Option<crate::caller::By>) -> Result<(), String> {
     let mut guard = sessions.inner.lock().expect("sessions lock");
     let session = guard.get_mut(id).ok_or("no such session")?;
     session
         .killer
         .kill()
-        .map_err(|e| format!("could not stop the agent: {e}"))
+        .map_err(|e| format!("could not stop the agent: {e}"))?;
+    if !session.ended && session.stopped_by.is_none() {
+        session.stopped_by = by;
+    }
+    Ok(())
     // The entry is removed by the waiter thread once the process actually goes,
     // so a kill and a natural exit take the same path out.
 }
@@ -525,6 +551,7 @@ mod tests {
             id: "pty-1".into(),
             code: Some(0),
             clean: true,
+            by: None,
         };
         let json = serde_json::to_value(&ended).unwrap();
         assert_eq!(json["clean"], true);

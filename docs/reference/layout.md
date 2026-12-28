@@ -495,8 +495,9 @@ shell to list starts one, and as the window starts only once the sessions
 that were open are back, so it lands beside the session on screen;
 switching to a session or project with none leaves the panel saying so,
 with a New shell button. Typing `exit` closes the shell, and the last one
-listed takes the panel with it. A shell that dies any other way keeps its
-place, with its exit code.
+listed takes the panel with it. A shell stopped from another computer keeps
+its place and names that computer. A shell that crashes stays with its exit
+code.
 
 Closing a session closes its shells, and closing a project every shell
 that started in it. While one of them has something running, either asks

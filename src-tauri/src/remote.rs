@@ -1221,6 +1221,15 @@ impl Remotes {
         }
     }
 
+    /// Returns the runs to confirm, or null once the host stopped them.
+    pub fn stop_checked(&self, host: &str, confirmed: Option<Value>) -> Result<Value, String> {
+        self.connection(host)?.call_within(
+            "sessions_stop_checked",
+            confirmed.unwrap_or(Value::Null),
+            STOP_WAIT,
+        )
+    }
+
     /// Stops every session and terminal on a host, waiting at most
     /// [`STOP_WAIT`] for it to say so.
     pub fn stop_sessions(&self, host: &str) -> Result<(), String> {

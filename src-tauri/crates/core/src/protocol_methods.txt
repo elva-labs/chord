@@ -154,6 +154,7 @@ sessions_held_unread
 sessions_list
 sessions_list_many
 sessions_stop_all
+sessions_stop_checked
 set_selection
 settings_answer
 setup_checks
