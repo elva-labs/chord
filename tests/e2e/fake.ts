@@ -3499,6 +3499,13 @@ export async function installFakeCore(
           const preview = (window as unknown as { __stopPreview?: unknown }).__stopPreview ??
             { run: "host", integrated: [], agents: ["pty-1"], terminals: [] };
           if (preview === "unsupported") throw new Error("unknown method");
+          if (confirmed && typeof confirmed === "object" && "leaving" in confirmed) {
+            if (!confirmed.leaving) return { run: "host", integrated: ["int-1", "int-2"], agents: [], terminals: [] };
+            if ((window as unknown as { __stopFails?: boolean }).__stopFails) throw new Error("offline");
+            const selected = confirmed.leaving as { integrated: string[]; agents: string[]; terminals: string[] };
+            remoteCalls().push(`stop selected ${host} ${[...selected.integrated, ...selected.agents, ...selected.terminals].join(",")}`);
+            return null;
+          }
           if (JSON.stringify(confirmed) !== JSON.stringify(preview)) return preview;
           remoteCalls().push(`stop ${host}`);
           return null;

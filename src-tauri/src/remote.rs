@@ -1666,10 +1666,18 @@ fn back(host: &str, answer: &Value, resumed: bool, same: bool, ended: &[String])
             })
             .collect()
     };
+    let requested: Vec<_> = answer["sessions"]["requestedStops"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|_| same)
+        .filter_map(Value::as_str)
+        .map(|id| with_host_id(host, id))
+        .collect();
     json!({
         "state": "connected",
         "resumed": false,
-        "sessions": { "integrated": listed("integrated"), "stopped": listed("stopped") },
+        "sessions": { "integrated": listed("integrated"), "stopped": listed("stopped"), "requestedStops": requested },
         "ended": ended,
     })
 }
@@ -2538,6 +2546,7 @@ mod tests {
                 "integrated": [{"id": "int-1", "sessionId": "s1"}],
                 "ptys": [{"id": "pty-2", "start": 0, "end": 10}],
                 "stopped": [{"id": "int-4", "kind": "integrated", "limit": 43200}],
+                "requestedStops": ["int-3"],
             },
         });
         let told = back("chord://lab", &answer, false, true, &[]);
@@ -2547,10 +2556,15 @@ mod tests {
             json!([{"id": "chord://lab#int-1", "sessionId": "s1"}])
         );
         assert_eq!(told["sessions"]["stopped"][0]["id"], "chord://lab#int-4");
+        assert_eq!(
+            told["sessions"]["requestedStops"],
+            json!(["chord://lab#int-3"])
+        );
         // Another daemon than the one before runs none of the window's.
         let other = back("chord://lab", &answer, false, false, &[]);
         assert_eq!(other["sessions"]["integrated"], json!([]));
         assert_eq!(other["sessions"]["stopped"], json!([]));
+        assert_eq!(other["sessions"]["requestedStops"], json!([]));
     }
 
     #[test]

@@ -353,7 +353,7 @@ drawn.
 
 <kbd>Cmd</kbd><kbd>.</kbd> goes to the next session that needs you and
 puts the keyboard in it. A session needs you when it is asking for a
-permission, or when it stopped, ended or rang while nobody was looking.
+permission, or when it finished a turn, ended on its own or rang while nobody was looking.
 They are taken in order: those asking for a permission first, and within
 each kind the one that has waited longest first. The shortcut goes to the one
 after the session on screen, or to the first when the session on screen is
@@ -491,8 +491,9 @@ opens again; a session in a terminal asks its agent's own way, which ends
 with the app, and the confirm promises nothing for it. The cards are kept
 on the machine the app runs on, so a conversation reopened on another
 machine through the account comes back without them. A session on another
-machine keeps waiting there through a restart of the app, and its card is
-answered as before; see [integrated](../integrated.md#across-a-restart).
+machine keeps waiting there through a restart of the app. Choosing to
+[stop it when leaving](../remote.md#quitting-or-closing-the-window) keeps its
+question on the host for the next run of the conversation.
 
 A row that was unread when the app quit comes back unread, with the line it
 had under its name, whether it went unread by itself or was marked by hand;
@@ -621,7 +622,7 @@ and a turn with less than three seconds of output is not seen at all.
 With hooks on, every turn is reported, one the agent starts by itself
 included, and output decides neither. The dot says
 it on the row, with the words on hover and for a screen reader; the status
-bar spells the state out. A session that goes quiet, ends, or
+bar spells the state out. A session that goes quiet, ends on its own, crashes or
 rings for attention while nobody is looking at it is **unread**: the accent dot, the
 name a step stronger than a live session's that has been read, as it is
 while a session asks for a permission, and a count on the app's icon. While
@@ -629,7 +630,10 @@ the sessions pane is out of sight, the status bar says the same count at its
 end, as `2 waiting for you`. Having it on
 screen in a focused window reads it. A session read stays read until the
 agent does something new: a turn that ends, a permission it asks for, a
-line it leaves, its ending, or a bell while it works. A notice that only
+line it leaves, its own ending, or a bell while it works. Stopping a session
+yourself from any device leaves its unread mark unchanged on every device
+and sends no notification. An unanswered question in an integrated session
+comes back when you resume it. A notice that only
 says again that it waits changes nothing: Claude Code's idle notice, which
 it sends a minute after a turn ends and again a minute after each recap or
 compaction, and a bell or terminal notification from a session read at

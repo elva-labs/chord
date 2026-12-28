@@ -1882,7 +1882,67 @@ fn checked_stop_counts_local_runs_and_names_the_requesting_computer() {
         |event| event["id"] == shell,
     );
     assert_eq!(events.last().unwrap()["by"]["label"], "studio");
+    assert_eq!(events.last().unwrap()["stopped"], true);
     assert!(core.sessions.ids().is_empty());
+}
+
+#[test]
+fn checked_quit_only_stops_selected_runs_started_by_this_client() {
+    crate::scratch::isolate();
+    let home = Scratch::new("checked-quit");
+    let core = crate::Core::at_home_with_registry(
+        Arc::new(Recorder::default()),
+        Some(home.to_path_buf()),
+        crate::adapter::test_registry().clone(),
+    );
+    let checked = |selection: Value| {
+        crate::protocol::dispatch_by(
+            &core,
+            "sessions_stop_checked",
+            serde_json::json!({"leaving": selection}),
+            Some(computer("studio")),
+            |_| Box::new(|_| true),
+        )
+        .unwrap()
+    };
+    let agent = start_in(
+        "quit",
+        &asks_to_test_first(),
+        core.integrated_sessions(),
+        |_| {},
+    );
+    agent.until_type("ready");
+    crate::caller::acting(Some(computer("studio")), || {
+        core.started("integrated", &agent.id, Value::Null)
+    });
+    assert_eq!(checked(Value::Null)["integrated"], serde_json::json!([]));
+    agent.send("go");
+    agent.until_type("permissionAsked");
+    let shell = |by| {
+        let id = core.shell(&home, 80, 24, |_| Box::new(|_| true)).unwrap();
+        crate::caller::acting(by, || core.started("pty", &id, Value::Null));
+        id
+    };
+    let local = shell(None);
+    let other = shell(Some(computer("laptop")));
+    let ours = shell(Some(computer("studio")));
+    let mut preview = checked(Value::Null);
+    assert_eq!(preview["integrated"], serde_json::json!([agent.id]));
+    assert_eq!(preview["terminals"], serde_json::json!([ours]));
+    let later = shell(Some(computer("studio")));
+    let mut stale = preview.clone();
+    stale["run"] = "previous host".into();
+    assert!(!checked(stale).is_null());
+    preview["terminals"] = serde_json::json!([ours, local, other]);
+    assert!(checked(preview).is_null());
+    let events = agent.until_type("ended");
+    assert_eq!(events.last().unwrap()["stopped"], true);
+    let remaining = core.sessions.ids();
+    core.pty_end_all(Duration::from_secs(2));
+    assert!(!remaining.contains(&ours));
+    for id in [local, other, later] {
+        assert!(remaining.contains(&id));
+    }
 }
 
 #[test]
@@ -4149,7 +4209,7 @@ fn a_choice_kept_over_a_restart_remembers_only_what_the_user_saw() {
 }
 
 #[test]
-fn a_message_moves_on_from_a_permission_cut_off_and_a_stop_lets_a_question_go() {
+fn a_message_moves_on_from_a_permission_cut_off_and_a_stop_keeps_a_question() {
     let first = [
         READY,
         r#"expect "type":"user""#,
@@ -4213,10 +4273,10 @@ fn a_message_moves_on_from_a_permission_cut_off_and_a_stop_lets_a_question_go() 
     });
     assert!(events.last().unwrap().get("beforeRestart").is_none());
     assert_eq!(crate::kept_asks::kept(&file, "conv-on").len(), 1);
-    // The user stops the session: nothing waits for its next run.
-    stop(&after, &id).unwrap();
+    // A requested stop keeps the question for the next run.
+    stop_requested(&after, &id).unwrap();
     heard(&recorder, &waits, &id, |event| event["type"] == "ended");
-    assert!(crate::kept_asks::kept(&file, "conv-on").is_empty());
+    assert_eq!(crate::kept_asks::kept(&file, "conv-on").len(), 1);
 }
 
 /// The first run's scenario: a turn that asks to run `npm test` as `p1`,

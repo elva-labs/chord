@@ -3931,10 +3931,10 @@ export function ended(event: SessionEnded): boolean {
   session.exitCode = event.code;
   session.stoppedFrom = elsewhere(event.by);
   session.status = event.clean ? "exited" : "crashed";
-  // An ending is something to see too, and not a thing still working.
+  // Only an exit the user did not request is news.
   session.working = false;
   changed(session);
-  unseen(session);
+  if (!event.stopped) unseen(session);
   // The transcript is complete now, so the history it belongs in has moved.
   loadHistory(session.project);
   return true;

@@ -443,6 +443,13 @@ describe("the exit policy", () => {
     expect(statusMessage(session)).toContain("code 127");
   });
 
+  it.each([false, true])("a requested terminal stop preserves unread=%s", (unread) => {
+    const row = live(A, "pty-1");
+    row.unread = unread;
+    ended({ id: "pty-1", code: null, clean: false, stopped: true });
+    expect(row.unread).toBe(unread);
+  });
+
   it("names the other computer that stopped the session", () => {
     const row = live(A, "pty-1");
     ended({ id: "pty-1", code: 0, clean: true, by: { client: "other", label: "studio" } });

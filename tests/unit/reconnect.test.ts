@@ -54,7 +54,7 @@ vi.mock("$lib/integrated.svelte", () => ({
     calls.push(`read ${key} ${handle} ${line ?? "-"}`);
     return "up";
   },
-  endedAway: (key: string) => void calls.push(`ended ${key}`),
+  endedAway: (key: string, stopped = false) => void calls.push(`${stopped ? "stopped" : "ended"} ${key}`),
   resume: async (key: string) => void calls.push(`resume ${key}`),
   updateLine: (key: string, text: string) => void calls.push(`line ${key} ${text}`),
   retakeConversations: (host: string) => void calls.push(`retake ${host}`),
@@ -495,6 +495,19 @@ describe("a machine that is back", () => {
     expect(awayNote("c")).toBe("Ended while disconnected");
     expect(awayFoot("c", PROJECT)).toBe("Ended on box while Chord was away.");
     expect(awayNote("a")).toBeNull();
+  });
+
+  it("keeps a requested stop distinct from an exit even after a replay gap", () => {
+    sessions.all = [row("a"), row("b")];
+    handles.a = `${HOST}#int-1`;
+    handles.b = `${HOST}#int-2`;
+    dropped();
+    heardState({
+      host: HOST, state: "connected", resumed: false, ended: [],
+      sessions: { integrated: [], stopped: [], requestedStops: [handles.a] },
+    });
+    expect(calls).toContain("stopped a");
+    expect(calls).toContain("ended b");
   });
 
   it("says a session the idle limit stopped was stopped, and for how long it waited", () => {

@@ -96,6 +96,7 @@ import {
   noted,
   onlyAPlace,
   onScreenNow,
+  onWaiting,
   renamed,
   reopened,
   runningByToken,
@@ -1725,6 +1726,25 @@ describe("an integrated session behind its row", () => {
     expect(send(session.key, "do it")).toBeNull();
     await settled();
     expect(fake.calls.filter((call) => call.method === "send")).toHaveLength(0);
+    expect(session.working).toBe(false);
+  });
+
+  it.each([false, true])("a requested stop preserves unread=%s through idle and exit", async (unread) => {
+    const { session, handle } = await started();
+    attention.focused = false;
+    send(session.key, "go");
+    fake.startTurn(handle);
+    if (unread) markUnread(session.key);
+    const notify = vi.fn();
+    onWaiting(notify);
+    onTestFinished(() => onWaiting(null));
+    const idle = { id: handle, type: "state", state: "idle", stopped: true } as const;
+    heard(idle);
+    expect(session.unread).toBe(unread);
+    const end = { id: handle, type: "ended", clean: false, code: null, stopped: true } as const;
+    heard(end);
+    expect(notify).not.toHaveBeenCalled();
+    expect(session.unread).toBe(unread);
     expect(session.working).toBe(false);
   });
 

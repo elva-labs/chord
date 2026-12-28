@@ -1335,6 +1335,8 @@ impl Event {
 /// session's events, as it goes out.
 #[derive(Serialize)]
 struct Payload<'a> {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stopped: bool,
     id: &'a str,
     seq: u64,
     #[serde(flatten)]
@@ -3265,6 +3267,8 @@ type Line = (String, Sender<Result<(), String>>);
 /// place of the last event out before it, and what runs once the
 /// session's last event is out.
 enum Out {
+    /// Everything after this point belongs to a requested shutdown.
+    Stop,
     Silent(Event),
     Event(Event),
     Reply(Sender<Result<Value, Unanswered>>, Result<Value, Unanswered>),
@@ -5395,17 +5399,27 @@ fn watch_handovers(live: &Arc<Live>) {
 /// Hands what a session puts out to the sink, in order, until its last.
 fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
     let mut seq = 0;
+    let mut stopped = false;
     loop {
         let item = outbox.next();
-        if let (Some(host), Out::Event(event)) = (&outbox.notifications, &item) {
+        if let (Some(host), Out::Event(event)) =
+            (outbox.notifications.as_ref().filter(|_| !stopped), &item)
+        {
             if host.integrated(id, event).is_err() {
                 eprintln!("could not record a notification transition");
             }
         }
         match item {
+            Out::Stop => {
+                stopped = true;
+                if let Some(host) = &outbox.notifications {
+                    host.stopped(id);
+                }
+            }
             Out::Event(event) | Out::Silent(event) => {
                 seq += 1;
                 let payload = Payload {
+                    stopped,
                     id,
                     seq,
                     event: &event,
@@ -7893,12 +7907,27 @@ pub(crate) fn stop_idle(sessions: &Arc<Sessions>, id: &str, conversation: &str) 
 /// and killed with its group if it is still there after that. Comes back
 /// at once; [`Event::Ended`] says when it is gone.
 pub fn stop(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
+    shut_down(sessions, id, false)
+}
+
+/// A user stopping a run keeps its unanswered requests for the next run.
+pub(crate) fn stop_requested(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
+    shut_down(sessions, id, true)
+}
+
+fn shut_down(sessions: &Arc<Sessions>, id: &str, requested: bool) -> Result<(), String> {
     let live = sessions.get(id)?;
-    if !live.stopping.swap(true, Ordering::SeqCst) {
-        *live.stopped_by.lock().expect("stopped lock") = crate::caller::current();
-    }
     {
         let mut machine = live.machine.lock().expect("machine lock");
+        if !machine.ended && !live.stopping.swap(true, Ordering::SeqCst) {
+            *live.stopped_by.lock().expect("stopped lock") = crate::caller::current();
+            if requested {
+                live.put(Out::Stop);
+                if let Some(keeping) = &mut machine.tracker.keeping {
+                    keeping.leaving = true;
+                }
+            }
+        }
         let running = machine
             .running
             .as_ref()
@@ -7960,14 +7989,7 @@ pub fn stop_all(sessions: &Arc<Sessions>) {
 /// Only the runs named in the confirmation can be stopped or waited on.
 pub(crate) fn stop_selected(sessions: &Arc<Sessions>, ids: Vec<String>) {
     for id in &ids {
-        // What the session waits on the user for is kept for its next run.
-        if let Ok(live) = sessions.get(id) {
-            let mut machine = live.machine.lock().expect("machine lock");
-            if let Some(keeping) = &mut machine.tracker.keeping {
-                keeping.leaving = true;
-            }
-        }
-        let _ = stop(sessions, id);
+        let _ = stop_requested(sessions, id);
     }
     let d = sessions.deadlines;
     let deadline = std::time::Instant::now()
@@ -11456,6 +11478,7 @@ pub(crate) mod tests {
             activity: None,
         };
         let value = serde_json::to_value(Payload {
+            stopped: false,
             id: "int-1",
             seq: 3,
             event: &event,
@@ -11469,6 +11492,7 @@ pub(crate) mod tests {
         assert_eq!(value["usage"]["cachedTokens"], 0);
         assert_eq!(value["usage"]["reasoningTokens"], 0);
         let compacting = serde_json::to_value(Payload {
+            stopped: false,
             id: "int-1",
             seq: 4,
             event: &Event::Compacting,

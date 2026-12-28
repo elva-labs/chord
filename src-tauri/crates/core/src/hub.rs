@@ -143,6 +143,7 @@ pub struct Joined {
     pub replay: Replay,
     pub latest: u64,
     pub ptys: Vec<PtyAt>,
+    pub requested_stops: Vec<String>,
     pub clients: Vec<Present>,
 }
 
@@ -267,6 +268,8 @@ struct State {
     next_seq: u64,
     /// The latest events, numbered with no gaps between them.
     log: VecDeque<Logged>,
+    /// Recent requested ends for a follower whose replay has a gap.
+    requested_stops: VecDeque<String>,
     log_bytes: usize,
     /// Last piece evicted per run, kept until the run's end is evicted.
     evicted_piece: HashMap<String, u64>,
@@ -521,6 +524,7 @@ impl Hub {
                 next_client: 1,
                 next_seq: 1,
                 log: VecDeque::new(),
+                requested_stops: VecDeque::new(),
                 log_bytes: 0,
                 evicted_piece: HashMap::new(),
                 rings: HashMap::new(),
@@ -1082,6 +1086,7 @@ impl Hub {
             },
         );
         let joined = Joined {
+            requested_stops: state.requested_stops.iter().cloned().collect(),
             replay: replay.clone(),
             latest: state.next_seq - 1,
             ptys: state
@@ -2210,6 +2215,16 @@ impl Hub {
         let run_id = (event == crate::integrated::INTEGRATED_EVENT)
             .then(|| payload["id"].as_str())
             .flatten();
+        if (event == crate::pty::SESSION_ENDED || (run_id.is_some() && payload["type"] == "ended"))
+            && payload["stopped"] == true
+        {
+            if let Some(id) = payload["id"].as_str() {
+                state.requested_stops.push_back(id.to_owned());
+                if state.requested_stops.len() > 1024 {
+                    state.requested_stops.pop_front();
+                }
+            }
+        }
         let stream = match run_id {
             Some(id) if chord_link::protocol::stream_piece(&payload).is_some() => {
                 StreamChange::Piece(id.to_owned())

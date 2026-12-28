@@ -807,13 +807,14 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
   const on = (path: string) => hostOf(path) === host;
   const restarted = restartedBy(host);
   const why: Away = restarted === undefined ? { why: "away" } : { why: "update" };
+  const requested = new Set(news.sessions?.requestedStops);
   for (const id of news.ended) {
     const row = sessions.all.find((session) => session.ptyId === id);
     if (row !== undefined) reconnect.away[row.key] = { ...why };
     const goes = row !== undefined && restarted !== undefined && cutThere(row, restarted.goes);
     const shell = terminals.all.find((one) => one.ptyId === id);
     if (shell !== undefined && restarted !== undefined) reconnect.closed[shell.key] = true;
-    if (!sessionEnded({ id, code: null, clean: false })) shellEnded({ id, code: null, clean: false });
+    if (!sessionEnded({ id, code: null, clean: false, stopped: requested.has(id) })) shellEnded({ id, code: null, clean: false });
     if (goes) void goOnInTerminal(row.key, (going) => wentAfterUpdate(row.key, going));
   }
   if (restarted !== undefined) takeUpAfterRestart(host, restarted, news);
@@ -831,7 +832,7 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
       }
       const idle = stopped.get(handle);
       reconnect.away[session.key] = idle === undefined ? { why: "away" } : { why: "idle", limit: idle.limit };
-      endedAway(session.key);
+      endedAway(session.key, requested.has(handle));
     }
   }
   retryProjects(host);

@@ -5500,7 +5500,7 @@ impl Core {
     /// Ends an integrated session. Comes back at once; the session's
     /// `ended` event follows.
     pub fn integrated_stop(&self, id: &str) -> Result<(), String> {
-        crate::integrated::stop(&self.integrated, id)
+        crate::integrated::stop_requested(&self.integrated, id)
     }
 
     /// The user's shell in a pty, for the terminal panel. Hands back the pty
