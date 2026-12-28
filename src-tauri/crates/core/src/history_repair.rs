@@ -63,86 +63,103 @@ impl crate::Core {
         config_dir: Option<&str>,
     ) -> Result<Vec<String>, String> {
         let store = self.session_store()?;
-        let data = store.get()?.data;
+        let mut data = store.get()?.data;
         let registry = self.registry();
         let records = self.records(&registry, agent, config_dir);
-        let mut chain = Vec::new();
-        let mut parents = HashSet::new();
-        let mut shared = HashSet::new();
-        for parent in data
-            .continuations
-            .values()
-            .filter_map(|link| link.from.as_deref())
-        {
-            if !parents.insert(parent) {
-                shared.insert(parent);
+        let mut checked = HashSet::new();
+        // A correction can turn the next predecessor into a split. Rebuild
+        // the path after each write, starting at its oldest split. A skipped
+        // sibling can itself be the proof needed for the next correction.
+        loop {
+            let mut chain = Vec::new();
+            let mut seen = HashSet::new();
+            let mut next = Some(head);
+            while let Some(id) = next {
+                if !seen.insert(id) {
+                    break;
+                }
+                chain.push(id.to_owned());
+                next = data
+                    .continuations
+                    .get(id)
+                    .and_then(|link| link.from.as_deref())
+                    .filter(|parent| !data.quarantined.contains(*parent));
             }
-        }
-        let mut seen = HashSet::new();
-        let mut id = head.to_string();
-        let mut budget = 8;
-        while seen.insert(id.clone()) {
-            chain.push(id.clone());
-            let Some(from) = data
-                .continuations
-                .get(&id)
-                .and_then(|link| link.from.as_deref())
-            else {
-                break;
-            };
-            if data.quarantined.contains(from) {
-                break;
+            chain.reverse();
+            if checked.len() >= 8 {
+                return Ok(chain);
             }
-            let link = &data.continuations[&id];
-            if budget > 0
-                && shared.contains(from)
-                && link.back.is_none()
-                && link.took == link.from
-                && !data.quarantined.contains(&id)
-            {
-                budget -= 1;
-                let state = data
-                    .tokens
-                    .get(&id)
-                    .and_then(|binding| crate::briefings::load(self.home()?, &binding.token, &id));
-                let proof = match state {
-                    Some(state) => (!state.alone && !state.lost).then_some(state.from),
-                    None => records
-                        .as_ref()
-                        .and_then(|(records, ctx)| records.briefing_source(ctx, project, cwd, &id))
-                        // A pasted briefing cannot introduce a conversation
-                        // outside the already recorded branch.
-                        .filter(|parent| {
-                            let mut next = Some(parent.as_str());
-                            for _ in 0..64 {
-                                let Some(at) = next else { break };
-                                if at == from {
-                                    return true;
-                                }
-                                if seen.contains(at) || data.quarantined.contains(at) {
-                                    break;
-                                }
-                                next = data
-                                    .continuations
-                                    .get(at)
-                                    .and_then(|link| link.from.as_deref());
-                            }
-                            false
-                        }),
+            let mut children = std::collections::HashMap::<_, Vec<_>>::new();
+            for (id, link) in &data.continuations {
+                if let Some(from) = link.from.as_deref().filter(|from| seen.contains(from)) {
+                    children.entry(from).or_default().push(id);
+                }
+            }
+            let mut changed = false;
+            'splits: for pair in chain.windows(2) {
+                let from = pair[0].as_str();
+                let Some(ids) = children.get_mut(from) else {
+                    continue;
                 };
-                if let Some(parent) =
-                    proof.filter(|parent| parent != from && !seen.contains(parent))
-                {
-                    if store.link_briefing(&id, &parent, Some(from), None)? {
-                        id = parent;
+                if ids.len() < 2 {
+                    continue;
+                }
+                ids.sort_by_key(|id| *id != &pair[1]);
+                for &id in ids.iter() {
+                    let link = &data.continuations[id];
+                    if link.back.is_some()
+                        || link.took != link.from
+                        || data.quarantined.contains(id)
+                        || checked.len() >= 8
+                        || !checked.insert(id.clone())
+                    {
                         continue;
+                    }
+                    let state = data.tokens.get(id).and_then(|binding| {
+                        crate::briefings::load(self.home()?, &binding.token, id)
+                    });
+                    let proof = match state {
+                        Some(state) => (!state.alone && !state.lost).then_some(state.from),
+                        None => records
+                            .as_ref()
+                            .and_then(|(records, ctx)| {
+                                records.briefing_source(ctx, project, cwd, id)
+                            })
+                            // A pasted briefing cannot introduce a conversation
+                            // outside the already recorded branch.
+                            .filter(|parent| {
+                                let mut next = Some(parent.as_str());
+                                for _ in 0..64 {
+                                    let Some(at) = next else { break };
+                                    if at == from {
+                                        return true;
+                                    }
+                                    if at == id || data.quarantined.contains(at) {
+                                        break;
+                                    }
+                                    next = data
+                                        .continuations
+                                        .get(at)
+                                        .and_then(|link| link.from.as_deref());
+                                }
+                                false
+                            }),
+                    };
+                    if let Some(parent) = proof
+                        .filter(|parent| parent != from && (id == &pair[1] || parent == &pair[1]))
+                    {
+                        if store.link_briefing(id, &parent, Some(from), None)? {
+                            changed = true;
+                            break 'splits;
+                        }
                     }
                 }
             }
-            id = from.into();
+            if !changed {
+                return Ok(chain);
+            }
+            data = store.get()?.data;
         }
-        chain.reverse();
-        Ok(chain)
     }
 }
 
@@ -203,6 +220,38 @@ mod tests {
                 Some("b")
             );
         }
+    }
+
+    #[test]
+    fn consecutive_skips_recover_from_the_first_messages() {
+        let home = Scratch::new("repair-consecutive");
+        let project = home.join("project");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_owned());
+        let folder = crate::claude_records::directory_for(&home.join(".claude"), &project);
+        fs::create_dir_all(&folder).unwrap();
+        let mut links = json!({});
+        for (id, from, actual) in [
+            ("b", "a", "a"),
+            ("c", "a", "b"),
+            ("d", "b", "c"),
+            ("e", "c", "d"),
+        ] {
+            links[id] = json!({"from":from,"took":from});
+            fs::write(
+                folder.join(format!("{id}.jsonl")),
+                json!({"type":"user","message":{"content":briefing(actual)}}).to_string(),
+            )
+            .unwrap();
+        }
+        core.session_store_hand_over(
+            serde_json::from_value(json!({"continuations":links})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            core.history_lineage("claude-code", &project, None, "e", None)
+                .unwrap(),
+            ["a", "b", "c", "d", "e"]
+        );
     }
 
     #[test]
