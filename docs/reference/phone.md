@@ -1004,7 +1004,8 @@ Taking a message back moves its images to the draft. A message whose
 images would exceed either limit stays on the computer. Removing an image
 or confirmation that the agent took the message releases the outgoing
 copy. The phone clears a session's outgoing images when its computer
-reports archiving or pruning it. A temporary gap in the list keeps
+reports archiving or pruning it. A draft that loses an image or a pending
+pick this way asks for a decision before sending. A temporary gap in the list keeps
 attachments intact. Older computers omit removal reports. The words
 stay available and messages that lost images cannot go automatically.
 
@@ -1607,8 +1608,9 @@ discards the pick. Send waits for the picker and for the images to load.
 Cancelling leaves the draft alone. Each image shows a thumbnail and is
 scaled before sending.
 
-When an image cannot be read, the composer asks the writer to pick again
-or continue without it. The same warning appears one second after a return
+When an image cannot be read or takes longer than 30 seconds to prepare,
+the composer names it and asks the writer to pick again or continue
+without it. The same choice appears one second after a return
 without a result or cancellation. A photo that arrives before the writer
 chooses either option attaches and clears the warning. A draft saved while
 the picker is open or an image is loading records that it needs an image.

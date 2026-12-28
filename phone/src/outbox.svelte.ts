@@ -2289,7 +2289,12 @@ export class Outbox {
 
   forgetImages() {
     this.#expireUndo();
+    const lost = this.images.length > 0 || this.attachments.needsReattachment;
     this.attachments.clear();
+    if (lost) {
+      this.attachments.failed = true;
+      this.attachments.problem = "The session was removed. Its draft images were discarded.";
+    }
     this.notice = null;
     this.#withdrawals.clear();
     for (const message of [...this.#unsent, ...this.#doubts]) {
