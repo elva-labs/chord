@@ -139,16 +139,6 @@ impl Lookup {
         let wall = account.relay_wall();
         let answer = account.relay();
         let mut cache = lock(&self.cache);
-        let answer = match answer {
-            Ok(config)
-                if cache.ticket_only
-                    && config.state == RelayState::On
-                    && config.ticket.is_none() =>
-            {
-                Err(Unready::RelayUnavailable(Duration::from_secs(2)))
-            }
-            other => other,
-        };
         match answer {
             Ok(mut config) => {
                 let ticket = config.ticket.take().map(|password| Ticket {
@@ -160,7 +150,9 @@ impl Lookup {
                         15 * 60 - 2 * 60 - 1 - u64::from(random() % 15),
                     ),
                 });
-                cache.ticket_only |= ticket.is_some();
+                if config.state == RelayState::On {
+                    cache.ticket_only = ticket.is_some();
+                }
                 cache.retry = None;
                 cache.backoff.reset();
                 cache.saved = (config.state == RelayState::On).then(|| {

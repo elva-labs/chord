@@ -945,10 +945,10 @@ a ticket renewal time between 12 minutes 45 seconds and 12 minutes 59
 seconds from the start of the request. Time asleep counts. The device
 keeps the old connection while opening the new one.
 
-A device can use the access token when the service supplies an address
-without a ticket. Once the running device receives a ticket or the service
-answers `relay_unavailable`, it requires a ticket for further connections,
-even when a later answer omits one. This choice stays in memory.
+A successful `on` answer without a ticket allows the device to use its
+access token, including when the service stops issuing tickets. A failed
+lookup, `relay_unavailable`, a broker refusal or an expired ticket never
+grants that permission.
 
 On wake or a network change the desktop and phone immediately try the
 current address, then check it in the background. A stalled upload can
