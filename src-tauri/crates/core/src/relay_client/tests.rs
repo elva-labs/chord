@@ -3326,6 +3326,27 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_probe_answer_waiting_during_an_account_read_precedes_expiry() {
+        let world = desktops();
+        world.host();
+        let (connection, _) = world.open();
+        let pause = world._broker.pause_upload(world.here.id);
+        pause.wait();
+        let journal = world._scratch.path().join("there/remote/relay-events.log");
+        world.opening.check();
+        until("foreground probe", || {
+            std::fs::read_to_string(&journal).is_ok_and(|log| log.contains("probe-queued"))
+        });
+        world.opening.tell(Event::PollClientForTest(2 * PROBE_WAIT));
+        drop(pause);
+        until("the probe settles", || {
+            !connection.is_alive()
+                || std::fs::read_to_string(&journal).is_ok_and(|log| log.contains("probe-answered"))
+        });
+        assert!(connection.is_alive());
+    }
+
+    #[test]
     fn a_probe_stuck_in_the_outbox_ends_the_session() {
         let world = desktops();
         world.host();

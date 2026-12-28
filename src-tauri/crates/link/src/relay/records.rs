@@ -193,10 +193,6 @@ pub struct Unpacker {
 }
 
 impl Unpacker {
-    pub(super) fn joining(&self) -> bool {
-        self.joining.is_some()
-    }
-
     pub fn read(&mut self, plaintext: &[u8]) -> Result<Vec<Incoming>, CloseReason> {
         let (&compression, rest) = plaintext.split_first().ok_or(CloseReason::Unreadable)?;
         let decompressed;

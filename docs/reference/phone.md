@@ -429,7 +429,7 @@ on return to the foreground, after the broker check and on renewal.
 After a foreground check only the reply to that ping settles the probe.
 Other probes accept newly delivered data on their own session. The
 [probe timers](../remote.md#when-the-connection-goes-away) allow for a
-slow upload or an answer arriving in parts.
+slow upload or output ahead of the reply.
 
 A metered flag change under one network handle checks the broker without
 renewing. A new handle, or online after offline, renews on the current

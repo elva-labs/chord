@@ -122,15 +122,23 @@ fn a_foreground_probe_needs_its_own_submission_and_reply() {
         probe.submitted(counter, later);
     }
     assert_eq!(probe.deadline(false), Some(now + PROBE_WAIT));
-    assert!(!probe.answered(&reply, false, later));
+    assert!(!probe.answered(&reply, later));
     probe.submitted(5, later);
     probe.submitted(5, now + PROBE_WAIT);
-    probe.upload_progress(now + PROBE_WAIT);
+    probe.restart_queue_wait(now + PROBE_WAIT);
     for line in [r#"{"id":90,"result":null}"#, r#"{"id":91,"event":"other"}"#] {
-        assert!(!probe.answered(&[Incoming::Line(line.into())], false, now + PROBE_WAIT));
+        assert!(!probe.answered(&[Incoming::Line(line.into())], now + PROBE_WAIT));
     }
-    assert_eq!(probe.deadline(true), Some(later + PROBE_WAIT));
-    assert!(probe.answered(&reply, false, later));
+    for step in 3..10 {
+        let delivered = now + step * (PROBE_WAIT / 2);
+        let output = Incoming::Line(r#"{"event":"output","payload":{}}"#.into());
+        assert!(!probe.answered(&[output], delivered));
+        assert_eq!(probe.deadline(true), Some(delivered + PROBE_WAIT));
+    }
+    let last = now + 9 * (PROBE_WAIT / 2);
+    probe.restart_queue_wait(last + PROBE_WAIT);
+    assert_eq!(probe.deadline(false), Some(last + PROBE_WAIT));
+    assert!(probe.answered(&reply, last + PROBE_WAIT / 2));
 }
 
 #[test]
@@ -145,8 +153,51 @@ fn a_stalled_queue_expires_but_a_slow_upload_keeps_its_broker_deadline() {
     assert_eq!(probe.deadline(false), Some(now + PROBE_WAIT));
     assert_eq!(probe.deadline(true), None);
     let drained = now + 2 * PROBE_WAIT;
-    probe.upload_progress(drained);
+    probe.restart_queue_wait(drained);
     assert_eq!(probe.deadline(false), Some(drained + PROBE_WAIT));
     probe.submitted(5, drained);
-    assert!(probe.answered(&[], false, drained));
+    assert!(probe.answered(&[], drained));
+}
+
+#[test]
+fn a_takeover_restarts_only_the_queue_timer() {
+    use super::{Instant, Probe, ProbeReason, PROBE_WAIT};
+    let now = Instant::now();
+    let mut probe = Probe {
+        queued: Some(5),
+        reply: None,
+        due: now + PROBE_WAIT,
+    };
+    let renewed = now + 2 * PROBE_WAIT;
+    assert!(!ProbeReason::Renewal.needs_ping(Some(&mut probe), renewed));
+    assert_eq!(probe.due, renewed + PROBE_WAIT);
+    probe.submitted(5, renewed);
+    assert!(!ProbeReason::Renewal.needs_ping(Some(&mut probe), renewed + PROBE_WAIT / 2));
+    assert_eq!(probe.due, renewed + PROBE_WAIT);
+}
+
+#[test]
+fn an_issued_broker_check_pauses_only_a_queued_probe() {
+    use super::{Check, Instant, Probe, PROBE_WAIT};
+    let now = Instant::now();
+    let mut probe = Probe {
+        queued: Some(5),
+        reply: None,
+        due: now + PROBE_WAIT,
+    };
+    let mut check = Check::new(now);
+    assert_eq!(
+        probe.deadline(super::broker_blocks(false, Some(check))),
+        Some(now + PROBE_WAIT)
+    );
+    check.issued = true;
+    assert_eq!(
+        probe.deadline(super::broker_blocks(false, Some(check))),
+        None
+    );
+    probe.submitted(5, now);
+    assert_eq!(
+        probe.deadline(super::broker_blocks(false, Some(check))),
+        Some(now + PROBE_WAIT)
+    );
 }

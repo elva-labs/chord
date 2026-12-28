@@ -955,6 +955,18 @@ fn duplicates_and_held_output_after_detach_do_not_prove_life() {
 }
 
 #[test]
+fn a_gap_can_fill_from_input_waiting_during_an_account_read() {
+    let mut p = pair();
+    let first = p.client.send(&line("first"), p.t0).unwrap();
+    let next = p.client.send(&line("next"), p.t0).unwrap();
+    assert!(deliver(&mut p.host, &next, p.t0).unwrap().is_empty());
+    let after_read = p.t0 + 2 * HOLD_TIME;
+    p.host.poll_through(after_read, p.t0).unwrap();
+    assert_eq!(deliver(&mut p.host, &first, after_read).unwrap().len(), 2);
+    p.host.poll(after_read).unwrap();
+}
+
+#[test]
 fn a_lost_frame_ends_the_session_after_two_seconds() {
     let mut p = pair();
     let frames: Vec<_> = (0..3)

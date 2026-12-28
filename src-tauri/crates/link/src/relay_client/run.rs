@@ -139,6 +139,8 @@ pub enum Event<H: Hosts> {
     SessionsForTest(mpsc::Sender<Vec<Id>>),
     #[cfg(any(test, feature = "test-support"))]
     PollHostForTest(Duration),
+    #[cfg(any(test, feature = "test-support"))]
+    PollClientForTest(Duration),
     Stop,
     /// Stop, saying so once every machine attached was told.
     Quit(mpsc::Sender<()>),
@@ -289,6 +291,10 @@ struct Check {
     issued: bool,
 }
 
+fn broker_blocks(uploading: bool, check: Option<Check>) -> bool {
+    uploading || check.is_some_and(|c| c.issued)
+}
+
 impl Check {
     fn new(now: Instant) -> Self {
         Self {
@@ -338,7 +344,26 @@ impl Held {
 enum ProbeReason {
     Screen,
     Liveness,
+    Renewal,
     Foreground,
+}
+
+impl ProbeReason {
+    fn needs_ping(self, pending: Option<&mut Probe>, now: Instant) -> bool {
+        match self {
+            Self::Screen => false,
+            Self::Foreground => true,
+            Self::Liveness => pending.is_none(),
+            Self::Renewal => {
+                if let Some(probe) = pending {
+                    probe.restart_queue_wait(now);
+                    false
+                } else {
+                    true
+                }
+            }
+        }
+    }
 }
 
 /// A queued ping is identified by its own session's final data counter.
@@ -349,12 +374,12 @@ struct Probe {
 }
 
 impl Probe {
-    // An upload blocks all publishing. The broker check has its own stall limit.
-    fn deadline(&self, uploading: bool) -> Option<Instant> {
-        (self.queued.is_none() || !uploading).then_some(self.due)
+    // The broker check has its own deadline while it blocks publication.
+    fn deadline(&self, blocked: bool) -> Option<Instant> {
+        (self.queued.is_none() || !blocked).then_some(self.due)
     }
 
-    fn upload_progress(&mut self, now: Instant) {
+    fn restart_queue_wait(&mut self, now: Instant) {
         if self.queued.is_some() {
             self.due = now + PROBE_WAIT;
         }
@@ -367,15 +392,13 @@ impl Probe {
         }
     }
 
-    fn answered(&mut self, incoming: &[Incoming], joining: bool, now: Instant) -> bool {
+    fn answered(&mut self, incoming: &[Incoming], now: Instant) -> bool {
         if self.queued.is_some() {
             return false;
         }
         let Some(id) = self.reply else { return true };
-        // A ping reply cannot interrupt a record split over many frames.
-        if joining {
-            self.due = now + PROBE_WAIT;
-        }
+        // Each newly delivered frame can precede the ping reply in the peer's queue.
+        self.due = now + PROBE_WAIT;
         incoming.iter().any(|record| {
             #[derive(serde::Deserialize)]
             struct Reply {
@@ -757,7 +780,7 @@ impl<H: Hosts> Running<H> {
                                 self.pace.confirmed(since, now);
                                 for held in self.sessions.values_mut() {
                                     if let Some(probe) = &mut held.probed {
-                                        probe.upload_progress(now);
+                                        probe.restart_queue_wait(now);
                                     }
                                 }
                             } else if up.check_due.take().is_some() {
@@ -886,6 +909,11 @@ impl<H: Hosts> Running<H> {
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PollHostForTest(offset)) => self.host_poll(Instant::now() + offset),
                 #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::PollClientForTest(offset)) => {
+                    let drained = Instant::now();
+                    self.poll(drained + offset, drained);
+                }
+                #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::QuietForTest(interval, reply)) => {
                     let _ = reply.send(std::mem::replace(&mut self.quiet_interval, interval));
                 }
@@ -928,8 +956,8 @@ impl<H: Hosts> Running<H> {
                     self.host_poll_through(now, drained);
                     if self.up.as_ref().is_some_and(|up| {
                         up.upload_progress()
-                            .is_some_and(|at| now >= at + CONNECT_TIMEOUT)
-                            || up.check_deadline().is_some_and(|due| now >= due)
+                            .is_some_and(|at| drained >= at + CONNECT_TIMEOUT)
+                            || up.check_deadline().is_some_and(|due| drained >= due)
                     }) {
                         self.up = None;
                         self.replaced.clear();
@@ -972,7 +1000,7 @@ impl<H: Hosts> Running<H> {
                         }
                         None => {}
                     }
-                    self.poll(Instant::now());
+                    self.poll(Instant::now(), drained);
                 }
             }
             if !flush_queued {
@@ -1013,6 +1041,7 @@ impl<H: Hosts> Running<H> {
         for pending in self.opening.values() {
             deadline = deadline.min(pending.opening.deadline());
         }
+        let blocked = self.waiting_for_broker();
         for held in self.sessions.values() {
             if let Some(due) = held.session.deadline() {
                 deadline = deadline.min(due);
@@ -1020,13 +1049,15 @@ impl<H: Hosts> Running<H> {
             if let Some(due) = held.quiet_probe(self.quiet_interval) {
                 deadline = deadline.min(due);
             }
-            if let Some(due) = held.probed.as_ref().and_then(|probe| {
-                probe.deadline(self.up.as_ref().is_some_and(|up| up.upload.is_some()))
-            }) {
+            if let Some(due) = held
+                .probed
+                .as_ref()
+                .and_then(|probe| probe.deadline(blocked))
+            {
                 deadline = deadline.min(due);
             }
         }
-        if !self.waiting_for_broker() {
+        if !blocked {
             let waiting = self.outbox.front().map(|(_, frame)| frame.len());
             if let Some(paced) = self.pace.due(now, waiting, self.host.waiting(now)) {
                 deadline = deadline.min(paced);
@@ -1073,6 +1104,8 @@ impl<H: Hosts> Running<H> {
                 }
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PollHostForTest(offset)) => self.host_poll(Instant::now() + offset),
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::PollClientForTest(_)) => {}
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::QuietForTest(interval, reply)) => {
                     let _ = reply.send(std::mem::replace(&mut self.quiet_interval, interval));
@@ -1339,11 +1372,11 @@ impl<H: Hosts> Running<H> {
             .map(|(&id, _)| id)
             .collect();
         for id in ids {
-            let Some(held) = self.sessions.get(&id) else {
+            let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
             let foreground = matches!(reason, ProbeReason::Foreground);
-            if foreground || (matches!(reason, ProbeReason::Liveness) && held.probed.is_none()) {
+            if reason.needs_ping(held.probed.as_mut(), now) {
                 self.probe_session(id, foreground, now);
             } else if let Some(line) = held.screen.clone() {
                 self.send(id, &line, now);
@@ -1527,9 +1560,11 @@ impl<H: Hosts> Running<H> {
             .flatten();
         if received.delivered() {
             held.last_data = now;
-            if held.probed.as_mut().is_some_and(|probe| {
-                probe.answered(&received.incoming, held.session.joining(), now)
-            }) {
+            if held
+                .probed
+                .as_mut()
+                .is_some_and(|probe| probe.answered(&received.incoming, now))
+            {
                 held.probed = None;
                 self.journal.record(Recorded::ProbeAnswered);
             }
@@ -1581,11 +1616,13 @@ impl<H: Hosts> Running<H> {
 
     /// What is due at `now`: batched records, gaps that did not fill,
     /// sessions at their day, and opens no answer came to.
-    fn poll(&mut self, now: Instant) {
+    fn poll(&mut self, now: Instant, drained: Instant) {
+        // Answers received during a blocking account read can still be waiting.
+        let blocked = self.waiting_for_broker();
         let late: Vec<Id> = self
             .opening
             .iter()
-            .filter(|(_, pending)| now >= pending.opening.deadline())
+            .filter(|(_, pending)| drained >= pending.opening.deadline())
             .map(|(id, _)| *id)
             .collect();
         for id in late {
@@ -1612,10 +1649,8 @@ impl<H: Hosts> Running<H> {
             if held
                 .probed
                 .as_ref()
-                .and_then(|probe| {
-                    probe.deadline(self.up.as_ref().is_some_and(|up| up.upload.is_some()))
-                })
-                .is_some_and(|due| now >= due)
+                .and_then(|probe| probe.deadline(blocked))
+                .is_some_and(|due| drained >= due)
             {
                 self.outbox.retain(|(to, frame)| {
                     if FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == id) {
@@ -1632,7 +1667,7 @@ impl<H: Hosts> Running<H> {
                 continue;
             }
             let peer = held.peer;
-            match held.session.poll(now) {
+            match held.session.poll_through(now, drained) {
                 Ok(frames) => {
                     for frame in frames {
                         enqueue(&mut self.outbox, peer, frame);
@@ -1709,7 +1744,7 @@ impl<H: Hosts> Running<H> {
     fn waiting_for_broker(&self) -> bool {
         self.up
             .as_ref()
-            .is_some_and(|up| up.upload.is_some() || up.check_due.is_some_and(|c| c.issued))
+            .is_some_and(|up| broker_blocks(up.upload.is_some(), up.check_due))
     }
 
     /// Publishes what the pace lets go at `now`, the client's frames and
@@ -2043,7 +2078,7 @@ impl<H: Hosts> Running<H> {
                     if foreground {
                         ProbeReason::Foreground
                     } else {
-                        ProbeReason::Liveness
+                        ProbeReason::Renewal
                     },
                     Instant::now(),
                 );

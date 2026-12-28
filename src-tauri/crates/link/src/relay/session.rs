@@ -162,9 +162,17 @@ impl Session {
     /// The frames due at `now`, or why the session ends: a gap that did
     /// not fill, or the session's day.
     pub fn poll(&mut self, now: Instant) -> Result<Vec<Vec<u8>>, End> {
+        self.poll_through(now, now)
+    }
+
+    pub(crate) fn poll_through(
+        &mut self,
+        now: Instant,
+        drained: Instant,
+    ) -> Result<Vec<Vec<u8>>, End> {
         self.expire(now)?;
         self.reorder
-            .check(now)
+            .check(drained)
             .map_err(|_| End::Close(CloseReason::Gap))?;
         let records = self.batcher.poll(now);
         let mut frames = self.frames(records)?;
@@ -172,10 +180,6 @@ impl Session {
             frames.push(self.seal_at(FrameKind::Data, counter, &body));
         }
         Ok(frames)
-    }
-
-    pub(crate) fn joining(&self) -> bool {
-        self.unpacker.joining()
     }
 
     pub(crate) fn has_gap(&self) -> bool {
