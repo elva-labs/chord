@@ -1289,6 +1289,73 @@ fn waits_behind_a_turn(
     (core, id)
 }
 
+fn expire_and_wait(core: &Core, sink: &crate::events::testing::Recorder, id: &str) {
+    crate::integrated::expire(&core.integrated, id).unwrap();
+    assert!(until(|| sink.events.lock().unwrap().iter().any(
+        |(_, event)| { event["id"] == id && event["type"] == "ended" && event["stopped"] != true }
+    )));
+}
+
+#[test]
+fn idle_expiry_keeps_alerts_until_the_held_row_is_gone() {
+    for finished in [true, false] {
+        let place = Place::new("mail-idle-alert");
+        let sink = Arc::new(crate::events::testing::Recorder::default());
+        let core = place.core_telling(Arc::clone(&sink), "c-1");
+        let id = start(&core);
+        let host = core.integrated.notifications.as_ref().unwrap();
+        if finished {
+            core.integrated_send(&id, M1, "Go on", &[], &[]).unwrap();
+            core.integrated.hears(&id, &format!("start {M1}"));
+            core.integrated.hears(&id, "end");
+            assert!(until(|| host.unseen("t-1").unwrap()["turn"].is_number()));
+        } else {
+            host.conduct(&id, "t-1", "ask", "Continue?").unwrap();
+            assert_eq!(
+                host.unseen("t-1").unwrap()["requests"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+        let unseen = host.unseen("t-1").unwrap();
+        expire_and_wait(&core, &sink, &id);
+        for _ in 0..2 {
+            let rows = core.sessions_held();
+            assert!(rows[0].run.is_none() && rows[0].waits.is_none());
+            host.reconcile(&rows).unwrap();
+            assert_eq!(host.unseen("t-1").unwrap(), unseen);
+        }
+        host.reconcile(&[]).unwrap();
+        assert_eq!(
+            host.unseen("t-1").unwrap(),
+            serde_json::json!({"requests":[],"turn":null})
+        );
+    }
+}
+
+#[test]
+fn idle_expiry_wakes_the_mailbox_for_a_queued_message() {
+    let place = Place::new("mail-idle-expiry");
+    let account = Account::new();
+    let sink = Arc::new(crate::events::testing::Recorder::default());
+    let core = collecting_telling(&place, &account, Arc::clone(&sink));
+    visit(&core);
+    let id = start(&core);
+    core.integrated.hears(&id, "start first");
+    let second = account.deposit(M2, "Open a PR", None);
+    direct(&core, &id, M2, &second).unwrap();
+    assert_eq!(state(&core, M2), Some(State::Held));
+    let mailbox = core.mailbox.get().unwrap();
+    mailbox.was_told();
+    expire_and_wait(&core, &sink, &id);
+    assert!(until(|| mailbox.was_told()));
+    visit(&core);
+    assert!(until(|| state(&core, M2) == Some(State::Given)));
+    end(core);
+}
+
 #[test]
 fn a_requested_stop_drops_queued_phone_messages_before_the_next_visit() {
     let place = Place::new("mail-requested-stop");

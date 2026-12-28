@@ -22,6 +22,9 @@ pub struct PluginOrigin {
 pub trait Sink: Send + Sync + 'static {
     fn emit(&self, event: &str, payload: serde_json::Value);
 
+    /// The hub needs to distinguish quiet during a requested hangup from a turn end.
+    fn pty_stop_flag(&self, _id: &str, _flag: &Arc<std::sync::atomic::AtomicBool>) {}
+
     /// A reply to a gesture goes back over its own connection. A window
     /// listening directly to the core takes only its own replies.
     fn plugin_reply(&self, origin: Option<&PluginOrigin>, event: &str, payload: serde_json::Value) {
@@ -52,6 +55,11 @@ pub struct Both {
 }
 
 impl Sink for Both {
+    fn pty_stop_flag(&self, id: &str, flag: &Arc<std::sync::atomic::AtomicBool>) {
+        self.first.pty_stop_flag(id, flag);
+        self.second.pty_stop_flag(id, flag);
+    }
+
     fn plugin_reply(&self, origin: Option<&PluginOrigin>, event: &str, payload: serde_json::Value) {
         self.first.plugin_reply(origin, event, payload.clone());
         self.second.plugin_reply(origin, event, payload);
