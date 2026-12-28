@@ -1,5 +1,7 @@
 <script lang="ts">
   import { fromAction } from "svelte/attachments";
+  import { heldHere } from "$lib/movedAway.svelte";
+  import { thisKind } from "$lib/hosting.svelte";
   import Pane from "$lib/components/Pane.svelte";
   import FileTree, { type Beyond, type NameField } from "$lib/components/FileTree.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
@@ -782,7 +784,8 @@
     if (editing) {
       return workspace.active === null || isChatsFolder(workspace.active) ? "Files" : projectLabel(workspace.active);
     }
-    return "Changes";
+    const session = activeSession();
+    return session && !away && heldHere(session) ? `Changes on this ${thisKind()}` : "Changes";
   });
   let titleWidth = $derived.by(() => {
     if (!editing) return null;

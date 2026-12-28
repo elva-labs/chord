@@ -79,6 +79,7 @@
     stalled?: boolean;
     /** The other machine it runs on. */
     machine?: string | null;
+    copy?: boolean;
     /** It moved here from another machine: where from and when, where its
         work is, and the way to send it back while there is one. */
     arrived?: { earlier?: string; notesMissing?: boolean; notesTooLarge?: boolean; switchFromNotes?: boolean; to?: boolean; machine: string; at: number; queued: boolean; tip: string; onUndo: (() => void) | null } | null;
@@ -186,6 +187,7 @@
 
   let {
     machine = null,
+    copy = false,
     arrived = null,
     autoEarlier = false,
     recoveredApps,
@@ -1840,7 +1842,7 @@
         <button class="link undo" onclick={arrived.onUndo} data-testid="moved-here-undo">Undo</button>
       {/if}
     </div>
-  {:else if conversation.began !== null}
+  {:else if !copy && conversation.began !== null}
     <div class="divider" data-testid="run-began">
       <span
         >{conversation.afterLimit !== null

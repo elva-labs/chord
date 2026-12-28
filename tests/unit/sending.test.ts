@@ -13,7 +13,7 @@ import type {
 } from "$lib/core";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { followContinuing, nextMoveQuestion, dismissMove, answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
-import { closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
+import { elsewhere, closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
 import { bringUnsent, linkFor } from "$lib/integrated.svelte";
 import { relay } from "$lib/relay.svelte";
@@ -576,6 +576,18 @@ describe("a session that went", () => {
     expect(opensThere(row)).toBeNull();
     chordAccount.overview.movedAway = [away({ stage: "keeping" })];
     expect(opensThere(row)).toBeNull();
+  });
+
+  it("opens the account device even without a cached session on the relay machine", () => {
+    chordAccount.overview.movedAway = [away({ machineId: "d2" })];
+    expect(opensThere(row)?.machineId).toBe("m2");
+  });
+
+  it("follows a later home even while the old machine's pick is still listed", () => {
+    elsewhere.listed = { session: there(), project: PROJECT };
+    chordAccount.overview.movedAway = [away({ machineId: "m3", machine: "Elm" })];
+    relay.machines = [machine({ machine: "m3", device: "d3" })];
+    expect(opensThere(row)?.machineId).toBe("m3");
   });
 
   it("comes back with Undo, once the account lists it here", async () => {

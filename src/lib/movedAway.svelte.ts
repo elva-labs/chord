@@ -1,8 +1,8 @@
-import { apart } from "$lib/relay.svelte";
+import { machineLists } from "$lib/machineLists.svelte";
+import { apart, relay } from "$lib/relay.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { core, type MovedAway } from "$lib/core";
-import { clock } from "$lib/elsewhere.svelte";
-import { hostOf } from "$lib/remotePath";
+import { CHORD, hostOf } from "$lib/remotePath";
 import type { Session } from "$lib/sessions.svelte";
 
 export const movedAway = $state({
@@ -51,6 +51,18 @@ export function heldWords(name: string, one: MovedAway): string {
   return `${name} continues on ${movedMachine(one)}. Move it here first.`;
 }
 
+/** The account calls the destination device id machineId. A relay path
+    uses the separate id the machine gives in its hello. */
+export function movedMachineId(one: MovedAway): string {
+  return relay.machines.find(m => m.device === one.machineId)?.machine
+    ?? machineLists.machines.find(m => m.device === one.machineId)?.machine
+    ?? one.machineId;
+}
+
+export function movedHost(one: MovedAway): string {
+  return CHORD + movedMachineId(one);
+}
+
 /** The machine it went on on, by name when the machines were listed. */
 export function movedMachine(one: MovedAway): string {
   return one.machine === null ? "another machine" : apart(one.machine);
@@ -65,12 +77,7 @@ export function movedNote(one: MovedAway): string {
   return `Continued on ${movedMachine(one)}`;
 }
 
-/** The strip's bold line: where and when it went on. */
-export function stripTitle(one: MovedAway): string {
-  return `Continued on ${movedMachine(one)} · ${clock(one.at)}`;
-}
-
-/** The strip's info tip: how this checkout stands, and the kept branch. */
+/** The copy's info tip: how this checkout stands, and the kept branch. */
 export function stripTip(one: MovedAway): string {
   const parts: string[] = [];
   if (one.stage === "turn") parts.push("Its turn here finishes first; its result is kept.");
@@ -80,13 +87,6 @@ export function stripTip(one: MovedAway): string {
   if (one.kept !== null) parts.push(`Local work is kept on ${one.kept}.`);
   return parts.join(" ");
 }
-
-/** What the composer says in place of a field. */
-export function movedComposer(one: MovedAway): string {
-  if (one.deleted) return "This session is no longer in the account";
-  return `This session continues on ${movedMachine(one)}`;
-}
-
 
 /** What starting a session here that its machine deleted may lead to. */
 export function anywayDetail(one: MovedAway): string {

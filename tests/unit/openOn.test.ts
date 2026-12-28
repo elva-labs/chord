@@ -76,6 +76,7 @@ import { closeElsewhere, elsewhere, host, showElsewhere } from "$lib/elsewhere.s
 import { continuing } from "$lib/continuing.svelte";
 import { actionFor, machineAway, OPEN_WAIT, openingFailed, openingSaid, openOn, openOnMachine, resetOpenOn } from "$lib/openOn.svelte";
 import { openOnFor, openOnOf } from "$lib/openable";
+import { machineView } from "$lib/machineView.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { close, closeProject, launch, takingUpPty, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { reset as resetWorkflows } from "$lib/workflows.svelte";
@@ -336,6 +337,32 @@ describe("opening a session on its machine", () => {
       }
     });
 
+    it("backs off a moved session after resets, also across a reconnect", async () => {
+      fake.refuse = "connection reset";
+      chordAccount.overview.movedAway = [
+        { token: "t-relay", machineId: "d-studio", machine: "Studio", at: NOW, stage: "done", kept: null },
+      ];
+      try {
+        await openOnMachine(one());
+        expect(lost().waits).toBe(false);
+        await openOnMachine(one());
+        expect(lost().waits).toBe(true);
+        looking();
+        machineAway("t-relay");
+        there();
+        // A connection that keeps dropping must not open over and over.
+        expect(lost().waits).toBe(true);
+        vi.advanceTimersByTime(2000);
+        expect(lost().waits).toBe(false);
+        fake.refuse = "no such method";
+        await openOnMachine(one());
+        expect(lost()).toBeUndefined();
+        expect(openingSaid(one())).toContain("needs Chord updated");
+      } finally {
+        chordAccount.overview.movedAway = [];
+      }
+    });
+
     it("counts the time its machine was away as waited", async () => {
       await drop();
       there();
@@ -583,4 +610,20 @@ describe("opening a session on its machine", () => {
     expect(await openOnMachine(one())).toBeNull();
     expect(fake.calls).toEqual([]);
   });
+});
+
+it("shows the moved run until its machine lists it, only while it belongs there", async () => {
+  relay.standing = CONNECTED;
+  const run = running();
+  relay.machines = [machine()];
+  const move = { token: "t-relay", machineId: "d-studio", machine: "Studio", at: NOW, stage: "done" as const, kept: null };
+  chordAccount.overview.movedAway = [move];
+  try {
+    expect(await openOnMachine(one())).not.toBeNull();
+    expect(machineView.machines[0]?.rows).toMatchObject([{ token: move.token, run }]);
+    chordAccount.overview.movedAway = [{ ...move, machineId: "third" }];
+    expect(machineView.machines).toEqual([]);
+  } finally {
+    chordAccount.overview.movedAway = [];
+  }
 });

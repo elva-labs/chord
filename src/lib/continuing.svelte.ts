@@ -50,7 +50,7 @@ import { applyDetect, capsOf, installed } from "$lib/harness.svelte";
 import { LARGE } from "$lib/goingOn.svelte";
 import { arrivedLogin, loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { switches } from "$lib/switches.svelte";
-import { broughtBack, movedAwayOf } from "$lib/movedAway.svelte";
+import { broughtBack, movedAwayOf, movedMachineId } from "$lib/movedAway.svelte";
 import { questionOf, toldLine, type Question } from "$lib/moveWords";
 import { openOnOf } from "$lib/openable";
 import { apart, apartAtStart } from "$lib/relay.svelte";
@@ -163,6 +163,20 @@ const folders = () => workspace.open.map((project) => project.path);
 
 /** Identify a session by its home as well as its token. */
 export function thereOf(token: string): ElsewhereSession | null {
+  const moved = movedAwayOf(token);
+  const local = moved && rowHere(token);
+  if (moved && local) {
+    if (moved.deleted) return null;
+    const machineId = movedMachineId(moved);
+    const home = machineLists.machines.find(m => m.machine === machineId);
+    const listed = home?.rows.find(row => row.token === token);
+    return {
+      token, project: local.project, title: listed?.title ?? local.title, harness: listed?.harness ?? local.agent,
+      harnessAccount: listed?.harnessAccount ?? null, machineId, machine: home?.name ?? moved.machine,
+      started: listed?.started ?? null, lastTurn: listed?.lastTurn ?? null,
+      turn: listed?.running ? "running" : "idle",
+    };
+  }
   if (elsewhere.listed?.session.token === token) return elsewhere.listed.session;
   const live = sessions.all.find(row => row.token === token && hostOf(row.project) !== null);
   const machine = live && machineLists.machines.find(m => hostFor(m) === hostOf(live.project));
@@ -171,14 +185,7 @@ export function thereOf(token: string): ElsewhereSession | null {
     machineId: machine.machine, machine: machine.name, started: live.startedAt, lastTurn: null,
     turn: machine.rows.find(row => row.token === token)?.running ? "running" : "idle",
   };
-  const moved = movedAwayOf(token);
-  const local = rowHere(token);
-  if (!moved || moved.deleted || !local) return null;
-  return {
-    token, project: local.project, title: local.title, harness: local.agent, harnessAccount: null,
-    machineId: moved.machineId, machine: moved.machine, started: null, lastTurn: null,
-    turn: "idle",
-  };
+  return null;
 }
 
 export const nameOf = (machine: string | null) => (machine === null ? "another machine" : apart(machine));

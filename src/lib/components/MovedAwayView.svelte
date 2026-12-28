@@ -1,11 +1,9 @@
 <script lang="ts">
-  /**
-   * A session of this machine that went on on another machine, in its
-   * conversation's place: its conversation as it was read when it left,
-   * under a strip that says where and when it went on and offers to move
-   * it here. A deleted session can be reclaimed after confirmation. Its
-   * composer is off.
-   */
+  import { linkOf } from "$lib/integrated.svelte";
+  import { openOnOf } from "$lib/openable";
+  import { clock } from "$lib/elsewhere.svelte";
+  import { openOn, openingSaid } from "$lib/openOn.svelte";
+  import { hostOf } from "$lib/remotePath";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
   import Thread from "$lib/components/conversation/Thread.svelte";
@@ -13,31 +11,54 @@
   import { Conversation } from "$lib/conversation.svelte";
   import type { MovedAway } from "$lib/core";
   import { layEarlier } from "$lib/earlier";
-  import { moveHere, moving } from "$lib/continuing.svelte";
-  import { harnessLabel } from "$lib/harness.svelte";
+  import { harnessName } from "$lib/harness.svelte";
   import {
     anywayDetail,
     movedAway,
-    movedComposer,
     startHereAnyway,
     stripTip,
-    stripTitle,
+    movedHost,
+    movedMachine,
   } from "$lib/movedAway.svelte";
-  import { machineName } from "$lib/elsewhere.svelte";
-  import { canMoveHere } from "$lib/elsewhere.svelte";
   import { thereOf } from "$lib/sending.svelte";
-  import { leftToStart, wake, type Session } from "$lib/sessions.svelte";
+  import { sessions, leftToStart, wake, type Session } from "$lib/sessions.svelte";
 
   let { session, moved }: { session: Session; moved: MovedAway } = $props();
 
-  const conversation = new Conversation();
+  const copy = new Conversation();
+  const remote = $derived(sessions.all.find(row =>
+    row.token === moved.token && hostOf(row.project) === movedHost(moved),
+  ));
+  const latest = $derived(remote && linkOf(remote.key)?.conversation);
+  const local = $derived(linkOf(session.key)?.conversation);
+  const conversation = $derived(latest?.entries.length ? latest : local?.entries.length ? local : copy);
   $effect(() => {
-    void layEarlier(session, conversation, null, 0);
+    if (conversation === copy) void layEarlier(session, copy, null, 0);
   });
 
-  /** The account's row of it on the other machine, which a move needs. */
-  let there = $derived(thereOf(moved.token));
-  let bringable = $derived(there !== null && canMoveHere(there));
+  const there = $derived(thereOf(moved.token));
+  const draft = $derived((remote && linkOf(remote.key)?.draft) || linkOf(session.key)?.draft);
+  const still = $derived.by(() => {
+    if (moved.deleted) return null;
+    const access = there && openOnOf(there);
+    const reason = access?.kind === "off" || access?.kind === "closed"
+      ? access.line
+      : (there && openingSaid(there)) ?? `${movedMachine(moved)} is unavailable.`;
+    const last = conversation.entries.findLast(entry => "at" in entry && entry.at != null);
+    const at = last && "at" in last && last.at != null ? last.at : moved.at;
+    const permanent = access?.kind === "closed" || (access?.kind === "off" && !access.word) ||
+      (access?.kind === "open" && openOn.failed[moved.token] !== undefined);
+    const time = clock(at);
+    const text = moved.stage !== "done" ? "Keeping its work here."
+      : permanent ? `${reason} Copy from ${time}.`
+      : access?.kind === "off" && access.word
+        ? `${access.name} is ${access.word.toLowerCase()}, and this is its copy from ${time}. It turns live when the machine returns.`
+        : openOn.lost[moved.token] ? `${reason} Trying again…`
+        : `${reason} This copy turns live when the connection returns.`;
+    const help = access?.kind === "closed" || access?.kind === "off" ? access.tip : null;
+    const tip = help && !moved.kept ? help : [help, stripTip(moved)].filter(Boolean).join(" ");
+    return { text, tip, move: access?.kind === "open" };
+  });
   let failed = $derived(movedAway.failed[moved.token] ?? null);
   let starting = $derived(movedAway.starting === moved.token);
   let confirming = $state(false);
@@ -66,41 +87,21 @@
 </script>
 
 <div class="moved" data-testid="moved-away">
-  <div class="top">
-    <div class="strip" data-testid="moved-strip">
-      <svg class="strip-ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"
-        ><path d="M2.5 8h9M8.5 4.5 12 8l-3.5 3.5" /></svg
-      >
-      <span class="said"
-        ><b data-testid="moved-title">{stripTitle(moved)}</b><InfoTip
-          text={stripTip(moved)}
-          label="About {stripTitle(moved)}"
-          size={13}
-          testid="moved-info"
-        /></span
-      >
-      <span class="sp"></span>
-      {#if moved.deleted}
+  <Thread copy {conversation} root={remote && conversation === latest ? remote.cwd ?? remote.project : session.cwd ?? session.project} {intro} agent={harnessName(session.agent)} />
+  <div class="foot">
+    {#if moved.deleted}
+      <div class="strip">
+        <span>No longer in the account</span>
+        <InfoTip text={stripTip(moved)} label="About this copy" size={13} testid="moved-info" />
+        <span class="sp"></span>
         <button
           class="btn"
           onclick={() => (confirming = true)}
           disabled={confirming || starting}
           data-testid="moved-anyway">{starting ? "Starting here…" : "Start it here anyway"}</button
         >
-      {:else}
-        <button
-          class="btn"
-          onclick={() => void moveHere(moved.token)}
-          disabled={!bringable || moving(moved.token)}
-          title={bringable
-            ? undefined
-            : there === null
-              ? "The session’s machine is unavailable."
-              : `It can move once ${machineName(there)} is back.`}
-          data-testid="moved-bring-back">Move here</button
-        >
-      {/if}
-    </div>
+      </div>
+    {/if}
     {#if confirming}
       <div class="confirm">
         <ConfirmStrip
@@ -116,11 +117,8 @@
     {#if failed !== null}
       <p class="failed" role="alert" data-testid="moved-failed">{failed}</p>
     {/if}
-  </div>
-  <Thread {conversation} root={session.cwd ?? session.project} {intro} agent={harnessLabel(session.agent)} />
-  <div class="foot">
-    <MoveLine token={moved.token} />
-    <div class="compose off" aria-disabled="true" data-testid="moved-composer">{movedComposer(moved)}</div>
+    <MoveLine copy token={moved.token} {still} />
+    <div class="compose off" aria-disabled="true" data-testid="moved-composer">{moved.deleted ? "This session is no longer in the account" : draft || `Message ${harnessName(session.agent)}`}</div>
   </div>
 </div>
 
@@ -149,39 +147,12 @@
   :global(:root:not([data-look="modern"])) .moved {
     --conv-size: 12.5px;
   }
-  .top {
-    flex: none;
-    padding: 14px max(14px, min(var(--conv-gutter), var(--conv-wide))) 0;
-  }
   .strip {
     display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 10px 12px;
-    border-radius: var(--radius);
-    background: color-mix(in srgb, var(--accent-soft) 60%, var(--surface));
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
     font-size: 12.5px;
-    color: var(--ink-2);
-  }
-  :global(:root:not([data-look="modern"])) .strip {
-    background: none;
-    box-shadow: inset 0 0 0 1px var(--accent-soft);
-  }
-  .strip-ic {
-    flex: none;
-    margin-top: 6px;
-    color: var(--accent);
-  }
-  .said {
-    align-self: center;
-  }
-  .strip b {
-    font-weight: 600;
-    color: var(--ink);
-  }
-  .said :global(button) {
-    margin-left: 6px;
-    vertical-align: middle;
   }
   .sp {
     flex: 1;
@@ -223,6 +194,9 @@
   }
   .compose {
     height: 64px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     padding: 10px 12px;
     border-radius: var(--radius);
     background: var(--surface-2);

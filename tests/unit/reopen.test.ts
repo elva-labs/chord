@@ -1,3 +1,4 @@
+import { chordAccount } from "$lib/chordAccount.svelte";
 import { takeStoredContinuations, takeListedTranscripts } from "$lib/goingOn.svelte";
 import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
@@ -284,6 +285,39 @@ describe("keeping the record", () => {
     ended({ id: "pty-one", code: 0, clean: true });
     flushSync();
     expect(record().open.map(entry => entry.id)).toEqual(["one"]);
+  });
+
+  it("keeps removal when the account arrives after the desktop", async () => {
+    localStorage.setItem(KEY, JSON.stringify({ open: [
+      { project: A, id: "one", agent: "claude-code", startIn: null, model: null, token: "away", removedHere: 7 },
+    ] }));
+    stop = reopen();
+    await decided();
+    expect(forProject(A)[0]).toMatchObject({ token: "away", removedHere: 7 });
+    chordAccount.overview.movedAway = [{ token: "away", machineId: "m2", machine: "Juniper", stage: "done", at: 7, kept: null }];
+    try {
+      flushSync();
+      expect(record().open).toMatchObject([{ token: "away", removedHere: 7 }]);
+    } finally {
+      chordAccount.overview.movedAway = [];
+    }
+  });
+
+  it("keeps the source row and token after the process ends for a move", () => {
+    stop = reopen();
+    const row = live(A, "one");
+    const { token } = row;
+    chordAccount.overview.movedAway = [{ token, machineId: "m2", machine: "Juniper", stage: "done", at: 1, kept: null }];
+    try {
+      ended({ id: "pty-one", code: 0, clean: true });
+      flushSync();
+      expect(record().open).toMatchObject([{ id: "one", token }]);
+      row.removedHere = 1;
+      flushSync();
+      expect(record().open).toMatchObject([{ id: "one", token, removedHere: 1 }]);
+    } finally {
+      chordAccount.overview.movedAway = [];
+    }
   });
 
   it("takes a read session that ended off the record", () => {

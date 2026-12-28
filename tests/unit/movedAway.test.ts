@@ -1,17 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import type { MovedAway } from "$lib/core";
-import { clock } from "$lib/elsewhere.svelte";
 import {
   heldAway,
   movingHere,
   takeBack,
   movedAway,
   movedAwayOf,
-  movedComposer,
   movedNote,
   startHereAnyway,
-  stripTitle,
+  stripTip,
 } from "$lib/movedAway.svelte";
 
 const AT = new Date(2026, 11, 7, 14, 52).getTime();
@@ -42,7 +40,6 @@ afterEach(() => {
 describe("a session whose record its machine deleted", () => {
   it("says it is no longer in the account", () => {
     expect(movedNote(moved({ deleted: true }))).toBe("No longer in the account");
-    expect(movedComposer(moved({ deleted: true }))).toBe("This session is no longer in the account");
   });
 
   it("is free here once the core let it go, and stays as it was when it did not", async () => {
@@ -73,10 +70,8 @@ describe("a session that went on on another machine", () => {
     expect(movedAwayOf("")).toBeNull();
   });
 
-  it("says where and when it went on, and that the composer is off", () => {
-    expect(stripTitle(moved())).toBe(`Continued on Studio MacBook · ${clock(AT)}`);
-    expect(movedComposer(moved())).toBe("This session continues on Studio MacBook");
-    expect(movedComposer(moved({ machine: null }))).toBe("This session continues on another machine");
+  it("names the branch in the copy's tip", () => {
+    expect(stripTip(moved({ kept: "chord/kept/local" }))).toContain("chord/kept/local");
   });
 
   it("says on its row how its work here stands", () => {

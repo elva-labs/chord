@@ -153,10 +153,15 @@ Move this session to… in the command palette and pick the machine. One that ca
 missing the session's account stays available so you can choose another
 account there. The line follows the move, and queued messages go along,
 as do words not sent yet. The row keeps its place and says when the move
-needs an answer or fails. Once the session moves, its row names the
-machine and opens the session live there. Undo brings
-it back until your first message there. See [moving a session to another
-machine](reference/sessions.md#moving-a-session-to-another-machine).
+needs an answer or fails. When the session on screen moves, Chord opens
+it live and selects it on the other computer. All stays selected if you
+were looking at All. The tagged row under this computer opens the same
+session, even after a restart. Removing that row leaves the session
+running on the other computer. You can keep typing during a brief
+reconnect. While the machine sleeps, you can read the last copy and
+see your draft. The session turns live again when the machine returns.
+Undo brings it back until your first message there.
+See [moving a session to another machine](reference/sessions.md#moving-a-session-to-another-machine).
 
 In either direction, notes travel with the session when both machines
 support it and have notes on. A conversation waiting for its briefing

@@ -36,7 +36,8 @@
   let {
     token,
     still = null,
-  }: { token: string; still?: Still | null } = $props();
+    copy = false,
+  }: { token: string; still?: Still | null; copy?: boolean } = $props();
 
   let move = $derived(continuing.moves[token] ?? null);
   /** The machine it is sent to; none for a move here. */
@@ -124,9 +125,9 @@
     {#if move === null && still !== null}
       <div class="say" role="status"><span data-testid="move-text">{still.text}</span>{@render info(still.tip)}</div>
       {const movable = $derived(one !== null && still.move)}
-      {#if movable}
+      {#if movable || copy}
         <div class="acts">
-          <button class="pri" onclick={() => void moveHere(token)} data-testid="move-here">Move here</button>
+          <button class="pri" disabled={!movable} onclick={() => void moveHere(token)} data-testid={copy ? "moved-bring-back" : "move-here"}>Move here</button>
         </div>
       {/if}
     {:else if waiting}

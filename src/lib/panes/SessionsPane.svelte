@@ -74,6 +74,7 @@
     sessions,
     since,
     disown,
+    removedHere,
     type HistoryEntry,
     type Session,
   } from "$lib/sessions.svelte";
@@ -96,7 +97,7 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor,
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, ownFor,
     parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
@@ -117,6 +118,7 @@
   import { isInstalled } from "$lib/hook.svelte";
   import { thisKind } from "$lib/hosting.svelte";
   import { clones, cancelClone, diagnostic, dismissClone, type CloneRow } from "$lib/cloneJobs.svelte";
+  import { besideProject } from "$lib/remotePath";
   import { hostOf, openNewProject, openMachine, openRemote, remote, switchChoice, type Choice, pathOn, retryClone } from "$lib/remote.svelte";
   import { apart } from "$lib/relay.svelte";
   import {
@@ -196,7 +198,7 @@
     showElsewhere,
     waitingAlone,
   } from "$lib/elsewhere.svelte";
-  import { movedAwayOf, movedMachine, movedNote } from "$lib/movedAway.svelte";
+  import { movedAwayOf, movedHost, movedMachine, movedNote } from "$lib/movedAway.svelte";
   import { canMoveHere } from "$lib/elsewhere.svelte";
   import { openOnOf } from "$lib/openable";
   import { startingThere } from "$lib/draftTransfer.svelte";
@@ -213,7 +215,7 @@
     if (!owner(path) || await ensureProject(path)) openNew(path);
   }
 
-  const machines = $derived(machineLists.machines);
+  const machines = $derived(machineView.machines);
   const picked = $derived(machineView.pick);
   const machine = $derived(machineView.selected);
   $effect(() => {
@@ -398,7 +400,15 @@
   }
   const listedKeys = $derived(new Set([...view.listed.values()].filter(item => !useWindowRow(item)).map(item => heldSession(item)?.key)));
   const pathsOf = (path: string) => view.byPath.get(path)?.paths ?? [path];
-  const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s => !listedKeys.has(s.key) && !startingThere[s.token]);
+  const destinations = $derived(new Set([...view.listed.values()].filter(item => {
+    const move = movedAwayOf(item.row.token);
+    return move && !move.deleted && move.stage === "done" && hostOf(item.path) === movedHost(move);
+  }).map(item => item.row.token)));
+  const visibleHere = (session: Session) => !removedHere(session) &&
+    !(picked === ALL && !hostOf(session.project) && destinations.has(session.token));
+  const childrenOf = (parent: Session) => allChildren(parent).filter(visibleHere);
+  const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s =>
+    !listedKeys.has(s.key) && !startingThere[s.token] && visibleHere(s));
   const machineRows = (path: string) => view.byPath.get(path)?.rows.filter(item => !useWindowRow(item)) ?? [];
   const localTokens = $derived(new Set(sessions.all.filter(s => !hostOf(s.project) && !movedAwayOf(s.token)).map(s => s.token)));
   const listedTokens = $derived(new Set([...view.listed.values()].map(item => item.row.token)));
@@ -783,6 +793,14 @@
     id.startsWith("machine:") ? (view.listed.has(id) ? heldSession(view.listed.get(id)!) ?? null : null) :
     id.startsWith("away:") ? liveOf(id.slice("away:".length)) : byKey(id.slice("session:".length));
 
+  const removeLabel = () => `Remove from this ${thisKind()}’s list`;
+
+  function readItem(item: Pick<Listed, "machine" | "row" | "path">): MenuItem {
+    const read = item.row.unread;
+    return { id: read ? "session-menu-read" : "session-menu-unread", label: read ? "Mark as read" : "Mark as unread",
+      disabled: item.machine.state !== "online", run: () => setRead(item, read) };
+  }
+
   let sessionItems = $derived.by((): MenuItem[] => {
     if (sessionMenu === null) return [];
     const { id } = sessionMenu;
@@ -796,14 +814,29 @@
         : rows.find((row) => row.id === id)?.moveHere;
     const move: MenuItem[] = run ? [{ id: "session-menu-move-here", label: "Move here", disabled: false, run }] : [];
     const session = menuSession(id);
+    const sourceMove = session && !hostOf(session.project) ? movedAwayOf(session.token) : null;
+    if (session && sourceMove && sourceMove.stage !== "turn" && !went) {
+      return [
+        { id: "session-menu-copy", label: "Open copy", disabled: false, run: () => choose(session.key) },
+        ...(sourceMove.stage === "done" ? [{ id: "session-menu-remove-here", label: removeLabel(), disabled: false,
+          run: () => void closeSessionAsking(session) }] : []),
+      ];
+    }
+    if (session && !hostOf(session.project) && went) {
+      const home = machines.find(m => m.machine === went.machineId);
+      const row = home?.rows.find(r => r.token === went.token);
+      return [
+        { id: "session-menu-open-there", label: canMoveHere(went) ? "Open on " + apart(went.machine ?? "another machine") : "Open copy",
+          disabled: moving(session.token), run: () => choose(session.key) },
+        ...(home && row ? [readItem({ machine: home, row, path: besideProject(hostFor(home), row.project) })] : []),
+        { id: "session-menu-move-here", label: "Move here", disabled: !run, run: () => run?.() },
+        { id: "session-menu-remove-here", label: removeLabel(), disabled: moving(session.token),
+          run: () => void closeSessionAsking(session) },
+      ];
+    }
     const listed = view.listed.get(id);
     if (listed && (!session || !isLive(session))) {
-      const read = listed.row.unread;
-      return [
-        { id: read ? "session-menu-read" : "session-menu-unread", label: read ? "Mark as read" : "Mark as unread",
-          disabled: listed.machine.state !== "online", run: () => setRead(listed, read) },
-        ...move,
-      ];
+      return [readItem(listed), ...move];
     }
     if (session === null) return move;
     const other = otherWayFor(session);
@@ -894,10 +927,7 @@
                 label: target.name,
                 detail: target.why ?? target.hint,
                 disabled: target.why !== null,
-                run: () => {
-                  choose(session.key);
-                  void sendTo(session.token, target.device);
-                },
+                run: () => void sendTo(session.token, target.device),
               })),
               run: () => {},
             },
@@ -970,7 +1000,7 @@
 
   /** What the row of a session that went from here says of it there. */
   const partsThere = (one: ElsewhereSession, note: string | null) =>
-    note === null && one.turn === "idle" && openOnOf(one)?.kind === "open" ? [] : rowParts(one, note);
+    rowParts(one, openOnOf(one)?.kind === "off" ? null : note);
 
   function openSessionMenu(id: string, e: MouseEvent | null) {
     e?.preventDefault();
@@ -995,7 +1025,7 @@
       askTargets(session);
       targetOrder = targetsFor(session.token).map((target) => target.device);
     }
-    if (session !== null)
+    if (session !== null && !wentThere(session))
       void hasNotes(session).then((kept) => {
         if (kept && sessionMenu?.id === id) sessionMenuNotes = session.key;
       });
@@ -1283,7 +1313,6 @@
     for (const item of machineRows(path)) {
       if (startingThere[item.row.token]) continue;
       if (localTokens.has(item.row.token) && continuing.arrived[item.row.token]) continue;
-      if (picked === ALL && movedAwayOf(item.row.token) && own.some(e => e.kind === "session" && e.session.token === item.row.token)) continue;
       own.push({ kind: "listed", id: item.id, item, at: activeAt(item.row) });
     }
     if (machineRows(path).length) own.sort((a,b) => b.at - a.at);
@@ -1809,9 +1838,13 @@
       : activeSession?.token === item.row.token && activeSession.project === item.path;
   }
 
-  /** The live attachment for a pending move. */
-  const liveOf = (token: string) =>
-    sessions.all.find((session) => session.token === token && hostOf(session.project) !== null && isLive(session)) ?? null;
+  /** Only the current home can stand in for the source row. */
+  function liveOf(token: string) {
+    const moved = movedAwayOf(token);
+    if (moved?.deleted) return null;
+    return sessions.all.find(session => session.token === token && isLive(session) &&
+      (moved ? hostOf(session.project) === movedHost(moved) : hostOf(session.project) !== null)) ?? null;
+  }
 
   /** A pick opens the session on its machine, or shows it where it is
       open already. */
@@ -1870,7 +1903,7 @@
       const key = id.slice("session:".length);
       const session = byKey(key);
       if (startedFor(key) !== null || session === null) return;
-      if (isChat(session)) void closeSessionAsking(session);
+      if (isChat(session) || (!hostOf(session.project) && movedAwayOf(session.token)?.stage === "done")) void closeSessionAsking(session);
       else if (!tuckedRow(id)) moveToEarlier(session);
     } else if (id.startsWith("reach:")) {
       const reach = reachOf(id.slice("reach:".length));
@@ -1928,6 +1961,14 @@
       said to, its shells close with it, whatever runs in them. */
   async function closeSessionAsking(session: Session, how: "row" | "here" | "stop" = "row") {
     const { key, project } = session;
+    const move = hostOf(project) ? null : movedAwayOf(session.token);
+    if (move?.stage === "done") {
+      if (!moving(session.token)) {
+        session.removedHere = move.at;
+        if (sessions.active === key) sessions.active = null;
+      }
+      return;
+    }
     const read = readBusy(`session:${key}`, { session: key });
     if (read === null) return;
     const busy = await read;
@@ -2612,10 +2653,10 @@
   <!-- What plugins mark the session with, quietly on its second line
        before what stands at its end. -->
   {const marks = $derived(marksOf(session.token))}
-  <!-- It went on on another machine: a quiet dot and label, that machine
-       as a dashed tag, and how its work here stands. -->
+  <!-- The source row also stands for the live attachment. -->
   {const moved = $derived(movedAwayOf(session.token))}
   {const went = $derived(wentThere(session))}
+  {const listedThere = $derived(went && machines.find(m => m.machine === went.machineId)?.rows.find(r => r.token === went.token))}
   {const liveThere = $derived(moved === null ? null : liveOf(session.token))}
   <!-- Its move from here, while its line says anything. -->
   {const move = $derived(continuing.to[session.token] === undefined ? undefined : continuing.moves[session.token])}
@@ -2720,9 +2761,9 @@
         </span>
       {:else if moved !== null && went !== null}
         <span class="second">
-          {#if moved.machine !== null}<MachineTag name={apart(moved.machine)} testid="session-moved" />{/if}
+          <MachineTag name={went.machine ? apart(went.machine) : movedMachine(moved)} testid="session-moved" />
           <span class="note" data-testid="session-moved-note"
-            >{#if moved.kept !== null}{movedNote(moved)}{:else}{#each partsThere(went, liveThere?.note ?? (went.turn === "idle" ? session.note : null)) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
+            >{#if moved.kept !== null}{movedNote(moved)}{:else}{#each partsThere(went, liveThere?.note ?? listedThere?.lastLine ?? (went.turn === "idle" ? session.note : null)) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
                   class={{ warm: part.tone === "warm", live: part.tone === "live" }}>{part.text}</span
                 >{/each}{/if}</span
           >
@@ -2848,7 +2889,12 @@
         data-testid="collapse-started">{@render chevron(!folded)}</button
       >
     {/if}
-    {#if movesToEarlier(session, tucked)}
+    {#if moved?.stage === "done" && !hostOf(session.project)}
+      <span class="actions">
+        <button class="icon" tabindex="-1" onclick={() => void closeSessionAsking(session)}
+          aria-label={removeLabel()} title={removeLabel()} data-testid="close-session">×</button>
+      </span>
+    {:else if movesToEarlier(session, tucked)}
       <span class="actions">
         <button
           class="icon"
@@ -3057,6 +3103,8 @@
              of 4": the step set the model, and the step is what tells the
              rows apart. -->
         {const role = $derived(placeTextOf(kid.key)?.short ?? null)}
+        {const destination = $derived(movedAwayOf(kid.token))}
+        {const attached = $derived(destination && liveOf(kid.token))}
         {const kidStays = $derived(holdWords(kid))}
         {const trust = $derived(trustPending(kid.key))}
         {const does = $derived(run === null || runStep === null
@@ -3065,7 +3113,7 @@
         <div
           class={["session kid", {
             first: index === 0,
-            on: sessions.active === kid.key,
+            on: sessions.active === kid.key || sessions.active === attached?.key,
             cursor: current === `session:${kid.key}`,
           }]}
           data-row="session:{kid.key}"
@@ -3103,7 +3151,9 @@
                   >{rowName(kid) ?? "New session"}</span
                 >
               {/snippet}
-              {#if hostOf(kid.project) === null}
+              {#if destination}
+                <span class="named">{@render kidLabel()}<MachineTag name={movedMachine(destination)} testid="session-moved" /></span>
+              {:else if hostOf(kid.project) === null}
                 {@render kidLabel()}
               {:else}
                 <!-- Its name and its machine's mark go as one, so the name
@@ -3147,8 +3197,8 @@
               class="icon"
               tabindex="-1"
               onclick={() => void closeSessionAsking(kid)}
-              aria-label="Close {shownName(kid)}"
-              title="Stop"
+              aria-label={destination?.stage === "done" && !hostOf(kid.project) ? removeLabel() : `Close ${shownName(kid)}`}
+              title={destination?.stage === "done" && !hostOf(kid.project) ? removeLabel() : "Stop"}
               data-testid="close-session">×</button
             >
           </span>

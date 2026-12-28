@@ -6,15 +6,16 @@
  * The same host guards a resume against a simultaneous start.
  */
 import { tick } from "svelte";
+import { movedAwayOf, movedHost, movedMachineId } from "$lib/movedAway.svelte";
 import { onItsWay, onReattach } from "$lib/continuing.svelte";
 import { core, type ElsewhereSession, type SessionHereRow } from "$lib/core";
-import { closeElsewhereIfMoved, elsewhere, host, leaveHosted, showElsewhere } from "$lib/elsewhere.svelte";
-import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
+import { closeElsewhere, closeElsewhereIfMoved, elsewhere, host, leaveHosted, showElsewhere } from "$lib/elsewhere.svelte";
+import { bringUnsent, dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { openOnOf } from "$lib/openable";
 import { atStart, readRelay } from "$lib/relay.svelte";
 import { keepSpot } from "$lib/spot";
 import { hostOf } from "$lib/remotePath";
-import { byKey, close, followTerminal, reopened, sessions, type Session } from "$lib/sessions.svelte";
+import { byKey, close, closeHere, followTerminal, reopened, sessions, type Session } from "$lib/sessions.svelte";
 import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
@@ -48,15 +49,15 @@ interface Streak {
 }
 const streaks = new Map<string, Streak>();
 
-/** The latest opening of each session, by token, and whether its machine
-    was away since it began. */
-const attempts = new Map<string, { away: boolean }>();
+/** The latest opening of each session, by token, and whether it should
+    retry when the machine is available. */
+const attempts = new Map<string, { retry: boolean }>();
 
 /** Notes in `attempt` when the machine of `one` goes away, until stopped. */
-function watchFor(one: ElsewhereSession, attempt: { away: boolean }): () => void {
+function watchFor(one: ElsewhereSession, attempt: { retry: boolean }): () => void {
   return $effect.root(() => {
     $effect(() => {
-      if (openOnOf(one)?.kind !== "open") attempt.away = true;
+      if (openOnOf(one)?.kind !== "open") attempt.retry = true;
     });
   });
 }
@@ -100,8 +101,8 @@ export function openingFailed(token: string, why: string, overdue = false) {
   streak.last = now;
   streak.told ||= overdue;
   streaks.set(token, streak);
-  // Only a wait for the machine ends with no opening begun.
-  if (attempts.get(token)?.away ?? overdue) lose(token, why);
+  const attempt = attempts.get(token);
+  if (attempt?.retry || (overdue && (!attempt || movedAwayOf(token)))) lose(token, why);
   else {
     delete openOn.lost[token];
     openOn.failed[token] = why;
@@ -174,7 +175,7 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     path, held.conversation, held.harness, held.cwd, held.model, held.harnessAccount,
     terminal ? "terminal" : "integrated", null, true, held.token,
   );
-  row.fromMachineList = true;
+  row.fromMachineList = { ...held, run };
   if (!existing) {
     row.title = held.title ?? row.title;
     row.profile = held.profile;
@@ -208,6 +209,8 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
   if (offered?.kind !== "open") return null;
   const token = one.token;
   const name = offered.name;
+  const home = movedAwayOf(token);
+  const followsMove = home && !home.deleted && movedMachineId(home) === one.machineId;
   // A pick by hand starts over, and is not held back by earlier failures.
   if (elsewhere.at?.mode !== "still") forget(token);
   showElsewhere(token, "opening");
@@ -215,21 +218,39 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
   const at = elsewhere.at;
   const current = () => {
     closeElsewhereIfMoved();
-    return elsewhere.at === at;
+    if (elsewhere.at !== at) return false;
+    const latest = movedAwayOf(token);
+    if (followsMove && (latest?.machineId !== home.machineId || latest.deleted || latest.at !== home.at)) {
+      closeElsewhere();
+      return false;
+    }
+    return true;
   };
   delete openOn.failed[token];
-  const attempt = { away: false };
+  const attempt = { retry: false };
   attempts.set(token, attempt);
   const unwatch = watchFor(one, attempt);
   let path: string | null = null;
   try {
     const opened = await core().relayOpen(offered.device);
     if (!current()) return null;
-    void readRelay();
+    if (followsMove && one.machineId === offered.device) {
+      await readRelay();
+      if (!current()) return null;
+    } else {
+      void readRelay();
+    }
+    if (followsMove && opened.host !== movedHost(home))
+      throw new Error("the session’s machine could not be identified");
     const { rows } = await core().sessionsHeld(opened.host);
     if (!current()) return null;
     let held = rows.find((row) => row.token === token);
-    if (!held) throw new Error(`${atStart(name)} no longer lists this session`);
+    if (!held) {
+      // The claim can precede publication of the row. Retry with the same
+      // backoff as a lost connection while this move stays on screen.
+      if (followsMove) attempt.retry = true;
+      throw new Error(`${atStart(name)} ${followsMove ? "has not listed this session yet" : "no longer lists this session"}`);
+    }
     if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
     if (held.terminal && held.run === null)
       throw new Error(`this terminal session needs to be started on ${name}`);
@@ -257,6 +278,14 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     if (!isOpen(path) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
     const row = await followHeld(path, held, run);
     if (!current()) return null;
+    if (followsMove) {
+      for (const previous of [...sessions.all]) {
+        if (previous.token !== token || !hostOf(previous.project) || hostOf(previous.project) === opened.host) continue;
+        bringUnsent(row, previous);
+        closeHere(previous.key);
+        leaveHosted(previous.project);
+      }
+    }
     forget(token);
     keepSpot(token);
     goTo(row.key);
@@ -265,6 +294,8 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
   } catch (error) {
     if (!current()) return null;
     const why = String(error).replace(/^Error: /, "");
+    if (followsMove && /connection (reset|lost|closed|refused)|disconnected|timed? out|timeout|broken pipe|still starting|network (error|unreachable)/i.test(why))
+      attempt.retry = true;
     openingFailed(
       token,
       why.startsWith("no such method")

@@ -11,6 +11,7 @@ import {
   isHeld,
   type About,
   type HarnessId,
+  type SessionHereRow,
   type PtyEnd,
   type SessionEnded,
   type SessionEvent,
@@ -149,7 +150,9 @@ export interface Session {
   following?: boolean;
   /** Opened from a host list. A resumed conversation may start a fresh
       run here while its list row remains on the host. */
-  fromMachineList?: boolean;
+  fromMachineList?: SessionHereRow;
+  /** The move whose shortcut is hidden here. Undo still needs the source. */
+  removedHere?: number;
   ptyId: string | null;
   status: SessionStatus;
   /** The Claude Code session id. Known from the start when resuming, and from
@@ -689,7 +692,7 @@ export function aged(transcript: { modified: number; active?: number | null }): 
     and nothing is stopped, since nothing was running. */
 function pruneDormant(project: string | null = null) {
   for (const session of [...sessions.all]) {
-    if (session.status !== "dormant" || session.id === null) continue;
+    if (session.status !== "dormant" || session.id === null || heldHere(session)) continue;
     if (project !== null && session.project !== project) continue;
     const transcript = (sessions.history[session.project] ?? []).find(
       (entry) => entry.id === session.id,
@@ -1947,7 +1950,12 @@ export function rowStarter(session: Session): string | null {
   return starterOf(session.key) ?? (session.id === null ? null : savedStarts.get(host)?.get(session.id) ?? null);
 }
 
+export function removedHere(session: Session): boolean {
+  return session.removedHere !== undefined && heldHere(session)?.at === session.removedHere;
+}
+
 export function mainOrActive(session: Session): boolean {
+  if (removedHere(session)) return false;
   return session.key === sessions.active || session.status === "failed" || session.status === "crashed" ||
     isLive(session) || session.unread || session.needs !== null || rowStarter(session) === null;
 }

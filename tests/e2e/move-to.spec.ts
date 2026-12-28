@@ -1,7 +1,7 @@
 import { listMachines } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
-import { installFakeCore, startNew } from "./fake";
+import { dropped, installFakeCore, startNew, tellRemote } from "./fake";
 
 // Sending a session of this machine to another: from Move to in its row's
 // menu, which names each machine and why one cannot take it, through the one
@@ -48,6 +48,8 @@ const agent = <T>(page: Page, act: (agent: FakeIntegrated, given: T) => void, gi
   );
 
 const row = (page: Page) => page.getByTestId("session-row").filter({ hasText: ASKED });
+const chip = (page: Page, name: string | RegExp) => page.getByTestId("machine-chip").filter({ hasText: name });
+const destination = (page: Page) => page.locator(".session.on").getByTestId("elsewhere-row").filter({ hasText: ASKED });
 const line = (page: Page) => page.getByTestId("move-line").filter({ visible: true });
 const dialog = (page: Page) => page.getByTestId("move-dialog");
 const says = (page: Page) => page.getByTestId("move-text").filter({ visible: true });
@@ -224,7 +226,7 @@ test("what is written while the turn ends goes along unsent, and comes back with
   expect(sent).toBe(1);
 });
 
-test("it is sent with nothing asked, stays in its row, and opens live there until Undo", async ({ page }) => {
+test("All selects the destination once and keeps it selected until Undo", async ({ page }) => {
   const token = await setup(page);
   await set(page, {
     __taking: { state: "working", late: false, progress: { token, step: "conversation", state: "loading", count: 3 * 1024 * 1024, total: 11 * 1024 * 1024, remote: null } },
@@ -240,16 +242,28 @@ test("it is sent with nothing asked, stays in its row, and opens live there unti
   await set(page, { __taking: null });
   await expect(went(page)).toContainText("Moved to Juniper · ");
   await expect(line(page)).toHaveCount(0);
-  // One row, where it was, with the machine's tag, and no second project.
-  await expect(row(page)).toHaveCount(1);
-  await expect(page.locator(".session.on [data-testid=session-row]")).toHaveText(new RegExp(ASKED));
-  await expect(row(page).getByTestId("session-moved")).toHaveText("Juniper");
-  await expect(row(page).getByTestId("session-moved-note")).toHaveText("");
-  await expect(page.getByTestId("elsewhere-row")).toHaveCount(1);
-  await expect(page.getByTestId("project-head")).toHaveCount(1);
+  await expect(chip(page, "All")).toHaveAttribute("aria-pressed", "true");
+  await expect(destination(page)).toBeVisible();
+  await expect(row(page)).toHaveCount(0);
+  await expect(destination(page).getByTestId("elsewhere-row-machine")).toHaveText("Juniper");
   await expect(page.getByTestId("elsewhere-machine").filter({ visible: true })).toHaveText("Juniper");
   await expect(composer(page)).toBeEditable();
   await shoot(page, "16-sent");
+  await page.evaluate(({ identity, host }) => {
+    const w = window as unknown as { __heldRows: object[]; __setMachineLists(list: object[]): void };
+    const project = "/Users/ada/harbor-map";
+    w.__setMachineLists([{
+      ...host, projects: [{ path: project, name: "harbor-map", identity, inactive: false }],
+      rows: [{ ...w.__heldRows[0], project, lastLine: "Results are sorted by distance" }],
+    }]);
+  }, { identity: IDENTITY, host: RELAY.machines[1] });
+  await expect(destination(page)).toContainText("Results are sorted by distance");
+  await expect(page.getByTestId("elsewhere-row")).toHaveCount(1);
+  await expect(row(page)).toHaveCount(0);
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await expect(row(page).getByTestId("session-moved-note")).toHaveText("Results are sorted by distance");
+  await shoot(page, "row");
+  await chip(page, "All").click();
 
   await page.getByTestId("moved-here-undo").click();
   await expect(row(page).getByTestId("session-moved")).toHaveCount(0);
@@ -269,13 +283,15 @@ test("its first message there ends Undo, and it opens there again from its row",
   await expect(page.getByTestId("moved-here-undo")).toHaveCount(0);
   await expect(went(page)).toBeVisible();
 
+  await chip(page, /^This (Mac|PC|computer)$/).click();
   await page.getByTestId("project-new-session").click();
   await startNew(page);
   await expect(page.getByTestId("session-row")).toHaveCount(2);
   await expect(page.locator(".session.on [data-testid=session-row]")).not.toHaveText(new RegExp(ASKED));
   await shoot(page, "17-row");
   await row(page).click();
-  await expect(page.locator(".session.on [data-testid=session-row]")).toHaveText(new RegExp(ASKED));
+  await expect(chip(page, "Juniper")).toHaveAttribute("aria-pressed", "true");
+  await expect(destination(page)).toBeVisible();
   await expect(went(page)).toBeVisible();
   await expect(page.getByTestId("moved-away")).toHaveCount(0);
 });
@@ -359,7 +375,8 @@ for (const look of ["modern", "terminal"]) {
     await expect(page.getByTestId("session-submenu")).toBeInViewport({ ratio: 1 });
     await shoot(page, `no-list-${look}`);
     await machines.first().click();
-    await expect(row(page).getByTestId("session-moved")).toBeVisible();
+    await expect(destination(page)).toBeVisible();
+    await expect(chip(page, "Juniper")).toHaveAttribute("aria-pressed", "true");
   });
 }
 
@@ -459,6 +476,9 @@ for (const look of ["modern", "terminal"]) {
       __takenIn: { state: "ended", outcome: { outcome: "failed", step: "files", reason: "No space left", left: null } },
     });
     await dialog(page).getByTestId("move-other").click();
+    await expect(part).toHaveText("Moving to Juniper");
+    await expect(line(page)).toHaveCount(0);
+    await row(page).click();
     await expect(says(page)).toContainText("24%");
     await other.click();
     const folder = await page.evaluate(() => {
@@ -717,4 +737,368 @@ test("a long reason wraps inside a disabled machine row", async ({ page }) => {
   await expect(reason).toBeInViewport({ ratio: 1 });
   expect(await reason.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   expect(await row.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+});
+
+async function juniper(page: Page, state: "online" | "asleep" | "closed") {
+  await page.evaluate(({ state, relay }) => {
+    const host = relay.machines.find(m => m.machine === "m-juniper")!;
+    host.state = state;
+    host.choosable = state === "online";
+    (window as unknown as { __setRelay(read: unknown): void }).__setRelay(relay);
+  }, { state, relay: RELAY });
+}
+
+test("a stale first list after a move is read again without another click", async ({ page }) => {
+  await setup(page);
+  await listMachines(page, [listed("other", "Other session", "m-juniper", "Juniper")], IDENTITY, "harbor-map");
+  await set(page, { __staleHeld: true });
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await expect(composer(page)).toBeEditable();
+  await page.getByTestId("elsewhere-machine").click();
+  await expect(page.getByTestId("machine-move-here")).toBeEnabled();
+});
+
+test("typing survives the machine sleeping and waking after a move", async ({ page }) => {
+  await setup(page);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await composer(page).fill("Finish this later");
+  await shoot(page, "live");
+  await tellRemote(page, dropped(HOST));
+  await expect(page.getByTestId("moved-composer")).toBeVisible();
+  await expect(composer(page)).toHaveCount(0);
+  await tellRemote(page, { host: HOST, state: "connected", resumed: true, ended: [] });
+  await expect(composer(page)).toHaveValue("Finish this later");
+  await juniper(page, "asleep");
+  await expect(says(page)).toContainText("Juniper is asleep");
+  await expect(says(page)).toContainText("live");
+  await expect(says(page)).toContainText(/copy from \d+:\d+/);
+  await expect(page.getByTestId("moved-composer")).toHaveText("Finish this later");
+  await expect(page.getByText(/^Changes on this (Mac|PC|computer)$/)).toBeVisible();
+  await expect(composer(page)).toHaveCount(0);
+  await expect(page.getByTestId("moved-bring-back")).toBeDisabled();
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await expect(row(page).getByTestId("session-moved-note")).toHaveText("Asleep");
+  const rect = await line(page).boundingBox();
+  const field = await page.getByTestId("moved-composer").boundingBox();
+  expect(rect!.y + rect!.height).toBeLessThanOrEqual(field!.y);
+  expect(field!.y - rect!.y - rect!.height).toBeLessThan(20);
+  await shoot(page, "unreachable");
+  await juniper(page, "online");
+  await expect(composer(page)).toHaveValue("Finish this later");
+  await composer(page).press("Enter");
+  await expect(page.getByTestId("moved-here-undo")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __integrated: FakeIntegrated }).__integrated.calls.filter(c => c.method === "send"),
+  )).toMatchObject([{ text: ASKED }, { text: "Finish this later", id: expect.stringMatching(/^chord:\/\/m-juniper#/) }]);
+});
+
+test("after a restart the sleeping home opens live when it wakes", async ({ page }) => {
+  const token = await setup(page);
+  const held = await page.evaluate(() => (window as unknown as { __goesTo: { held: object } }).__goesTo.held);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await page.addInitScript(({ token, held }) => {
+    const at = JSON.parse(localStorage.getItem("chord.sent")!)[token].at;
+    Object.assign(window, { __heldRows: [held] });
+    (window as unknown as { __setAccountOverview(o: unknown): void }).__setAccountOverview({
+      signedIn: true, login: "ada", keys: "held", sync: { state: "running" },
+      movedAway: [{ token, machineId: "d-juniper", machine: "Juniper", stage: "done", at, kept: null }],
+    });
+    const read = JSON.parse(localStorage.getItem("fake.relay")!);
+    Object.assign(read.machines[1], { state: "asleep", choosable: false });
+    localStorage.setItem("fake.relay", JSON.stringify(read));
+  }, { token, held });
+  await page.reload();
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await row(page).click();
+  await expect(says(page)).toContainText("Juniper is asleep");
+  await juniper(page, "online");
+  await expect(composer(page)).toBeEditable();
+  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Juniper");
+  await expect(page.getByTestId("moved-here-undo")).toBeVisible();
+});
+
+test("the row under a starter follows the terminal on its new machine", async ({ page }) => {
+  await setup(page);
+  await page.evaluate(project => {
+    (window as unknown as { __conductRequest(call: unknown): void }).__conductRequest({
+      id: "start-child", tool: "start", arguments: { project, prompt: "Check tides", name: "Check tides" },
+      cwd: project, session: "integrated-session-1",
+    });
+  }, HARBOR);
+  const child = page.getByTestId("started-session").filter({ hasText: "Check tides" });
+  await expect(child).toBeVisible();
+  const run = HOST + "#pty-8";
+  await page.waitForFunction(() => {
+    const w = window as unknown as { __sessionsHere: { title: string }[][] };
+    return w.__sessionsHere.at(-1)?.some(row => row.title === "Check tides");
+  });
+  await page.evaluate(run => {
+    const w = window as unknown as {
+      __sessionsHere: { title: string; token: string }[][];
+      __goesTo: { held: object };
+      __heldRows: object[];
+      __setAccountOverview(input: object): void;
+    };
+    const { token } = w.__sessionsHere.at(-1)!.find(row => row.title === "Check tides")!;
+    localStorage.setItem("fake.remotePtys", JSON.stringify([run]));
+    w.__heldRows = [{ ...w.__goesTo.held, token, title: "Check tides", terminal: true, run }];
+    w.__setAccountOverview({
+      signedIn: true, login: "ada", keys: "held", sync: { state: "running" },
+      movedAway: [{ token, machineId: "d-juniper", machine: "Juniper", stage: "done", at: Date.now(), kept: null }],
+    });
+  }, run);
+  await expect(child.getByTestId("session-moved")).toHaveText("Juniper");
+  await child.click();
+  await expect(page.getByTestId("terminal").locator(".xterm-rows")).toContainText(`kept on the machine: ${run}`);
+  await expect(page.locator(".session.on").getByTestId("elsewhere-row")).toContainText("Check tides");
+  await expect(child).toHaveCount(0);
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await expect(child.getByTestId("session-moved")).toHaveText("Juniper");
+  expect(await page.evaluate(() => (window as unknown as { __spawns?: unknown[] }).__spawns ?? [])).toEqual([]);
+});
+
+test("the destination is selected from This Mac even before the watched row arrives", async ({ page }) => {
+  await setup(page);
+  await listMachines(page, [listed("other", "Other session", "m-juniper", "Juniper")], IDENTITY, "harbor-map");
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await expect(chip(page, "Juniper")).toHaveAttribute("aria-pressed", "true");
+  await expect(destination(page)).toBeVisible();
+  await expect(page.getByTestId("moved-here-undo")).toBeVisible();
+  await shoot(page, "destination");
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await expect(row(page).getByTestId("session-moved")).toHaveText("Juniper");
+  await row(page).click();
+  await expect(chip(page, "Juniper")).toHaveAttribute("aria-pressed", "true");
+  await expect(destination(page)).toBeVisible();
+});
+
+test("finishing a move leaves a different session and its filter alone", async ({ page }) => {
+  const token = await setup(page);
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await set(page, { __taking: { state: "working", late: false, progress: { token, step: "conversation", state: "loading" } } });
+  await moveToJuniper(page);
+  await expect(says(page)).toContainText("Moving to Juniper");
+  await page.getByTestId("project-new-session").click();
+  await startNew(page);
+  await composer(page).fill("Stay here");
+  await set(page, { __taking: null });
+  await expect(row(page).getByTestId("session-moved")).toHaveText("Juniper");
+  await expect(composer(page)).toHaveValue("Stay here");
+  await expect(chip(page, /^This (Mac|PC|computer)$/)).toHaveAttribute("aria-pressed", "true");
+});
+
+test("removing the source row leaves the live session on its computer", async ({ page }) => {
+  const token = await setup(page);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await row(page).click({ button: "right" });
+  const menu = page.getByTestId("session-menu");
+  await expect(menu).not.toContainText(/Reopen|Resume whole|Fork|Stop|Archive/);
+  await expect(menu.getByText("Move here")).toBeEnabled();
+  await shoot(page, "source-menu");
+  await menu.getByText(/^Remove from this (Mac|PC|computer)’s list$/).click();
+  await expect(row(page)).toHaveCount(0);
+  await expect(composer(page)).toBeEditable();
+  await chip(page, "Juniper").click();
+  await expect(destination(page)).toBeVisible();
+  await composer(page).fill("Keep working");
+  await composer(page).press("Enter");
+  await expect.poll(() => page.evaluate(() => {
+    const w = window as unknown as { __integrated: FakeIntegrated };
+    return w.__integrated.calls.filter(c => c.method === "send").at(-1)?.text;
+  })).toBe("Keep working");
+  const effects = await page.evaluate(() => {
+    const w = window as unknown as { __integrated: FakeIntegrated; __sessionsGone?: string[] };
+    return { gone: w.__sessionsGone ?? [], stops: w.__integrated.calls.filter(c => c.method === "stop" && c.id.startsWith("chord://")) };
+  });
+  expect(effects.gone).not.toContain(token);
+  expect(effects.stops).toEqual([]);
+});
+
+test("removing the shortcut still lets Undo return the draft to this Mac", async ({ page }) => {
+  await setup(page);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await composer(page).fill("Bring this back");
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await row(page).click({ button: "right" });
+  await page.getByTestId("session-menu-remove-here").click();
+  await expect(row(page)).toHaveCount(0);
+  await page.getByTestId("moved-here-undo").click();
+  await expect(row(page)).toBeVisible();
+  await expect(composer(page)).toHaveValue("Bring this back");
+});
+
+test("sending a background row leaves the foreground draft in place", async ({ page }) => {
+  await setup(page);
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await page.getByTestId("project-new-session").click();
+  await startNew(page);
+  await composer(page).fill("Still writing");
+  await moveToJuniper(page);
+  await expect(row(page).getByTestId("session-moved")).toHaveText("Juniper");
+  await expect(composer(page)).toHaveValue("Still writing");
+  await expect(chip(page, /^This (Mac|PC|computer)$/)).toHaveAttribute("aria-pressed", "true");
+});
+
+async function newHome(page: Page, token: string, name: string, stage = "done", deleted = false) {
+  await page.evaluate(({ token, name, stage, deleted }) => {
+    const w = window as unknown as { __setAccountOverview(input: object): void };
+    w.__setAccountOverview({
+      signedIn: true, login: "ada", keys: "held", sync: { state: "running" },
+      movedAway: [{ token, machineId: "d-" + name.toLowerCase(), machine: name, stage, at: Date.now(), deleted, kept: null }],
+    });
+  }, { token, name, stage, deleted });
+}
+
+test("brief reconnects keep the composer focused and the machine selected", async ({ page }) => {
+  await setup(page);
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await composer(page).fill("Half");
+  for (const kind of ["relay", "host"]) {
+    if (kind === "host") await tellRemote(page, dropped(HOST));
+    else await page.evaluate(r => (window as unknown as { __setRelay(input: object): void }).__setRelay({
+      ...r, relay: { state: "connecting" },
+    }), RELAY);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.keyboard.type(" more");
+    await expect(composer(page)).toBeFocused();
+    if (kind === "host") await shoot(page, "reconnecting");
+    await expect(chip(page, "Juniper")).toHaveAttribute("aria-pressed", "true");
+    if (kind === "host") await tellRemote(page, { host: HOST, state: "connected", resumed: true, ended: [] });
+    else await juniper(page, "online");
+  }
+  await expect(composer(page)).toHaveValue("Half more more");
+});
+
+test("a connection reset retries without another pick", async ({ page }) => {
+  const token = await setup(page);
+  await page.evaluate(() => {
+    const w = window as unknown as { __goesTo: { held: object }; __heldRows: object[] };
+    w.__heldRows = [w.__goesTo.held];
+    localStorage.setItem("fake.relayOpenFails", "connection reset");
+  });
+  await newHome(page, token, "Juniper");
+  await expect(says(page)).toContainText("connection reset");
+  await shoot(page, "retry");
+  await page.evaluate(() => localStorage.removeItem("fake.relayOpenFails"));
+  await expect(composer(page)).toBeEditable({ timeout: 15000 });
+});
+
+test("the draft follows a third machine and the previous attachment leaves Go to", async ({ page }) => {
+  const token = await setup(page);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await composer(page).fill("Draft for Attic");
+  await page.evaluate(() => {
+    const w = window as unknown as { __heldRows: object[] };
+    w.__heldRows = [{ ...w.__heldRows[0], project: "chord://m-attic/Users/ada/harbor-map", run: null }];
+  });
+  await newHome(page, token, "Attic");
+  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Attic");
+  await expect(composer(page)).toHaveValue("Draft for Attic");
+  await shoot(page, "third");
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await row(page).hover();
+  const remove = page.locator(".session").filter({ has: row(page) }).getByTestId("close-session");
+  await expect(remove).toHaveAttribute("title", /^Remove from this (Mac|PC|computer)’s list$/);
+  await remove.click();
+  await expect(row(page)).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+p");
+  const result = page.getByTestId("palette-row").filter({ hasText: ASKED });
+  await expect(result).toHaveCount(1);
+  await expect(result.getByTestId("palette-machine")).toHaveText("Attic");
+  await shoot(page, "removed-palette");
+});
+
+test("only a settled child offers removal instead of Stop", async ({ page }) => {
+  await setup(page);
+  await page.evaluate(project => {
+    (window as unknown as { __conductRequest(call: unknown): void }).__conductRequest({
+      id: "start-child", tool: "start", arguments: { project, prompt: "Check tides", name: "Check tides" },
+      cwd: project, session: "integrated-session-1",
+    });
+  }, HARBOR);
+  const child = page.locator(".session.kid").filter({ hasText: "Check tides" });
+  const token = await page.waitForFunction(() => {
+    const w = window as unknown as { __sessionsHere: { title: string; token: string }[][] };
+    return w.__sessionsHere.at(-1)?.find(row => row.title === "Check tides")?.token;
+  });
+  await newHome(page, (await token.jsonValue())!, "Juniper", "turn");
+  await expect(child.getByTestId("session-moved")).toBeVisible();
+  await expect(child.getByTestId("close-session")).toHaveAttribute("title", "Stop");
+  await child.hover();
+  await shoot(page, "finishing-turn");
+  await newHome(page, (await token.jsonValue())!, "Juniper");
+  await expect(child.getByTestId("close-session")).toHaveAttribute("title", /^Remove from this (Mac|PC|computer)’s list$/);
+});
+
+test("a closed machine explains how to open it without promising a reconnect", async ({ page }) => {
+  await setup(page);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await juniper(page, "closed");
+  await expect(says(page)).toContainText("not open");
+  await expect(says(page)).not.toContainText("turns live");
+  await page.getByTestId("move-info").hover();
+  await expect(page.getByTestId("move-info-tip")).toContainText("Settings");
+  await shoot(page, "closed");
+});
+
+for (const state of ["keeping", "deleted"] as const) {
+  test(`a ${state} copy offers only applicable actions`, async ({ page }) => {
+    const token = await setup(page);
+    await newHome(page, token, "Juniper", state === "keeping" ? state : "done", state === "deleted");
+    await expect(page.getByTestId("moved-away")).toBeVisible();
+    await row(page).click({ button: "right" });
+    await expect(page.getByTestId("session-menu")).not.toContainText(/Reopen|Resume whole|Fork|Stop/);
+    await expect(page.getByTestId("session-menu-copy")).toBeVisible();
+    await shoot(page, state + "-menu");
+  });
+}
+
+for (const problem of ["old", "terminal"] as const) {
+  test(`a blocked ${problem} opening gives a next step`, async ({ page }) => {
+    const token = await setup(page);
+    await page.evaluate(problem => {
+      const w = window as unknown as { __goesTo: { held: object }; __heldRows: object[] };
+      w.__heldRows = [{ ...w.__goesTo.held, terminal: true, run: null }];
+      if (problem === "old") localStorage.setItem("fake.relayOpenFails", "no such method");
+    }, problem);
+    await newHome(page, token, "Juniper");
+    await expect(says(page)).toContainText(problem === "old" ? "updated" : "started on Juniper");
+    await expect(says(page)).not.toContainText("turns live");
+    await shoot(page, problem + "-blocked");
+  });
+}
+
+test("a removed row stays hidden when the account arrives after restart", async ({ page }) => {
+  const token = await setup(page);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await chip(page, /^This (Mac|PC|computer)$/).click();
+  await row(page).click({ button: "right" });
+  await page.getByTestId("session-menu-remove-here").click();
+  await expect(row(page)).toHaveCount(0);
+  const at = await page.waitForFunction(() => JSON.parse(localStorage.getItem("chord.open")!).open
+    .find((s: { removedHere?: number }) => s.removedHere)?.removedHere);
+  const removed = await at.jsonValue();
+  await page.reload();
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  await page.evaluate(({ token, at }) => {
+    const w = window as unknown as { __setAccountOverview(input: object): void };
+    w.__setAccountOverview({ signedIn: true, keys: "held", sync: { state: "running" }, movedAway: [
+      { token, machineId: "d-juniper", machine: "Juniper", stage: "done", at, kept: null },
+    ] });
+  }, { token, at: removed });
+  await expect(page.getByTestId("project-head").first()).toBeVisible();
+  await expect(row(page)).toHaveCount(0);
 });

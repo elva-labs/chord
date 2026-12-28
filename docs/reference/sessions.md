@@ -3612,7 +3612,8 @@ not open here folds or unfolds it and leaves the conversation in place.
 All groups checkouts with the same Git remote and subfolder. A folder
 without a Git identity stands on its own computer's path. Tags on the
 rows name the other computers. A session moved away keeps its tagged row
-on this computer too. Go to and a search in the command palette find
+on this computer too. All shows the destination row once it is available.
+Go to and a search in the command palette find
 sessions across computers.
 
 For a remote project, the latest session activity and the last use in
@@ -3921,14 +3922,18 @@ for setup into a stopped move. The line keeps the question and any
 clone location. Try again checks the move afresh. Dismiss clears the
 line, as does the session arriving or being removed.
 
-The row of a session that went stays in its place, with the machine's name
-as a tag and what the session is doing there. It is not listed under On
-other machines as well. Selecting it [opens the session live
-there](#opening-a-session-on-its-machine), and a session on screen when it
-moves opens there by itself. Move here, in the menu of the row and of the
-tag in the header, brings it back.
+When the session on screen moves, Chord [opens it live on the other
+computer](#opening-a-session-on-its-machine). The sessions pane selects
+that computer and the session. All stays selected when you are looking
+at All. Switching to another session before the move finishes leaves
+that session on screen.
 
-A line in the conversation says when it moved and where, with Undo. Undo
+Under this computer the row keeps its place and shows the other computer's
+name as a tag. Selecting it opens the same live session. Move here in the
+row menu or the header tag brings it back. Removing the row from this
+computer's list leaves the session running and listed on the other computer.
+
+One line above the composer says when it moved and where, with Undo. Undo
 asks the other machine to give the session back, by the rules an [Undo
 there](#moving-a-session-here) has: files and a conversation changed there
 since stay on that machine, and the line says so. It is offered, after a
@@ -4097,7 +4102,8 @@ asked the other machine to resume a session, that session still starts
 there even if you cancel here.
 
 When the machine cannot be opened, Chord says why. Select the session
-again once the machine is back.
+again once the machine is back. A [row kept after a
+move](#after-a-session-goes-on-on-another-machine) reconnects by itself.
 
 Chord finds the session by its token among [the sessions the
 machine holds](../remote.md#the-sessions-a-machine-holds) and opens the
@@ -4143,9 +4149,22 @@ a restart:
   `chord/kept/<branch>-<machine>-<time>`. No file changes and no branch
   moves. The branch is never pushed and Chord never removes it.
 
-The row stays on the source. Open it to see the session on its machine.
-The source takes no messages for it. Choose **Move here** on the strip to
-bring it back.
+The source keeps the row across restarts. A sub-session keeps its tag
+under its starter. Chord asks the destination for the session even when
+its last list has no such row. While the destination is still adding the
+row, Chord asks again. The live connection supplies the row until the
+computer's list includes it. The same [rules for opening a terminal](#opening-a-session-on-its-machine)
+apply after a move.
+
+During a brief reconnect you can keep typing in the same composer.
+Chord retries a failed connection with increasing waits. While the
+destination is asleep or offline, the row shows the last conversation
+available here and the disabled composer shows your draft. The Changes
+pane names the computer whose files it shows. Leave the row open and it
+turns live again when the machine returns. When a setting, update or stopped terminal
+prevents opening, the line above the composer explains what to do.
+The source never resumes the session or sends its queue. Choose **Move
+here** from the machine tag or the row menu once the machine is reachable.
 
 Archiving the session or pruning it from the list on its new machine
 releases its home in the account. **Start it here anyway** asks for
