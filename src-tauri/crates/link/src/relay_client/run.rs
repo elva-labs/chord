@@ -1816,11 +1816,10 @@ impl<H: Hosts> Running<H> {
         self.sent.keep_devices(allowed);
         let mut position = self.published;
         self.outbox.retain(|(to, frame)| {
-            if allowed(to) {
+            if allowed(to) || self.sent.keep_on_removal(*to, frame) {
                 position += 1;
                 return true;
             }
-            self.sent.discard_queued(*to, frame);
             for session in self.sessions.values_mut() {
                 if let Some(Probe::Queued(left)) = &mut session.probed {
                     if *left > position {

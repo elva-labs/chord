@@ -293,8 +293,7 @@ impl Host {
         let allowed = |device: &Id| !withheld && self.peers.allowed(device).is_ok();
         self.outbox.retain(|(to, frame)| {
             if let Some(peer) = to.as_ref().filter(|peer| !allowed(peer)) {
-                self.sent.discard_queued(*peer, frame);
-                return false;
+                return self.sent.keep_on_removal(*peer, frame);
             }
             true
         });

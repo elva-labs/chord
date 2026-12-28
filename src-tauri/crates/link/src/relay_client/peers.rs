@@ -210,6 +210,10 @@ pub struct Authority {
 }
 
 impl Authority {
+    pub fn now() -> Option<Duration> {
+        continuous_time()
+    }
+
     pub fn last_verified(&self, me: &Identity) -> Option<Duration> {
         self.verified
             .filter(|&(account, device, _)| (account, device) == (me.account, me.device))
@@ -223,9 +227,11 @@ impl Authority {
         log: RemovalLog,
         wanted: &mut HashMap<Id, RemovalHead>,
     ) -> Result<(Peers, bool), Unready> {
+        // The machine may sleep between the request and its verification.
+        let started = Self::now();
         let (peers, withheld, complete) = read_list(account, me, log, wanted)?;
         if complete && !withheld {
-            self.verified = continuous_time().map(|at| (me.account, me.device, at));
+            self.verified = started.map(|at| (me.account, me.device, at));
         }
         Ok((peers, withheld))
     }
