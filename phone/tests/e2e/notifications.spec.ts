@@ -343,7 +343,7 @@ for (const hide of [false, true])
     const last = async () => (await heard(page)).calls.filter(c => c.method === "conversation_shown").at(-1)?.params;
     await page.goto("/");
     await expect(page.getByTestId("conversation-ask")).toBeInViewport();
-    await expect.poll(last).toEqual({ open: true, active: true, request: "r1", finished: false });
+    await expect.poll(last).toEqual({ open: true, active: true, request: "r1", finished: false, run: "run-2" });
     await page.getByTestId("choice-allow").click();
     await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
     if (hide) {
@@ -354,7 +354,7 @@ for (const hide of [false, true])
     await tellEvent(page, { type: "state", state: "idle" });
     if (hide) await visibility("visible");
     await expect(page.getByTestId("conversation-card")).toBeVisible();
-    await expect.poll(last).toEqual({ open: true, active: true, request: null, finished: true });
+    await expect.poll(last).toEqual({ open: true, active: true, request: null, finished: true, run: "run-2" });
     await page.getByTestId("back").click();
     await expect(page.getByTestId("conversation")).toHaveCount(0);
     await expect.poll(last).toEqual({ open: false });
