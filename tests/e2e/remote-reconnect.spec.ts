@@ -328,6 +328,16 @@ test.describe("quitting with sessions running on a machine", () => {
     await expect(sessionRowOf(page, 2).locator(".dot.unread")).toBeVisible();
   });
 
+  test("an unanswered preview leaves work running without suggesting an update", async ({ page }) => {
+    await working(page);
+    await page.evaluate(() => { Object.assign(window, { __stopPreview: "timeout" }); });
+    await quit(page);
+    const question = page.getByTestId("close-window");
+    await expect(question).toContainText("lab did not answer, so work there will keep running.");
+    await expect(question).not.toContainText("Update Chord");
+    await expect(page.getByTestId("close-window-stop-remote")).toHaveCount(0);
+  });
+
   test("leaves work running when the host cannot stop by run id", async ({ page }) => {
     await working(page);
     await page.evaluate(() => { Object.assign(window, { __stopPreview: "unsupported" }); });

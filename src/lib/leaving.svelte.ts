@@ -105,7 +105,7 @@ export interface Away {
   shells: number;
   /** A missing preview never authorises a stop. */
   preview: StopPreview | null;
-  unavailable?: "offline" | "unsupported";
+  unavailable?: "offline" | "unsupported" | "unanswered";
 }
 
 /** Capture ids before any process or ownership reads can yield. A run
@@ -120,11 +120,19 @@ export async function runningAway(busy: Promise<BusyShell[]>): Promise<Away[]> {
   const shells = await busy;
   const hosts = new Set([...turns.map((turn) => turn.host), ...shells.flatMap((shell) => shell.host ? [shell.host] : [])]);
   const answers = await Promise.all([...hosts].map(async (host): Promise<Away> => {
-    const offline = reconnect.hosts[host] !== undefined;
-    const available = offline ? null : await core().remoteStopChecked(host, { leaving: null }).catch(() => null);
-    if (!available) {
-      return { host, count: 0, waiting: 0, shells: 0, preview: null, unavailable: offline ? "offline" : "unsupported" };
+    const unavailable = (why: Away["unavailable"]): Away =>
+      ({ host, count: 0, waiting: 0, shells: 0, preview: null, unavailable: why });
+    if (reconnect.hosts[host] !== undefined) return unavailable("offline");
+    let available: StopPreview | null;
+    try {
+      available = await core().remoteStopChecked(host, { leaving: null });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      // Hosts with only the project stop expect the process id at the top level.
+      const legacy = reason.startsWith("no such method") || reason.startsWith("bad parameters: missing field `run`");
+      return unavailable(legacy ? "unsupported" : "unanswered");
     }
+    if (!available) return unavailable("unanswered");
     const selected = turns.filter((turn) =>
       turn.host === host && (turn.integrated ? available.integrated : available.agents).includes(turn.id),
     );
@@ -318,6 +326,7 @@ function awayQuestion(
   const action = kind === "quit" ? "Quit" : "Close window";
   const outSaid = away.filter((one) => !one.preview).map((one) => {
     const name = machineName(one.host);
+    if (one.unavailable === "unanswered") return `${name} did not answer, so work there will keep running.`;
     return one.unavailable === "offline"
       ? `${name} is out of reach, so nothing there can be stopped from here.`
       : `Work on ${name} will keep running. Update Chord on ${name} to stop individual runs when leaving.`;

@@ -2009,6 +2009,10 @@ fn run(
             let mut now = StopPreview::here(core);
             let confirmed: Option<StopPreview> = if let Some(selected) = params.get("leaving") {
                 let seen: Option<StopPreview> = parse(selected.clone())?;
+                // No run survives a host restart, even if a new id repeats.
+                if seen.as_ref().is_some_and(|seen| seen.run != now.run) {
+                    return Ok(Value::Null);
+                }
                 now.leaving(core, seen.as_ref());
                 seen
             } else {

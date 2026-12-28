@@ -1932,7 +1932,9 @@ fn checked_quit_only_stops_selected_runs_started_by_this_client() {
     let later = shell(Some(computer("studio")));
     let mut stale = preview.clone();
     stale["run"] = "previous host".into();
-    assert!(!checked(stale).is_null());
+    assert!(checked(stale).is_null());
+    assert!(core.sessions.ids().contains(&ours));
+    assert!(core.integrated.holds(&agent.id));
     preview["terminals"] = serde_json::json!([ours, local, other]);
     assert!(checked(preview).is_null());
     let events = agent.until_type("ended");
