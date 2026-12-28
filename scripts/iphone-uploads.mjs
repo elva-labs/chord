@@ -7,11 +7,12 @@
 // never unlocked, and the sealed files are put in its folder: what is checked
 // needs no key and no account. The signature and the envelope are made up,
 // since only the account service and the computer read them.
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 const [device, app] = process.argv.slice(2);
 const PORT = 47321;
@@ -21,8 +22,11 @@ const BUNDLE = "com.elvalabs.chord.dev";
 const env = { ...process.env, SIMCTL_CHILD_CHORD_PROBE_CLOSED: "1" };
 // A simulator that has just started on a slow virtual Mac can take minutes over
 // anything, so the limits only end what hangs.
-const simctl = (...args) =>
-  execFileSync("xcrun", ["simctl", ...args], { encoding: "utf8", env, timeout: 300_000, killSignal: "SIGKILL" }).trim();
+const run = promisify(execFile);
+/** Never blocks: the stand-in answers iOS on this thread meanwhile. */
+const simctl = async (...args) =>
+  (await run("xcrun", ["simctl", ...args], { env, timeout: 300_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }))
+    .stdout.trim();
 const base64 = (bytes) => bytes.toString("base64url");
 
 const part = randomBytes(300_000);
@@ -104,21 +108,21 @@ function answered({ method, url }, body) {
 
 async function until(what, true_, seconds = 180) {
   for (const end = Date.now() + seconds * 1000; Date.now() < end; ) {
-    if (true_()) return console.log(`ok: ${what}`);
+    if (await true_()) return console.log(`ok: ${what}`);
     await new Promise((done) => setTimeout(done, 200));
   }
   throw new Error(`Not in ${seconds} seconds: ${what}`);
 }
 
 /** The process of the app, or nothing while it is ended. */
-function running() {
-  const jobs = simctl("spawn", device, "launchctl", "list");
+async function running() {
+  const jobs = await simctl("spawn", device, "launchctl", "list");
   const job = jobs.split("\n").find((line) => line.includes(`UIKitApplication:${BUNDLE}[`));
   return Number(job?.split(/\s+/)[0]) || undefined;
 }
 
-function put(message) {
-  const folder = join(simctl("get_app_container", device, BUNDLE, "data"), "Library/Application Support/Chord/mail");
+async function put(message) {
+  const folder = join(await simctl("get_app_container", device, BUNDLE, "data"), "Library/Application Support/Chord/mail");
   mkdirSync(folder, { recursive: true });
   const mark = { tried: false, handed: false, back: false, told_back: false, state: null };
   writeFileSync(join(folder, `${message.name}.mark`), JSON.stringify(mark));
@@ -129,23 +133,25 @@ function put(message) {
 const by = (who, method) => asked.filter((one) => one.by === who && one.method === method);
 
 async function check() {
-  simctl("install", device, app);
-  put(message);
+  await simctl("install", device, app);
+  await put(message);
 
   console.log("A message with an image is sealed, and the app ends before the account answers.");
-  const first = Number(simctl("launch", device, BUNDLE).split(": ")[1]);
+  const first = Number((await simctl("launch", device, BUNDLE)).split(": ")[1]);
   await until("iOS was given the message, with the app locked", () => by("iOS", "POST").length > 0);
-  simctl("launch", device, "com.apple.Preferences");
+  await simctl("launch", device, "com.apple.Preferences");
   // As the system does for memory. A process of a simulator is one of this Mac.
   process.kill(first, "SIGKILL");
-  await until("the app is ended", () => running() === undefined);
+  await until("the app is ended", async () => (await running()) !== first);
   // What the new process asks waits, so that it is seen before the message is
   // there. iOS is answered, as it may ask again before it starts the app.
   answering = ["iOS"];
   waiting.splice(0).forEach((answer) => answer());
   let second;
-  await until("iOS started the app again", () => (second = running()) !== undefined);
-  if (second === first) throw new Error("The app was never ended");
+  await until("iOS started the app again", async () => {
+    second = await running();
+    return second !== undefined && second !== first;
+  });
   if (state !== "arriving") throw new Error("The message was there before the app started again");
   answering = ["iOS", "the app"];
   waiting.splice(0).forEach((answer) => answer());
@@ -177,7 +183,7 @@ try {
   console.error(error);
   const said = `process == "Chord" OR (process == "nsurlsessiond" AND eventMessage CONTAINS "${BUNDLE}")`;
   try {
-    console.error(simctl("spawn", device, "log", "show", "--last", "3m", "--style", "compact", "--predicate", said).split("\n").slice(-60).join("\n"));
+    console.error((await simctl("spawn", device, "log", "show", "--last", "5m", "--style", "compact", "--predicate", said)).split("\n").slice(-60).join("\n"));
   } catch {}
   process.exitCode = 1;
 }
