@@ -322,6 +322,7 @@ mod stand_in {
         while_asked: Option<Box<dyn FnOnce() + Send>>,
         before_unheard: Option<Box<dyn FnOnce() + Send>>,
         away: Option<Box<dyn FnOnce() + Send>>,
+        prompting: Option<Box<dyn FnOnce() + Send>>,
         camera: Camera,
         scans: Vec<Result<Scanned, PlatformError>>,
         scanning: u32,
@@ -361,6 +362,7 @@ mod stand_in {
                     while_asked: None,
                     before_unheard: None,
                     away: None,
+                    prompting: None,
                     camera: Camera::Ready,
                     scans: Vec::new(),
                     scanning: 0,
@@ -442,6 +444,11 @@ mod stand_in {
         /// to be back on the screen.
         pub fn before_second_prompt(&self, then: impl FnOnce() + Send + 'static) {
             self.state().away = Some(Box::new(then));
+        }
+
+        /// Runs `then` once, while the next prompt is up.
+        pub fn during_next_prompt(&self, then: impl FnOnce() + Send + 'static) {
+            self.state().prompting = Some(Box::new(then));
         }
 
         /// Runs `then` once, just before the next answer to whether a lock
@@ -665,6 +672,10 @@ mod stand_in {
         }
 
         fn prompt(&self, reason: &str) -> Result<Prompted, PlatformError> {
+            let then = self.state().prompting.take();
+            if let Some(then) = then {
+                then();
+            }
             let mut state = self.state();
             state.reasons.push(reason.to_string());
             if state.answers.is_empty() {

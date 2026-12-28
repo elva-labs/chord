@@ -251,6 +251,8 @@ key held by Android Keystore. That key cannot be moved to another phone. Cloud
 backup and phone-to-phone transfer of app data are disabled. The app asks
 for fingerprint, face or the phone's screen lock through Android. It does
 not receive biometric data or the phone's PIN.
+If the phone locks while Chord asks, Chord asks again. If it stays locked and
+says the phone is still locked, lock the phone, unlock it and try again.
 
 On iPhone, Chord keeps device secrets in the [iPhone keychain](https://developer.apple.com/documentation/security/ksecattraccessiblewhenunlockedthisdeviceonly).
 They are available only while the phone is unlocked. They do not sync with

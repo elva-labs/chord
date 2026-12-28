@@ -11,6 +11,9 @@ export const lock = $state<{ state: GateState; unlocking: boolean; said: Unlocke
   said: null,
 });
 
+/** The lock asked for the prompt while one was still ending. */
+let askedMeanwhile = false;
+
 /** Shows the prompt, unless one is already up. */
 export async function unlock(phone: Phone): Promise<void> {
   if (lock.unlocking || lock.state !== "locked") return;
@@ -23,6 +26,9 @@ export async function unlock(phone: Phone): Promise<void> {
   } finally {
     lock.unlocking = false;
   }
+  if (!askedMeanwhile) return;
+  askedMeanwhile = false;
+  await unlock(phone);
 }
 
 /** How often the lock has opened, and who waits for it to move on from
@@ -54,7 +60,9 @@ function told(phone: Phone, view: GateView) {
   if (view.state === "open") opens += 1;
   if (view.state !== "locked") for (const go of waiting.splice(0)) go();
   if (view.state !== "locked") lock.said = null;
-  if (view.ask) void unlock(phone);
+  if (!view.ask) return;
+  if (lock.unlocking) askedMeanwhile = true;
+  else void unlock(phone);
 }
 
 /** Follows the lock until the returned function is called. */
@@ -87,6 +95,7 @@ export function followGate(phone: Phone): () => void {
     app, or null when there is nothing to say. */
 export function unlockWords(said: Unlocked | null): string | null {
   if (said === "failed") return "That was not recognised. Try again.";
+  if (said === "still-locked") return "The phone says it is still locked. Lock it, unlock it and try again.";
   if (said === "unavailable") return "The phone could not ask. Try again.";
   return null;
 }
