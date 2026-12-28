@@ -22,7 +22,7 @@ use crate::account_crypto::wire::{
 use crate::relay::connect::{connection_number, same_endpoint, Backoff};
 use crate::relay::mqtt::{Carrier, ConnectError, Connection, Ending, Heard as Got};
 use crate::relay::pace::{Side, Turns};
-use crate::relay::records::Outgoing;
+use crate::relay::records::{Incoming, Outgoing};
 use crate::relay::resend::{Sent, RESEND_WINDOW};
 use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, SeenOpens, Session};
 
@@ -59,18 +59,8 @@ const REREAD_SOONEST: Duration = Duration::from_secs(1);
 /// How long a connection may take to come up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long a session to a device heard on a new connection has to show
-/// the device still holds it, by any frame of it that opens, once its
-/// probe has left the outbox, before it ends. A device that started again
-/// in the meantime drops the frames of a session it does not hold without
-/// a word, and a `here` or a `gone` does not tell a new start from a
-/// connection made again. Five seconds would do for the answer; the rest
-/// is for what went out just before the probe to cross a slow uplink.
+/// Maximum stall in the send queue or wait for proof after submission.
 pub const PROBE_WAIT: Duration = Duration::from_secs(10);
-
-/// The request a probe sends: a `ping` under an id the router never uses,
-/// so its answer is dropped as one to nothing asked.
-const PROBE: &str = r#"{"id":18446744073709551615,"method":"ping"}"#;
 
 /// A finite discovery burst, shared by hosting and non-hosting clients.
 struct Discovery {
@@ -219,7 +209,6 @@ pub(super) fn start<H: Hosts>(
                 checks: Checks::new(records),
                 pace: Turns::default(),
                 outbox: VecDeque::new(),
-                published: 0,
                 sent: Sent::default(),
                 host,
                 quitting: None,
@@ -333,6 +322,7 @@ struct Held {
     why: Arc<Mutex<String>>,
     /// A queued probe or the deadline for its answer.
     probed: Option<Probe>,
+    next_probe: u64,
     // A host can drop this session while the connection stays up.
     last_data: Instant,
     screen: Option<String>,
@@ -344,14 +334,58 @@ impl Held {
     }
 }
 
-/// A probe waiting in the outbox or awaiting proof from the peer.
-#[derive(Debug, Clone, Copy)]
-enum Probe {
-    /// The `ping` waits in the outbox, and has left once this many frames
-    /// have been published.
-    Queued(u64),
-    /// The `ping` has left, and the session ends at this time.
-    Due(Instant),
+#[derive(Clone, Copy)]
+enum ProbeReason {
+    Screen,
+    Liveness,
+    Foreground,
+}
+
+/// A queued ping is identified by its own session's final data counter.
+struct Probe {
+    queued: Option<u64>,
+    reply: Option<u64>,
+    due: Instant,
+}
+
+impl Probe {
+    // An upload blocks all publishing. The broker check has its own stall limit.
+    fn deadline(&self, uploading: bool) -> Option<Instant> {
+        (self.queued.is_none() || !uploading).then_some(self.due)
+    }
+
+    fn upload_progress(&mut self, now: Instant) {
+        if self.queued.is_some() {
+            self.due = now + PROBE_WAIT;
+        }
+    }
+
+    fn submitted(&mut self, counter: u64, now: Instant) {
+        if self.queued == Some(counter) {
+            self.queued = None;
+            self.due = now + PROBE_WAIT;
+        }
+    }
+
+    fn answered(&mut self, incoming: &[Incoming], joining: bool, now: Instant) -> bool {
+        if self.queued.is_some() {
+            return false;
+        }
+        let Some(id) = self.reply else { return true };
+        // A ping reply cannot interrupt a record split over many frames.
+        if joining {
+            self.due = now + PROBE_WAIT;
+        }
+        incoming.iter().any(|record| {
+            #[derive(serde::Deserialize)]
+            struct Reply {
+                id: u64,
+                #[serde(rename = "result", alias = "error")]
+                _result: serde::de::IgnoredAny,
+            }
+            matches!(record, Incoming::Line(line) if serde_json::from_str::<Reply>(line).is_ok_and(|reply| reply.id == id))
+        })
+    }
 }
 
 enum Ended {
@@ -408,8 +442,6 @@ struct Running<H: Hosts> {
     /// The connection's pace, shared by the client and the hosting.
     pace: Turns,
     outbox: VecDeque<(Id, Vec<u8>)>,
-    /// How many frames have left the outbox, published or dropped with it.
-    published: u64,
     /// The frames published lately, to publish again when a connection
     /// changes.
     sent: Sent,
@@ -723,9 +755,14 @@ impl<H: Hosts> Running<H> {
                                 up.upload_retried = false;
                                 self.sent.retain_from(since, now);
                                 self.pace.confirmed(since, now);
+                                for held in self.sessions.values_mut() {
+                                    if let Some(probe) = &mut held.probed {
+                                        probe.upload_progress(now);
+                                    }
+                                }
                             } else if up.check_due.take().is_some() {
                                 self.journal.record(Recorded::CheckAnswered);
-                                self.probe(None, true, now);
+                                self.probe(None, ProbeReason::Foreground, now);
                             }
                         }
                     }
@@ -935,7 +972,7 @@ impl<H: Hosts> Running<H> {
                         }
                         None => {}
                     }
-                    self.poll(now);
+                    self.poll(Instant::now());
                 }
             }
             if !flush_queued {
@@ -983,7 +1020,9 @@ impl<H: Hosts> Running<H> {
             if let Some(due) = held.quiet_probe(self.quiet_interval) {
                 deadline = deadline.min(due);
             }
-            if let Some(Probe::Due(due)) = held.probed {
+            if let Some(due) = held.probed.as_ref().and_then(|probe| {
+                probe.deadline(self.up.as_ref().is_some_and(|up| up.upload.is_some()))
+            }) {
                 deadline = deadline.min(due);
             }
         }
@@ -1245,7 +1284,11 @@ impl<H: Hosts> Running<H> {
             self.send_again(Some(from), now);
             self.probe(
                 Some(from),
-                probes(before, connection, to_all, here.flags),
+                if probes(before, connection, to_all, here.flags) {
+                    ProbeReason::Liveness
+                } else {
+                    ProbeReason::Screen
+                },
                 now,
             );
         }
@@ -1282,20 +1325,13 @@ impl<H: Hosts> Running<H> {
     }
 
     fn prepend(&mut self, again: Vec<(Id, Vec<u8>)>) {
-        let count = again.len() as u64;
         for frame in again.into_iter().rev() {
             self.outbox.push_front(frame);
         }
-        for held in self.sessions.values_mut() {
-            if let Some(Probe::Queued(left)) = &mut held.probed {
-                *left += count;
-            }
-        }
     }
 
-    /// Reassert the screen on each new broker connection. An uninterrupted
-    /// peer renewal needs no liveness check. An outstanding probe keeps its deadline.
-    fn probe(&mut self, peer: Option<Id>, check: bool, now: Instant) {
+    /// A foreground check needs an answer to a ping sent after the return.
+    fn probe(&mut self, peer: Option<Id>, reason: ProbeReason, now: Instant) {
         let ids: Vec<_> = self
             .sessions
             .iter()
@@ -1306,21 +1342,48 @@ impl<H: Hosts> Running<H> {
             let Some(held) = self.sessions.get(&id) else {
                 continue;
             };
-            if check && held.probed.is_none() {
-                self.probe_session(id, now);
+            let foreground = matches!(reason, ProbeReason::Foreground);
+            if foreground || (matches!(reason, ProbeReason::Liveness) && held.probed.is_none()) {
+                self.probe_session(id, foreground, now);
             } else if let Some(line) = held.screen.clone() {
                 self.send(id, &line, now);
             }
         }
     }
 
-    fn probe_session(&mut self, id: Id, now: Instant) {
-        let screen = self.sessions.get(&id).and_then(|held| held.screen.clone());
-        self.send(id, screen.as_deref().unwrap_or(PROBE), now);
-        let left = self.published + self.outbox.len() as u64;
-        if let Some(held) = self.sessions.get_mut(&id) {
-            held.probed = Some(Probe::Queued(left));
-            self.journal.record(Recorded::ProbeQueued);
+    fn probe_session(&mut self, id: Id, foreground: bool, now: Instant) {
+        let Some(held) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let request = held.next_probe;
+        held.next_probe -= 1;
+        let mut line = format!(r#"{{"id":{request},"method":"ping""#);
+        if let Some(params) = held
+            .screen
+            .as_deref()
+            .and_then(|line| line.strip_prefix(crate::protocol::SCREEN_PING))
+        {
+            line.push_str(r#","params":"#);
+            line.push_str(params);
+        } else {
+            line.push('}');
+        }
+        match held.session.send(&Outgoing::Message(line), now) {
+            Ok(frames) => {
+                // A request flushes the batch. Its last part completes the ping.
+                let (header, _) =
+                    FrameHeader::parse(frames.last().expect("a client request emits a frame"))
+                        .expect("sealed frame");
+                held.probed = Some(Probe {
+                    queued: Some(header.counter),
+                    reply: foreground.then_some(request),
+                    due: now + PROBE_WAIT,
+                });
+                self.outbox
+                    .extend(frames.into_iter().map(|frame| (held.peer, frame)));
+                self.journal.record(Recorded::ProbeQueued);
+            }
+            Err(end) => self.end(id, end, "the session through the relay broke off"),
         }
     }
 
@@ -1442,6 +1505,8 @@ impl<H: Hosts> Running<H> {
                 lines,
                 why,
                 probed: None,
+                // Router calls count up from one. The two highest ids are reserved.
+                next_probe: u64::MAX - 2,
                 last_data: now,
                 screen: None,
             },
@@ -1460,11 +1525,14 @@ impl<H: Hosts> Running<H> {
         let restate = (!gap && held.session.has_gap() || received.retry.is_some())
             .then(|| held.screen.clone())
             .flatten();
-        if received.opened && received.fresh {
+        if received.delivered() {
             held.last_data = now;
-        }
-        if received.opened && received.fresh && held.probed.take().is_some() {
-            self.journal.record(Recorded::ProbeAnswered);
+            if held.probed.as_mut().is_some_and(|probe| {
+                probe.answered(&received.incoming, held.session.joining(), now)
+            }) {
+                held.probed = None;
+                self.journal.record(Recorded::ProbeAnswered);
+            }
         }
         for incoming in received.incoming {
             let _ = held.lines.send(incoming_line(incoming));
@@ -1538,10 +1606,24 @@ impl<H: Hosts> Running<H> {
                 .quiet_probe(self.quiet_interval)
                 .is_some_and(|due| now >= due)
             {
-                self.probe_session(id, now);
+                self.probe_session(id, false, now);
                 continue;
             }
-            if matches!(held.probed, Some(Probe::Due(due)) if now >= due) {
+            if held
+                .probed
+                .as_ref()
+                .and_then(|probe| {
+                    probe.deadline(self.up.as_ref().is_some_and(|up| up.upload.is_some()))
+                })
+                .is_some_and(|due| now >= due)
+            {
+                self.outbox.retain(|(to, frame)| {
+                    if FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == id) {
+                        self.sent.discard_queued(*to, frame);
+                        return false;
+                    }
+                    true
+                });
                 self.end(
                     id,
                     End::Close(CloseReason::Done),
@@ -1553,13 +1635,7 @@ impl<H: Hosts> Running<H> {
             match held.session.poll(now) {
                 Ok(frames) => {
                     for frame in frames {
-                        if enqueue(&mut self.outbox, peer, frame) {
-                            for session in self.sessions.values_mut() {
-                                if let Some(Probe::Queued(left)) = &mut session.probed {
-                                    *left += 1;
-                                }
-                            }
-                        }
+                        enqueue(&mut self.outbox, peer, frame);
                     }
                 }
                 Err(end) => self.end(id, end, "the session through the relay broke off"),
@@ -1620,7 +1696,6 @@ impl<H: Hosts> Running<H> {
             let _ = pending.reply.send(Err(why.to_string()));
         }
         self.checks.clear();
-        self.published += self.outbox.len() as u64;
         self.outbox.clear();
         self.sent = Sent::default();
         for heard in lock(&self.shared).heard.values_mut() {
@@ -1653,10 +1728,14 @@ impl<H: Hosts> Running<H> {
             match self.pace.take(now, client, self.host.waiting(now)) {
                 Some(Side::Client) => {
                     let (to, frame) = self.outbox.pop_front().expect("there is a front");
-                    self.published += 1;
                     if let Ok((header, _)) = FrameHeader::parse(&frame) {
                         if let Some(held) = self.sessions.get_mut(&header.session) {
                             held.session.published(&header, &frame, now);
+                            if header.kind == FrameKind::Data {
+                                if let Some(probe) = &mut held.probed {
+                                    probe.submitted(header.counter, Instant::now());
+                                }
+                            }
                         }
                     }
                     uploaded += frame.len();
@@ -1692,13 +1771,6 @@ impl<H: Hosts> Running<H> {
                     check.hard = check.hard.max(up.connection.last_write() + CONNECT_TIMEOUT);
                     check.issued = true;
                     up.connection.check();
-                }
-            }
-        }
-        for held in self.sessions.values_mut() {
-            if let Some(Probe::Queued(left)) = held.probed {
-                if self.published >= left {
-                    held.probed = Some(Probe::Due(now + PROBE_WAIT));
                 }
             }
         }
@@ -1814,21 +1886,8 @@ impl<H: Hosts> Running<H> {
     fn end_unallowed(&mut self) {
         let allowed = |device: &Id| !self.withheld && self.peers.allowed(device).is_ok();
         self.sent.keep_devices(allowed);
-        let mut position = self.published;
-        self.outbox.retain(|(to, frame)| {
-            if allowed(to) || self.sent.keep_on_removal(*to, frame) {
-                position += 1;
-                return true;
-            }
-            for session in self.sessions.values_mut() {
-                if let Some(Probe::Queued(left)) = &mut session.probed {
-                    if *left > position {
-                        *left -= 1;
-                    }
-                }
-            }
-            false
-        });
+        self.outbox
+            .retain(|(to, frame)| allowed(to) || self.sent.keep_on_removal(*to, frame));
         let ending: Vec<(Id, CloseReason)> = self
             .sessions
             .iter()
@@ -1939,6 +1998,7 @@ impl<H: Hosts> Running<H> {
     /// Network and liveness takeovers can reuse a recent ticket.
     fn renew(&mut self, timed: bool) {
         let Some(old) = self.up.as_mut() else { return };
+        let foreground = old.check_due.is_some();
         let replaying = old.upload.is_some();
         old.upload_retried |= replaying;
         let stale = old.access.clone();
@@ -1978,7 +2038,15 @@ impl<H: Hosts> Running<H> {
                     .record(Recorded::Renewed(hosted + self.sessions.len()));
                 self.send_again(None, Instant::now());
                 self.say_here(number, renewing);
-                self.probe(None, true, Instant::now());
+                self.probe(
+                    None,
+                    if foreground {
+                        ProbeReason::Foreground
+                    } else {
+                        ProbeReason::Liveness
+                    },
+                    Instant::now(),
+                );
             }
             Err(error) => {
                 self.journal.record(Recorded::RenewalFailed);
@@ -2102,7 +2170,7 @@ pub(super) fn random() -> u32 {
     u32::from_le_bytes(bytes)
 }
 
-/// Returns whether a control passed the ordered queue, delaying queued probes.
+/// Returns whether a control passed the ordered queue.
 fn enqueue(outbox: &mut VecDeque<(Id, Vec<u8>)>, peer: Id, frame: Vec<u8>) -> bool {
     if !control(&frame) {
         outbox.push_back((peer, frame));

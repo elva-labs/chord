@@ -3326,6 +3326,21 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_probe_stuck_in_the_outbox_ends_the_session() {
+        let world = desktops();
+        world.host();
+        let (connection, _) = world.open();
+        world.opening.pace_for_test(0);
+        world.opening.quiet_for_test(Duration::ZERO);
+        let path = world._scratch.path().join("there/remote/relay-events.log");
+        until("the queued ping expires", || {
+            !connection.is_alive()
+                && std::fs::read_to_string(&path)
+                    .is_ok_and(|log| log.contains("probe-queued") && log.contains("probe-expired"))
+        });
+    }
+
+    #[test]
     fn foreground_and_quiet_probes_find_a_cut_without_a_socket_change() {
         use crate::events::Sink;
         for foreground in [true, false] {

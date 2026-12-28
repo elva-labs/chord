@@ -67,6 +67,13 @@ pub struct Received {
     pub end: Option<End>,
 }
 
+impl Received {
+    /// A numbered frame reached the ordered stream. Controls have a separate count.
+    pub(crate) fn delivered(&self) -> bool {
+        self.opened && self.fresh
+    }
+}
+
 /// A session with its keys.
 pub struct Session {
     keys: SessionKeys,
@@ -165,6 +172,10 @@ impl Session {
             frames.push(self.seal_at(FrameKind::Data, counter, &body));
         }
         Ok(frames)
+    }
+
+    pub(crate) fn joining(&self) -> bool {
+        self.unpacker.joining()
     }
 
     pub(crate) fn has_gap(&self) -> bool {

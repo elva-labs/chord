@@ -106,3 +106,47 @@ fn encoding_a_second_answer_across_a_pace_deadline_yields_to_waiting_repairs() {
     while pace.take(finish, None, Some(frame)).is_some() {}
     assert!(pace.due(finish, None, Some(frame)).unwrap() > start + crate::relay::order::HOLD_TIME);
 }
+
+#[test]
+fn a_foreground_probe_needs_its_own_submission_and_reply() {
+    use super::{Incoming, Instant, Probe, PROBE_WAIT};
+    let now = Instant::now();
+    let mut probe = Probe {
+        queued: Some(5),
+        reply: Some(91),
+        due: now + PROBE_WAIT,
+    };
+    let reply = [Incoming::Line(r#"{"id":91,"result":null}"#.into())];
+    let later = now + PROBE_WAIT / 2;
+    for counter in [4, 1 << 63, 4, 6] {
+        probe.submitted(counter, later);
+    }
+    assert_eq!(probe.deadline(false), Some(now + PROBE_WAIT));
+    assert!(!probe.answered(&reply, false, later));
+    probe.submitted(5, later);
+    probe.submitted(5, now + PROBE_WAIT);
+    probe.upload_progress(now + PROBE_WAIT);
+    for line in [r#"{"id":90,"result":null}"#, r#"{"id":91,"event":"other"}"#] {
+        assert!(!probe.answered(&[Incoming::Line(line.into())], false, now + PROBE_WAIT));
+    }
+    assert_eq!(probe.deadline(true), Some(later + PROBE_WAIT));
+    assert!(probe.answered(&reply, false, later));
+}
+
+#[test]
+fn a_stalled_queue_expires_but_a_slow_upload_keeps_its_broker_deadline() {
+    use super::{Instant, Probe, PROBE_WAIT};
+    let now = Instant::now();
+    let mut probe = Probe {
+        queued: Some(5),
+        reply: None,
+        due: now + PROBE_WAIT,
+    };
+    assert_eq!(probe.deadline(false), Some(now + PROBE_WAIT));
+    assert_eq!(probe.deadline(true), None);
+    let drained = now + 2 * PROBE_WAIT;
+    probe.upload_progress(drained);
+    assert_eq!(probe.deadline(false), Some(drained + PROBE_WAIT));
+    probe.submitted(5, drained);
+    assert!(probe.answered(&[], false, drained));
+}
