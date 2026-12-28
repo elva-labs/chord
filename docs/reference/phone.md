@@ -647,8 +647,8 @@ An answer to `after` can include the newest 256 scopes in `chain`, newest
 first. When a repaired link puts a conversation between two saved scopes,
 the phone keeps the newer side and offers earlier messages. Paging up
 reads the missing conversations and then the older messages in order.
-While the reader is on the older side, the phone keeps both sides until
-a later catch-up on the newer side or the next opening. The saved copy
+While the reader is scrolled up, the phone keeps both sides until a later
+catch-up with the reader at the foot, or the next opening. The saved copy
 remembers when paging crossed a gap with no readable messages. The
 same sequence of scopes then stays together on later catch-ups.
 Even an empty catch-up can name the first retained item of a linked

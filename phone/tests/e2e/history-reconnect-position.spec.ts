@@ -39,12 +39,13 @@ for (const partItems of [undefined, 16]) test(`the text read stays put through a
   expect(Math.abs(box!.y - before)).toBeLessThan(3);
 });
 
-for (const readingOlder of [false, true]) test(`a repaired gap waits for a safe cut, reading older = ${readingOlder}`, async ({ page }) => {
+for (const reading of ["foot", "newer", "older"] as const) test(`a repaired gap waits for a safe cut, reading at the ${reading}`, async ({ page }) => {
   const pageOf = (start: number, end: number, scope: string): ReadHistory => {
     const items = history().items.slice(4 * start, 4 * end).map(item => ({ ...item, scope }));
     return { items, cut: false, part: { head: "d", before: false, after: false, missing: false,
       shortened: false, ids: items.map((_, n) => scope + (4 * start + n)) } };
   };
+  const readingOlder = reading === "older";
   const saved = pageOf(0, 10, "a");
   const d = pageOf(30, readingOlder ? 40 : 80, "d");
   saved.items.push(...d.items);
@@ -75,6 +76,32 @@ for (const readingOlder of [false, true]) test(`a repaired gap waits for a safe 
     await page.getByTestId("jump-latest").click();
     await expect(answer(40)).toBeInViewport();
   }
+  if (reading === "newer") {
+    // Scrolled up, but still on the side that a cut keeps.
+    for (let i = 0; i < 60 && !(await answer(70).isVisible()); i++) {
+      await thread.evaluate(el => { el.dispatchEvent(new WheelEvent("wheel")); el.scrollTop -= 300; });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    }
+    await answer(70).evaluate(el => {
+      el.closest('[data-testid="thread"]')!.dispatchEvent(new WheelEvent("wheel"));
+      el.scrollIntoView({ block: "center" });
+    });
+    await expect(answer(70)).toBeInViewport();
+    const y = (await answer(70).boundingBox())!.y;
+    const appended = pageOf(0, 0, "d");
+    appended.part!.chain = delta.part!.chain;
+    await setConversation(page, "parts", { snapshot: null, history: appended });
+    const reads = async () => (await heard(page)).calls.filter(c => c.method === "integrated_history").length;
+    const count = await reads();
+    await tellAgain(page);
+    await expect.poll(reads).toBeGreaterThan(count);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(answer(70)).toBeInViewport();
+    expect(Math.abs((await answer(70).boundingBox())!.y - y)).toBeLessThan(3);
+    await expect(earlier).toHaveCount(0);
+    await page.getByTestId("jump-latest").click();
+    await expect(answer(79)).toBeInViewport();
+  }
   const last = answer(readingOlder ? 40 : 79);
   const y = (await last.boundingBox())!.y;
   await setConversation(page, "parts", { snapshot: null, history: delta });
@@ -82,5 +109,5 @@ for (const readingOlder of [false, true]) test(`a repaired gap waits for a safe 
   await expect(earlier).toHaveCount(1);
   await expect.poll(async () => Math.abs((await last.boundingBox())!.y - y)).toBeLessThan(3);
   await expect.poll(() => thread.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(3);
-  expect((await heard(page)).calls.filter(c => c.method === "integrated_history")).toHaveLength(readingOlder ? 3 : 2);
+  expect((await heard(page)).calls.filter(c => c.method === "integrated_history")).toHaveLength(reading === "foot" ? 2 : 3);
 });

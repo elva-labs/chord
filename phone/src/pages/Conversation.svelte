@@ -250,13 +250,9 @@
     const current = talk;
     const view = thread;
     if (!current || !view) return;
-    current.canCutHistory = firstMessage => {
-      if (!view.spot()) return true;
-      const entries = current.conversation.entries;
-      const top = view.topRow();
-      const boundary = entries.findIndex(entry => entry.kind === "user" && entry.message === firstMessage);
-      return boundary >= 0 && entries.findIndex(entry => entry.key === top) >= boundary;
-    };
+    // Rows are keyed by their number from the top, which a cut changes. Only
+    // a reader at the foot keeps their place through one.
+    current.canCutHistory = () => !view.spot();
     return () => { current.canCutHistory = undefined; };
   });
   let sought = false;

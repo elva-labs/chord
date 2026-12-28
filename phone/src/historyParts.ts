@@ -98,17 +98,14 @@ function gap(chain: string[] | undefined, older?: string, newer?: string) {
 
 /** Keep the newest continuous suffix. Its first cursor lets ordinary
     earlier paging recover everything before it, including split turns. */
-export function cutAtGap(history: ReadHistory, canCut?: (firstMessage?: string) => boolean): ReadHistory {
+export function cutAtGap(history: ReadHistory, canCut?: () => boolean): ReadHistory {
   const part = history.part;
   if (!part?.chain) return history;
   for (let at = history.items.length - 1; at > 0; at--) {
     const skipped = gap(part.chain, history.items[at - 1].scope, history.items[at].scope);
     if (!skipped || part.crossed?.includes(skipped)) continue;
-    const items = history.items.slice(at);
-    const first = items.find(item => item.event.type === "message");
-    const event = first && forThread(first, part.head).event;
-    if (canCut && !canCut(event?.type === "message" ? event.message : undefined)) return history;
-    return { ...history, items, cut: true, part: { ...part, before: true,
+    if (canCut && !canCut()) return history;
+    return { ...history, items: history.items.slice(at), cut: true, part: { ...part, before: true,
       ids: part.ids.slice(at), keys: part.keys?.slice(at), edges: part.edges?.slice(at) } };
   }
   return history;

@@ -88,7 +88,7 @@ export class Talk {
   readonly machine: string;
   readonly token: string;
   conversation = $state(new Conversation());
-  canCutHistory?: (firstMessage?: string) => boolean;
+  canCutHistory?: () => boolean;
   /** A snapshot from the machine has settled the initial request list. */
   requestsLoaded = $state(false);
   cacheRead = $state(false);
