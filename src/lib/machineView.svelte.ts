@@ -8,8 +8,9 @@ import { goTo, workspace } from "$lib/workspace.svelte";
 import { takeFromEarlier } from "$lib/earlier.svelte";
 import { isLive, sessions } from "$lib/sessions.svelte";
 import { elsewhere, showElsewhere } from "$lib/elsewhere.svelte";
-import { hostOf } from "$lib/remotePath";
-import { apart } from "$lib/relay.svelte";
+import { CHORD, hostOf, pathOn } from "$lib/remotePath";
+import { movedAwayOf, movedMachineId } from "$lib/movedAway.svelte";
+import { apart, relay } from "$lib/relay.svelte";
 
 function storageKey() {
   try { return "chord.machine." + getCurrentWindow().label; }
@@ -42,9 +43,39 @@ export function finishOpening(item: Listed, machines: MachineList[]) {
 }
 
 let chosen = $state(restored());
-const selected = $derived(machineLists.ready ? machineLists.machines.find(m => m.device === chosen) : undefined);
+// A live attachment can precede the watch snapshot for its machine.
+// Keep that snapshot intact so subsequent deltas apply to the right rows.
+const withAttachments = $derived.by(() => {
+  if (!chordAccount.overview.movedAway?.length) return null;
+  const list: MachineList[] = [...machineLists.machines];
+  let added = false;
+  for (const session of sessions.all) {
+    const held = session.fromMachineList;
+    if (!held || !isLive(session)) continue;
+    const move = movedAwayOf(session.token);
+    if (!move || move.deleted || move.stage !== "done") continue;
+    const id = movedMachineId(move);
+    if (hostOf(session.project) !== CHORD + id) continue;
+    const peer = relay.machines.find(m => m.machine === id);
+    const index = list.findIndex(m => m.machine === id || m.device === peer?.device);
+    let machine = list[index];
+    if (machine?.machine !== id) {
+      if (!peer) continue;
+      machine = { ...peer, state: peer.state === "looking" ? "connecting" : peer.state, projects: [], rows: [] };
+    }
+    if (machine.rows.some(row => row.token === session.token)) continue;
+    const row = { ...held, project: pathOn(session.project), unread: session.unread, lastLine: session.note ?? held.lastLine };
+    added = true;
+    list[index < 0 ? list.length : index] = { ...machine, rows: [...machine.rows, row] };
+  }
+  return added ? list : null;
+});
+const machines = $derived(withAttachments ?? machineLists.machines);
+const ready = $derived(machineLists.ready || withAttachments !== null);
+const selected = $derived(ready ? machines.find(m => m.device === chosen) : undefined);
 export const machineView = {
-  get pick() { return selected?.device ?? (chosen === ALL && machineLists.ready && machineLists.machines.length ? ALL : HERE); },
+  get machines() { return machines; },
+  get pick() { return selected?.device ?? (chosen === ALL && ready && machines.length ? ALL : HERE); },
   get pending() { return pending; },
   get selected() { return selected; },
   get removed() { return machineLists.ready && chosen !== this.pick; },
@@ -60,8 +91,8 @@ export function pickMachine(device: string) {
 export function revealMachine(path: string) {
   if (machineView.pick === ALL) return;
   const host = hostOf(path);
-  pickMachine(machineLists.machines.find(machine => hostFor(machine) === host)?.device ??
-    (host && machineLists.machines.length ? ALL : HERE));
+  pickMachine(machines.find(machine => hostFor(machine) === host)?.device ??
+    (host && machines.length ? ALL : HERE));
 }
 
 export const machineLabel = (machine: MachineList) => machine.name ? apart(machine.name) : machine.platform || "Another computer";
@@ -86,7 +117,7 @@ export async function connect(machine: MachineList) {
   }
 }
 
-export async function setRead(item: Listed, read: boolean) {
+export async function setRead(item: Pick<Listed, "machine" | "row" | "path">, read: boolean) {
   if (!await connect(item.machine)) return;
   try {
     if (read) await core().sessionsHeldRead(item.path, item.row.token, item.row.lastTurn);

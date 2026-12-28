@@ -296,6 +296,9 @@ describe("keeping the record", () => {
       ended({ id: "pty-one", code: 0, clean: true });
       flushSync();
       expect(record().open).toMatchObject([{ id: "one", token }]);
+      row.removedHere = 1;
+      flushSync();
+      expect(record().open).toMatchObject([{ id: "one", token, removedHere: 1 }]);
     } finally {
       chordAccount.overview.movedAway = [];
     }

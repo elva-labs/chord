@@ -74,6 +74,7 @@
     sessions,
     since,
     disown,
+    removedHere,
     type HistoryEntry,
     type Session,
   } from "$lib/sessions.svelte";
@@ -96,7 +97,7 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor,
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, ownFor,
     parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
@@ -117,6 +118,7 @@
   import { isInstalled } from "$lib/hook.svelte";
   import { thisKind } from "$lib/hosting.svelte";
   import { clones, cancelClone, diagnostic, dismissClone, type CloneRow } from "$lib/cloneJobs.svelte";
+  import { besideProject } from "$lib/remotePath";
   import { hostOf, openNewProject, openMachine, openRemote, remote, switchChoice, type Choice, pathOn, retryClone } from "$lib/remote.svelte";
   import { apart } from "$lib/relay.svelte";
   import {
@@ -213,7 +215,7 @@
     if (!owner(path) || await ensureProject(path)) openNew(path);
   }
 
-  const machines = $derived(machineLists.machines);
+  const machines = $derived(machineView.machines);
   const picked = $derived(machineView.pick);
   const machine = $derived(machineView.selected);
   $effect(() => {
@@ -398,7 +400,15 @@
   }
   const listedKeys = $derived(new Set([...view.listed.values()].filter(item => !useWindowRow(item)).map(item => heldSession(item)?.key)));
   const pathsOf = (path: string) => view.byPath.get(path)?.paths ?? [path];
-  const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s => !listedKeys.has(s.key) && !startingThere[s.token]);
+  const destinations = $derived(new Set([...view.listed.values()].filter(item => {
+    const move = movedAwayOf(item.row.token);
+    return move && !move.deleted && move.stage === "done" && hostOf(item.path) === movedHost(move);
+  }).map(item => item.row.token)));
+  const visibleHere = (session: Session) => !removedHere(session) &&
+    !(picked === ALL && !hostOf(session.project) && destinations.has(session.token));
+  const childrenOf = (parent: Session) => allChildren(parent).filter(visibleHere);
+  const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s =>
+    !listedKeys.has(s.key) && !startingThere[s.token] && visibleHere(s));
   const machineRows = (path: string) => view.byPath.get(path)?.rows.filter(item => !useWindowRow(item)) ?? [];
   const localTokens = $derived(new Set(sessions.all.filter(s => !hostOf(s.project) && !movedAwayOf(s.token)).map(s => s.token)));
   const listedTokens = $derived(new Set([...view.listed.values()].map(item => item.row.token)));
@@ -783,6 +793,14 @@
     id.startsWith("machine:") ? (view.listed.has(id) ? heldSession(view.listed.get(id)!) ?? null : null) :
     id.startsWith("away:") ? liveOf(id.slice("away:".length)) : byKey(id.slice("session:".length));
 
+  const removeLabel = () => `Remove from this ${thisKind()}’s list`;
+
+  function readItem(item: Pick<Listed, "machine" | "row" | "path">): MenuItem {
+    const read = item.row.unread;
+    return { id: read ? "session-menu-read" : "session-menu-unread", label: read ? "Mark as read" : "Mark as unread",
+      disabled: item.machine.state !== "online", run: () => setRead(item, read) };
+  }
+
   let sessionItems = $derived.by((): MenuItem[] => {
     if (sessionMenu === null) return [];
     const { id } = sessionMenu;
@@ -796,14 +814,21 @@
         : rows.find((row) => row.id === id)?.moveHere;
     const move: MenuItem[] = run ? [{ id: "session-menu-move-here", label: "Move here", disabled: false, run }] : [];
     const session = menuSession(id);
+    if (session && !hostOf(session.project) && went) {
+      const home = machines.find(m => m.machine === went.machineId);
+      const row = home?.rows.find(r => r.token === went.token);
+      return [
+        { id: "session-menu-open-there", label: canMoveHere(went) ? "Open on " + apart(went.machine ?? "another machine") : "Open copy",
+          disabled: moving(session.token), run: () => choose(session.key) },
+        ...(home && row ? [readItem({ machine: home, row, path: besideProject(hostFor(home), row.project) })] : []),
+        { id: "session-menu-move-here", label: "Move here", disabled: !run, run: () => run?.() },
+        { id: "session-menu-remove-here", label: removeLabel(), disabled: moving(session.token),
+          run: () => void closeSessionAsking(session) },
+      ];
+    }
     const listed = view.listed.get(id);
     if (listed && (!session || !isLive(session))) {
-      const read = listed.row.unread;
-      return [
-        { id: read ? "session-menu-read" : "session-menu-unread", label: read ? "Mark as read" : "Mark as unread",
-          disabled: listed.machine.state !== "online", run: () => setRead(listed, read) },
-        ...move,
-      ];
+      return [readItem(listed), ...move];
     }
     if (session === null) return move;
     const other = otherWayFor(session);
@@ -894,10 +919,7 @@
                 label: target.name,
                 detail: target.why ?? target.hint,
                 disabled: target.why !== null,
-                run: () => {
-                  choose(session.key);
-                  void sendTo(session.token, target.device);
-                },
+                run: () => void sendTo(session.token, target.device),
               })),
               run: () => {},
             },
@@ -995,7 +1017,7 @@
       askTargets(session);
       targetOrder = targetsFor(session.token).map((target) => target.device);
     }
-    if (session !== null)
+    if (session !== null && !wentThere(session))
       void hasNotes(session).then((kept) => {
         if (kept && sessionMenu?.id === id) sessionMenuNotes = session.key;
       });
@@ -1283,8 +1305,6 @@
     for (const item of machineRows(path)) {
       if (startingThere[item.row.token]) continue;
       if (localTokens.has(item.row.token) && continuing.arrived[item.row.token]) continue;
-      if (picked === ALL && movedAwayOf(item.row.token) &&
-          sessions.all.some(s => s.token === item.row.token && hostOf(s.project) === null)) continue;
       own.push({ kind: "listed", id: item.id, item, at: activeAt(item.row) });
     }
     if (machineRows(path).length) own.sort((a,b) => b.at - a.at);
@@ -1933,6 +1953,14 @@
       said to, its shells close with it, whatever runs in them. */
   async function closeSessionAsking(session: Session, how: "row" | "here" | "stop" = "row") {
     const { key, project } = session;
+    const move = hostOf(project) ? null : movedAwayOf(session.token);
+    if (move?.stage === "done") {
+      if (!moving(session.token)) {
+        session.removedHere = move.at;
+        if (sessions.active === key) sessions.active = null;
+      }
+      return;
+    }
     const read = readBusy(`session:${key}`, { session: key });
     if (read === null) return;
     const busy = await read;
@@ -3156,8 +3184,8 @@
               class="icon"
               tabindex="-1"
               onclick={() => void closeSessionAsking(kid)}
-              aria-label="Close {shownName(kid)}"
-              title="Stop"
+              aria-label={destination ? removeLabel() : `Close ${shownName(kid)}`}
+              title={destination ? removeLabel() : "Stop"}
               data-testid="close-session">×</button
             >
           </span>

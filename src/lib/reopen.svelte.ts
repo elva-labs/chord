@@ -140,6 +140,7 @@ interface Open {
       the one kept for the session, or for a session from before there
       were tokens its id. */
   token?: string;
+  removedHere?: number;
   detached?: boolean;
   /** Whether the session had been spoken to, so a session taken up again
       says it has earlier messages only when it has. A record from before
@@ -314,7 +315,7 @@ function record(session: Session): Open {
     ...(session.profile !== null ? { profile: session.profile } : {}),
     ...(session.accountNamed ? { named: true } : {}),
     kind: session.kind,
-    ...(heldHere(session) ? { token: session.token } : {}),
+    ...(heldHere(session) ? { token: session.token, removedHere: session.removedHere } : {}),
     ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
     ...(session.following ? { following: true, token: session.token } : {}),
     ...(session.ownWay ? { own: true } : {}),
@@ -839,6 +840,7 @@ export function reopen(
       running,
       entry.own === true,
     );
+    if (held && entry.removedHere === held.at) row.removedHere = held.at;
     if (entry.arrivedWhole === true) row.arrivedWhole = true;
     if (typeof entry.switchFromNotes === "boolean") row.switchFromNotes = entry.switchFromNotes;
     const compose = held ? undefined : unsent.get(row.token);

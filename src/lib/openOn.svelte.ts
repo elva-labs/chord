@@ -175,7 +175,7 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     path, held.conversation, held.harness, held.cwd, held.model, held.harnessAccount,
     terminal ? "terminal" : "integrated", null, true, held.token,
   );
-  row.fromMachineList = true;
+  row.fromMachineList = { ...held, run };
   if (!existing) {
     row.title = held.title ?? row.title;
     row.profile = held.profile;

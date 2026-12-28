@@ -153,8 +153,11 @@ Move this session to… in the command palette and pick the machine. One that ca
 missing the session's account stays available so you can choose another
 account there. The line follows the move, and queued messages go along,
 as do words not sent yet. The row keeps its place and says when the move
-needs an answer or fails. Once the session moves, its row names the
-machine and opens the session live there, even after a restart. While the
+needs an answer or fails. When the session on screen moves, Chord opens
+it live and selects it on the other computer. All stays selected if you
+were looking at All. The tagged row under this computer opens the same
+session, even after a restart. Removing that row leaves the session
+running on the other computer. While the
 machine is out of reach, the last copy stays on screen. The line above
 the composer says why. The session turns live again with your draft when
 the machine returns. Undo brings it back until your first message there.

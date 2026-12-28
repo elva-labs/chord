@@ -5,7 +5,6 @@
   import { hangMenu } from "$lib/hangMenu";
   import { putAway } from "$lib/popover";
   import { thisKind } from "$lib/hosting.svelte";
-  import { machineLists } from "$lib/machineLists.svelte";
   import { ALL, HERE, needs, machineStatus } from "$lib/machineGroups";
   import { machineLabel, machineView, pickMachine } from "$lib/machineView.svelte";
 
@@ -16,7 +15,7 @@
   const items = $derived([
     { id: ALL, name: "All", count: 0, status: "" },
     { id: HERE, name: "This " + thisKind(), count: here, status: "" },
-    ...machineLists.machines.map(m => ({
+    ...machineView.machines.map(m => ({
       id: m.device, name: machineLabel(m), status: machineStatus(m, now),
       count: m.state === "online" ? m.rows.filter(needs).length : 0,
     })),
