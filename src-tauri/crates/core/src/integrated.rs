@@ -5288,7 +5288,7 @@ pub(crate) fn start_for_account(
                 .expect("sessions lock")
                 .remove(&live.id);
             let said = tail.lock().expect("stderr lock").trim().to_string();
-            finish(&live, name, status, said);
+            let wake_mailbox = finish(&live, name, status, said);
             let last = live.machine.lock().expect("machine lock").said.clone();
             sessions.ended(&live.id, last.unwrap_or_else(|| ENDED_AT_START.to_string()));
             let id = live.id.clone();
@@ -5296,6 +5296,9 @@ pub(crate) fn start_for_account(
             live.put(Out::Last(Box::new(move || {
                 remove();
                 on_end(&id);
+                if let Some(taken) = done.taken.as_ref().filter(|_| wake_mailbox) {
+                    taken.waits_outside();
+                }
                 *done.over.lock().expect("over lock") = true;
                 done.gone.notify_all();
             })));
@@ -5414,7 +5417,7 @@ fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
             Out::Stop(reason) => {
                 stopped = reason != Shutdown::Idle;
                 if let Some(host) = &outbox.notifications {
-                    host.stopped(id);
+                    host.stopped(id, reason == Shutdown::Idle);
                 }
             }
             Out::Event(event) | Out::Silent(event) => {
@@ -5788,19 +5791,19 @@ fn wait(
     status
 }
 
-/// Closes what the process left open and says it is gone.
-fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, said: String) {
+/// Closes what the process left open and returns whether the mailbox
+/// needs to resume delivery once the run's final event has gone out.
+fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, said: String) -> bool {
     let mut machine = live.machine.lock().expect("machine lock");
     let mut out = Vec::new();
     // Automatic shutdown keeps queued messages for the next run.
     let mut kept = Vec::new();
+    let leaving = machine.tracker.keeping.as_ref().and_then(|k| k.leaving);
     if let Some(taken) = live.taken.as_ref().filter(|_| {
-        machine.tracker.keeping.as_ref().is_some_and(|k| {
-            matches!(
-                k.leaving,
-                Some(Shutdown::Core | Shutdown::Move | Shutdown::Idle)
-            )
-        })
+        matches!(
+            leaving,
+            Some(Shutdown::Core | Shutdown::Move | Shutdown::Idle)
+        )
     }) {
         for message in &machine.tracker.pending {
             let words = taken.row(message).ok().flatten().and_then(|row| row.body);
@@ -5876,6 +5879,7 @@ fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, sai
         live.emit(&out);
     }
     machine.ended = true;
+    leaving == Some(Shutdown::Idle) && !kept.is_empty()
 }
 
 /// Sends the user's message under `message`, the id the window chose for

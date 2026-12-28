@@ -152,6 +152,8 @@ pub(crate) struct Host {
     taken: std::sync::OnceLock<std::sync::Weak<crate::taken::Taken>>,
     account: Mutex<Option<Arc<Account>>>,
     runs: Mutex<HashMap<String, source::Run>>,
+    /// Session tokens whose alerts survive idle expiry while the row is held.
+    idle_stops: Mutex<std::collections::HashSet<String>>,
 }
 fn clean(text: &str, limit: usize) -> String {
     let mut line = String::new();
@@ -208,6 +210,7 @@ impl Host {
             taken: Default::default(),
             account: Mutex::default(),
             runs: Mutex::default(),
+            idle_stops: Mutex::default(),
         });
         // A conduct question cannot survive the window that asked it.
         host.write(|tx| {

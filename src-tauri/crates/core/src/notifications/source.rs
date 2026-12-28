@@ -106,6 +106,7 @@ impl Host {
             title: title.unwrap_or_default().into(),
             starter,
         };
+        self.idle_stops.lock().unwrap().remove(token);
         runs.insert(
             id.into(),
             Run {
@@ -142,8 +143,11 @@ impl Host {
     }
 
     /// Release the run without completing a turn or resolving a kept question.
-    pub(crate) fn stopped(&self, id: &str) {
-        self.runs.lock().unwrap().remove(id);
+    pub(crate) fn stopped(&self, id: &str, idle: bool) {
+        let mut runs = self.runs.lock().unwrap();
+        if let Some(run) = runs.remove(id).filter(|_| idle) {
+            self.idle_stops.lock().unwrap().insert(run.session.token);
+        }
     }
 
     pub(crate) fn integrated(&self, id: &str, event: &Event) -> Result<()> {
@@ -396,9 +400,11 @@ impl Host {
             .map(|r| r.token.as_str())
             .chain(runs.values().map(|r| r.session.token.as_str()))
             .collect();
+        let mut idle = self.idle_stops.lock().unwrap();
+        idle.retain(|token| held.contains(token.as_str()));
         let live: std::collections::HashSet<_> = rows
             .iter()
-            .filter(|r| r.run.is_some() || r.waits.is_some())
+            .filter(|r| r.run.is_some() || r.waits.is_some() || idle.contains(&r.token))
             .map(|r| r.token.as_str())
             .chain(runs.values().map(|r| r.session.token.as_str()))
             .collect();
