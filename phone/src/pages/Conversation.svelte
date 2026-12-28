@@ -250,13 +250,14 @@
     const current = talk;
     const view = thread;
     if (!current || !view) return;
-    current.beforeHistoryInsert = async () => {
-      const spot = view.spot();
-      if (!spot) return;
-      await tick();
-      if (thread === view && talk === current) await view.goToSpot(spot);
+    current.canCutHistory = firstMessage => {
+      if (!view.spot()) return true;
+      const entries = current.conversation.entries;
+      const top = view.topRow();
+      const boundary = entries.findIndex(entry => entry.kind === "user" && entry.message === firstMessage);
+      return boundary >= 0 && entries.findIndex(entry => entry.key === top) >= boundary;
     };
-    return () => { current.beforeHistoryInsert = undefined; };
+    return () => { current.canCutHistory = undefined; };
   });
   let sought = false;
   // A tapped notice opens the conversation at its message, once.

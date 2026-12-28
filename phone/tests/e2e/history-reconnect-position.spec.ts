@@ -39,34 +39,48 @@ for (const partItems of [undefined, 16]) test(`the text read stays put through a
   expect(Math.abs(box!.y - before)).toBeLessThan(3);
 });
 
-for (const anchor of [1, 10]) test(`repair inserts B without moving question ${anchor}`, async ({ page }) => {
+for (const readingOlder of [false, true]) test(`a repaired gap waits for a safe cut, reading older = ${readingOlder}`, async ({ page }) => {
   const pageOf = (start: number, end: number, scope: string): ReadHistory => {
     const items = history().items.slice(4 * start, 4 * end).map(item => ({ ...item, scope }));
-    return { items, cut: false, part: { head: "c", before: start > 0, after: false, missing: false,
-      shortened: false, ids: items.map((_, n) => scope + n), start: scope + "0" } };
+    return { items, cut: false, part: { head: "d", before: false, after: false, missing: false,
+      shortened: false, ids: items.map((_, n) => scope + (4 * start + n)) } };
   };
-  const saved = pageOf(0, 3, "a");
-  const c = pageOf(5, 14, "c");
-  saved.items.push(...c.items);
-  saved.part!.ids.push(...c.part!.ids);
+  const saved = pageOf(0, 10, "a");
+  const d = pageOf(30, readingOlder ? 40 : 80, "d");
+  saved.items.push(...d.items);
+  saved.part!.ids.push(...d.part!.ids);
   await installFakePhone(page, { sessions: list(), conversations: { parts: { history: saved, snapshot: null } } });
   await page.goto("/");
   await page.locator('[data-testid="session-row"][data-token="parts"]').click();
-  const question = (n: number) => page.getByTestId("user-message").filter({ hasText: "Question " + n + ":" });
-  await expect(question(13)).toBeVisible();
-  await question(anchor).evaluate(el => {
-    el.closest('[data-testid="thread"]')!.dispatchEvent(new WheelEvent("wheel"));
-    el.scrollIntoView({ block: "center" });
-  });
-  await expect(question(anchor)).toBeInViewport();
-  const y = (await question(anchor).boundingBox())!.y;
-  const delta = pageOf(0, 0, "c");
-  delta.part!.chain = ["c", "b", "a"];
-  const last = pageOf(4, 5, "b");
-  last.part!.ids = last.items.map((_, n) => "b" + (n + 4));
-  await setConversation(page, "parts", { snapshot: null, history: delta, beforePages: { c0: last, b4: pageOf(3, 4, "b") } });
+  const thread = page.getByTestId("thread");
+  const earlier = page.getByTestId("show-earlier-messages");
+  const answer = (n: number) => page.getByText("Answer " + n + ":", { exact: false });
+  await expect(answer(readingOlder ? 39 : 79)).toBeInViewport();
+  const delta = pageOf(0, 0, "d");
+  delta.part!.chain = ["d", "c", "b", "a"];
+  if (readingOlder) {
+    await answer(4).evaluate(el => {
+      el.closest('[data-testid="thread"]')!.dispatchEvent(new WheelEvent("wheel"));
+      el.scrollIntoView({ block: "center" });
+    });
+    await expect(answer(4)).toBeInViewport();
+    const y = (await answer(4).boundingBox())!.y;
+    const appended = pageOf(40, 41, "d");
+    appended.part!.chain = delta.part!.chain;
+    await setConversation(page, "parts", { snapshot: null, history: appended });
+    await tellAgain(page);
+    await expect(answer(40)).toHaveCount(1);
+    await expect(earlier).toHaveCount(0);
+    expect(Math.abs((await answer(4).boundingBox())!.y - y)).toBeLessThan(3);
+    await page.getByTestId("jump-latest").click();
+    await expect(answer(40)).toBeInViewport();
+  }
+  const last = answer(readingOlder ? 40 : 79);
+  const y = (await last.boundingBox())!.y;
+  await setConversation(page, "parts", { snapshot: null, history: delta });
   await tellAgain(page);
-  await expect(question(3)).toHaveCount(1);
-  await expect.poll(async () => Math.abs((await question(anchor).boundingBox())!.y - y)).toBeLessThan(3);
-  await expect(page.getByTestId("user-message")).toHaveText(Array.from({ length: 14 }, (_, n) => new RegExp("Question " + n + ":")));
+  await expect(earlier).toHaveCount(1);
+  await expect.poll(async () => Math.abs((await last.boundingBox())!.y - y)).toBeLessThan(3);
+  await expect.poll(() => thread.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(3);
+  expect((await heard(page)).calls.filter(c => c.method === "integrated_history")).toHaveLength(readingOlder ? 3 : 2);
 });

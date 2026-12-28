@@ -96,16 +96,19 @@ impl crate::Core {
                 }
             }
             let mut changed = false;
-            'splits: for pair in chain.windows(2) {
+            // The requested path has priority over siblings at every split.
+            let splits = [true, false]
+                .into_iter()
+                .flat_map(|own| chain.windows(2).map(move |pair| (own, pair)));
+            'splits: for (own, pair) in splits {
                 let from = pair[0].as_str();
-                let Some(ids) = children.get_mut(from) else {
+                let Some(ids) = children.get(from) else {
                     continue;
                 };
                 if ids.len() < 2 {
                     continue;
                 }
-                ids.sort_by_key(|id| *id != &pair[1]);
-                for &id in ids.iter() {
+                for &id in ids.iter().filter(|&&id| (id == &pair[1]) == own) {
                     let link = &data.continuations[id];
                     if link.back.is_some()
                         || link.took != link.from
@@ -220,6 +223,37 @@ mod tests {
                 Some("b")
             );
         }
+    }
+
+    #[test]
+    fn older_siblings_cannot_exhaust_the_budget_before_the_requested_chain() {
+        let home = Scratch::new("repair-siblings");
+        let project = home.join("project");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_owned());
+        let folder = crate::claude_records::directory_for(&home.join(".claude"), &project);
+        fs::create_dir_all(&folder).unwrap();
+        let mut links = json!({
+            "b":{"from":"a","took":"a"},
+            "c":{"from":"b","took":"b"},
+            "d":{"from":"b","took":"b"}
+        });
+        for i in 0..8 {
+            links[format!("sibling-{i}")] = json!({"from":"a","took":"a"});
+        }
+        fs::write(
+            folder.join("d.jsonl"),
+            json!({"type":"user","message":{"content":briefing("c")}}).to_string(),
+        )
+        .unwrap();
+        core.session_store_hand_over(
+            serde_json::from_value(json!({"continuations":links})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            core.history_lineage("claude-code", &project, None, "d", None)
+                .unwrap(),
+            ["a", "b", "c", "d"]
+        );
     }
 
     #[test]

@@ -33,7 +33,7 @@ export type ReadHistory = {
   /** The list of steps made before what this holds, from a computer that
       tells it. */
   plan?: import("./core").CurrentPlan;
-  part?: { head?: string; chain?: string[]; partialBefore?: string; unavailable?: string[]; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
+  part?: { head?: string; chain?: string[]; crossed?: string[]; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
 
 /** Joins only answers from the same cursor chain. A missing cursor replaces it,
@@ -47,13 +47,18 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
     earlierPresentations: read.earlierPresentations,
   };
   if (direction === "before") {
+    // A before page comes from the nearest readable transcript. Its
+    // crossing proves that the intervening scopes had no messages.
+    const skipped = gap(kept.part.chain, read.items.at(-1)?.scope, kept.items[0]?.scope);
+    const crossed = new Set(kept.part.crossed);
+    if (skipped) crossed.add(skipped);
     const known = new Set(read.part.keys ?? read.part.ids);
     const keep = kept.part.ids.map((_, at) => at).filter((at) => !known.has(kept.part!.keys?.[at] ?? kept.part!.ids[at]));
     return {
       ...descriptions,
       models: kept.models ?? read.models,
       items: [...read.items, ...keep.map((at) => kept.items[at])], cut: read.cut, plan: read.items[0]?.scope === kept.part.head ? read.plan : kept.plan,
-      part: { ...kept.part,
+      part: { ...kept.part, crossed: [...crossed],
         keys: [...(read.part.keys ?? read.part.ids), ...keep.map((at) => kept.part!.keys?.[at] ?? kept.part!.ids[at])],
         edges: read.part.edges && kept.part.edges ? [...read.part.edges, ...keep.map((at) => kept.part!.edges![at])] : undefined,
         shortened: kept.part.shortened || read.part.shortened, before: read.part.before,
@@ -80,54 +85,31 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
   // An empty delta can still tell us that this item has a predecessor.
   const linked = read.part.start !== undefined && read.part.start === ids[0];
   if (linked) items[0] = { ...items[0], wentOn: true, startCut: read.part.startCut };
-  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut || linked, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, partialBefore: kept.part.partialBefore, unavailable: kept.part.unavailable, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
+  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut || linked, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, crossed: kept.part.crossed, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
     shortened: kept.part.shortened || read.part.shortened, before: kept.part.before || linked } };
 }
 
-/** Only a boundary still present in the saved items needs backfilling.
-    When the cache trims its older side, ordinary earlier paging takes over. */
-export function historyGap(history: ReadHistory) {
-  const part = history.part;
-  if (!part?.chain) return;
-  const order = new Map(part.chain.map((scope, index) => [scope, index]));
-  for (let at = history.items.length - 1; at > 0; at--) {
-    const older = history.items[at - 1].scope;
-    const newer = history.items[at].scope;
-    if (!older || !newer || older === newer) continue;
-    const end = order.get(older);
-    const start = order.get(newer);
-    const cursor = part.ids[at];
-    const partial = cursor === part.partialBefore;
-    if (start === undefined || end === undefined || end <= start + (partial ? 0 : 1)) continue;
-    const key = part.chain.slice(start, end + 1).join("/");
-    if (!part.unavailable?.includes(key)) return { at, cursor, start, end, partial, key };
-  }
+function gap(chain: string[] | undefined, older?: string, newer?: string) {
+  if (!chain || !older || !newer || older === newer) return;
+  const start = chain.indexOf(newer);
+  const end = chain.indexOf(older);
+  if (start >= 0 && end > start + 1) return chain.slice(start, end + 1).join("/");
 }
 
-export function insertHistoryPage(history: ReadHistory, gap: NonNullable<ReturnType<typeof historyGap>>, page: ReadHistory) {
-  const part = history.part!;
-  const read = page.part;
-  if (!read || read.missing || read.unlinked) throw new Error("History boundary unavailable.");
-  const chain = part.chain!;
-  const scope = page.items[0]?.scope;
-  const index = scope ? chain.indexOf(scope) : -1;
-  const unavailable = new Set(part.unavailable);
-  // A before read skips deleted transcripts. Remember the exact skipped
-  // sequence so a different chain can be checked independently.
-  if (!page.items.length || index >= gap.end) {
-    unavailable.add(gap.key);
-    part.unavailable = [...unavailable];
-    return history;
+/** Keep the newest continuous suffix. Its first cursor lets ordinary
+    earlier paging recover everything before it, including split turns. */
+export function cutAtGap(history: ReadHistory, canCut?: (firstMessage?: string) => boolean): ReadHistory {
+  const part = history.part;
+  if (!part?.chain) return history;
+  for (let at = history.items.length - 1; at > 0; at--) {
+    const skipped = gap(part.chain, history.items[at - 1].scope, history.items[at].scope);
+    if (!skipped || part.crossed?.includes(skipped)) continue;
+    const items = history.items.slice(at);
+    const first = items.find(item => item.event.type === "message");
+    const event = first && forThread(first, part.head).event;
+    if (canCut && !canCut(event?.type === "message" ? event.message : undefined)) return history;
+    return { ...history, items, cut: true, part: { ...part, before: true,
+      ids: part.ids.slice(at), keys: part.keys?.slice(at), edges: part.edges?.slice(at) } };
   }
-  if (index < gap.start || (index === gap.start && !gap.partial) || !read.ids[0] || part.ids.includes(read.ids[0]))
-    throw new Error("History did not advance.");
-  if (index > gap.start + 1) unavailable.add(chain.slice(gap.start, index + 1).join("/"));
-  const anchor = part.keys?.[gap.at] ?? gap.cursor;
-  const joined = joinHistory(history, { ...history, items: page.items, part: {
-    ...part, ids: read.ids, keys: read.keys, edges: read.edges,
-    anchors: page.items.map(() => anchor), shortened: read.shortened,
-  } }, "after");
-  joined.part!.partialBefore = read.before && read.start !== read.ids[0] ? read.ids[0] : undefined;
-  joined.part!.unavailable = [...unavailable];
-  return joined;
+  return history;
 }

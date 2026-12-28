@@ -1,5 +1,5 @@
 import { cards, Files, type Presentation } from "./presentations";
-import { historyGap, insertHistoryPage, forThread, joinHistory, type ReadHistory } from "./historyParts";
+import { cutAtGap, forThread, joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -88,7 +88,7 @@ export class Talk {
   readonly machine: string;
   readonly token: string;
   conversation = $state(new Conversation());
-  beforeHistoryInsert?: () => Promise<void>;
+  canCutHistory?: (firstMessage?: string) => boolean;
   /** A snapshot from the machine has settled the initial request list. */
   requestsLoaded = $state(false);
   cacheRead = $state(false);
@@ -566,7 +566,6 @@ export class Talk {
   /** Lets the session go. What was written to it stays in its outbox. */
   close() {
     if (this.#closed) return this.#closing;
-    clearTimeout(this.#gapRetry);
     this.#saveNow();
     this.#closed = true;
     if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
@@ -769,7 +768,6 @@ export class Talk {
         while (this.#again && !this.#closed && this.#active) {
           this.#again = false;
           await this.#readOnce();
-          void this.#fillGap();
         }
       } catch (error) {
         const open = this.phase === "open";
@@ -787,54 +785,6 @@ export class Talk {
       if (this.#again && !this.#closed) await this.#readAgain();
     })();
     return this.#reading;
-  }
-
-  #gapRetry?: ReturnType<typeof setTimeout>;
-  #filling = false;
-  #failures = 0;
-
-  async #fillGap() {
-    if (this.#filling || this.#closed || !this.#active) return;
-    clearTimeout(this.#gapRetry);
-    this.#filling = true;
-    try {
-      while (this.#history && !this.#closed && this.#active) {
-        const kept = this.#history;
-        const gap = historyGap(kept);
-        if (!gap) return;
-        const page = await this.#call<ReadHistory | null>("integrated_history", { part: { before: gap.cursor } });
-        if (this.#closed || !this.#active) return;
-        if (kept !== this.#history) continue;
-        if (this.#reading || this.readingEarlier || !page) throw new Error("History busy");
-        const joined = insertHistoryPage(kept, gap, page);
-        if (joined !== kept) {
-          const boundary = forThread(kept.items[gap.at], kept.part?.head).event;
-          const entries = this.conversation.entries;
-          let at = entries.findIndex(entry => entry.kind === "user" && boundary.type === "message" && entry.message === boundary.message);
-          if (at < 0) {
-            // A page can begin inside a reply. Its loose parts belong to
-            // the newer side until the start of that turn arrives.
-            const older = new Conversation();
-            older.lay(this.#thread(kept, kept.items.slice(0, gap.at)), null);
-            at = older.entries.length;
-          }
-          const restored = this.beforeHistoryInsert?.();
-          // Lay the page against the newer turns, preserving live state.
-          const prefix = entries.slice(0, at);
-          this.conversation.entries = entries.slice(at);
-          this.conversation.lay(this.#thread(joined, page.items), null);
-          this.conversation.entries = [...prefix, ...this.conversation.entries];
-          this.#history = joined;
-          this.#earlierState();
-          await restored;
-        }
-        this.#failures = 0;
-        this.#keepHistory();
-      }
-    } catch {
-      if (!this.#closed && this.#active && this.#failures++ < 3)
-        this.#gapRetry = setTimeout(() => void this.#fillGap(), 1000 * 2 ** (this.#failures - 1));
-    } finally { this.#filling = false; }
   }
 
   async #readOnce() {
@@ -907,6 +857,7 @@ export class Talk {
       if (this.#closed || this.#again) return;
     }
     if (earlier.why !== null && earlier.why !== NO_CONVERSATION) throw { message: earlier.why };
+    if (earlier.read) earlier.read = cutAtGap(earlier.read, this.canCutHistory);
     const reset = earlier.read?.part?.missing === true;
     const incomplete = earlier.read === null || (!reset && earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
     // An empty read cannot erase messages already shown.

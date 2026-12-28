@@ -2649,8 +2649,8 @@ uses the window record. When a daemon gains support, missing entries are
 handed over. Stored removals are kept and cannot be undone by this import.
 
 When several conversations name the same predecessor, a history read
-checks up to eight links at splits along its chain. It checks older splits
-first because correcting one can expose the next. The run’s saved briefing can
+checks up to eight links at splits along its chain. It checks the row’s own
+links before siblings, starting with the oldest split. The run’s saved briefing can
 correct a link. Where that record is absent, Chord checks the start of
 the first message in the first MiB of the Claude Code transcript or Codex
 rollout. Only a complete Chord briefing naming a conversation already on
