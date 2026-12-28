@@ -4422,6 +4422,11 @@ export async function installFakeCore(
         notificationPresent: async (_project: string) => true,
         sessionsHeld: async (host: string) => {
           remoteCalls().push(`sessions_held ${host}`);
+          const stale = window as unknown as { __staleHeld?: boolean };
+          if (stale.__staleHeld) {
+            stale.__staleHeld = false;
+            return { rows: [] };
+          }
           const rows = heldRows();
           if (!rows) throw new Error("no such method: sessions_held");
           return { rows: structuredClone(rows.filter((one) => hostFromProject(one.project) === host)) };
@@ -4648,10 +4653,12 @@ export async function installFakeCore(
             const w = window as unknown as { __heldRows?: SessionHereRow[] };
             w.__heldRows = [...(w.__heldRows ?? []), to.held];
             const row = to.row as { machineId: string; machine: string };
+            // The account names the destination by device, distinct from its relay host.
+            const device = relayRead().machines.find(m => m.machine === row.machineId)?.device ?? row.machineId;
             heldAccount.set({
               ...heldAccount.overview,
               moving,
-              movedAway: [{ token: request.token, machineId: row.machineId, machine: row.machine, at: Date.now(), stage: "done", kept: null, why: null }],
+              movedAway: [{ token: request.token, machineId: device, machine: row.machine, at: Date.now(), stage: "done", kept: null, why: null }],
             });
             return { state: "moved" };
           }

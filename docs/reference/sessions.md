@@ -4097,7 +4097,8 @@ asked the other machine to resume a session, that session still starts
 there even if you cancel here.
 
 When the machine cannot be opened, Chord says why. Select the session
-again once the machine is back.
+again once the machine is back. A [row kept after a
+move](#after-a-session-goes-on-on-another-machine) reconnects by itself.
 
 Chord finds the session by its token among [the sessions the
 machine holds](../remote.md#the-sessions-a-machine-holds) and opens the
@@ -4143,9 +4144,18 @@ a restart:
   `chord/kept/<branch>-<machine>-<time>`. No file changes and no branch
   moves. The branch is never pushed and Chord never removes it.
 
-The row stays on the source. Open it to see the session on its machine.
-The source takes no messages for it. Choose **Move here** on the strip to
-bring it back.
+The source keeps the row across restarts. A sub-session keeps its tag
+under its starter. Chord asks the destination for the session even when
+its last list has no such row. While the destination is still adding the
+row, Chord asks again. The same [rules for opening a terminal](#opening-a-session-on-its-machine)
+apply after a move.
+
+While the destination is asleep, offline or closed to other machines,
+the row shows the last conversation available here. The line above the
+disabled composer says why. Leave the row open and it turns live again
+when the machine returns. An unsent draft stays in the live composer.
+The source never resumes the session or sends its queue. Choose **Move
+here** from the machine tag or the row menu once the machine is reachable.
 
 Archiving the session or pruning it from the list on its new machine
 releases its home in the account. **Start it here anyway** asks for

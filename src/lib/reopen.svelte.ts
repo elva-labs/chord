@@ -13,6 +13,7 @@ import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
+import { heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { cameBackOver, carryOver, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
 import { linkFor, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
@@ -313,6 +314,7 @@ function record(session: Session): Open {
     ...(session.profile !== null ? { profile: session.profile } : {}),
     ...(session.accountNamed ? { named: true } : {}),
     kind: session.kind,
+    ...(heldHere(session) ? { token: session.token } : {}),
     ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
     ...(session.following ? { following: true, token: session.token } : {}),
     ...(session.ownWay ? { own: true } : {}),
@@ -389,6 +391,7 @@ export function recoverySnapshot(): string {
 }
 
 function onRecord(session: Session): boolean {
+  if (heldHere(session) && (session.id !== null || session.kind === "terminal")) return true;
   // What waits to be said outlives the run it waited for.
   if (waitingFor(session.key).length > 0 && (session.id !== null || session.kind === "terminal")) return true;
   return (
@@ -817,7 +820,8 @@ export function reopen(
     // A run the core may still be running is taken up under the token it
     // was started with; anything else starts afresh, under a token the
     // row is given now.
-    const running = recovery || (entry.following && entry.token)
+    const held = entry.token && hostOf(entry.project) === null && movedAwayOf(entry.token);
+    const running = recovery || held || (entry.following && entry.token)
       ? entry.token ?? null
       : entry.kind === "integrated" && entry.handle && entry.id !== null
         ? (entry.token ?? sessions.tokens[entry.id]?.token ?? entry.id)
@@ -837,7 +841,7 @@ export function reopen(
     );
     if (entry.arrivedWhole === true) row.arrivedWhole = true;
     if (typeof entry.switchFromNotes === "boolean") row.switchFromNotes = entry.switchFromNotes;
-    const compose = unsent.get(row.token);
+    const compose = held ? undefined : unsent.get(row.token);
     if (compose) {
       Object.assign(linkFor(row.key), compose);
       unsent.delete(row.token);
@@ -867,6 +871,7 @@ export function reopen(
     // A fork nothing was said in comes back as the fork it was.
     if (isFork(entry.fork) && entry.kind === "integrated" && entry.id !== null)
       keepFork(hostOf(entry.project), entry.id, entry.fork);
+    if (held && held.stage !== "turn") return;
     if (isWords(entry.waiting)) holdWaiting(row.key, entry.waiting);
     // A window reloaded while the core still runs the session takes it up
     // where it is; after a restart there is nothing to take up, and the

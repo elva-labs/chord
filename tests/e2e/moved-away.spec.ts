@@ -93,11 +93,11 @@ test("its row stays with the machine it went on on, and it reads as it was witho
   await row.click();
   const view = page.getByTestId("moved-away");
   await expect(view).toBeVisible();
-  await expect(view.getByTestId("moved-title")).toContainText("Continued on Studio MacBook · ");
-  await expect(view.getByTestId("moved-composer")).toHaveText("This session continues on Studio MacBook");
+  await expect(view.getByTestId("move-text")).toContainText("Studio MacBook cannot be opened from here");
+  await expect(view.getByTestId("moved-composer")).toHaveAttribute("aria-disabled", "true");
   await expect(view.getByTestId("moved-take")).toHaveCount(0);
-  await view.getByTestId("moved-info").hover();
-  await expect(page.getByTestId("moved-info-tip")).toContainText(`Local work is kept on ${KEPT}.`);
+  await view.getByTestId("move-info").hover();
+  await expect(page.getByTestId("move-info-tip")).toContainText(`Local work is kept on ${KEPT}.`);
   // Nothing starts behind it here: the one run is the other session's.
   expect(await spawns()).toBe(1);
 });
@@ -125,14 +125,14 @@ test("a session still up here takes no keys once it went on elsewhere", async ({
     movedAway: [moved(token)],
   });
   await expect(page.getByTestId("moved-away")).toBeVisible();
-  await expect(page.getByTestId("moved-machine")).toHaveText("on Studio MacBook");
+  await expect(page.getByTestId("moved-machine")).toHaveText("Studio MacBook");
   // What the first key sent may still be on its way, so what is checked is
   // that none of the later keys arrive, not that nothing more is written.
   const before = await written();
   // The pane keeps the focus it had: keys typed into it reach nothing.
   await page.keyboard.type("hello");
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(300);
+  await expect(page.getByTestId("moved-composer")).toBeVisible();
   const after = (await writes()).slice(before).map(([, data]) => data).join("");
   expect(after).not.toMatch(/[helo\r]/);
 });
@@ -142,7 +142,7 @@ test("Move here waits for the machine to be awake", async ({ page }) => {
   await sessionRowOf(page, 1).click();
   await expect(page.getByTestId("moved-away")).toBeVisible();
   await expect(page.getByTestId("moved-bring-back")).toBeDisabled();
-  await expect(page.getByTestId("moved-bring-back")).toHaveAttribute("title", /once Studio MacBook is back/);
+  await expect(page.getByTestId("move-text")).toContainText("This copy turns live");
 });
 
 test("one deleted on its machine starts here only once the user confirms it", async ({ page }) => {

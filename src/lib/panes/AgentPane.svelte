@@ -67,7 +67,7 @@
     unspoken,
   } from "$lib/integrated.svelte";
   import { conductor, dismissRefusal, runStanding, workflowTag } from "$lib/conductor.svelte";
-  import { pick, projectLabel, workspace } from "$lib/workspace.svelte";
+  import { goTo, pick, projectLabel, workspace } from "$lib/workspace.svelte";
   import { startsIn } from "$lib/orchestratorFolder.svelte";
   import { openChat, openNew } from "$lib/palette.svelte";
   import { openSetup } from "$lib/settings.svelte";
@@ -82,10 +82,9 @@
   import { hostFor } from "$lib/machineGroups";
   import { machineLabel } from "$lib/machineView.svelte";
   import { thisKind } from "$lib/hosting.svelte";
-  import { continuing, thereOf } from "$lib/continuing.svelte";
+  import { continuing, rowHere, thereOf } from "$lib/continuing.svelte";
   import MoveTag from "$lib/components/MoveTag.svelte";
-  import MachineTag from "$lib/components/MachineTag.svelte";
-  import { apart } from "$lib/relay.svelte";
+  import { apart, lookAgain } from "$lib/relay.svelte";
   import { actionFor, machineAway, OPEN_WAIT, openingFailed, openOn, openOnMachine } from "$lib/openOn.svelte";
   import { openOnOf } from "$lib/openable";
   import { opensThere, sendingAway } from "$lib/sending.svelte";
@@ -103,15 +102,14 @@
   import Plain from "$lib/components/conversation/Plain.svelte";
   import { closeSubagentThread, openThreadOf, subagentThread } from "$lib/subagentThread.svelte";
   import { asked } from "$lib/subagents";
-  import { heldAway, movedAwayOf, movedMachine, movedAway, movingHere, takeBack } from "$lib/movedAway.svelte";
+  import { heldAway, movedAwayOf, movedHost, movedMachine, movedAway, movingHere, takeBack } from "$lib/movedAway.svelte";
 
   let current = $derived(activeSession());
   /** Another machine's session picked in the sessions pane, shown in the
       conversation's place until a session or project of this machine is. */
   let away = $derived(openElsewhere());
-  /** The session in front went on on another machine: once a turn of it
-      that ran here is over, it reads as it was and does not start here. */
-  let moved = $derived(current === null || hostOf(current.project) !== null ? null : movedAwayOf(current.token));
+  const moved = $derived(current && movedAwayOf(current.token));
+  const source = $derived(moved ? rowHere(moved.token) : undefined);
   /** The session in front is another machine's, open live on it, as the
       account lists it. */
   let picking = $derived(current && machineLists.machines.length && canPick(current) ? current : null);
@@ -120,10 +118,23 @@
     if (current === null || hostOf(current.project) === null) return null;
     return thereOf(current.token);
   });
-  /** Whether the row `session` takes nothing here while another machine has
-      it. One being sent stays on screen with its line until it is there. */
+  const lostHome = $derived(current && moved && source && current !== source &&
+    (hostOf(current.project) !== movedHost(moved) || !live || openOnOf(live)?.kind !== "open"));
+  // The attachment keeps its draft while the source shows a copy.
+  $effect(() => {
+    const row = source;
+    if (!current || !row || current === row || away || continuing.moves[current.token]) return;
+    if (lostHome || current.status === "dormant") untrack(() => goTo(row.key));
+  });
+  const selectedMove = $derived(current === source && moved && !moved.deleted ? moved.at : null);
+  $effect(() => {
+    if (selectedMove !== null) void lookAgain();
+  });
+  /** A source being sent stays on screen with its progress until it leaves. */
   const goneFrom = (session: Session) =>
-    hostOf(session.project) === null && heldAway(session.token) && !sendingAway(session.token);
+    hostOf(session.project) === null
+      ? heldAway(session.token) && !sendingAway(session.token)
+      : session === current && !!source && (!!lostHome || offFor(session.project) !== null);
   /** The read-only view stands in its place. */
   let covered = $derived(current !== null && goneFrom(current));
   /** The session whose opening on its machine the user gave up: it reads
@@ -182,10 +193,9 @@
     };
   });
 
-  // Moving to another pane leaves the selection behind. A completed
-  // opening takes focus through the active session's usual focus rule.
+  // A move follows the selected row even while another pane has focus.
   $effect(() => {
-    if (pending && !pending.over && layout.focus !== "agent") untrack(closeElsewhere);
+    if (pending && !pending.over && moved?.token !== elsewhere.open && layout.focus !== "agent") untrack(closeElsewhere);
   });
 
   function focusOpening(node: HTMLDivElement) {
@@ -198,7 +208,7 @@
     };
     const left = (event: FocusEvent) => {
       const next = event.relatedTarget;
-      if (next instanceof Node && !node.contains(next) && pending) closeElsewhere();
+      if (next instanceof Node && !node.contains(next) && pending && moved?.token !== elsewhere.open) closeElsewhere();
     };
     node.addEventListener("keydown", key);
     node.addEventListener("focusout", left);
@@ -359,7 +369,7 @@
     if (
       current?.status === "dormant" &&
       !sendingAway(current.token) &&
-      moved === null &&
+      !source &&
       !movingHere(current.token) &&
       linkOf(current.key)?.busy !== true &&
       !waitingForMachine(current.key)
@@ -372,7 +382,7 @@
   // or the window brought forward or shown again. The composer looks too
   // as the user sends after a rest.
   $effect(() => {
-    const key = current?.status === "running" && current.kind === "integrated" ? current.key : null;
+    const key = !covered && current?.status === "running" && current.kind === "integrated" ? current.key : null;
     if (key === null) return;
     void goOnIfCold(key);
     const back = () => {
@@ -391,6 +401,7 @@
   $effect(() => {
     for (const session of sessions.all) {
       if (session.kind !== "integrated" || session.status !== "starting") continue;
+      if (hostOf(session.project) === null && heldAway(session.token)) continue;
       const key = session.key;
       untrack(() => {
         if (handleOf(key) === null) void launchIntegrated(key);
@@ -467,7 +478,7 @@
 
 <!-- The machine a session of this machine went on on, dashed. -->
 {#snippet movedTag()}
-  {#if moved !== null}<MachineTag name="on {movedMachine(moved)}" moved testid="moved-machine" />{/if}
+  {#if moved !== null}<MoveTag name={movedMachine(moved)} token={moved.token} testid="moved-machine" />{/if}
 {/snippet}
 
 <!-- The way back from a subagent's conversation to its session, ahead of
@@ -565,7 +576,8 @@
           active={away === null && session.key === sessions.active && !leaving(session) && !goneFrom(session)}
           shown={agentVisible()}
           focused={layout.focus === "agent"}
-          start={(cols, rows, onOutput) => launch(session.key, cols, rows, onOutput)}
+          start={(cols, rows, onOutput) => hostOf(session.project) === null && heldAway(session.token)
+            ? Promise.resolve(false) : launch(session.key, cols, rows, onOutput)}
           onTitle={capsOf(session.agent).titleFromTerminal ? (raw) => titled(session.key, raw) : undefined}
           onAttention={() => belled(session.key)}
           onFileRef={(path, line) => referenced(session.key, path, line)}
@@ -583,7 +595,11 @@
 
     {#if away !== null}
       {#if elsewhere.at?.mode === "still" || elsewhere.at?.over}
-        {#key away.session.token}<AwayView session={away.session} />{/key}
+        {#if source && moved && moved.token === away.session.token}
+          {#key source.key}<MovedAwayView session={source} {moved} />{/key}
+        {:else}
+          {#key away.session.token}<AwayView session={away.session} />{/key}
+        {/if}
       {:else}
         <div class="opening" tabindex="-1" {@attach fromAction(focusOpening)} data-testid="elsewhere-opening">
           {#if showOpening}
@@ -601,8 +617,8 @@
       </div>
     {:else if current !== null && subThread !== null}
       {#key subThread.thread}<SubagentThreadView session={current} open={subThread} />{/key}
-    {:else if current !== null && moved !== null && covered}
-      {#key current.key}<MovedAwayView session={current} {moved} />{/key}
+    {:else if source && moved && covered}
+      {#key source.key}<MovedAwayView session={source} {moved} />{/key}
     {:else if current !== null && (current.kind === "terminal" || current.status === "dormant") && continuing.moves[current.token] !== undefined}
       <!-- A terminal or a sleeping session has no composer. -->
       <div class="over-line"><MoveLine token={current.token} /></div>

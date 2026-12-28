@@ -154,9 +154,11 @@ missing the session's account stays available so you can choose another
 account there. The line follows the move, and queued messages go along,
 as do words not sent yet. The row keeps its place and says when the move
 needs an answer or fails. Once the session moves, its row names the
-machine and opens the session live there. Undo brings
-it back until your first message there. See [moving a session to another
-machine](reference/sessions.md#moving-a-session-to-another-machine).
+machine and opens the session live there, even after a restart. While the
+machine is out of reach, the last copy stays on screen. The line above
+the composer says why. The session turns live again with your draft when
+the machine returns. Undo brings it back until your first message there.
+See [moving a session to another machine](reference/sessions.md#moving-a-session-to-another-machine).
 
 In either direction, notes travel with the session when both machines
 support it and have notes on. A conversation waiting for its briefing

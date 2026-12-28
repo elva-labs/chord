@@ -27,7 +27,8 @@ export function openOnFor(
   now: number,
 ): OpenOn | null {
   if (one.machineId === "") return null;
-  const machine = machines.find((listed) => listed.machine === one.machineId) ?? null;
+  // A move can name a device before the relay has learned its host id.
+  const machine = machines.find(listed => listed.machine === one.machineId || listed.device === one.machineId) ?? null;
   const named = one.machine ?? machine?.name ?? null;
   const name = named === null ? "another machine" : apart(named);
   const off = (line: string, tip: string | null = null) => ({ kind: "off" as const, name, line, tip });

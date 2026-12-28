@@ -1,7 +1,7 @@
 import { listMachines } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
-import { installFakeCore, startNew } from "./fake";
+import { dropped, installFakeCore, startNew, tellRemote } from "./fake";
 
 // Sending a session of this machine to another: from Move to in its row's
 // menu, which names each machine and why one cannot take it, through the one
@@ -250,6 +250,17 @@ test("it is sent with nothing asked, stays in its row, and opens live there unti
   await expect(page.getByTestId("elsewhere-machine").filter({ visible: true })).toHaveText("Juniper");
   await expect(composer(page)).toBeEditable();
   await shoot(page, "16-sent");
+  await page.evaluate(({ identity, host }) => {
+    const w = window as unknown as { __heldRows: object[]; __setMachineLists(list: object[]): void };
+    const project = "/Users/ada/harbor-map";
+    w.__setMachineLists([{
+      ...host, projects: [{ path: project, name: "harbor-map", identity, inactive: false }],
+      rows: [{ ...w.__heldRows[0], project, lastLine: "Results are sorted by distance" }],
+    }]);
+  }, { identity: IDENTITY, host: RELAY.machines[1] });
+  await expect(row(page).getByTestId("session-moved-note")).toHaveText("Results are sorted by distance");
+  await expect(page.getByTestId("elsewhere-row")).toHaveCount(0);
+  await shoot(page, "row");
 
   await page.getByTestId("moved-here-undo").click();
   await expect(row(page).getByTestId("session-moved")).toHaveCount(0);
@@ -717,4 +728,117 @@ test("a long reason wraps inside a disabled machine row", async ({ page }) => {
   await expect(reason).toBeInViewport({ ratio: 1 });
   expect(await reason.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   expect(await row.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+});
+
+async function juniper(page: Page, state: "online" | "asleep") {
+  await page.evaluate(({ state, relay }) => {
+    const host = relay.machines.find(m => m.machine === "m-juniper")!;
+    host.state = state;
+    host.choosable = state === "online";
+    (window as unknown as { __setRelay(read: unknown): void }).__setRelay(relay);
+  }, { state, relay: RELAY });
+}
+
+test("a stale first list after a move is read again without another click", async ({ page }) => {
+  await setup(page);
+  await listMachines(page, [listed("other", "Other session", "m-juniper", "Juniper")], IDENTITY, "harbor-map");
+  await set(page, { __staleHeld: true });
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await expect(composer(page)).toBeEditable();
+  await page.getByTestId("elsewhere-machine").click();
+  await expect(page.getByTestId("machine-move-here")).toBeEnabled();
+});
+
+test("typing survives the machine sleeping and waking after a move", async ({ page }) => {
+  await setup(page);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await composer(page).fill("Finish this later");
+  await shoot(page, "live");
+  await tellRemote(page, dropped(HOST));
+  await expect(page.getByTestId("moved-composer")).toBeVisible();
+  await expect(composer(page)).toHaveCount(0);
+  await tellRemote(page, { host: HOST, state: "connected", resumed: true, ended: [] });
+  await expect(composer(page)).toHaveValue("Finish this later");
+  await juniper(page, "asleep");
+  await expect(says(page)).toContainText("Juniper is asleep");
+  await expect(says(page)).toContainText("live");
+  await expect(composer(page)).toHaveCount(0);
+  await expect(page.getByTestId("moved-bring-back")).toBeDisabled();
+  await expect(row(page).getByTestId("session-moved-note")).toHaveText("Asleep");
+  const rect = await line(page).boundingBox();
+  const field = await page.getByTestId("moved-composer").boundingBox();
+  expect(rect!.y + rect!.height).toBeLessThanOrEqual(field!.y);
+  expect(field!.y - rect!.y - rect!.height).toBeLessThan(20);
+  await shoot(page, "unreachable");
+  await juniper(page, "online");
+  await expect(composer(page)).toHaveValue("Finish this later");
+  await composer(page).press("Enter");
+  await expect(page.getByTestId("moved-here-undo")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __integrated: FakeIntegrated }).__integrated.calls.filter(c => c.method === "send"),
+  )).toMatchObject([{ text: ASKED }, { text: "Finish this later", id: expect.stringMatching(/^chord:\/\/m-juniper#/) }]);
+});
+
+test("after a restart the sleeping home opens live when it wakes", async ({ page }) => {
+  const token = await setup(page);
+  const held = await page.evaluate(() => (window as unknown as { __goesTo: { held: object } }).__goesTo.held);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await page.addInitScript(({ token, held }) => {
+    const at = JSON.parse(localStorage.getItem("chord.sent")!)[token].at;
+    Object.assign(window, { __heldRows: [held] });
+    (window as unknown as { __setAccountOverview(o: unknown): void }).__setAccountOverview({
+      signedIn: true, login: "ada", keys: "held", sync: { state: "running" },
+      movedAway: [{ token, machineId: "d-juniper", machine: "Juniper", stage: "done", at, kept: null }],
+    });
+    const read = JSON.parse(localStorage.getItem("fake.relay")!);
+    Object.assign(read.machines[1], { state: "asleep", choosable: false });
+    localStorage.setItem("fake.relay", JSON.stringify(read));
+  }, { token, held });
+  await page.reload();
+  await row(page).click();
+  await expect(says(page)).toContainText("Juniper is asleep");
+  await juniper(page, "online");
+  await expect(composer(page)).toBeEditable();
+  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Juniper");
+  await expect(page.getByTestId("moved-here-undo")).toBeVisible();
+});
+
+test("the row under a starter follows the terminal on its new machine", async ({ page }) => {
+  await setup(page);
+  await page.evaluate(project => {
+    (window as unknown as { __conductRequest(call: unknown): void }).__conductRequest({
+      id: "start-child", tool: "start", arguments: { project, prompt: "Check tides", name: "Check tides" },
+      cwd: project, session: "integrated-session-1",
+    });
+  }, HARBOR);
+  const child = page.getByTestId("started-session").filter({ hasText: "Check tides" });
+  await expect(child).toBeVisible();
+  const run = HOST + "#pty-8";
+  await page.waitForFunction(() => {
+    const w = window as unknown as { __sessionsHere: { title: string }[][] };
+    return w.__sessionsHere.at(-1)?.some(row => row.title === "Check tides");
+  });
+  await page.evaluate(run => {
+    const w = window as unknown as {
+      __sessionsHere: { title: string; token: string }[][];
+      __goesTo: { held: object };
+      __heldRows: object[];
+      __setAccountOverview(input: object): void;
+    };
+    const { token } = w.__sessionsHere.at(-1)!.find(row => row.title === "Check tides")!;
+    localStorage.setItem("fake.remotePtys", JSON.stringify([run]));
+    w.__heldRows = [{ ...w.__goesTo.held, token, title: "Check tides", terminal: true, run }];
+    w.__setAccountOverview({
+      signedIn: true, login: "ada", keys: "held", sync: { state: "running" },
+      movedAway: [{ token, machineId: "d-juniper", machine: "Juniper", stage: "done", at: Date.now(), kept: null }],
+    });
+  }, run);
+  await expect(child.getByTestId("session-moved")).toHaveText("Juniper");
+  await child.click();
+  await expect(page.getByTestId("terminal").locator(".xterm-rows")).toContainText(`kept on the machine: ${run}`);
+  await expect(page.locator(".kid.on").getByTestId("started-session")).toHaveText(/Check tides/);
+  expect(await page.evaluate(() => (window as unknown as { __spawns?: unknown[] }).__spawns ?? [])).toEqual([]);
 });
