@@ -171,8 +171,10 @@ A collapsed project has one dot after its name and tags. An asking
 session gives it a ring. Otherwise an unread answer gives it the accent,
 then work in progress makes it breathe green. At rest it is green for
 activity in the past four days and yellow for older work. The colour
-includes past sessions even when another project is in front. A project
-with no sessions has a quiet grey dot and the tooltip says No sessions.
+includes past sessions even when another project is in front. When every
+session is under Earlier and none asks, is unread or works, the dot is a
+quiet grey. A project with no sessions has the same grey dot and the
+tooltip says No sessions.
 While a machine is out of reach, the dot dims and stops breathing. Its
 tooltip names the machine and gives the last known state.
 

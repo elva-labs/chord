@@ -612,23 +612,24 @@ export function currentChild(node: SessionTree): boolean {
 /** Follow the displayed tree after pinning, including folded starters.
     Finished children belong to Done, even when it is open. */
 export function summaryOf(group: ProjectGroup, now: number) {
-  function* activities(nodes: SessionTree[]): Generator<ProjectActivity> {
+  function* activities(nodes: SessionTree[], earlier: boolean): Generator<ProjectActivity> {
     for (const { session, children } of nodes) {
       yield {
         asking: session.waits !== null,
         unread: session.unread,
         working: session.running === true,
         recent: now - activeAt(session, now) <= GREEN_FOR,
+        earlier,
       };
-      yield* activities(children.filter(currentChild));
+      yield* activities(children.filter(currentChild), earlier);
     }
   }
   const roots = [...group.trees, ...group.earlier];
   const jobs = (group.jobs ?? []).map(({ job }) => ({
     working: job.state === "cloning" || job.state === "starting",
-    asking: false, unread: false, recent: job.state === "ready",
+    asking: false, unread: false, recent: job.state === "ready", earlier: false,
   }));
-  const summary = projectSummary([...jobs, ...activities(roots)]);
+  const summary = projectSummary([...jobs, ...activities(group.trees, false), ...activities(group.earlier, true)]);
   if (!group.dim && (jobs.length || roots.some(node => node.session.held))) return summary;
   return { ...summary, dot: "away" as const, lastActive: summary.working > 0, working: 0 };
 }

@@ -50,6 +50,7 @@
     ].filter(Boolean).join(", ");
     if (summary.dot === "away") return summary.lastActive ? "Away, last known active" : "Away, last known at rest";
     if (summary.working) return `${summary.working} working`;
+    if (summary.dot === null) return "At rest, all in Earlier";
     return summary.dot === "recent" ? "At rest, recently active" : "At rest, older activity";
   }
 
@@ -183,7 +184,7 @@
                 {#if group.folded}
                   {const summary = $derived(summaryOf(group, now))}
                   <span class="sum" role="img" aria-label={status(summary)} data-testid="project-summary">
-                    <SessionDot dot={dots[summary.dot]} testid="project-dot" />
+                    <SessionDot dot={summary.dot === null ? "" : dots[summary.dot]} testid="project-dot" />
                     {#if summary.waiting}{summary.waiting}{/if}
                   </span>
                 {/if}
