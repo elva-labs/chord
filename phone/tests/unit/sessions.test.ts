@@ -488,6 +488,18 @@ it("bounds stored folds and forgets only departed computers", () => {
   expect(view.folded).toEqual({});
 });
 
+it("has no colour for a project at rest with every session in Earlier", () => {
+  const list = mockupList();
+  list.sessions = [session("moved", "Moved", { earlier: true }), session("old", "Old", { live: false, lastTurn: NOW - 15 * DAY })];
+  const dot = () => summaryOf(drawn(list, shown({ group: "project" }), NOW).projects[0], NOW).dot;
+  expect(dot()).toBeNull();
+  list.sessions[0].running = true;
+  expect(dot()).toBe("working");
+  list.sessions[0].running = false;
+  list.sessions.push(session("kept", "Kept"));
+  expect(dot()).toBe("recent");
+});
+
 it("reports an away project without live activity", () => {
   const list = mockupList();
   list.machines = [machine(STUDIO, "Studio", { state: "offline", follows: "away" })];

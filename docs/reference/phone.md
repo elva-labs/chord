@@ -697,7 +697,8 @@ window, that is a week without activity.
 
 A folded project shows one dot after the computer name. A ring means a
 session is asking. Otherwise the dot shows the first state that applies,
-unread, working (pulsing), recently active (green) or older (yellow).
+unread, working (pulsing), recently active (green) or older (yellow). It is
+grey when they are all under **Earlier** and none of these states applies.
 The number beside it counts sessions asking or unread, each once.
 A session you stop on any device keeps its unread mark and sends no alert.
 Children count where they appear, even under a folded starter. **Done**
