@@ -1323,6 +1323,14 @@
     return !asksForUser(session) && !holdsOne(entry);
   }
 
+  /** Whether an entry is in Earlier whatever else the project holds: moved
+      there, or quiet and past the age for it. A row folded only because
+      the list is long is not, as others then stand above the fold. */
+  function restsInEarlier(entry: Entry): boolean {
+    if (movedAway(entry)) return true;
+    return !running(entry) && !wantsAttention(entry) && !holdsOne(entry) && recency(entry.at, now) === "old";
+  }
+
   /** Whether a session row's × moves it into Earlier: a row under its
       project's name, not yet behind the fold. A chat has no Earlier, so
       its × closes it. */
@@ -1340,18 +1348,20 @@
       children's work, so only its own turn contributes here. */
   function summaryOf(path: string) {
     const activity: ProjectActivity[] = [];
-    function add(session: Session) {
+    function add(session: Session, earlier: boolean) {
       activity.push({
+        earlier,
         asking: isAsking(session) || asksForTrust(session.token) || waitsOn(session) !== null,
         unread: session.unread,
         working: session.working,
         recent: recency(activeShown(session, now), now) === "recent",
       });
     }
-    function addAway(one: ElsewhereSession) {
+    function addAway(one: ElsewhereSession, earlier: boolean) {
       const live = liveOf(one.token);
-      if (live) return add(live);
+      if (live) return add(live, earlier);
       activity.push({
+        earlier,
         asking: continuing.waiting.some(run => run.token === one.token),
         unread: false,
         working: one.turn === "running",
@@ -1359,10 +1369,11 @@
       });
     }
     for (const session of localRows(path)) {
+      const earlier = restsInEarlier({ kind: "session", id: `session:${session.key}`, session, at: lastActive(session) });
       const went = wentThere(session);
-      if (went) addAway(went);
-      else add(session);
-      for (const child of childrenOf(session)) add(child);
+      if (went) addAway(went, earlier);
+      else add(session, earlier);
+      for (const child of childrenOf(session)) add(child, earlier);
     }
     // Past rows are only drawn in front. Their age matters everywhere,
     // including older transcripts outside Earlier, but never Done.
@@ -1371,15 +1382,18 @@
       if (pastStarter(path, entry.id) === null) latest = Math.max(latest ?? 0, turnAt(entry));
     }
     if (latest !== null) {
-      activity.push({ asking: false, unread: false, working: false, recent: recency(latest, now) === "recent" });
+      const age = recency(latest, now);
+      activity.push({ asking: false, unread: false, working: false, recent: age === "recent", earlier: age === "old" });
     }
-    for (const one of waitingHere(path)) addAway(one);
-    function addListed(item: Listed) {
+    for (const one of waitingHere(path)) addAway(one, false);
+    function addListed(item: Listed, earlier: boolean) {
       const row = item.row;
-      activity.push({ asking: !!row.waits, unread: row.unread, working: !!row.running, recent: recency(activeAt(row), now) === "recent" });
-      item.children.forEach(addListed);
+      activity.push({ asking: !!row.waits, unread: row.unread, working: !!row.running, recent: recency(activeAt(row), now) === "recent", earlier });
+      for (const child of item.children) addListed(child, earlier);
     }
-    machineRows(path).forEach(addListed);
+    for (const item of machineRows(path)) {
+      addListed(item, restsInEarlier({ kind: "listed", id: item.id, item, at: activeAt(item.row) }));
+    }
     const summary = projectSummary(activity);
     const { asking, unread, working } = summary;
     const state = activity.length === 0 ? "No sessions" : [
@@ -1391,7 +1405,7 @@
     const target = owner(path);
     const offline = host !== null && (target ? target.state !== "online" : offFor(path) !== null);
     const title = offline ? `Can't reach ${machineName(host)}, ${state} when last seen` : state;
-    return { ...summary, dot: activity.length ? summary.dot : null, title, offline };
+    return { ...summary, title, offline };
   }
 
   /** What stands under each project drawn, worked out once per change for

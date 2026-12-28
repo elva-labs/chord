@@ -80,6 +80,21 @@ test("the × moves a row into Earlier, and a reload keeps it there", async ({ pa
   await expect(page.getByTestId("session-row")).toHaveCount(2);
 });
 
+test("a folded project's dot is grey once all its sessions are in Earlier", async ({ page }) => {
+  await open(page);
+  const project = page.locator(`[data-row="project:${PROJECT}"]`);
+  const dot = project.getByTestId("project-summary").locator(".dot");
+  for (const [left, colour] of [[1, /\b(recent|stale)\b/], [0, /^(?!.*\b(recent|stale|live|unread|permission)\b)/]] as const) {
+    const first = page.locator("[data-row^='session:']").first();
+    await first.hover();
+    await first.getByTestId("close-session").click();
+    await expect(page.locator("[data-row^='session:']")).toHaveCount(left);
+    await project.getByTestId("project-fold").click();
+    await expect(dot).toHaveClass(colour);
+    await project.getByTestId("project-fold").click();
+  }
+});
+
 test("the × moves a running session into Earlier without stopping it", async ({ page }) => {
   await open(page);
   const live = row(page, false);
