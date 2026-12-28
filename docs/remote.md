@@ -244,6 +244,40 @@ Like the phone, the desktop looks up the session by token in
 own window started it. Only an integrated session without a run needs
 `sessions_held_resume`.
 
+### Sessions on screen
+
+When both ends of a relay connection say `onScreen` in the hello, the
+client sends the host its complete set of visible run and terminal ids
+in a `ping`. Each connection has its own set. A desktop includes split
+terminals and the sessions visible in its other windows. A visible
+window counts even without keyboard focus. Hidden or minimised windows
+contribute nothing. A locked or backgrounded phone sends an empty set.
+Marking a turn or question seen still depends on attention.
+
+The host sends the first piece of a block straight away. Off screen it
+combines adjacent pieces of text, thinking, tool input or output and
+command output. A complete text block replaces its pending pieces.
+Otherwise the host sends them when the run comes on screen, before
+other events for that run, when the buffer fills or after about a minute.
+During a snapshot the pieces travel separately so the reader can tell
+which output the snapshot already includes. Lists, state
+changes, requests, notifications, usage, presentations and transfers
+continue as usual. Terminal bytes wait in the scrollback ring at the
+reader's offset. The host drains them before a resize or exit and in
+time for the window to track a terminal agent's activity. Shell output
+with escape sequences goes through immediately, so hiding a shell with
+coloured output saves little.
+
+The client repeats the set on reconnect, renewal and a gap. On resume
+it includes the last event number for each unfinished stream. The host
+can then replay missing pieces even where another run advanced the
+connection's event number. The log must still cover the gap since that
+number. An older position for one run blocks replay only when a piece
+the reader missed has left the log. The host tracks the last piece
+evicted from each run until the run's end also leaves the log.
+An unknown view or a peer without the capability gets the full stream.
+List watches, local sessions and SSH connections use their usual delivery.
+
 ### Watching another computer
 
 While its window is open, a signed-in desktop follows the session list of

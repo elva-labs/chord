@@ -192,6 +192,8 @@ struct HelloParams {
 
 #[derive(Deserialize)]
 struct Resume {
+    #[serde(default)]
+    pieces: std::collections::HashMap<String, u64>,
     instance: String,
     seq: u64,
 }
@@ -330,8 +332,12 @@ impl Served {
         let compact = first.method == "hello" && first.params["phoneList"] == true;
         let phone_list =
             watch || compact || device.is_some_and(crate::caller::RelayDevice::is_phone);
+        let screens = first.method == "hello"
+            && device.is_some()
+            && !watch
+            && crate::protocol::can(&first.params, chord_link::protocol::ON_SCREEN);
         let client = if first.method == "hello" {
-            match self.greet(first, phone_list, writer, closer) {
+            match self.greet(first, phone_list, screens, writer, closer) {
                 Ok(client) => client,
                 Err(refused) => {
                     // Refused: the answer says why, and nothing more is
@@ -364,6 +370,13 @@ impl Served {
             } else if compact && request.method == "sessions_held" {
                 request.params = json!({"phoneList":true});
             }
+            // The reader orders complete reports. Workers may finish out of order.
+            if screens && request.method == "ping" && request.params.get("onScreen").is_some() {
+                self.hub.on_screen(
+                    client,
+                    serde_json::from_value(request.params["onScreen"].take()).ok(),
+                );
+            }
             self.run(client, device, request, &media);
         }
         Some(client)
@@ -380,6 +393,7 @@ impl Served {
         self: &Arc<Self>,
         hello: Request,
         phone_list: bool,
+        screens: bool,
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
     ) -> Result<ClientId, ClientId> {
@@ -423,11 +437,22 @@ impl Served {
                 can.push(Value::String("sessionTakeIn".into()));
             }
         }
+        if screens {
+            answer["can"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(chord_link::protocol::ON_SCREEN));
+        }
         let protocol = agreed("hello", &Ok(answer.clone())).unwrap_or(0);
         let wanted = params
             .resume
-            .filter(|resume| resume.instance == self.instance)
-            .map(|resume| resume.seq);
+            .filter(|resume| resume.instance == self.instance);
+        let pieces = wanted
+            .as_ref()
+            .filter(|_| screens)
+            .map(|r| r.pieces.clone())
+            .unwrap_or_default();
+        let wanted = wanted.map(|resume| resume.seq);
         let after = if watch {
             wanted
         } else {
@@ -469,6 +494,7 @@ impl Served {
                 protocol,
                 who,
                 conducts: !watch && params.conducts,
+                pieces,
                 watch,
                 phone_list,
             },

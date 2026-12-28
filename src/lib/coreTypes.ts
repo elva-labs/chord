@@ -4572,6 +4572,7 @@ export interface Core {
   pageBeat(document: string): Promise<void>;
   /** Null when the account or the current connection has no reports. */
   notificationPresent(project: string): Promise<boolean | null>;
+  relayScreen(runs: string[]): Promise<void>;
   sessionsHeldOpen(project: string, token: string, open: boolean): Promise<{
     turn: number | null;
     requests: [string, string][];

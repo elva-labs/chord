@@ -4386,6 +4386,11 @@ async fn sessions_held_seen(
     .await
 }
 #[tauri::command]
+fn relay_screen(window: tauri::Window, remotes: State<'_, Arc<Remotes>>, runs: Vec<String>) {
+    remotes.screen(window.label(), Some(runs));
+}
+
+#[tauri::command]
 async fn sessions_held_open(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -5900,6 +5905,11 @@ pub fn run() {
         .on_window_event(|window, event| {
             leaving::on_window_event(window, event);
             welcome::on_window_event(window, event);
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(remotes) = window.try_state::<Arc<Remotes>>() {
+                    remotes.screen(window.label(), None);
+                }
+            }
             // The main window gone holds no sessions.
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
                 if let Some(relay) = window.app_handle().try_state::<Arc<relay::Relay>>() {
@@ -6086,6 +6096,7 @@ pub fn run() {
             sessions_held_read,
             sessions_held_unread,
             sessions_held_seen,
+            relay_screen,
             sessions_held_open,
             account_sessions_gone,
             account_continue_checks,

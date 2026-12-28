@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fromAction } from "svelte/attachments";
   import HostingOffer from "$lib/components/HostingOffer.svelte";
-  import { followPresence, shownRequest } from "$lib/presence.svelte";
+  import { followScreen, followPresence, shownRequest } from "$lib/presence.svelte";
   import { attention } from "$lib/attention.svelte";
 
   import { quickChats, floatChat } from "$lib/quickChats.svelte";
@@ -31,7 +31,8 @@
     unavailableReason,
     harnessAt,
   } from "$lib/harness.svelte";
-  import { agentVisible, focusPane, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
+  import { shownGroup, terminals } from "$lib/terminals.svelte";
+  import { terminalVisible, agentVisible, focusPane, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import {
     activeSession,
     byKey,
@@ -59,6 +60,7 @@
   import {
     goOnIfCold,
     handleOf,
+    runIdOf,
     launch as launchIntegrated,
     linkOf,
     reviewingOf,
@@ -277,6 +279,18 @@
       takes its place once it has. */
   const leaving = (session: Session) =>
     session.kind === "terminal" && session.status === "running" && reopeningRow(session.key);
+
+  $effect(() => followScreen(() => {
+    const runs: (string | null)[] = [];
+    if (agentVisible() && !away && current && current.status !== "dormant" && !leaving(current) && !goneFrom(current))
+      runs.push(runIdOf(current));
+    if (quickChats.open && quickChats.key) runs.push(handleOf(quickChats.key));
+    if (terminalVisible()) {
+      const shown = shownGroup();
+      for (const shell of terminals.all) if (shell.group === shown) runs.push(shell.ptyId);
+    }
+    return runs;
+  }));
 
   followPresence(() => {
     if (!attention.focused) return null;

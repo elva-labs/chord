@@ -1,7 +1,7 @@
 //! The conversation the page follows: one session of one machine.
 //!
-//! The machine's connection says every conversation event it runs; the
-//! watch keeps those of the followed session's run and numbers them, `n`,
+//! The watch keeps the events of the followed session's run from the
+//! machine's connection and numbers them, `n`,
 //! counting on from one follow to the next. Each goes to the page as it
 //! comes while the app is open. The latest are kept, so a page that was
 //! told nothing a while, as while the app was locked, asks for what came

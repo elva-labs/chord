@@ -3021,6 +3021,196 @@ mod through_the_broker {
         live.call("ping", Value::Null).unwrap();
     }
 
+    // Replace the host's view without changing what the client's runner
+    // remembers. Only a fresh report can release the second piece.
+    fn reassert_screen(trigger: impl FnOnce(&Desktops, &Connection)) {
+        use crate::events::Sink;
+        let world = desktops();
+        world.host();
+        let (connection, heard) = screen_reader();
+        connection.on_screen(Some(vec!["r".into()]));
+        connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+        connection
+            .hello(
+                json!({"protocol":[RANGE.oldest,RANGE.newest],
+            "can":["frameRepair","onScreen"]}),
+                PATIENCE,
+            )
+            .unwrap();
+        connection.call("ping", json!({"onScreen":[]})).unwrap();
+        for text in ["first", "waiting"] {
+            world.sink.emit(
+                "integrated_event",
+                json!({"id":"r","type":"text","block":"b","text":text,"done":false}),
+            );
+        }
+        connection.call("ping", Value::Null).unwrap();
+        assert_eq!(heard.recv_timeout(PATIENCE).unwrap()["text"], "first");
+        assert!(heard.try_recv().is_err());
+        trigger(&world, &connection);
+        assert_eq!(heard.recv_timeout(PATIENCE).unwrap()["text"], "waiting");
+    }
+
+    #[test]
+    fn renewal_reasserts_the_screen() {
+        reassert_screen(|world, _| world.opening.network_changed());
+    }
+
+    #[test]
+    fn a_gap_reasserts_the_screen() {
+        reassert_screen(|world, connection| {
+            world._broker.fault_frame(world.there.id, 12, false);
+            connection
+                .call_within("relay_test_history", Value::Null, PATIENCE * 4)
+                .unwrap();
+        });
+    }
+
+    fn screen_reader() -> (Arc<Connection>, std::sync::mpsc::Receiver<Value>) {
+        let (tell, heard) = std::sync::mpsc::channel();
+        let connection = Connection::unopened(Box::new(move |name, payload| {
+            if name == "integrated_event" {
+                let _ = tell.send(payload);
+            }
+        }));
+        (connection, heard)
+    }
+
+    fn open_screen(world: &Desktops, connection: &Arc<Connection>) -> Value {
+        connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+        let answer = connection
+            .hello(
+                json!({"client":"desktop","protocol":[RANGE.oldest,RANGE.newest],
+                "can":["frameRepair","onScreen"]}),
+                PATIENCE,
+            )
+            .unwrap();
+        assert!(chord_link::protocol::can(&answer, "onScreen"));
+        answer
+    }
+
+    fn resume_quiet_tool(shown: Vec<String>, while_away: &[Value]) {
+        use crate::events::Sink;
+        let world = desktops();
+        world.host();
+        let (connection, heard) = screen_reader();
+        let open = || open_screen(&world, &connection);
+        connection.on_screen(Some(shown));
+        open();
+        connection.call("ping", Value::Null).unwrap();
+        world.sink.emit(
+            "integrated_event",
+            json!({"id":"r","type":"toolOutput","call":"c","delta":"compiling","seq":1}),
+        );
+        assert_eq!(heard.recv_timeout(PATIENCE).unwrap()["delta"], "compiling");
+        // Watch-only entries evict the tool piece without reaching this reader.
+        for _ in 0..5 {
+            world.sink.emit(
+                crate::sessions_held::PROJECTS_HELD,
+                json!({"x":"y".repeat(1 << 20)}),
+            );
+        }
+        world.sink.emit(
+            "integrated_event",
+            json!({"id":"other","type":"turnStarted","seq":1}),
+        );
+        assert_eq!(heard.recv_timeout(PATIENCE).unwrap()["type"], "turnStarted");
+        connection.close();
+        until("the opening leaves", || world.served.hub.attached() == 0);
+        for event in while_away {
+            world.sink.emit("integrated_event", event.clone());
+        }
+        world.sink.emit(
+            "integrated_event",
+            json!({"id":"other","type":"turnEnded","seq":2}),
+        );
+        assert_eq!(open()["resumed"], true);
+        for event in while_away {
+            assert_eq!(&heard.recv_timeout(PATIENCE).unwrap(), event);
+        }
+        assert_eq!(heard.recv_timeout(PATIENCE).unwrap()["type"], "turnEnded");
+    }
+
+    #[test]
+    fn a_quiet_tool_past_the_log_does_not_hide_another_runs_finish_on_resume() {
+        for shown in [vec!["r".to_owned()], vec![]] {
+            resume_quiet_tool(shown, &[]);
+        }
+    }
+
+    #[test]
+    fn a_quiet_tool_can_finish_and_start_an_answer_while_away() {
+        resume_quiet_tool(
+            vec![],
+            &[
+                json!({"id":"r","type":"toolFinished","call":"c","seq":2}),
+                json!({"id":"r","type":"text","block":"b","text":"Built","done":false,"seq":3}),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_quiet_tool_can_print_another_line_while_away() {
+        resume_quiet_tool(
+            vec!["r".into()],
+            &[json!({"id":"r","type":"toolOutput","call":"c","delta":"linking","seq":2})],
+        );
+    }
+
+    #[test]
+    fn a_quiet_tool_can_end_its_run_while_away() {
+        resume_quiet_tool(vec![], &[json!({"id":"r","type":"ended","seq":2})]);
+    }
+
+    #[test]
+    fn a_lost_screen_report_and_a_resume_past_hidden_text_both_catch_up_once() {
+        use crate::events::Sink;
+        let world = desktops();
+        world.host();
+        let (connection, heard) = screen_reader();
+        let open = || open_screen(&world, &connection);
+        let say = |id, text| {
+            world.sink.emit(
+                "integrated_event",
+                json!({"id":id,"type":"text","block":"b","text":text,"done":false}),
+            )
+        };
+        let next = || {
+            heard.recv_timeout(PATIENCE).unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let barrier = || connection.call("ping", Value::Null).unwrap();
+        connection.on_screen(Some(vec!["other".into()]));
+        open();
+        barrier();
+        say("hidden", "start");
+        say("hidden", "missed");
+        say("other", "visible");
+        assert_eq!(next(), "start");
+        assert_eq!(next(), "visible");
+        connection.close();
+        until("the first opening leaves", || {
+            world.served.hub.attached() == 0
+        });
+        assert_eq!(open()["resumed"], true);
+        assert_eq!(next(), "missed");
+        barrier();
+        say("hidden", "block");
+        say("hidden", "tail");
+        say("other", "again");
+        assert_eq!(next(), "block");
+        assert_eq!(next(), "again");
+        // The hello, initial report and barrier occupy counters one to three.
+        world._broker.fault_frame(world.here.id, 4, false);
+        connection.on_screen(Some(vec!["hidden".into()]));
+        barrier();
+        say("hidden", "live");
+        assert_eq!(next(), "tail");
+        assert_eq!(next(), "live");
+    }
+
     #[test]
     fn a_cut_reader_reopens_from_the_last_delivered_line() {
         use crate::events::Sink;

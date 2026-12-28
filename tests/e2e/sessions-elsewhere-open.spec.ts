@@ -38,7 +38,10 @@ function studio(state: string, choosable: boolean) {
 type StudioWindow = {
   __integrated: FakeIntegrated;
   __heldRows?: SessionHereRow[];
+  __onScreen?: string[];
 };
+
+const onScreen = (page: Page) => page.evaluate(() => (window as unknown as StudioWindow).__onScreen);
 
 const heldSession: SessionHereRow = {
   token: relayOn.token, project: THERE, title: relayOn.title, harness: relayOn.harness,
@@ -238,6 +241,19 @@ test("a session mid-turn in Studio's own window shares its run, questions and me
   await expect(page.getByTestId("stop")).toHaveCount(0);
   const field = page.getByTestId("composer-input");
   await field.fill("Check the queue");
+  await expect.poll(() => onScreen(page)).toEqual([run]);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(() => onScreen(page)).toEqual([]);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(() => onScreen(page)).toEqual([run]);
+  await expect(field).toHaveValue("Check the queue");
+  await expect(thread).toContainText("The first check passed.");
   await field.press("Enter");
   await expect(page.getByTestId("user-message").filter({ hasText: "Check the queue" })).toHaveCount(1);
   await expect(page.getByTestId("stop")).toBeVisible();
@@ -306,12 +322,15 @@ test("Close here leaves a live terminal running, and its row opens it again", as
   await row.click();
   const screen = page.getByTestId("terminal").locator(".xterm-rows");
   await expect(screen).toContainText(run);
+  await expect.poll(() => onScreen(page)).toEqual([run]);
   await row.click({ button: "right" });
   await page.getByTestId("session-menu-close-here").click();
   await expect(screen).toHaveCount(0);
+  await expect.poll(() => onScreen(page)).toEqual([]);
   await expect.poll(() => openProjects(page)).toEqual([CHORD]);
   await row.click();
   await expect(screen).toContainText(run);
+  await expect.poll(() => onScreen(page)).toEqual([run]);
   await row.click({ button: "right" });
   await expect(page.getByTestId("session-menu-close-here")).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.some(c => c.method === "start"))).toBe(false);

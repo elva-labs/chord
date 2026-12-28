@@ -4430,6 +4430,9 @@ export async function installFakeCore(
           row.terminal = false;
           return started;
         },
+        relayScreen: async (runs: string[]) => {
+          Object.assign(window, { __onScreen: runs });
+        },
         sessionsHeldOpen: async (_project: string, token: string, open: boolean) => {
           const w = window as unknown as { __presence?: unknown[]; __wait?: unknown };
           (w.__presence ??= []).push({ token, open });

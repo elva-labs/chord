@@ -478,7 +478,7 @@
       lastTurn: live.lastTurn,
       waits: live.waits,
     };
-  }));
+  }, () => talk?.run ?? null));
 
   let settled = $state(false);
   $effect(() => {

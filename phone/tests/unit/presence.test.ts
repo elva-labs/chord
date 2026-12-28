@@ -70,3 +70,29 @@ it("says that the user looks at a conversation whose computer is away, until the
   }
   expect(call.mock.lastCall).toEqual(["desk", "t", "conversation_shown", { open: false }]);
 });
+
+it("keeps an idle screen streaming without marking a turn seen and clears it when hidden", async () => {
+  const { phone, calls } = fakePhone();
+  await phone.conversationFollow("desk", "t");
+  const prior = lock.state;
+  lock.state = "open";
+  vi.useFakeTimers();
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const stop = followPresence(phone, "desk", "t", () => ({ finished: true, request: null }), () => "run");
+  try {
+    flushSync();
+    expect(calls.at(-1)?.params).toMatchObject({ open: true, run: "run" });
+    vi.advanceTimersByTime(180_000);
+    flushSync();
+    expect(calls.at(-1)?.params).toEqual({ front: true, open: false, run: "run" });
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    flushSync();
+    expect(calls.at(-1)?.params).toEqual({ open: false });
+  } finally {
+    stop();
+    visibility.mockRestore();
+    vi.useRealTimers();
+    lock.state = prior;
+  }
+});

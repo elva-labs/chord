@@ -645,7 +645,7 @@ impl Reach for AppReach {
     fn reopen(&self, host: &str, connection: &Arc<Connection>, restart: bool) -> Opened {
         if let Some(command) = stand_in(host) {
             return match command.and_then(|mut command| connection.reopen(&mut command)) {
-                Ok(()) => greet(&self.called(host), connection, restart),
+                Ok(()) => greet(&self.called(host), connection, restart, false),
                 Err(error) => (Err(error), None),
             };
         }
@@ -723,7 +723,28 @@ struct Host {
     restart: Option<Instant>,
 }
 
+#[derive(Default)]
+struct Screens(HashMap<String, Vec<String>>);
+
+impl Screens {
+    fn on(&self, host: &str) -> Option<Vec<String>> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let mut ids = BTreeSet::new();
+        for run in self.0.values().flatten() {
+            if let Route::Remote { host: of, rest } = route(run) {
+                if of == host && chord_core::remote_path::machine_of(host).is_some() {
+                    ids.insert(rest);
+                }
+            }
+        }
+        Some(ids.into_iter().collect())
+    }
+}
+
 pub struct Remotes {
+    screens: Mutex<Screens>,
     reach: Box<dyn Reach>,
     me: Weak<Remotes>,
     hosts: Mutex<HashMap<String, Host>>,
@@ -756,9 +777,31 @@ impl Remotes {
                 reach,
                 me: me.clone(),
                 hosts: Mutex::new(hosts),
+                screens: Mutex::default(),
                 questions: Mutex::default(),
             }
         })
+    }
+
+    /// Each window names its visible panes, including split terminals.
+    /// No report opens a connection.
+    pub fn screen(&self, window: &str, view: Option<Vec<String>>) {
+        let hosts = self.hosts.lock().expect("hosts lock");
+        let mut screens = self.screens.lock().expect("screens lock");
+        if let Some(view) = view {
+            screens.0.insert(window.to_owned(), view);
+        } else if screens.0.remove(window).is_none() {
+            return;
+        }
+        for (host, known) in hosts.iter() {
+            if chord_core::remote_path::machine_of(host).is_some() {
+                known.connection.on_screen(if screens.0.is_empty() {
+                    Some(Vec::new())
+                } else {
+                    screens.on(host)
+                });
+            }
+        }
     }
 
     /// Track the showing before dispatch so a reload during registration
@@ -928,6 +971,9 @@ impl Remotes {
                 }
                 None => {
                     let connection = self.reach.unopened(host, on_lost(self.me.clone(), host));
+                    if chord_core::remote_path::machine_of(host).is_some() {
+                        connection.on_screen(self.screens.lock().expect("screens lock").on(host));
+                    }
                     let mut known = Host::new(Arc::clone(&connection), Standing::Opening);
                     known.trying = Arc::clone(&fresh);
                     known.keep = keep;
@@ -1732,7 +1778,7 @@ fn open_relay(
         Ok(carried) => connection.reopen_carried(carried),
         Err(error) => return (Err(format!("{name}: {error}")), None),
     }
-    let (answer, seen) = greet(name, connection, restart);
+    let (answer, seen) = greet(name, connection, restart, true);
     let answer = answer.and_then(|said| {
         if said["machine"].as_str() == Some(machine) {
             client.machines().learn(machine, device);
@@ -1749,8 +1795,8 @@ fn open_relay(
 
 /// The first exchange over a connection just opened: it proves the daemon
 /// is there and agrees a protocol. `host` names the machine in errors.
-fn greet(host: &str, connection: &Arc<Connection>, restart: bool) -> Opened {
-    let answer = connection.hello(introduction(client_by(), restart), HELLO);
+fn greet(host: &str, connection: &Arc<Connection>, restart: bool, relay: bool) -> Opened {
+    let answer = connection.hello(introduction(client_by(), restart, relay), HELLO);
     let said = answer.clone().unwrap_or(Value::Null);
     let about = connection.about().unwrap_or(Value::Null);
     let (agreed, daemon) = match greeting(host, answer) {
@@ -1837,7 +1883,7 @@ pub fn client_by() -> chord_core::caller::By {
 /// session does where the daemon's answer says so too. Where `restart`, it
 /// asks for an older daemon there to be stopped and the build on the
 /// machine started.
-fn introduction(by: chord_core::caller::By, restart: bool) -> Value {
+fn introduction(by: chord_core::caller::By, restart: bool, relay: bool) -> Value {
     let mut hello = json!({
         "client": by.client,
         "label": by.label,
@@ -1846,6 +1892,12 @@ fn introduction(by: chord_core::caller::By, restart: bool) -> Value {
         "conducts": true,
         "can": [protocol::FRAME_REPAIR],
     });
+    if relay {
+        hello["can"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(protocol::ON_SCREEN));
+    }
     if restart {
         hello["restart"] = Value::Bool(true);
     }
@@ -2037,14 +2089,40 @@ mod tests {
     }
 
     #[test]
+    fn all_visible_windows_share_one_screen_report_per_machine() {
+        let mut screens = Screens::default();
+        assert_eq!(screens.on("chord://one"), None);
+        screens.0.insert(
+            "main".into(),
+            vec![
+                "chord://one#run".into(),
+                "local".into(),
+                "ssh://old#pty".into(),
+            ],
+        );
+        screens.0.insert(
+            "second".into(),
+            vec!["chord://one#shell".into(), "chord://two#run".into()],
+        );
+        assert_eq!(screens.on("chord://one").unwrap(), ["run", "shell"]);
+        assert_eq!(screens.on("chord://two").unwrap(), ["run"]);
+        assert!(screens.on("ssh://old").unwrap().is_empty());
+        screens.0.remove("main");
+        assert_eq!(screens.on("chord://one").unwrap(), ["shell"]);
+    }
+
+    #[test]
     fn the_hello_offers_frame_repair_on_every_opening() {
         for restart in [false, true] {
             let by = chord_core::caller::By {
                 client: "desk".into(),
                 label: "Desk".into(),
             };
-            let hello = introduction(by, restart);
+            let ssh = introduction(by.clone(), restart, false);
+            assert!(!protocol::can(&ssh, protocol::ON_SCREEN));
+            let hello = introduction(by, restart, true);
             assert!(protocol::can(&hello, protocol::FRAME_REPAIR), "{hello}");
+            assert!(protocol::can(&hello, protocol::ON_SCREEN), "{hello}");
         }
     }
 

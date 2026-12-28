@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IntegratedEventBody, IntegratedSnapshot } from "$lib/core";
+import { Conversation } from "$lib/conversation.svelte";
 import { aroundSnapshot, runOf } from "$lib/snapshotPlace";
 
 const snapshot = (extra: Record<string, unknown> = {}): IntegratedSnapshot =>
@@ -25,6 +26,20 @@ describe("aroundSnapshot", () => {
     expect(placed.marked).toBe(true);
     expect(placed.before).toEqual([heard[0], heard[1]]);
     expect(placed.after).toEqual([heard[2], heard[3]]);
+  });
+
+  it("appends only command output after the snapshot mark", () => {
+    const conversation = new Conversation();
+    const at = snapshot({
+      seq: 4, agentSettings: [], tasks: [], plan: null, resumedAt: null,
+      commands: [{ command: "k", state: "running", text: "make", output: "abc", exitCode: null, error: null, truncated: false }],
+    });
+    const piece = (seq: number, delta: string) => ({ type: "commandOutput", command: "k", delta, seq } as const);
+    const { before, after } = aroundSnapshot([piece(2, "a"), piece(3, "b"), piece(4, "c"), piece(5, "d")], at);
+    for (const event of before) conversation.apply(event);
+    conversation.restore(at, []);
+    for (const event of after) conversation.apply(event);
+    expect(conversation.commands.k.output).toBe("abcd");
   });
 
   it("puts every event before a snapshot from a core that numbers none", () => {
