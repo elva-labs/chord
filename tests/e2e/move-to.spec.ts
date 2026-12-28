@@ -901,6 +901,7 @@ test("removing the source row leaves the live session on its computer", async ({
   const menu = page.getByTestId("session-menu");
   await expect(menu).not.toContainText(/Reopen|Resume whole|Fork|Stop|Archive/);
   await expect(menu.getByText("Move here")).toBeEnabled();
+  await shoot(page, "source-menu");
   await menu.getByText("Remove from this Mac’s list").click();
   await expect(row(page)).toHaveCount(0);
   await expect(composer(page)).toBeEditable();
@@ -992,7 +993,7 @@ test("a connection reset retries without another pick", async ({ page }) => {
   await expect(composer(page)).toBeEditable({ timeout: 15000 });
 });
 
-test("the draft follows a third machine", async ({ page }) => {
+test("the draft follows a third machine and the previous attachment leaves Go to", async ({ page }) => {
   const token = await setup(page);
   await moveToJuniper(page);
   await expect(went(page)).toBeVisible();
@@ -1005,6 +1006,39 @@ test("the draft follows a third machine", async ({ page }) => {
   await expect(page.getByTestId("elsewhere-machine")).toHaveText("Attic");
   await expect(composer(page)).toHaveValue("Draft for Attic");
   await shoot(page, "third");
+  await chip(page, "This Mac").click();
+  await row(page).hover();
+  const remove = page.locator(".session").filter({ has: row(page) }).getByTestId("close-session");
+  await expect(remove).toHaveAttribute("title", "Remove from this Mac’s list");
+  await remove.click();
+  await expect(row(page)).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+p");
+  const result = page.getByTestId("palette-row").filter({ hasText: ASKED });
+  await expect(result).toHaveCount(1);
+  await expect(result.getByTestId("palette-machine")).toHaveText("Attic");
+  await shoot(page, "removed-palette");
+});
+
+test("only a settled child offers removal instead of Stop", async ({ page }) => {
+  await setup(page);
+  await page.evaluate(project => {
+    (window as unknown as { __conductRequest(call: unknown): void }).__conductRequest({
+      id: "start-child", tool: "start", arguments: { project, prompt: "Check tides", name: "Check tides" },
+      cwd: project, session: "integrated-session-1",
+    });
+  }, HARBOR);
+  const child = page.locator(".session.kid").filter({ hasText: "Check tides" });
+  const token = await page.waitForFunction(() => {
+    const w = window as unknown as { __sessionsHere: { title: string; token: string }[][] };
+    return w.__sessionsHere.at(-1)?.find(row => row.title === "Check tides")?.token;
+  });
+  await newHome(page, (await token.jsonValue())!, "Juniper", "turn");
+  await expect(child.getByTestId("session-moved")).toBeVisible();
+  await expect(child.getByTestId("close-session")).toHaveAttribute("title", "Stop");
+  await child.hover();
+  await shoot(page, "finishing-turn");
+  await newHome(page, (await token.jsonValue())!, "Juniper");
+  await expect(child.getByTestId("close-session")).toHaveAttribute("title", "Remove from this Mac’s list");
 });
 
 test("a closed machine explains how to open it without promising a reconnect", async ({ page }) => {
@@ -1018,6 +1052,18 @@ test("a closed machine explains how to open it without promising a reconnect", a
   await expect(page.getByTestId("move-info-tip")).toContainText("Settings");
   await shoot(page, "closed");
 });
+
+for (const state of ["keeping", "deleted"] as const) {
+  test(`a ${state} copy offers only applicable actions`, async ({ page }) => {
+    const token = await setup(page);
+    await newHome(page, token, "Juniper", state === "keeping" ? state : "done", state === "deleted");
+    await expect(page.getByTestId("moved-away")).toBeVisible();
+    await row(page).click({ button: "right" });
+    await expect(page.getByTestId("session-menu")).not.toContainText(/Reopen|Resume whole|Fork|Stop/);
+    await expect(page.getByTestId("session-menu-copy")).toBeVisible();
+    await shoot(page, state + "-menu");
+  });
+}
 
 for (const problem of ["old", "terminal"] as const) {
   test(`a blocked ${problem} opening gives a next step`, async ({ page }) => {
@@ -1033,3 +1079,26 @@ for (const problem of ["old", "terminal"] as const) {
     await shoot(page, problem + "-blocked");
   });
 }
+
+test("a removed row stays hidden when the account arrives after restart", async ({ page }) => {
+  const token = await setup(page);
+  await moveToJuniper(page);
+  await expect(went(page)).toBeVisible();
+  await chip(page, "This Mac").click();
+  await row(page).click({ button: "right" });
+  await page.getByTestId("session-menu-remove-here").click();
+  await expect(row(page)).toHaveCount(0);
+  const at = await page.waitForFunction(() => JSON.parse(localStorage.getItem("chord.open")!).open
+    .find((s: { removedHere?: number }) => s.removedHere)?.removedHere);
+  const removed = await at.jsonValue();
+  await page.reload();
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  await page.evaluate(({ token, at }) => {
+    const w = window as unknown as { __setAccountOverview(input: object): void };
+    w.__setAccountOverview({ signedIn: true, keys: "held", sync: { state: "running" }, movedAway: [
+      { token, machineId: "d-juniper", machine: "Juniper", stage: "done", at, kept: null },
+    ] });
+  }, { token, at: removed });
+  await expect(page.getByTestId("project-head").first()).toBeVisible();
+  await expect(row(page)).toHaveCount(0);
+});

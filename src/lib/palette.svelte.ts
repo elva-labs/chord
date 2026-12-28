@@ -13,8 +13,8 @@ import {
   setView,
 } from "$lib/files.svelte";
 import { ALL, activeAt, hostFor, machineGroups, needs, rowId } from "$lib/machineGroups";
-import { machineLists } from "$lib/machineLists.svelte";
-import { machineLabel, openListed, revealMachine } from "$lib/machineView.svelte";
+import { movedAwayOf, movedHost } from "$lib/movedAway.svelte";
+import { machineLabel, machineView, openListed, revealMachine } from "$lib/machineView.svelte";
 import { hostOf, openNewProject } from "$lib/remote.svelte";
 import {
   focusPane,
@@ -72,6 +72,7 @@ import {
   rowStarter,
   starterName,
   mainOrActive,
+  removedHere,
   pickedForStart,
   loadMissingHistories,
   rowName,
@@ -661,10 +662,12 @@ export function readPastForGoTo() {
   void loadMissingHistories(workspace.open.map((project) => project.path));
 }
 
-const watched = $derived(machineGroups(ALL, machineLists.machines, [], new Set(), () => null));
+const watched = $derived(machineGroups(ALL, machineView.machines, [], new Set(), () => null));
 function watchedItems(query: string, now: number): PaletteItem[] {
   const found: PaletteItem[] = [];
   for (const { id, row, path, machine } of watched.listed.values()) {
+    const move = movedAwayOf(row.token);
+    if (move && movedHost(move) !== hostFor(machine)) continue;
     const label = row.title || "New session";
     const tag = machineLabel(machine);
     const project = watched.byPath.get(path)!.project.name;
@@ -688,9 +691,9 @@ function changedAt(item: PaletteItem) {
 export function goToItems(query: string): PaletteItem[] {
   const now = Date.now();
   const rows = sessions.all
-    .filter(session => !isChat(session))
+    .filter(session => !isChat(session) && !removedHere(session))
     .flatMap((session): PaletteItem[] => {
-      const source = machineLists.machines.find(m => hostFor(m) === hostOf(session.project));
+      const source = machineView.machines.find(m => hostFor(m) === hostOf(session.project));
       if (source && watched.listed.has(rowId(source, session))) return [];
       const owner = mainOrActive(session) ? null : rowStarter(session);
       const project = projectLabel(session.project);
@@ -1352,7 +1355,7 @@ export function paletteItems(): PaletteItem[] {
   if (palette.mode === "new") return stepItems(palette.query);
   return palette.mode === "goto"
     ? goToItems(palette.query)
-    : [...commandItems(palette.query), ...(palette.query.trim() && machineLists.machines.length ? goToItems(palette.query).filter(item => item.kind === "listed" || item.kind === "session") : [])];
+    : [...commandItems(palette.query), ...(palette.query.trim() && machineView.machines.length ? goToItems(palette.query).filter(item => item.kind === "listed" || item.kind === "session") : [])];
 }
 
 /** Whether picking an item does anything: the jump with nothing waiting

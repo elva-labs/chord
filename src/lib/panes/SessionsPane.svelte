@@ -814,6 +814,14 @@
         : rows.find((row) => row.id === id)?.moveHere;
     const move: MenuItem[] = run ? [{ id: "session-menu-move-here", label: "Move here", disabled: false, run }] : [];
     const session = menuSession(id);
+    const sourceMove = session && !hostOf(session.project) ? movedAwayOf(session.token) : null;
+    if (session && sourceMove && sourceMove.stage !== "turn" && !went) {
+      return [
+        { id: "session-menu-copy", label: "Open copy", disabled: false, run: () => choose(session.key) },
+        ...(sourceMove.stage === "done" ? [{ id: "session-menu-remove-here", label: removeLabel(), disabled: false,
+          run: () => void closeSessionAsking(session) }] : []),
+      ];
+    }
     if (session && !hostOf(session.project) && went) {
       const home = machines.find(m => m.machine === went.machineId);
       const row = home?.rows.find(r => r.token === went.token);
@@ -1895,7 +1903,7 @@
       const key = id.slice("session:".length);
       const session = byKey(key);
       if (startedFor(key) !== null || session === null) return;
-      if (isChat(session)) void closeSessionAsking(session);
+      if (isChat(session) || (!hostOf(session.project) && movedAwayOf(session.token)?.stage === "done")) void closeSessionAsking(session);
       else if (!tuckedRow(id)) moveToEarlier(session);
     } else if (id.startsWith("reach:")) {
       const reach = reachOf(id.slice("reach:".length));
@@ -2881,7 +2889,12 @@
         data-testid="collapse-started">{@render chevron(!folded)}</button
       >
     {/if}
-    {#if movesToEarlier(session, tucked)}
+    {#if moved?.stage === "done" && !hostOf(session.project)}
+      <span class="actions">
+        <button class="icon" tabindex="-1" onclick={() => void closeSessionAsking(session)}
+          aria-label={removeLabel()} title={removeLabel()} data-testid="close-session">×</button>
+      </span>
+    {:else if movesToEarlier(session, tucked)}
       <span class="actions">
         <button
           class="icon"
@@ -3184,8 +3197,8 @@
               class="icon"
               tabindex="-1"
               onclick={() => void closeSessionAsking(kid)}
-              aria-label={destination ? removeLabel() : `Close ${shownName(kid)}`}
-              title={destination ? removeLabel() : "Stop"}
+              aria-label={destination?.stage === "done" && !hostOf(kid.project) ? removeLabel() : `Close ${shownName(kid)}`}
+              title={destination?.stage === "done" && !hostOf(kid.project) ? removeLabel() : "Stop"}
               data-testid="close-session">×</button
             >
           </span>

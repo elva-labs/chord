@@ -302,6 +302,7 @@ function activeOf(session: Session): { active?: number } {
 }
 
 function record(session: Session): Open {
+  const moved = heldHere(session) || (session.removedHere !== undefined && session.status === "dormant");
   return {
     project: session.project,
     id: session.id,
@@ -315,7 +316,7 @@ function record(session: Session): Open {
     ...(session.profile !== null ? { profile: session.profile } : {}),
     ...(session.accountNamed ? { named: true } : {}),
     kind: session.kind,
-    ...(heldHere(session) ? { token: session.token, removedHere: session.removedHere } : {}),
+    ...(moved ? { token: session.token, removedHere: session.removedHere } : {}),
     ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
     ...(session.following ? { following: true, token: session.token } : {}),
     ...(session.ownWay ? { own: true } : {}),
@@ -822,7 +823,8 @@ export function reopen(
     // was started with; anything else starts afresh, under a token the
     // row is given now.
     const held = entry.token && hostOf(entry.project) === null && movedAwayOf(entry.token);
-    const running = recovery || held || (entry.following && entry.token)
+    const removed = typeof entry.removedHere === "number" && hostOf(entry.project) === null;
+    const running = recovery || held || removed || (entry.following && entry.token)
       ? entry.token ?? null
       : entry.kind === "integrated" && entry.handle && entry.id !== null
         ? (entry.token ?? sessions.tokens[entry.id]?.token ?? entry.id)
@@ -840,10 +842,10 @@ export function reopen(
       running,
       entry.own === true,
     );
-    if (held && entry.removedHere === held.at) row.removedHere = held.at;
+    if (removed) row.removedHere = entry.removedHere;
     if (entry.arrivedWhole === true) row.arrivedWhole = true;
     if (typeof entry.switchFromNotes === "boolean") row.switchFromNotes = entry.switchFromNotes;
-    const compose = held ? undefined : unsent.get(row.token);
+    const compose = held || removed ? undefined : unsent.get(row.token);
     if (compose) {
       Object.assign(linkFor(row.key), compose);
       unsent.delete(row.token);
@@ -873,7 +875,7 @@ export function reopen(
     // A fork nothing was said in comes back as the fork it was.
     if (isFork(entry.fork) && entry.kind === "integrated" && entry.id !== null)
       keepFork(hostOf(entry.project), entry.id, entry.fork);
-    if (held && held.stage !== "turn") return;
+    if (removed || (held && held.stage !== "turn")) return;
     if (isWords(entry.waiting)) holdWaiting(row.key, entry.waiting);
     // A window reloaded while the core still runs the session takes it up
     // where it is; after a restart there is nothing to take up, and the

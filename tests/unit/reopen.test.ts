@@ -287,6 +287,22 @@ describe("keeping the record", () => {
     expect(record().open.map(entry => entry.id)).toEqual(["one"]);
   });
 
+  it("keeps removal when the account arrives after the desktop", async () => {
+    localStorage.setItem(KEY, JSON.stringify({ open: [
+      { project: A, id: "one", agent: "claude-code", startIn: null, model: null, token: "away", removedHere: 7 },
+    ] }));
+    stop = reopen();
+    await decided();
+    expect(forProject(A)[0]).toMatchObject({ token: "away", removedHere: 7 });
+    chordAccount.overview.movedAway = [{ token: "away", machineId: "m2", machine: "Juniper", stage: "done", at: 7, kept: null }];
+    try {
+      flushSync();
+      expect(record().open).toMatchObject([{ token: "away", removedHere: 7 }]);
+    } finally {
+      chordAccount.overview.movedAway = [];
+    }
+  });
+
   it("keeps the source row and token after the process ends for a move", () => {
     stop = reopen();
     const row = live(A, "one");
