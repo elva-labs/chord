@@ -24,7 +24,7 @@
     saveAllAndLeave,
     unsavedNames,
   } from "$lib/editor.svelte";
-  import { localClones, leaving, runningAside, runningAway, runningHere, runningQuestion } from "$lib/leaving.svelte";
+  import { localClones, leaving, runningAside, runningHere, runningQuestion } from "$lib/leaving.svelte";
   import { tabWithin } from "$lib/tabStops";
   import { machineName as machineOf } from "$lib/reconnect.svelte";
 
@@ -34,7 +34,7 @@
   /** The busy shells here, which stop with the app. */
   let here = $derived(leaving.busy.filter((shell) => shell.host == null));
   /** What keeps running on other machines. */
-  let away = $derived(runningAway(leaving.busy));
+  let away = $derived(leaving.away);
   let busy = $derived(ask === null ? null : runningQuestion(ask.leave, live, here, away));
   /** How many files have edits not yet saved, the count and its noun kept
       together on one line. */
@@ -56,7 +56,7 @@
   let detail = $derived(
     names.length > 0
       ? `${files} edits: ${names.join(", ")}.${runningAside(live, here)}`
-      : [busy?.detail ?? "", stopFailed ?? ""].filter((part) => part !== "").join(" "),
+      : [leaving.checking && !live.count && !here.length ? "Checking work on other machines…" : busy?.detail ?? "", stopFailed ?? ""].filter((part) => part !== "").join(" "),
   );
 
   const explanation = $derived(warning && !names.length && !live.count && !here.length && !away.length
@@ -116,21 +116,24 @@
       goes. Where a machine does not say it stopped them, the sheet stays
       and says so. */
   async function stopAndLeave() {
+    const question = ask;
     stopping = true;
     stopFailed = null;
     const failed = (
       await Promise.all(
-        away
-          .filter((one) => one.reachable)
-          .map((one) =>
-            core()
-              .remoteStopSessions(one.host)
-              .then(() => null)
-              .catch(() => one),
-          ),
+        away.map(async (one) => {
+          if (!one.preview) return null;
+          try {
+            const changed = await core().remoteStopChecked(one.host, { leaving: one.preview });
+            return changed === null ? null : one;
+          } catch {
+            return one;
+          }
+        }),
       )
     ).filter((one) => one !== null);
     stopping = false;
+    if (ask !== question) return;
     if (failed.length > 0) {
       const one = failed.reduce((sum, away) => sum + away.count + away.shells, 0) === 1;
       stopFailed = `${one ? "It" : "They"} could not be stopped on ${failed.map((away) => machineOf(away.host)).join(" and ")}.`;

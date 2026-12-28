@@ -5492,6 +5492,10 @@ impl Core {
     /// be gone: for the end of the app or the daemon.
     pub fn integrated_stop_all(&self) {
         crate::integrated::stop_all(&self.integrated);
+        self.end_reviews();
+    }
+
+    pub(crate) fn end_reviews(&self) {
         if let Some(reviews) = &self.reviews {
             reviews.end_all();
         }
@@ -5500,7 +5504,7 @@ impl Core {
     /// Ends an integrated session. Comes back at once; the session's
     /// `ended` event follows.
     pub fn integrated_stop(&self, id: &str) -> Result<(), String> {
-        crate::integrated::stop(&self.integrated, id)
+        crate::integrated::stop_requested(&self.integrated, id)
     }
 
     /// The user's shell in a pty, for the terminal panel. Hands back the pty
@@ -6278,9 +6282,10 @@ impl Core {
         pty::end(&self.sessions, &self.sessions.ids(), grace);
     }
 
-    /// Ends one pty as [`Core::pty_end_all`] does.
-    pub fn pty_end(&self, id: &str, grace: std::time::Duration) {
-        pty::end(&self.sessions, &[id.to_string()], grace);
+    /// Ends one pty for the daemon's idle limit.
+    #[cfg(unix)]
+    pub(crate) fn pty_expire(&self, id: &str, grace: std::time::Duration) {
+        pty::expire(&self.sessions, id, grace);
     }
 
     /// Describes a folder the user picked. The dialog itself is the window's

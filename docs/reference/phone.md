@@ -699,6 +699,7 @@ A folded project shows one dot after the computer name. A ring means a
 session is asking. Otherwise the dot shows the first state that applies,
 unread, working (pulsing), recently active (green) or older (yellow).
 The number beside it counts sessions asking or unread, each once.
+A session you stop on any device keeps its unread mark and sends no alert.
 Children count where they appear, even under a folded starter. **Done**
 and sessions already pinned under **Needs you** are left out.
 
@@ -940,8 +941,11 @@ reply triggers a fresh read to find whether the agent took the message.
 A computer that keeps what it has taken is asked first what became of a
 message, and its answer counts over the history, except where the history
 names the message by its id: then the agent has it. A message it holds for a
-session that does not run has the session started again. One it let go of
-is marked as not taken, with its words kept. When the computer can't tell
+session that does not run has the session started again. When a user stops
+a session, the host keeps unanswered questions and lets go of queued
+messages. A queued message then cannot restart the session. When the
+host itself shuts down, it keeps both. The phone marks a message the
+host let go of as not taken and keeps its words. When the computer can't tell
 whether the agent read a message, and its harness's history does not settle
 it, the phone says so and offers **Send again**, which sends the words as a
 new message. Nothing sends them by itself. A computer that

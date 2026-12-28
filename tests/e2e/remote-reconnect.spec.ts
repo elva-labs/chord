@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { dropped, installFakeCore, remoteCalls, startNew, tellRemote } from "./fake";
+import { dropped, installFakeCore, remoteCalls, sessionRowOf, startNew, tellRemote } from "./fake";
 
 // A project on another machine whose connection comes and goes: the
 // sessions there run on, kept by the machine. The window dims what it
@@ -311,6 +311,41 @@ test.describe("quitting with sessions running on a machine", () => {
     await agent(page, `f.startTurn("${H}");`);
   }
 
+  test("a remote stop leaves a background row read while a crash marks it unread", async ({ page }) => {
+    await working(page);
+    await page.getByTestId("new-session").click();
+    await startNew(page);
+    const first = sessionRowOf(page, 1);
+    await expect(sessionRowOf(page, 2)).toBeVisible();
+    await agent(page, `
+      f.emit("${H}", { type: "state", state: "idle", stopped: true });
+      f.emit("${H}", { type: "ended", clean: false, code: null, stopped: true });
+    `);
+    await expect(first.locator(".dot:not(.live)")).toBeVisible();
+    await expect(first.locator(".dot.unread")).toHaveCount(0);
+    await first.click();
+    await agent(page, 'f.end("int-2", false);');
+    await expect(sessionRowOf(page, 2).locator(".dot.unread")).toBeVisible();
+  });
+
+  test("an unanswered preview leaves work running without suggesting an update", async ({ page }) => {
+    await working(page);
+    await page.evaluate(() => { Object.assign(window, { __stopPreview: "timeout" }); });
+    await quit(page);
+    const question = page.getByTestId("close-window");
+    await expect(question).toContainText("lab did not answer, so work there will keep running.");
+    await expect(question).not.toContainText("Update Chord");
+    await expect(page.getByTestId("close-window-stop-remote")).toHaveCount(0);
+  });
+
+  test("leaves work running when the host cannot stop by run id", async ({ page }) => {
+    await working(page);
+    await page.evaluate(() => { Object.assign(window, { __stopPreview: "unsupported" }); });
+    await quit(page);
+    await expect(page.getByTestId("close-window")).toContainText("Update Chord on lab");
+    await expect(page.getByTestId("close-window-stop-remote")).toHaveCount(0);
+  });
+
   test("says they keep running there, offers to stop them first, and quits once they stop", async ({ page }) => {
     await working(page);
     await quit(page);
@@ -320,7 +355,7 @@ test.describe("quitting with sessions running on a machine", () => {
     await expect(page.getByTestId("close-window-confirm")).toHaveText("Quit");
     await expect(page.getByTestId("close-window-stop-remote")).toHaveText("Stop them and quit");
     await page.getByTestId("close-window-stop-remote").click();
-    expect(await remoteCalls(page)).toContain(`stop ${HOST}`);
+    expect(await remoteCalls(page)).toContain(`stop selected ${HOST} ${H}`);
     await expect.poll(() => controls(page)).toEqual(["quit"]);
   });
 

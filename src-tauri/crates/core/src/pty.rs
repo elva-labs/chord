@@ -27,6 +27,8 @@ pub use chord_link::protocol::SESSION_ENDED;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionEnded {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     pub id: String,
     /// None when the process was killed by a signal.
     pub code: Option<i32>,
@@ -38,7 +40,7 @@ pub struct SessionEnded {
 }
 
 struct Session {
-    stopped_by: Option<crate::caller::By>,
+    stopped_by: Option<Option<crate::caller::By>>,
     moving: bool,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -304,7 +306,8 @@ pub fn spawn(
                     id,
                     code,
                     clean,
-                    by,
+                    stopped: by.is_some(),
+                    by: by.flatten(),
                 },
             );
         }
@@ -370,8 +373,18 @@ pub fn pid(sessions: &Sessions, id: &str) -> Result<Option<u32>, String> {
 /// process group and the terminal's foreground group.
 pub fn end(sessions: &Sessions, ids: &[String], grace: Duration) {
     for id in ids {
-        let _ = kill_by(sessions, id, crate::caller::current());
+        let _ = kill(sessions, id);
     }
+    wait_for_end(sessions, ids, grace);
+}
+
+#[cfg(unix)]
+pub(crate) fn expire(sessions: &Sessions, id: &str, grace: Duration) {
+    let _ = hang_up(sessions, id, false);
+    wait_for_end(sessions, &[id.to_owned()], grace);
+}
+
+fn wait_for_end(sessions: &Sessions, ids: &[String], grace: Duration) {
     let until = Instant::now() + grace;
     let mut guard = sessions.inner.lock().expect("sessions lock");
     loop {
@@ -431,18 +444,18 @@ pub(crate) fn kill_idle(sessions: &Sessions, id: &str) -> bool {
 }
 
 pub fn kill(sessions: &Sessions, id: &str) -> Result<(), String> {
-    kill_by(sessions, id, None)
+    hang_up(sessions, id, true)
 }
 
-fn kill_by(sessions: &Sessions, id: &str, by: Option<crate::caller::By>) -> Result<(), String> {
+fn hang_up(sessions: &Sessions, id: &str, requested: bool) -> Result<(), String> {
     let mut guard = sessions.inner.lock().expect("sessions lock");
     let session = guard.get_mut(id).ok_or("no such session")?;
     session
         .killer
         .kill()
         .map_err(|e| format!("could not stop the agent: {e}"))?;
-    if !session.ended && session.stopped_by.is_none() {
-        session.stopped_by = by;
+    if requested && !session.ended && session.stopped_by.is_none() {
+        session.stopped_by = Some(crate::caller::current());
     }
     Ok(())
     // The entry is removed by the waiter thread once the process actually goes,
@@ -548,6 +561,7 @@ mod tests {
     #[test]
     fn a_clean_exit_is_code_zero() {
         let ended = SessionEnded {
+            stopped: false,
             id: "pty-1".into(),
             code: Some(0),
             clean: true,

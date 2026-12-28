@@ -419,7 +419,7 @@ was not told of is taken for the last. A mark another machine sends of its
 own session is weighed against that session's last turn as that machine told
 it, so every time compared is that machine's. A window that hears from
 another machine that a session it held unread was read there marks it read
-too; a machine with no window holds none unread, so it never does.
+too. A machine with no window shares explicit read and unread marks.
 
 A machine that answers `sessions_held` as a method it does not know runs a
 build from before it, and has none of this.
@@ -974,12 +974,23 @@ another, brings up the question again before anything stops. Anything
 started after that check keeps running. The end message on the machine
 names the computer that asked for the stop.
 
-Quitting the app asks first when a session there is working or waiting on
-the user, or a shell there is busy, and offers to stop them there before quitting; idle
-ones are left to the daemon's idle limit. The stop is offered only for a
-machine in reach, and the question says when one is not. Where a machine does
-not say it stopped them within 10 seconds, the question stays and says so
-rather than quitting.
+### Quitting or closing the window
+
+Quitting or closing the window leaves work on other machines running by
+default. The question counts only sessions working or waiting on you and
+busy shells that this computer started. A desktop host and a daemon both
+check the client id recorded when each run started. Runs without a known
+starter and runs started on the host or by another device stay out of the
+count. The daemon's [idle limit](#the-idle-limit) still applies.
+
+The optional stop names those runs by id. The host checks the ids, its own
+process and the starter again. A new run, even in the same conversation,
+keeps running. After a host restart the named runs are already gone.
+Work stays running on a machine that does not answer the count. The
+question suggests an update only for a host that lacks this kind of stop.
+When a stop goes unanswered for 10 seconds, the question stays open.
+
+### Reconnecting to the relay
 
 The desktop, phone and headless host ask the account service for the
 relay address on startup, on reconnect after a drop or failed setup, and
@@ -1242,7 +1253,15 @@ connected goes to every computer there.
 **Stopping and quitting.** Closing a row or project stops its local runs.
 For a run another device started on a remote machine, the row's menu
 offers Close here and a separate Stop action that names the machine.
-Stopping a run stops it for everyone. The project's menu says which
+Stopping a run stops it for everyone. A requested stop leaves
+[unread marks](reference/sessions.md#what-a-row-says) unchanged on
+every device and sends no notification. When a follower has been away
+too long for replay, the host checks its last event number. A turn that
+finished or a question that arrived in the meantime still makes the row
+unread, even when someone stopped the run afterwards. The daemon's
+idle limit is separate from a requested stop.
+
+The project's menu says which
 other computers are connected, and the
 Stop sessions and quit questions say that they are following the sessions too.
 

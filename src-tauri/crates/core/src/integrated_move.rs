@@ -151,7 +151,7 @@ pub(crate) fn freeze(
     save(queue, &snap.requests)?;
     machine.frozen = true;
     if let Some(keeping) = &mut machine.tracker.keeping {
-        keeping.leaving = true;
+        keeping.leaving = Some(Shutdown::Move);
     }
     live.stopping.store(true, Ordering::SeqCst);
     live.writer.lock().expect("writer lock").take();

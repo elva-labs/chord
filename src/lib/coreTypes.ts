@@ -1422,7 +1422,7 @@ export type IntegratedEventBody =
       attempts: number | null;
     }
   /** Sent on every change; the last one is the session's state. */
-  | { type: "state"; state: IntegratedState }
+  | { type: "state"; state: IntegratedState; stopped?: boolean }
   /** `notLoggedIn`: the user signs in with the agent in a terminal. */
   | {
       type: "error";
@@ -1430,7 +1430,7 @@ export type IntegratedEventBody =
       message: string;
     }
   /** The process is gone; nothing follows. */
-  | { type: "ended"; code: number | null; clean: boolean; by?: By }
+  | { type: "ended"; stopped?: boolean; code: number | null; clean: boolean; by?: By }
   /** The session went back to before `message`, a message of the user's:
       with `conversation`, the message and everything after it left the
       conversation; `files` are those put back as they were before it, none
@@ -2521,6 +2521,7 @@ export type RemoteState =
       sessions?: {
         integrated: { id: string; sessionId: string | null }[];
         stopped: { id: string; kind: "integrated" | "pty"; limit: number }[];
+        requestedStops?: string[];
       };
       /** The ptys shown here that are gone. */
       ended: string[];
@@ -2792,6 +2793,7 @@ export interface HookStatus {
 }
 
 export interface SessionEnded {
+  stopped?: boolean;
   id: string;
   by?: By;
   code: number | null;
@@ -5713,8 +5715,10 @@ export interface Core {
   remoteDisconnect(target: string): Promise<void>;
   /** Tries a host whose connection was lost, or let go of, again now. */
   remoteRetry(host: string): Promise<void>;
-  /** Lists what would stop. With confirmation, returns a fresh list if anything joined, null on success. */
-  remoteStopChecked(host: string, confirmed: StopPreview | null): Promise<StopPreview | null>;
+  /** A project stop covers the whole host and asks again for new arrivals.
+      A leave request covers only the caller's selected runs. Both return
+      null on success and a preview when confirmation is needed. */
+  remoteStopChecked(host: string, confirmed: StopPreview | null | { leaving: StopPreview | null }): Promise<StopPreview | null>;
   /** Stops every session and terminal on a host. */
   remoteStopSessions(host: string): Promise<void>;
   /** Starts the daemon on a host again on the newer build the machine

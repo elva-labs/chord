@@ -143,6 +143,7 @@ pub struct Joined {
     pub replay: Replay,
     pub latest: u64,
     pub ptys: Vec<PtyAt>,
+    pub requested_stops: Vec<String>,
     pub clients: Vec<Present>,
 }
 
@@ -267,6 +268,10 @@ struct State {
     next_seq: u64,
     /// The latest events, numbered with no gaps between them.
     log: VecDeque<Logged>,
+    /// Sequence of the last turn end or question for each live run.
+    last_news: HashMap<String, u64>,
+    /// Requested ends and the last news before each, beyond the replay log.
+    requested_stops: VecDeque<(String, u64)>,
     log_bytes: usize,
     /// Last piece evicted per run, kept until the run's end is evicted.
     evicted_piece: HashMap<String, u64>,
@@ -512,6 +517,54 @@ enum Delivery {
     Done,
 }
 
+impl State {
+    fn record_news(&mut self, event: &str, payload: &Value, run: Option<&str>, seq: u64) {
+        if event == crate::SESSION_IDENTIFIED {
+            if let Some(ring) = payload["ptyId"]
+                .as_str()
+                .and_then(|id| self.rings.get_mut(id))
+            {
+                ring.conversation = payload["sessionId"].as_str().map(str::to_owned);
+            }
+        } else if event == crate::activity::SESSION_EVENT
+            && matches!(
+                payload["kind"].as_str(),
+                Some("stop" | "failed" | "permission")
+            )
+        {
+            if let Some(session) = payload["sessionId"].as_str() {
+                for (id, ring) in &self.rings {
+                    if ring.ended.is_none() && ring.conversation.as_deref() == Some(session) {
+                        self.last_news.insert(id.clone(), seq);
+                    }
+                }
+            }
+        }
+        if let Some(id) = run {
+            // A stop can itself produce a final turnEnded.
+            if payload["stopped"] != true
+                && matches!(
+                    payload["type"].as_str(),
+                    Some("turnEnded" | "permissionAsked" | "questionAsked")
+                )
+            {
+                self.last_news.insert(id.to_owned(), seq);
+            }
+        }
+        if event == crate::pty::SESSION_ENDED || (run.is_some() && payload["type"] == "ended") {
+            if let Some(id) = payload["id"].as_str() {
+                let news = self.last_news.remove(id).unwrap_or_default();
+                if payload["stopped"] == true {
+                    self.requested_stops.push_back((id.to_owned(), news));
+                    if self.requested_stops.len() > 1024 {
+                        self.requested_stops.pop_front();
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Hub {
     pub fn new(limits: Limits) -> Arc<Hub> {
         Arc::new_cyclic(|me| Hub {
@@ -521,6 +574,8 @@ impl Hub {
                 next_client: 1,
                 next_seq: 1,
                 log: VecDeque::new(),
+                last_news: HashMap::new(),
+                requested_stops: VecDeque::new(),
                 log_bytes: 0,
                 evicted_piece: HashMap::new(),
                 rings: HashMap::new(),
@@ -1082,6 +1137,14 @@ impl Hub {
             },
         );
         let joined = Joined {
+            // Silence the stop only for followers already caught up with
+            // the turn or question that preceded it.
+            requested_stops: state
+                .requested_stops
+                .iter()
+                .filter(|(_, news)| *news <= after.unwrap_or_default())
+                .map(|(id, _)| id.clone())
+                .collect(),
             replay: replay.clone(),
             latest: state.next_seq - 1,
             ptys: state
@@ -2188,6 +2251,9 @@ impl Hub {
                 .and_then(|id| state.rings.get_mut(id))
             {
                 ring.agent = payload["about"]["kind"] != "shell";
+                if let Some(session) = payload["about"]["id"].as_str() {
+                    ring.conversation = Some(session.to_owned());
+                }
             }
         }
         if event == PTY_SIZED || event == crate::show::CONDUCT_REQUEST {
@@ -2210,6 +2276,7 @@ impl Hub {
         let run_id = (event == crate::integrated::INTEGRATED_EVENT)
             .then(|| payload["id"].as_str())
             .flatten();
+        state.record_news(event, &payload, run_id, seq);
         let stream = match run_id {
             Some(id) if chord_link::protocol::stream_piece(&payload).is_some() => {
                 StreamChange::Piece(id.to_owned())
@@ -2314,6 +2381,7 @@ fn line(pty: &str, offset: u64, bytes: &[u8], jump: Option<&str>) -> Arc<str> {
 /// character.
 #[derive(Default)]
 struct Ring {
+    conversation: Option<String>,
     // The window infers turn activity from a terminal agent's byte rate.
     agent: bool,
     bytes: VecDeque<u8>,
@@ -4767,6 +4835,48 @@ mod tests {
         assert_eq!(tail_for(&hub, 6, "a", 3), Some(vec![5]));
         assert_eq!(tail_for(&hub, 6, "b", 4), Some(vec![]));
         assert_eq!(tail_for(&hub, 3, "a", 3), None);
+    }
+
+    #[test]
+    fn reconnect_after_a_gap_keeps_news_before_a_requested_stop() {
+        let hub = Hub::new(Limits::default());
+        hub.emit("integrated_event", json!({"id":"a","type":"turnEnded"}));
+        hub.emit("integrated_event", json!({"id":"b","type":"questionAsked"}));
+        hub.open_ring("p", 1);
+        hub.emit(
+            crate::SESSION_IDENTIFIED,
+            json!({"ptyId":"p","sessionId":"chat"}),
+        );
+        hub.emit(
+            crate::activity::SESSION_EVENT,
+            json!({"sessionId":"chat","kind":"stop"}),
+        );
+        let caught_up = hub.latest();
+        hub.emit(
+            "integrated_event",
+            json!({"id":"c","type":"turnEnded","stopped":true}),
+        );
+        for id in ["a", "b", "c"] {
+            hub.emit(
+                "integrated_event",
+                json!({"id":id,"type":"ended","stopped":true}),
+            );
+        }
+        hub.emit(crate::pty::SESSION_ENDED, json!({"id":"p","stopped":true}));
+        hub.trim(&mut hub.lock(), Instant::now() + hub.limits.log_age);
+        for (after, quiet) in [(0, vec!["c"]), (caught_up, vec!["a", "b", "c", "p"])] {
+            hub.join(
+                Lines::default().writer(),
+                None,
+                Some(after),
+                Hello::default(),
+                |joined| {
+                    assert_eq!(joined.replay, Replay::Refused);
+                    assert_eq!(joined.requested_stops, quiet);
+                    None
+                },
+            );
+        }
     }
 
     #[test]

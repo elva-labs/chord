@@ -676,6 +676,37 @@ fn idle_sessions_stop_after_the_limit_and_then_the_daemon_ends() {
 }
 
 #[test]
+fn an_agent_expiring_while_away_is_not_a_requested_stop() {
+    let mut home = Home::new("daemon-idle-news");
+    home.limits = Some((1, 600));
+    let gone = home.fifo();
+    let mut front = home.front();
+    let instance = front.hello(None)["instance"].as_str().unwrap().to_string();
+    let run = agent(&mut front, &home.dir, false);
+    let seq = front.latest();
+    assert!(front.close().success());
+    assert_eq!(read_gone(gone), "gone");
+    let mut back = home.front();
+    assert_eq!(back.hello(Some((&instance, seq)))["resumed"], true);
+    let ended = |line: &&Value| {
+        line["event"] == "integrated_event"
+            && line["payload"]["id"] == run
+            && line["payload"]["type"] == "ended"
+    };
+    let heard = back
+        .heard
+        .until(|lines| lines.iter().any(|line| ended(&line)));
+    assert_ne!(
+        heard.iter().find(ended).unwrap()["payload"]["stopped"],
+        true
+    );
+    assert!(back.close().success());
+    let mut fresh = home.front();
+    assert_eq!(fresh.hello(None)["sessions"]["requestedStops"], json!([]));
+    assert!(fresh.close().success());
+}
+
+#[test]
 fn a_terminal_running_a_command_outlasts_the_idle_limit_and_its_prompt_does_not() {
     let mut home = Home::new("daemon-busy");
     home.limits = Some((1, 1));
@@ -732,6 +763,9 @@ fn a_terminal_running_a_command_outlasts_the_idle_limit_and_its_prompt_does_not(
     assert!(!heard
         .iter()
         .any(|l| l["event"] == "idle_stopped" && l["payload"]["id"] == busy.as_str()));
+    assert!(!heard.iter().any(|l| l["event"] == "session_ended"
+        && l["payload"]["id"] == idle
+        && l["payload"]["stopped"] == true));
     let attached = back.call("pty_attach", json!({ "id": busy, "from": 0 }));
     assert!(attached["result"].is_object(), "{attached}");
     let status = home.command(&["status"]).output().unwrap();

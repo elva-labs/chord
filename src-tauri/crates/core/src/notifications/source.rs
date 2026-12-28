@@ -141,6 +141,11 @@ impl Host {
         }
     }
 
+    /// Release the run without completing a turn or resolving a kept question.
+    pub(crate) fn stopped(&self, id: &str) {
+        self.runs.lock().unwrap().remove(id);
+    }
+
     pub(crate) fn integrated(&self, id: &str, event: &Event) -> Result<()> {
         let mut runs = self.runs.lock().unwrap();
         let Some(run) = runs.get_mut(id) else {

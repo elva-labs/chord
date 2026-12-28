@@ -1360,6 +1360,31 @@ impl StopPreview {
         preview
     }
 
+    /// A quit can only name runs this client started. Check the current
+    /// run, since a conversation can be resumed by another computer.
+    fn leaving(&mut self, core: &Core, selection: Option<&Self>) {
+        let client = crate::caller::current()
+            .map(|by| by.client)
+            .filter(|id| !id.is_empty());
+        let ours = |id: &String| {
+            client.as_ref().is_some_and(|client| {
+                core.started_entry(id)
+                    .and_then(|entry| entry.started_by)
+                    .is_some_and(|by| by.client == *client)
+            })
+        };
+        self.integrated.retain(|id| {
+            ours(id)
+                && selection.is_none_or(|seen| seen.integrated.contains(id))
+                && crate::integrated::standing(&core.integrated, id)
+                    .is_ok_and(|(state, _)| state != crate::integrated::SessionState::Idle)
+        });
+        self.agents
+            .retain(|id| ours(id) && selection.is_none_or(|seen| seen.agents.contains(id)));
+        self.terminals
+            .retain(|id| ours(id) && selection.is_none_or(|seen| seen.terminals.contains(id)));
+    }
+
     fn covers(&self, now: &Self) -> bool {
         self.run == now.run
             && now.integrated.iter().all(|id| self.integrated.contains(id))
@@ -1979,8 +2004,20 @@ fn run(
             Ok(Value::Null)
         }
         "sessions_stop_checked" => {
-            let confirmed: Option<StopPreview> = parse(params)?;
+            // The envelope cannot deserialize as a whole-machine confirmation
+            // on a host that only understands project menu stops.
             let mut now = StopPreview::here(core);
+            let confirmed: Option<StopPreview> = if let Some(selected) = params.get("leaving") {
+                let seen: Option<StopPreview> = parse(selected.clone())?;
+                // No run survives a host restart, even if a new id repeats.
+                if seen.as_ref().is_some_and(|seen| seen.run != now.run) {
+                    return Ok(Value::Null);
+                }
+                now.leaving(core, seen.as_ref());
+                seen
+            } else {
+                parse(params)?
+            };
             if !confirmed.is_some_and(|seen| seen.covers(&now)) {
                 return value(now);
             }
@@ -1993,7 +2030,8 @@ fn run(
         "sessions_stop_all" => {
             // Every agent and terminal this core runs, for a desktop that
             // asked to stop what runs on the machine.
-            core.integrated_stop_all();
+            crate::integrated::stop_selected(&core.integrated, core.integrated.ids());
+            core.end_reviews();
             core.pty_end_all(STOP_ALL_GRACE);
             Ok(Value::Null)
         }

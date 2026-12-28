@@ -897,7 +897,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     case "state":
       if (body.state === "idle" && session.turnEnd !== "cut" && session.turnEnd !== "failed")
         session.background = leftRunning(link.conversation.tasks);
-      settle(session, body.state, before, link);
+      settle(session, body.state, before, link, false, body.stopped);
       if (body.state === "idle") void weighFigure(key);
       break;
     case "taskFinished":
@@ -944,7 +944,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     case "ended":
       link.limitReached = null;
       runOver(key);
-      ended(session, link, body.code, body.clean);
+      ended(session, link, body.code, body.clean, body.stopped);
       break;
   }
 }
@@ -1001,7 +1001,7 @@ function identify(session: Session, id: string) {
 }
 
 /** The row says what the session's events say it is doing. A session that
-    stops working or asking while nobody looks is unread, with the first
+    stops working or asking on its own while nobody looks is unread, with the first
     line of what the agent last said unless it left a line of its own, when
     the agent did something of its own meanwhile: a compaction the agent
     does by itself while idle is housekeeping, and marks nothing. */
@@ -1011,6 +1011,7 @@ function settle(
   before: IntegratedState | null,
   link: Link,
   reattached = false,
+  stopped = false,
 ) {
   const working = state === "working";
   const asking = state === "asking";
@@ -1022,6 +1023,10 @@ function settle(
     // A window taking up a run already going draws it as it is, which is
     // no activity of the session.
     if (!reattached) touched(session);
+  }
+  if (stopped) {
+    link.worked = false;
+    return;
   }
   if (asking && before !== "asking") rang(session.key);
   else if (state === "idle" && before !== null && before !== "idle") {
@@ -1077,7 +1082,7 @@ function lastSaid(parts: Part[]): string | null {
   return null;
 }
 
-function ended(session: Session, link: Link, code: number | null, clean: boolean) {
+function ended(session: Session, link: Link, code: number | null, clean: boolean, stopped = false) {
   if (link.handle !== null) byHandle.delete(link.handle);
   link.handle = null;
   link.startedHere = null;
@@ -1088,7 +1093,7 @@ function ended(session: Session, link: Link, code: number | null, clean: boolean
   session.working = false;
   session.needs = null;
   session.changedAt = Date.now();
-  rang(session.key);
+  if (!stopped) rang(session.key);
   // The transcript is complete now, so the history it belongs in moved.
   void loadHistory(session.project);
 }
@@ -2522,23 +2527,23 @@ export function lineUnderEarlier(key: string, text: string) {
 }
 
 /** A session ended on its machine while the window was away from it. */
-export function endedAway(key: string) {
+export function endedAway(key: string, stopped = false) {
   const link = links.get(key);
   const session = byKey(key);
   if (link === undefined || session === null || link.handle === null) return;
-  endedThere(session, link);
+  endedThere(session, link, stopped);
 }
 
 /** The row and its thread end as the agent's own end would end them: the
     turn that was cut off stops working, and the thread stops where it
     stood, as nothing here heard how the turn went. */
-function endedThere(session: Session, link: Link) {
+function endedThere(session: Session, link: Link, stopped = false) {
   // What the run said while the window was away is not known here.
   link.beganIt = false;
   link.announced = null;
   link.conversation.apply({ type: "state", state: "idle" });
   link.conversation.endedUnheard();
-  ended(session, link, null, false);
+  ended(session, link, null, false, stopped);
 }
 
 /** What goes ahead of the user's words in a message to a session, and

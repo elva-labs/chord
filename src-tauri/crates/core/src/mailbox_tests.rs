@@ -1290,6 +1290,19 @@ fn waits_behind_a_turn(
 }
 
 #[test]
+fn a_requested_stop_drops_queued_phone_messages_before_the_next_visit() {
+    let place = Place::new("mail-requested-stop");
+    let account = Account::new();
+    let (core, id) = waits_behind_a_turn(&place, &account, Arc::default());
+    crate::integrated::stop_selected(&core.integrated, vec![id]);
+    place.rests();
+    assert_eq!(state(&core, M2), Some(State::Passed));
+    visit(&core);
+    assert!(core.live_run("t-1").is_none());
+    assert_eq!(place.given(1).len(), 1);
+}
+
+#[test]
 fn a_message_waiting_behind_a_turn_is_dropped_where_its_phone_was_removed_meanwhile() {
     type Ends = fn(&Place, &Core, &str);
     let ends: [(&str, Ends); 3] = [

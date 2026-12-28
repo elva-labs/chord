@@ -26,7 +26,8 @@
 import { untrack } from "svelte";
 import { clones } from "$lib/cloneJobs.svelte";
 import { lastSegment } from "$lib/paths";
-import { core } from "$lib/core";
+import { runIdOf } from "$lib/integrated.svelte";
+import { core, type StopPreview } from "$lib/core";
 import { hostOf, machineName } from "$lib/remote.svelte";
 import { reconnect } from "$lib/reconnect.svelte";
 import { othersOn } from "$lib/computers.svelte";
@@ -51,6 +52,7 @@ export interface BusyShell {
   label: string;
   /** The machine it runs on, `chord://<machine id>`; null for this one. */
   host?: string | null;
+  id?: string;
   /** What runs in it, the first started first. */
   running: string[];
 }
@@ -63,6 +65,8 @@ export function localClones() {
 export const leaving = $state({
   /** The busy shells the question names, once they are read. */
   busy: [] as BusyShell[],
+  away: [] as Away[],
+  checking: false,
 });
 
 /** How long a shell's processes are waited for before the window decides
@@ -99,28 +103,56 @@ export interface Away {
   waiting: number;
   /** Its busy shells. */
   shells: number;
-  /** Its connection is up, so what runs there can be stopped from here. */
-  reachable: boolean;
+  /** A missing preview never authorises a stop. */
+  preview: StopPreview | null;
+  unavailable?: "offline" | "unsupported" | "unanswered";
 }
 
-/** The sessions on a turn and the busy shells on each other machine. */
-export function runningAway(busy: BusyShell[] = []): Away[] {
-  const by = new Map<string, Away>();
-  const of = (host: string) => {
-    let away = by.get(host);
-    if (away === undefined)
-      by.set(host, (away = { host, count: 0, waiting: 0, shells: 0, reachable: reconnect.hosts[host] === undefined }));
-    return away;
-  };
-  for (const session of onTurn()) {
+/** Capture ids before any process or ownership reads can yield. A run
+    replacing one of these rows never enters this question. */
+export async function runningAway(busy: Promise<BusyShell[]>): Promise<Away[]> {
+  const turns = onTurn().flatMap((session) => {
     const host = hostOf(session.project);
-    if (host === null) continue;
-    const away = of(host);
-    away.count += 1;
-    if (session.needs === "permission") away.waiting += 1;
-  }
-  for (const shell of busy) if (shell.host != null) of(shell.host).shells += 1;
-  return [...by.values()];
+    if (!host) return [];
+    const id = runIdOf(session)?.replace(host + "#", "");
+    return id ? [{ host, id, integrated: session.kind === "integrated", waiting: session.needs === "permission" }] : [];
+  });
+  const shells = await busy;
+  const hosts = new Set([...turns.map((turn) => turn.host), ...shells.flatMap((shell) => shell.host ? [shell.host] : [])]);
+  const answers = await Promise.all([...hosts].map(async (host): Promise<Away> => {
+    const unavailable = (why: Away["unavailable"]): Away =>
+      ({ host, count: 0, waiting: 0, shells: 0, preview: null, unavailable: why });
+    if (reconnect.hosts[host] !== undefined) return unavailable("offline");
+    let available: StopPreview | null;
+    try {
+      available = await core().remoteStopChecked(host, { leaving: null });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      // Hosts with only the project stop expect the process id at the top level.
+      const legacy = reason.startsWith("no such method") || reason.startsWith("bad parameters: missing field `run`");
+      return unavailable(legacy ? "unsupported" : "unanswered");
+    }
+    if (!available) return unavailable("unanswered");
+    const selected = turns.filter((turn) =>
+      turn.host === host && (turn.integrated ? available.integrated : available.agents).includes(turn.id),
+    );
+    const terminals = shells.flatMap((shell) =>
+      shell.host === host && shell.id && available.terminals.includes(shell.id) ? [shell.id] : [],
+    );
+    return {
+      host,
+      count: selected.length,
+      waiting: selected.filter((turn) => turn.waiting).length,
+      shells: terminals.length,
+      preview: {
+        run: available.run,
+        integrated: selected.filter((turn) => turn.integrated).map((turn) => turn.id),
+        agents: selected.filter((turn) => !turn.integrated).map((turn) => turn.id),
+        terminals,
+      },
+    };
+  }));
+  return answers.filter((one) => !one.preview || one.count + one.shells > 0);
 }
 
 function onTurn() {
@@ -177,9 +209,10 @@ export async function busyShells(shells: Shell[] = openShells(), name: (shell: S
   const read = await Promise.all(
     shells.filter(isOpen).map(async (shell) => {
       const late = new Promise<string[]>((done) => setTimeout(() => done([]), READ_WITHIN));
-      const running = await Promise.race([runningIn(shell.ptyId!), late]);
+      const id = shell.ptyId!;
+      const running = await Promise.race([runningIn(id), late]);
       const host = hostOf(shell.project);
-      return host === null ? { label: name(shell), running } : { label: name(shell), running, host };
+      return host === null ? { label: name(shell), running } : { label: name(shell), running, host, id: id.replace(host + "#", "") };
     }),
   );
   return read.filter((shell) => shell.running.length > 0);
@@ -206,20 +239,26 @@ export function busyGoing(closed: Closed): Promise<BusyShell[]> {
     busy shells once they are read; otherwise the shells are read first,
     and the window goes at once when none is busy. */
 export async function leaveAsked(ask: { kind: "window" | "quit"; generation: number }) {
-  if (localClones().length > 0 || running().count > 0 || anyUnsaved()) {
-    leaving.busy = [];
-    leaveRequested(ask);
-    leaving.busy = await busyShells();
-    return;
-  }
-  const busy = await busyShells();
-  if (busy.length === 0 && localClones().length === 0 && running().count === 0 && !anyUnsaved()) {
-    if (editor.asking?.kind === "leave") editor.asking = null;
+  leaving.busy = [];
+  leaving.away = [];
+  leaving.checking = running().count > runningHere().count || openShells().some((shell) => hostOf(shell.project) !== null);
+  const immediate = localClones().length > 0 || running().count > 0 || anyUnsaved();
+  const busy = busyShells();
+  const away = runningAway(busy);
+  if (immediate) leaveRequested(ask);
+  const current = () => editor.asking?.kind === "leave" && editor.asking.generation === ask.generation;
+  const shells = await busy;
+  if (immediate && !current()) return;
+  leaving.busy = shells;
+  if (!immediate && shells.length) leaveRequested(ask);
+  const checked = await away;
+  if ((immediate || shells.length) && !current()) return;
+  leaving.checking = false;
+  leaving.away = checked;
+  if (!checked.length && !shells.some((shell) => !shell.host) && !localClones().length && !runningHere().count && !anyUnsaved()) {
+    if (current()) editor.asking = null;
     confirmLeave(ask.kind);
-    return;
-  }
-  leaving.busy = busy;
-  leaveRequested(ask);
+  } else if (!current()) leaveRequested(ask);
 }
 
 /** A count and its noun, kept together on one line. */
@@ -285,14 +324,19 @@ function awayQuestion(
 ): { question: string; detail: string; action: string; stopAction?: string } {
   const { count, waiting } = open;
   const action = kind === "quit" ? "Quit" : "Close window";
+  const outSaid = away.filter((one) => !one.preview).map((one) => {
+    const name = machineName(one.host);
+    if (one.unavailable === "unanswered") return `${name} did not answer, so work there will keep running.`;
+    return one.unavailable === "offline"
+      ? `${name} is out of reach, so nothing there can be stopped from here.`
+      : `Work on ${name} will keep running. Update Chord on ${name} to stop individual runs when leaving.`;
+  });
+  away = away.filter((one) => one.preview !== null);
+  if (!away.length) {
+    const local = runningQuestion(kind, open, busy);
+    return { ...local, detail: [count || busy.length ? local.detail : "", ...outSaid].filter(Boolean).join(" ") };
+  }
   const where = listed(away.map((one) => machineName(one.host)));
-  // What runs on a machine out of reach cannot be stopped from here.
-  const out = away.filter((one) => !one.reachable);
-  const outSaid =
-    out.length === 0
-      ? []
-      : [`${listed(out.map((one) => machineName(one.host)))} ${out.length === 1 ? "is" : "are"} out of reach, so nothing there can be stopped from here.`];
-  const stoppable = out.length < away.length;
   const awayCount = away.reduce((sum, one) => sum + one.count, 0);
   const awayWaiting = away.reduce((sum, one) => sum + one.waiting, 0);
   const awayShells = away.reduce((sum, one) => sum + one.shells, 0);
@@ -302,7 +346,7 @@ function awayQuestion(
   // Another computer following what runs there, which stopping stops for
   // it too.
   const others = [
-    ...new Set(away.filter((one) => one.reachable).flatMap((one) => othersOn(one.host).map((present) => present.label || "another computer"))),
+    ...new Set(away.flatMap((one) => othersOn(one.host).map((present) => present.label || "another computer"))),
   ];
   const followed =
     others.length === 0
@@ -324,7 +368,7 @@ function awayQuestion(
       question: ask(`${things(awayCount, awayShells)} running on ${where}`),
       detail: sentences.join(" "),
       action,
-      ...(stoppable ? { stopAction: kind === "quit" ? "Stop them and quit" : "Stop them and close" } : {}),
+      stopAction: kind === "quit" ? "Stop them and quit" : "Stop them and close",
     };
   }
   const here = count + busy.length;
@@ -346,7 +390,7 @@ function awayQuestion(
       ...outSaid,
     ].join(" "),
     action,
-    ...(stoppable ? { stopAction: kind === "quit" ? "Stop all and quit" : "Stop all and close" } : {}),
+    stopAction: kind === "quit" ? "Stop all and quit" : "Stop all and close",
   };
 }
 

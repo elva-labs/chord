@@ -535,6 +535,7 @@ impl Served {
                         "integrated": integrated,
                         "ptys": ptys,
                         "stopped": stopped,
+                        "requestedStops": joined.requested_stops,
                     });
                 }
                 answer_line(Message::ok(id, answer), about, waiting.as_ref())
