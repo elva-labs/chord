@@ -526,18 +526,41 @@ impl State {
             {
                 ring.conversation = payload["sessionId"].as_str().map(str::to_owned);
             }
-        } else if event == crate::activity::SESSION_EVENT
-            && matches!(
-                payload["kind"].as_str(),
-                Some("stop" | "failed" | "permission")
-            )
-        {
+        } else if event == crate::activity::SESSION_EVENT {
             if let Some(session) = payload["sessionId"].as_str() {
-                for (id, ring) in &self.rings {
-                    if ring.ended.is_none() && ring.conversation.as_deref() == Some(session) {
-                        self.last_news.insert(id.clone(), seq);
+                for (id, ring) in &mut self.rings {
+                    if ring.ended.is_some() || ring.conversation.as_deref() != Some(session) {
+                        continue;
+                    }
+                    match payload["kind"].as_str() {
+                        Some("prompt" | "delegated") => ring.working = true,
+                        Some("idle") if !ring.working => continue,
+                        Some("stop" | "failed" | "permission" | "idle") => {
+                            ring.working = false;
+                            self.last_news.insert(id.clone(), seq);
+                        }
+                        _ => {}
                     }
                 }
+            }
+        } else if event == crate::sessions_held::SESSIONS_HELD {
+            // Without hooks the window infers turns from terminal output.
+            // Only a live run going quiet can finish one.
+            for row in payload["rows"].as_array().into_iter().flatten() {
+                let (Some(id), Some(running)) = (row["run"].as_str(), row["running"].as_bool())
+                else {
+                    continue;
+                };
+                let Some(ring) = self.rings.get_mut(id) else {
+                    continue;
+                };
+                if row["terminal"] != true || ring.ended.is_some() {
+                    continue;
+                }
+                if ring.working && !running {
+                    self.last_news.insert(id.to_owned(), seq);
+                }
+                ring.working = running && row["waits"].is_null();
             }
         }
         if let Some(id) = run {
@@ -2382,6 +2405,8 @@ fn line(pty: &str, offset: u64, bytes: &[u8], jump: Option<&str>) -> Arc<str> {
 #[derive(Default)]
 struct Ring {
     conversation: Option<String>,
+    /// A terminal turn whose finish has yet to be reported.
+    working: bool,
     // The window infers turn activity from a terminal agent's byte rate.
     agent: bool,
     bytes: VecDeque<u8>,
@@ -4835,6 +4860,65 @@ mod tests {
         assert_eq!(tail_for(&hub, 6, "a", 3), Some(vec![5]));
         assert_eq!(tail_for(&hub, 6, "b", 4), Some(vec![]));
         assert_eq!(tail_for(&hub, 3, "a", 3), None);
+    }
+
+    #[test]
+    fn reconnect_after_a_gap_counts_a_terminal_finish_once() {
+        let hub = Hub::new(Limits::default());
+        let report = |run: &str, running: bool| {
+            hub.emit(
+                crate::sessions_held::SESSIONS_HELD,
+                json!({"rows":[{"run":run,"terminal":true,"running":running}],"gone":[]}),
+            );
+        };
+        let hook = |session: &str, kind: &str| {
+            hub.emit(
+                crate::activity::SESSION_EVENT,
+                json!({"sessionId":session,"kind":kind}),
+            );
+        };
+        for id in ["quiet", "hook", "busy", "rest"] {
+            hub.open_ring(id, 1);
+            report(id, id != "rest");
+        }
+        hub.open_ring("idle", 1);
+        for id in ["hook", "idle"] {
+            hub.emit(
+                crate::SESSION_IDENTIFIED,
+                json!({"ptyId":id,"sessionId":id}),
+            );
+        }
+        hook("hook", "stop");
+        hook("idle", "prompt");
+        let before = hub.latest();
+        hook("idle", "idle");
+        report("quiet", false);
+        let after = hub.latest();
+        report("quiet", false);
+        report("hook", false);
+        hook("idle", "idle");
+        hook("hook", "idle");
+        report("rest", false);
+        for id in ["quiet", "hook", "busy", "rest", "idle"] {
+            hub.emit(crate::pty::SESSION_ENDED, json!({"id":id,"stopped":true}));
+        }
+        hub.trim(&mut hub.lock(), Instant::now() + hub.limits.log_age);
+        for (cursor, quiet) in [
+            (before, vec!["hook", "busy", "rest"]),
+            (after, vec!["quiet", "hook", "busy", "rest", "idle"]),
+        ] {
+            hub.join(
+                Lines::default().writer(),
+                None,
+                Some(cursor),
+                Hello::default(),
+                |joined| {
+                    assert_eq!(joined.replay, Replay::Refused);
+                    assert_eq!(joined.requested_stops, quiet);
+                    None
+                },
+            );
+        }
     }
 
     #[test]
