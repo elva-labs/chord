@@ -290,9 +290,16 @@ impl Host {
                 }
             }
         }
-        let allowed = |device: &Id| self.peers.allowed(device).is_ok();
+        let allowed = |device: &Id| !withheld && self.peers.allowed(device).is_ok();
+        self.outbox.retain(|(to, frame)| {
+            if let Some(peer) = to.as_ref().filter(|peer| !allowed(peer)) {
+                self.sent.discard_queued(*peer, frame);
+                return false;
+            }
+            true
+        });
         self.notices
-            .retain(|n| !withheld && allowed(&n.peer) && n.cut.until > now);
+            .retain(|n| allowed(&n.peer) && n.cut.until > now);
         self.sent.keep_devices(allowed);
         self.connections.retain(|device, _| allowed(device));
         let ending: Vec<(Id, CloseReason)> = self
@@ -357,7 +364,13 @@ impl Host {
             }
             _ => {}
         }
-        out.extend(self.flush(now));
+        // An account read can revoke frames still waiting for publication.
+        if !matches!(
+            out.first(),
+            Some(Out::ReadRemovals { .. } | Out::ReadDevices)
+        ) {
+            out.extend(self.flush(now));
+        }
         out
     }
 
@@ -410,6 +423,11 @@ impl Host {
     /// waits; they are few and small, and the runner counts them in its
     /// pace.
     pub fn close_all(&mut self, reason: CloseReason, now: Instant) -> Vec<Out> {
+        if matches!(reason, CloseReason::Removed | CloseReason::NotAllowed) {
+            self.outbox.clear();
+            self.sent = Sent::default();
+            self.withheld = true;
+        }
         self.notices.clear();
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
         let mut out = Vec::new();

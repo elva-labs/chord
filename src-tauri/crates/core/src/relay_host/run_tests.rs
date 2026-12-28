@@ -909,6 +909,49 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
 }
 
 #[test]
+fn failed_incomplete_and_withheld_reads_leave_authority_at_the_last_good_read() {
+    use chord_link::relay_client::Authority;
+    let key = ask(1);
+    let host = machine(1, &key);
+    let client = machine(2, &key);
+    let list = listed(&[&host, &client]);
+    let fake = reading(&host, list.clone(), vec![]);
+    let me = fake.identity().unwrap();
+    let mut authority = Authority::default();
+    let mut wanted = Default::default();
+    authority
+        .read(&fake, &me, Default::default(), &mut wanted)
+        .unwrap();
+    let good = authority.last_verified(&me).unwrap();
+    *fake.switch_during_setup.lock().unwrap() = Some((0, true));
+    assert!(authority
+        .read(&fake, &me, Default::default(), &mut wanted)
+        .is_err());
+    assert_eq!(authority.last_verified(&me), Some(good));
+    let statement = removal(&client, &id(3));
+    let head = statement.head(statement_hash(&account(), &statement));
+    let refused = reading(&host, list, vec![statement.clone(), statement]);
+    authority
+        .read(&refused, &me, Default::default(), &mut wanted)
+        .unwrap();
+    assert_eq!(authority.last_verified(&me), Some(good));
+    wanted.insert(client.id, head);
+    assert!(
+        authority
+            .read(&fake, &me, Default::default(), &mut wanted)
+            .unwrap()
+            .1
+    );
+    assert_eq!(authority.last_verified(&me), Some(good));
+    assert!(authority
+        .last_verified(&Identity {
+            device: client.id,
+            ..me
+        })
+        .is_none());
+}
+
+#[test]
 fn a_head_another_device_holds_stays_wanted_until_the_log_reaches_it() {
     use crate::account_crypto::removals::RemovalLog;
     use std::collections::HashMap;

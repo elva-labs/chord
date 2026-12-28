@@ -2149,6 +2149,29 @@ mod through_the_broker {
     }
 
     #[test]
+    fn removal_discards_client_output_waiting_for_a_send_slot() {
+        let (world, connection) = opened_world();
+        let (reply, wait) = std::sync::mpsc::channel();
+        world.client.tell(Event::SessionsForTest(reply));
+        let sessions = wait.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(sessions.len(), 1);
+        world.client.pace_for_test(0);
+        let before = world.client.published().len();
+        let line = json!({"id":7,"method":"ping","params":{"blob":noise(8192)}}).to_string();
+        world.client.tell(Event::Line(sessions[0], line));
+        world.client.pace_for_test(0);
+        *world.reading.devices.lock().unwrap() = listed(&[&world.desktop]);
+        world.client.look();
+        until("the removed host is detached", || !connection.is_alive());
+        world.client.pace_for_test(80);
+        // The second event runs after the first one's flush.
+        world.client.pace_for_test(80);
+        assert!(world.client.published()[before..]
+            .iter()
+            .all(|(_, bytes)| *bytes < 4096));
+    }
+
+    #[test]
     fn another_network_connects_again_at_once_and_the_session_goes_on() {
         let (world, connection) = opened_world();
         let desktop = world.desktop.id.to_string();
