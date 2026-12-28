@@ -5509,6 +5509,17 @@ fn pty_detach(remotes: State<'_, Arc<Remotes>>, hub: State<'_, Arc<Hub>>, id: St
     }
 }
 
+/// With no confirmation the host only lists what would stop.
+#[tauri::command]
+async fn remote_stop_checked(
+    remotes: State<'_, Arc<Remotes>>,
+    host: String,
+    confirmed: Option<Value>,
+) -> Result<Value, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || remotes.stop_checked(&host, confirmed)).await
+}
+
 /// Stops every session and terminal on a host.
 #[tauri::command]
 async fn remote_stop_sessions(
@@ -6158,6 +6169,7 @@ pub fn run() {
             pty_reattach,
             pty_detach,
             remote_stop_sessions,
+            remote_stop_checked,
             create_project,
             remote_dirs,
             clone_repository,

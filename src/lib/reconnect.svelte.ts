@@ -26,7 +26,7 @@
  */
 
 import { untrack } from "svelte";
-import { core, type IdleStopped, type RemoteState } from "$lib/core";
+import { core, type IdleStopped, type RemoteState, type StopPreview } from "$lib/core";
 import { activeSession, byKey, ended as sessionEnded, retakeTerminals, sessions, type Session } from "$lib/sessions.svelte";
 import { ended as shellEnded, retakeShells, terminals } from "$lib/terminals.svelte";
 import {
@@ -92,7 +92,7 @@ export const reconnect = $state({
   truncated: {} as Record<string, true>,
   /** The host whose sessions the user asked to stop, while the question
       is up. */
-  stopping: null as string | null,
+  stopping: null as { host: string; preview: StopPreview | null; changed?: boolean; failed?: boolean } | null,
   /** Shells that closed as their machine restarted for an update, by
       shell key. */
   closed: {} as Record<string, true>,
@@ -508,7 +508,7 @@ export async function disconnect(host: string) {
   await core().remoteDisconnect(host);
 }
 
-/** What stopping a machine's sessions would end there. */
+/** What this window has open on the machine. */
 export function onHost(host: string) {
   const mine = (path: string) => hostOf(path) === host;
   const live = sessions.all.filter(
@@ -523,21 +523,35 @@ export function onHost(host: string) {
   };
 }
 
-/** Asks first, where anything runs there; ends them where nothing does. */
-export function askStopSessions(host: string) {
-  const counts = onHost(host);
-  if (counts.sessions === 0 && counts.shells === 0) {
-    void core().remoteStopSessions(host);
-    return;
-  }
-  reconnect.stopping = host;
+let stopRequest = 0;
+
+/** Only the host knows what other projects and computers have started. */
+export async function askStopSessions(host: string) {
+  const request = ++stopRequest;
+  const preview = await core().remoteStopChecked(host, null).catch(() => null);
+  if (request === stopRequest) reconnect.stopping = { host, preview };
 }
 
-/** The question was answered. */
+function empty(preview: StopPreview | null) {
+  return preview !== null && !preview.integrated.length && !preview.agents.length && !preview.terminals.length;
+}
+
 export async function stopSessions(stop: boolean) {
-  const host = reconnect.stopping;
+  const question = reconnect.stopping;
   reconnect.stopping = null;
-  if (stop && host !== null) await core().remoteStopSessions(host);
+  const request = ++stopRequest;
+  if (!stop || question === null || empty(question.preview)) return;
+  const { host, preview } = question;
+  if (question.failed) return;
+  try {
+    if (preview === null) return await core().remoteStopSessions(host);
+    const updated = await core().remoteStopChecked(host, preview);
+    if (updated !== null && request === stopRequest)
+      reconnect.stopping = { host, preview: updated, changed: true };
+  } catch {
+    // A counted confirmation never authorizes an unchecked retry.
+    if (request === stopRequest) reconnect.stopping = { host, preview, failed: true };
+  }
 }
 
 /** A count and its noun. */
@@ -727,40 +741,27 @@ let restartAsks = 0;
 
 /** The menu item's line under Stop sessions. */
 export function stopLine(host: string): string {
-  const counts = onHost(host);
-  const parts = [
-    counts.sessions > 0 ? counted(counts.sessions, "session", "sessions") : null,
-    counts.shells > 0 ? counted(counts.shells, "shell", "shells") : null,
-  ].filter((part) => part !== null);
-  if (parts.length === 0) return "Nothing runs there now.";
   const others = othersNamed(host);
-  return others === null ? `End its ${parts.join(" and ")} there.` : `End its ${parts.join(" and ")} there, for ${others} too.`;
+  return others === null ? "End all sessions in every project." : `End all sessions in every project, for ${others} too.`;
 }
 
-/** The stop question's title and fact. */
-export function stopQuestion(host: string): { title: string; fact: string } {
-  const counts = onHost(host);
+export function stopQuestion({ host, preview, changed, failed }: NonNullable<typeof reconnect.stopping>) {
   const name = machineName(host);
-  const what =
-    counts.sessions > 0
-      ? counted(counts.sessions, "session", "sessions")
-      : counted(counts.shells, "shell", "shells");
-  const doing = [
-    counts.working > 0 ? `${counts.working} ${counts.working === 1 ? "is" : "are"} working` : null,
-    counts.waiting > 0 ? `${counts.waiting} ${counts.waiting === 1 ? "is" : "are"} waiting on you` : null,
-  ].filter((part) => part !== null);
-  const facts: string[] = [];
-  if (doing.length > 0) facts.push(`${doing.join(" and ")}.`);
-  if (counts.sessions > 0 && counts.shells > 0)
-    facts.push(`${counted(counts.shells, "shell closes", "shells close")} with ${counts.sessions === 1 ? "it" : "them"}.`);
+  if (failed) return { title: `${name} did not confirm the stop.`, fact: "", dismissOnly: true };
+  if (empty(preview)) return { title: `Nothing is running on ${name}.`, fact: "", dismissOnly: true };
+  const agents = preview === null ? 0 : preview.integrated.length + preview.agents.length;
+  const terminals = preview?.terminals.length ?? 0;
+  const what = [
+    agents ? counted(agents, "agent", "agents") : null,
+    terminals ? counted(terminals, "terminal", "terminals") : null,
+  ].filter(Boolean).join(" and ");
+  const facts = [];
+  if (changed) facts.push("More sessions started. Nothing was stopped.");
+  facts.push(`This stops all sessions on ${name} across every project, including those started on ${name} itself.`);
   const others = othersOn(host);
   if (others.length > 0)
-    facts.push(`${othersNamed(host)} ${others.length === 1 ? "is" : "are"} following ${counts.sessions + counts.shells === 1 ? "it" : "them"} too.`);
-  if (counts.sessions > 0)
-    facts.push(
-      counts.sessions === 1 ? "Its conversation stays here to resume." : "Their conversations stay here to resume.",
-    );
-  return { title: `Stop ${what} on ${name}?`, fact: facts.join(" ") };
+    facts.push(`${othersNamed(host)} ${others.length === 1 ? "is" : "are"} following ${agents + terminals === 1 ? "it" : "them"} too.`);
+  return { title: `Stop ${what || "all agents and terminals"} on ${name}?`, fact: facts.join(" "), dismissOnly: false };
 }
 
 /** Takes in where a machine's connection stands. */
@@ -1057,6 +1058,7 @@ export function resetReconnect(now: () => number = Date.now) {
   reconnect.hosts = {};
   reconnect.away = {};
   reconnect.truncated = {};
+  ++stopRequest;
   reconnect.stopping = null;
   reconnect.closed = {};
   reconnect.putAway = {};

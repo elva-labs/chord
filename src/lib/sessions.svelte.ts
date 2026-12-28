@@ -1,3 +1,4 @@
+import { elsewhere } from "$lib/computers.svelte";
 import { YELLOW_FOR } from "$lib/sessionFold";
 export { earlierLabel, YELLOW_FOR } from "$lib/sessionFold";
 import { readSessionValue, writeSessionValue, sameValue, mergeTokenDomains } from "$lib/sessionStorage";
@@ -311,6 +312,7 @@ export interface Session {
       moving the row leave it as it was. */
   activeAt: number | null;
   exitCode: number | null;
+  stoppedFrom?: string | null;
   error: string | null;
   /** Set once the terminal has been created, so it is only built once. */
   mounted: boolean;
@@ -3826,6 +3828,7 @@ export function started(
   const session = byKey(key);
   if (session === null) return false;
   session.ptyId = ptyId;
+  session.stoppedFrom = null;
   session.startedAt = Date.now();
   session.status = "running";
   const quiet = quietly.has(key);
@@ -3926,6 +3929,7 @@ export function ended(event: SessionEnded): boolean {
   // A run a reopen stopped goes on the other way, and its row never ends.
   if (runEnded(session.key)) return true;
   session.exitCode = event.code;
+  session.stoppedFrom = elsewhere(event.by);
   session.status = event.clean ? "exited" : "crashed";
   // An ending is something to see too, and not a thing still working.
   session.working = false;
@@ -4432,6 +4436,8 @@ export function statusMessage(session: Session): string {
   const waitingOn = session.status === "dormant" && takingUp.has(session.key) ? hostOf(session.project) : null;
   if (waitingOn !== null)
     return `Reconnecting to ${machineName(waitingOn)}. The session keeps running there.`;
+  if ((session.status === "exited" || session.status === "crashed") && session.stoppedFrom)
+    return `Stopped from ${session.stoppedFrom}.`;
   switch (session.status) {
     case "dormant":
       return unprompted(session)

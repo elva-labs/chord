@@ -1824,6 +1824,68 @@ fn a_session_that_lingers_is_asked_to_end_before_it_is_killed() {
 }
 
 #[test]
+fn checked_stop_counts_local_runs_and_names_the_requesting_computer() {
+    crate::scratch::isolate();
+    let home = Scratch::new("checked-stop");
+    let recorder = Arc::new(Recorder::default());
+    let core = crate::Core::at_home_with_registry(
+        recorder.clone(),
+        Some(home.to_path_buf()),
+        crate::adapter::test_registry().clone(),
+    );
+    let checked = |params| {
+        crate::protocol::dispatch_by(
+            &core,
+            "sessions_stop_checked",
+            params,
+            Some(computer("studio")),
+            |_| Box::new(|_| true),
+        )
+        .unwrap()
+    };
+    let empty = checked(Value::Null);
+    let agent = start_in(
+        "checked",
+        &format!("{READY}\ndrain"),
+        core.integrated_sessions(),
+        |_| {},
+    );
+    agent.until_type("ready");
+    let first = checked(empty);
+    assert_eq!(first["integrated"], serde_json::json!([agent.id]));
+    let shell = core.shell(&home, 80, 24, |_| Box::new(|_| true)).unwrap();
+    let both = checked(first);
+    assert_eq!(both["terminals"], serde_json::json!([shell]));
+    assert_eq!(both["integrated"], serde_json::json!([agent.id]));
+    let mut replaced = both.clone();
+    replaced["terminals"][0] = Value::from("earlier");
+    assert_eq!(checked(replaced), both);
+    let mut restarted = both.clone();
+    restarted["run"] = Value::from("another process");
+    assert_eq!(checked(restarted), both);
+    assert_eq!(checked(both), Value::Null);
+    assert_eq!(
+        agent.until_type("ended").pop().unwrap()["by"]["label"],
+        "studio"
+    );
+    let events = Waits::default().until(
+        || {
+            recorder
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, _)| name == crate::pty::SESSION_ENDED)
+                .map(|(_, payload)| payload.clone())
+                .collect()
+        },
+        |event| event["id"] == shell,
+    );
+    assert_eq!(events.last().unwrap()["by"]["label"], "studio");
+    assert!(core.sessions.ids().is_empty());
+}
+
+#[test]
 fn stop_all_ends_every_session() {
     let sessions = Arc::new(Sessions::with_deadlines(short_graces()));
     let a = start_in(

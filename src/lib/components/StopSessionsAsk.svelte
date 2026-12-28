@@ -1,9 +1,7 @@
 <script lang="ts">
   import { fromAction } from "svelte/attachments";
   /**
-   * The question before a machine's sessions are stopped there: how many
-   * sessions and shells stop, how many are working or waiting on the user,
-   * and that their conversations stay to resume. Cancel has the keyboard;
+   * The host names what stops. Cancel has the keyboard.
    * Tab stays inside the sheet, and Escape cancels.
    */
   import { tick } from "svelte";
@@ -13,8 +11,7 @@
   import { reconnect, stopQuestion, stopSessions } from "$lib/reconnect.svelte";
   import { tabWithin } from "$lib/tabStops";
 
-  let host = $derived(reconnect.stopping);
-  let asked = $derived(host === null ? null : stopQuestion(host));
+  let asked = $derived(reconnect.stopping === null ? null : stopQuestion(reconnect.stopping));
 
   const choices: AskChoice[] = [
     {
@@ -25,6 +22,9 @@
       run: () => void stopSessions(true),
     },
     { id: "cancel", label: "Cancel", testid: "stop-sessions-cancel", quiet: true, run: () => void stopSessions(false) },
+  ];
+  const dismiss: AskChoice[] = [
+    { id: "cancel", label: "OK", testid: "stop-sessions-ok", run: () => void stopSessions(false) },
   ];
   let pointed = $state<string | null>("cancel");
 
@@ -61,7 +61,7 @@
     >
       {#snippet what()}<b>{asked.title}</b>{/snippet}
       {#snippet fact()}{asked.fact}{/snippet}
-      {#snippet actions()}<AskChoices {choices} bind:pointed />{/snippet}
+      {#snippet actions()}<AskChoices choices={asked.dismissOnly ? dismiss : choices} bind:pointed />{/snippet}
     </AskCard>
   </div>
 {/if}

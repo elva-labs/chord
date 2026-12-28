@@ -1,3 +1,4 @@
+import { elsewhere } from "$lib/computers.svelte";
 import { untrack } from "svelte";
 import { core, type About, type Process, type PtyEnd, type SessionEnded } from "$lib/core";
 import { hostOf, machineName } from "$lib/remote.svelte";
@@ -27,8 +28,8 @@ import { isChatsFolder } from "$lib/chats.svelte";
  * group is on screen.
  *
  * A shell that exits cleanly takes its slot with it, which is what typing
- * `exit` means. One that dies any other way stays, with the code, because a
- * shell that vanishes on a crash hides the crash.
+ * `exit` means. A shell stopped from another computer stays to name it.
+ * One that crashes stays with the code.
  */
 
 /** `reconnecting`: a shell kept on another machine that could not be
@@ -52,6 +53,7 @@ export interface Shell {
   /** Share of the group's width, relative to its siblings. */
   weight: number;
   exitCode: number | null;
+  stoppedFrom?: string | null;
   error: string | null;
   /** A command to type at the prompt once the shell is up, not run: what
       the agent's terminal tool asked for. */
@@ -519,6 +521,7 @@ export function started(key: string, ptyId: string): boolean {
   const shell = byKey(key);
   if (shell === null) return false;
   shell.ptyId = ptyId;
+  shell.stoppedFrom = null;
   shell.status = "running";
 
   const early = claim(ptyId);
@@ -540,7 +543,8 @@ export function ended(event: SessionEnded): boolean {
   if (shell === undefined) return false;
   shell.ptyId = null;
   shell.exitCode = event.code;
-  if (event.clean) {
+  shell.stoppedFrom = elsewhere(event.by);
+  if (event.clean && !shell.stoppedFrom) {
     remove(shell);
     return true;
   }
@@ -767,6 +771,7 @@ function remove(shell: Shell) {
 }
 
 export function statusMessage(shell: Shell): string {
+  if (shell.stoppedFrom) return `Stopped from ${shell.stoppedFrom}.`;
   switch (shell.status) {
     case "starting":
       return "Starting…";

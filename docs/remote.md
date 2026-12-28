@@ -924,10 +924,24 @@ typing, and the changes pane is dimmed. After the first try fails, a line
 under each of the machine's projects says it cannot be reached, when the next
 try is, and offers Try now. The project's menu holds Disconnect, which closes
 the connection, leaves everything running there and stops trying until the
-user connects again, in later runs of the app too, and Stop sessions, which
-asks first and then ends every session and terminal on the machine. Quitting
-the app asks first when a session there is working or waiting on the user, or
-a shell there is busy, and offers to stop them there before quitting; idle
+user connects again, in later runs of the app too.
+
+Stop sessions asks before ending all agents and terminals on the machine,
+across every project, including those started on the machine itself. The
+question counts the agents and terminals the machine reports, even when
+this window has none open there. With nothing running, the dialog says so
+and offers only OK. When the machine cannot report what it runs, as on an
+older version, the question warns that everything running there will stop
+without giving a count.
+
+When the question gives a count, the machine checks the list again on
+confirmation. A new session or terminal, even one that took the place of
+another, brings up the question again before anything stops. Anything
+started after that check keeps running. The end message on the machine
+names the computer that asked for the stop.
+
+Quitting the app asks first when a session there is working or waiting on
+the user, or a shell there is busy, and offers to stop them there before quitting; idle
 ones are left to the daemon's idle limit. The stop is offered only for a
 machine in reach, and the question says when one is not. Where a machine does
 not say it stopped them within 10 seconds, the question stays and says so
