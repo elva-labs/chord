@@ -14,6 +14,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
+import android.os.UserManager
 import android.provider.Settings
 import android.view.ViewTreeObserver
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -52,13 +53,18 @@ private const val GOOGLE_SERVICES = "com.google.android.gms"
 /**
  * Whether the phone is locked. Android can go on saying that the device is locked after the person at the phone has
  * passed the keyguard, until it is locked and unlocked again. With the screen on and no keyguard on it, not even one
- * under an activity shown over it, the phone is in use.
+ * under an activity shown over it, the phone is in use. A profile, such as one for work, can have a lock of its own that
+ * locks it with the screen on and no keyguard, so there Android's word stands.
  */
-internal fun deviceLocked(deviceLocked: Boolean, keyguardUp: Boolean, screenOn: Boolean): Boolean =
-  deviceLocked && (keyguardUp || !screenOn)
+internal fun deviceLocked(deviceLocked: Boolean, keyguardUp: Boolean, screenOn: Boolean, profile: Boolean): Boolean =
+  deviceLocked && (keyguardUp || !screenOn || profile)
 
-internal fun deviceLocked(keyguard: KeyguardManager, power: PowerManager): Boolean =
-  deviceLocked(keyguard.isDeviceLocked, keyguard.isKeyguardLocked, power.isInteractive)
+internal fun deviceLocked(app: Context): Boolean {
+  val keyguard = app.getSystemService(KeyguardManager::class.java)
+  val screenOn = app.getSystemService(PowerManager::class.java).isInteractive
+  val profile = app.getSystemService(UserManager::class.java).isProfile
+  return deviceLocked(keyguard.isDeviceLocked, keyguard.isKeyguardLocked, screenOn, profile)
+}
 
 /**
  * What the phone's system says to the app's Rust: whether the phone is locked and has a screen lock, and the
@@ -217,7 +223,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
     val (online, metered, identity) = online()
     invoke.resolve(
       JSObject()
-        .put("locked", deviceLocked(keyguard, power))
+        .put("locked", deviceLocked(app))
         .put("secured", keyguard.isDeviceSecure)
         .put("online", online)
         .put("metered", metered)

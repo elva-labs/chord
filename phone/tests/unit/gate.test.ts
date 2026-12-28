@@ -63,6 +63,26 @@ describe("followGate", () => {
     stop();
   });
 
+  it("asks once more when the phone was unlocked while a prompt was ending", async () => {
+    const fake = fakePhone();
+    fake.setGate({ state: "locked", ask: false });
+    let end = () => {};
+    vi.mocked(fake.phone.unlock).mockImplementationOnce(
+      () => new Promise((resolve) => (end = () => resolve("cancelled"))),
+    );
+    const stop = followGate(fake.phone);
+    await vi.waitFor(() => expect(fake.phone.unlock).toHaveBeenCalledTimes(1));
+    fake.answer("cancelled");
+    fake.tell({ state: "locked", ask: true });
+    await settle();
+    expect(fake.phone.unlock).toHaveBeenCalledTimes(1);
+    end();
+    await settle();
+    expect(fake.phone.unlock).toHaveBeenCalledTimes(2);
+    expect(lock.unlocking).toBe(false);
+    stop();
+  });
+
   it("shows the storage as unavailable when the app cannot say where the lock stands", async () => {
     const fake = fakePhone();
     fake.setGate(new Error("gone"));

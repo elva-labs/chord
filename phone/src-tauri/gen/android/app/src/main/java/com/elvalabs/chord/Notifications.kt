@@ -1,6 +1,5 @@
 package com.elvalabs.chord
 
-import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,7 +8,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.os.PowerManager
 import android.os.UserManager
 import android.util.Log
 import androidx.work.BackoffPolicy
@@ -338,7 +336,7 @@ internal class Notices(private val app: Context) {
             .addAction(Notification.Action.Builder(null, "Open", tap).build())
         val publicNotice = base().setContentText("A session needs you").build()
         val builder = base().setPublicVersion(publicNotice)
-        if (details != null && Notifications.unlocked && !deviceLocked(app.getSystemService(KeyguardManager::class.java), app.getSystemService(PowerManager::class.java))) {
+        if (details != null && Notifications.unlocked && !deviceLocked(app)) {
             val hidden = details.optBoolean("hidden") && (kind == "question" || kind == "finished")
             val about = if (details.isNull("about")) null else details.getString("about")
             val fields = if (about == null) listOf("title", "text") else listOf("text", "title")
