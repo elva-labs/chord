@@ -252,3 +252,30 @@ test("a fresh run with no transcript yet marks where the previous history ends",
   expect(talk.conversation.wentOn).toBe(true);
   expect(talk.conversation.began?.after).toBe(talk.conversation.entries.at(-1)?.key);
 });
+
+test("an empty catch-up fills a saved A to C gap in pages and keeps both cursors", async () => {
+  const { fake, talk } = setup();
+  const c = scoped(3, true);
+  c.items[0].wentOn = true;
+  c.part!.cursor = "tail";
+  const cache = joinHistory(c, scoped(0), "before");
+  fake.phone.historyCache = vi.fn(async () => cache);
+  const calls: string[] = [];
+  fake.answerCall("integrated_history", ({ part }) => {
+    const { before, after } = part as { before?: string; after?: string };
+    calls.push((before ?? after)!);
+    if (!before) return { items: [], cut: true, part: { head: "3", chain: ["3", "b", "0"],
+      ids: [], before: false, after: false, missing: false, shortened: false } };
+    const b = scoped(before === "3:0" ? 2 : 1, true);
+    for (const item of b.items) item.scope = "b";
+    b.part!.start = "1:0";
+    if (before === "2:0") b.items[0].wentOn = true;
+    return b;
+  });
+  await talk.open();
+  await talk.retry();
+  expect(calls).toEqual(["tail", "3:0", "2:0", "tail"]);
+  expect(questions(talk)).toEqual(["Question 0", "Question 1", "Question 2", "Question 3"]);
+  expect(talk.conversation.entries.filter(e => e.wentOn)).toHaveLength(2);
+  expect(talk.hasEarlier).toBe(false);
+});

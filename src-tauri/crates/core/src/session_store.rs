@@ -880,6 +880,17 @@ impl SessionData {
                     if *legacy && next.contains_key(&id) {
                         continue;
                     }
+                    // A plain identification is write-once. Replacements
+                    // and undo move ancestry together with their back edge.
+                    if entry.from.is_some()
+                        && entry.from == entry.took
+                        && entry.back.is_none()
+                        && next
+                            .get(&id)
+                            .is_some_and(|old| old.from != entry.from || old.back.is_some())
+                    {
+                        continue;
+                    }
                     let mut kept = next.get(&id).cloned().unwrap_or_default();
                     kept.raw = None;
                     kept.from = entry.from;
@@ -1579,6 +1590,108 @@ impl SessionStore {
         self.keep_logins(&[(key.into(), login.clone())])?
             .remove(key)
             .ok_or_else(|| "the login was not kept".into())
+    }
+
+    /// A briefing names a fresh conversation's predecessor. A repair also
+    /// compares the edge inspected outside the lock. A detached row or a
+    /// reversible replacement never acquires an edge from a briefing.
+    pub(crate) fn link_briefing(
+        &self,
+        id: &str,
+        from: &str,
+        expected: Option<&str>,
+        binding: Option<(&str, &str)>,
+    ) -> Result<bool, String> {
+        let _guard = self
+            .writing
+            .lock()
+            .map_err(|_| "the session store is stuck")?;
+        let target = resolve_path(&self.path);
+        let _file_lock = lock_resolved(&target)?;
+        let Found::Whole(mut data) = read_file(&target) else {
+            return Ok(false);
+        };
+        if id == from
+            || id.is_empty()
+            || from.is_empty()
+            || data.quarantined.contains(id)
+            || data.quarantined.contains(from)
+        {
+            return Ok(false);
+        }
+        let old = data.continuations.get(id);
+        if let Some(link) = old {
+            if link.from.is_none()
+                || link.from != link.took
+                || link.back.is_some()
+                || link.raw.is_some()
+            {
+                return Ok(false);
+            }
+        }
+        if let Some(previous) = expected {
+            if old.and_then(|link| link.from.as_deref()) != Some(previous) || previous == from {
+                return Ok(false);
+            }
+        }
+        if let (Some(a), Some(b)) = (data.tokens.get(id), data.tokens.get(from)) {
+            if a.token != b.token || a.project != b.project {
+                return Ok(false);
+            }
+        }
+        let mut changed = old.and_then(|link| link.from.as_deref()) != Some(from);
+        if changed {
+            let extra = data
+                .continuations
+                .remove(id)
+                .map(|link| link.extra)
+                .unwrap_or_default();
+            data.apply(&Change::Continuation {
+                id: id.into(),
+                from: Some(from.into()),
+                took: Some(from.into()),
+                back: None,
+                legacy: false,
+                also: BTreeMap::new(),
+            });
+            let Some(link) = data.continuations.get_mut(id) else {
+                return Ok(false);
+            };
+            if link.from.is_none() {
+                return Ok(false);
+            }
+            link.extra = extra;
+        }
+        if let Some((token, project)) = binding {
+            if data.is_tombstoned(project, id)
+                || [from, id].iter().any(|key| {
+                    data.tokens
+                        .get(*key)
+                        .is_some_and(|kept| kept.token != token)
+                })
+            {
+                return Ok(false);
+            }
+            if !data.tokens.contains_key(id) {
+                changed |= data.apply(&Change::SetToken {
+                    id: id.into(),
+                    token: token.into(),
+                    project: project.into(),
+                    team: data.tokens.get(from).and_then(|kept| kept.team.clone()),
+                    guarded: false,
+                });
+            }
+            changed |= data.apply(&Change::Adopt {
+                id: id.into(),
+                project: project.into(),
+            });
+        }
+        if changed {
+            data.revision = data.revision.saturating_add(1);
+            write_atomic_resolved(&target, &render(&data)?)?;
+            self.announce(&data);
+        }
+        Ok(changed)
     }
 
     /// Reads the store fresh without creating any file.

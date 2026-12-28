@@ -1,5 +1,5 @@
 import { cards, Files, type Presentation } from "./presentations";
-import { forThread, joinHistory, type ReadHistory } from "./historyParts";
+import { fillHistoryGaps, forThread, joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -88,6 +88,7 @@ export class Talk {
   readonly machine: string;
   readonly token: string;
   conversation = $state(new Conversation());
+  beforeHistoryInsert?: () => void;
   /** A snapshot from the machine has settled the initial request list. */
   requestsLoaded = $state(false);
   cacheRead = $state(false);
@@ -819,6 +820,7 @@ export class Talk {
     const waiting = snapshot?.messages ?? [];
     let readSince: IntegratedHistory["items"] = [];
     let completeSince = false;
+    let inserted = false;
     const collect = async (read: ReadHistory | null): Promise<ReadHistory | null> => {
       // The row can name a new run before the computer records its link.
       // Keep the old cursor through the empty-history retries. A recorded
@@ -839,7 +841,11 @@ export class Talk {
         completeSince &&= next.part !== undefined && !next.part.missing && !next.part.shortened;
         combined = joinHistory(combined, next, "after");
       }
-      return combined;
+      if (!combined) return null;
+      const filled = await fillHistoryGaps(combined, (before) =>
+        this.#call<ReadHistory | null>("integrated_history", { part: { before } }));
+      inserted = filled !== combined;
+      return filled;
     };
     // Delivery checks outside the thread read only the current transcript.
     const current = (history: ReadHistory | null) => history?.part?.head
@@ -914,6 +920,7 @@ export class Talk {
     this.#retryDelay = 1000;
     if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = live; }
     this.hasEarlier = this.#history?.part?.before ?? false;
+    if (inserted) this.beforeHistoryInsert?.();
     if (fresh !== this.conversation) carrySteps(this.conversation, fresh);
     this.conversation = fresh;
     if (earlier.read !== null) {

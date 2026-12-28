@@ -11,6 +11,7 @@ import type { MailAsk, MailOnward, MailState, AccountSettings, AccountAppearance
 export interface FakeConversation {
   presentationEvents?: boolean;
   partItems?: number;
+  beforePages?: Record<string, ReadHistory>;
   /** The list of steps told with a part that starts after it was made. */
   partPlan?: import("../../src/core").CurrentPlan;
   composerSupport?: boolean;
@@ -339,7 +340,9 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if (told) tellEvent({ type: "turnEnded", outcome: "interrupted", error: null, totalCostUsd: null, durationMs: null, usage: null });
           return null;
         }
-        case "integrated_history":
+        case "integrated_history": {
+          const before = (params.part as { before?: string } | undefined)?.before;
+          if (before && followed.beforePages?.[before]) return followed.beforePages[before];
           if (followed.historyError !== undefined) throw { message: followed.historyError };
           if (followed.history && followed.partItems && params.part !== undefined) {
             const items = followed.history.items;
@@ -353,6 +356,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
               part: { ids: items.slice(start, end).map((_, i) => `item-${start + i}`), before: start > 0, after: end < items.length, missing, shortened: false } };
           }
           return followed.history;
+        }
         case "integrated_send": {
           if (followed.snapshot === null) throw notRunning;
           if (followed.holdSends) return new Promise(() => {});

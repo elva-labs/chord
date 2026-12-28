@@ -38,3 +38,22 @@ test("keeps what was on screen where it stood as earlier messages come above",as
  await expect(page.getByTestId("user-message").filter({hasText:"Message 11.5"})).toBeAttached();
  await expect.poll(async()=>Math.abs(((await first.boundingBox())?.y??9999)-was)).toBeLessThan(3);
 });
+
+test("the first history read uses the core's repaired chain", async ({page}) => {
+  const ids = ["a","b","c"];
+  await installFakeCore(page, { open:[PROJECT], settings:{integrated:["claude-code"]},
+    transcripts:ids.map((id,i)=>({id,modified:Math.floor(Date.now()/1000)-3+i,size:100,title:"Page "+id})) });
+  await page.addInitScript(({project,file,ids}) => {
+    const link = {from:"a",back:null,took:"a"};
+    localStorage.setItem(file,JSON.stringify({version:1,revision:1,mine:{[project]:ids},names:{},ownNames:[],placeholderNames:[],tokens:{},continuations:{b:link,c:link}}));
+  },{project:PROJECT,file:SESSION_STORE_FILE,ids});
+  await page.goto("/");
+  await expect(page.getByTestId("past-session").first()).toBeVisible();
+  await page.evaluate(ids => {
+    const w=window as unknown as {__integrated:{transcript:(id:string,items:unknown[],agent:string)=>void};__CHORD_CORE__:{historyLineage:()=>Promise<string[]>}};
+    w.__CHORD_CORE__.historyLineage = async () => ids;
+    ids.forEach((id,i)=>w.__integrated.transcript(id,[{at:i+1,event:{type:"message",message:id,state:"sent",error:null,text:"Message "+id,images:[]}}],"claude-code"));
+  },ids);
+  await page.getByTestId("past-session").filter({hasText:"Page c"}).click();
+  await expect(page.getByTestId("user-message")).toHaveText([/Message a/,/Message b/,/Message c/]);
+});

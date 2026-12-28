@@ -37,7 +37,52 @@ pub struct ClaudeCodeRecords;
 
 pub static CLAUDE_CODE_RECORDS: ClaudeCodeRecords = ClaudeCodeRecords;
 
+pub(crate) fn first_briefing(path: &Path, id: &str) -> Option<String> {
+    use crate::history_repair::{content, rows, source};
+    for row in rows(path)? {
+        let row = row?;
+
+        match row["type"].as_str()? {
+            "user" => {
+                if row["sessionId"]
+                    .as_str()
+                    .is_some_and(|session| session != id)
+                    || [
+                        "isMeta",
+                        "isSidechain",
+                        "isCompactSummary",
+                        "isVisibleInTranscriptOnly",
+                    ]
+                    .iter()
+                    .any(|key| row[key] == true)
+                    || row["message"]["role"]
+                        .as_str()
+                        .is_some_and(|role| role != "user")
+                {
+                    return None;
+                }
+                return source(content(&row["message"]["content"])?);
+            }
+            "assistant" => return None,
+
+            _ => {}
+        }
+    }
+    None
+}
+
 impl Records for ClaudeCodeRecords {
+    fn briefing_source(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<String> {
+        let path = crate::claude_history::find(&ctx.dir, project, cwd, session)?;
+        first_briefing(&path, session)
+    }
+
     fn list(&self, ctx: &RecordsCtx, project: &Path) -> Vec<Transcript> {
         list(&ctx.dir, project)
     }

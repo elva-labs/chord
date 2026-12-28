@@ -1527,6 +1527,32 @@ async fn history_images(
     .await
 }
 
+#[tauri::command]
+async fn history_lineage(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    agent: String,
+    project: String,
+    cwd: Option<String>,
+    session: String,
+    config_dir: Option<String>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    let cwd = cwd.map(|path| match route(&path) {
+        Route::Remote { rest, .. } => rest,
+        Route::Local(path) => path,
+    });
+    blocking(move || match route(&project) {
+        Route::Local(project) => value(core.history_lineage(
+            &agent,Path::new(&project),cwd.as_deref().map(Path::new),&session,config_dir.as_deref())?),
+        Route::Remote { host, rest } => remotes.connection(&host)?.call(
+            "history_lineage",
+            json!({"agent":agent,"project":rest,"cwd":cwd,"session":session,"configDir":config_dir}),
+        ),
+    }).await
+}
+
 /// How a session's conversation is taken up again, judged where its
 /// project is: whole, or fresh from the briefing the answer holds.
 #[allow(clippy::too_many_arguments)]
@@ -6042,6 +6068,7 @@ pub fn run() {
             integrated_configure,
             integrated_snapshot,
             integrated_history,
+            history_lineage,
             history_images,
             reviewer_status,
             reviewer_configure,

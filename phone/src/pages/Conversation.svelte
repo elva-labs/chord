@@ -246,6 +246,16 @@
   });
 
   let thread = $state<Thread>();
+  $effect(() => {
+    const current = talk;
+    const view = thread;
+    if (!current || !view) return;
+    current.beforeHistoryInsert = () => {
+      const spot = view.spot();
+      if (spot) void tick().then(() => thread === view && talk === current ? view.goToSpot(spot) : undefined);
+    };
+    return () => { current.beforeHistoryInsert = undefined; };
+  });
   let sought = false;
   // A tapped notice opens the conversation at its message, once.
   $effect(() => {

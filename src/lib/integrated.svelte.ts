@@ -2302,7 +2302,7 @@ function freshConversation(was: Conversation): Conversation {
  * handle, or runs another session under it, or the agent ended.
  */
 export function reattach(key: string, handle: string, spoken = true, attachment: Attachment = {}): Promise<Reattached> {
-  const { conversation, following } = attachment;
+  const { following } = attachment;
   const link = linkFor(key);
   // A session pick and the project's running list can find the same run
   // together. Only one reader owns the events around its snapshot.
@@ -2321,9 +2321,14 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
     link.announced = null;
     try {
       const snapshotting = core().integratedSnapshot(handle);
-      // What it said before goes above what is heard meanwhile; for a fork
-      // nothing was said in, what it goes on from.
+      // A token's start can reach us before the host reports its new id.
+      // Only a briefing from this row can account for a different ready id.
+      const announced = following || wentOn(key) ? await snapshotting : null;
       const current = byKey(key);
+      const conversation = announced?.briefing && announced.briefing.from === current?.id &&
+        (attachment.conversation === undefined || attachment.conversation === current.id)
+        ? announced.ready?.sessionId
+        : attachment.conversation;
       const moved = conversation !== undefined && current !== null && current.id !== conversation;
       const row = moved ? { ...current, id: conversation, resumedFrom: conversation } : current;
       const again = moved ? null : forks.again(key);
@@ -2350,6 +2355,11 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
         throw new Error(ANOTHER_SESSION);
       await earlier;
       if (byKey(key) !== session) throw new Error(ANOTHER_SESSION);
+      // Even the events preceding the snapshot belong to this run.
+      if (snapshot.briefing) {
+        const id = snapshot.ready?.sessionId ?? conversation;
+        coreBriefing(key, snapshot.briefing, id === session.id ? id : undefined);
+      }
       if (moved) identify(session, conversation);
       if (thread !== link.conversation) {
         clearStop(link);
@@ -2398,8 +2408,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       // A fresh run whose briefing had not gone before the reload is
       // briefed with its next message still.
       link.briefing = snapshot.briefing ? { message: snapshot.briefing.message ?? null } : undefined;
-      if (snapshot.briefing) coreBriefing(key, snapshot.briefing, snapshot.ready?.sessionId);
-      else if (snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);
+      if (!snapshot.briefing && snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);
       void rejoined(key);
       kept.delete(key);
       for (const body of after) deliver(key, link, body);

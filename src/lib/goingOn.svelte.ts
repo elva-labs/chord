@@ -740,7 +740,7 @@ export function onWentOn(handler: ((from: string, to: string, key: string) => vo
     briefing, while it has not gone, is kept by the id. */
 export function identified(key: string, id: string) {
   const went = going.runs[key];
-  if (went === undefined || id === went.from || id === went.id) return;
+  if (went === undefined || id === went.from || went.id !== undefined) return;
   went.id = id;
   modified.set(id, Date.now() / 1000);
   externalStarts.delete(key);

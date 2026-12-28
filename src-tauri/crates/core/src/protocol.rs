@@ -1680,6 +1680,16 @@ fn run(
                 p.always,
             )?)
         }
+        "history_lineage" => {
+            let p: IntegratedHistoryParams = parse(params)?;
+            value(core.history_lineage(
+                &p.agent,
+                &p.project,
+                p.cwd.as_deref(),
+                &p.session,
+                p.config_dir.as_deref(),
+            )?)
+        }
         "integrated_history" => {
             let token = params
                 .get("heldToken")
@@ -1695,6 +1705,15 @@ fn run(
             if let Some(part) = p.part.take_if(|_| linked) {
                 let presentations =
                     token.and_then(|token| crate::presentations::history(core, &token).ok());
+                if part.before.is_none() {
+                    let _ = core.history_lineage(
+                        &p.agent,
+                        &p.project,
+                        p.cwd.as_deref(),
+                        &p.session,
+                        config_dir.as_deref(),
+                    );
+                }
                 return crate::history_chain::read(
                     core,
                     &p.session,

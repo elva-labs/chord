@@ -88,6 +88,14 @@ pub(crate) fn read(
     load: impl Fn(&str) -> Result<Option<History>, String>,
 ) -> Result<Value, String> {
     let conversations = chain(core, head)?;
+    // A cursor proves the prefix of one transcript only. Include the
+    // nearby scopes in catch-up replies, even when no item follows it.
+    let scopes: Vec<_> = conversations
+        .iter()
+        .take(256)
+        .map(|c| c.scope.as_str())
+        .collect();
+    let catch_up = request.after.is_some();
     let cursor = request.before.as_ref().or(request.after.as_ref());
     let named = cursor
         .and_then(|id| id.split_once(':'))
@@ -122,6 +130,7 @@ pub(crate) fn read(
             presentations.clone(),
             Some(Segment {
                 scope: &conversation.scope,
+                chain: if catch_up { &scopes } else { &[] },
                 head: &conversations[0].scope,
                 older: index + 1 < conversations.len(),
                 first,

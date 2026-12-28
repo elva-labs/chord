@@ -33,7 +33,7 @@ export type ReadHistory = {
   /** The list of steps made before what this holds, from a computer that
       tells it. */
   plan?: import("./core").CurrentPlan;
-  part?: { head?: string; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
+  part?: { head?: string; chain?: string[]; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
 
 /** Joins only answers from the same cursor chain. A missing cursor replaces it,
@@ -82,4 +82,47 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
   if (linked) items[0] = { ...items[0], wentOn: true, startCut: read.part.startCut };
   return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut || linked, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
     shortened: kept.part.shortened || read.part.shortened, before: kept.part.before || linked } };
+}
+
+/** A saved boundary can skip a whole conversation while both of its
+    cursors still work. Read backwards from the newer side until reaching
+    the older scope. Keep the two outside cursors and the live tail. */
+export async function fillHistoryGaps(history: ReadHistory, before: (cursor: string) => Promise<ReadHistory | null>): Promise<ReadHistory> {
+  const part = history.part;
+  if (!part?.chain) return history;
+  const order = new Map(part.chain.map((scope, index) => [scope, index]));
+  for (let at = history.items.length - 1; at > 0; at--) {
+    const older = history.items[at - 1].scope;
+    const newer = history.items[at].scope;
+    if (!older || !newer || older === newer) continue;
+    const end = order.get(older);
+    const start = order.get(newer);
+    if (start === undefined || end === undefined || end <= start + 1) continue;
+    let cursor = part.ids[at];
+    const seen = new Set<string>();
+    const pages: ReadHistory[] = [];
+    while (true) {
+      if (seen.has(cursor)) throw new Error("History did not advance.");
+      seen.add(cursor);
+      const page = await before(cursor);
+      if (!page?.part || page.part.missing) throw new Error("History changed during catch-up.");
+      const scope = page.items[0]?.scope;
+      const index = scope && order.get(scope);
+      if (typeof index !== "number" || index <= start || index >= end) break;
+      pages.push(page);
+      if (!page.part.before || (page.part.start === page.part.ids[0] && index === end - 1)) break;
+      cursor = page.part.ids[0];
+    }
+    if (!pages.length) continue;
+    const anchor = part.keys?.[at] ?? part.ids[at];
+    for (const page of pages.reverse()) {
+      // Insert this page at the saved boundary using the same stable
+      // item keys as a late subagent addition.
+      history = joinHistory(history, { ...history, items: page.items, part: {
+        ...history.part!, ids: page.part!.ids, keys: page.part!.keys, edges: page.part!.edges,
+        anchors: page.items.map(() => anchor), shortened: page.part!.shortened,
+      } }, "after");
+    }
+  }
+  return history;
 }

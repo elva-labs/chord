@@ -643,6 +643,10 @@ the recorded `from` links, stopping at a repeated id. Each item carries
 its conversation’s opaque `scope`, and the first item of a fresh
 conversation carries `wentOn`. The part names the current scope in `head`.
 Cursors and image references belong to their original conversation.
+An answer to `after` can include the newest 256 scopes in `chain`, newest
+first. When a repaired link puts a conversation between two saved scopes,
+the phone reads the missing pages backwards from the newer one. It
+keeps the rest of the thread and the reader’s place.
 Even an empty catch-up can name the first retained item of a linked
 conversation in `start`. When that item starts the phone’s saved history,
 the phone offers earlier messages again. A new id with no recorded

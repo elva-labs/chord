@@ -3667,6 +3667,16 @@ impl Core {
                 config_dir,
             )
         });
+        let origin = self
+            .session_store
+            .clone()
+            .filter(|_| {
+                !restarting
+                    && !resume
+                    && run.fork.is_none()
+                    && briefing.as_ref().is_some_and(|state| !state.alone)
+            })
+            .map(|store| (store, opened.clone()));
         crate::integrated::start_for_account(
             sink,
             Arc::clone(&self.integrated),
@@ -3675,6 +3685,7 @@ impl Core {
             review_account,
             adapter.describe().caps.commands,
             briefing,
+            origin,
             Box::new(move |started| {
                 if let (Some(host), Some(token)) = (&notifications, &named) {
                     host.start(
@@ -4972,7 +4983,7 @@ impl Core {
     /// whose configuration directory is given, or the harness's own. None
     /// without a home, for an id no adapter has, and for a harness whose
     /// records are not read here.
-    fn records<'a>(
+    pub(crate) fn records<'a>(
         &'a self,
         registry: &'a adapter::Registry,
         agent: &str,
@@ -5955,12 +5966,44 @@ impl Core {
             .as_ref()
             .and_then(|dirs| dirs.of(&row.harness))
             .map(str::to_string);
+        let pending = row.briefing_from.is_some()
+            || self
+                .home()
+                .and_then(|home| crate::briefings::load(home, token, &conversation))
+                .is_some_and(|state| state.message.is_none());
+        let briefing = if pending {
+            None
+        } else {
+            self.taken_up(
+                &row.harness,
+                Path::new(&row.project),
+                row.cwd.as_deref().map(Path::new),
+                &conversation,
+                config_dir.as_deref(),
+                token,
+                false,
+            )
+            .ok()
+            .filter(|judged| judged.goes_on && !judged.missing)
+            .and_then(|judged| {
+                Some(crate::briefings::Briefing {
+                    from: conversation.clone(),
+                    context: judged.context,
+                    briefing: judged.briefing?,
+                    spoken: false,
+                    lost: false,
+                    alone: false,
+                    message: None,
+                })
+            })
+        };
+        let resume = briefing.is_none().then_some(conversation);
         let started = self.integrated_start(
-            None,
+            briefing,
             &row.harness,
             Path::new(&row.project),
             row.cwd.as_deref().map(Path::new),
-            Some(conversation.clone()),
+            resume,
             Some(token),
             row.model.as_deref(),
             row.mode.as_deref(),
@@ -6005,7 +6048,7 @@ impl Core {
                 serde_json::json!({
                     "kind": "integrated",
                     "agent": row.harness,
-                    "id": conversation,
+                    "id": started.session_id,
                     "token": token,
                     "project": row.project,
                     "startIn": row.cwd,

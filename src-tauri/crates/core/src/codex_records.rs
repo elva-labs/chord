@@ -16,7 +16,52 @@ pub struct CodexRecords;
 
 pub static CODEX_RECORDS: CodexRecords = CodexRecords;
 
+pub(crate) fn first_briefing(path: &Path, id: &str) -> Option<String> {
+    use crate::history_repair::{content, rows, source};
+    for row in rows(path)? {
+        let row = row?;
+        let payload = &row["payload"];
+        match row["type"].as_str()? {
+            "session_meta" if payload["id"] != id || !payload["forked_from_id"].is_null() => {
+                return None
+            }
+            "event_msg" => match payload["type"].as_str()? {
+                "user_message" => return source(payload["message"].as_str()?),
+                "item_completed" if payload["item"]["type"] == "UserMessage" => {
+                    return source(content(&payload["item"]["content"])?)
+                }
+                "agent_message" | "task_complete" => return None,
+                _ => {}
+            },
+            "response_item" if payload["type"] == "message" && payload["role"] == "user" => {
+                let text = content(&payload["content"])?;
+                // Codex emits environment and project instructions as
+                // user-role context before the first user input.
+                if !text.starts_with("<environment_context>")
+                    && !text.starts_with("# AGENTS.md instructions for ")
+                {
+                    return source(text);
+                }
+            }
+
+            _ => {}
+        }
+    }
+    None
+}
+
 impl Records for CodexRecords {
+    fn briefing_source(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<String> {
+        let path = crate::codex::rollout_path(&ctx.dir, session)?;
+        first_briefing(&path, session)
+    }
+
     fn list(&self, ctx: &RecordsCtx, project: &Path) -> Vec<Transcript> {
         crate::codex::list(&ctx.dir, project)
     }

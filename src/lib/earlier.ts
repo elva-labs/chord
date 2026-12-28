@@ -57,8 +57,7 @@ export function layEarlier(
   // The chain is read as the start finds it, before taking it up can
   // drop an id that held nothing from it.
   const whole = id === null ? [] : lineageOf(id, session.project, Infinity);
-  const chain = whole.slice(-8);
-  let remaining = whole.slice(0, -8);
+
   conversation.earlierMore = null;
   conversation.earlierMoreWhy = null;
   conversation.earlier = "loading";
@@ -74,19 +73,28 @@ export function layEarlier(
       await workflowsKnown();
       if (loginUnread(session)) await readLoginStore(session.project);
       const configDir = sessionDir(session);
+      // A newer core can verify existing links as history is requested.
+      // Keep the window chain on older machines and during legacy import.
+      const of = (sessionId: string): HistoryOf => ({
+        agent: session.agent,
+        project: session.project,
+        cwd: session.startIn ?? undefined,
+        session: sessionId,
+        configDir,
+      });
+      const verified = id !== null && (whole.length > 1 || run instanceof Promise)
+        ? await core().historyLineage?.(of(id)).catch(() => [])
+        : undefined;
+      const historyIds = verified && verified.length > 1 ? verified : whole;
+      const chain = historyIds.slice(-8);
+      let remaining = historyIds.slice(0, -8);
       // Each item is laid with the conversation it was read from, and its
       // images, which come apart from it, are read from there when drawn.
       const read = (one: string): Promise<Earlier | null> => {
-        const of: HistoryOf = {
-          agent: session.agent,
-          project: session.project,
-          cwd: session.startIn ?? undefined,
-          session: one,
-          configDir,
-        };
+        const source = of(one);
         return core()
-          .integratedHistory({ ...of, imagesApart: true })
-          .then((found) => found && { ...found, items: found.items.map((item) => ({ ...withImagesOf(item, of), conversationId: one })) });
+          .integratedHistory({ ...source, imagesApart: true })
+          .then((found) => found && { ...found, items: found.items.map((item) => ({ ...withImagesOf(item, source), conversationId: one })) });
       };
       const more = async () => {
         if (conversation.earlierMoreLoading) return;

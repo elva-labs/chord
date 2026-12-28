@@ -143,6 +143,17 @@ pub trait Records: Send + Sync {
     /// What the harness calls a session now, where it keeps a name for it.
     fn title(&self, ctx: &RecordsCtx, session: &str) -> Option<String>;
 
+    /// The source named by Chord's briefing at the start of the first input.
+    fn briefing_source(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+    ) -> Option<String> {
+        None
+    }
+
     /// What a conversation said and did before, as the events a session of
     /// it would have sent. `cwd` is the folder under the project it ran in,
     /// when not the project itself. An error says why it could not be read.

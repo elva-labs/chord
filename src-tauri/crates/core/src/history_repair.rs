@@ -1,0 +1,335 @@
+//! History reads can verify an existing split in the continuation graph.
+//! A transcript alone cannot establish that a conversation went on.
+use crate::going_on::{END, HEAD, RECORDS};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+
+pub(crate) fn source(text: &str) -> Option<String> {
+    let rest = text
+        .strip_prefix(HEAD)?
+        .strip_prefix("\n\nEarlier conversation id: ")?;
+    let (quoted, body) = rest.split_once(".\n\n")?;
+    let id: String = serde_json::from_str(quoted).ok()?;
+    let body = body.strip_prefix(RECORDS)?.strip_prefix("\n\n")?;
+    let (_, tail) = body.split_once(&format!("\n{END}"))?;
+    (!id.is_empty()
+        && id.len() <= 256
+        && !id.contains(char::is_control)
+        && (tail.is_empty() || tail.starts_with("\n\n")))
+    .then_some(id)
+}
+
+pub(crate) fn content(value: &Value) -> Option<&str> {
+    if let Some(text) = value.as_str() {
+        return Some(text);
+    }
+    let first = value.as_array()?.iter().find(|block| {
+        !matches!(
+            block["type"].as_str(),
+            Some("image" | "input_image" | "Image")
+        )
+    })?;
+    match first["type"].as_str()? {
+        "text" | "input_text" | "Text" => first["text"].as_str(),
+        _ => None,
+    }
+}
+
+/// An unreadable row ends the search. Later messages can quote a briefing.
+pub(crate) fn rows(path: &Path) -> Option<impl Iterator<Item = Option<Value>>> {
+    if !path.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    Some(
+        BufReader::new(file.take(1024 * 1024))
+            .lines()
+            .take(512)
+            .map(|line| serde_json::from_str(&line.ok()?).ok()),
+    )
+}
+
+impl crate::Core {
+    /// Oldest first, as the window lays the thread. Only the requested
+    /// chain is examined, with a fixed budget for reading transcript heads.
+    pub fn history_lineage(
+        &self,
+        agent: &str,
+        project: &Path,
+        cwd: Option<&Path>,
+        head: &str,
+        config_dir: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let store = self.session_store()?;
+        let data = store.get()?.data;
+        let registry = self.registry();
+        let records = self.records(&registry, agent, config_dir);
+        let mut chain = Vec::new();
+        let mut parents = HashSet::new();
+        let mut shared = HashSet::new();
+        for parent in data
+            .continuations
+            .values()
+            .filter_map(|link| link.from.as_deref())
+        {
+            if !parents.insert(parent) {
+                shared.insert(parent);
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut id = head.to_string();
+        let mut budget = 8;
+        while seen.insert(id.clone()) {
+            chain.push(id.clone());
+            let Some(from) = data
+                .continuations
+                .get(&id)
+                .and_then(|link| link.from.as_deref())
+            else {
+                break;
+            };
+            if data.quarantined.contains(from) {
+                break;
+            }
+            let link = &data.continuations[&id];
+            if budget > 0
+                && shared.contains(from)
+                && link.back.is_none()
+                && link.took == link.from
+                && !data.quarantined.contains(&id)
+            {
+                budget -= 1;
+                let state = data
+                    .tokens
+                    .get(&id)
+                    .and_then(|binding| crate::briefings::load(self.home()?, &binding.token, &id));
+                let proof = match state {
+                    Some(state) => (!state.alone && !state.lost).then_some(state.from),
+                    None => records
+                        .as_ref()
+                        .and_then(|(records, ctx)| records.briefing_source(ctx, project, cwd, &id))
+                        // A pasted briefing cannot introduce a conversation
+                        // outside the already recorded branch.
+                        .filter(|parent| {
+                            let mut next = Some(parent.as_str());
+                            for _ in 0..64 {
+                                let Some(at) = next else { break };
+                                if at == from {
+                                    return true;
+                                }
+                                if seen.contains(at) || data.quarantined.contains(at) {
+                                    break;
+                                }
+                                next = data
+                                    .continuations
+                                    .get(at)
+                                    .and_then(|link| link.from.as_deref());
+                            }
+                            false
+                        }),
+                };
+                if let Some(parent) =
+                    proof.filter(|parent| parent != from && !seen.contains(parent))
+                {
+                    if store.link_briefing(&id, &parent, Some(from), None)? {
+                        id = parent;
+                        continue;
+                    }
+                }
+            }
+            id = from.into();
+        }
+        chain.reverse();
+        Ok(chain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{events::testing::Recorder, scratch::Scratch, Core};
+    use serde_json::json;
+    use std::{fs, sync::Arc};
+
+    fn briefing(id: &str) -> String {
+        crate::going_on::text_with_source(&crate::going_on::briefing(None, None, &[], None), id)
+    }
+
+    fn setup(home: &Path) -> Core {
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_owned());
+        core.session_store_hand_over(
+            serde_json::from_value(json!({"continuations":{
+                "b":{"from":"a","took":"a"},
+                "c":{"from":"a","took":"a","future":42},
+                "gone":{"from":null,"took":"a"},
+                "back":{"from":"a","back":"old","took":"old"},
+                "child":{"from":"c","took":"c"}
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+        core
+    }
+
+    #[test]
+    fn only_a_complete_first_briefing_can_confirm_a_split() {
+        let home = Scratch::new("repair-head");
+        let file = home.join("c.jsonl");
+        let text = briefing("b");
+        let first = |words: &str| json!({"type":"user","message":{"content":words}});
+        for bad in [
+            format!("pasted\n{text}"),
+            format!("> {text}"),
+            text.replace(END, ""),
+            text.replace(RECORDS, "a note"),
+            text.replace("\"b\"", "null"),
+        ] {
+            fs::write(&file, format!("{}\n{}", first(&bad), first(&text))).unwrap();
+            assert_eq!(crate::claude_records::first_briefing(&file, "c"), None);
+        }
+        let event = |words: &str| json!({"type":"event_msg","payload":{"type":"user_message","message":words}});
+        fs::write(&file, format!("{}\n{}", event("hello"), event(&text))).unwrap();
+        assert_eq!(crate::codex_records::first_briefing(&file, "c"), None);
+        for row in [
+            event(&text),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}),
+            json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"Text","text":text}]}}}),
+        ] {
+            fs::write(&file, row.to_string()).unwrap();
+            assert_eq!(
+                crate::codex_records::first_briefing(&file, "c").as_deref(),
+                Some("b")
+            );
+        }
+    }
+
+    #[test]
+    fn both_harnesses_repair_only_the_proved_link_once() {
+        for agent in ["claude-code", "codex"] {
+            let home = Scratch::new("repair-links");
+            let project = home.join("project");
+            let core = setup(&home);
+            let dir = home.join("account");
+            let folder = crate::claude_records::directory_for(&dir, &project);
+            fs::create_dir_all(&folder).unwrap();
+            let file = folder.join("c.jsonl");
+            let text = briefing("b");
+            let row = if agent == "claude-code" {
+                json!({"type":"user","message":{"content":[{"type":"text","text":text}]}})
+            } else {
+                let db = rusqlite::Connection::open(dir.join("state_5.sqlite")).unwrap();
+                db.execute("CREATE TABLE threads(id TEXT, rollout_path TEXT)", [])
+                    .unwrap();
+                db.execute(
+                    "INSERT INTO threads VALUES ('c', ?1)",
+                    [file.to_str().unwrap()],
+                )
+                .unwrap();
+                json!({"type":"event_msg","payload":{"type":"user_message","message":text}})
+            };
+            fs::write(&file, row.to_string()).unwrap();
+            let read = || {
+                crate::protocol::dispatch(
+                    &core,
+                    "history_lineage",
+                    json!({
+                        "agent":agent,"project":project,"configDir":dir,"session":"c"
+                    }),
+                    |_| unreachable!(),
+                )
+                .unwrap()
+            };
+            let revision = core.session_store_get().unwrap().data.revision;
+            assert_eq!(read(), json!(["a", "b", "c"]));
+            assert_eq!(read(), json!(["a", "b", "c"]));
+            let data = core.session_store_get().unwrap().data;
+            assert_eq!(data.revision, revision + 1);
+            let c = &data.continuations["c"];
+            assert_eq!(c.from, c.took);
+            assert_eq!(c.extra["future"], 42);
+        }
+    }
+
+    #[test]
+    fn run_record_repairs_an_empty_delta_and_the_phone_can_page_into_b() {
+        let home = Scratch::new("repair-delta");
+        let project = home.join("project");
+        let core = setup(&home);
+        core.session_store()
+            .unwrap()
+            .update(
+                &crate::session_store::Change::SetToken {
+                    id: "c".into(),
+                    token: "row".into(),
+                    project: project.to_string_lossy().into_owned(),
+                    team: None,
+                    guarded: false,
+                },
+                None,
+            )
+            .unwrap();
+        let folder = crate::claude_records::directory_for(&home.join(".claude"), &project);
+        fs::create_dir_all(&folder).unwrap();
+        for id in ["a", "b", "c"] {
+            let item = json!({"type":"user","uuid":id,"parentUuid":null,"timestamp":"2026-03-04T10:00:00Z","message":{"role":"user","content":id}});
+            fs::write(folder.join(format!("{id}.jsonl")), format!("{item}\n")).unwrap();
+        }
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"row","project":project,"harness":"claude-code","conversation":"c"
+        }))
+        .unwrap()]);
+        let ask = |part| {
+            crate::protocol::dispatch(
+                &core,
+                "integrated_history",
+                json!({
+                    "heldToken":"row","can":["historyContinuations"],"part":part
+                }),
+                |_| unreachable!(),
+            )
+            .unwrap()
+        };
+        let tail = ask(json!({}));
+        let before = json!({"before":tail["part"]["ids"][0]});
+        let a = ask(before.clone());
+        crate::briefings::keep(
+            &home,
+            "row",
+            "c",
+            &serde_json::from_value(json!({"from":"b","briefing":briefing("b")})).unwrap(),
+        );
+        let delta = ask(json!({"after":tail["part"]["cursor"]}));
+        assert_eq!(delta["items"], json!([]));
+        assert_eq!(delta["part"]["missing"], false);
+        let b = ask(before);
+        assert_eq!(b["items"][0]["event"]["text"], "b");
+        assert_eq!(
+            delta["part"]["chain"],
+            json!([
+                tail["items"][0]["scope"],
+                b["items"][0]["scope"],
+                a["items"][0]["scope"]
+            ])
+        );
+    }
+
+    #[test]
+    fn proof_cannot_override_a_detachment_replacement_cycle_or_concurrent_edit() {
+        let home = Scratch::new("repair-guards");
+        let core = setup(&home);
+        let store = core.session_store().unwrap();
+        let data = store.get().unwrap().data;
+        for (id, from, old) in [
+            ("gone", "b", "a"),
+            ("back", "b", "a"),
+            ("c", "child", "a"),
+            ("c", "b", "stale"),
+            ("c", "c", "a"),
+        ] {
+            assert!(!store.link_briefing(id, from, Some(old), None).unwrap());
+        }
+        assert_eq!(store.get().unwrap().data, data);
+    }
+}
