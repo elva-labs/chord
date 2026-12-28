@@ -324,6 +324,48 @@ fn closing_an_opening_leaves_the_one_that_replaced_it() {
 }
 
 #[test]
+fn screen_reports_require_support_on_each_opening() {
+    let (connection, _events) = connection();
+    connection.on_screen(Some(vec!["run".into()]));
+    for supported in [true, false, true] {
+        let (carried, mut far) = stream("");
+        connection.reopen_carried(carried);
+        let (answer, _) = meanwhile(
+            || connection.hello(json!({"can":["onScreen"]}), PATIENCE),
+            || {
+                far.answers(if supported {
+                    json!({"can":["onScreen"]})
+                } else {
+                    json!({})
+                })
+            },
+        );
+        answer.unwrap();
+        let (answer, asked) = meanwhile(
+            || connection.call("barrier", Value::Null),
+            || {
+                let mut methods = Vec::new();
+                loop {
+                    let request = far.answers(Value::Null);
+                    if request["method"] == "barrier" {
+                        break;
+                    }
+                    methods.push(request["params"].clone());
+                }
+                methods
+            },
+        );
+        answer.unwrap();
+        if supported {
+            assert_eq!(asked, [json!({"onScreen":["run"]})]);
+        } else {
+            assert!(asked.is_empty());
+        }
+    }
+    connection.close();
+}
+
+#[test]
 fn the_hello_after_a_drop_names_where_it_was_and_the_rest_is_heard() {
     let (connection, events) = connection();
     let (carried, mut far) = stream("");

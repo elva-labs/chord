@@ -200,6 +200,7 @@ impl Machine {
             CLOSED => heard(Heard::Closed),
             _ => {}
         }));
+        connection.on_screen(Some(Vec::new()));
         let machine = Arc::new(Machine {
             journal,
             connection,
@@ -257,6 +258,11 @@ impl Machine {
         });
         standing.announced = true;
         self.announced.notify_all();
+    }
+
+    pub(super) fn screen(&self, run: Option<&str>) {
+        self.connection
+            .on_screen(Some(run.into_iter().map(str::to_owned).collect()));
     }
 
     /// Presence never waits behind a stalled connection for the normal call timeout.
@@ -420,7 +426,7 @@ impl Machine {
         let previous = self.instance();
         self.connection.reopen_carried(carried);
         let hello = self.connection.hello(
-            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::PRESENTATION_EVENTS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
+            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::ON_SCREEN, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::PRESENTATION_EVENTS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
             wait,
         );
         let replay = hello.as_ref().is_ok_and(|answer| {
@@ -1002,7 +1008,7 @@ pub(crate) mod tests {
         assert_eq!(machine.link(), Link::Held(vec![]));
         assert_eq!(
             lock(&far.params)[0],
-            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::PRESENTATION_EVENTS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
+            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR, chord_link::protocol::ON_SCREEN, chord_link::protocol::PHONE_PRESENTATIONS, chord_link::protocol::PRESENTATION_EVENTS, chord_link::protocol::CONDUCT_QUESTIONS], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
         );
     }
 

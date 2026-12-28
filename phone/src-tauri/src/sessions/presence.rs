@@ -68,6 +68,7 @@ struct State {
     view: Option<View>,
     /// The session on screen, also while its machine is away.
     front: Option<(String, String)>,
+    screen: Option<(Arc<Machine>, String)>,
     opened: Option<Open>,
     client: Option<Arc<Client>>,
     available: Option<(Instant, bool)>,
@@ -139,6 +140,9 @@ impl Presence {
             return self.leave(device, token);
         }
         let front = Some((device.to_string(), token.to_string()));
+        let screen = machine
+            .clone()
+            .zip(params["run"].as_str().map(str::to_owned));
         let live = (machine.filter(|_| open))
             .and_then(|machine| Some((machine.notification_opening(token)?, machine)));
         let Some((opening, machine)) = live else {
@@ -147,6 +151,7 @@ impl Presence {
                     s.view = None;
                 }
                 s.front = front;
+                s.screen = screen;
             });
         };
         let alert = match (params["finished"].as_bool(), &params["request"]) {
@@ -156,6 +161,7 @@ impl Presence {
         };
         self.change(|s| {
             s.front = front;
+            s.screen = screen;
             s.view = Some(View {
                 device: device.into(),
                 open: Open {
@@ -172,10 +178,26 @@ impl Presence {
     // and lock changes take effect without waiting for either network.
     fn change(self: &Arc<Self>, update: impl FnOnce(&mut State)) {
         let mut state = self.0.lock().unwrap();
+        let previous = state.screen.clone();
         update(&mut state);
         if state.background || !state.unlocked {
             state.view = None;
             state.front = None;
+        }
+        if state.front.is_none() {
+            state.screen = None;
+        }
+        if let Some((old, _)) = previous {
+            if state
+                .screen
+                .as_ref()
+                .is_none_or(|(new, _)| !Arc::ptr_eq(&old, new))
+            {
+                old.screen(None);
+            }
+        }
+        if let Some((machine, run)) = &state.screen {
+            machine.screen(Some(run));
         }
         state.revision += 1;
         if state.busy || (state.opened.is_none() && state.view.is_none()) {
@@ -304,6 +326,50 @@ mod tests {
 
     fn settled(p: &Presence) {
         until("the reporter is idle", || !p.0.lock().unwrap().busy);
+    }
+
+    #[test]
+    fn screen_follows_the_run_without_notifications_and_clears_on_lock_background_and_leave() {
+        let (carried, far) = FarEnd::start(Box::new(|method, _| match method {
+            "hello" => {
+                let mut hello = hello_ok()?;
+                hello["can"] = json!(["onScreen"]);
+                Ok(hello)
+            }
+            "sessions_held" => Ok(json!({"rows":[row("t")]})),
+            _ => Ok(Value::Null),
+        }));
+        let host = Machine::open(carried, "Phone", Arc::new(|_| {}), unheard()).unwrap();
+        host.announce();
+        let p = presence(false);
+        let show = |run| {
+            p.show(
+                "m",
+                "t",
+                Some(host.clone()),
+                &json!({"front":true,"run":run}),
+            )
+        };
+        show("a");
+        show("a");
+        p.unlocked(false);
+        show("ignored");
+        p.unlocked(true);
+        show("b");
+        p.foreground(false);
+        p.foreground(true);
+        show("c");
+        p.leave("m", "old");
+        p.leave("m", "t");
+        host.call("ping", Value::Null).unwrap();
+        let reports: Vec<_> = far
+            .params
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.get("onScreen").cloned())
+            .collect();
+        assert_eq!(json!(reports), json!([[], ["a"], [], ["b"], [], ["c"], []]));
     }
 
     #[test]

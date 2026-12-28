@@ -167,6 +167,10 @@ impl Session {
         Ok(frames)
     }
 
+    pub(crate) fn has_gap(&self) -> bool {
+        self.reorder.deadline().is_some()
+    }
+
     /// When [`Session::poll`] next has something to do.
     pub fn deadline(&self) -> Option<Instant> {
         let mut deadline = self.started + SESSION_LIFETIME;

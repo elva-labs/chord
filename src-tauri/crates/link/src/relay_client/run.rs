@@ -334,6 +334,7 @@ struct Held {
     probed: Option<Probe>,
     // A host can drop this session while the connection stays up.
     last_data: Instant,
+    screen: Option<String>,
 }
 
 impl Held {
@@ -712,7 +713,7 @@ impl<H: Hosts> Running<H> {
                                 self.pace.confirmed(since, now);
                             } else if up.check_due.take().is_some() {
                                 self.journal.record(Recorded::CheckAnswered);
-                                self.probe_all(now);
+                                self.probe(None, true, now);
                             }
                         }
                     }
@@ -1230,9 +1231,11 @@ impl<H: Hosts> Running<H> {
         if before.is_some_and(|before| before != connection) {
             self.journal.record(Recorded::PeerReconnected);
             self.send_again(Some(from), now);
-        }
-        if probes(before, connection, to_all, here.flags) {
-            self.probe(from, now);
+            self.probe(
+                Some(from),
+                probes(before, connection, to_all, here.flags),
+                now,
+            );
         }
         let heard = Heard {
             watch_held: here.flags & crate::protocol::WATCH_HERE != 0,
@@ -1278,23 +1281,30 @@ impl<H: Hosts> Running<H> {
         }
     }
 
-    /// Sends a `ping` on every session held with `peer` that is not probed
-    /// already, and ends each that no frame of opens within
-    /// [`PROBE_WAIT`] of its `ping` leaving the outbox.
-    fn probe(&mut self, peer: Id, now: Instant) {
-        let ids: Vec<Id> = self
+    /// Reassert the screen on each new broker connection. An uninterrupted
+    /// peer renewal needs no liveness check. An outstanding probe keeps its deadline.
+    fn probe(&mut self, peer: Option<Id>, check: bool, now: Instant) {
+        let ids: Vec<_> = self
             .sessions
             .iter()
-            .filter(|(_, held)| held.peer == peer && held.probed.is_none())
-            .map(|(id, _)| *id)
+            .filter(|(_, h)| peer.is_none_or(|peer| peer == h.peer))
+            .map(|(&id, _)| id)
             .collect();
         for id in ids {
-            self.probe_session(id, now);
+            let Some(held) = self.sessions.get(&id) else {
+                continue;
+            };
+            if check && held.probed.is_none() {
+                self.probe_session(id, now);
+            } else if let Some(line) = held.screen.clone() {
+                self.send(id, &line, now);
+            }
         }
     }
 
     fn probe_session(&mut self, id: Id, now: Instant) {
-        self.send(id, PROBE, now);
+        let screen = self.sessions.get(&id).and_then(|held| held.screen.clone());
+        self.send(id, screen.as_deref().unwrap_or(PROBE), now);
         let left = self.published + self.outbox.len() as u64;
         if let Some(held) = self.sessions.get_mut(&id) {
             held.probed = Some(Probe::Queued(left));
@@ -1421,20 +1431,9 @@ impl<H: Hosts> Running<H> {
                 why,
                 probed: None,
                 last_data: now,
+                screen: None,
             },
         );
-    }
-
-    fn probe_all(&mut self, now: Instant) {
-        let ids: Vec<_> = self
-            .sessions
-            .iter()
-            .filter(|(_, h)| h.probed.is_none())
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            self.probe_session(id, now);
-        }
     }
 
     fn session_frame(&mut self, from: Id, header: &FrameHeader, body: &[u8], now: Instant) {
@@ -1444,7 +1443,11 @@ impl<H: Hosts> Running<H> {
         if held.peer != from {
             return;
         }
+        let gap = held.session.has_gap();
         let received = held.session.receive(header, body, now);
+        let restate = (!gap && held.session.has_gap() || received.retry.is_some())
+            .then(|| held.screen.clone())
+            .flatten();
         if received.opened && received.fresh {
             held.last_data = now;
         }
@@ -1474,6 +1477,8 @@ impl<H: Hosts> Running<H> {
                 End::Close(_) => "the session through the relay broke off",
             };
             self.end(header.session, end, why);
+        } else if let Some(screen) = restate {
+            self.send(header.session, &screen, now);
         }
     }
 
@@ -1482,6 +1487,9 @@ impl<H: Hosts> Running<H> {
         let Some(held) = self.sessions.get_mut(&session) else {
             return;
         };
+        if line.starts_with(crate::protocol::SCREEN_PING) {
+            held.screen = Some(line.to_owned());
+        }
         let peer = held.peer;
         match held.session.send(&Outgoing::Message(line.to_string()), now) {
             Ok(frames) => self
@@ -1938,7 +1946,7 @@ impl<H: Hosts> Running<H> {
                     .record(Recorded::Renewed(hosted + self.sessions.len()));
                 self.send_again(None, Instant::now());
                 self.say_here(number, renewing);
-                self.probe_all(Instant::now());
+                self.probe(None, true, Instant::now());
             }
             Err(error) => {
                 self.journal.record(Recorded::RenewalFailed);

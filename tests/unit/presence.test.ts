@@ -1,5 +1,7 @@
+import { attention, followFocus } from "$lib/attention.svelte";
 import { afterEach, expect, it, vi } from "vitest";
-import { reporter, type View } from "$lib/presence.svelte";
+import { flushSync } from "svelte";
+import { followScreen, reporter, type View } from "$lib/presence.svelte";
 
 const view: View = {
   project: "chord://lab/project", token: "lead", finished: false,
@@ -84,4 +86,37 @@ it("rechecks input that arrives during an idle query without overlapping opens",
   await d.update(view);
   expect(d.sessionsHeldOpen).toHaveBeenCalledTimes(2);
   expect(d.sessionsHeldSeen).toHaveBeenCalledTimes(1);
+});
+
+it("keeps visible relay panes on blur and clears them when the window is hidden", () => {
+  const relayScreen = vi.fn(async () => {});
+  Object.assign(window, { __CHORD_CORE__: { relayScreen } });
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const runs = ["chord://lab#run", "chord://lab#left", "chord://lab#right", "local", "ssh://lab#remote", null];
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const off = followFocus();
+  const stop = followScreen(() => runs);
+  try {
+    flushSync();
+    expect(relayScreen).toHaveBeenLastCalledWith(runs.slice(0, 3));
+    window.dispatchEvent(new Event("blur"));
+    flushSync();
+    expect(attention.focused).toBe(false);
+    expect(relayScreen).toHaveBeenLastCalledWith(runs.slice(0, 3));
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    flushSync();
+    expect(relayScreen).toHaveBeenLastCalledWith([]);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    flushSync();
+    expect(relayScreen).toHaveBeenLastCalledWith(runs.slice(0, 3));
+  } finally {
+    stop();
+    window.dispatchEvent(new Event("focus"));
+    off();
+    focus.mockRestore();
+    hidden.mockRestore();
+  }
+  expect(relayScreen).toHaveBeenLastCalledWith([]);
 });

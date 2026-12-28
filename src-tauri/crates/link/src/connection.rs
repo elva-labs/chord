@@ -89,6 +89,10 @@ impl Link {
 /// whose sessions end with the connection.
 #[derive(Default)]
 struct Place {
+    screens: bool,
+    shown: Option<Vec<String>>,
+    // A different run can advance the shared cursor past these pieces.
+    pieces: HashMap<String, u64>,
     notifications: bool,
     notification_refresh: bool,
     session_hold: bool,
@@ -314,6 +318,7 @@ impl Connection {
             {
                 let mut place = self.place.lock().expect("place lock");
                 place.hello = None;
+                place.screens = false;
                 place.notifications = false;
                 place.notification_refresh = false;
                 place.session_hold = false;
@@ -380,6 +385,15 @@ impl Connection {
                     if let Some(seq) = seq {
                         let mut place = self.place.lock().expect("place lock");
                         place.seq = place.seq.max(seq);
+                        if place.screens && event == "integrated_event" {
+                            if let Some(id) = payload["id"].as_str() {
+                                if crate::protocol::stream_piece(&payload).is_some() {
+                                    place.pieces.insert(id.to_owned(), seq);
+                                } else {
+                                    place.pieces.remove(id);
+                                }
+                            }
+                        }
                     }
                     if let Some((id, bytes)) = output_bytes(&event, &payload) {
                         let offset = payload.get("offset").and_then(Value::as_u64);
@@ -504,7 +518,34 @@ impl Connection {
         if let Some(resume) = self.place.lock().expect("place lock").resume() {
             params["resume"] = resume;
         }
-        self.send("hello", params, timeout, None, true)?
+        let offered = crate::protocol::can(&params, crate::protocol::ON_SCREEN);
+        let answer = self.send("hello", params, timeout, None, true)??;
+        if offered && crate::protocol::can(&answer, crate::protocol::ON_SCREEN) {
+            self.report_screen(None);
+        }
+        Ok(answer)
+    }
+
+    /// Replace the complete set on this connection. None means the window
+    /// cannot yet say which runs it shows.
+    pub fn on_screen(&self, shown: Option<Vec<String>>) {
+        self.report_screen(Some(shown));
+    }
+
+    fn report_screen(&self, update: Option<Option<Vec<String>>>) {
+        let mut link = self.link.lock().expect("link lock");
+        let mut place = self.place.lock().expect("place lock");
+        if let Some(shown) = update {
+            if place.shown == shown {
+                return;
+            }
+            place.shown = shown;
+        }
+        if let Some(link) = link.as_mut().filter(|_| place.screens) {
+            let params = json!({"onScreen": place.shown});
+            let _ = writeln!(link.input, "{}{params}}}", crate::protocol::SCREEN_PING)
+                .and_then(|_| link.input.flush());
+        }
     }
 
     /// Keeps a refusal from the peer separate from a request that got no answer.
@@ -767,12 +808,20 @@ impl Place {
     /// its sessions has been heard.
     fn resume(&self) -> Option<Value> {
         let instance = self.instance.as_ref()?;
-        Some(json!({ "instance": instance, "seq": self.seq }))
+        let mut resume = json!({ "instance": instance, "seq": self.seq });
+        if !self.pieces.is_empty() {
+            resume["pieces"] = json!(self.pieces);
+        }
+        Some(resume)
     }
 
     /// Takes in a hello's answer: the instance it names, and the number the
     /// events after it follow on from.
     fn settle(&mut self, answer: &Value) {
+        self.screens = crate::protocol::can(answer, crate::protocol::ON_SCREEN);
+        if !self.screens || answer["resumed"] != true {
+            self.pieces.clear();
+        }
         let transfers = crate::protocol::can(answer, "sessionTransfer");
         self.session_hold = transfers && crate::protocol::can(answer, "sessionHold");
         self.create_project = crate::protocol::can(answer, crate::protocol::CREATE_PROJECT);

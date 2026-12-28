@@ -156,6 +156,23 @@ pub const CREATE_PROJECT: &str = "createProject";
 pub const WATCH_HELD: &str = "watchHeld";
 /// Signed discovery bit. A regular hello to an older host replaces an open desktop.
 pub const WATCH_HERE: u8 = 1 << 2;
+// A probe with a reserved id, carried in the same ordered stream as calls.
+pub(crate) const SCREEN_PING: &str = r#"{"id":18446744073709551614,"method":"ping","params":"#;
+pub const ON_SCREEN: &str = "onScreen";
+/// Only pieces whose whole follows may wait for a screen.
+pub fn stream_piece(payload: &Value) -> Option<&'static str> {
+    let kind = payload["type"].as_str()?;
+    let (key, field) = match kind {
+        "text" | "thinking" if payload["done"] == false => ("block", "text"),
+        "toolInput" | "toolOutput" => ("call", "delta"),
+        "commandOutput" => ("command", "delta"),
+        _ => return None,
+    };
+    payload[field].as_str()?;
+    payload[key].as_str()?;
+    Some(field)
+}
+
 pub const FRAME_REPAIR: &str = "frameRepair";
 pub const NOTIFICATIONS: &str = "notifications";
 pub const NOTIFICATION_REFRESH: &str = "notificationRefresh";

@@ -1,5 +1,5 @@
 import { core } from "$lib/core";
-import { hostOf } from "$lib/remotePath";
+import { CHORD, hostOf } from "$lib/remotePath";
 import { SvelteMap } from "svelte/reactivity";
 
 type Request = { token: string; id: string | null };
@@ -99,6 +99,24 @@ export function followPresence(view: () => View | null) {
       document.removeEventListener("visibilitychange", visibility);
       for (const name of events) window.removeEventListener(name, input, true);
       void reports.update(null);
+    };
+  });
+}
+
+/** A window reports all its visible panes. Focus may be in a browser tab
+    or another window. Reading and notification reports are separate. */
+export function followScreen(view: () => (string | null)[]) {
+  return $effect.root(() => {
+    let visible = $state(!document.hidden);
+    const change = () => { visible = !document.hidden; };
+    document.addEventListener("visibilitychange", change);
+    $effect(() => {
+      const ids = visible ? view().filter((id): id is string => !!id?.startsWith(CHORD)) : [];
+      void core().relayScreen(ids).catch(() => {});
+    });
+    return () => {
+      document.removeEventListener("visibilitychange", change);
+      void core().relayScreen([]).catch(() => {});
     };
   });
 }

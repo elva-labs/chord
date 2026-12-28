@@ -19,8 +19,8 @@ use crate::Core;
 
 pub use chord_link::protocol::{
     agreed, can, output_bytes, pick, refusal, refused, unknown_method, Behind, Message, Request,
-    FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL,
-    PROTOCOL_OLDEST, PTY_OUTPUT,
+    FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, NO_SUCH_METHOD, ON_SCREEN, PHONE_METHODS,
+    PROTOCOL, PROTOCOL_OLDEST, PTY_OUTPUT,
 };
 
 /// How long a terminal hung up on by `sessions_stop_all` has to go before

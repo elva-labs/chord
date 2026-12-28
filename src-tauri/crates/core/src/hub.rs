@@ -30,7 +30,7 @@
 //! those modes as `restore`, which is left out where all are at their
 //! defaults.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -191,6 +191,7 @@ pub struct Hello {
     pub conducts: bool,
     pub phone_list: bool,
     pub watch: bool,
+    pub pieces: HashMap<String, u64>,
 }
 
 /// A client that is there, by the id its hello gave: the name of its
@@ -267,6 +268,8 @@ struct State {
     /// The latest events, numbered with no gaps between them.
     log: VecDeque<Logged>,
     log_bytes: usize,
+    /// Last piece evicted per run, kept until the run's end is evicted.
+    evicted_piece: HashMap<String, u64>,
     rings: HashMap<String, Ring>,
     /// When the last client left, or the hub was made, while nobody is
     /// attached.
@@ -342,6 +345,10 @@ struct Open {
 }
 
 struct Client {
+    shown: Option<HashSet<String>>,
+    streams: HashMap<String, Stream>,
+    /// Concurrent snapshot requests for this reader, by run.
+    snapshots: HashMap<String, usize>,
     /// Last subscription request and the only journal this link follows.
     presentation: Option<(u64, Option<String>)>,
     phone_list: bool,
@@ -364,6 +371,97 @@ struct Client {
     id: ClientId,
 }
 
+// The first piece establishes the block and activity. Adjacent pieces
+// for the same block can travel as one with the last piece's sequence.
+struct Stream {
+    due: Option<Instant>,
+    payload: Value,
+    seq: u64,
+    field: &'static str,
+    text: String,
+}
+
+impl Stream {
+    fn flush(&mut self, queue: &Queue, limit: usize) -> bool {
+        if self.text.is_empty() {
+            return true;
+        }
+        self.due = None;
+        self.payload[self.field] = Value::String(std::mem::take(&mut self.text));
+        let line = json!({"event": crate::integrated::INTEGRATED_EVENT, "payload": self.payload, "seq": self.seq});
+        self.payload[self.field] = Value::Null;
+        queue.put(line.to_string().into(), limit)
+    }
+}
+
+impl Client {
+    fn hidden(&self, id: &str) -> bool {
+        self.shown.as_ref().is_some_and(|ids| !ids.contains(id))
+    }
+
+    fn hidden_event(
+        &mut self,
+        id: &str,
+        body: &Value,
+        seq: u64,
+        line: &Arc<str>,
+        limit: usize,
+    ) -> bool {
+        let piece = chord_link::protocol::stream_piece(body);
+        if let Some(stream) = self.streams.get_mut(id) {
+            let last = &stream.payload;
+            if piece.is_some()
+                && body["type"] == last["type"]
+                && body["parent"] == last["parent"]
+                && body["block"] == last["block"]
+                && body["call"] == last["call"]
+                && body["command"] == last["command"]
+            {
+                stream.text.push_str(body[stream.field].as_str().unwrap());
+                stream.payload["seq"] = body["seq"].clone();
+                stream.seq = seq;
+                if stream.text.len() >= REPLAY_PIECE {
+                    return stream.flush(&self.queue, limit);
+                }
+                if stream.due.is_none() && !stream.text.is_empty() {
+                    let due = Instant::now() + Duration::from_secs(60);
+                    stream.due = Some(due);
+                    self.queue.wake_at(due);
+                }
+                return true;
+            }
+            // The final text replaces every earlier piece of this block.
+            let whole = body["done"] == true
+                && matches!(body["type"].as_str(), Some("text" | "thinking"))
+                && body["text"].is_string()
+                && last["block"].is_string()
+                && body["block"] == last["block"]
+                && body["parent"] == last["parent"];
+            if !whole && !stream.flush(&self.queue, limit) {
+                return false;
+            }
+            self.streams.remove(id);
+        }
+        if let Some(field) = piece {
+            if self.streams.len() < 128 && line.len() <= REPLAY_PIECE {
+                let mut payload = body.clone();
+                payload[field] = Value::Null;
+                self.streams.insert(
+                    id.to_owned(),
+                    Stream {
+                        due: None,
+                        payload,
+                        seq,
+                        field,
+                        text: String::new(),
+                    },
+                );
+            }
+        }
+        self.queue.put(Arc::clone(line), limit)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Audience {
     Desktop,
@@ -381,7 +479,15 @@ impl Audience {
         }
     }
 }
+
+enum StreamChange {
+    Piece(String),
+    End(String),
+    Other,
+}
+
 struct Logged {
+    stream: StreamChange,
     audience: Audience,
     phone: Option<Arc<str>>,
     seq: u64,
@@ -416,6 +522,7 @@ impl Hub {
                 next_seq: 1,
                 log: VecDeque::new(),
                 log_bytes: 0,
+                evicted_piece: HashMap::new(),
                 rings: HashMap::new(),
                 empty_since: Some(Instant::now()),
                 leaving: HashMap::new(),
@@ -927,6 +1034,7 @@ impl Hub {
             conducts,
             phone_list,
             watch,
+            pieces,
         } = hello;
         let who = if watch { By::default() } else { who };
         let phone_list = phone_list || watch;
@@ -941,19 +1049,24 @@ impl Hub {
         self.trim(&mut state, Instant::now());
         let (replay, lines) = match after {
             None => (Replay::Fresh, Vec::new()),
-            Some(after) => match state.tail(after, &who.client, conducts, phone_list, watch) {
-                Some(lines) => (
-                    Replay::Tail {
-                        events: lines.len(),
-                    },
-                    lines,
-                ),
-                None => (Replay::Refused, Vec::new()),
-            },
+            Some(after) => {
+                match state.tail(after, &who.client, conducts, phone_list, watch, &pieces) {
+                    Some(lines) => (
+                        Replay::Tail {
+                            events: lines.len(),
+                        },
+                        lines,
+                    ),
+                    None => (Replay::Refused, Vec::new()),
+                }
+            }
         };
         state.clients.insert(
             id,
             Client {
+                shown: None,
+                streams: HashMap::new(),
+                snapshots: HashMap::new(),
                 presentation: None,
                 queue: Arc::clone(&queue),
                 closer,
@@ -1164,7 +1277,45 @@ impl Hub {
     /// Runs one request from `client` against `core`, with the client as
     /// its caller, and answers it to that client alone. A pty the request
     /// starts has the asker attached to it from its first byte.
-    pub fn serve(&self, core: &Core, client: ClientId, mut request: Request) {
+    pub fn serve(&self, core: &Core, client: ClientId, request: Request) {
+        if request.method == "integrated_snapshot" {
+            if let Some(id) = request.params["id"].as_str().map(str::to_owned) {
+                return self.snapshot(client, id, || self.dispatch(core, client, request));
+            }
+        }
+        self.dispatch(core, client, request);
+    }
+
+    // The mark is taken inside dispatch. Keep each piece on its own side
+    // of that mark until the reply is queued, even across a view change.
+    fn snapshot(&self, client: ClientId, id: String, dispatch: impl FnOnce()) {
+        {
+            let mut state = self.lock();
+            let Some(c) = state.clients.get_mut(&client) else {
+                return;
+            };
+            if c.streams
+                .remove(&id)
+                .is_some_and(|mut s| !s.flush(&c.queue, self.limits.queue_bytes))
+            {
+                let closers = self.cut(&mut state, &[client]);
+                drop(state);
+                run(closers);
+                return;
+            }
+            *c.snapshots.entry(id.clone()).or_default() += 1;
+        }
+        dispatch();
+        if let Some(c) = self.lock().clients.get_mut(&client) {
+            let count = c.snapshots.get_mut(&id).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                c.snapshots.remove(&id);
+            }
+        }
+    }
+
+    fn dispatch(&self, core: &Core, client: ClientId, mut request: Request) {
         let picture = request.method == "phone_presented_file"
             || request.method == "history_images" && request.params.get("picture").is_some();
         let answering = CONDUCT_ANSWERS.contains(&request.method.as_str());
@@ -1366,6 +1517,39 @@ impl Hub {
         Ok(answer)
     }
 
+    /// Switch delivery under the same lock as publication. Nothing live can
+    /// pass the pieces or terminal bytes that precede it.
+    pub(crate) fn on_screen(&self, id: ClientId, shown: Option<HashSet<String>>) {
+        let mut state = self.lock();
+        let State { clients, rings, .. } = &mut *state;
+        let Some(client) = clients.get_mut(&id) else {
+            return;
+        };
+        if client.shown == shown {
+            return;
+        }
+        client.shown = shown;
+        let mut ok = true;
+        let shown = &client.shown;
+        client.streams.retain(|run, stream| {
+            if shown.as_ref().is_some_and(|ids| !ids.contains(run)) {
+                return true;
+            }
+            ok &= stream.flush(&client.queue, self.limits.queue_bytes);
+            false
+        });
+        for (pty, ring) in rings {
+            if !client.hidden(pty) {
+                self.catch_up(pty, ring, id, &client.queue, None, false);
+            }
+        }
+        if !ok {
+            let closers = self.cut(&mut state, &[id]);
+            drop(state);
+            run(closers);
+        }
+    }
+
     /// Attaches `client` to a pty's output: what the ring holds from `from`
     /// goes to it, then every byte after. Where the ring no longer holds
     /// `from`, or never held it, the bytes start where the ring does. A pty
@@ -1473,16 +1657,36 @@ impl Hub {
         ring.attached.insert(client, None);
     }
 
-    /// The client's writer has drained what held it back: it is sent what
-    /// it missed of every pty it is held back on.
-    fn resume(&self, client: ClientId) {
+    /// The writer has drained or reached the next deadline for pending
+    /// pieces and terminal activity.
+    fn resume(&self, client: ClientId, activity: bool) {
         let mut state = self.lock();
         let State { clients, rings, .. } = &mut *state;
-        let Some(queue) = clients.get(&client).map(|c| c.queue.as_ref()) else {
+        let Some(reader) = clients.get_mut(&client) else {
             return;
         };
+        if activity {
+            let now = Instant::now();
+            let mut next = None;
+            for stream in reader.streams.values_mut() {
+                let Some(due) = stream.due else { continue };
+                if due > now {
+                    next = Some(due.min(next.unwrap_or(due)));
+                } else if !stream.flush(&reader.queue, self.limits.queue_bytes) {
+                    let closers = self.cut(&mut state, &[client]);
+                    drop(state);
+                    run(closers);
+                    return;
+                }
+            }
+            if let Some(due) = next {
+                reader.queue.wake_at(due);
+            }
+        }
         for (pty, ring) in rings.iter_mut() {
-            self.catch_up(pty, ring, client, queue, None, false);
+            if !reader.hidden(pty) || (activity && ring.agent) {
+                self.catch_up(pty, ring, client, &reader.queue, None, false);
+            }
         }
     }
 
@@ -1553,6 +1757,28 @@ impl Hub {
             return;
         }
         let at = ring.end();
+        // Drain before the ring drops unread bytes. Control sequences can
+        // ask the terminal for a reply or change its title or attention.
+        let control = at == 0 || bytes.contains(&7) || (!ring.agent && bytes.contains(&27));
+        let mut wake = Vec::new();
+        for (&id, behind) in &mut ring.attached {
+            if !clients.get(&id).is_some_and(|c| c.hidden(pty)) {
+                continue;
+            }
+            let from = *behind.get_or_insert(at);
+            if control
+                || at.saturating_sub(from) + bytes.len() as u64 >= self.limits.ring_bytes as u64 / 2
+            {
+                wake.push(id);
+            } else if ring.agent {
+                clients[&id]
+                    .queue
+                    .wake_at(Instant::now() + Duration::from_millis(250));
+            }
+        }
+        for id in wake {
+            self.catch_up(pty, ring, id, &clients[&id].queue, None, false);
+        }
         ring.push(bytes, self.limits.ring_bytes);
         if let Some(here) = ring.here.as_mut() {
             if !here(bytes) {
@@ -1644,7 +1870,16 @@ impl Hub {
             }
             state.log_bytes -=
                 oldest.line.len() + oldest.phone.as_ref().map_or(0, |line| line.len());
-            state.log.pop_front();
+            let dropped = state.log.pop_front().unwrap();
+            match dropped.stream {
+                StreamChange::Piece(id) => {
+                    state.evicted_piece.insert(id, dropped.seq);
+                }
+                StreamChange::End(id) => {
+                    state.evicted_piece.remove(&id);
+                }
+                StreamChange::Other => {}
+            }
         }
         // An ended pty's ring is kept while its end is in the log.
         let first = state.log.front().map(|logged| logged.seq);
@@ -1720,26 +1955,33 @@ impl State {
         conducts: bool,
         phone_list: bool,
         watch: bool,
+        pieces: &HashMap<String, u64>,
     ) -> Option<Vec<Arc<str>>> {
-        let next = after.checked_add(1)?;
-        if next > self.next_seq {
+        let first = self.log.front().map_or(self.next_seq, |entry| entry.seq);
+        if after >= self.next_seq || after + 1 < first {
             return None;
         }
-        if next == self.next_seq {
-            return Some(Vec::new());
+        // A run can be quiet for longer than the log covers. Only a
+        // missing piece of that run needs the reader to take a snapshot.
+        let mut earliest = after;
+        for (id, seen) in pieces {
+            if self.evicted_piece.get(id).is_some_and(|last| last > seen) {
+                return None;
+            }
+            earliest = earliest.min(*seen);
         }
-        let first = self.log.front()?.seq;
-        if next < first {
-            return None;
-        }
-        // The log's numbers run on with no gaps, so position is number.
-        let skip = (next - first) as usize;
+        let skip = (earliest + 1).saturating_sub(first) as usize;
         let now = Instant::now();
         let desktop = !watch && !phone_list;
         Some(
             self.log
                 .iter_mut()
                 .skip(skip)
+                .filter(|e| {
+                    e.seq > after
+                        || matches!(&e.stream, StreamChange::Piece(id)
+                            if pieces.get(id).is_some_and(|seen| e.seq > *seen))
+                })
                 .filter(|logged| logged.audience.takes(watch, phone_list))
                 .filter(|logged| conducts || !logged.withheld)
                 .filter_map(|logged| {
@@ -1940,34 +2182,57 @@ impl Hub {
                 }),
             _ => Delivery::All,
         };
+        if event == crate::running::STARTED && payload["kind"] == "pty" {
+            if let Some(ring) = payload["id"]
+                .as_str()
+                .and_then(|id| state.rings.get_mut(id))
+            {
+                ring.agent = payload["about"]["kind"] != "shell";
+            }
+        }
+        if event == PTY_SIZED || event == crate::show::CONDUCT_REQUEST {
+            let State { clients, rings, .. } = &mut *state;
+            for (pty, ring) in rings {
+                if event == PTY_SIZED && payload["id"] != *pty {
+                    continue;
+                }
+                for (&id, client) in clients.iter().filter(|(_, c)| c.hidden(pty)) {
+                    self.catch_up(pty, ring, id, &client.queue, None, false);
+                }
+            }
+        }
         if event == crate::pty::SESSION_ENDED {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
                 let id = id.to_string();
                 self.end_ring(&mut state, &id, seq, payload.clone());
             }
         }
-        let bytes = line.len() + phone.as_ref().map_or(0, |line| line.len());
-        if bytes <= self.limits.log_bytes {
-            state.log_bytes += bytes;
-            state.log.push_back(Logged {
-                audience,
-                phone: phone.clone(),
-                seq,
-                at: now,
-                line: Arc::clone(&line),
-                withheld,
-                delivery: delivery.clone(),
-            });
-        } else {
-            // A replay from before this event would leave it out, so none
-            // is given: the log starts again after it.
-            state.log.clear();
-            state.log_bytes = 0;
-        }
+        let run_id = (event == crate::integrated::INTEGRATED_EVENT)
+            .then(|| payload["id"].as_str())
+            .flatten();
+        let stream = match run_id {
+            Some(id) if chord_link::protocol::stream_piece(&payload).is_some() => {
+                StreamChange::Piece(id.to_owned())
+            }
+            Some(id) if payload["type"] == "ended" => StreamChange::End(id.to_owned()),
+            _ => StreamChange::Other,
+        };
+        // An oversized event evicts the whole log, including itself, in order.
+        state.log_bytes += line.len() + phone.as_ref().map_or(0, |line| line.len());
+        state.log.push_back(Logged {
+            stream,
+            audience,
+            phone: phone.clone(),
+            seq,
+            at: now,
+            line: Arc::clone(&line),
+            withheld,
+            delivery: delivery.clone(),
+        });
         self.trim(&mut state, now);
         let over: Vec<ClientId> = state
             .clients
-            .iter()
+            .iter_mut()
             .filter(|(_, client)| {
                 audience.takes(client.watch, client.phone_list) && (client.conducts || !withheld)
             })
@@ -1976,14 +2241,21 @@ impl Hub {
                 Delivery::One { connection, .. } => **id == connection,
                 _ => false,
             })
-            .filter(|(_, client)| {
+            .filter_map(|(id, client)| {
                 let sent = phone
                     .as_ref()
                     .filter(|_| client.phone_list)
                     .unwrap_or(&line);
-                !client.queue.put(Arc::clone(sent), self.limits.queue_bytes)
+                let limit = self.limits.queue_bytes;
+                let ok = if let Some(run) =
+                    run_id.filter(|id| client.hidden(id) && !client.snapshots.contains_key(*id))
+                {
+                    client.hidden_event(run, &payload, seq, sent, limit)
+                } else {
+                    client.queue.put(Arc::clone(sent), limit)
+                };
+                (!ok).then_some(*id)
             })
-            .map(|(id, _)| *id)
             .collect();
         let closers = self.cut(&mut state, &over);
         drop(state);
@@ -2042,6 +2314,8 @@ fn line(pty: &str, offset: u64, bytes: &[u8], jump: Option<&str>) -> Arc<str> {
 /// character.
 #[derive(Default)]
 struct Ring {
+    // The window infers turn activity from a terminal agent's byte rate.
+    agent: bool,
     bytes: VecDeque<u8>,
     /// The offset of the first byte held, counted from the pty's first.
     start: u64,
@@ -2153,6 +2427,7 @@ struct Waiting {
     /// The client is held back on a pty, and its writer asks the hub for
     /// the rest once it has drained to the low mark.
     held_back: bool,
+    wake: Option<Instant>,
 }
 
 /// A line that waits, and whether it is an answer.
@@ -2253,14 +2528,30 @@ impl Queue {
         self.changed.notify_all();
     }
 
+    // Keep the last burst observable even when no further bytes arrive.
+    fn wake_at(&self, due: Instant) {
+        let mut waiting = self.inner.lock().expect("queue lock");
+        if waiting.wake.is_none_or(|at| due < at) {
+            waiting.wake = Some(due);
+            self.changed.notify_all();
+        }
+    }
+
     /// The next line to write, once there is one; None once closed.
-    fn next(&self) -> Option<Arc<str>> {
+    fn next(&self, mut activity: impl FnMut()) -> Option<Arc<str>> {
         let mut waiting = self.inner.lock().expect("queue lock");
         waiting.writing = false;
         self.changed.notify_all();
         loop {
             if waiting.closed {
                 return None;
+            }
+            if waiting.wake.is_some_and(|at| Instant::now() >= at) {
+                waiting.wake = None;
+                drop(waiting);
+                activity();
+                waiting = self.inner.lock().expect("queue lock");
+                continue;
             }
             let next = if !waiting.pictures.is_empty()
                 && (waiting.lines.is_empty() || waiting.ahead >= LINE_BURST)
@@ -2284,7 +2575,15 @@ impl Queue {
                 self.changed.notify_all();
                 return Some(line.text);
             }
-            waiting = self.changed.wait(waiting).expect("queue lock");
+            waiting = match waiting.wake {
+                Some(at) => {
+                    self.changed
+                        .wait_timeout(waiting, at.saturating_duration_since(Instant::now()))
+                        .expect("queue lock")
+                        .0
+                }
+                None => self.changed.wait(waiting).expect("queue lock"),
+            };
         }
     }
 
@@ -2313,7 +2612,11 @@ fn drain(hub: Weak<Hub>, id: ClientId, queue: Arc<Queue>, mut writer: Box<dyn Wr
         Some(hub) => hub.limits.pty_low(),
         None => return,
     };
-    while let Some(line) = queue.next() {
+    while let Some(line) = queue.next(|| {
+        if let Some(hub) = hub.upgrade() {
+            hub.resume(id, true);
+        }
+    }) {
         let wrote = writer
             .write_all(line.as_bytes())
             .and_then(|()| writer.write_all(b"\n"))
@@ -2332,7 +2635,7 @@ fn drain(hub: Weak<Hub>, id: ClientId, queue: Arc<Queue>, mut writer: Box<dyn Wr
         }
         if queue.drained_to(low) {
             match hub.upgrade() {
-                Some(hub) => hub.resume(id),
+                Some(hub) => hub.resume(id, false),
                 None => return,
             }
         }
@@ -2470,6 +2773,325 @@ mod tests {
             all.extend(bytes);
         }
         (first, all)
+    }
+
+    #[test]
+    fn screens_follow_independent_runs_without_hiding_state_or_repeating_text() {
+        let hub = Hub::new(Limits::default());
+        let join = |shown| {
+            let lines = Lines::default();
+            let id = hub.connect(lines.writer(), None, None).0;
+            hub.on_screen(id, shown);
+            (id, lines)
+        };
+        let (one, a) = join(Some(HashSet::from(["a".into()])));
+        let (_, b) = join(Some(HashSet::from(["b".into()])));
+        let (_, legacy) = join(None);
+        let say = |id, seq, text| {
+            hub.emit("integrated_event",
+            json!({"id":id,"type":"text","block":"x","parent":null,"done":false,"seq":seq,"text":text}))
+        };
+        for (i, text) in ["start", " mid", " end"].into_iter().enumerate() {
+            say("a", i + 1, text);
+            say("b", i + 1, text);
+        }
+        hub.emit("sessions_held", json!({"rows":[]}));
+        let heard =
+            |lines: &Lines| lines.until(|v| v.iter().any(|e| e["event"] == "sessions_held"));
+        assert_eq!(seqs(&heard(&a)), [1, 2, 3, 5, 7]);
+        assert_eq!(seqs(&heard(&b)), [1, 2, 4, 6, 7]);
+        assert_eq!(seqs(&heard(&legacy)), [1, 2, 3, 4, 5, 6, 7]);
+        let both = Some(HashSet::from(["a".into(), "b".into()]));
+        hub.on_screen(one, both.clone());
+        hub.on_screen(one, both);
+        say("b", 4, " live");
+        hub.emit("integrated_event", json!({"id":"b","type":"questionAsked"}));
+        let got = a.until(|v| v.iter().any(|e| e["payload"]["type"] == "questionAsked"));
+        assert_eq!(seqs(&got), [1, 2, 3, 5, 7, 6, 8, 9]);
+        assert_eq!(got[5]["payload"]["seq"], 3);
+        assert_eq!(got[5]["payload"]["text"], " mid end");
+    }
+
+    // A disconnect can leave any prefix of what the host sent. A reveal
+    // can put an older sequence number after a newer one from another run.
+    #[test]
+    fn replay_from_every_prefix_of_a_view_switch_delivers_each_piece_once() {
+        let hub = Hub::new(Limits::default());
+        let lines = Lines::default();
+        let id = hub.connect(lines.writer(), None, None).0;
+        let mut full = HashMap::<String, String>::new();
+        for (shown, order) in [("a", "baabbac"), ("b", "accbaa")] {
+            hub.on_screen(id, Some(HashSet::from([shown.into()])));
+            for run in order.chars() {
+                let delta = format!("{},", hub.latest() + 1);
+                full.entry(run.to_string()).or_default().push_str(&delta);
+                hub.emit(
+                    "integrated_event",
+                    json!({"id":run, "type":"toolOutput", "call":"k", "delta":delta}),
+                );
+            }
+        }
+        hub.answer(id, &Message::ok(1, Value::Null));
+        let sent = lines.until(|v| v.iter().any(|e| e["id"] == 1));
+        hub.leave(id);
+        for n in 0..sent.len() {
+            let prefix = &sent[..n];
+            let after = seqs(prefix).into_iter().max().unwrap_or(0);
+            let pieces = prefix
+                .iter()
+                .map(|e| {
+                    (
+                        e["payload"]["id"].as_str().unwrap().to_owned(),
+                        e["seq"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            let rest = Lines::default();
+            let (id, replay) = hub.join(
+                rest.writer(),
+                None,
+                Some(after),
+                Hello {
+                    pieces,
+                    ..Hello::default()
+                },
+                |_| None,
+            );
+            assert_ne!(replay, Replay::Refused);
+            hub.answer(id, &Message::ok(2, Value::Null));
+            let tail = rest.until(|v| v.iter().any(|e| e["id"] == 2));
+            let mut got = HashMap::<String, String>::new();
+            for line in prefix
+                .iter()
+                .chain(&tail)
+                .filter(|line| line["event"] == "integrated_event")
+            {
+                let p = &line["payload"];
+                got.entry(p["id"].as_str().unwrap().to_owned())
+                    .or_default()
+                    .push_str(p["delta"].as_str().unwrap());
+            }
+            assert_eq!(got, full, "after {n} lines");
+            hub.leave(id);
+        }
+    }
+
+    #[test]
+    fn hidden_command_pieces_stay_on_their_side_of_each_snapshot() {
+        let hub = Hub::new(Limits::default());
+        let lines = Lines::default();
+        let id = hub.connect(lines.writer(), None, None).0;
+        hub.on_screen(id, Some(HashSet::new()));
+        let piece = |seq, delta| {
+            hub.emit(
+                "integrated_event",
+                json!({"id":"r","type":"commandOutput","command":"k","seq":seq,"delta":delta}),
+            )
+        };
+        piece(2, "a");
+        piece(3, "b");
+        hub.snapshot(id, "r".into(), || {
+            // A second snapshot can finish before the first queues its reply.
+            hub.snapshot(id, "r".into(), || {
+                hub.answer(id, &Message::ok(1, Value::Null))
+            });
+            piece(4, "c");
+            piece(5, "d");
+            piece(6, "e");
+            hub.on_screen(id, None);
+            hub.answer(id, &Message::ok(2, json!({"seq":5})));
+        });
+        let got = lines.until(|v| v.iter().any(|e| e["id"] == 2));
+        let pieces: Vec<_> = got
+            .iter()
+            .filter_map(|line| {
+                let p = &line["payload"];
+                Some((p["seq"].as_u64()?, p["delta"].as_str()?))
+            })
+            .collect();
+        assert_eq!(pieces, [(2, "a"), (3, "b"), (4, "c"), (5, "d"), (6, "e")]);
+        assert_eq!(got[2]["id"], 1);
+
+        hub.on_screen(id, Some(HashSet::new()));
+        piece(7, "f");
+        piece(8, "g");
+        hub.answer(id, &Message::ok(3, Value::Null));
+        let got = lines.until(|v| v.iter().any(|e| e["id"] == 3));
+        assert_eq!(got[got.len() - 2]["payload"]["delta"], "f");
+    }
+
+    #[test]
+    fn pending_hidden_output_wakes_the_writer_after_a_minute_without_new_events() {
+        let hub = Hub::new(Limits::default());
+        let lines = Lines::default();
+        let id = hub.connect(lines.writer(), None, None).0;
+        hub.on_screen(id, Some(HashSet::new()));
+        let piece = |delta| {
+            hub.emit(
+                "integrated_event",
+                json!({"id":"r","type":"toolOutput","call":"c","delta":delta}),
+            )
+        };
+        piece("start");
+        let before = Instant::now();
+        piece("one");
+        let after = Instant::now();
+        piece("two");
+        // Advance the pending deadline and wake the real writer.
+        {
+            let mut state = hub.lock();
+            let c = state.clients.get_mut(&id).unwrap();
+            let stream = c.streams.get_mut("r").unwrap();
+            let due = stream.due.unwrap();
+            assert!((before..=after).contains(&(due - Duration::from_secs(60))));
+            assert_eq!(c.queue.inner.lock().unwrap().wake, Some(due));
+            let now = Instant::now();
+            stream.due = Some(now);
+            c.queue.wake_at(now);
+        }
+        let got = lines.until(|v| v.len() >= 2);
+        assert_eq!(got[1]["payload"]["delta"], "onetwo");
+        assert_eq!(seqs(&got), [1, 3]);
+    }
+
+    #[test]
+    fn a_complete_hidden_block_replaces_pending_pieces() {
+        let hub = Hub::new(Limits::default());
+        let lines = Lines::default();
+        let id = hub.connect(lines.writer(), None, None).0;
+        hub.on_screen(id, Some(HashSet::new()));
+        for (text, done) in [("a", false), ("b", false), ("ab", true)] {
+            hub.emit(
+                "integrated_event",
+                json!({"id":"r","type":"text","block":"b","text":text,"done":done}),
+            );
+        }
+        hub.on_screen(id, None);
+        hub.emit("mark", Value::Null);
+        let got = lines.until(|v| v.iter().any(|e| e["event"] == "mark"));
+        assert_eq!(seqs(&got), [1, 3, 4]);
+        assert_eq!(got[1]["payload"]["text"], "ab");
+    }
+
+    #[test]
+    fn hidden_pieces_never_cross_a_block_or_a_wait() {
+        let hub = Hub::new(Limits::default());
+        let lines = Lines::default();
+        let id = hub.connect(lines.writer(), None, None).0;
+        hub.on_screen(id, Some(HashSet::new()));
+        for (kind, key, field) in [
+            ("thinking", "block", "text"),
+            ("toolInput", "call", "delta"),
+            ("toolOutput", "call", "delta"),
+            ("commandOutput", "command", "delta"),
+        ] {
+            for (item, text) in [
+                ("a", "first"),
+                ("a", "two"),
+                ("a", "three"),
+                ("b", "next"),
+                ("b", "last"),
+            ] {
+                hub.emit(
+                    "integrated_event",
+                    json!({"id":"r","type":kind,key:item,field:text,"done":false}),
+                );
+            }
+        }
+        for kind in [
+            "permissionAsked",
+            "questionAsked",
+            "answered",
+            "limits",
+            "toolFinished",
+            "turnEnded",
+            "ended",
+            "other",
+        ] {
+            hub.emit("integrated_event", json!({"id":"r","type":kind}));
+        }
+        let got = lines.until(|v| v.iter().any(|e| e["payload"]["type"] == "other"));
+        assert_eq!(
+            seqs(&got),
+            [
+                1, 3, 4, 5, 6, 8, 9, 10, 11, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+                27, 28
+            ]
+        );
+        assert_eq!(got[1]["payload"]["text"], "twothree");
+        assert_eq!(got[5]["payload"]["delta"], "twothree");
+    }
+
+    #[test]
+    fn hidden_terminal_activity_reaches_the_window_even_when_output_stops() {
+        let hub = Hub::new(Limits::default());
+        let lines = Lines::default();
+        let id = hub.connect(lines.writer(), None, None).0;
+        hub.open_ring("t", id);
+        hub.emit(
+            "started",
+            json!({"id":"t","kind":"pty","about":{"kind":"terminal"}}),
+        );
+        hub.on_screen(id, Some(HashSet::new()));
+        hub.output("t", b"prompt");
+        hub.output("t", b"work");
+        let got = lines.until(|v| bytes_of(v, "t").1.ends_with(b"work"));
+        assert_eq!(bytes_of(&got, "t").1, b"promptwork");
+    }
+
+    #[test]
+    fn a_hidden_shell_drains_before_resize_and_before_overwriting_scrollback() {
+        let hub = Hub::new(Limits {
+            ring_bytes: 32,
+            ..Limits::default()
+        });
+        let lines = Lines::default();
+        let id = hub.connect(lines.writer(), None, None).0;
+        hub.open_ring("t", id);
+        hub.on_screen(id, Some(HashSet::new()));
+        hub.output("t", b"prompt");
+        hub.output("t", b"old size");
+        hub.emit(PTY_SIZED, json!({"id":"t","cols":80,"rows":24}));
+        let got = lines.until(|v| v.iter().any(|e| e["event"] == PTY_SIZED));
+        assert_eq!(bytes_of(&got, "t").1, b"promptold size");
+        hub.output("t", b"new size");
+        hub.output("t", &[b'x'; 40]);
+        hub.on_screen(id, None);
+        hub.emit("mark", Value::Null);
+        let got = lines.until(|v| v.iter().any(|e| e["event"] == "mark"));
+        assert_eq!(
+            bytes_of(&got, "t").1,
+            [b"promptold sizenew size".as_slice(), &[b'x'; 40]].concat()
+        );
+    }
+
+    #[test]
+    fn hidden_terminal_resumes_at_the_first_missing_byte_and_drains_before_exit() {
+        let hub = Hub::new(Limits::default());
+        let lines = Lines::default();
+        let id = hub.connect(lines.writer(), None, None).0;
+        hub.open_ring("t", id);
+        hub.output("t", b"before ");
+        hub.on_screen(id, Some(HashSet::new()));
+        hub.output("t", b"hidden ");
+        hub.resume(id, false);
+        hub.emit("mark", Value::Null);
+        let got = lines.until(|v| v.iter().any(|e| e["event"] == "mark"));
+        assert_eq!(bytes_of(&got, "t").1, b"before ");
+        hub.on_screen(id, Some(HashSet::from(["t".into()])));
+        hub.output("t", b"live ");
+        hub.on_screen(id, Some(HashSet::new()));
+        hub.output("t", b"bell\x07");
+        hub.output("t", b"after");
+        hub.emit("mark2", Value::Null);
+        let got = lines.until(|v| v.iter().any(|e| e["event"] == "mark2"));
+        assert_eq!(bytes_of(&got, "t").1, b"before hidden live bell\x07");
+        hub.emit("session_ended", json!({"id":"t"}));
+        let got = lines.until(|v| v.iter().any(|e| e["event"] == "session_ended"));
+        assert_eq!(
+            bytes_of(&got, "t"),
+            (Some(0), b"before hidden live bell\x07after".to_vec())
+        );
     }
 
     #[test]
@@ -2975,6 +3597,7 @@ mod tests {
                 protocol: 1,
                 who: named(label),
                 conducts: true,
+                ..Default::default()
             },
             |joined| {
                 told = joined.clients.iter().map(|c| c.label.clone()).collect();
@@ -3179,6 +3802,7 @@ mod tests {
                 protocol: 1,
                 who: named("old"),
                 conducts: false,
+                ..Default::default()
             },
             |_| None,
         );
@@ -3221,6 +3845,7 @@ mod tests {
                 protocol: 1,
                 who: named("old"),
                 conducts: false,
+                ..Default::default()
             },
             |_| None,
         );
@@ -3295,6 +3920,7 @@ mod tests {
                 protocol: 1,
                 who: named("laptop"),
                 conducts: true,
+                ..Default::default()
             },
             |_| None,
         );
@@ -3855,10 +4481,10 @@ mod tests {
         for picture in ["first", "second"] {
             for _ in 0..LINE_BURST {
                 assert!(q.put("event".into(), 1024));
-                assert_eq!(q.next().as_deref(), Some("event"));
+                assert_eq!(q.next(|| unreachable!()).as_deref(), Some("event"));
             }
             assert!(q.put("event".into(), 1024));
-            assert_eq!(q.next().as_deref(), Some(picture));
+            assert_eq!(q.next(|| unreachable!()).as_deref(), Some(picture));
         }
     }
 
@@ -3869,7 +4495,7 @@ mod tests {
         assert!(q.put("event".into(), 1024));
         assert!(q.put_answer("reply".into(), 1024, Duration::ZERO, false));
         for expected in ["event", "reply", "picture"] {
-            assert_eq!(q.next().as_deref(), Some(expected));
+            assert_eq!(q.next(|| unreachable!()).as_deref(), Some(expected));
         }
         assert_eq!(q.bytes(), 0);
     }
@@ -3941,6 +4567,222 @@ mod tests {
         }
         assert!(stuck.let_gone(), "its transport was never closed");
         assert_eq!(hub.attached(), 0);
+    }
+
+    // Compare each resumed reader with the unbatched output. At each
+    // disconnect any prefix of what the host sent may have arrived.
+    #[test]
+    fn small_log_replay_preserves_output_across_random_views_and_drops() {
+        #[derive(Default)]
+        struct Reader {
+            after: u64,
+            pieces: HashMap<String, u64>,
+            output: HashMap<String, String>,
+        }
+
+        impl Reader {
+            fn take(&mut self, lines: &[Value]) {
+                for line in lines {
+                    let Some(seq) = line["seq"].as_u64() else {
+                        continue;
+                    };
+                    self.after = self.after.max(seq);
+                    let body = &line["payload"];
+                    let run = body["id"].as_str().unwrap();
+                    if chord_link::protocol::stream_piece(body).is_some() {
+                        self.pieces.insert(run.into(), seq);
+                    } else {
+                        self.pieces.remove(run);
+                    }
+                    let key = body["block"]
+                        .as_str()
+                        .or(body["call"].as_str())
+                        .unwrap_or("questions");
+                    let text = self.output.entry(format!("{run}/{key}")).or_default();
+                    if body["done"] == true {
+                        text.clear();
+                    }
+                    text.push_str(
+                        body["text"]
+                            .as_str()
+                            .or(body["delta"].as_str())
+                            .unwrap_or("?"),
+                    );
+                }
+            }
+        }
+
+        const RUNS: [&str; 3] = ["a", "b", "c"];
+        'seeds: for seed in 1..=1500u64 {
+            let mut bits = seed.wrapping_mul(0x9E3779B97F4A7C15);
+            let mut pick = |limit: usize| {
+                bits ^= bits << 13;
+                bits ^= bits >> 7;
+                bits ^= bits << 17;
+                (bits % limit as u64) as usize
+            };
+            let hub = Hub::new(Limits {
+                log_bytes: 2500,
+                ..Limits::default()
+            });
+            let mut lines = Lines::default();
+            let mut id = hub.connect(lines.writer(), None, None).0;
+            let mut reader = Reader::default();
+            let mut full = HashMap::<String, String>::new();
+            let mut runs: Vec<Option<&str>> = Vec::new();
+            for n in 1..=120 {
+                let run = RUNS[pick(3)];
+                let item = pick(2) + 1;
+                let action = pick(14);
+                match action {
+                    9 | 10 => {
+                        let shown = RUNS
+                            .iter()
+                            .filter(|_| pick(2) == 0)
+                            .map(|s| s.to_string())
+                            .collect();
+                        hub.on_screen(id, Some(shown));
+                    }
+                    11 => {
+                        hub.answer(id, &Message::ok(n, Value::Null));
+                        let sent = lines.until(|v| v.iter().any(|e| e["id"] == n));
+                        reader.take(&sent[..pick(sent.len() + 1)]);
+                        hub.leave(id);
+                        lines = Lines::default();
+                        let hello = Hello {
+                            pieces: reader.pieces.clone(),
+                            ..Hello::default()
+                        };
+                        let replay;
+                        (id, replay) =
+                            hub.join(lines.writer(), None, Some(reader.after), hello, |_| None);
+                        // Check the decision against every evicted event in the full history.
+                        let state = hub.lock();
+                        let evicted = runs.len() - state.log.len();
+                        let missing = reader.after < evicted as u64
+                            || runs[..evicted].iter().enumerate().any(|(i, run)| {
+                                run.and_then(|id| reader.pieces.get(id))
+                                    .is_some_and(|seen| *seen <= i as u64)
+                            });
+                        assert_eq!(replay == Replay::Refused, missing, "seed {seed}, step {n}");
+                        if missing {
+                            continue 'seeds;
+                        }
+                    }
+                    12 => {
+                        for stream in hub
+                            .lock()
+                            .clients
+                            .get_mut(&id)
+                            .unwrap()
+                            .streams
+                            .values_mut()
+                        {
+                            if stream.due.is_some() {
+                                stream.due = Some(Instant::now());
+                            }
+                        }
+                        hub.resume(id, true);
+                    }
+                    _ => {
+                        let delta = format!("{n},");
+                        let event = match action {
+                            8 => {
+                                full.entry(format!("{run}/questions"))
+                                    .or_default()
+                                    .push('?');
+                                json!({"id":run,"type":"questionAsked","seq":n})
+                            }
+                            5 | 6 | 13 => {
+                                full.entry(format!("{run}/c{item}"))
+                                    .or_default()
+                                    .push_str(&delta);
+                                json!({"id":run,"type":"toolOutput","call":format!("c{item}"),"seq":n,"delta":delta})
+                            }
+                            _ => {
+                                let text = full.entry(format!("{run}/t{item}")).or_default();
+                                let done = action == 7;
+                                if !done {
+                                    text.push_str(&delta);
+                                }
+                                let said = if done { text.as_str() } else { &delta };
+                                json!({"id":run,"type":"text","block":format!("t{item}"),"parent":null,"done":done,"seq":n,"text":said})
+                            }
+                        };
+                        runs.push(chord_link::protocol::stream_piece(&event).map(|_| run));
+                        let emit = || hub.emit("integrated_event", event);
+                        if action == 13 {
+                            hub.snapshot(id, run.into(), emit);
+                        } else {
+                            emit();
+                        }
+                    }
+                }
+            }
+            hub.on_screen(id, None);
+            hub.answer(id, &Message::ok(121, Value::Null));
+            reader.take(&lines.until(|v| v.iter().any(|e| e["id"] == 121)));
+            assert_eq!(reader.output, full, "seed {seed}");
+        }
+    }
+
+    fn tool_piece(hub: &Hub, id: &str, delta: &str) {
+        hub.emit(
+            "integrated_event",
+            json!({"id":id,"type":"toolOutput","call":"k","delta":delta}),
+        );
+    }
+
+    fn tail_for(hub: &Hub, after: u64, id: &str, seen: u64) -> Option<Vec<u64>> {
+        let pieces = HashMap::from([(id.to_owned(), seen)]);
+        hub.lock()
+            .tail(after, "", false, false, false, &pieces)
+            .map(|lines| {
+                lines
+                    .iter()
+                    .map(|line| {
+                        serde_json::from_str::<Value>(line).unwrap()["seq"]
+                            .as_u64()
+                            .unwrap()
+                    })
+                    .collect()
+            })
+    }
+
+    #[test]
+    fn an_oversized_piece_evicts_the_previous_pieces_and_itself() {
+        let hub = Hub::new(Limits {
+            log_bytes: 1024,
+            ..Limits::default()
+        });
+        tool_piece(&hub, "a", "first");
+        tool_piece(&hub, "b", "first");
+        tool_piece(&hub, "a", "pending");
+        tool_piece(&hub, "b", &"x".repeat(2048));
+        assert!(hub.lock().log.is_empty());
+        assert_eq!(tail_for(&hub, 4, "a", 1), None);
+        assert_eq!(tail_for(&hub, 4, "b", 2), None);
+        tool_piece(&hub, "a", "more");
+        hub.emit("mark", Value::Null);
+        assert_eq!(tail_for(&hub, 6, "a", 3), Some(vec![5]));
+        assert_eq!(tail_for(&hub, 6, "b", 4), Some(vec![]));
+        assert_eq!(tail_for(&hub, 3, "a", 3), None);
+    }
+
+    #[test]
+    fn an_ended_run_remembers_missing_output_until_its_end_leaves_the_log() {
+        let hub = Hub::new(Limits::default());
+        tool_piece(&hub, "r", "start");
+        tool_piece(&hub, "r", "pending");
+        hub.trim(&mut hub.lock(), Instant::now() + hub.limits.log_age);
+        hub.emit("mark", Value::Null);
+        hub.emit("integrated_event", json!({"id":"r","type":"ended"}));
+        assert_eq!(hub.lock().evicted_piece.get("r"), Some(&2));
+        assert_eq!(tail_for(&hub, 3, "r", 1), None);
+        assert_eq!(tail_for(&hub, 3, "r", 2), Some(vec![4]));
+        hub.trim(&mut hub.lock(), Instant::now() + hub.limits.log_age);
+        assert!(!hub.lock().evicted_piece.contains_key("r"));
+        assert_eq!(tail_for(&hub, 3, "r", 2), None);
     }
 
     #[test]
@@ -4363,6 +5205,7 @@ mod tests {
                     protocol: 1,
                     who: named(label),
                     conducts: true,
+                    ..Default::default()
                 },
                 |_| None,
             );
@@ -4404,6 +5247,7 @@ mod tests {
                 protocol: 1,
                 who: named("late"),
                 conducts: true,
+                ..Default::default()
             },
             |_| None,
         );
@@ -4426,6 +5270,7 @@ mod tests {
                     protocol: 1,
                     who,
                     conducts: true,
+                    ..Default::default()
                 },
                 |_| None,
             )
