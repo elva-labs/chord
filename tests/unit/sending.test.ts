@@ -172,6 +172,44 @@ describe("sending a session to another machine", () => {
     expect(claimed()[0].folder).toBe(folder);
   });
 
+  it("stops on a connection failure without trying another checkout or cloning", async () => {
+    fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [
+      { path: "/work/first", name: "first", identity: workspace.open[0].identity!, inactive: false },
+      { path: "/work/second", name: "second", identity: workspace.open[0].identity!, inactive: false },
+    ] });
+    fake.projectInfo.mockRejectedValueOnce("Connection lost");
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: null, prerequisites: [] });
+    await moveTo(token, "d2");
+    await settled();
+    expect(fake.projectInfo).toHaveBeenCalledTimes(1);
+    expect(fake.cloneAvailable).not.toHaveBeenCalled();
+    expect(JSON.stringify(move())).toContain("Connection lost");
+  });
+
+  it("clones when the listed checkout's folder is gone", async () => {
+    fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [
+      { path: "/work/gone", name: "gone", identity: workspace.open[0].identity!, inactive: false },
+    ] });
+    fake.projectInfo.mockRejectedValueOnce("No such folder");
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: null, prerequisites: [] });
+    await moveTo(token, "d2");
+    await settled();
+    expect(fake.cloneAvailable).toHaveBeenCalled();
+  });
+
+  it("opens the second checkout when the first one's folder is gone", async () => {
+    fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [
+      { path: "/work/gone", name: "gone", identity: workspace.open[0].identity!, inactive: false },
+      { path: "/work/there", name: "there", identity: workspace.open[0].identity!, inactive: true },
+    ] });
+    fake.projectInfo.mockRejectedValueOnce("No such folder");
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: null, prerequisites: [] });
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(claimed()[0]?.folder).toBe("/work/there");
+    await went;
+  });
+
   it.each([true, false])("asks about the missing account before cloning (listed %s)", async (listed) => {
     row.account = NO_ACCOUNT.account;
     const reply: TakenIn = listed

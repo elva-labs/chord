@@ -617,7 +617,9 @@ has no record of a copy there. It does not search the disk.
 For a move or a new session on another desktop, Chord looks for an open
 project with the same Git remote and folder within the repository. When
 the local list has no match, Chord asks the destination for its open
-projects. With no open match, it checks for a matching checkout under
+projects. Chord tries matching folders in order, skipping only those
+that no longer exist. A connection failure or another error stops the
+operation. With no open match, Chord checks for a matching checkout under
 the last known clone parent on that computer, or its home folder. It
 checks access before cloning and leaves trust and changes of destination
 to the dialog. The move waits until the project opens and

@@ -40,14 +40,33 @@ export function projectAt(identity: ProjectIdentity, host: string | null) {
 }
 
 /** A machine list can still be on its way when a move or start reaches the host. */
-export async function confirmedProject(identity: ProjectIdentity, machine?: MachineList) {
+export async function confirmedProject(identity: ProjectIdentity, machine?: MachineList, signal?: AbortSignal) {
   const host = machine ? hostFor(machine) : null;
-  const known = projectAt(identity, host);
-  if (known || !machine || !host) return known;
+  const tried = new Set<string>();
+  async function find(paths: string[]) {
+    for (const path of paths) {
+      signal?.throwIfAborted();
+      if (tried.has(path)) continue;
+      tried.add(path);
+      if (hostOf(path) !== host) throw new Error("The project is on another machine.");
+      try {
+        const info = await core().projectInfo(path);
+        if (hostOf(info.path) !== host || !matchesProject(info.identity, identity))
+          throw new Error("Could not open the same repository on that machine.");
+        return info;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message !== "No such folder" && message !== "No such folder: " + pathOn(path)) throw error;
+      }
+    }
+  }
+  const known = await find(checkouts(identity, host));
+  if (known || !host) return known;
+  signal?.throwIfAborted();
   const { projects, rows } = await core().sessionsHeld(host, true);
-  if (!projects) return projectAt(identity, host);
+  if (!projects) return find(checkouts(identity, host));
   const localRows = rows.map(row => ({ ...row, project: pathOn(row.project) }));
-  return checkouts(identity, host, { projects, rows: localRows })[0];
+  return find(checkouts(identity, host, { projects, rows: localRows }));
 }
 
 export function destinationHint(identity: ProjectIdentity | null | undefined, host: string | null) {
@@ -200,15 +219,16 @@ export async function prepareProject(token: string, identity: ProjectIdentity, m
   const cancel = preparations[token]?.cancel ?? (() => abort.abort());
   preparations[token] = { text: `Checking projects${where}…`, cancel };
   try {
-    const existing = await confirmedProject(identity, machine);
+    const existing = await confirmedProject(identity, machine, abort.signal);
     if (abort.signal.aborted) return null;
     const action = existing ? "Opening" : "Cloning";
     preparations[token] = { text: `${action} ${lastSegment(identity.remote)}${where}…`, cancel };
-    const path = existing ?? await shareCopy(JSON.stringify([host, identity.remote, identity.subpath ?? null]), token, abort.signal, task => copy(task, identity, machine), onCloned);
+    const path = existing?.path ?? await shareCopy(JSON.stringify([host, identity.remote, identity.subpath ?? null]), token, abort.signal, task => copy(task, identity, machine), onCloned);
     if (!path || abort.signal.aborted) return null;
     if (hostOf(path) !== host) throw new Error("The project is on another machine.");
-    const opened = await openProject(path, "background");
+    const opened = await openProject(path, "background", existing);
     if (abort.signal.aborted) return null;
+    if (!opened && workspace.error) throw new Error(workspace.error);
     if (!opened || hostOf(opened) !== host || !matchesProject(identityOf(opened), identity))
       throw new Error("Could not open the same repository on that machine.");
     return opened;

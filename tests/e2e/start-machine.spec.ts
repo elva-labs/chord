@@ -48,10 +48,13 @@ test("one computer needs no machine tag", async ({page}) => {
   await expect(tag(page)).toHaveCount(0);
 });
 
-test("a fresh destination list finds an inactive checkout before cloning", async ({page}) => {
+test("a missing active checkout falls through to an inactive checkout before cloning", async ({page}) => {
   await setup(page, "modern");
   await page.evaluate(project => {
-    Object.assign(window, { __heldProjects: { "chord://Attic": [{ ...project, inactive: true }] } });
+    Object.assign(window, {
+      __heldProjects: { "chord://Attic": [{ ...project, path: "/gone" }, { ...project, inactive: true }] },
+      __projectInfoFails: { "chord://Attic/gone": "No such folder: /gone" },
+    });
   }, project);
   await tag(page).click();
   await page.getByTestId("start-on-Attic").click();
