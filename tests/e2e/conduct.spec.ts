@@ -850,8 +850,8 @@ test.describe("what a starter is told", () => {
     await hook(page, { sessionId: "session-2", kind: "prompt" });
     const kid = page.getByTestId("started-session");
     await expect(kid).toHaveCount(1);
-    await kid.hover();
-    await kid.locator("..").getByTestId("close-session").click();
+    await kid.click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     await expect(kid).toHaveCount(0);
 
     await push(page, { id: "l-1", tool: "sessions", session: "session-1" });
@@ -889,8 +889,8 @@ test.describe("what a starter is told", () => {
     await answered(page, "s-1");
     const kid = page.getByTestId("started-session");
     await expect(kid).toContainText("Confirm review of send now");
-    await kid.hover();
-    await kid.locator("..").getByTestId("close-session").click();
+    await kid.click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     await expect(kid).toHaveCount(0);
 
     await push(page, {

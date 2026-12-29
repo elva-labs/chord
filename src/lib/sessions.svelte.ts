@@ -2728,9 +2728,10 @@ export function create(
 
 /** A user opening an earlier transcript creates an independent row.
     Resuming a whole conversation in its existing row keeps its starter. */
-export function openPast(project: string, entry: HistoryEntry, startIn = entry.cwd ?? null): Session {
-  const session = create(project, entry.id, entry.agent, startIn, null, null, entry.account);
+export function openPast(project: string, entry: HistoryEntry, startIn = entry.cwd ?? null, kind?: SessionKind): Session {
+  const session = create(project, entry.id, entry.agent, startIn, null, null, entry.account, undefined, kind);
   if (wentOnFromConversation(project, entry.id)) session.detached = true;
+  resumed(session, entry.id);
   return session;
 }
 
@@ -3899,6 +3900,8 @@ export function bringBack(key: string) {
 /** The conversation each closed row's run had, by its pty, until that run
     is heard to end. */
 const closedRuns = new Map<string, string>();
+/** The ptys of rows that close once their stop is answered. */
+const stoppingRows = new Set<string>();
 
 /** The exit of an agent that shut down on a hang-up, as Claude Code does:
     128 and the signal's number. */
@@ -3924,6 +3927,13 @@ export function ended(event: SessionEnded): boolean {
   const session = sessions.all.find(
     (candidate) => candidate.ptyId === event.id,
   );
+  if (session !== undefined && stoppingRows.has(event.id)) {
+    // Its row closes as soon as the stop is answered.
+    closedRuns.delete(event.id);
+    session.ptyId = null;
+    if (session.id !== null) terminalEnded(session.id, shutDown(event));
+    return true;
+  }
   if (session === undefined) {
     // The run of a row closed while it went on.
     const id = closedRuns.get(event.id);
@@ -4011,6 +4021,19 @@ export function onStartingAgain(handler: (key: string) => boolean) {
 
 /** What stops an integrated session's agent and keeps its row, whose run
     then ends as any run does. */
+let stopIntegratedFirst: (session: Session) => Promise<boolean> = async () => true;
+
+export function onIntegratedStopFirst(handler: (session: Session) => Promise<boolean>) {
+  stopIntegratedFirst = handler;
+}
+
+/** Hears of each row that resumes a past conversation. */
+let resumed: (session: Session, id: string) => void = () => {};
+
+export function onResumed(handler: (session: Session, id: string) => void) {
+  resumed = handler;
+}
+
 let haltIntegrated: (session: Session) => void = () => {};
 
 export function onIntegratedHalt(handler: (session: Session) => void) {
@@ -4313,11 +4336,54 @@ async function letGoOf(project: string, request: string) {
   }
 }
 
-/** The explicit Stop action also stops a run another window started. */
+/** Whether the core refused a stop because the run has ended already. */
+export function runGone(error: unknown): boolean {
+  return /no such session/i.test(String(error));
+}
+
+/** Has the core stop a terminal row's agent. False when it goes on. */
+async function stopTerminalFirst(session: Session): Promise<boolean> {
+  const pty = session.ptyId;
+  if (pty === null) return true;
+  if (session.id !== null) closedRuns.set(pty, session.id);
+  stoppingTerminal(pty, session.token);
+  stoppingRows.add(pty);
+  try {
+    await core().kill(pty);
+  } catch (error) {
+    // Null once its end was heard.
+    if (session.ptyId !== null && !runGone(error)) {
+      stoppedTerminal(pty);
+      closedRuns.delete(pty);
+      return false;
+    }
+    stoppedTerminal(pty);
+    closedRuns.delete(pty);
+  } finally {
+    stoppingRows.delete(pty);
+  }
+  session.ptyId = null;
+  return true;
+}
+
+/** Closes a row and stops its run, whichever window started it. */
 export function stopAndClose(key: string) {
   const session = byKey(key);
   if (session) session.following = false;
   close(key);
+}
+
+/** Stops a session, whichever window started its run, and closes its row
+    once the core has the stop. False when the stop failed: the run goes on
+    and its row stands as it was. */
+export async function stopSession(key: string): Promise<boolean> {
+  const session = byKey(key);
+  if (session === null) return true;
+  const stopped = session.kind === "integrated" ? await stopIntegratedFirst(session) : await stopTerminalFirst(session);
+  if (!stopped) return false;
+  session.following = false;
+  close(key);
+  return true;
 }
 
 /** Closes a row of a session on another machine, which runs on there. */
@@ -5393,6 +5459,7 @@ export function reset() {
   onStart.clear();
   endings.clear();
   closedRuns.clear();
+  stoppingRows.clear();
   pressed.clear();
   lastKeys.clear();
   for (const key of Object.keys(drafts)) delete drafts[key];

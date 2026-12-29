@@ -1170,7 +1170,7 @@ test("the draft follows a third machine and the previous attachment leaves Go to
   await shoot(page, "removed-palette");
 });
 
-test("only a settled child offers removal instead of Stop", async ({ page }) => {
+test("only a settled child has × to remove it from the list", async ({ page }) => {
   await setup(page);
   await page.evaluate(project => {
     (window as unknown as { __conductRequest(call: unknown): void }).__conductRequest({
@@ -1185,7 +1185,7 @@ test("only a settled child offers removal instead of Stop", async ({ page }) => 
   });
   await newHome(page, (await token.jsonValue())!, "Juniper", "turn");
   await expect(child.getByTestId("session-moved")).toBeVisible();
-  await expect(child.getByTestId("close-session")).toHaveAttribute("title", "Stop");
+  await expect(child.getByTestId("close-session")).toHaveCount(0);
   await child.hover();
   await shoot(page, "finishing-turn");
   await newHome(page, (await token.jsonValue())!, "Juniper");

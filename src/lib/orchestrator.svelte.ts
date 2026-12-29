@@ -31,8 +31,9 @@ import {
 import { linkFor, send as sendIntegrated, takesMessage } from "$lib/integrated.svelte";
 import { lastSegment } from "$lib/paths";
 import { isChatsFolder } from "$lib/chats.svelte";
+import { inEarlier } from "$lib/earlier.svelte";
 import {
-  activeShown, everyPast, historyLabel, isLive, lastActive, mainOrActive, pastStarter,
+  activeShown, everyPast, historyLabel, isLive, knownActive, lastActive, mainOrActive, pastStarter,
   rowStarter, shownName, sessions, since, statusLabel, turnAt, type HistoryEntry, type Session,
 } from "$lib/sessions.svelte";
 import { shown } from "$lib/unseen";
@@ -152,6 +153,20 @@ export function isDone(session: Session): boolean {
   );
 }
 
+/** Whether a started session was put away under its starter's Done: it is
+    moved away, has nothing to do, and neither it nor a session it started
+    asks or is unread. */
+export function isPutAway(session: Session): boolean {
+  const asks = (row: Session) => row.unread || row.needs !== null || isAsking(row);
+  return (
+    inEarlier(session, knownActive(session) ?? 0) &&
+    parentOf(session) !== null &&
+    isDone(session) &&
+    !asks(session) &&
+    !childrenOf(session).some(asks)
+  );
+}
+
 /** What a session is doing, in the words every place that says it uses:
     the status bar, a row's words and its dot's hover, a started session's
     line. It decides as the dot does, so a session at rest while
@@ -230,9 +245,10 @@ const finished = $derived.by(() => {
     groups.set(owner, rows);
   }
   for (const row of sessions.all) {
-    if (mainOrActive(row) || isAsking(row)) continue;
+    const away = isPutAway(row);
+    if (!away && (mainOrActive(row) || isAsking(row))) continue;
     const parent = parentOf(row);
-    if (parent && !isChatsFolder(parent.project)) continue;
+    if (!away && parent && !isChatsFolder(parent.project)) continue;
     const owner = rowStarter(row);
     if (owner) add(owner, {
       id: row.key, at: lastActive(row), get label() { return shownName(row); }, session: row,

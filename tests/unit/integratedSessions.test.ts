@@ -90,6 +90,8 @@ import {
   byKey,
   close,
   create,
+  openPast,
+  stopSession,
   isMine,
   loadRemembered,
   markUnread,
@@ -4203,6 +4205,45 @@ describe("a session reopened the other way", () => {
     startedTerminal(row.key, "pty-7", id);
     return byKey(row.key)!;
   }
+
+  it("keeps what was not sent when it is stopped, for the row that resumes it", async () => {
+    const { session, key, handle } = await spoken();
+    const id = session.id!;
+    send(key, "Again");
+    fake.startTurn(handle);
+    send(key, "Then the docs");
+    await settled();
+    linkFor(key).draft = "And the tests";
+    expect(await stopSession(key)).toBe(true);
+    expect(byKey(key)).toBeNull();
+    expect(fake.calls.filter((call) => call.method === "stop")).toHaveLength(1);
+    const again = openPast(PROJECT, { id, title: "Go", modified: 1, size: 1, agent: "claude-code", account: null } as never, null, "integrated");
+    expect(linkFor(again.key).draft).toBe("Then the docs\n\nAnd the tests");
+    // Taken once: the next row that resumes it starts with an empty composer.
+    const later = openPast(PROJECT, { id, title: "Go", modified: 1, size: 1, agent: "claude-code", account: null } as never, null, "integrated");
+    expect(linkFor(later.key).draft).toBe("");
+  });
+
+  it("stands as it was when its stop fails, still hearing the run, and closes when the run had gone", async () => {
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const { key, handle } = await spoken();
+    linkFor(key).draft = "And the tests";
+    seam.integratedStop = async () => {
+      throw "the machine did not answer";
+    };
+    expect(await stopSession(key)).toBe(false);
+    expect(byKey(key)?.status).toBe("running");
+    expect(linkFor(key).draft).toBe("And the tests");
+    expect(linkFor(key).handle).toBe(handle);
+    send(key, "Again");
+    fake.turn(handle, "Still here.");
+    expect(JSON.stringify(conversationOf(key).entries)).toContain("Still here.");
+    seam.integratedStop = async () => {
+      throw "no such session";
+    };
+    expect(await stopSession(key)).toBe(true);
+    expect(byKey(key)).toBeNull();
+  });
 
   it("goes on with a terminal session as a conversation once its process has ended, in the same row", async () => {
     const row = terminalRow("conversation-1");

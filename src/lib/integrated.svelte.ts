@@ -162,6 +162,9 @@ import {
   movingBySetting,
   noted,
   onIntegratedClose,
+  onIntegratedStopFirst,
+  onResumed,
+  runGone,
   onIntegratedHalt,
   onSaid,
   onStartingAgain,
@@ -457,6 +460,10 @@ const early = new Map<string, { at: number; events: IntegratedEventBody[]; dropp
 /** Ids this window stopped, whose last events are let go. */
 const stopped = new Set<string>();
 
+/** Runs whose rows close once their stop is through, by the core's id, and
+    whether each has been heard to end. */
+const closingRuns = new Map<string, boolean>();
+
 /** Stops a run no row follows, letting its last events go. */
 export function letGo(handle: string) {
   stopped.add(handle);
@@ -600,6 +607,10 @@ export function heard(event: IntegratedEvent) {
       ending.delete(id);
       done?.();
     }
+    return;
+  }
+  if (body.type === "ended" && closingRuns.has(id)) {
+    closingRuns.set(id, true);
     return;
   }
   const key = byHandle.get(id);
@@ -4741,6 +4752,76 @@ async function stop(session: Session): Promise<void> {
 
 onIntegratedClose(stop);
 
+/** What was not sent when a session was stopped, by its project and
+    conversation, for the row that resumes it. */
+const unsentOf = new Map<string, Unsent>();
+const unsentKey = (project: string, id: string) => JSON.stringify([project, id]);
+
+/** Takes what the user wrote and the agent never took off a row whose run
+    has stopped: the messages in `waiting` still not taken, in the order
+    they were sent, ahead of what the composer holds. */
+function takeWaiting(session: Session, link: Link, waiting: string[]): Unsent {
+  const { conversation } = link;
+  for (const id of [...waiting].reverse()) {
+    const said = conversation.messages[id];
+    if (said !== undefined && said.state !== "taken") restoreWords(link, said);
+  }
+  for (const id of conversation.order) {
+    const command = conversation.commands[id];
+    if (command?.state === "unsent") appendCommand(link, command);
+  }
+  const before = takeUnsent(session, link, new Error("The session was stopped."));
+  link.draft = [...before, link.draft].filter((words) => words.trim() !== "").join("\n\n");
+  return takeDraft(session.key);
+}
+
+/** Has the core stop the row's run before the row closes. False when the
+    run goes on. What was not sent is kept for the row that resumes the
+    conversation. */
+async function stopFirst(session: Session): Promise<boolean> {
+  const link = links.get(session.key);
+  if (link === undefined) return true;
+  const waiting = link.conversation.order.filter((id) => {
+    const said = link.conversation.messages[id];
+    return (
+      said !== undefined && senderOf(said) === null && here(said.by) &&
+      (said.state === "sending" || said.state === "sent" || waitsForTurn(said))
+    );
+  });
+  const handle = link.handle;
+  if (handle !== null) {
+    closingRuns.set(handle, false);
+    let failed: unknown = null;
+    try {
+      await core().integratedStop(handle);
+    } catch (error) {
+      failed = error;
+    }
+    const ended = closingRuns.get(handle) === true;
+    closingRuns.delete(handle);
+    if (failed !== null && !ended && !runGone(failed)) return false;
+    if (failed === null && !ended) stopped.add(handle);
+    byHandle.delete(handle);
+    link.handle = null;
+  }
+  const unsent = takeWaiting(session, link, waiting);
+  const id = session.id ?? session.resumedFrom;
+  if (id !== null) unsentOf.set(unsentKey(session.project, id), unsent);
+  return true;
+}
+
+onIntegratedStopFirst(stopFirst);
+
+// The row that resumes a stopped conversation has what was being written.
+onResumed((session, id) => {
+  if (session.kind !== "integrated") return;
+  const key = unsentKey(session.project, id);
+  const unsent = unsentOf.get(key);
+  if (unsent === undefined) return;
+  unsentOf.delete(key);
+  putDraft(session.key, [unsent]);
+});
+
 /** The row's agent is stopped and the row kept: its run ends as any run
     does, its end told by the core. */
 function halt(session: Session) {
@@ -4787,6 +4868,8 @@ export function resetIntegrated(time: () => number = Date.now) {
   byHandle.clear();
   kept.clear();
   early.clear();
+  closingRuns.clear();
+  unsentOf.clear();
   stopped.clear();
   ending.clear();
   notes.clear();

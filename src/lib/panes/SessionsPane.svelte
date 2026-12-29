@@ -37,9 +37,7 @@
     resumeWholeTerminal,
     byActivity,
     byKey,
-    close as closeSession,
-    closeHere,
-    stopAndClose,
+    stopSession,
     defaultAgent,
     drafting,
     forProject,
@@ -74,7 +72,6 @@
     outsideFor,
     sessions,
     since,
-    disown,
     removedHere,
     type HistoryEntry,
     type Session,
@@ -99,15 +96,14 @@
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
   import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, isDone, ownFor,
-    parentOf, stateWord } from "$lib/orchestrator.svelte";
-  import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
+    parentOf, isPutAway, stateWord } from "$lib/orchestrator.svelte";
+  import { chats, isChat } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
   import {
     asksForTrust,
     trustPending,
     placeTextOf,
-    startedFor,
     unheard,
     COLD_MOST,
     WAKES_MAX,
@@ -411,7 +407,7 @@
   }).map(item => item.row.token)));
   const visibleHere = (session: Session) => !removedHere(session) &&
     !(picked === ALL && !hostOf(session.project) && destinations.has(session.token));
-  const childrenOf = (parent: Session) => allChildren(parent).filter(visibleHere);
+  const childrenOf = (parent: Session) => allChildren(parent).filter(kid => visibleHere(kid) && !isPutAway(kid));
   const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s =>
     !listedKeys.has(s.key) && !startingThere[s.token] && visibleHere(s));
   const machineRows = (path: string) => view.byPath.get(path)?.rows.filter(item => !useWindowRow(item)) ?? [];
@@ -631,7 +627,7 @@
         ? [
             {
               id: "project-menu-inactive",
-              label: "Make inactive",
+              label: "Move to Inactive",
               disabled: heldBy !== null,
               ...(heldBy === null ? {} : { detail: heldBy }),
               run: () => {
@@ -846,9 +842,6 @@
     if (session === null) return move;
     const other = otherWayFor(session);
     const live = isLive(session);
-    const host = hostOf(session.project);
-    // One open live from its machine's row runs there whoever started it.
-    const following = live && (!!listed || session.following || (id.startsWith("away:") && host !== null));
     // Its move ends the run here or there itself.
     const onMove = moving(session.token);
     const wentOnNow = wholeOf(session);
@@ -978,22 +971,21 @@
               run: () => {},
             },
           ]),
-      ...(onMove && live && !following ? [] : [{
-        id: following ? "session-menu-close-here" : "session-menu-stop",
-        label: following ? "Close here" : live ? "Stop" : "Close",
-        destructive: !following,
-        disabled: false,
-        run: () => void closeSessionAsking(session, following ? "here" : "row"),
-      }]),
-      ...(following && !onMove ? [{
+      // Its move ends the run itself.
+      ...(!live || onMove ? [] : [{
         id: "session-menu-stop",
-        label: host ? `Stop on ${listed ? machineLabel(listed.machine) : machineName(host)}` : "Stop for everyone",
+        label: "Stop session",
         destructive: true,
-        disabled: !!listed && listed.machine.state !== "online",
-        run: () => void closeSessionAsking(session, "stop"),
-      }] : []),
+        disabled: outOfReach(session, listed),
+        run: () => void closeSessionAsking(session),
+      }]),
     ];
   });
+
+  /** Whether a session's machine cannot be asked to stop it now. */
+  function outOfReach(session: Session, listed?: Listed): boolean {
+    return offFor(session.project) !== null || (listed !== undefined && listed.machine.state !== "online");
+  }
 
   /** The account's row of a session that went on on another machine and is
       settled here, which the row it kept here stands for. */
@@ -1093,7 +1085,7 @@
     nav?.focus();
   }
 
-  /** Why the last reopen was given up, until it is put away. */
+  /** Why the last reopen or stop was given up, until it is put away. */
   let reopenError = $state<string | null>(null);
 
   async function reopen(key: string) {
@@ -1294,6 +1286,14 @@
     return entry.kind === "session" && childrenOf(entry.session).some(staysVisible);
   }
 
+  /** Whether a session an entry's own session started asks or waits to be
+      read, which holds the entry out of Earlier. One that only works does
+      not. */
+  function heldByChild(entry: Entry): boolean {
+    if (entry.kind === "listed") return entry.item.children.some(item => needs(item.row));
+    return entry.kind === "session" && childrenOf(entry.session).some(asksForUser);
+  }
+
   /** What stands under a project's name: its sessions with something
       running behind them, in the order they were last active, then the quiet
       rows: the ones left open at the last quit, latest first, and after
@@ -1347,14 +1347,14 @@
     if (entry.kind === "listed") {
       const session = heldSession(entry.item);
       const tucked = entry.item.row.earlier || (session && inEarlier(session, activeAt(entry.item.row)));
-      return !!tucked && !needs(entry.item.row) && !holdsOne(entry);
+      return !!tucked && !needs(entry.item.row) && !heldByChild(entry);
     }
     if (entry.kind !== "session") return false;
     const { session } = entry;
     if (!inEarlier(session, knownActive(session) ?? 0)) return false;
     // One another session started, standing here without its starter, folds
     // while it runs, as any other does.
-    return !asksForUser(session) && !holdsOne(entry);
+    return !asksForUser(session) && !heldByChild(entry);
   }
 
   /** Whether an entry is in Earlier whatever else the project holds: moved
@@ -1365,11 +1365,36 @@
     return !running(entry) && !wantsAttention(entry) && !holdsOne(entry) && recency(entry.at, now) === "old";
   }
 
-  /** Whether a session row's × moves it into Earlier: a row under its
-      project's name, not yet behind the fold. A chat has no Earlier, so
-      its × closes it. */
-  function movesToEarlier(session: Session, tucked: boolean): boolean {
-    return !tucked && !isChat(session);
+  /** Whether a session waits on an answer from the user. */
+  function awaitsAnswer(session: Session): boolean {
+    return session.needs !== null || isAsking(session) || waitsOn(session) !== null;
+  }
+
+  /** Where a session's × puts it: in Earlier, or for a finished session
+      another started, in Done under its starter. Null where the row has no
+      ×: behind a fold already, while it or a session it started asks, and
+      for a started session still at work, which its starter waits on. */
+  function leavesTo(session: Session, tucked: boolean): "Earlier" | "Done" | null {
+    if (tucked || awaitsAnswer(session) || childrenOf(session).some(awaitsAnswer)) return null;
+    if (parentOf(session) === null) return "Earlier";
+    return isDone(session) ? "Done" : null;
+  }
+
+  /** Where a listed row's × puts the session this window holds for it. */
+  function listedLeavesTo(item: Listed): "Earlier" | null {
+    const session = heldSession(item);
+    if (!session || !isLive(session) || item.row.starter || parentOf(session)) return null;
+    if (item.row.waits != null || item.children.some(child => child.row.waits != null) || tuckedRow(item.id)) return null;
+    return leavesTo(session, false) === "Earlier" ? "Earlier" : null;
+  }
+
+  /** Puts a session away, working or not. Doing so counts as having read
+      it, and the sessions it started with it. Nothing stops. */
+  function leave(session: Session, listed: Listed | null = null) {
+    // One this window holds unread tells its machine itself.
+    if (listed) for (const item of [listed, ...listed.children]) if (item.row.unread && !heldSession(item)?.unread) void setRead(item, true);
+    for (const row of [session, ...childrenOf(session)]) if (row.unread) markRead(row.key);
+    moveToEarlier(session);
   }
 
   /** What stands under a project, and whether its rows and their order are
@@ -1888,14 +1913,14 @@
     return false;
   }
 
-  /** What the button on the row under the cursor would do: × on a project,
-      on a session the move into Earlier, or its close for a chat, and
-      archive on a past one. */
+  /** What × on the row under the cursor does, and nothing on a row that
+      has none. */
   function remove(id: string) {
     if ((id.startsWith("idle:") || id.startsWith("project:")) && !closableProject(id.slice(id.indexOf(":")+1))) return;
-    if (id.startsWith("machine:")) {
-      const session = menuSession(id);
-      if (session && isLive(session) && !parentOf(session) && !tuckedRow(id)) moveToEarlier(session);
+    const listed = view.listed.get(id);
+    if (listed) {
+      const session = heldSession(listed);
+      if (session && listedLeavesTo(listed)) leave(session, listed);
       return;
     }
     if (id.startsWith("idle:")) {
@@ -1903,21 +1928,19 @@
     } else if (id.startsWith("project:")) {
       void closeProjectAsking(id.slice("project:".length));
     } else if (id.startsWith("session:")) {
-      // A session another started hangs quietly on its rail: the cursor
-      // walks through those rows, and a key pressed on the way past is no
-      // reason to stop work its starter is waiting on. Its own × on hover
-      // stops it.
-      const key = id.slice("session:".length);
-      const session = byKey(key);
-      if (startedFor(key) !== null || session === null) return;
-      if (isChat(session) || (!hostOf(session.project) && movedAwayOf(session.token)?.stage === "done")) void closeSessionAsking(session);
-      else if (!tuckedRow(id)) moveToEarlier(session);
+      const session = byKey(id.slice("session:".length));
+      if (session === null) return;
+      if (wentFromHere(session)) void closeSessionAsking(session);
+      else if (leavesTo(session, tuckedRow(id))) leave(session);
     } else if (id.startsWith("reach:")) {
       const reach = reachOf(id.slice("reach:".length));
       if (reach !== null) closeReach(reach);
-    } else if (id.startsWith("past:") && screenProject !== null && !isChatsFolder(screenProject)) {
-      disown(screenProject, id.slice("past:".length));
     }
+  }
+
+  /** Whether a row stands for a session that went on on another machine. */
+  function wentFromHere(session: Session): boolean {
+    return !hostOf(session.project) && movedAwayOf(session.token)?.stage === "done";
   }
 
   // A question in the pane, about closing a session or a project or about
@@ -1963,10 +1986,13 @@
     return read;
   }
 
-  /** Closes a session, asking first when tabs beside it hold the only
-      copy of unsaved edits or one of its shells is busy. Once the user has
-      said to, its shells close with it, whatever runs in them. */
-  async function closeSessionAsking(session: Session, how: "row" | "here" | "stop" = "row") {
+  /** Stops a session, asking first when tabs beside it hold the only
+      copy of unsaved edits or one of its shells is busy. Once it has
+      stopped, its shells close with it, whatever runs in them, and its row
+      goes. Where the stop fails, everything stands as it was and the pane
+      says so. A row left here by a session that went on on another machine
+      is taken off the list. */
+  async function closeSessionAsking(session: Session) {
     const { key, project } = session;
     const move = hostOf(project) ? null : movedAwayOf(session.token);
     if (move?.stage === "done") {
@@ -1982,16 +2008,31 @@
     closeAsking(
       closingName(session),
       [key],
-      () => {
-        closeShells({ project, session: key });
-        if (how === "stop") stopAndClose(key);
-        else if (how === "here") closeHere(key);
-        else closeSession(key);
-        leaveHosted(project);
-      },
+      () => void stopNow(session),
       "session",
       busy,
     );
+  }
+
+  /** The sessions whose stop is on its way. */
+  const stoppingNow = new Set<string>();
+
+  async function stopNow(session: Session) {
+    const { key, project } = session;
+    if (stoppingNow.has(key)) return;
+    stoppingNow.add(key);
+    reopenError = null;
+    const name = closingName(session);
+    try {
+      if (outOfReach(session) || !(await stopSession(key))) {
+        reopenError = `${name} did not stop. It goes on as it was.`;
+        return;
+      }
+    } finally {
+      stoppingNow.delete(key);
+    }
+    closeShells({ project, session: key });
+    leaveHosted(project);
   }
 
   /** Closes a project, asking first when tabs beside it or beside one of
@@ -2901,31 +2942,19 @@
         <button class="icon" tabindex="-1" onclick={() => void closeSessionAsking(session)}
           aria-label={removeLabel()} title={removeLabel()} data-testid="close-session">×</button>
       </span>
-    {:else if movesToEarlier(session, tucked)}
-      <span class="actions">
-        <button
-          class="icon"
-          tabindex="-1"
-          onclick={() => moveToEarlier(session)}
-          aria-label="Move {shownName(session)} to Earlier"
-          title="Move to Earlier"
-          data-testid="close-session">×</button
-        >
-      </span>
-    {:else if isChat(session)}
-      <span class="actions">
-        <button
-          class="icon"
-          tabindex="-1"
-          onclick={() => void closeSessionAsking(session)}
-          aria-label="Close {shownName(session)}"
-          title="Stop"
-          data-testid="close-session">×</button
-        >
-      </span>
+    {:else if leavesTo(session, tucked)}
+      {@render leaveButton(shownName(session), "Earlier", () => leave(session))}
     {/if}
     {@render sessionMenuFor(`session:${session.key}`)}
   </div>
+{/snippet}
+
+<!-- × on a session's row puts the session away and stops nothing. -->
+{#snippet leaveButton(name: string, to: "Earlier" | "Done", run: () => void)}
+  <span class="actions">
+    <button class="icon" tabindex="-1" onclick={run} aria-label="Move {name} to {to}" title="Move to {to}"
+      data-testid="close-session">×</button>
+  </span>
 {/snippet}
 
 <!-- A session's own menu, under its row, or over it near the pane's foot. -->
@@ -3199,16 +3228,14 @@
               >{stateWord(kid)}{#if kidStays !== null}, {kidStays.line}{/if}</span
             >
           </button>
-          <span class="actions">
-            <button
-              class="icon"
-              tabindex="-1"
-              onclick={() => void closeSessionAsking(kid)}
-              aria-label={destination?.stage === "done" && !hostOf(kid.project) ? removeLabel() : `Close ${shownName(kid)}`}
-              title={destination?.stage === "done" && !hostOf(kid.project) ? removeLabel() : "Stop"}
-              data-testid="close-session">×</button
-            >
-          </span>
+          {#if destination?.stage === "done" && !hostOf(kid.project)}
+            <span class="actions">
+              <button class="icon" tabindex="-1" onclick={() => void closeSessionAsking(kid)}
+                aria-label={removeLabel()} title={removeLabel()} data-testid="close-session">×</button>
+            </span>
+          {:else if leavesTo(kid, false)}
+            {@render leaveButton(shownName(kid), "Done", () => leave(kid))}
+          {/if}
           {@render sessionMenuFor(`session:${kid.key}`)}
         </div>
         {@render subagents(kid, true, index < kids.length - 1 || done, false, index === kids.length - 1 && done)}
@@ -3239,16 +3266,6 @@
       {/if}
       <span class="when">{since(turnAt(transcript), now)}</span>
     </button>
-    {#if !isChatsFolder(path)}<span class="actions">
-      <button
-        class="icon"
-        tabindex="-1"
-        onclick={() => disown(path, transcript.id)}
-        aria-label="Archive {historyLabel(transcript)}"
-        title="File with the sessions to resume"
-        data-testid="archive-past">↧</button
-      >
-    </span>{/if}
   </div>
 {/snippet}
 
@@ -3602,11 +3619,8 @@
       <button class="child-fold" tabindex="-1" aria-expanded={!opened[id]} aria-label="Started sessions"
         onclick={() => toggle(id)}>{@render chevron(!opened[id])}</button>
     {/if}
-    {#if attached && isLive(attached) && !parentOf(attached) && !tuckedRow(id)}
-      <span class="actions">
-        <button class="icon" tabindex="-1" onclick={() => moveToEarlier(attached)}
-          aria-label="Move {name} to Earlier" title="Move to Earlier" data-testid="close-session">×</button>
-      </span>
+    {#if attached && listedLeavesTo(item)}
+      {@render leaveButton(name, "Earlier", () => leave(attached, item))}
     {/if}
     {@render sessionMenuFor(id)}
   </div>

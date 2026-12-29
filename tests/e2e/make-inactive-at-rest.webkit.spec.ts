@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { NO_WORKFLOW, PROJECT, installFakeCore, startNew } from "./fake";
 
 /**
- * Make inactive stands in the menu of every project in the list. A session
+ * Move to Inactive stands in the menu of every project in the list. A session
  * at rest does not hold the project, whether it stands in the list or in
  * Earlier, and runs on under Inactive. While one works, waits for an answer
  * or is unread, the item is disabled and says which; a session that does
@@ -79,7 +79,7 @@ test("a session at work, waiting for an answer or unread holds the project and t
   await openMenu(page);
   await expect(item).toBeDisabled();
   await expect(reason).toHaveText("A session is working");
-  await expect(item).toHaveAccessibleName("Make inactive");
+  await expect(item).toHaveAccessibleName("Move to Inactive");
   await expect(item).toHaveAccessibleDescription("A session is working");
   await closeMenu(page);
 

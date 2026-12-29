@@ -390,20 +390,18 @@ test("notes off before the first start resumes a pending arrival whole", async (
   await expect(composer(page)).toBeEditable();
 });
 
-test("an open session of another machine closes here or stops there, and does neither while it moves", async ({ page }) => {
+test("an open session of another machine stops there, and does not while it moves", async ({ page }) => {
   const row = await setup(page);
   await openLive(page);
   await row.click({ button: "right" });
   const menu = page.getByTestId("session-menu");
-  await expect(menu.getByTestId("session-menu-close-here")).toHaveText("Close here");
-  await expect(menu.getByTestId("session-menu-stop")).toHaveText("Stop on Juniper");
+  await expect(menu.getByTestId("session-menu-stop")).toHaveText("Stop session");
   await page.keyboard.press("Escape");
 
   await holdMove(page);
   await moveFromTag(page);
   await expect(says(page)).toHaveText(/^Moving here from Juniper…/);
   await row.click({ button: "right" });
-  await expect(menu.getByTestId("session-menu-close-here")).toBeVisible();
   await expect(menu.getByTestId("session-menu-stop")).toHaveCount(0);
   await expect(menu.getByTestId("session-menu-reopen")).toHaveCount(0);
   await page.keyboard.press("Escape");
