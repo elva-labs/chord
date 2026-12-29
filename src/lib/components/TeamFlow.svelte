@@ -1,34 +1,35 @@
 <script lang="ts">
   import type { Team } from "$lib/core";
-  import { flowOf, STEP_NAMES } from "$lib/teamFlow";
+  import { flowOf, leadWords, STEP_NAMES } from "$lib/teamFlow";
   import Icon from "./conversation/Icon.svelte";
 
   /**
    * A team's flow as it reads before it is picked: each step with who does
    * it and the model it starts on, the approvals under the step whose
    * result they approve, and who else the lead can call. It only shows;
-   * the team is changed in Settings. Picked in a session already under
-   * way, the Lead row names that session, and lines under the rows say
-   * what picking the team does there.
+   * the team is changed in Settings. Under its name, one line says whom
+   * the person talks to. Picked in a session already under way, lines
+   * under the rows say what picking the team does there.
    */
   interface Props {
     team: Team;
-    /** The team's name over the rows. */
+    /** The team's name over the rows, and whom the person talks to. */
     named?: boolean;
-    /** The session it is picked in leads it from where it is. */
-    self?: boolean;
     /** What picking it does, a line each, under the rows. */
     notes?: string[];
     testid?: string;
   }
 
-  let { team, named = true, self = false, notes = [], testid = "team-flow" }: Props = $props();
+  let { team, named = true, notes = [], testid = "team-flow" }: Props = $props();
 
-  let flow = $derived(flowOf(team, self));
+  let flow = $derived(flowOf(team));
 </script>
 
 <div class="flow" data-testid={testid} data-team={team.name}>
-  {#if named}<p class="name" data-testid="{testid}-name">{team.name}</p>{/if}
+  {#if named}
+    <p class="name" data-testid="{testid}-name">{team.name}</p>
+    <p class="also says" data-testid="{testid}-says">{leadWords(team)}</p>
+  {/if}
   <div class="rows">
     {#each flow.rows as row, at (at)}
       <div class={["row", { gate: row.step === "approves", todo: row.step === "hand" }]} data-step={row.step} data-testid="{testid}-row">
@@ -181,6 +182,10 @@
     border-top: 1px solid var(--divider, var(--rule));
     font-size: 11.5px;
     color: var(--ink-3);
+  }
+
+  .says {
+    margin: 0 0 8px;
   }
 
   .note {

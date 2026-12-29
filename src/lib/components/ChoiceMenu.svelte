@@ -22,7 +22,7 @@
    *
    * A long list can show only its first few, the one in use among them,
    * with a line on how many more there are; with `filter`, typing narrows
-   * the whole list to the names that hold what is typed, Backspace widens
+   * the whole list to the choices what is typed finds, Backspace widens
    * it again, and Escape clears it before it puts the menu away. Actions
    * after the choices, under a rule, stay whatever is typed.
    *
@@ -92,6 +92,9 @@
     actions?: boolean;
     /** Typing narrows the choices by name. */
     filter?: boolean;
+    /** Whether what is typed, trimmed and in lower case, finds a choice,
+        where its name is not all it is found by. */
+    finds?: (choice: Choice, typed: string) => boolean;
     /** The most choices shown before typing narrows them. */
     most?: number | null;
     /** Actions under a rule after the choices, picked through `onpick`. */
@@ -122,6 +125,7 @@
     pointer = false,
     actions = false,
     filter = false,
+    finds = (choice, typed) => choice.name.toLowerCase().includes(typed),
     most = null,
     extra = [],
     foot = null,
@@ -156,7 +160,7 @@
   let query = $state("");
   let matching = $derived.by(() => {
     const words = query.trim().toLowerCase();
-    return words === "" ? choices : choices.filter((choice) => choice.name.toLowerCase().includes(words));
+    return words === "" ? choices : choices.filter((choice) => finds(choice, words));
   });
   /** The choices on screen: the first few until something is typed, with
       the one in use kept among them. The parts of the list under their own

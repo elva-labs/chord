@@ -54,6 +54,7 @@ import {
   teams,
   teamsFor,
   teamsSettings,
+  teamMatches,
   teamSummary,
   gateRounds,
   roundsFromWorkflow,
@@ -122,19 +123,48 @@ describe("the teams in use", () => {
     expect(teamByName("Other")).toBeUndefined();
   });
 
-  it("say who plans, who builds and how many gates", () => {
-    expect(teamSummary(ship)).toBe("Lead plans · Builder builds · 2 gates");
+  const line = (over: Partial<Team>) => teamSummary({ name: "T", members: [], gates: [], ...over });
+
+  it("say who builds and who approves, each agent once", () => {
+    expect(line({ build: "Developer", gates: [{ who: "Reviewer", when: "change" }] })).toBe("Developer builds, Reviewer approves");
     expect(
-      teamSummary({
-        name: "One",
-        plan: "Architect",
-        members: [{ agent: "Architect" }, { agent: "A" }],
-        gates: [{ who: "A", when: "plan" }],
+      line({
+        gates: [
+          { who: "Reviewer", when: "change" },
+          { who: "Security reviewer", when: "plan" },
+          { who: "security reviewer", when: "change" },
+        ],
       }),
-    ).toBe("Architect plans · Lead builds · 1 gate");
-    expect(teamSummary({ name: "Solo", members: [{ agent: "Reviewer" }], gates: [] })).toBe(
-      "Lead plans · Lead builds · 0 gates",
+    ).toBe("Lead builds, Security reviewer and Reviewer approve");
+    expect(line({ build: "Developer", gates: ["A", "B", "C"].map((who) => ({ who, when: "change" })) })).toBe(
+      "Developer builds, 3 agents approve",
     );
+  });
+
+  it("say that not everyone always approves, where one is asked only for some paths", () => {
+    const some = { who: "Cloud architect", when: "change", touches: ["infra/**"] } as const;
+    const team = (...gates: Team["gates"]) => line({ build: "Developer", gates });
+    expect(team({ ...some, touches: [...some.touches] }, { who: "A", when: "plan" }, { who: "B", when: "change" })).toBe(
+      "Developer builds, up to 3 agents approve",
+    );
+    expect(team({ ...some, touches: [...some.touches] })).toBe("Developer builds, Cloud architect approves some changes");
+    expect(team({ ...some, when: "plan", touches: [...some.touches] })).toBe("Developer builds, Cloud architect approves some plans");
+    // Asked about every change as well, the agent always approves.
+    expect(team({ ...some, when: "plan", touches: [...some.touches] }, { who: "Cloud architect", when: "change" })).toBe(
+      "Developer builds, Cloud architect approves",
+    );
+  });
+
+  it("say who plans where nobody approves and it is not the lead", () => {
+    expect(line({ plan: "Researcher", build: "Developer" })).toBe("Researcher plans, Developer builds");
+    expect(line({ plan: "Developer", build: "Developer" })).toBe("Developer plans and builds");
+    expect(line({ build: "Developer" })).toBe("Developer builds");
+    expect(line({})).toBe("Lead builds");
+  });
+
+  it("are found by name, and all of them by the word team", () => {
+    for (const typed of ["te", "team", "Teams ", "quick fix team", "fix"]) expect(teamMatches("Quick fix", typed)).toBe(true);
+    for (const typed of ["am", "steam", "team fix", "ship"]) expect(teamMatches("Quick fix", typed)).toBe(false);
   });
 });
 

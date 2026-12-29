@@ -1954,7 +1954,7 @@ describe("the agent a new session works as", () => {
     expect(items.at(-1)).toMatchObject({
       label: "Ship",
       group: "Teams",
-      detail: "Lead plans · Lead builds · 0 gates",
+      detail: "Lead builds",
       icon: "team",
     });
     const outcome = choose("Reviewer");
@@ -2288,8 +2288,12 @@ describe("the way a new session runs", () => {
     expect(agentOfRow(reviewer.key, null)?.title).toBe("Reviewer");
     expect(agentPickedIn(A)).toBeNull();
     expect(line()).toBe("Claude Code · in a terminal");
-    setQuery("ship");
+    setQuery("team");
+    expect(stepItems("team")).toMatchObject([{ id: "as:team:Ship", group: "Leading which team", once: true }]);
     expect(take(entered())).toMatchObject({ kind: "integrated", team: "Ship" });
+    line();
+    choose("As");
+    expect(stepItems("team")).toMatchObject([{ id: "as:team:Ship", group: "Teams" }]);
     expect(line()).toBe("Claude Code · in a terminal");
     choose("As");
     expect(take(row("as:")).kind).toBe("terminal");

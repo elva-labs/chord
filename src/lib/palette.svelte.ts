@@ -112,7 +112,7 @@ import { compact } from "$lib/compact.svelte";
 import { browser } from "$lib/browser.svelte";
 import { paletteCommands, pickPluginCommand, type PluginCommand } from "$lib/pluginPalette.svelte";
 import { agentByKey, allAgents, loadInstalled, agents } from "$lib/agents.svelte";
-import { loadProjectTeams, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
+import { loadProjectTeams, teamMatches, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
 import { agentPickedIn, pickAgentIn, projectsPickedIn } from "$lib/sessionAgents.svelte";
 import { canIntegrate, kindFor, onKindSwitched, type SessionKind } from "$lib/sessionKind.svelte";
 import { pickWay, wayPickedIn, wayToStart } from "$lib/pickedWays.svelte";
@@ -1462,6 +1462,12 @@ function wordsOf(item: PaletteItem): string {
   return item.kind === "choice" && item.step.kind === "agent" ? `${item.label} ${WAY[item.step.way]}` : item.label;
 }
 
+/** Whether what is typed finds an entry, a team also by the word "team". */
+function found(item: PaletteItem, query: string): boolean {
+  if (item.kind === "choice" && item.step.kind === "as" && item.step.team !== null) return teamMatches(item.label, query);
+  return matches(wordsOf(item), query);
+}
+
 /** Everything Change and As would ask about a project's new session,
     narrowed by what is typed: how it runs, then the account, then the Codex
     profile, then the agent it works as and the team it leads, each under its
@@ -1481,14 +1487,14 @@ function readySearch(project: string, query: string): PaletteItem[] {
       : [],
     ...(canBeAs(defaults, project)
       ? (() => {
-          const found = asChoices(project, AS_WHICH, LEADING);
-          return [found.filter((item) => item.group === AS_WHICH), found.filter((item) => item.group === LEADING)];
+          const as = asChoices(project, AS_WHICH, LEADING);
+          return [as.filter((item) => item.group === AS_WHICH), as.filter((item) => item.group === LEADING)];
         })()
       : []),
   ];
   return groups.flatMap((items) => {
-    const found = items.filter((item) => matches(wordsOf(item), query));
-    return [...found.filter((item) => begins(item, query)), ...found.filter((item) => !begins(item, query))];
+    const hits = items.filter((item) => found(item, query));
+    return [...hits.filter((item) => begins(item, query)), ...hits.filter((item) => !begins(item, query))];
   });
 }
 
@@ -1508,7 +1514,7 @@ export function stepItems(
   if (asking !== "project" && (project === null || !startable(project)))
     return [];
   if (palette.ready && project !== null && palette.as)
-    return asChoices(project, AGENTS, TEAMS).filter((item) => matches(item.label, query));
+    return asChoices(project, AGENTS, TEAMS).filter((item) => found(item, query));
   if (palette.ready && project !== null)
     return query.trim() === "" ? readyItems(project) : readySearch(project, query);
   const all =

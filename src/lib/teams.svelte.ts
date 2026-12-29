@@ -4,8 +4,8 @@ import { persist, recovering } from "$lib/persist";
 import { workflows } from "$lib/workflows.svelte";
 
 /**
- * The teams a session can lead: a name, the agents it calls, and the gates
- * each change passes. The core says which teams are in use: the settings
+ * The teams a session can lead: a name, the agents it calls, and who
+ * approves the plan and each change. The core says which teams are in use: the settings
  * file's own, or for a file with none, those its workflows give. The
  * window lists those and never works them out. The first change made here
  * writes the whole list as the file's own, and leaves the workflows as
@@ -74,12 +74,41 @@ export function teamByName(name: string, list: Team[] = teams.inUse): Team | und
   return list.find((team) => team.name.trim().toLowerCase() === wanted);
 }
 
-/** "Lead plans · Developer builds · 4 gates". */
+/** Who builds and who approves, each agent once: "Developer builds, Reviewer
+    approves". Two approvers are named and more are counted, with "up to"
+    where one of them is asked only for some paths. Where nobody approves, it
+    says who plans when that is not the lead. */
 export function teamSummary(team: Team): string {
   const planner = team.plan?.trim() || "Lead";
   const builder = team.build?.trim() || "Lead";
-  const gates = team.gates.length;
-  return `${planner} plans · ${builder} builds · ${gates} ${gates === 1 ? "gate" : "gates"}`;
+  const approvers = new Map<string, { who: string; always: boolean; change: boolean }>();
+  for (const gate of [...team.gates.filter(({ when }) => when === "plan"), ...team.gates.filter(({ when }) => when !== "plan")]) {
+    const who = gate.who.trim();
+    const known = approvers.get(who.toLowerCase());
+    approvers.set(who.toLowerCase(), {
+      who: known?.who ?? who,
+      always: known?.always === true || !gate.touches?.length,
+      change: known?.change === true || gate.when !== "plan",
+    });
+  }
+  const all = [...approvers.values()];
+  if (all.length === 0) {
+    if (planner === "Lead") return `${builder} builds`;
+    return planner.toLowerCase() === builder.toLowerCase() ? `${builder} plans and builds` : `${planner} plans, ${builder} builds`;
+  }
+  const builds = `${builder} builds, `;
+  const some = all.some(({ always }) => !always);
+  if (all.length === 1) return `${builds}${all[0].who} approves${some ? (all[0].change ? " some changes" : " some plans") : ""}`;
+  if (some) return `${builds}up to ${all.length} agents approve`;
+  return `${builds}${all.length === 2 ? `${all[0].who} and ${all[1].who}` : `${all.length} agents`} approve`;
+}
+
+/** Whether what is typed finds a team: by its name, and every team by the
+    word "team" as it is typed, alone or after the name. */
+export function teamMatches(name: string, query: string): boolean {
+  const typed = query.trim().toLowerCase();
+  const own = name.toLowerCase();
+  return own.includes(typed) || ` ${own} teams`.includes(` ${typed}`);
 }
 
 /** How many times a gate asks for changes before it waits for the user

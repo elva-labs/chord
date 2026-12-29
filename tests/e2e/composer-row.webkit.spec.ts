@@ -140,7 +140,7 @@ test("lists what is behind the plus with its value, then what can be added, then
   await inside(page, menu);
   await expect(page.getByTestId("more-menu-section")).toHaveText(["Set, no room in the row", "Add"]);
   // One to add says only its name.
-  await expect(page.getByTestId("more-option").locator(".name")).toHaveText([/^Effort\s*High$/, /^Auto-resume\s*On$/, "Agent", "Goal…"]);
+  await expect(page.getByTestId("more-option").locator(".name")).toHaveText([/^Effort\s*High$/, /^Auto-resume\s*On$/, "Agent or team", "Goal…"]);
   await expect(page.getByTestId("more-option-end")).toHaveText(["High", "On"]);
   await expect(page.getByTestId("more-menu-rule")).toHaveCount(2);
   await expect(page.getByTestId("more-menu-note")).toHaveText("42% of context, 84k of 200k tokens");
