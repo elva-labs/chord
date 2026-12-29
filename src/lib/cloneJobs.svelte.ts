@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { core, type CloneJob } from "$lib/core";
 import { hostOf, folderAbove } from "$lib/remotePath";
 import { touch } from "$lib/projects.svelte";
@@ -51,7 +52,7 @@ function save() {
     const hosts = new Set(pending);
     for (const { job } of clones.rows) hosts.add(hostOf(job.path) ?? "");
     for (const claim of claims) hosts.add(hostOf(claim.path) ?? "");
-    localStorage.setItem(KEY, JSON.stringify({
+    windowStorage.setItem(KEY, JSON.stringify({
       hosts: [...hosts], ids: [...owned.keys()], claims: [...claims],
       ssh: [...owned.keys()].filter(id => retryTransport(id) === "ssh"),
       forge: [...owned.keys()].filter(id => retryTransport(id) === "forge"),
@@ -131,7 +132,7 @@ async function openCompleted(job: CloneJob) {
   if (!already) touch(path, current.at);
   const parent = folderAbove(job.path);
   try {
-    if (parent) localStorage.setItem("chord.cloneParent." + (hostOf(parent) ?? ""), parent);
+    if (parent) windowStorage.setItem("chord.cloneParent." + (hostOf(parent) ?? ""), parent);
   } catch { /* A running core still lists recent jobs. */ }
   complete({ ...job, project: path });
   dismissClone(job.id);
@@ -182,7 +183,7 @@ function listen() {
 export async function followClones(done: typeof finished) {
   finished = done;
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    const saved = JSON.parse(windowStorage.getItem(KEY) ?? "{}");
     for (const id of saved.ids ?? []) {
       owned.set(id, saved.ssh?.includes(id) ? "ssh" : saved.forge?.includes(id) ? "forge" : "auto");
     }

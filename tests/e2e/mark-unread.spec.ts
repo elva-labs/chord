@@ -23,8 +23,6 @@ async function two(page: Page, open: string[] = [PROJECT]) {
   await page.goto("/");
   const newSession = async () => {
     await page.getByTestId("new-session").click();
-    // With several projects open it asks which: Enter takes the one in front.
-    if (open.length > 1) await page.keyboard.press("Enter");
     await startNew(page);
   };
   await newSession();

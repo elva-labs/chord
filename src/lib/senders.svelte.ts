@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { messageSender } from "$lib/messageSender";
 import type { MessageSender } from "$lib/coreTypes";
 import { lastSegment } from "$lib/paths";
@@ -31,7 +32,7 @@ function load() {
   if (loaded) return;
   loaded = true;
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return;
@@ -54,7 +55,7 @@ export function sentBy(message: string, from: string) {
   const kept = Object.entries(senders.byMessage);
   if (kept.length > KEEP) senders.byMessage = Object.fromEntries(trimmed(kept));
   try {
-    localStorage.setItem(KEY, JSON.stringify(senders.byMessage));
+    windowStorage.setItem(KEY, JSON.stringify(senders.byMessage));
   } catch {
     // Non-fatal: it is known until the window closes.
   }
@@ -193,7 +194,7 @@ const times = $state({ at: {} as Record<string, number> });
 
 function loadTimes() {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(TIMES_KEY) ?? "{}");
+    const stored: unknown = JSON.parse(windowStorage.getItem(TIMES_KEY) ?? "{}");
     if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return;
     const at: Record<string, number> = {};
     for (const [message, when] of Object.entries(stored)) if (typeof when === "number") at[message] = when;
@@ -212,7 +213,7 @@ export function sentAt(message: string, at: number) {
   const kept = Object.entries(times.at);
   if (kept.length > KEEP) times.at = Object.fromEntries(kept.slice(-KEEP));
   try {
-    localStorage.setItem(TIMES_KEY, JSON.stringify(times.at));
+    windowStorage.setItem(TIMES_KEY, JSON.stringify(times.at));
   } catch {
     // Non-fatal: it is known until the window closes.
   }
@@ -234,7 +235,7 @@ const typed = $state({ of: {} as Record<string, [number, number]> });
 
 function loadTyped() {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(TYPED_KEY) ?? "{}");
+    const stored: unknown = JSON.parse(windowStorage.getItem(TYPED_KEY) ?? "{}");
     if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return;
     const of: Record<string, [number, number]> = {};
     for (const [message, kept] of Object.entries(stored))
@@ -256,7 +257,7 @@ export function typedAs(message: string, length: number, images: number) {
   const kept = Object.entries(typed.of);
   if (kept.length > KEEP) typed.of = Object.fromEntries(kept.slice(-KEEP));
   try {
-    localStorage.setItem(TYPED_KEY, JSON.stringify(typed.of));
+    windowStorage.setItem(TYPED_KEY, JSON.stringify(typed.of));
   } catch {
     // Non-fatal: it is known until the window closes.
   }
@@ -277,7 +278,7 @@ const uncarried = $state({ of: {} as Record<string, number> });
 
 function loadUncarried() {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(UNCARRIED_KEY) ?? "{}");
+    const stored: unknown = JSON.parse(windowStorage.getItem(UNCARRIED_KEY) ?? "{}");
     if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return;
     const of: Record<string, number> = {};
     for (const [message, count] of Object.entries(stored))
@@ -298,7 +299,7 @@ export function leftOut(message: string, count: number) {
   const kept = Object.entries(uncarried.of);
   if (kept.length > KEEP) uncarried.of = Object.fromEntries(kept.slice(-KEEP));
   try {
-    localStorage.setItem(UNCARRIED_KEY, JSON.stringify(uncarried.of));
+    windowStorage.setItem(UNCARRIED_KEY, JSON.stringify(uncarried.of));
   } catch {
     // Non-fatal: it is known until the window closes.
   }

@@ -5,7 +5,9 @@ import {
   chordFromEvent,
   describe,
   firstStepFromEvent,
+  inMode,
   keys,
+  newByMode,
   sameChord,
   sameFirst,
   secondStepFromEvent,
@@ -42,9 +44,11 @@ export { isMac };
  * mode's, from anywhere but a terminal, where on Windows and Linux the same
  * Ctrl chord is the process's. Close closes what is in front, from
  * anywhere on macOS; elsewhere a terminal keeps Ctrl+W and closes on the
- * chord with Shift added. A new untitled file is the app's from anywhere,
- * in either mode, but a terminal on Windows and Linux, where Ctrl+N is the
- * shell's next line of history.
+ * chord with Shift added. A new session and a new untitled file are the
+ * app's from anywhere but a terminal on Windows and Linux, where Ctrl+N is
+ * the shell's next line of history. The two share a chord unless the user
+ * parts them: it is a new session in agent mode and a new file in editor
+ * mode. Parted, each works in both.
  *
  * An integrated session has no terminal: its composer stops a running turn
  * on Escape and lets the key through when none runs, and then it closes the
@@ -105,6 +109,9 @@ export type Action =
   | { type: "palette" }
   /** The next session waiting on the user. */
   | { type: "attention" }
+  /** The palette, on the line that starts a session in the project on
+      screen. */
+  | { type: "newSession" }
   /** The palette, ready to start a chat. */
   | { type: "newChat" }
   /** The terminal with the keyboard drawn a pixel larger, smaller, or at
@@ -132,6 +139,8 @@ export interface KeyContext {
   /** Whether the agent pane holds an integrated session, which has no
       terminal to own the keyboard. */
   integrated?: boolean;
+  /** The palette is up and has the keyboard, whatever the pane in focus. */
+  palette?: boolean;
   /** Whether Cmd is the modifier. Defaults to what the browser reports. */
   mac?: boolean;
 }
@@ -158,6 +167,7 @@ const ACTION_OF: Record<ActionKey, Action> = {
   "session.next": { type: "cycle", direction: 1 },
   "session.previous": { type: "cycle", direction: -1 },
   "session.attention": { type: "attention" },
+  "session.new": { type: "newSession" },
   "chat.new": { type: "newChat" },
   "send.now": { type: "sendNow" },
   "zoom.in": { type: "zoom", step: 1 },
@@ -257,12 +267,12 @@ export function resolveSequence(
     if (second === undefined) return null;
     if (second !== null) {
       const action = completes(table, pending, second);
-      if (action !== null) return { type: "complete", action };
+      if (action !== null) return { type: "complete", action: inMode(action, ctx.editing ?? false) };
       // The first step's modifier held on through the second key, when no
       // sequence has that second step with it.
       if (second.modifier) {
         const plain = completes(table, pending, { key: second.key, shift: second.shift, alt: second.alt });
-        if (plain !== null) return { type: "complete", action: plain };
+        if (plain !== null) return { type: "complete", action: inMode(plain, ctx.editing ?? false) };
       }
     }
     return { type: "end" };
@@ -317,6 +327,7 @@ export function resolveAction(e: KeyState, ctx: KeyContext = DEFAULT_CONTEXT): A
     const plain = plainEquals(chord);
     if (plain !== null) action = actionOf(plain);
   }
+  if (action !== null) action = inMode(action, ctx.editing ?? false);
   if (action === null) {
     const also = closeAlso(mac);
     return also !== null && sameChord(chord, also) ? ACTION_OF["file.close"] : null;
@@ -342,11 +353,29 @@ export function resolveAction(e: KeyState, ctx: KeyContext = DEFAULT_CONTEXT): A
   if (action === "file.close" && !mac && terminal) return null;
   // Wrapping is the editor's: it has no meaning outside editor mode.
   if (action === "editor.wrap" && !ctx.editing) return null;
-  // A new untitled file is the app's in either mode. On Windows and Linux
-  // a terminal keeps Ctrl+N, its next line of history; on macOS Cmd is
-  // never the terminal's.
-  if (action === "file.untitled" && terminal && !mac) return null;
+  // On Windows and Linux a terminal keeps Ctrl+N, its next line of history;
+  // on macOS Cmd is never the terminal's.
+  if (terminal && !ctx.palette && terminalKeeps(action, mac)) return null;
   return ACTION_OF[action];
+}
+
+/** Whether a terminal keeps the chord of an action that starts something
+    new: on Windows and Linux, where a key with Ctrl alone is the process's.
+    One with Shift or Alt is not, and works there. */
+export function terminalKeeps(action: ActionKey, mac: boolean = isMac()): boolean {
+  if (mac || (action !== "session.new" && action !== "file.untitled")) return false;
+  const chord = chordFor(action);
+  return chord.then === undefined && !chord.shift && !chord.alt;
+}
+
+/** What the settings say beside the chord of an action that starts something
+    new: where it does so while two actions share it, and that a terminal
+    keeps it. Null where there is nothing to say. */
+export function chordNote(action: ActionKey, mac: boolean = isMac()): string | null {
+  if (action !== "session.new" && action !== "file.untitled") return null;
+  const where = !newByMode() ? null : action === "session.new" ? "In the agent view" : "In the editor";
+  const kept = terminalKeeps(action, mac) ? "In a terminal the key stays the terminal's" : null;
+  return [where, kept].filter((part) => part !== null).join(". ") || null;
 }
 
 /** Off macOS, the close chord with Shift added, which closes as well, from

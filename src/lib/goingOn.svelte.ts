@@ -17,6 +17,7 @@
  * its row draws the old conversation's messages above its own after a
  * restart too, and what the window keeps by the old id follows it.
  */
+import { windowStorage } from "$lib/windowStorage";
 import type { RunBriefing } from "$lib/coreTypes";
 import { SvelteSet } from "svelte/reactivity";
 import { choseDefault } from "$lib/sessionModels";
@@ -205,7 +206,7 @@ function load() {
   read(BACK_KEY, going.back);
   read(TOOK_KEY, going.took);
   try {
-    const ids: unknown = JSON.parse(localStorage.getItem(SKIPPED_KEY) ?? "[]");
+    const ids: unknown = JSON.parse(windowStorage.getItem(SKIPPED_KEY) ?? "[]");
     if (Array.isArray(ids)) {
       for (const id of ids) if (typeof id === "string" && id !== "") skipped.add(id);
     }
@@ -216,7 +217,7 @@ function load() {
 
 function saveSkipped() {
   try {
-    localStorage.setItem(SKIPPED_KEY, JSON.stringify([...skipped]));
+    windowStorage.setItem(SKIPPED_KEY, JSON.stringify([...skipped]));
   } catch {
     // The window still skips unavailable successors for this run.
   }
@@ -227,7 +228,7 @@ function saveSkipped() {
     a conversation gone back from is listed again. */
 function read(key: string, into: Record<string, string>) {
   try {
-    const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "{}");
+    const kept: unknown = JSON.parse(windowStorage.getItem(key) ?? "{}");
     if (kept !== null && typeof kept === "object")
       for (const [id, from] of Object.entries(kept))
         if (typeof from === "string" && from !== "") into[id] = from;
@@ -256,7 +257,7 @@ function heldBriefings(): Record<string, Went> {
   if (held !== null) return held;
   held = {};
   try {
-    const kept: unknown = JSON.parse(localStorage.getItem(HELD_KEY) ?? "{}");
+    const kept: unknown = JSON.parse(windowStorage.getItem(HELD_KEY) ?? "{}");
     const now = Date.now();
     if (kept !== null && typeof kept === "object" && !Array.isArray(kept))
       for (const [id, entry] of Object.entries(kept)) {
@@ -301,7 +302,7 @@ function hold(went: Went) {
     Object.entries(briefings).map(([id, kept]) => [id, id in heldAt ? { ...kept, at: heldAt[id] } : kept]),
   );
   try {
-    localStorage.setItem(HELD_KEY, JSON.stringify(stored));
+    windowStorage.setItem(HELD_KEY, JSON.stringify(stored));
   } catch {
     // Kept for this run of the window only.
   }
@@ -345,7 +346,7 @@ function saveLegacy() {
     const copy = Object.fromEntries(ids.slice(-LINEAGE_MOST).map((id) => [id, kept[id]]));
     try {
       const text = JSON.stringify(copy);
-      if (localStorage.getItem(key) !== text) localStorage.setItem(key, text);
+      if (windowStorage.getItem(key) !== text) windowStorage.setItem(key, text);
     } catch {
       // Kept for this run of the window only.
     }

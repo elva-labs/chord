@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   bindingsFor,
+  chordNote,
   closeAlso,
   closeLabel,
   closeTarget,
@@ -625,5 +626,25 @@ describe("what a field does with a first step", () => {
     expect(editsThere(ctrl("k"), "text", false)).toBe(true);
     expect(editsThere(ctrl("e"), "text", false)).toBe(true);
     expect(editsThere(ctrl("x"), "text", true)).toBe(false);
+  });
+});
+
+describe("what the settings say beside the key of a new session and a new file", () => {
+  it("names the view each works in while they share it, and nothing once they are parted", () => {
+    expect(chordNote("session.new", true)).toBe("In the agent view");
+    expect(chordNote("file.untitled", true)).toBe("In the editor");
+    expect(chordNote("review", true)).toBeNull();
+    setBinding("session.new", { key: "u", shift: false, alt: false });
+    expect(chordNote("session.new", true)).toBeNull();
+    expect(chordNote("file.untitled", true)).toBeNull();
+  });
+
+  it("says off macOS that a terminal keeps it, but not one with Shift", () => {
+    expect(chordNote("session.new", false)).toBe("In the agent view. In a terminal the key stays the terminal's");
+    setBinding("session.new", { key: "u", shift: true, alt: false });
+    expect(chordNote("session.new", false)).toBeNull();
+    expect(resolve({ key: "u", ctrlKey: true, shiftKey: true }, { focus: "agent", reviewing: false, mac: false })).toEqual({
+      type: "newSession",
+    });
   });
 });
