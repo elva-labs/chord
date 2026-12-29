@@ -818,6 +818,51 @@ Both devices must support these cards. Terminal sessions, secret requests
 from Chord tools and opening web pages need the computer. Folder trust
 is a separate choice when [starting a project](#making-projects-from-a-phone).
 
+## Team approvals
+
+A computer that offers `phoneApprovals` in its greeting shares a summary of a
+[team's run](../teams.md#a-teams-run) with each listed session in it.
+The computer counts approved, kept and waived approvals for the plan or
+the change. An approval that does not apply stays out of the count.
+The lead needs attention while any approval has used up its rounds
+everywhere it still holds. An open question takes precedence. Reading
+the session leaves the approval waiting. The computer sends one permission
+notification for the wait in place of a notice that the lead finished.
+
+A server can report the count and what waits without a window. With a
+window open the computer can tell the current step from the run and
+the sessions at work, even when the lead is out of view. A window
+following the run can also say what a member is doing.
+
+The sealed list on the phone keeps the team name, who plans and builds,
+whether there is a plan and a change, the standing of every approval
+and the hand-over line and time. While the computer is away, the phone
+dates the list by the last time it heard from the computer. A computer
+without this capability still offers its usual question cards.
+
+On a live connection, `phone_approvals` reads the plan, the approvals and the
+hand-over. Each approval has its last verdict, any follow-ups, the
+reviewer's session, the rounds used and allowed and any keep or waiver.
+Folders are identified by name. Session briefs stay on the computer.
+
+Every paired phone can allow one more round with
+`phone_approvals_allow_round` or waive an approval with
+`phone_approvals_waive` once it waits for the user. A waiver requires a
+reason of up to 500 characters.
+The computer checks the paired device, the listed session and its lead.
+It checks the run, approval, round and work against what the phone read
+in the same transaction that records the answer. A later answer cannot
+replace it or grant another round. Ending a run invalidates its answers
+even when the lead starts again with the same team.
+
+An answer closes the matching question from the lead. A waiver tells
+the lead that no new round is needed. Allowing a round lets the
+requested action proceed. With no matching question the computer
+sends the lead a message about the allowance instead. The reply says
+whether the allowance reached the lead. A lost connection can leave
+the outcome unknown. Read the run again on reconnect. These decisions
+cannot be left in the account for later delivery.
+
 ## The agent's steps on the phone
 
 While the agent works through a list of two or more steps, one line above
@@ -1425,8 +1470,11 @@ writing a draft. A sheet or a menu comes back only after a lock or a
 restart. One that a question takes the place of, or whose session leaves
 the list, stays closed. For half a second after a question has gone from
 the screen, only the bar at the top takes taps, so a quick second tap
-does not press what took its place. After an unlock nothing takes taps
-for the same half second.
+does not press what took its place. Nothing takes taps for the same half
+second after an unlock, or as **New session** or its list of folders comes
+up. The same holds when that list changes to another place, reports a
+folder it could not open or closes its **In** sheet, and when a sheet that
+asks for a yes comes up or goes away.
 
 It keeps identifiers and positions in the web view. Opening something
 else is written at once, and a position at least every 300 milliseconds
@@ -2010,7 +2058,8 @@ passcode and Settings where the Android app names Android's own.
 
 In **New session**, choose the computer under **On**, then tap **Project**.
 On an older computer you can still choose an existing project. Update
-Chord there to make or clone one.
+Chord there to make or clone one, or to open a folder. A line that needs
+the update says so.
 
 **New project** makes an empty folder. Enter a name and tap **In** to
 change where it goes. The computer offers the folders that hold its
@@ -2065,6 +2114,36 @@ draft alone. Back leaves a name or address available when you choose
 the same action again.
 
 ### Opening an existing folder
+
+Tap **Project**, then **Open a folder**. The list opens at the place that
+holds your latest project, with Git repositories first. **In** changes the
+place. **Find a folder** searches every place at once and puts names that
+begin with your words first. Tapping an existing project chooses that
+project. Tapping another folder takes it to **New session**, where a line
+names the folder and its place and says that it becomes a project when you
+start. While the computer reads a folder you tapped, you can tap another,
+open **In** or search instead. The first folder is then no longer chosen.
+
+When you start, the phone asks whether you trust the folder for the
+selected agent. It says which place the folder is in and names the settings
+and instructions it found there. If those change before the session starts,
+it shows them and asks again.
+**Not now** starts nothing and keeps your message.
+
+If a folder has gone, the phone says so and reads the list again. If it has
+gone when you start, your message stays and you choose another project.
+While the computer is away or closed to other devices, the names stay
+dimmed. When it does not answer or denies access to a place, the phone says
+what to do there, and the other places still work. After a lock or a
+restart the list comes back at the same place, search and position. The
+question of trust also stays through a lock. After a restart, start the
+session again to see it.
+
+A start that stops after the computer accepted it stays in the sessions
+list with its message. **Try again** looks at the folder afresh and then
+takes the message back to **New session**. If the computer does not answer,
+the start and its message stay in the list. A folder that has gone offers
+only **Remove**.
 
 The computer offers the folders directly in each place. A folder that
 holds projects leads to its own list. It cannot itself be opened this
