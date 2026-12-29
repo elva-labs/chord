@@ -329,9 +329,14 @@
   let lit: HTMLElement | null = null;
   /** Waits for a row that is not drawn yet. */
   let waiting: MutationObserver | null = null;
-  /** The press that picked the setting may still be held or be the first
-      of a double click. Neither reaches a control here. */
+  /** The press that picked the setting may still be held, or be the first
+      of a double click or of two quick presses. None reaches a control
+      here. */
   let arriving = false;
+  /** When the keyboard was put where the settings were opened at. */
+  let arrived = 0;
+  /** The time in which a second press belongs to the first. */
+  const DOUBLE = 500;
 
   function leaveRow() {
     lit?.removeAttribute("data-lit");
@@ -347,6 +352,7 @@
     show(landing(wanted));
     await tick();
     tabs?.querySelector<HTMLElement>("[aria-current='page']")?.focus({ preventScroll: true });
+    arrived = performance.now();
     if (row === null || !scroll) return;
     if (standAt(row)) return;
     waiting = new MutationObserver(() => {
@@ -386,12 +392,15 @@
     // One that is busy takes the keyboard once it can.
     if (control.matches(":disabled")) return false;
     control.focus({ preventScroll: true });
+    arrived = performance.now();
     return true;
   }
 
-  /** A key held since the palette repeats into here, and is not a press. */
+  /** A key held since the palette repeats into here, and is not a press;
+      nor is a second Enter or Space right on arrival. */
   function onKeyFirst(e: KeyboardEvent) {
-    if (arriving && e.repeat) {
+    const press = e.key === "Enter" || e.key === " ";
+    if (arriving && (e.repeat || (press && performance.now() - arrived < DOUBLE))) {
       e.preventDefault();
       e.stopPropagation();
       return;

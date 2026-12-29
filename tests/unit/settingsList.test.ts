@@ -7,6 +7,7 @@ import type { Setup } from "$lib/core";
 import { closeSettings, openSettingsAt, settings } from "$lib/settings.svelte";
 import { findSettings, settingEntries, tabsShown } from "$lib/settingsList.svelte";
 import { closePalette, openCommands, paletteItems, pickItem, setQuery } from "$lib/palette.svelte";
+import { hook } from "$lib/hook.svelte";
 import { plugins } from "$lib/plugins.svelte";
 import { setTheme, theme } from "$lib/theme.svelte";
 import { setup } from "$lib/setup.svelte";
@@ -129,6 +130,24 @@ describe("the settings by name", () => {
     expect(findSettings("keep listed")).toEqual([]);
   });
 
+  it("are found by the other words people know them by", () => {
+    const labels = (query: string) => findSettings(query).map((entry) => entry.label);
+    for (const [query, label] of [
+      ["compact mode", "Compact window"],
+      ["ssh", "Your machines"],
+      ["mobile", "Your machines"],
+      ["pair", "Your machines"],
+      ["opus", "Start Claude Code on"],
+      ["sonnet", "Start Claude Code on"],
+      ["jetbrains", "Terminal font"],
+      ["reviewer", "Command review"],
+      ["mute", "Chime"],
+      ["sign out", "Chord account"],
+      ["keybinding", "Keys"],
+    ])
+      expect(labels(query), query).toContain(label);
+  });
+
   it("join from the second letter, at most eight", () => {
     expect(findSettings("c")).toEqual([]);
     expect(findSettings(" c ")).toEqual([]);
@@ -194,5 +213,19 @@ describe("the settings by name", () => {
     await vi.waitFor(() => expect(screen.getByTestId("chime")).toHaveFocus());
     expect(document.querySelector("[data-lit]")).toHaveAttribute("data-setting", "chime");
     expect(screen.getByTestId("settings-tab-notifications")).toHaveAttribute("aria-current", "page");
+  });
+
+  it("wait for a control that is busy before the keyboard goes to it", async () => {
+    hook.busy = true;
+    try {
+      openSettingsAt("sessions", "hooks");
+      render(Settings);
+      await vi.waitFor(() => expect(document.querySelector("[data-lit]")).toHaveAttribute("data-setting", "hooks"));
+      expect(screen.getByTestId("settings-tab-sessions")).toHaveFocus();
+    } finally {
+      hook.busy = false;
+    }
+    const control = document.querySelector("[data-setting='hooks'] [role='switch']");
+    await vi.waitFor(() => expect(control).toHaveFocus());
   });
 });

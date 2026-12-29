@@ -19,7 +19,7 @@ import { hook } from "$lib/hook.svelte";
 import { PRESET_LABELS, keys } from "$lib/keys.svelte";
 import { chosenFor } from "$lib/lastChosen.svelte";
 import { modeName } from "$lib/modeFit";
-import { modelLabel } from "$lib/models";
+import { modelLabel, offeredModels } from "$lib/models";
 import { notify } from "$lib/notify.svelte";
 import { plugins } from "$lib/plugins.svelte";
 import { INACTIVE_AFTER, projects } from "$lib/projects.svelte";
@@ -108,11 +108,11 @@ const TAB_WORDS: Record<SettingsTab, string> = {
   agents: "teams roles",
   setup: "install",
   harnesses: "agents cli",
-  machines: "phone server computer remote machine",
+  machines: "phone mobile pair server computer remote machine ssh",
   plugins: "extension",
-  keys: "shortcut keyboard binding chord",
+  keys: "shortcut keyboard binding keybinding chord",
   notifications: "",
-  chordAccount: "sign in login sync github",
+  chordAccount: "sign in out login logout sync github",
 };
 
 const onOff = (on: boolean) => (on ? "On" : "Off");
@@ -143,11 +143,11 @@ function rows(): Row[] {
       PALETTES.find(({ name }) => name === theme.palette)?.label ?? theme.themes[theme.palette]?.label ?? "",
       `color accent theme ${PALETTES.map(({ label }) => label).join(" ")}`,
     ],
-    ["appearance", "compact", "Compact window", onOff(compact.on), "hide sessions pane"],
+    ["appearance", "compact", "Compact window", onOff(compact.on), "mode hide sessions pane"],
     ["appearance", "wrap", "Wrap long lines in the editor", onOff(wrap.on), "word wrap"],
     ["appearance", "textSize", "Conversation text size", textSizeWords(), "font zoom larger smaller bigger"],
-    ["appearance", "terminalFont", "Terminal font", TERMINAL_FONTS.find(({ name }) => name === theme.mono)?.label ?? "", "text typeface mono"],
-    ["appearance", "interfaceFont", "Interface font", INTERFACE_FONTS.find(({ name }) => name === theme.sans)?.label ?? "", "text typeface sans"],
+    ["appearance", "terminalFont", "Terminal font", TERMINAL_FONTS.find(({ name }) => name === theme.mono)?.label ?? "", `text typeface mono ${TERMINAL_FONTS.map(({ label }) => label).join(" ")}`],
+    ["appearance", "interfaceFont", "Interface font", INTERFACE_FONTS.find(({ name }) => name === theme.sans)?.label ?? "", `text typeface sans ${INTERFACE_FONTS.map(({ label }) => label).join(" ")}`],
     ["appearance", "background", "Background image", Object.hasOwn(theme.backgrounds ?? {}, theme.palette) ? "On" : "None", "wallpaper picture"],
     ["appearance", "styles", "Custom styles", onOff(userStyles.on), "css"],
     ...listed.map((id): Row => [
@@ -168,7 +168,7 @@ function rows(): Row[] {
       `startsOn:${id}`,
       `Start ${harnessLabel(id)} on`,
       chosenLine(id),
-      "model effort default",
+      `model effort default ${offeredModels(id).map(({ label }) => label).join(" ")}`,
     ]),
     ["sessions", "askStart", "Ask before a session starts another", startAsk.every ? "Every time" : "Outside its project", "permission allow"],
     ...(compacts
@@ -208,7 +208,7 @@ function rows(): Row[] {
     }),
     ["harnesses", "accounts", "Accounts", "", "login sign in profile"],
     ["harnesses", "whichAccount", "Which account", "", "login"],
-    ["harnesses", "commandReview", "Command review", "", "permission auto allow safety"],
+    ["harnesses", "commandReview", "Command review", "", "reviewer permission auto allow safety"],
     ["harnesses", "endpoints", "Your own endpoints and bridges", "", "api proxy url"],
     ...plugins.sources.flatMap((source) =>
       source.plugins.map((plugin): Row => [
@@ -221,7 +221,7 @@ function rows(): Row[] {
     ),
     ["keys", "preset", "Preset", keys.preset === "custom" ? "Custom" : PRESET_LABELS[keys.preset], "vim shortcut keyboard"],
     ["notifications", "notifications", "System notifications", onOff(notify.notifications), "alert banner message"],
-    ["notifications", "chime", "Chime", onOff(notify.chime), "sound bell"],
+    ["notifications", "chime", "Chime", onOff(notify.chime), "sound bell mute"],
   ];
 }
 

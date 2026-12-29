@@ -25,6 +25,17 @@ async function type(page: Page, text: string) {
   await page.keyboard.type(text);
 }
 
+/** Stops the page's clock, so how far apart two presses are does not
+    depend on the machine. */
+const holdClock = (page: Page) =>
+  page.evaluate(() => {
+    const held = window as unknown as { __now: number };
+    held.__now = performance.now();
+    performance.now = () => held.__now;
+  });
+const passTime = (page: Page, ms: number) =>
+  page.evaluate((ms) => void ((window as unknown as { __now: number }).__now += ms), ms);
+
 /** The row lit is whole inside what the tab shows. */
 async function inView(page: Page) {
   const row = (await lit(page).boundingBox())!;
@@ -117,9 +128,13 @@ test("a heading gives the keyboard to the choice under it", async ({ page }) => 
 test("Enter held down, or a double click, changes nothing where it lands", async ({ page }) => {
   await open(page);
   await type(page, "chime");
+  await holdClock(page);
   await page.keyboard.down("Enter");
   await expect(page.getByTestId("chime")).toBeFocused();
-  for (let held = 0; held < 4; held++) await page.keyboard.down("Enter");
+  // Long after the time of a second quick press, and an odd number of
+  // times, so a switch that took them would end switched.
+  await passTime(page, 5000);
+  for (let held = 0; held < 3; held++) await page.keyboard.down("Enter");
   await expect(page.getByTestId("chime")).toHaveAttribute("aria-checked", "false");
   await page.keyboard.up("Enter");
   // A press of its own works the switch.
@@ -139,6 +154,26 @@ test("Enter held down, or a double click, changes nothing where it lands", async
   await expect(lit(page)).toContainText("Chime");
   await expect(page.getByTestId("chime")).toHaveAttribute("aria-checked", "true");
 });
+
+for (const key of ["Enter", "Space"])
+  test(`a second quick ${key} changes nothing where it lands, and a later one works`, async ({ page }) => {
+    await open(page);
+    await type(page, "chime");
+    await holdClock(page);
+    await page.keyboard.press("Enter");
+    const chime = page.getByTestId("chime");
+    await expect(chime).toBeFocused();
+    await passTime(page, 300);
+    await page.keyboard.press(key);
+    await expect(chime).toHaveAttribute("aria-checked", "false");
+    await expect(lit(page)).toContainText("Chime");
+    await passTime(page, 300);
+    await page.keyboard.press(key);
+    await expect(chime).toHaveAttribute("aria-checked", "true");
+    // From then on the keys are the control's own, however quick.
+    await page.keyboard.press(key);
+    await expect(chime).toHaveAttribute("aria-checked", "false");
+  });
 
 test("the conversation's text follows the keys and the row in Settings, and is kept", async ({ page }) => {
   await open(page, { settings: { integrated: ["claude-code"] } });
@@ -183,9 +218,15 @@ test("the conversation's text follows the keys and the row in Settings, and is k
   expect(await fits()).toBeLessThanOrEqual(1);
   await input.fill("one\ntwo\nthree");
   await expect.poll(fits).toBeLessThanOrEqual(1);
-  await page.keyboard.press(`${MOD}+-`);
-  await page.keyboard.press(`${MOD}+=`);
+  // The field grows as its text does.
+  await page.keyboard.press(`${MOD}+0`);
+  await expect.poll(() => size(input)).toBeCloseTo(usual.input, 1);
   await expect.poll(fits).toBeLessThanOrEqual(1);
+  const small = (await input.boundingBox())!.height;
+  for (let step = 0; step < 5; step++) await page.keyboard.press(`${MOD}+=`);
+  await expect.poll(() => size(input)).toBeCloseTo(usual.input * 2, 1);
+  await expect.poll(fits).toBeLessThanOrEqual(1);
+  expect((await input.boundingBox())!.height).toBeGreaterThan(small * 1.7);
 
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("style", /--text-scale: 2/);
