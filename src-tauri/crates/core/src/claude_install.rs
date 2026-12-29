@@ -398,6 +398,29 @@ fn accept_trust(state: &mut Map<String, Value>, key: &str) -> Result<bool, Strin
     Ok(true)
 }
 
+/// Decide the target from this attempt's state and edit only its trust flag.
+fn edit_trust(
+    path: &Path,
+    check: &mut dyn FnMut() -> Result<(), String>,
+    target: impl Fn(&Map<String, Value>) -> Result<String, String>,
+) -> Result<(), String> {
+    const FLAG: &str = "hasTrustDialogAccepted";
+    crate::hook::edit_checked_text(path, check, |text| {
+        let mut state = crate::hook::settings_object(path, text)?;
+        let key = target(&state)?;
+        let text = if text.trim().is_empty() { "{}" } else { text };
+        if let Some(duplicate) = crate::json_text::twice(text, &["projects", &key, FLAG]) {
+            return Err(format!("{} gives {duplicate:?} twice", path.display()));
+        }
+        if !accept_trust(&mut state, &key)? {
+            return Ok(None);
+        }
+        crate::json_text::set(text, &["projects", &key], FLAG, &Value::Bool(true))
+            .map(Some)
+            .map_err(|why| format!("{} was left as it is: {why}", path.display()))
+    })
+}
+
 fn claude_key(path: &Path) -> String {
     let name = path.to_string_lossy();
     #[cfg(windows)]
@@ -462,10 +485,10 @@ pub(crate) fn confirm_trust(
     folder: &Path,
     expected: &Path,
 ) -> Result<(), String> {
-    update_settings(state, |read| {
+    edit_trust(state, &mut || Ok(()), |read| {
         let target = trust_target(home, read, folder);
         crate::integrated::check_trust_target(&target, expected)?;
-        accept_trust(read, &claude_key(&target))
+        Ok(claude_key(&target))
     })
 }
 
@@ -474,7 +497,7 @@ pub(crate) fn record_exact(
     folder: &Path,
     check: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
-    crate::hook::update_checked(state, check, |read| accept_trust(read, &claude_key(folder)))
+    edit_trust(state, check, |_| Ok(claude_key(folder)))
 }
 
 /// Whether Claude Code holds a folder as trusted, by the record its own
@@ -517,7 +540,7 @@ pub fn claude_trust(state: &Path, folder: &Path) -> Result<(), String> {
     let key = claude_keys(folder)
         .pop()
         .expect("a folder has at least one key");
-    update_settings(state, |read| accept_trust(read, &key))
+    edit_trust(state, &mut || Ok(()), |_| Ok(key.clone()))
 }
 
 /// Whether Claude Code's local settings in the folder hold the hooks,

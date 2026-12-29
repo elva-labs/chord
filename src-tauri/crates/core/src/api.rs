@@ -2659,7 +2659,7 @@ impl Core {
         // go. A folder inside it is not given its trust.
         if let (Some(home), Some(protocol)) = (self.home.as_deref(), adapter.integrated()) {
             if self.chats_start(agent, expanded.as_deref(), vars, project)? {
-                self.vouch_in_terminal(adapter, &mut start, expanded.as_deref(), vars, project);
+                self.vouch_in_terminal(adapter, &mut start, expanded.as_deref(), vars, project)?;
             } else if crate::chats::beneath(home, project)
                 && protocol.trusted(home, expanded.as_deref(), vars, project)
                 && !self.trusted_beneath_chats(protocol, expanded.as_deref(), vars, project)
@@ -4160,8 +4160,7 @@ impl Core {
     /// Gives a chat in a terminal the chats folder's trust: for the session
     /// alone where the agent takes it so, as Codex and Antigravity CLI do;
     /// else recorded where the agent's own question would, as for Claude
-    /// Code, whose record is read again at each start. A failure to record
-    /// it leaves the agent to ask.
+    /// Code, whose record is read again at each start.
     fn vouch_in_terminal(
         &self,
         harness: &dyn adapter::Harness,
@@ -4169,17 +4168,16 @@ impl Core {
         config_dir: Option<&Path>,
         env: &HashMap<String, String>,
         folder: &Path,
-    ) {
+    ) -> Result<(), String> {
         if !harness.trust_start(start, folder) {
             let (Some(home), Some(protocol)) = (self.home.as_deref(), harness.integrated()) else {
-                return;
+                return Ok(());
             };
             if !protocol.trusted(home, config_dir, env, folder) {
-                if let Err(error) = protocol.trust(home, config_dir, env, folder) {
-                    eprintln!("trust for {}: {error}", folder.display());
-                }
+                protocol.trust(home, config_dir, env, folder)?;
             }
         }
+        Ok(())
     }
 
     fn require_trust(
@@ -9059,7 +9057,8 @@ pub(crate) mod tests {
         let harness = registry.adapter_for("codex").unwrap();
         let protocol = harness.integrated().unwrap();
         let account = home.join("codex-account");
-        core.vouch_in_terminal(harness, &mut codex, Some(&account), &vars, &chats);
+        core.vouch_in_terminal(harness, &mut codex, Some(&account), &vars, &chats)
+            .unwrap();
         assert_eq!(
             adapter::CodexStart::of(&codex).trust,
             Some(crate::codex_install::codex_trust_setting(&chats))
@@ -9068,7 +9067,8 @@ pub(crate) mod tests {
         let mut agy = adapter::Start::new(crate::antigravity::AntigravityStart::default());
         let harness = registry.adapter_for("antigravity").unwrap();
         let protocol = harness.integrated().unwrap();
-        core.vouch_in_terminal(harness, &mut agy, None, &vars, &chats);
+        core.vouch_in_terminal(harness, &mut agy, None, &vars, &chats)
+            .unwrap();
         assert!(crate::antigravity::AntigravityStart::of(&agy).trusted);
         assert!(!protocol.trusted(&home, None, &vars, &chats));
         // Claude Code takes no trust for one session in a terminal, so it
@@ -9077,8 +9077,47 @@ pub(crate) mod tests {
         let harness = registry.adapter_for("claude-code").unwrap();
         let protocol = harness.integrated().unwrap();
         let account = home.join("claude-account");
-        core.vouch_in_terminal(harness, &mut claude, Some(&account), &vars, &chats);
+        core.vouch_in_terminal(harness, &mut claude, Some(&account), &vars, &chats)
+            .unwrap();
         assert!(protocol.trusted(&home, Some(&account), &vars, &chats));
+    }
+
+    #[test]
+    fn a_failed_trust_write_stops_terminal_preparation() {
+        let home = Scratch::new("chat-trust-error");
+        let core = core_at(&home);
+        let chats = hooked_chats(&home, &core);
+        let account = home.join("account");
+        std::fs::create_dir(&account).unwrap();
+        let state = account.join(".claude.json");
+        std::fs::write(&state, "{").unwrap();
+        let why = core
+            .prepare(
+                "claude-code",
+                &chats,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                account.to_str(),
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                false,
+                None,
+                &Default::default(),
+                &HashMap::new(),
+            )
+            .err()
+            .unwrap();
+        assert!(why.contains("not JSON"), "{why}");
+        assert_eq!(std::fs::read_to_string(state).unwrap(), "{");
     }
 
     #[test]
