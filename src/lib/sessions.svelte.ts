@@ -4503,20 +4503,34 @@ async function stopTerminalFirst(session: Session): Promise<boolean> {
   return true;
 }
 
-/** Closes a row and stops its run, whichever window started it. */
-export function stopAndClose(key: string) {
-  const session = byKey(key);
-  if (session) session.following = false;
-  close(key);
-}
-
 /** Stops a session, whichever window started its run, and closes its row
     once the core has the stop. False when the stop failed: the run goes on
     and its row stands as it was. `closed` runs as the row goes, before
-    anything is drawn without it. */
+    anything is drawn without it. A stop asked for while one is on its way
+    shares its answer. */
 export async function stopSession(key: string, closed?: () => void): Promise<boolean> {
   const session = byKey(key);
   if (session === null) return true;
+  const asked = stopsGoing.get(key);
+  if (asked !== undefined) {
+    const stopped = await asked;
+    if (stopped) closed?.();
+    return stopped;
+  }
+  const going = stopAndClose(session, closed);
+  stopsGoing.set(key, going);
+  try {
+    return await going;
+  } finally {
+    stopsGoing.delete(key);
+  }
+}
+
+/** The stops on their way, by row. */
+const stopsGoing = new Map<string, Promise<boolean>>();
+
+async function stopAndClose(session: Session, closed?: () => void): Promise<boolean> {
+  const { key } = session;
   stopsAsked.add(key);
   try {
     const stopped = session.kind === "integrated" ? await stopIntegratedFirst(session) : await stopTerminalFirst(session);

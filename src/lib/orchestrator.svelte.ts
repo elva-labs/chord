@@ -34,7 +34,7 @@ import { isChatsFolder } from "$lib/chats.svelte";
 import { inEarlier } from "$lib/earlier.svelte";
 import {
   restIsTold,
-  activeShown, everyPast, historyLabel, isLive, knownActive, lastActive, mainOrActive, pastStarter,
+  activeShown, everyPast, historyLabel, isLive, isStopping, knownActive, lastActive, mainOrActive, pastStarter,
   rowStarter, shownName, sessions, since, statusLabel, turnAt, type HistoryEntry, type Session,
 } from "$lib/sessions.svelte";
 import { shown } from "$lib/unseen";
@@ -479,7 +479,7 @@ export function startedDetail(starter: Session, session: Session, now = Date.now
   if (session.project !== starter.project) parts.push(projectLabel(session.project));
   const folder = session.worktree ?? session.startIn;
   if (folder !== null && folder !== session.project) parts.push(`worktree ${lastSegment(folder)}`);
-  parts.push(`${startedState(session)}, ${since(activeShown(session, now), now)}`);
+  parts.push(isStopping(session.key) ? "Stopping" : `${startedState(session)}, ${since(activeShown(session, now), now)}`);
   return parts.join(" · ");
 }
 
@@ -508,6 +508,7 @@ export function quotedStarted(session: Session): string {
 /** Whether a line can be sent from the board: the session runs, with a
     terminal to type into or a conversation that takes a message. */
 export function canSend(session: Session): boolean {
+  if (isStopping(session.key)) return false;
   if (heldHere(session) !== null) return false;
   if (session.kind === "integrated") return takesMessage(session.key);
   return session.status === "running" && session.ptyId !== null;

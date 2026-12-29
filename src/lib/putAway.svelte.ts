@@ -14,10 +14,10 @@ import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
 import { waitsOn } from "$lib/integrated.svelte";
 import { activeAt, needs, running, type Listed } from "$lib/machineGroups";
 import { movedAwayOf, movedHost } from "$lib/movedAway.svelte";
-import { childrenOf, isAsking, isPutAway, parentOf } from "$lib/orchestrator.svelte";
+import { childrenOf, isAsking, isDone, isPutAway, parentOf } from "$lib/orchestrator.svelte";
 import { hostOf } from "$lib/remotePath";
 import { seenPlace } from "$lib/seen.svelte";
-import { isLive, knownActive, readForNow, removedHere, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
+import { isLive, isStopping, knownActive, readForNow, removedHere, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
 
 /** Whether a session is unread or waits on the user. */
 export function asksForUser(session: Session): boolean {
@@ -29,9 +29,13 @@ export function awaitsAnswer(session: Session): boolean {
   return session.needs !== null || isAsking(session) || waitsOn(session) !== null;
 }
 
-/** Whether an ended session can be put in its starter's Done. */
-export function endedToDone(session: Session): boolean {
-  return !isLive(session) && parentOf(session) !== null && !awaitsAnswer(session) && !childrenOf(session).some(awaitsAnswer);
+/** Whether a session can be put in its starter's Done: it is finished,
+    running or not, and nothing of it waits on the user. */
+export function goesToDone(session: Session): boolean {
+  return (
+    parentOf(session) !== null && isDone(session) && !isStopping(session.key) &&
+    !awaitsAnswer(session) && !childrenOf(session).some(awaitsAnswer)
+  );
 }
 
 /** Puts a session away, in Earlier or under its starter's Done, and hands

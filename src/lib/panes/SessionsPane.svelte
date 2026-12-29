@@ -409,7 +409,7 @@
     const kids = leftLines[id]?.said === "Stopped" && lineOf(id) !== null
       ? leftLines[id].kids.flatMap(key => byKey(key) ?? [])
       : allChildren(parent).filter(kid => visibleHere(kid) && (!isPutAway(kid) || leftLines[`session:${kid.key}`] !== undefined));
-    for (const line of stoppedLines(parent.key)) kids.splice(Math.min(line.under, kids.length), 0, line.session);
+    for (const line of stoppedLines(parent)) kids.splice(Math.min(line.under, kids.length), 0, line.session);
     return kids;
   }
   const localRows = (path: string) => pathsOf(path).flatMap(ownFor).filter(s =>
@@ -980,7 +980,7 @@
         id: "session-menu-stop",
         label: "Stop session",
         destructive: true,
-        disabled: outOfReach(session, listed),
+        disabled: isStopping(session.key) || outOfReach(session, listed),
         run: () => void closeSessionAsking(session),
       }]),
     ];
@@ -1293,9 +1293,9 @@
     listed: Listed | null;
     /** Whether the row stood behind the Earlier fold. */
     tucked: boolean;
-    /** A stopped session's place: its starter's row and its place among
-        that one's, and its place among all rows. */
-    starter: string | null;
+    /** A stopped session's place: its starter and its place among that
+        one's, and its place among all rows. */
+    starter: Session | null;
     under: number;
     at: number;
     /** The rows that stood under a stopped starter, by key. */
@@ -1321,17 +1321,21 @@
     const line = leftLines[id];
     if (line === undefined) return null;
     if (line.said === "Stopped")
-      return sessions.all.some(row => row.token === line.session.token || (row.id !== null && row.id === line.session.id)) ? null : line;
+      return sessions.all.some(row => sameSession(row, line.session)) ? null : line;
     const active = line.listed === null ? (knownActive(line.session) ?? 0) : activeAt(view.listed.get(id)?.row ?? line.listed.row);
     const calls = line.listed === null ? asksForUser(line.session) : needs(view.listed.get(id)?.row ?? line.listed.row);
     return inEarlier(line.session, active) && !calls && !awaitsAnswer(line.session) && !childrenOf(line.session).some(asksForUser) ? line : null;
   }
 
+  /** Whether two rows are of one session, as the row that resumes a
+      stopped one and the one it had are. */
+  const sameSession = (a: Session, b: Session) => a.token === b.token || (a.id !== null && a.id === b.id);
+
   /** The stopped sessions whose lines stand under `starter`, or with none
       under the project's name. */
-  function stoppedLines(starter: string | null, project: string | null = null): LeftLine[] {
+  function stoppedLines(starter: Session | null, project: string | null = null): LeftLine[] {
     return Object.entries(leftLines).flatMap(([id, line]) =>
-      line.said === "Stopped" && line.starter === starter && (project === null || pathsOf(project).includes(line.session.project)) &&
+      line.said === "Stopped" && (starter === null ? line.starter === null : line.starter !== null && sameSession(line.starter, starter)) && (project === null || pathsOf(project).includes(line.session.project)) &&
       lineOf(id) !== null ? [line] : []);
   }
 
@@ -1481,10 +1485,11 @@
 
   /** Where a session's × puts it: in Earlier, or for a finished session
       another started, in Done under its starter. Null where the row has no
-      ×: behind a fold already, while it or a session it started asks, and
-      for a started session still at work, which its starter waits on. */
+      ×: behind a fold already, while it or a session it started asks, for
+      a started session still at work, which its starter waits on, and for
+      one under its stopped starter's line, where no Done stands. */
   function leavesTo(session: Session, tucked: boolean): "Earlier" | "Done" | null {
-    if (tucked || isStopping(session.key) || awaitsAnswer(session) || childrenOf(session).some(awaitsAnswer)) return null;
+    if (tucked || underLines.has(session.key) || isStopping(session.key) || awaitsAnswer(session) || childrenOf(session).some(awaitsAnswer)) return null;
     if (parentOf(session) === null) return "Earlier";
     return isDone(session) ? "Done" : null;
   }
@@ -2185,7 +2190,7 @@
     const starter = parentOf(session) ?? underLines.get(key) ?? null;
     const seen = seenPlace(session.token);
     const place = {
-      name: shownName(session), height: rowHeight(id), tucked: tuckedRow(id), starter: starter?.key ?? null,
+      name: shownName(session), height: rowHeight(id), tucked: tuckedRow(id), starter,
       under: starter === null ? 0 : childrenOf(starter).findIndex(kid => kid.key === key),
       at: sessions.all.findIndex(row => row.key === key),
       kids: listed === null ? childrenOf(session).map(kid => kid.key) : [],
@@ -2194,7 +2199,9 @@
     if (holding) keysTo(id);
     const front = sessions.active === key;
     const said = resumable(session);
+    let at = id;
     const closed = () => {
+      at = cursor ?? id;
       // A machine's own row stays in its list and says itself that it ended.
       if (listed === null) {
         leaveLine(id, {
@@ -2224,10 +2231,13 @@
     }
     closeShells({ project, session: key });
     leaveHosted(project);
-    // The composer of the session that was on screen goes with it.
+    // The composer of the session that was on screen goes with it, and the
+    // cursor with its project where no other session of it is here.
     await tick();
+    if (!holding) return;
+    cursor ??= at;
     const owner = document.activeElement;
-    if (holding && (owner === null || owner === document.body)) keysTo(cursor ?? id);
+    if (owner === null || owner === document.body || owner.matches("[data-agent-rest]")) keysTo(cursor);
   }
 
   /** Closes a project, asking first when tabs beside it or beside one of

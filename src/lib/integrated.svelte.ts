@@ -167,6 +167,7 @@ import {
   onResumed,
   onStartedNew,
   isStopping,
+  rowStarter,
   runGone,
   resumable,
   onIntegratedHalt,
@@ -4781,6 +4782,10 @@ onIntegratedClose(stop);
     conversation, for the row that resumes it. One nothing was said to has
     no conversation, so its words are kept by its row. */
 const unsentOf = new Map<string, Unsent>();
+/** The prompt its starter gave a started session that was stopped before it
+    took it, by row: it leads what `unsentOf` keeps, and is not the user's
+    to be handed in a new session. */
+const promptOf = new Map<string, string>();
 const unsentKey = (project: string, id: string) => JSON.stringify([project, id]);
 
 /** Takes what the user wrote and the agent never took off a row whose run
@@ -4834,8 +4839,10 @@ async function stopFirst(session: Session): Promise<boolean> {
     link.handle = null;
   }
   const both = new Set([...before, ...waitingNow()]);
+  const given = rowStarter(session) !== null && !link.prompted ? session.prompt : null;
   const unsent = takeWaiting(session, link, link.conversation.order.filter((id) => both.has(id)));
   if (holdsNothing(unsent)) return true;
+  if (given !== null && !resumable(session)) promptOf.set(session.key, given);
   unsentOf.set(resumable(session) ? unsentKey(session.project, session.id!) : session.key, unsent);
   return true;
 }
@@ -4855,6 +4862,7 @@ export function takeLeftUnsent(from: string, to: string) {
   const unsent = unsentOf.get(from);
   if (unsent === undefined) return;
   unsentOf.delete(from);
+  promptOf.delete(from);
   putDraft(to, [unsent]);
 }
 
@@ -4868,6 +4876,10 @@ export function keepForNext(key: string, project: string) {
   const unsent = unsentOf.get(key);
   if (unsent === undefined) return;
   unsentOf.delete(key);
+  const given = promptOf.get(key);
+  promptOf.delete(key);
+  if (given !== undefined && unsent.draft.startsWith(given)) unsent.draft = unsent.draft.slice(given.length).trimStart();
+  if (holdsNothing(unsent)) return;
   forNext.set(project, [...(forNext.get(project) ?? []), unsent]);
 }
 
@@ -4940,6 +4952,7 @@ export function resetIntegrated(time: () => number = Date.now) {
   early.clear();
   closingRuns.clear();
   unsentOf.clear();
+  promptOf.clear();
   stopped.clear();
   ending.clear();
   notes.clear();

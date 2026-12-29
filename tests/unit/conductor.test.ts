@@ -1166,7 +1166,7 @@ it("detaches a manually reopened earlier conversation without losing its session
 it.each(["close", "stop"])("keeps a remote manual reopen independent after %s and reload", async action => {
   const { emptySessionStore } = await import("$lib/sessionStore");
   const { takeStoredContinuations } = await import("$lib/goingOn.svelte");
-  const { openPast, stopAndClose } = await import("$lib/sessions.svelte");
+  const { openPast, stopSession } = await import("$lib/sessions.svelte");
   const host = "chord://lab";
   const project = host + A;
   const data = {
@@ -1185,7 +1185,7 @@ it.each(["close", "stop"])("keeps a remote manual reopen independent after %s an
   const manual = openPast(project, first);
   expect(manual.detached).toBe(true);
   if (action === "close") close(manual.key);
-  else stopAndClose(manual.key);
+  else await stopSession(manual.key);
   expect(historyFor(project)).toEqual([first]);
   takeRemoteStarts(null, { ...emptySessionStore(), desktop: {
     rows: {}, waiting: {}, remoteDetached: { [project]: { first: "kid" } },
@@ -5621,7 +5621,7 @@ describe("the parent link", () => {
       "sid-2",
     ]);
 
-    stopAll(tok("caller-1"));
+    await stopAll(tok("caller-1"));
     expect(killed).toEqual(["pty-1", "pty-2"]);
     expect(sessions.all.filter((session) => session.project !== C).map((session) => session.id)).toEqual(["sid-3"]);
   });
@@ -6225,7 +6225,7 @@ describe("starting in a workflow's shape", () => {
     // session stopped.
     ended({ id: "pty-w1", code: 0, clean: true });
     flushSync();
-    stopAll(tok("orch"));
+    await stopAll(tok("orch"));
     expect(byKey(work.key)).toBeNull();
     await begun({ step: "Work" }, "w2");
     const other = await begun({ step: "Review", work: "w2" }, "r4");

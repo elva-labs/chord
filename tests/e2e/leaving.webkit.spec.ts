@@ -184,6 +184,51 @@ test("the line of a stopped starter keeps its place, its sessions under it until
   await expect(kids).toHaveCount(0);
 });
 
+const stopFromMenu = async (page: Page, row: ReturnType<Page["locator"]>) => {
+  await row.click({ button: "right" });
+  await page.getByTestId("session-menu-stop").click();
+};
+
+test("a finished session under its stopped starter's line has no ×, and has it again once the starter is back", async ({ page }) => {
+  await starter(page, ["Child one", "Child two"]);
+  await event(page, "session-1", "prompt");
+  await event(page, "session-1", "stop");
+  await event(page, "session-2", "stop");
+  const kid = page.locator("[data-row^='session:']").filter({ has: page.getByTestId("started-session") }).filter({ hasText: "Child one" });
+  await kid.hover();
+  await expect(kid.getByTestId("close-session")).toBeVisible();
+  await stopFromMenu(page, page.getByTestId("session-row").first());
+  await expect(line(page)).toHaveText(/Stopped\s*Resume/);
+  await kid.hover();
+  await expect(kid.getByTestId("close-session")).toHaveCount(0);
+  await page.getByTestId("left-line-back").click();
+  await expect(line(page)).toHaveCount(0);
+  await kid.hover();
+  await expect(kid.getByTestId("close-session")).toBeVisible();
+});
+
+test("the line of a session stopped under a stopped starter stays when the starter is resumed", async ({ page }) => {
+  await starter(page, ["Child one", "Child two"]);
+  for (const id of ["session-1", "session-2"]) {
+    await event(page, id, "prompt");
+    await event(page, id, "stop");
+  }
+  const rows = () => page.locator("[data-row^='session:']").evaluateAll((all) => all.map((row) => Math.round(row.getBoundingClientRect().top)));
+  await stopFromMenu(page, page.getByTestId("session-row").first());
+  await expect(line(page)).toHaveCount(1);
+  await stopFromMenu(page, page.getByTestId("started-session").filter({ hasText: "Child one" }));
+  await expect(line(page)).toHaveCount(2);
+  const kidLine = await page.locator("[data-row^='session:']").filter({ has: line(page) }).last().getAttribute("data-row");
+  const before = await rows();
+  await line(page).first().getByTestId("left-line-back").click();
+  await expect(line(page)).toHaveCount(1);
+  await expect(page.locator(`[data-row="${kidLine}"]`).getByTestId("left-line")).toBeVisible();
+  await expect.poll(rows).toEqual(before);
+  await line(page).getByTestId("left-line-back").click();
+  await expect(line(page)).toHaveCount(0);
+  await expect(page.getByTestId("started-session")).toHaveCount(2);
+});
+
 test("a started session's line takes its row's place at once, off its starter's count", async ({ page }) => {
   await starter(page, ["Child one", "Child two"]);
   await event(page, "session-2", "stop");
@@ -225,6 +270,9 @@ test("words sent or typed while the stop is on its way come back on Resume", asy
   await expect(page.getByTestId("session-stopping")).toHaveText("Stopping");
   await row.hover();
   await expect(page.getByTestId("close-session")).toHaveCount(0);
+  await row.click({ button: "right" });
+  await expect(page.getByTestId("session-menu-stop")).toBeDisabled();
+  await page.keyboard.press("Escape");
   await composer(page).fill("Sent while stopping");
   await expect(page.getByTestId("send")).toBeDisabled();
   await composer(page).press("Enter");
@@ -270,6 +318,35 @@ test("words left in a session on another machine come back when its row resumes 
   await expect(page.locator("[data-testid='conversation'].active")).toHaveCount(0);
   // Its machine lists it without a run again.
   await page.evaluate(() => ((window as unknown as { __heldRows: { run: string | null }[] }).__heldRows[0].run = null));
-  await row.click();
+  // The cursor stays on its row, so Enter resumes it.
+  await page.keyboard.press("Enter");
   await expect(composer(page)).toHaveValue("half a thought");
+});
+
+test("the keyboard stays in the agent pane when the session written to goes", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: { ...NO_WORKFLOW, integrated: ["claude-code"] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await composer(page).fill("Hello");
+  await composer(page).press("Enter");
+  await page.evaluate(() => {
+    const win = window as unknown as { __integrated: { stop: (id: string) => unknown }; __letStop: () => void };
+    const stop = win.__integrated.stop.bind(win.__integrated);
+    const held = new Promise<void>((done) => (win.__letStop = done));
+    win.__integrated.stop = async (id: string) => {
+      await held;
+      return stop(id);
+    };
+  });
+  await stopFromMenu(page, page.getByTestId("session-row"));
+  await expect(page.getByTestId("session-stopping")).toBeVisible();
+  await composer(page).click();
+  await page.keyboard.type("half a");
+  await page.evaluate(() => (window as unknown as { __letStop: () => void }).__letStop());
+  await expect(page.getByTestId("agent-status")).toBeVisible();
+  await expect(page.locator("[data-agent-rest]")).toBeFocused();
+  // What is still being typed presses nothing.
+  await page.keyboard.type(" thought");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
