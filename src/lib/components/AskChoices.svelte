@@ -37,7 +37,7 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { onDestroy } from "svelte";
   import { on } from "svelte/events";
   import AskKey from "$lib/components/AskKey.svelte";
   import { ANSWER_KEY } from "$lib/thread";
@@ -53,8 +53,8 @@
    * digit no answer has says so, and which one refuses.
    *
    * Those behind More stay out of sight until it is opened. The digit of
-   * one of them opens More and marks that answer, moving the keyboard to it
-   * unless the card itself has it, and a second press takes it. The row
+   * one of them opens More and marks that answer, with the keyboard on the
+   * card, and a second press takes it. The row
    * takes no answer for a moment after the first, so a key pressed again
    * too soon, held down or followed by Enter answers nothing the user has
    * not had time to see. A held key never answers. While the ask takes no
@@ -202,7 +202,7 @@
     if (choice === undefined) {
       marked = null;
       note = { text: missing(digit), instead: true };
-    } else if (choice.more && marked !== choice.id) void bring(choice);
+    } else if (choice.more && marked !== choice.id) bring(choice);
     else pick(choice);
   }
 
@@ -213,20 +213,14 @@
     return `There is no ${digit} here.${no === undefined ? "" : ` ${no.label} is ${no.key}.`}`;
   }
 
-  /** Shows an answer behind More marked, for a second press to take, with
-      the keyboard on it unless the card itself has it. */
-  async function bring(choice: AskChoice) {
+  /** Shows an answer behind More marked, for a second press of its digit to
+      take. The keyboard goes to the card, where Enter answers nothing. */
+  function bring(choice: AskChoice) {
     open = true;
     marked = pointed = at = choice.id;
     note = { text: `Press ${choice.key} again to take it.`, instead: false };
     settle();
-    await tick();
-    if (document.activeElement !== card) focusOn(choice.id);
-  }
-
-  function focusOn(id: string) {
-    const buttons = [...(row?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
-    buttons.find((each) => each.dataset.choice === id)?.focus({ preventScroll: true, focusVisible: true });
+    card?.focus({ preventScroll: true });
   }
 
   // The keys are the whole card's, which the answers stand in.
@@ -393,8 +387,7 @@
     outline-offset: 2px;
   }
 
-  /* The answer a digit marked, whether the keyboard is on it or on the
-     card. */
+  /* The answer a digit marked. */
   .choice.marked {
     outline: 2px solid var(--accent);
     outline-offset: -2px;

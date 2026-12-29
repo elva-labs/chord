@@ -231,6 +231,39 @@ describe("RequestCard", () => {
     expect(answers.answer.mock.calls.map((call) => call[1])).toEqual(["allow"]);
   });
 
+  for (const opened of ["3 on the card", "3 on an answer", "Enter on Don't allow", "a click on Don't allow"])
+    it(`allows nothing for Space or Enter after Esc from the words opened by ${opened}`, async () => {
+      const answers = given();
+      const choices = offers("allow", "deny");
+      choices[1].message = true;
+      card(permission(choices), answers);
+      const dock = screen.getByTestId("permission-dock");
+      if (opened === "3 on the card") await userEvent.click(screen.getByTestId("permission-object"));
+      else if (opened === "3 on an answer") screen.getByTestId("choice-allow").focus();
+      else screen.getByTestId("choice-deny").focus();
+      if (opened.startsWith("3")) await userEvent.keyboard("3");
+      else if (opened.startsWith("Enter")) await userEvent.keyboard("{Enter}");
+      else await userEvent.click(screen.getByTestId("choice-deny"));
+      await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("deny-words")));
+      await userEvent.keyboard("{Escape}");
+      expect(screen.queryByTestId("deny-words")).toBeNull();
+      expect(document.activeElement).toBe(dock);
+      await userEvent.keyboard(" {Enter}");
+      expect(document.activeElement).toBe(dock);
+      expect(answers.answer).not.toHaveBeenCalled();
+      await userEvent.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(screen.getByTestId("choice-allow"));
+    });
+
+  it("leaves the keyboard on the card after a click on an answer it does not take yet", async () => {
+    const answers = given();
+    const { conversation, request } = asked(permission(offers("allow", "deny")));
+    render(RequestCard, { request, conversation, agent: "Claude", who: null, root: "/work", armed: false, id: "s1", answers });
+    await userEvent.click(screen.getByTestId("choice-allow"));
+    expect(document.activeElement).toBe(screen.getByTestId("permission-dock"));
+    expect(answers.answer).not.toHaveBeenCalled();
+  });
+
   it("marks an answer behind More from a clicked card, for the same digit alone to take", async () => {
     vi.useFakeTimers();
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });

@@ -503,7 +503,7 @@ describe("the dock of a session that started others", () => {
     );
   });
 
-  it("moves to an answer behind More on its digit, and takes it on a second press", async () => {
+  it("marks an answer behind More on its digit, with the keyboard on the card, and takes it on a second press", async () => {
     const { cache } = await setup();
     fake.startTurn(handleOf(cache.key)!);
     command(handleOf(cache.key)!, "cargo test", {
@@ -519,8 +519,10 @@ describe("the dock of a session that started others", () => {
     allow.focus();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     await fireEvent.keyDown(allow, { key: "4" });
-    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("choice-allowAlways")));
     flushSync();
+    const dock = screen.getByTestId("permission-dock");
+    expect(document.activeElement).toBe(dock);
+    expect(screen.getByTestId("choice-allowAlways")).toHaveClass("marked");
     expect(answers()).toEqual([]);
     expect(shown()).toEqual([
       "1Allow once",
@@ -534,27 +536,28 @@ describe("the dock of a session that started others", () => {
     expect(screen.getByTestId("choice-means").textContent?.trim()).toBe(
       "Allows this call in Fix the cache and remembers Bash(cargo test:*) in one's uncommitted local settings, for every session in one. Press 4 again to take it.",
     );
-    // Pressed again too soon, or followed by Enter, it answers nothing.
+    // Pressed again too soon it answers nothing.
     expect(always).toHaveAttribute("aria-disabled", "true");
-    await fireEvent.keyDown(always, { key: "4" });
+    await fireEvent.keyDown(dock, { key: "4" });
     await fireEvent.click(always);
     expect(answers()).toEqual([]);
     vi.advanceTimersByTime(500);
     flushSync();
     // Held down it answers nothing.
-    await fireEvent.keyDown(always, { key: "4", repeat: true });
+    await fireEvent.keyDown(dock, { key: "4", repeat: true });
     expect(answers()).toEqual([]);
     // The digit of the other one behind More marks that one.
-    await fireEvent.keyDown(always, { key: "5" });
+    await fireEvent.keyDown(dock, { key: "5" });
     expect(answers()).toEqual([]);
     vi.advanceTimersByTime(500);
     flushSync();
-    expect(document.activeElement).toBe(screen.getByTestId("choice-cancel"));
-    await fireEvent.keyDown(screen.getByTestId("choice-cancel"), { key: "4" });
+    expect(document.activeElement).toBe(dock);
+    expect(screen.getByTestId("choice-cancel")).toHaveClass("marked");
+    await fireEvent.keyDown(dock, { key: "4" });
     expect(answers()).toEqual([]);
     vi.advanceTimersByTime(500);
     flushSync();
-    await fireEvent.keyDown(always, { key: "4" });
+    await fireEvent.keyDown(dock, { key: "4" });
     expect(answers()).toMatchObject([{ choice: "allowAlways" }]);
   });
 

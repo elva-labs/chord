@@ -256,14 +256,15 @@
     ...(touch ? [{ id: "back", label: "Back", testid: "deny-back", quiet: true, run: undeny }] : []),
   ]);
 
-  /** Back from a deny's words to the choices. */
+  /** Back from a deny's words to the choices, with the keyboard on the
+      card, so no key allows the call that was being refused. */
   function undeny() {
     denying = null;
     if (touch) {
       words = "";
       answers.keepDenyWords?.(request.request, null);
     }
-    void tick().then(() => element?.querySelector<HTMLButtonElement>("[data-choice]")?.focus());
+    element?.focus({ preventScroll: true });
   }
 
   /** What the answers on screen keep, one line each, for a screen with

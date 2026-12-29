@@ -6,7 +6,7 @@
   import AskChoices, { SETTLE, type AskChoice, type AskNote } from "$lib/components/AskChoices.svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { aboveFoot } from "$lib/aboveFoot.svelte";
-  import { escapeGivesBack } from "$lib/escapeGivesBack";
+  import { escapeGivesBack, keepsKeyboard } from "$lib/floatingKeyboard.svelte";
   import { conductor } from "$lib/conductor.svelte";
   import { askDockedIn } from "$lib/docked.svelte";
   import { DEFAULTS, type CustomTheme } from "$lib/customThemes";
@@ -34,6 +34,9 @@
    */
 
   let ask = $derived(conductor.asking !== null ? null : settingsAsk.asking);
+
+  let over = $state<HTMLDivElement | null>(null);
+  const giveBack = keepsKeyboard(() => ask, () => over);
   /** A session's own ask floats in the place the undo shows in. */
   let floating = $derived(conductor.asking !== null && askDockedIn() === null);
   let undo = $derived(settingsAsk.undo);
@@ -63,9 +66,15 @@
     if (settling !== null) clearTimeout(settling);
   });
 
+  /** Gives the answer, and the keyboard back to where it goes from an ask. */
+  function answered(answer: () => void) {
+    answer();
+    giveBack();
+  }
+
   const choices: AskChoice[] = [
-    { id: "allow", label: "Allow", testid: "settings-allow", key: ANSWER_KEY.allow, primary: true, run: allowChange },
-    { id: "decline", label: "Don't allow", testid: "settings-decline", key: ANSWER_KEY.deny, run: declineChange },
+    { id: "allow", label: "Allow", testid: "settings-allow", key: ANSWER_KEY.allow, primary: true, run: () => answered(allowChange) },
+    { id: "decline", label: "Don't allow", testid: "settings-decline", key: ANSWER_KEY.deny, run: () => answered(declineChange) },
   ];
 
   /** The commands a harness starts a session with, by the settings'
@@ -124,7 +133,7 @@
 
 {#if ask !== null}
   {#key ask}
-    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
+    <div class="over" bind:this={over} data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
       <AskCard
         class="floating"
         role="alertdialog"

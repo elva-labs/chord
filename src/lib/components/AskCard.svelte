@@ -10,9 +10,9 @@
    * the app makes, such as turning something on, has none; a sheet is an
    * ask the whole window waits on, centred over it.
    *
-   * A click on an ask an agent makes, anywhere but on a control, gives the
+   * A click on an ask an agent makes, on one of its answers too, gives the
    * keyboard to the card itself, so its digits count and Space and Enter
-   * answer nothing.
+   * answer nothing. Its other controls take the keyboard as anywhere.
    */
   interface Props extends Omit<HTMLAttributes<HTMLDivElement>, "children"> {
     /** The thing, the body and what the answers mean scroll as one, between
@@ -66,10 +66,19 @@
     class: extra = "",
     ...rest
   }: Props = $props();
+
+  /** Keeps a press of the pointer from leaving the keyboard on the answer
+      pressed, where Space or Enter would press it again. */
+  function onPress(e: MouseEvent) {
+    if (variant !== "ask" || !(e.target instanceof Element)) return;
+    if (e.target.closest("[data-choice]:not([data-choice='more']), [data-option]") === null) return;
+    e.preventDefault();
+    element?.focus({ preventScroll: true });
+  }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-<div class="ask-card {variant} {extra}" tabindex={variant === "ask" ? -1 : undefined} bind:this={element} {...rest}>
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_static_element_interactions -->
+<div class="ask-card {variant} {extra}" tabindex={variant === "ask" ? -1 : undefined} bind:this={element} onmousedown={onPress} {...rest}>
   <div class="what">
     {#if mark}<span class="mark">{@render mark()}</span>{:else if variant === "ask"}<span class="ring"></span>{/if}
     <p id={whatId}>{@render what()}</p>

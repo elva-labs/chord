@@ -38,8 +38,10 @@
    * digit, and the first is the one that remembers nothing. A permission's answers that
    * stand from now on, or stop the turn, wait behind More. The dock never
    * takes the keyboard by itself, so nothing typed for something else
-   * answers it; Up from an empty composer reaches it, and a click on the
-   * card gives the keyboard to the card itself.
+   * answers it; Up from an empty composer reaches its first answer. The
+   * keyboard is on an answer only where the arrows or Tab took it: a click,
+   * an answer given and a request that goes by itself all leave it on the
+   * card.
    */
   interface Props {
     sessionKey: string;
@@ -198,16 +200,13 @@
 
   // An entry going by itself, a question that settled itself or a request
   // the agent withdrew, moves the keyboard as an answer does when the dock
-  // had it: to the choices of the ask that takes its place, else back to
+  // had it: to the card of the ask that takes its place, else back to
   // the composer.
   let held = false;
-  /** The card itself had the keyboard, and not an answer on it. */
-  let heldByCard = false;
   $effect.pre(() => {
     entry?.id;
     untrack(() => {
       held = dock !== null && dock.contains(document.activeElement);
-      heldByCard = held && document.activeElement === dock;
     });
   });
   $effect(() => {
@@ -231,14 +230,9 @@
   }
 
   /** Keeps the keyboard at the dock once an ask is answered or gone: on the
-      card where the card had it, so Space and Enter answer nothing on the
-      next one either, else on the first control. */
+      card, so Space and Enter answer nothing the user did not go to. */
   export function stay() {
-    if (dock !== null && document.activeElement === dock) return;
-    const card = heldByCard;
-    heldByCard = false;
-    if (card) dock?.focus({ preventScroll: true });
-    else focus();
+    dock?.focus({ preventScroll: true });
   }
 </script>
 

@@ -176,6 +176,8 @@ test("changes nothing when the user declines, and tells the agent", async ({
   await expect(ask.getByTestId("choice-means")).toHaveText("There is no 2 here. Don't allow is 3.");
   await page.keyboard.press("3");
   await expect(ask).toHaveCount(0);
+  // The keyboard goes back to the session.
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-pane='agent']") != null)).toBe(true);
   await expect.poll(() => answerTo(page, "c-2")).not.toBeNull();
   expect((await answerTo(page, "c-2"))!.error).toBe(
     "The user declined the change. Nothing changed.",
