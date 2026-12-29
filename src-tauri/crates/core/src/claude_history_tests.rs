@@ -70,6 +70,7 @@ fn line(said: &Said) -> String {
             parent,
             text,
             done,
+            ..
         } => {
             assert!(done);
             format!("text {block}{}: {text}", under(parent))

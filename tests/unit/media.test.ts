@@ -1,3 +1,4 @@
+import offerExamples from "../phone-command-offers.json";
 import { withLoginCore } from "../fakeLogins";
 import { quickChats } from "$lib/quickChats.svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -1968,6 +1969,12 @@ describe("a command the agent offered", () => {
   const said = (...texts: string[]) => run(++turns, texts);
   const user = { kind: "user", key: "", message: "m" } as Entry;
   const command = { kind: "command", key: "", command: "ls" } as Entry;
+
+  it("agrees with the host on offered commands", () => {
+    for (const [markdown, expected] of offerExamples) {
+      expect(offers(markdown as string)).toEqual(expected);
+    }
+  });
 
   it("is each command a code span or a line of a code block offers, as the run marks find them", () => {
     expect(offers("Run `! git push origin :refs/tags/v1` and then\n\n```\n! npm login\nnot one\n```")).toEqual([

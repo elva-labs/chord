@@ -40,6 +40,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 if-addrs = "0.16"
 toml_edit = "0.25"
 regex = "1"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 # Compare file names that differ only in their Unicode form or in characters
 # a file system may ignore.
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
