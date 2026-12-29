@@ -561,18 +561,32 @@
     send(questions);
   }
 
+  /** A digit picks the option it counts to. */
+  function onOptionDigit(e: KeyboardEvent, items: HTMLButtonElement[]): boolean {
+    if (!/^[1-9]$/.test(e.key) || e.metaKey || e.ctrlKey || e.altKey) return false;
+    const item = items[Number(e.key) - 1];
+    if (item !== undefined) {
+      e.preventDefault();
+      // A held digit picks once.
+      if (!e.repeat) item.click();
+    }
+    return true;
+  }
+
+  /** While the card itself has the keyboard a digit picks an option where
+      one question is asked; of several it would not say which it answers.
+      A key pressed further in may have sent the answer and taken the
+      request away, so the request is read only for the card's own keys. */
+  function onQuestionCardKey(e: KeyboardEvent) {
+    if (e.target !== element || e.isComposing) return;
+    if (request.asked.type !== "questionAsked" || request.asked.questions.length !== 1) return;
+    onOptionDigit(e, [...(element?.querySelectorAll<HTMLButtonElement>("[data-option]") ?? [])]);
+  }
+
   function onOptionsKey(e: KeyboardEvent) {
     const group = (e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>("[data-option]");
     const items = [...group];
-    if (/^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      const item = items[Number(e.key) - 1];
-      if (item !== undefined) {
-        e.preventDefault();
-        // A held digit picks once.
-        if (!e.repeat) item.click();
-      }
-      return;
-    }
+    if (onOptionDigit(e, items)) return;
     if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
     const at = items.indexOf(document.activeElement as HTMLButtonElement);
     const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
@@ -815,6 +829,7 @@
     bind:element
     role="group"
     aria-label="{askerLabel(asked.parent)} is waiting for you"
+    onkeydown={onQuestionCardKey}
     data-testid="question-dock"
     data-asker={who === null ? "own" : "started"}
     data-restarted={asked.beforeRestart === true ? "" : undefined}

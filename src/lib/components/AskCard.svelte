@@ -9,6 +9,10 @@
    * the answers. An ask an agent makes carries the accent ring; an offer
    * the app makes, such as turning something on, has none; a sheet is an
    * ask the whole window waits on, centred over it.
+   *
+   * A click on an ask an agent makes, anywhere but on a control, gives the
+   * keyboard to the card itself, so its digits count and Space and Enter
+   * answer nothing.
    */
   interface Props extends Omit<HTMLAttributes<HTMLDivElement>, "children"> {
     /** The thing, the body and what the answers mean scroll as one, between
@@ -64,7 +68,8 @@
   }: Props = $props();
 </script>
 
-<div class="ask-card {variant} {extra}" bind:this={element} {...rest}>
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<div class="ask-card {variant} {extra}" tabindex={variant === "ask" ? -1 : undefined} bind:this={element} {...rest}>
   <div class="what">
     {#if mark}<span class="mark">{@render mark()}</span>{:else if variant === "ask"}<span class="ring"></span>{/if}
     <p id={whatId}>{@render what()}</p>
@@ -104,6 +109,19 @@
     line-height: 1.5;
     color: var(--ink-2);
     text-align: left;
+  }
+
+  /* The ring says the digits count. A tap needs none, having no keys to
+     follow it. */
+  .ask-card.ask:focus {
+    outline: none;
+  }
+
+  @media (hover: hover) {
+    .ask-card.ask:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
   }
 
   .ask-card.offer {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import { fireEvent, render, screen } from "@testing-library/svelte";
+import userEvent from "@testing-library/user-event";
 import { Conversation } from "$lib/conversation.svelte";
 import type { IntegratedEventBody } from "$lib/core";
 import type { QuestionDraft, RequestAnswers } from "$lib/requestAsk";
@@ -163,19 +164,120 @@ describe("RequestCard", () => {
     }
   });
 
-  it("counts the digits anywhere on the card but in a field, and a click on it gives it the keyboard", async () => {
+  it("counts the digits anywhere on the card but in a field, and a click gives the keyboard to the card itself", async () => {
     const answers = given();
     const choices = offers("allow", "deny");
     choices[1].message = true;
     card(permission(choices, { input: { command: "ls", timeout: 5 } }), answers);
-    await fireEvent.click(screen.getByTestId("permission-object"));
-    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("choice-allow")));
+    await userEvent.click(screen.getByTestId("permission-object"));
+    expect(document.activeElement).toBe(screen.getByTestId("permission-dock"));
+    await press("2");
+    flushSync();
+    expect(screen.getByTestId("choice-means")).toHaveTextContent("There is no 2 here. Don't allow is 3.");
+    expect(document.activeElement).toBe(screen.getByTestId("permission-dock"));
     screen.getByTestId("permission-whole").focus();
     await press("3");
     const words = await screen.findByTestId("deny-words");
     await vi.waitFor(() => expect(document.activeElement).toBe(words));
     expect(await press("1")).toBe(true);
     expect(answers.answer).not.toHaveBeenCalled();
+  });
+
+  const every = offers("allow", "allowSession", "deny", "allowAlways", "cancel");
+
+  for (const [passed, open] of [["choice-allowSession", false], ["choice-allowAlways", true]] as const)
+    for (const key of [" ", "{Enter}", "no dont do that"])
+      it(`answers nothing for "${key}" after a click that passed over ${passed}`, async () => {
+        vi.useFakeTimers();
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        try {
+          const answers = given();
+          card(permission(every), answers);
+          if (open) await user.click(screen.getByTestId("choice-more"));
+          await vi.advanceTimersByTimeAsync(1_000);
+          await user.hover(screen.getByTestId(passed));
+          await user.click(screen.getByTestId("permission-object"));
+          expect(document.activeElement).toBe(screen.getByTestId("permission-dock"));
+          await user.keyboard(key);
+          expect(document.activeElement).toBe(screen.getByTestId("permission-dock"));
+          expect(answers.answer).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+  it("goes from a clicked card to the answers by Tab and the arrows, never to where the pointer passed", async () => {
+    const answers = given();
+    card(permission(every), answers);
+    const dock = screen.getByTestId("permission-dock");
+    for (const [key, at] of [
+      // The fold that shows the whole request comes first.
+      ["{Tab}{Tab}", "choice-allow"],
+      ["{ArrowDown}", "choice-allow"],
+      ["{ArrowRight}", "choice-allow"],
+      ["{Home}", "choice-allow"],
+      ["{ArrowUp}", "choice-more"],
+      ["{ArrowLeft}", "choice-more"],
+      ["{End}", "choice-more"],
+    ]) {
+      screen.getByTestId("choice-allow").focus();
+      await userEvent.hover(screen.getByTestId("choice-allowSession"));
+      await userEvent.click(screen.getByTestId("permission-object"));
+      expect(document.activeElement).toBe(dock);
+      await userEvent.keyboard(key);
+      expect(document.activeElement, key).toBe(screen.getByTestId(at));
+    }
+    await userEvent.keyboard("{Home}{Enter}");
+    expect(answers.answer.mock.calls.map((call) => call[1])).toEqual(["allow"]);
+  });
+
+  it("marks an answer behind More from a clicked card, for the same digit alone to take", async () => {
+    vi.useFakeTimers();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    try {
+      const answers = given();
+      card(permission(every), answers);
+      await user.click(screen.getByTestId("permission-object"));
+      await user.keyboard("4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(screen.getByTestId("choice-allowAlways")).toHaveClass("marked");
+      expect(screen.getByTestId("choice-means")).toHaveTextContent("Press 4 again to take it.");
+      await user.keyboard(" {Enter}");
+      expect(answers.answer).not.toHaveBeenCalled();
+      await user.keyboard("4");
+      expect(answers.answer.mock.calls.map((call) => call[1])).toEqual(["allowAlways"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives the keyboard to a question's card by a click, where a lone question's options are counted", async () => {
+    const question = { question: "Which one?", header: null, multiple: false, optional: false, other: false, secret: false,
+      options: [{ label: "One", description: null }, { label: "Two", description: null }] };
+    const ask = (questions: object[]) => ({ type: "questionAsked", request: "q-1", call: null, parent: null, questions }) as IntegratedEventBody;
+    const answers = given();
+    card(ask([question]), answers);
+    await userEvent.click(screen.getByText("Which one?"));
+    expect(document.activeElement).toBe(screen.getByTestId("question-dock"));
+    await userEvent.keyboard(" {Enter}3");
+    expect(answers.reply).not.toHaveBeenCalled();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getAllByTestId("question-option")[0]);
+    await userEvent.click(screen.getByText("Which one?"));
+    await userEvent.keyboard("2");
+    expect(answers.reply.mock.calls).toEqual([["q-1", [["Two"]]]]);
+  });
+
+  it("picks nothing by a digit on the card of several questions", async () => {
+    const question = (text: string) => ({ question: text, header: null, multiple: false, optional: false, other: false, secret: false,
+      options: [{ label: "One", description: null }, { label: "Two", description: null }] });
+    const answers = given();
+    card({ type: "questionAsked", request: "q-1", call: null, parent: null, questions: [question("First?"), question("Second?")] } as IntegratedEventBody, answers);
+    await userEvent.click(screen.getByText("Second?"));
+    expect(document.activeElement).toBe(screen.getByTestId("question-dock"));
+    await userEvent.keyboard("2{Enter}");
+    expect(answers.keepDraft).not.toHaveBeenCalled();
+    expect(answers.reply).not.toHaveBeenCalled();
   });
 
   it("keeps a question's picks through what it is given, and sends them", async () => {

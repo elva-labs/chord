@@ -427,13 +427,14 @@
     return true;
   }
 
-  /** Once an answer is on its way the keyboard goes back to the composer. */
+  /** Once an answer is on its way the keyboard goes to what still waits at
+      the dock, or back to the composer. */
   function answered() {
     queueMicrotask(() => {
       const field = document.querySelector<HTMLTextAreaElement>(
         `[data-session="${session.key}"] [data-testid="composer-input"]`,
       );
-      if (docked.length > 0) dock?.focus();
+      if (docked.length > 0) dock?.stay();
       else field?.focus();
     });
   }

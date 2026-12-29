@@ -38,7 +38,8 @@
    * digit, and the first is the one that remembers nothing. A permission's answers that
    * stand from now on, or stop the turn, wait behind More. The dock never
    * takes the keyboard by itself, so nothing typed for something else
-   * answers it; Up from an empty composer reaches it.
+   * answers it; Up from an empty composer reaches it, and a click on the
+   * card gives the keyboard to the card itself.
    */
   interface Props {
     sessionKey: string;
@@ -200,10 +201,13 @@
   // had it: to the choices of the ask that takes its place, else back to
   // the composer.
   let held = false;
+  /** The card itself had the keyboard, and not an answer on it. */
+  let heldByCard = false;
   $effect.pre(() => {
     entry?.id;
     untrack(() => {
       held = dock !== null && dock.contains(document.activeElement);
+      heldByCard = held && document.activeElement === dock;
     });
   });
   $effect(() => {
@@ -224,6 +228,17 @@
   /** Puts the keyboard on the dock's first control. */
   export function focus() {
     dock?.querySelector<HTMLElement>("[data-choice], [data-option], input, textarea")?.focus();
+  }
+
+  /** Keeps the keyboard at the dock once an ask is answered or gone: on the
+      card where the card had it, so Space and Enter answer nothing on the
+      next one either, else on the first control. */
+  export function stay() {
+    if (dock !== null && document.activeElement === dock) return;
+    const card = heldByCard;
+    heldByCard = false;
+    if (card) dock?.focus({ preventScroll: true });
+    else focus();
   }
 </script>
 

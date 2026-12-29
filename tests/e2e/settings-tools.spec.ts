@@ -164,7 +164,9 @@ test("changes nothing when the user declines, and tells the agent", async ({
   await expect(ask.locator("[data-choice]")).toHaveText(["1Allow", "3Don't allow"]);
   await expect(page.getByTestId("settings-allow")).not.toHaveAttribute("aria-disabled", "true");
   await ask.locator(".what").click();
-  await expect(page.getByTestId("settings-allow")).toBeFocused();
+  await expect(ask).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Space");
   await page.keyboard.press("2");
   await expect(ask.getByTestId("choice-means")).toHaveText("There is no 2 here. Don't allow is 3.");
   await page.keyboard.press("3");

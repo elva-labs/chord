@@ -46,16 +46,20 @@
    * The answers of an ask, in a row: one stop for the keyboard, the arrows
    * and Home and End moving between them, and a digit picking the one it
    * is shown on. The first is the yes. The digits count anywhere on the
-   * card but in a field, and a click on the card gives it the keyboard. A
+   * card but in a field. A click on the card gives the keyboard to the card
+   * itself, where the digits count and Space and Enter answer nothing; the
+   * arrows and Tab go from there to an answer. The pointer only changes
+   * what the line under the answers says, never where the keyboard goes. A
    * digit no answer has says so, and which one refuses.
    *
    * Those behind More stay out of sight until it is opened. The digit of
-   * one of them opens More and moves the keyboard to that answer, and a
-   * second press takes it. The row takes no answer for a moment after the
-   * first, so a key pressed again too soon, held down or followed by Enter
-   * answers nothing the user has not had time to see. A held key never
-   * answers. While the ask takes no answer the buttons say so without
-   * being disabled, so the keyboard stays on them.
+   * one of them opens More and marks that answer, moving the keyboard to it
+   * unless the card itself has it, and a second press takes it. The row
+   * takes no answer for a moment after the first, so a key pressed again
+   * too soon, held down or followed by Enter answers nothing the user has
+   * not had time to see. A held key never answers. While the ask takes no
+   * answer the buttons say so without being disabled, so the keyboard stays
+   * on them.
    */
   interface Props {
     choices: AskChoice[];
@@ -80,7 +84,11 @@
   /** An answer was brought forward a moment ago, and the row takes none yet. */
   let settling = $state(false);
   /** The answer behind More its digit was pressed for once. */
-  let marked: string | null = null;
+  let marked = $state<string | null>(null);
+  /** The answer the keyboard was last on, or a digit marked. */
+  let at = $state<string | null>(null);
+  /** The card the answers stand in, or their row where there is none. */
+  let card = $derived(row?.closest<HTMLElement>(".ask-card") ?? row);
   let timer: ReturnType<typeof setTimeout> | null = null;
   onDestroy(() => {
     if (timer !== null) clearTimeout(timer);
@@ -92,10 +100,10 @@
   let behind = $derived(choices.filter((each) => each.more));
   /** The one the Tab key lands on. */
   let stop = $derived(
-    pointed === "more" && behind.length > 0
+    at === "more" && behind.length > 0
       ? "more"
-      : [...shown, ...(open ? behind : [])].some((each) => each.id === pointed)
-        ? pointed
+      : [...shown, ...(open ? behind : [])].some((each) => each.id === at)
+        ? at
         : (shown[0]?.id ?? null),
   );
 
@@ -110,6 +118,12 @@
   function point(id: string) {
     pointed = id;
     if (id !== marked) unmark();
+  }
+
+  /** The keyboard on a choice. */
+  function focused(id: string) {
+    at = id;
+    point(id);
   }
 
   function unmark() {
@@ -130,6 +144,7 @@
     open = !open;
     if (!open) {
       if (behind.some((each) => each.id === pointed)) pointed = "more";
+      if (behind.some((each) => each.id === at)) at = "more";
       return;
     }
     settle();
@@ -146,10 +161,10 @@
 
   function onKey(e: KeyboardEvent) {
     const buttons = [...(row?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
-    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const from = buttons.indexOf(document.activeElement as HTMLButtonElement);
     let next: number | null = null;
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (at + 1) % buttons.length;
-    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (at - 1 + buttons.length) % buttons.length;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (from + 1) % buttons.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (from - 1 + buttons.length) % buttons.length;
     else if (e.key === "Home") next = 0;
     else if (e.key === "End") next = buttons.length - 1;
     // A held Enter presses the button again and again.
@@ -159,6 +174,20 @@
     const button = buttons[next];
     if (button === undefined) return;
     button.focus();
+  }
+
+  /** An arrow, Home or End while the card itself has the keyboard: on to
+      the first thing the card takes, or back to the last answer. */
+  function onCardKey(e: KeyboardEvent) {
+    if (e.target !== card || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.isComposing || e.defaultPrevented) return;
+    let next: HTMLElement | null | undefined;
+    if (["ArrowRight", "ArrowDown", "Home"].includes(e.key))
+      next = card?.querySelector<HTMLElement>("[data-choice], [data-option], input, textarea");
+    else if (["ArrowLeft", "ArrowUp", "End"].includes(e.key))
+      next = [...(row?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])].at(-1);
+    else return;
+    e.preventDefault();
+    next?.focus();
   }
 
   /** A digit anywhere on the card. */
@@ -184,44 +213,31 @@
     return `There is no ${digit} here.${no === undefined ? "" : ` ${no.label} is ${no.key}.`}`;
   }
 
-  /** Shows an answer behind More with the keyboard on it, for a second
-      press to take. */
+  /** Shows an answer behind More marked, for a second press to take, with
+      the keyboard on it unless the card itself has it. */
   async function bring(choice: AskChoice) {
     open = true;
-    marked = pointed = choice.id;
+    marked = pointed = at = choice.id;
     note = { text: `Press ${choice.key} again to take it.`, instead: false };
     settle();
     await tick();
-    focusOn(choice.id);
+    if (document.activeElement !== card) focusOn(choice.id);
   }
 
-  function focusOn(id: string | null) {
+  function focusOn(id: string) {
     const buttons = [...(row?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
     buttons.find((each) => each.dataset.choice === id)?.focus({ preventScroll: true, focusVisible: true });
   }
 
-  /** A click on the card that gave the keyboard to nothing gives it to the
-      answers, unless it selected text. */
-  async function onClick(card: HTMLElement) {
-    // The click may have answered the ask, which takes the card away.
-    await tick();
-    if (!card.isConnected || !choices.some((each) => each.key != null)) return;
-    const owner = document.activeElement;
-    if (owner !== null && !(owner.contains(card) && owner !== card)) return;
-    if (getSelection()?.isCollapsed === false) return;
-    focusOn(stop);
-  }
-
-  // The digits and the click are the whole card's, which the answers stand
-  // in.
+  // The keys are the whole card's, which the answers stand in.
   $effect(() => {
-    const card = row?.closest<HTMLElement>(".ask-card") ?? row;
     if (card === null) return;
+    const all = card;
     const off = [
+      on(card, "keydown", onCardKey),
       on(card, "keydown", onDigit),
-      on(card, "click", () => void onClick(card)),
       on(card, "focusout", (e) => {
-        if (!(e.relatedTarget instanceof Node && card.contains(e.relatedTarget))) unmark();
+        if (!(e.relatedTarget instanceof Node && all.contains(e.relatedTarget))) unmark();
       }),
     ];
     return () => off.forEach((each) => each());
@@ -241,7 +257,7 @@
       data-choice="more"
       data-testid="choice-more"
       onclick={toggle}
-      onfocus={() => point("more")}
+      onfocus={() => focused("more")}
       onpointerenter={() => hover("more")}>{open ? "Less" : "More"}</button
     >
   {/if}
@@ -256,6 +272,7 @@
       quiet: choice.quiet,
       danger: choice.danger,
       keyed: choice.key != null,
+      marked: choice.id === marked,
     }]}
     tabindex={choice.id === stop ? 0 : -1}
     disabled={choice.disabled}
@@ -266,7 +283,7 @@
     data-choice={choice.id}
     data-testid={choice.testid}
     onclick={() => pick(choice)}
-    onfocus={() => point(choice.id)}
+    onfocus={() => focused(choice.id)}
     onpointerenter={() => hover(choice.id)}
     >{#if choice.key != null}<AskKey n={choice.key} />{/if}<span class="label"
       >{choice.label}</span
@@ -374,6 +391,13 @@
 
   .choice.primary:focus-visible {
     outline-offset: 2px;
+  }
+
+  /* The answer a digit marked, whether the keyboard is on it or on the
+     card. */
+  .choice.marked {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   /* An ask that takes no answer yet, settling in or with an answer on its

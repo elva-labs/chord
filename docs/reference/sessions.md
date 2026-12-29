@@ -1444,19 +1444,25 @@ More. Each answer has one number in every request: 1 Allow once, 2 Allow for
 this session, 3 Don't allow, 4 Always allow and 5 Don't allow, and stop. One
 a request does not offer leaves a gap, and its number answers nothing: the
 line under the choices says that it is not there and which number refuses.
-A number behind More opens More and moves the keyboard to that answer, the
-line says to press it again, and the second press takes it. For half a
+A number behind More opens More and marks that answer, the line says to
+press it again, and the second press takes it. The keyboard moves to the marked answer too, unless the card itself has it. For half a
 second after the first the choices take no answer, so a key pressed again
 too soon or followed by Enter answers nothing; a held key never answers.
 Less, last in the row, hides them again. The numbers count while the
-keyboard is anywhere on the card but in a field, and a click on the card
-gives it the keyboard. A question to start a session, for one more round of
+keyboard is anywhere on the card but in a field. A click on the card gives
+the keyboard to the card itself, drawn with a ring around it: the numbers
+count from there, and Space and Enter answer nothing until the arrows or Tab
+have moved to an answer. What the pointer passed over never decides what a
+key answers. A question to start a session, for one more round of
 review, to change a setting, to trust a folder or to open a page has the
 same numbers: 1 is its yes, 3 its no and 4 a yes that stands. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. The options' names
+where it takes them. A click on its card gives the card the keyboard in the
+same way, and where the card asks one question its options are picked by
+number from there; with several, a number counts only among the options that
+have the keyboard. A secret answer is typed hidden. The options' names
 and their descriptions stand in a column each, the same two for every
 question on the card, and in a narrow pane a description goes under its
 name. A question that may
@@ -1511,7 +1517,8 @@ that asked for it, or where no step is known in a note that says what it
 was for, as a question that settles itself does. When the dock goes by
 itself while it has the keyboard, the keyboard goes back to the composer;
 where another ask takes the place of the one answered or gone, the
-keyboard goes to its choices. A screen reader is told of each new ask
+keyboard goes to its choices, or to its card where the card itself had the
+keyboard. A screen reader is told of each new ask
 once, politely, by who asks and what for, whether it is docked or put
 over the window.
 

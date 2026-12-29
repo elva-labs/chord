@@ -782,8 +782,8 @@ test.describe("what the agent waits on the user for", () => {
     await expect(dock.locator("[data-choice]")).toHaveText(["1Allow once", "3Don't allow", "More"]);
     await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
     await page.getByTestId("permission-object").click();
-    await expect(page.getByTestId("choice-allow")).toBeFocused();
-    await expect(page.getByTestId("choice-allow")).toHaveCSS("outline-style", "solid");
+    await expect(dock).toBeFocused();
+    await expect(dock).toHaveCSS("outline-style", "solid");
     const means = page.getByTestId("choice-means");
     const before = (await dock.boundingBox())!;
     await page.keyboard.press("2");
@@ -795,6 +795,40 @@ test.describe("what the agent waits on the user for", () => {
     await page.getByTestId("deny-words").press("Enter");
     await expect(dock).toHaveCount(0);
     expect((await calls(page)).find((call) => call.method === "answer")).toMatchObject({ choice: "deny" });
+  });
+
+  test("answers nothing for what is typed after a click on the card, whatever the pointer passed over", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(page, ASK);
+    await agent(page, `const d = f.startTool("${H}", "Bash", { command: "ls" }, { kind: "command" }); f.ask("${H}", "Bash", { command: "ls" }, { call: d });`);
+    const dock = page.getByTestId("permission-dock");
+    const object = page.getByTestId("permission-object");
+    const first = await object.innerText();
+    const answers = async () => (await calls(page)).filter((call) => call.method === "answer").length;
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
+    await page.getByTestId("composer-input").fill("please wait");
+    await page.getByTestId("choice-allowSession").hover();
+    await object.click();
+    await expect(dock).toBeFocused();
+    await page.keyboard.type("no dont do that");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await expect(dock).toBeFocused();
+    expect(await answers()).toBe(0);
+    await expect(page.getByTestId("composer-input")).toHaveValue("please wait");
+    // The next request gets the keyboard on its card too, and on no answer.
+    await page.keyboard.press("1");
+    await expect(object).not.toHaveText(first);
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
+    await expect(dock).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    expect(await answers()).toBe(1);
+    await page.keyboard.press("Tab");
+    await expect(dock.locator(":focus")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("composer-input")).toBeFocused();
+    await expect(dock).toHaveCount(1);
   });
 
   test("takes the user's words with a denial", async ({ page }) => {

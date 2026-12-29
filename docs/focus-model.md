@@ -525,7 +525,10 @@ allow once, <kbd>2</kbd> for this session, <kbd>3</kbd> don't allow,
 <kbd>4</kbd> always and <kbd>5</kbd> don't allow, and stop. One that is not
 offered answers nothing and says which digit refuses, and <kbd>4</kbd> and
 <kbd>5</kbd>, where they stand behind More, take a second press. A click on
-the card gives it the keyboard too. The dock never takes the keyboard by itself, so nothing
+the card, a question's too, gives the keyboard to the card itself. The digits
+count from there, while <kbd>Enter</kbd> and <kbd>Space</kbd> answer nothing
+until the arrows or <kbd>Tab</kbd> have moved to an answer, and what the
+pointer passed over never decides which one that is. The dock never takes the keyboard by itself, so nothing
 typed for something else answers it, and its digits answer only while it has
 the keyboard: the composer says Up reaches it, and a lone digit sent from the
 composer while it waits goes as a message only on a second Enter. With a
@@ -536,7 +539,8 @@ question will close. A question's options move the same
 way; where one pick answers the question, picking it answers. A denial that
 asks for words takes them in a field where <kbd>Enter</kbd> denies and
 <kbd>Esc</kbd> goes back to the choices. Once an answer is on its way the
-keyboard goes to the next request, or back to the composer, and so it does
+keyboard goes to the next request, on its card where the card itself had it
+and on its first choice otherwise, or back to the composer, and so it does
 when the request with the keyboard goes by itself: a question that settles
 itself, or a permission the agent withdraws. A request of a session this one
 started is answered with the same keys, its Open a stop of its own before
