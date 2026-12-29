@@ -121,6 +121,7 @@ impl LastRead {
                 list.machines.push(MachineView {
                     phone_start: false,
                     phone_make_projects: false,
+                    phone_open_folders: false,
                     project_jobs: None,
                     phone_presentations: false,
                     device: device.clone(),

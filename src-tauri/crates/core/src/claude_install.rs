@@ -398,15 +398,27 @@ fn accept_trust(state: &mut Map<String, Value>, key: &str) -> Result<bool, Strin
     Ok(true)
 }
 
+fn claude_key(path: &Path) -> String {
+    let name = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        name.replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    {
+        name.into_owned()
+    }
+}
+
 /// The keys Claude Code may file a folder's trust under: the path as given
-/// and as resolved, with forward slashes, as it writes them.
+/// and as resolved, using forward slashes for directory separators.
 fn claude_keys(folder: &Path) -> Vec<String> {
     let mut keys = Vec::new();
     for path in [
         folder.to_path_buf(),
         dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()),
     ] {
-        let key = path.to_string_lossy().replace('\\', "/");
+        let key = claude_key(&path);
         if !keys.contains(&key) {
             keys.push(key);
         }
@@ -428,7 +440,7 @@ fn trust_target(home: &Path, state: &Map<String, Value>, folder: &Path) -> PathB
     let trusted = |path| {
         projects.is_some_and(|projects| claude_keys(path).iter().any(|key| accepted(projects, key)))
     };
-    let given = folder.to_string_lossy().replace('\\', "/");
+    let given = claude_key(folder);
     if projects.is_some_and(|projects| accepted(projects, &given)) {
         return folder.to_owned();
     }
@@ -453,8 +465,16 @@ pub(crate) fn confirm_trust(
     update_settings(state, |read| {
         let target = trust_target(home, read, folder);
         crate::integrated::check_trust_target(&target, expected)?;
-        accept_trust(read, &target.to_string_lossy().replace('\\', "/"))
+        accept_trust(read, &claude_key(&target))
     })
+}
+
+pub(crate) fn record_exact(
+    state: &Path,
+    folder: &Path,
+    check: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    crate::hook::update_checked(state, check, |read| accept_trust(read, &claude_key(folder)))
 }
 
 /// Whether Claude Code holds a folder as trusted, by the record its own
@@ -481,7 +501,7 @@ pub fn claude_trusts_apart_from(state: &Path, folder: &Path, apart: Option<&Path
     claude_keys(folder).iter().any(|key| {
         let mut at = Some(Path::new(key));
         while let Some(path) = at {
-            let key = path.to_string_lossy().replace('\\', "/");
+            let key = claude_key(path);
             if !key.is_empty() && says_yes(&key) {
                 return true;
             }

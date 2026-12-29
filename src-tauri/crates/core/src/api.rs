@@ -5582,6 +5582,14 @@ impl Core {
             *held = projects;
             crate::events::emit(&self.sink, crate::sessions_held::PROJECTS_HELD, &*held);
         }
+        let adopted = self
+            .sessions_held
+            .window_tells()
+            .then(|| held.iter().map(|p| p.path.clone()).collect::<Vec<_>>());
+        drop(held);
+        if let Some(paths) = adopted {
+            self.phone_adopted(&paths);
+        }
     }
 
     pub(crate) fn projects_held(&self) -> Vec<crate::sessions_held::HeldProject> {
