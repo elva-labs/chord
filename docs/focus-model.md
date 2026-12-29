@@ -383,7 +383,8 @@ a terminal keeps <kbd>Ctrl</kbd><kbd>W</kbd> and
   it, and so does a shell in the panel, and the editor keeps its own. An
   in-Chord session's composer takes it to stop a running turn. A pane that
   owns focus may use it: the file viewer closes on it and leaves the keyboard
-  in the tree, and a list pane hands the keyboard back to the agent, or in
+  in the tree, or gives it back to the name in an answer the file was opened
+  from, and a list pane hands the keyboard back to the agent, or in
   editor mode to the editor. This is the one key whose meaning
   depends on context, so the resolution takes the focus state and lives in one
   testable place. The one exception is a popover the user opened from a
@@ -503,7 +504,7 @@ reached.
 | <kbd>:</kbd> closing a name typed in full | Makes it the emoji; one undo brings the typed name back |
 | <kbd>Ctrl</kbd><kbd>Cmd</kbd><kbd>Space</kbd> or <kbd>Fn</kbd><kbd>E</kbd> on macOS | The system's emoji palette, which puts what is chosen at the caret; the composer leaves both to the system |
 | <kbd>Tab</kbd> | Moves between the thread, the dock's folds and choices, and the composer's controls, in reading order |
-| <kbd>↑</kbd> <kbd>↓</kbd> in the thread | Moves through its folds, steps, links and Copy buttons, and the Send now and Take back of the messages that wait; <kbd>Home</kbd> and <kbd>End</kbd> go to the first and the last of the whole conversation, the last being under what waits, the thread following its foot again after <kbd>End</kbd>, and <kbd>Esc</kbd> goes back to the composer, once find is closed |
+| <kbd>↑</kbd> <kbd>↓</kbd> in the thread | Moves through its folds, steps, links, the files its answers name, each once in an answer, and Copy buttons, and the Send now and Take back of the messages that wait; <kbd>Home</kbd> and <kbd>End</kbd> go to the first and the last of the whole conversation, the last being under what waits, the thread following its foot again after <kbd>End</kbd>, and <kbd>Esc</kbd> goes back to the composer, once find is closed |
 | <kbd>Cmd</kbd><kbd>F</kbd> | Opens find over the thread with the keyboard in its field; with find open, selects the words in it |
 | <kbd>Enter</kbd> / <kbd>Shift</kbd><kbd>Enter</kbd> in find | The next match, or the one before, coming round at the ends |
 | <kbd>Cmd</kbd><kbd>G</kbd> / <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>G</kbd> | The same, from anywhere in the session's pane while find is open, unless an action holds the shortcut |
