@@ -169,7 +169,7 @@ test("Back, Escape and Cancel leave the sheet, to the mark it came from", async 
 });
 
 test("a long command is read to its end before it can run", async ({ page }) => {
-  await page.setViewportSize({ width: 412, height: 720 });
+  await page.setViewportSize({ width: 412, height: 560 });
   await open(page, offering({ answer: `This sends it out:\n\n\`\`\`\n! ${VERY}\n\`\`\``, commands: { offers: [offer(VERY)] } }));
   await look(page, VERY);
   await expect(accept(page)).toHaveText("Scroll to the end");
