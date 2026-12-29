@@ -139,14 +139,33 @@ impl Drop for Report {
     }
 }
 
+pub(super) fn open(socket: TcpSocket) -> Option<TcpListener> {
+    socket.listen(PARALLEL as u32).ok()
+}
+
+pub(super) trait Port {
+    fn address(&self) -> Option<SocketAddr>;
+    async fn next(&mut self) -> Option<(TcpStream, SocketAddr)>;
+}
+
+impl Port for TcpListener {
+    fn address(&self) -> Option<SocketAddr> {
+        self.local_addr().ok()
+    }
+
+    async fn next(&mut self) -> Option<(TcpStream, SocketAddr)> {
+        self.accept().await.ok()
+    }
+}
+
 pub(super) async fn listen(
     attempt: &Attempt,
-    socket: TcpSocket,
+    listener: impl Port,
     phone: Ipv4Addr,
     offer: oneshot::Sender<Record>,
     mut report: Report,
 ) -> Option<Stream> {
-    let SocketAddr::V4(address) = socket.local_addr().ok()? else {
+    let SocketAddr::V4(address) = listener.address()? else {
         return None;
     };
     if address.port() < 1024 {
@@ -159,7 +178,6 @@ pub(super) async fn listen(
     getrandom::fill(secret.as_mut_slice()).ok()?;
     let expected = proof(&link_id, &secret);
     attempt.current()?;
-    let listener = socket.listen(PARALLEL as u32).ok()?;
     offer
         .send(Record::Offer {
             ask_id: attempt.ask_id,
@@ -193,13 +211,13 @@ fn endpoints(peer: SocketAddr, local: SocketAddr, phone: Ipv4Addr, offered: Sock
 
 async fn accept(
     attempt: &Attempt,
-    listener: TcpListener,
+    listener: impl Port,
     phone: Ipv4Addr,
     acceptor: TlsAcceptor,
     expected: Proof,
     counts: &mut Counts,
 ) -> Option<Stream> {
-    let offered = listener.local_addr().ok()?;
+    let offered = listener.address()?;
     let mut listener = Some(listener);
     let mut peers: JoinSet<Option<(Stream, Proof, Instant)>> = JoinSet::new();
     loop {
@@ -212,7 +230,7 @@ async fn accept(
                     return Some(stream);
                 }
             }
-            result = async { listener.as_ref()?.accept().await.ok() },
+            result = async { listener.as_mut()?.next().await },
                 if listener.is_some() && peers.len() < PARALLEL => {
                 let (stream, peer) = result?;
                 let until = attempt.until.min(Instant::now() + PROVE);

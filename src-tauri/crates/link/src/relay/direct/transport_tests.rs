@@ -1,4 +1,4 @@
-use super::super::{messages, Endpoint, Link, Listening, Message, LIFETIME};
+use super::super::{messages, Endpoint, Link, Listening, Message, Ready, LIFETIME};
 use super::*;
 use crate::account_crypto::relay::SessionEnds;
 use crate::account_crypto::wire::{
@@ -28,30 +28,20 @@ fn local() -> TcpSocket {
 }
 
 fn host(endpoint: &mut Endpoint, phone: Ipv4Addr) -> Listening {
-    let (send_offer, offer) = oneshot::channel();
-    let (send, counts) = oneshot::channel();
-    let ready = endpoint
-        .start(
+    endpoint.select = |_, ip| Some(Box::new(move || Some((local(), ip))));
+    endpoint
+        .listen(
             ENDS,
-            [1; 16],
-            Instant::now() + LIFETIME,
-            move |attempt| async move {
-                let report = Report {
-                    counts: Counts::default(),
-                    send: Some(send),
-                };
-                listen(&attempt, local(), phone, send_offer, report).await
+            &[],
+            Record::Ask {
+                ask_id: [1; 16],
+                address: phone,
             },
         )
-        .unwrap();
-    Listening {
-        offer,
-        counts,
-        ready,
-    }
+        .unwrap()
 }
 
-fn connect(endpoint: &mut Endpoint, offer: Record) -> oneshot::Receiver<Link> {
+fn connect(endpoint: &mut Endpoint, offer: Record) -> Ready {
     endpoint
         .start(
             ENDS,
@@ -138,7 +128,10 @@ async fn only_the_pinned_key_and_right_proof_reach_the_largest_frame() {
     if let Record::Offer { public_key, .. } = &mut wrong {
         *public_key = tls::listener().unwrap().1;
     }
-    assert!(connect(&mut Endpoint::default(), wrong).await.is_err());
+    assert!(connect(&mut Endpoint::default(), wrong)
+        .take()
+        .await
+        .is_none());
     for id in [false, true] {
         let mut wrong = copy_offer(&offer);
         if let Record::Offer {
@@ -151,12 +144,15 @@ async fn only_the_pinned_key_and_right_proof_reach_the_largest_frame() {
                 secret[31] ^= 1
             }
         }
-        assert!(connect(&mut Endpoint::default(), wrong).await.is_err());
+        assert!(connect(&mut Endpoint::default(), wrong)
+            .take()
+            .await
+            .is_none());
     }
 
     let mut phone = Endpoint::default();
-    let mut client = connect(&mut phone, offer).await.unwrap();
-    let mut server = listening.ready.await.unwrap();
+    let mut client = connect(&mut phone, offer).take().await.unwrap();
+    let mut server = listening.ready.take().await.unwrap();
     let counts = listening.counts.await.unwrap();
     assert!(counts.ready && counts.spent && counts.accepted == 4);
     let frame = FrameHeader {
@@ -197,10 +193,13 @@ async fn two_authenticated_dials_can_spend_the_proof_only_once() {
         messages::phone_ready(&mut b, bytes(&offer)),
     );
     assert_ne!(first.is_some(), second.is_some());
-    let _link = listening.ready.await.unwrap();
+    let _link = listening.ready.take().await.unwrap();
     let counts = listening.counts.await.unwrap();
     assert!(counts.ready && counts.accepted == 2);
-    assert!(connect(&mut Endpoint::default(), offer).await.is_err());
+    assert!(connect(&mut Endpoint::default(), offer)
+        .take()
+        .await
+        .is_none());
 }
 
 #[tokio::test]
@@ -220,10 +219,13 @@ async fn a_network_change_or_lost_reply_after_spending_cannot_reopen_the_offer()
             let _ = stream.flush().await;
         }
         drop(stream);
-        assert!(listening.ready.await.is_err());
+        assert!(listening.ready.take().await.is_none());
         let counts = listening.counts.await.unwrap();
         assert!(counts.spent && !counts.ready);
-        assert!(connect(&mut Endpoint::default(), offer).await.is_err());
+        assert!(connect(&mut Endpoint::default(), offer)
+            .take()
+            .await
+            .is_none());
     }
 }
 
@@ -243,93 +245,14 @@ async fn wrong_source_is_rejected_before_tls_and_sixteen_exhaust_the_port() {
         let mut stream = local().connect(address.into()).await.unwrap();
         assert!(!matches!(stream.read(&mut [0]).await, Ok(1)));
     }
-    assert!(listening.ready.await.is_err());
+    assert!(listening.ready.take().await.is_none());
     let counts = listening.counts.await.unwrap();
     assert_eq!((counts.accepted, counts.wrong_endpoint), (16, 16));
     assert!(local().connect(address.into()).await.is_err());
 }
 
-#[tokio::test]
-async fn four_silent_tls_peers_leave_room_when_one_disconnects() {
-    let mut mac = Endpoint::default();
-    let listening = host(&mut mac, LOCAL);
-    let offer = listening.offer.await.unwrap();
-    let mut peers = Vec::new();
-    for _ in 0..4 {
-        peers.push(peer(&offer).await);
-    }
-    let mut phone = Endpoint::default();
-    let connecting = connect(&mut phone, offer);
-    drop(peers.pop());
-    let _phone = connecting.await.unwrap();
-    let _mac = listening.ready.await.unwrap();
-    let counts = listening.counts.await.unwrap();
-    assert_eq!(counts.accepted, 5);
-    assert_eq!(counts.peak_pending, 4);
-}
-
-#[tokio::test]
-async fn one_budget_counts_tls_bytes_and_stops_an_unfinished_record() {
-    let listener = local().listen(1).unwrap();
-    let client = local()
-        .connect(listener.local_addr().unwrap())
-        .await
-        .unwrap();
-    let (server, _) = listener.accept().await.unwrap();
-    let mut raw = socket_io(server, BEFORE_PROOF);
-    let mut client = client;
-    client.write_all(&[0; 8193]).await.unwrap();
-    let mut bytes = vec![];
-    raw.read_to_end(&mut bytes).await.unwrap();
-    assert_eq!(bytes.len(), 8192);
-    raw.reader_mut().set_limit(u64::MAX);
-    assert_eq!(raw.read_u8().await.unwrap(), 0);
-}
-
-#[tokio::test]
-async fn slow_and_silent_peers_have_one_deadline_from_accept() {
-    for start in [false, true] {
-        let listener = local().listen(1).unwrap();
-        let mut client = local()
-            .connect(listener.local_addr().unwrap())
-            .await
-            .unwrap();
-        let (server, _) = listener.accept().await.unwrap();
-        if start {
-            client.write_all(&[22, 3, 1, 0, 80]).await.unwrap();
-        }
-        let (acceptor, _) = tls::listener().unwrap();
-        tokio::time::pause();
-        let until = Instant::now() + PROVE;
-        let result = candidate(acceptor, server, until).await;
-        assert!(result.is_none() && Instant::now() >= until);
-        tokio::time::resume();
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn expiry_closes_the_listener_without_a_dial() {
-    let (_cancel, stop) = watch::channel(false);
-    let until = Instant::now() + LIFETIME;
-    let attempt = Attempt {
-        ask_id: [0; 16],
-        until,
-        cancel: stop,
-    };
-    let (send_offer, offer) = oneshot::channel();
-    let report = Report {
-        counts: Counts::default(),
-        send: None,
-    };
-    let task = tokio::spawn(async move {
-        timeout_at(until, listen(&attempt, local(), LOCAL, send_offer, report)).await
-    });
-    let address = destination(&offer.await.unwrap());
-    tokio::time::advance(LIFETIME).await;
-    assert!(task.await.unwrap().is_err());
-    tokio::time::resume();
-    assert!(local().connect(address.into()).await.is_err());
-}
+#[path = "limits_tests.rs"]
+mod limits;
 
 #[tokio::test(start_paused = true)]
 async fn the_right_proof_must_be_current_unspent_and_on_time() {
@@ -422,7 +345,7 @@ async fn only_a_current_ask_can_reach_the_network_binder_once() {
         })
         .unwrap();
     assert_eq!(called.await.unwrap(), 7);
-    assert!(ready.await.is_err());
+    assert!(ready.take().await.is_none());
     assert!(endpoint
         .dial(ENDS, &interfaces, 7, offer(ask_id), |_, _| unreachable!())
         .is_none());

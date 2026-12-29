@@ -1,14 +1,17 @@
 //! Direct connections negotiated inside a sealed relay session.
 //!
-//! One endpoint per device. Its owner cancels it before changing network,
-//! authority or session. A closed channel means to stay on the relay.
+//! The Mac keeps one endpoint for all phones, including between attempts.
+//! The owner cancels it on a change of network, authority or session.
+//! A closed channel means to stay on the relay.
 
 use std::future::Future;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use tokio::net::TcpSocket;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
 use crate::account_crypto::relay::SessionEnds;
@@ -52,15 +55,66 @@ impl Attempt {
 pub struct Listening {
     pub offer: oneshot::Receiver<Record>,
     pub counts: oneshot::Receiver<Counts>,
-    pub ready: oneshot::Receiver<Link>,
+    pub ready: Ready,
 }
 
-#[derive(Default)]
+/// Only a live generation can deliver a link, even when the worker
+/// finished the handshake before the owner cancelled it.
+pub struct Ready {
+    result: oneshot::Receiver<Link>,
+    stop: watch::Receiver<bool>,
+}
+
+impl Ready {
+    pub async fn take(self) -> Option<Link> {
+        let link = self.result.await.ok()?;
+        (!*self.stop.borrow()).then_some(link)
+    }
+}
+
+/// A queued message belongs to the generation that received it.
+pub struct Reader {
+    incoming: mpsc::Receiver<Message>,
+    stop: watch::Receiver<bool>,
+}
+
+impl Reader {
+    pub async fn recv(&mut self) -> Option<Message> {
+        let message = self.incoming.recv().await?;
+        (!*self.stop.borrow()).then_some(message)
+    }
+}
+
+type Select = fn(&[Interface<'_>], Ipv4Addr) -> Option<Bind>;
+type Bind = Box<dyn FnOnce() -> Option<(TcpSocket, Ipv4Addr)> + Send>;
+
+fn select(interfaces: &[Interface<'_>], phone: Ipv4Addr) -> Option<Bind> {
+    let binding = mac_address(interfaces, phone, route)?;
+    Some(Box::new(move || {
+        Some((transport::bound(binding, transport::bind_interface)?, phone))
+    }))
+}
+
 pub struct Endpoint {
+    select: Select,
+    sockets: Arc<Semaphore>,
     ask: Option<Ask>,
     next_ask: Option<Instant>,
     worker: Option<thread::JoinHandle<()>>,
     cancel: Option<watch::Sender<bool>>,
+}
+
+impl Default for Endpoint {
+    fn default() -> Self {
+        Self {
+            select,
+            sockets: Arc::new(Semaphore::new(1)),
+            ask: None,
+            next_ask: None,
+            worker: None,
+            cancel: None,
+        }
+    }
 }
 
 impl Drop for Endpoint {
@@ -71,7 +125,7 @@ impl Drop for Endpoint {
 
 impl Endpoint {
     /// Retire the current generation. Its sockets are owned by the worker
-    /// and a replacement cannot start until it has exited.
+    /// and a replacement waits for it to release them before binding.
     pub fn cancel(&mut self) {
         self.ask = None;
         if let Some(cancel) = self.cancel.take() {
@@ -80,9 +134,11 @@ impl Endpoint {
     }
 
     fn idle(&self) -> bool {
-        self.worker
-            .as_ref()
-            .is_none_or(thread::JoinHandle::is_finished)
+        self.cancel.is_none()
+            || self
+                .worker
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished)
     }
 
     pub fn ask(
@@ -111,7 +167,8 @@ impl Endpoint {
     }
 
     /// The platform binds the unconnected socket to the retained network
-    /// for the given interface. It must return None on any uncertainty.
+    /// for the given interface. `bind_network` must return at once because
+    /// it runs on the worker that drives deadlines. Return None on doubt.
     pub fn dial(
         &mut self,
         ends: SessionEnds,
@@ -119,7 +176,7 @@ impl Endpoint {
         default: u32,
         offer: Record,
         bind_network: impl FnOnce(&TcpSocket, u32) -> Option<()> + Send + 'static,
-    ) -> Option<oneshot::Receiver<Link>> {
+    ) -> Option<Ready> {
         let Record::Offer {
             ask_id,
             address,
@@ -163,16 +220,24 @@ impl Endpoint {
             return None;
         }
         self.next_ask = Some(now + ASK_INTERVAL);
-        let binding = mac_address(interfaces, address, route)?;
+        let bind = (self.select)(interfaces, address)?;
         let (send_offer, offer) = oneshot::channel();
         let (send, counts) = oneshot::channel();
         let ready = self.start(ends, ask_id, now + LIFETIME, move |attempt| async move {
-            let socket = transport::bound(binding, transport::bind_interface)?;
+            let (socket, address) = bind()?;
             let report = Report {
                 counts: Counts::default(),
                 send: Some(send),
             };
-            transport::listen(&attempt, socket, address, send_offer, report).await
+            attempt.current()?;
+            transport::listen(
+                &attempt,
+                transport::open(socket)?,
+                address,
+                send_offer,
+                report,
+            )
+            .await
         })?;
         Some(Listening {
             offer,
@@ -187,8 +252,8 @@ impl Endpoint {
         ask_id: [u8; 16],
         until: Instant,
         connect: impl FnOnce(Attempt) -> F + Send + 'static,
-    ) -> Option<oneshot::Receiver<Link>> {
-        if !self.idle() || Instant::now() >= until {
+    ) -> Option<Ready> {
+        if Instant::now() >= until {
             return None;
         }
         self.cancel();
@@ -199,6 +264,11 @@ impl Endpoint {
             cancel: stop.clone(),
         };
         let (ready, receive) = oneshot::channel();
+        let sockets = Arc::clone(&self.sockets);
+        let ready_handle = Ready {
+            result: receive,
+            stop: stop.clone(),
+        };
         let worker = thread::Builder::new()
             .name("direct".into())
             .spawn(move || {
@@ -208,12 +278,27 @@ impl Endpoint {
                 else {
                     return;
                 };
-                runtime.block_on(run(ends, stop, until, connect(attempt), ready));
+                // Keep the permit until the runtime has dropped even the
+                // losing TLS tasks. A cancelled waiter cannot let another
+                // worker overtake the one still closing its sockets.
+                let mut stop = stop;
+                let permit = runtime.block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = stop.changed() => None,
+                        result = timeout_at(until, sockets.acquire()) => result.ok()?.ok(),
+                    }
+                });
+                let Some(_permit) = permit else { return };
+                let worker_runtime = runtime;
+                if attempt.current().is_some() {
+                    worker_runtime.block_on(run(ends, stop, until, connect(attempt), ready));
+                }
             })
             .ok()?;
         self.worker = Some(worker);
         self.cancel = Some(cancel);
-        Some(receive)
+        Some(ready_handle)
     }
 }
 
@@ -239,7 +324,11 @@ async fn run(
         result = timeout_at(until, connect) => result,
     };
     let Ok(Some(stream)) = result else { return };
-    let (incoming, reader) = mpsc::channel(1);
+    let (incoming, messages) = mpsc::channel(1);
+    let reader = Reader {
+        incoming: messages,
+        stop: stop.clone(),
+    };
     let (writer, outgoing) = mpsc::channel(1);
     {
         let cancelled = stop.borrow();
@@ -268,9 +357,11 @@ type Write = (Message, oneshot::Sender<()>);
 
 /// The two halves run independently. A completed write means that the
 /// whole message was flushed. Only a session receipt confirms delivery.
+/// Dropping a pending write acknowledgement ends the link. The owner
+/// must use its ping deadline to notice a peer stalled mid-message.
 pub struct Link {
     pub ends: SessionEnds,
-    pub reader: mpsc::Receiver<Message>,
+    pub reader: Reader,
     pub writer: mpsc::Sender<Write>,
 }
 
