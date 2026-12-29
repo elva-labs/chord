@@ -926,6 +926,47 @@ fn a_session_reads_frames_out_of_order_twice_and_forged_as_one_stream() {
 }
 
 #[test]
+fn duplicates_and_held_output_after_detach_do_not_prove_life() {
+    let Pair {
+        mut host,
+        mut client,
+        t0,
+    } = pair();
+    let hello = client.send(&line("hello"), t0).unwrap();
+    deliver(&mut host, &hello, t0).unwrap();
+    let frames: Vec<_> = (0..3)
+        .flat_map(|n| host.send(&line(&n.to_string()), t0).unwrap())
+        .collect();
+    drop(host);
+    let mut receive = |n: usize| {
+        let (header, body) = FrameHeader::parse(&frames[n]).unwrap();
+        client.receive(&header, body, t0)
+    };
+    assert!(receive(0).delivered());
+    for n in [0, 2, 2, 0] {
+        let late = receive(n);
+        assert!(late.opened);
+        assert!(!late.delivered());
+    }
+    let filled = receive(1);
+    assert!(filled.delivered());
+    assert_eq!(filled.incoming.len(), 2);
+    assert!(!receive(2).delivered());
+}
+
+#[test]
+fn a_gap_can_fill_from_input_waiting_during_an_account_read() {
+    let mut p = pair();
+    let first = p.client.send(&line("first"), p.t0).unwrap();
+    let next = p.client.send(&line("next"), p.t0).unwrap();
+    assert!(deliver(&mut p.host, &next, p.t0).unwrap().is_empty());
+    let after_read = p.t0 + 2 * HOLD_TIME;
+    p.host.poll_through(after_read, p.t0).unwrap();
+    assert_eq!(deliver(&mut p.host, &first, after_read).unwrap().len(), 2);
+    p.host.poll(after_read).unwrap();
+}
+
+#[test]
 fn a_lost_frame_ends_the_session_after_two_seconds() {
     let mut p = pair();
     let frames: Vec<_> = (0..3)

@@ -1067,10 +1067,20 @@ has no record of the session. The desktop probes each session with a
 reports an uninterrupted ticket or access token renewal. The opening
 device also probes its sessions on return to the foreground and after its own renewal.
 
-A large request can delay the ping. Once it leaves the queue the client
-allows ten seconds for fresh ordered data on that session, including part
-of a large answer. Without an answer the session ends and the client
-reconnects. A daemon that kept its sessions can resume them. With a new
+A ping waiting ten seconds in the queue ends the session. While a broker
+check blocks publishing, its own deadline applies. Each confirmed upload
+batch or renewal gives a queued ping another ten seconds to leave.
+
+The wait for an answer starts when the client hands the ping’s own frame
+to the relay writer. The client allows ten seconds for newly delivered
+data on that session. Duplicates and frames waiting for a gap do not count.
+After a foreground check the client needs the reply to that particular ping.
+Returning to the foreground again while the reply is pending keeps the
+same ping and its answer deadline.
+Each frame delivered in order on that session gives the reply another
+ten seconds, since other output can be ahead of it in the queue.
+
+Without an answer the session ends and the client reconnects. A daemon that kept its sessions can resume them. With a new
 daemon the previous runs show as ended and can be resumed.
 
 Relay connections start with no subscriptions. A data frame published

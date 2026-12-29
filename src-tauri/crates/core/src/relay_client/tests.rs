@@ -3326,6 +3326,72 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_probe_answer_waiting_during_an_account_read_precedes_expiry() {
+        let world = desktops();
+        world.host();
+        let (connection, _) = world.open();
+        let pause = world._broker.pause_upload(world.here.id);
+        pause.wait();
+        let journal = world._scratch.path().join("there/remote/relay-events.log");
+        world.opening.check();
+        until("foreground probe", || {
+            std::fs::read_to_string(&journal).is_ok_and(|log| log.contains("probe-queued"))
+        });
+        world.opening.tell(Event::PollClientForTest(2 * PROBE_WAIT));
+        drop(pause);
+        until("the probe settles", || {
+            !connection.is_alive()
+                || std::fs::read_to_string(&journal).is_ok_and(|log| log.contains("probe-answered"))
+        });
+        assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn a_foreground_reply_in_flight_before_sleep_still_settles_on_return() {
+        let world = desktops();
+        world.host();
+        let (connection, _) = world.open();
+        let pause = world._broker.pause_upload(world.here.id);
+        pause.wait();
+        let path = world._scratch.path().join("there/remote/relay-events.log");
+        let journal = || std::fs::read_to_string(&path).unwrap_or_default();
+        world.opening.check();
+        until("first foreground ping", || {
+            journal().contains("probe-queued")
+        });
+        // The runner has not drained any input during the pause.
+        world
+            .opening
+            .tell(Event::PollClientForTest(Duration::from_secs(120)));
+        world.opening.check();
+        until("the broker answers the return check", || {
+            journal().matches("check-answered").count() >= 2
+        });
+        world.opening.pace_for_test(80);
+        drop(pause);
+        until("the pending ping is answered", || {
+            journal().contains("probe-answered")
+        });
+        assert_eq!(journal().matches("probe-queued").count(), 1);
+        assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn a_probe_stuck_in_the_outbox_ends_the_session() {
+        let world = desktops();
+        world.host();
+        let (connection, _) = world.open();
+        world.opening.pace_for_test(0);
+        world.opening.quiet_for_test(Duration::ZERO);
+        let path = world._scratch.path().join("there/remote/relay-events.log");
+        until("the queued ping expires", || {
+            !connection.is_alive()
+                && std::fs::read_to_string(&path)
+                    .is_ok_and(|log| log.contains("probe-queued") && log.contains("probe-expired"))
+        });
+    }
+
+    #[test]
     fn foreground_and_quiet_probes_find_a_cut_without_a_socket_change() {
         use crate::events::Sink;
         for foreground in [true, false] {

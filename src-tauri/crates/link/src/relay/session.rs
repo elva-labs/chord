@@ -67,6 +67,13 @@ pub struct Received {
     pub end: Option<End>,
 }
 
+impl Received {
+    /// A numbered frame reached the ordered stream. Controls have a separate count.
+    pub(crate) fn delivered(&self) -> bool {
+        self.opened && self.fresh
+    }
+}
+
 /// A session with its keys.
 pub struct Session {
     keys: SessionKeys,
@@ -155,9 +162,17 @@ impl Session {
     /// The frames due at `now`, or why the session ends: a gap that did
     /// not fill, or the session's day.
     pub fn poll(&mut self, now: Instant) -> Result<Vec<Vec<u8>>, End> {
+        self.poll_through(now, now)
+    }
+
+    pub(crate) fn poll_through(
+        &mut self,
+        now: Instant,
+        drained: Instant,
+    ) -> Result<Vec<Vec<u8>>, End> {
         self.expire(now)?;
         self.reorder
-            .check(now)
+            .check(drained)
             .map_err(|_| End::Close(CloseReason::Gap))?;
         let records = self.batcher.poll(now);
         let mut frames = self.frames(records)?;

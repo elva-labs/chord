@@ -106,3 +106,147 @@ fn encoding_a_second_answer_across_a_pace_deadline_yields_to_waiting_repairs() {
     while pace.take(finish, None, Some(frame)).is_some() {}
     assert!(pace.due(finish, None, Some(frame)).unwrap() > start + crate::relay::order::HOLD_TIME);
 }
+
+#[test]
+fn a_foreground_probe_needs_its_own_submission_and_reply() {
+    use super::{Incoming, Instant, Probe, PROBE_WAIT};
+    let now = Instant::now();
+    let mut probe = Probe {
+        queued: Some(5),
+        reply: Some(91),
+        due: now + PROBE_WAIT,
+    };
+    let reply = [Incoming::Line(r#"{"id":91,"result":null}"#.into())];
+    let later = now + PROBE_WAIT / 2;
+    for counter in [4, 1 << 63, 4, 6] {
+        probe.submitted(counter, later);
+    }
+    assert_eq!(probe.deadline(false), Some(now + PROBE_WAIT));
+    assert!(!probe.answered(&reply, later));
+    probe.submitted(5, later);
+    probe.submitted(5, now + PROBE_WAIT);
+    probe.restart_queue_wait(now + PROBE_WAIT);
+    for line in [r#"{"id":90,"result":null}"#, r#"{"id":91,"event":"other"}"#] {
+        assert!(!probe.answered(&[Incoming::Line(line.into())], now + PROBE_WAIT));
+    }
+    for step in 3..10 {
+        let delivered = now + step * (PROBE_WAIT / 2);
+        let output = Incoming::Line(r#"{"event":"output","payload":{}}"#.into());
+        assert!(!probe.answered(&[output], delivered));
+        assert_eq!(probe.deadline(true), Some(delivered + PROBE_WAIT));
+    }
+    let last = now + 9 * (PROBE_WAIT / 2);
+    probe.restart_queue_wait(last + PROBE_WAIT);
+    assert_eq!(probe.deadline(false), Some(last + PROBE_WAIT));
+    assert!(probe.answered(&reply, last + PROBE_WAIT / 2));
+}
+
+#[test]
+fn a_stalled_queue_expires_but_a_slow_upload_keeps_its_broker_deadline() {
+    use super::{Instant, Probe, PROBE_WAIT};
+    let now = Instant::now();
+    let mut probe = Probe {
+        queued: Some(5),
+        reply: None,
+        due: now + PROBE_WAIT,
+    };
+    assert_eq!(probe.deadline(false), Some(now + PROBE_WAIT));
+    assert_eq!(probe.deadline(true), None);
+    let drained = now + 2 * PROBE_WAIT;
+    probe.restart_queue_wait(drained);
+    assert_eq!(probe.deadline(false), Some(drained + PROBE_WAIT));
+    probe.submitted(5, drained);
+    assert!(probe.answered(&[], drained));
+}
+
+#[test]
+fn a_takeover_restarts_only_the_queue_timer() {
+    use super::{Instant, Probe, ProbeReason, PROBE_WAIT};
+    let now = Instant::now();
+    let mut probe = Probe {
+        queued: Some(5),
+        reply: None,
+        due: now + PROBE_WAIT,
+    };
+    let renewed = now + 2 * PROBE_WAIT;
+    assert!(!ProbeReason::Renewal.needs_ping(Some(&mut probe), renewed));
+    assert_eq!(probe.due, renewed + PROBE_WAIT);
+    probe.submitted(5, renewed);
+    assert!(!ProbeReason::Renewal.needs_ping(Some(&mut probe), renewed + PROBE_WAIT / 2));
+    assert_eq!(probe.due, renewed + PROBE_WAIT);
+}
+
+#[test]
+fn an_issued_broker_check_pauses_only_a_queued_probe() {
+    use super::{Check, Instant, Probe, PROBE_WAIT};
+    let now = Instant::now();
+    let mut probe = Probe {
+        queued: Some(5),
+        reply: None,
+        due: now + PROBE_WAIT,
+    };
+    let mut check = Check::new(now);
+    assert_eq!(
+        probe.deadline(super::broker_blocks(false, Some(check))),
+        Some(now + PROBE_WAIT)
+    );
+    check.issued = true;
+    assert_eq!(
+        probe.deadline(super::broker_blocks(false, Some(check))),
+        None
+    );
+    probe.submitted(5, now);
+    assert_eq!(
+        probe.deadline(super::broker_blocks(false, Some(check))),
+        Some(now + PROBE_WAIT)
+    );
+}
+
+#[test]
+fn foreground_returns_every_six_seconds_still_expire_a_forgotten_session_at_ten() {
+    use super::{Duration, Instant, Probe, ProbeReason, PROBE_WAIT};
+    let start = Instant::now();
+    let mut pending: Option<Probe> = None;
+    for seconds in (0..=30).step_by(6) {
+        let now = start + Duration::from_secs(seconds);
+        if pending
+            .as_ref()
+            .and_then(|p| p.deadline(false))
+            .is_some_and(|due| due <= now)
+        {
+            break;
+        }
+        if ProbeReason::Foreground.needs_ping(pending.as_mut(), now) {
+            let mut probe = Probe {
+                queued: Some(5),
+                reply: Some(91),
+                due: now + PROBE_WAIT,
+            };
+            probe.submitted(5, now);
+            pending = Some(probe);
+        }
+    }
+    assert_eq!(
+        pending.unwrap().deadline(false),
+        Some(start + Duration::from_secs(10))
+    );
+}
+
+#[test]
+fn a_return_keeps_a_queued_foreground_ping_until_it_can_go() {
+    use super::{Incoming, Instant, Probe, ProbeReason, PROBE_WAIT};
+    let start = Instant::now();
+    let mut probe = Probe {
+        queued: Some(5),
+        reply: Some(91),
+        due: start + PROBE_WAIT,
+    };
+    let returned = start + 3 * PROBE_WAIT;
+    assert_eq!(probe.deadline(true), None);
+    assert!(!ProbeReason::Foreground.needs_ping(Some(&mut probe), returned));
+    assert_eq!(probe.deadline(false), Some(returned + PROBE_WAIT));
+    probe.submitted(5, returned);
+    assert_eq!(probe.deadline(false), Some(returned + PROBE_WAIT));
+    let reply = Incoming::Line(r#"{"id":91,"result":null}"#.into());
+    assert!(probe.answered(&[reply], returned + PROBE_WAIT / 2));
+}

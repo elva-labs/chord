@@ -306,8 +306,8 @@ frame that can be opened counts as life, including a late duplicate. That is
 changed for all sessions: **only a newly delivered numbered frame counts.** A
 frame held for a gap does not count until it is delivered.
 
-- The phone probes with a numbered ping after a minute of quiet, as today, and
-  also after returning to the front and after a failed link.
+- The phone probes with a numbered ping after 15 minutes of quiet, as today,
+  and also after returning to the front and after a failed link.
 - After a return or a failed link, only the answer to that ping settles it.
 - The 10 seconds for the answer start when that very frame is submitted, and
   not by a count of all publications as today. A probe not submitted within 10
