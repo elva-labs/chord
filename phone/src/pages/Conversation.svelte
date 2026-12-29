@@ -140,6 +140,8 @@
   const team = $derived(lead === undefined ? null : approvalsOf(machine, lead));
   const waitsForYou = $derived(run && team ? team.waiting(run) : []);
   const line = $derived(run && lineOf(run, waitsForYou, reachable));
+  /** An allowed round the lead has not been told of. */
+  const untold = $derived(run && team ? team.untold(run) : null);
 
   let talk = $state<Talk | null>(null);
   const media = $derived(page.media);
@@ -260,10 +262,10 @@
   /** Sends the lead what the computer could not tell it, under the id the
       computer gave it. */
   function tellLead() {
-    const untold = team?.untold;
     if (!untold || !talk) return;
+    const { text, message } = untold;
     team?.told();
-    void talk.send(untold.text, [], untold.message);
+    void talk.send(text, [], message);
   }
 
   let omitted = false;
@@ -552,12 +554,18 @@
       the place of a list of steps left from a turn that is over, and makes
       room for the keyboard. */
   const waitRow = $derived(run?.agent === null && asked === null && answered.length === 0 && !plain ? waitWords(waitsForYou) : null);
-  /** The approval the lead asks for one more round of. */
+  /** The approval the lead asks for one more round of. The run may say that
+      it waits later than the question comes. A computer that does not tell
+      its runs does not name the approval, and its question says all. */
   const roundFor = $derived.by(() => {
     const conduct = asked?.asked.type === "permissionAsked" ? asked.asked.conduct : undefined;
-    if (conduct?.kind !== "gate" || !run) return null;
-    const approval = run.waiting.find(({ id }) => id === conduct.gate);
-    return approval ? { conduct, approval } : null;
+    if (conduct?.kind !== "gate" || !(run || where?.phoneApprovals || conduct.who)) return null;
+    const of = ({ id }: { id: number }) => id === conduct.gate;
+    const known = run?.approvals.find(of);
+    return {
+      conduct, approval: run?.waiting.find(of) ?? null, who: conduct.who ?? known?.who ?? "An approver",
+      look: known ? () => { page.run = [`gate:${known.id}`]; } : null,
+    };
   });
   const typing = $derived((screen.insets.keyboard ?? 0) > 0);
 
@@ -753,8 +761,8 @@
       {:else if showCatchUp()}
         <p class="note" data-testid="conversation-catching-up">Catching up…</p>
       {/if}
-      {#if team?.untold}
-        <div class="undo" role="status" data-testid="lead-untold">
+      {#if untold}
+        <div class="undo untold" role="status" data-testid="lead-untold">
           <span>The round is allowed, but the lead was not told.</span>
           {#if token === lead}<button onclick={tellLead} data-testid="tell-lead">Tell the lead</button>
           {:else}<button onclick={() => void openSession(lead!)} data-testid="to-lead">Open the lead</button>{/if}
@@ -789,7 +797,7 @@
       {:else if answered.length === 0 && !plain}
         {#if waitRow && !typing}
           <button class="wait-row" aria-haspopup="dialog" data-testid="approval-waits" onclick={() => (page.run = [waitsForYou.length === 1 ? `gate:${waitsForYou[0].id}` : "run"])}>
-            <i class="hole"></i><span><b>{waitRow.who}</b>{waitRow.rest}</span><Icon name="chev" size={14} />
+            <i class="hole"></i><span><b>{waitRow.who}</b><em>{waitRow.rest}</em></span><Icon name="chev" size={14} />
           </button>
         {/if}
         {@render composer(false)}
@@ -817,8 +825,7 @@
       {const armed = $derived(settled && (reachable || restoring || leaves) && talk.run !== null && team?.busy == null)}
       {#key JSON.stringify([talk.instance, talk.run])}
         {#if roundFor}
-        <ApprovalCard {request} {...roundFor} {armed} answer={(choice) => unanswered.answer(request.request, choice)}
-          look={() => (page.run = [`gate:${roundFor.approval.id}`])} />
+        <ApprovalCard {request} {...roundFor} {armed} answer={(choice) => unanswered.answer(request.request, choice)} />
         {:else}
         <RequestCard touch place={`In chord on ${place}.`}
           {request}
@@ -950,6 +957,8 @@
     color: var(--accent);
     font: inherit;
   }
+  .untold { padding: 0 6px 0 16px; }
+  .untold button { flex: none; }
   .status { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
   .card.unread { box-shadow: var(--card-cast); }
   .status .line { flex: none; }
@@ -1093,8 +1102,9 @@
     text-align: left;
   }
 
-  .wait-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .wait-row b { font-weight: 600; }
+  .wait-row span { flex: 1; min-width: 0; display: flex; white-space: pre; }
+  .wait-row b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+  .wait-row em { flex: none; font-style: normal; }
   .wait-row :global(svg) { color: var(--ink-3); }
   .hole { flex: none; width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.75px var(--accent); }
 

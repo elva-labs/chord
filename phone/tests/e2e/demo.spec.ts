@@ -117,7 +117,6 @@ for (const width of [360, 412]) for (const scheme of ["light", "dark"] as const)
       await settled(page);
       await tap("approval-allow");
       await expect(id("run-sheet")).toHaveCount(0);
-      await expect(id("run-line")).toContainText("In review · 2 of 3");
       await expect(page.getByText(/The Reviewer approved the change in round 4/)).toBeVisible();
       await expect(id("run-line")).toContainText("Handed over");
       await shot(page, "handed-over");

@@ -2,7 +2,7 @@
   /**
    * What stands in the composer's place when the lead asks for a round past
    * those its team allows: which approval it is of, which opens what was
-   * asked for, the first of what the lead tells the approver, and the
+   * asked for where the run has it, the first of what the lead tells the approver, and the
    * answers. They go the way of every answer to a request.
    */
   import Icon from "$lib/components/conversation/Icon.svelte";
@@ -11,28 +11,36 @@
   import type { WaitingApproval } from "../phone";
   import { asked, nextRound } from "../teamRun";
 
-  let { request, conduct, approval, armed, answer, look }: {
+  let { request, conduct, who, approval, armed, answer, look }: {
     request: Request;
     conduct: ConductQuestion;
-    approval: WaitingApproval;
+    who: string;
+    /** How often it asked, once the run says that it waits. */
+    approval: WaitingApproval | null;
     armed: boolean;
     answer: (choice: PermissionChoice) => void;
-    look: () => void;
+    /** Opens the approval; null where the run does not have it. */
+    look: (() => void) | null;
   } = $props();
 
   /** The account the round runs under, where it is not the project's. */
   const account = $derived(/Under the .+ account, not the project's own\./.exec(conduct.fact)?.[0]);
+  const wants = $derived(approval ? asked(approval.asks) : "wants another round");
   const off = $derived(!armed || request.answering);
   const press = (choice: PermissionChoice) => { if (!off) answer(choice); };
 </script>
 
-<div class="ask-card ask" role="group" aria-label="{approval.who} {asked(approval.asks)}" tabindex="-1" data-testid="approval-card">
-  <button class="way" aria-haspopup="dialog" data-testid="approval-open" onclick={look}>
-    <i class="hole"></i><span><b>{approval.who}</b> {asked(approval.asks)}</span><Icon name="chev" size={14} />
-  </button>
+<div class="ask-card ask" role="group" aria-label="{who} {wants}" tabindex="-1" data-testid="approval-card">
+  {#if look}
+    <button class="way" aria-haspopup="dialog" data-testid="approval-open" onclick={look}>
+      <i class="hole"></i><span><b>{who}</b> {wants}</span><Icon name="chev" size={14} />
+    </button>
+  {:else}
+    <p class="way"><i class="hole"></i><span><b>{who}</b> {wants}</span></p>
+  {/if}
   {#if conduct.prompt.trim()}<p class="tells" dir="auto">The lead tells it: {conduct.prompt}</p>{/if}
   {#if account}<p class="under">{account}</p>{/if}
-  <button class="act primary" aria-disabled={off} data-testid="choice-allow" onclick={() => press("allow")}>Allow round {nextRound(approval)}</button>
+  <button class="act primary" aria-disabled={off} data-testid="choice-allow" onclick={() => press("allow")}>{approval ? `Allow round ${nextRound(approval)}` : "Allow another round"}</button>
   <button class="act" aria-disabled={off} data-testid="choice-deny" onclick={() => press("deny")}>Stop here</button>
   {#if request.error}<p class="error" role="alert" data-testid="dock-error">{request.error}</p>{/if}
 </div>
@@ -40,7 +48,7 @@
 <style>
   .ask-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 0 14px 12px; border-radius: 14px; background: var(--surface); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--rule)); color: var(--ink); overflow-y: auto; }
   .ask-card:focus { outline: none; }
-  .way { flex: none; display: flex; align-items: center; gap: 9px; min-height: 48px; margin: 0 -14px -4px; padding: 0 12px 0 14px; border: 0; background: none; color: inherit; font: inherit; font-size: 15px; text-align: left; }
+  .ask-card .way { flex: none; display: flex; align-items: center; gap: 9px; min-height: 48px; margin: 0 -14px -4px; padding: 0 12px 0 14px; border: 0; background: none; color: inherit; font: inherit; font-size: 15px; text-align: left; }
   .way span { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .way b { font-weight: 600; }
   .way :global(svg) { color: var(--ink-3); }

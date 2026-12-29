@@ -1,7 +1,7 @@
-import { approvalsOf } from "../../src/approvals.svelte";
+import { approvalsOf, type Approvals } from "../../src/approvals.svelte";
 import { clearOutboxes, outboxOf } from "../../src/outbox.svelte";
 import { resetSessions, take } from "../../src/sessions.svelte";
-import { detail, REV, run, teamList, TEST, waitingRun, waits } from "../approvals";
+import { approval, detail, REV, run, teamList, TEST, waitingRun, waits } from "../approvals";
 import { STUDIO } from "../lists";
 import { fakePhone } from "./fakePhone";
 
@@ -24,6 +24,12 @@ async function team(of = waitingRun()) {
   return { fake, store, of, move, read, allow, waive, sent };
 }
 
+/** Types a reason for a waiver of the work marked `seen-` and the id. */
+function write(store: Approvals, gate: number, reason: string) {
+  store.begin(gate, `seen-${gate}`);
+  store.type(gate, reason);
+}
+
 it("names what was shown, once, and hides the approval until the list moves", async () => {
   const { fake, store, of, allow, sent } = await team();
   let done = (_: unknown) => {};
@@ -39,14 +45,47 @@ it("names what was shown, once, and hides the approval until the list moves", as
 
 it("says why it was refused in its own words, and keeps the reason", async () => {
   const { fake, store, waive } = await team();
-  store.keep(REV, "Fixed since", "seen-4");
+  write(store, REV, "Fixed since");
   fake.answerCall("phone_approvals_waive", () => { throw { message: "That approval or the work has changed. Read the run again.", refused: true }; });
   expect(await waive("Fixed since")).toBe(false);
   expect(store.problems[REV]).toBe("The work changed after you opened this, so nothing was waived. This is how it stands now.");
   expect(store.draft(REV)).toEqual({ reason: "Fixed since", seen: "seen-4" });
   expect(store.again).toBe(1);
+  expect(store.moved).toBe(REV);
   store.forgive(REV);
   expect(store.problems[REV]).toBeUndefined();
+  expect(store.moved).toBeNull();
+});
+
+it("moves the mark of a waiver only as one is begun", async () => {
+  const { fake, store, of, read, waive } = await team();
+  store.type(REV, "Of nothing");
+  expect(store.draft(REV)).toBeNull();
+  write(store, REV, "Fixed since");
+  fake.answerCall("phone_approvals", () => detail(of, { [REV]: { seen: "newer" } }));
+  await read();
+  store.type(REV, "Fixed since then");
+  fake.answerCall("phone_approvals_waive", () => { throw { message: "That approval or the work has changed. Read the run again.", refused: true }; });
+  await waive("Fixed since then");
+  expect(store.behind).toBe(true);
+  await read();
+  expect(store.behind).toBe(false);
+  expect(store.draft(REV)).toEqual({ reason: "Fixed since then", seen: "seen-4" });
+  store.begin(REV, "newer");
+  expect(store.draft(REV)).toEqual({ reason: "Fixed since then", seen: "newer" });
+});
+
+it("says that the work moved while the reply was lost", async () => {
+  const { fake, store, of, read, waive } = await team();
+  write(store, REV, "Fixed since");
+  fake.answerCall("phone_approvals_waive", () => { throw { message: "The connection closed.", unsure: true }; });
+  await waive("Fixed since");
+  expect(store.moved).toBeNull();
+  fake.answerCall("phone_approvals", () => detail(of, { [REV]: { seen: "newer" } }));
+  await read();
+  expect(store.problems[REV]).toBe("The work has changed, and this still waits for you on studio. This is how it stands now.");
+  expect(store.moved).toBe(REV);
+  expect(store.draft(REV)?.seen).toBe("seen-4");
 });
 
 it("reads again after a lost reply and sends nothing again", async () => {
@@ -69,7 +108,7 @@ it("reads again after a lost reply and sends nothing again", async () => {
 
 it("asks for a new press where the lost answer never got there", async () => {
   const { fake, store, read, waive } = await team();
-  store.keep(REV, "Fixed since", "seen-4");
+  write(store, REV, "Fixed since");
   fake.answerCall("phone_approvals_waive", () => { throw { message: "The connection closed.", unsure: true }; });
   await waive("Fixed since");
   await read();
@@ -79,7 +118,7 @@ it("asks for a new press where the lost answer never got there", async () => {
 
 it("takes an answer done under the lock as done", async () => {
   const { fake, store, of, waive } = await team();
-  store.keep(REV, " Fixed since ", "seen-4");
+  write(store, REV, " Fixed since ");
   fake.answerCall("phone_approvals_waive", () => { throw { completed: true }; });
   expect(await waive(" Fixed since ")).toBe(true);
   expect(store.draft(REV)).toBeNull();
@@ -99,22 +138,41 @@ it("does not lay a read that began before the answer", async () => {
   expect(store.detail).toBe(before);
 });
 
-it("keeps the line for the lead until it is sent", async () => {
-  const { fake, store, allow } = await team();
+it("keeps the line for the lead until it is sent, or of no more use", async () => {
+  const { fake, store, of, allow } = await team();
   fake.answerCall("phone_approvals_allow_round", () => ({ allowed: true, told: false, lead: "lead", message: "m1", text: "I allowed Reviewer another round on the change." }));
   await allow();
-  expect(store.untold).toEqual({ message: "m1", text: "I allowed Reviewer another round on the change." });
+  const told = { message: "m1", text: "I allowed Reviewer another round on the change." };
+  const kept = outboxOf(STUDIO, "lead").approvals;
+  const reads = run({ approvals: of.approvals });
+  for (const still of [of, reads]) {
+    store.tidy(still);
+    expect(store.untold(still)).toEqual(told);
+  }
+  // A run the list leaves out for a moment takes nothing with it.
   store.tidy(undefined);
-  expect(store.untold).not.toBeNull();
+  expect(store.untold(reads)).toEqual(told);
+  const over = [
+    run({ approvals: [approval(REV, "Reviewer", "change", "approved")] }),
+    waitingRun({ waiting: [waits(REV, "Reviewer", { asks: 4, allowed: 1 })] }),
+    run({ approvals: [approval(91, "Designer", "plan", "waiting")] }),
+  ];
+  for (const next of over) {
+    outboxOf(STUDIO, "lead").approvals = kept;
+    expect(store.untold(next)).toBeNull();
+    store.tidy(next);
+    expect(store.untold(reads)).toBeNull();
+  }
+  outboxOf(STUDIO, "lead").approvals = kept;
   store.told();
-  expect(store.untold).toBeNull();
+  expect(store.untold(reads)).toBeNull();
 });
 
 it("keeps each approval's reason apart, saved, until the run lets go of it", async () => {
   const both = waitingRun({ waiting: [waits(TEST, "Tester"), waits()], approvals: run().approvals });
   const { store } = await team(both);
-  store.keep(REV, "One", "seen-4");
-  store.keep(TEST, "Two", "seen-3");
+  write(store, REV, "One");
+  write(store, TEST, "Two");
   const saved = outboxOf(STUDIO, "lead").saved();
   clearOutboxes();
   expect(approvalsOf(STUDIO, "lead").draft(REV)).toBeNull();

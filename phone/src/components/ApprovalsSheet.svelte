@@ -18,6 +18,7 @@
   import type { Place } from "../place.svelte";
   import { restTaps } from "../rest";
   import { covered } from "../route.svelte";
+  import { screen } from "../screen.svelte";
   import { askedLine, flowOf, moment, nextRound, open as isOpen, reading, standingWords, waiveLeaves, type Shown } from "../teamRun";
 
   interface Props {
@@ -79,7 +80,14 @@
   const draft = $derived(store.draft(id));
   const length = $derived([...(draft?.reason.trim() ?? "")].length);
   const most = $derived(detail?.reasonMost ?? 500);
-  const takes = $derived(live && !ended && wait !== undefined && gate !== undefined && gate.atLimit && isOpen(gate) && store.busy === null && store.lost === null);
+  const takes = $derived(live && !ended && wait !== undefined && gate !== undefined && gate.atLimit && isOpen(gate) && store.busy === null && store.lost === null && !store.behind);
+  /** The round a press would allow, by what the press is an answer to. */
+  const round = $derived(nextRound(gate ?? wait ?? { rounds: 0, allowed: 0 }));
+
+  const keyboard = $derived(screen.insets.keyboard ?? 0);
+  let height = $state(0);
+  /** The keyboard leaves no room for the buttons under the words. */
+  const low = $derived(kind === "waive" && keyboard > 0 && height - keyboard - screen.insets.top < 240);
 
   const title = $derived(
     kind === "run" ? run.team
@@ -104,12 +112,24 @@
     return () => clearTimeout(timer);
   });
 
-  // After a refusal the next press is for the work as it stands now.
+  // Work that has changed is read on the approval, and waived from there.
   $effect(() => {
-    if (kind !== "waive" || !problem || !gate || !draft || store.busy !== null || draft.seen === gate.seen) return;
-    const { reason } = draft;
-    const { seen } = gate;
-    untrack(() => store.keep(id, reason, seen));
+    if (kind === "waive" && store.moved === id) untrack(up);
+  });
+
+  // What is typed, or why it was not taken, stays in sight as the keyboard
+  // takes its room.
+  $effect(() => {
+    void height;
+    if (kind !== "waive" || (keyboard === 0 && !problem)) return;
+    const why = problem !== undefined;
+    void tick().then(() => {
+      const body = sheet?.querySelector<HTMLElement>(".body");
+      const field = body?.querySelector("textarea");
+      if (!body || !field) return;
+      const under = field.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom + 6;
+      body.scrollTop = why ? body.scrollHeight : Math.max(0, body.scrollTop + under);
+    });
   });
 
   function go(next: string[] | null) {
@@ -130,15 +150,15 @@
 
   function startWaiver() {
     if (!armed || !takes || !gate) return;
-    store.keep(id, draft?.reason ?? "", gate.seen);
-    store.forgive(id);
+    store.begin(id, gate.seen);
     go([...path, `waive:${id}`]);
   }
 
   async function decide(reason: string | null) {
     if (!armed || !takes || !gate) return;
     const from = page.run;
-    const seen = reason === null ? gate.seen : draft?.seen ?? gate.seen;
+    const seen = reason === null ? gate.seen : draft?.seen;
+    if (seen === undefined) return;
     if (!(await store.decide(phone(), token, { gate: id, seen, reason }, place))) return;
     // Someone who went on is not taken back.
     if (page.run === from) go(null);
@@ -199,7 +219,7 @@
   }
 </script>
 
-<svelte:window onkeydown={pressed} />
+<svelte:window onkeydown={pressed} bind:innerHeight={height} />
 
 {#snippet mark(of: string)}
   <span class={["nd", of]} aria-hidden="true">
@@ -208,9 +228,9 @@
 {/snippet}
 
 <button class="shade" tabindex="-1" aria-label="Close" data-testid="run-sheet-shade" onclick={() => go(null)}></button>
-<div bind:this={sheet} class="sheet" role="dialog" aria-modal="true" aria-labelledby="run-sheet-title" tabindex="-1" data-testid="run-sheet" data-view={kind} data-armed={armed ? "" : undefined}>
+<div bind:this={sheet} class={["sheet", { typing: keyboard > 0, low, refused: problem !== undefined }]} role="dialog" aria-modal="true" aria-labelledby="run-sheet-title" tabindex="-1" data-testid="run-sheet" data-view={kind} data-armed={armed ? "" : undefined}>
   <div class="grip"></div>
-  <div class="hd">
+  <div class="hd" data-testid="run-sheet-title-row">
     {#if kind !== "run"}<button class="bk" aria-label={kind === "waive" ? "Back to the approval" : "Back to the run"} data-testid="run-back" onclick={up}><Icon name="back" size={20} /></button>{/if}
     <h2 id="run-sheet-title" bind:this={heading} tabindex="-1" dir="auto">{title}</h2>
     {#if beside}<span data-testid="run-beside">{beside}</span>{/if}
@@ -226,7 +246,7 @@
       {#each flow as row (row.key)}
         {#snippet inside()}
           {@render mark(row.mark)}
-          <span class="w"><span class="n">{#if row.stage}<b>{row.name}</b>{:else}{row.name}{/if}{#if row.sub}<em>{row.sub}</em>{/if}</span>
+          <span class="w"><span class="n">{#if row.stage}<b>{row.name}</b>{:else}{row.name}{/if}{#if row.sub}{" "}<em>{row.sub}</em>{/if}</span>
           {#if row.standing}<span class={["s", { you: row.mark === "yours" }]}>{row.standing}</span>{/if}</span>
         {/snippet}
         {#if row.pane || row.session}
@@ -273,31 +293,33 @@
         {#if wait}<p class="q">Asked for changes {wait.asks <= wait.rounds ? `${wait.asks} of ${wait.rounds} times` : `${wait.asks} times`}.</p>{/if}
         {@render unread()}
       {/if}
-      {#if wait && tells}<p class="q">The lead tells it, for round {nextRound(wait)}:</p><Markdown text={tells} />{/if}
+      {#if wait && tells}<p class="q">The lead tells it, for round {round}:</p><Markdown text={tells} />{/if}
     </div>
     {@render said()}
     {#if wait}
       <div class="acts">
         <button class="act" disabled={!takes} data-testid="approval-waive" onclick={startWaiver}>Waive…</button>
-        <button class="act primary" disabled={!takes} data-testid="approval-allow" onclick={() => void decide(null)}>{busy ? "Allowing…" : `Allow round ${nextRound(wait)}`}</button>
+        <button class="act primary" disabled={!takes} data-testid="approval-allow" onclick={() => void decide(null)}>{busy ? "Allowing…" : `Allow round ${round}`}</button>
       </div>
     {/if}
     {#if reviewer}<button class="ses" data-testid="approval-session" onclick={() => openSession(reviewer)}>Open {summary.who}’s session</button>{/if}
   {:else}
-    <div class="dt">
-      {#if wait || busy}
+    <div class="body dt">
+      {#if (wait && draft) || busy}
         <p class="q">{waiveLeaves(run, id, summary.when)} Your reason is kept with the run.</p>
         <textarea rows="2" aria-label="Why?" placeholder="Why?" readonly={busy !== null} value={draft?.reason ?? ""} data-testid="waive-reason"
-          oninput={(event) => store.keep(id, event.currentTarget.value, draft?.seen ?? gate?.seen ?? "")}></textarea>
+          oninput={(event) => store.type(id, event.currentTarget.value)}></textarea>
         {#if length > most * 0.9}<p class={["q", { over: length > most }]} role="status">{length} of {most} characters</p>{/if}
+      {:else if wait}
+        <p class="q" role="status">Look at the approval again before you waive it.</p>
       {:else}
         <p class="q" role="status">This approval no longer waits for you.</p>
       {/if}
+      {@render said()}
     </div>
-    {@render said()}
     <div class="acts">
-      <button class="act" disabled={busy !== null} data-testid="waive-cancel" onclick={up}>{wait || busy ? "Cancel" : "Back"}</button>
-      {#if wait || busy}<button class="act primary" disabled={!takes || length === 0 || length > most} data-testid="waive-send" onclick={() => void decide(draft?.reason ?? "")}>{busy ? "Waiving…" : "Waive"}</button>{/if}
+      <button class="act" disabled={busy !== null} data-testid="waive-cancel" onclick={up}>{(wait && draft) || busy ? "Cancel" : "Back"}</button>
+      {#if (wait && draft) || busy}<button class="act primary" disabled={!takes || length === 0 || length > most} data-testid="waive-send" onclick={() => void decide(draft?.reason ?? "")}>{busy ? "Waiving…" : "Waive"}</button>{/if}
     </div>
   {/if}
   <button class="close" data-testid="run-close" onclick={() => go(null)}>Close</button>
@@ -310,7 +332,7 @@
 
 {#snippet said()}
   {#if problem}<p class="problem" role="alert" data-testid="approval-problem">{problem}</p>
-  {:else if wait && !live && !ended}<p class="note" role="status" data-testid="approval-away">{away ?? `Connecting to ${place}…`} Answer when it is back.</p>{/if}
+  {:else if wait && !live && !ended}<p class="note" role="status" data-testid="approval-away">{away ? `${away} Answer when it is back.` : `Connecting to ${place}… Answer when it is connected.`}</p>{/if}
 {/snippet}
 
 <style>
@@ -360,7 +382,7 @@
   .w { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
   .n { flex: 1 1 auto; max-width: 100%; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .n b { font-weight: 600; }
-  .n em { margin-left: 7px; font-style: normal; font-size: .84375rem; color: var(--ink-2); }
+  .n em { margin-left: 3px; font-style: normal; font-size: .84375rem; color: var(--ink-2); }
   .s { flex: none; max-width: 100%; font-size: .84375rem; color: var(--ink-2); }
   .s.you { color: var(--accent); font-weight: 600; }
   .fl.todo .n, .fl.todo .n b { color: var(--ink-2); font-weight: 400; }
@@ -372,6 +394,7 @@
   .dt ul { margin: 0 0 10px; padding-left: 20px; }
   .dt .over { color: var(--del); }
   .dt :global(.md) { margin-bottom: 10px; }
+  .dt .note, .dt .problem { margin: 4px 0 6px; }
 
   textarea { display: block; width: 100%; box-sizing: border-box; margin-bottom: 6px; padding: 10px 12px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: var(--field-bg); color: var(--ink); font: inherit; font-size: 16px; resize: none; }
 
@@ -390,4 +413,16 @@
 
   /* On its side, or over the keyboard, a phone is low. */
   @media (max-height: 500px) { .sheet { max-height: calc(100dvh - var(--inset-top) - 8px); } }
+  /* Why an answer was not taken leaves room for what was asked for. */
+  @media (max-height: 700px) { .sheet.refused { max-height: calc(100dvh - var(--inset-top) - 8px); } }
+  .sheet.typing { max-height: calc(100dvh - var(--inset-top) - 8px); }
+
+  /* The button stands beside the title, whose arrow cancels. */
+  .sheet.low { display: grid; grid-template: "hd acts" auto "note note" auto "body body" minmax(0, 1fr) / minmax(0, 1fr) auto; height: calc(100dvh - var(--inset-top)); max-height: none; padding-top: 4px; }
+  .low .grip, .low .acts [data-testid="waive-cancel"] { display: none; }
+  .low .hd { grid-area: hd; }
+  .low h2 { -webkit-line-clamp: 1; line-clamp: 1; }
+  .low > .note { grid-area: note; }
+  .low .acts { grid-area: acts; align-self: center; padding: 0 20px 0 0; }
+  .low .body { grid-area: body; }
 </style>

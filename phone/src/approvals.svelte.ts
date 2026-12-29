@@ -32,8 +32,6 @@ export interface Untold { message: string; text: string }
 
 export class Approvals {
   detail = $state.raw<PhoneApprovals | null>(null);
-  /** The run's revision as the detail was asked for. */
-  #tag = $state<string | null>(null);
   /** Why the last read failed. */
   failed = $state<string | null>(null);
   /** The answer on its way. */
@@ -42,6 +40,11 @@ export class Approvals {
   lost = $state.raw<Decision | null>(null);
   /** Why an approval's last answer did not go through. */
   problems = $state.raw<Record<number, string>>({});
+  /** The approval whose last answer was for work that has changed since, so
+      its reason is no longer one for what is there. */
+  moved = $state<number | null>(null);
+  /** An answer was refused, and the run is not read again yet. */
+  behind = $state(false);
   /** Counts the times it is to be read again although the run's revision is the same. */
   again = $state(0);
   /** The approvals settled here, with the revision that still says that
@@ -58,23 +61,32 @@ export class Approvals {
     return following.list?.sessions.find((row) => row.machine === this.machine && row.token === this.lead)?.teamRun;
   }
 
-  /** Whether the detail is of the run as the list has it now. */
-  get fresh() {
-    return this.detail !== null && this.#tag === (this.run?.revision ?? null);
-  }
-
   /** The approvals that wait for the user, without those just settled. */
   waiting(run: TeamRunSummary) {
     return run.waiting.filter(({ id }) => this.#settled.get(id) !== run.revision);
   }
 
-  /** What is typed to waive an approval, and the mark it was opened at. */
+  /** What is typed to waive an approval, and the mark of the work that was
+      on screen as the user chose to waive it. */
   draft(gate: number): { reason: string; seen: string } | null {
     const kept = this.box.approvals[reasonOf(gate)];
     return kept ? { reason: kept[0], seen: kept[1] } : null;
   }
 
-  keep(gate: number, reason: string, seen: string) {
+  /** Begins a waiver of the work marked `seen`, with what was typed for the
+      approval before. Nothing else sets the mark. */
+  begin(gate: number, seen: string) {
+    this.#write(gate, this.draft(gate)?.reason ?? "", seen);
+    this.forgive(gate);
+  }
+
+  /** Keeps what is typed for a waiver that was begun. */
+  type(gate: number, reason: string) {
+    const draft = this.draft(gate);
+    if (draft) this.#write(gate, reason, draft.seen);
+  }
+
+  #write(gate: number, reason: string, seen: string) {
     this.box.approvals = { ...this.box.approvals, [reasonOf(gate)]: [reason, seen] };
   }
 
@@ -83,15 +95,23 @@ export class Approvals {
     this.box.approvals = Object.fromEntries(Object.entries(this.box.approvals).filter(([key]) => !keys.includes(key)));
   }
 
-  /** Lets go of what was typed for approvals the run no longer asks for. */
+  /** Lets go of what was typed for approvals the run no longer asks for,
+      and of a round the lead has no more use of. */
   tidy(run: TeamRunSummary | undefined) {
     const kept = new Set(run?.approvals.filter(open).map(({ id }) => reasonOf(id)));
-    this.#drop(...Object.keys(this.box.approvals).filter((key) => key !== UNTOLD && !kept.has(key)));
+    if (run === undefined || this.untold(run)) kept.add(UNTOLD);
+    this.#drop(...Object.keys(this.box.approvals).filter((key) => !kept.has(key)));
   }
 
-  get untold(): Untold | null {
+  /** The round of this run its lead is to be told of: while its approval is
+      still open and has not asked for yet another. */
+  untold(run: TeamRunSummary): Untold | null {
     const kept = this.box.approvals[UNTOLD];
-    return kept ? { message: kept[0], text: kept[1] } : null;
+    if (!kept) return null;
+    const [message, text, gate, allowed] = kept;
+    const of = (approval: { id: number }) => approval.id === Number(gate);
+    if (!run.approvals.some((approval) => of(approval) && open(approval))) return null;
+    return run.waiting.some((approval) => of(approval) && approval.allowed >= Number(allowed)) ? null : { message, text };
   }
 
   told() {
@@ -104,7 +124,9 @@ export class Approvals {
     this.#problem(gate, null);
   }
 
-  #problem(gate: number, text: string | null) {
+  #problem(gate: number, text: string | null, moved = false) {
+    if (moved) this.moved = gate;
+    else if (this.moved === gate) this.moved = null;
     const { [gate]: _, ...rest } = this.problems;
     this.problems = text === null ? rest : { ...rest, [gate]: text };
   }
@@ -113,7 +135,6 @@ export class Approvals {
       its members. */
   async read(phone: Phone, token: string, place: string) {
     const turn = ++this.#asked;
-    const tag = this.run?.revision ?? null;
     clearTimeout(this.#timer);
     try {
       const scoped = accountPhone(phone);
@@ -121,8 +142,8 @@ export class Approvals {
       if (turn < this.#laid) return;
       this.#laid = turn;
       this.detail = detail;
-      this.#tag = tag;
       this.failed = null;
+      this.behind = false;
       this.#found(detail, place);
     } catch (error) {
       if (turn < this.#laid || turn !== this.#asked) return;
@@ -138,7 +159,10 @@ export class Approvals {
     this.lost = null;
     const gate = detail.gates.find(({ id }) => id === lost.gate);
     if (gate && open(gate) && gate.atLimit) {
-      this.#problem(lost.gate, `This still waits for you on ${place}. Answer it again.`);
+      const moved = gate.seen !== lost.seen;
+      this.#problem(lost.gate, moved
+        ? `The work has changed, and this still waits for you on ${place}. This is how it stands now.`
+        : `This still waits for you on ${place}. Answer it again.`, moved);
       return;
     }
     this.#problem(lost.gate, null);
@@ -154,13 +178,14 @@ export class Approvals {
   async decide(phone: Phone, token: string, decision: Decision, place: string): Promise<boolean> {
     if (this.busy !== null || this.lost !== null) return false;
     const { gate, seen, reason } = decision;
+    const allowed = this.detail?.gates.find(({ id }) => id === gate)?.allowed ?? 0;
     this.busy = decision;
     this.#problem(gate, null);
     try {
       const scoped = accountPhone(phone);
       if (reason === null) {
         const reply = await scoped.conversationCall<PhoneApprovalsAllowed>(this.machine, token, "phone_approvals_allow_round", { gate, seen });
-        if (reply?.told === false) this.box.approvals = { ...this.box.approvals, [UNTOLD]: [reply.message, reply.text] };
+        if (reply?.told === false) this.box.approvals = { ...this.box.approvals, [UNTOLD]: [reply.message, reply.text, String(gate), String(allowed + 1)] };
       } else {
         await scoped.conversationCall(this.machine, token, "phone_approvals_waive", { gate, seen, reason: reason.trim() });
       }
@@ -175,7 +200,8 @@ export class Approvals {
         this.lost = decision;
         this.#problem(gate, `No word from ${place} yet. This says how it went once ${place} answers.`);
       } else {
-        this.#problem(gate, refusal(error, reason !== null, place));
+        this.behind = true;
+        this.#problem(gate, refusal(error, reason !== null, place), changed(error));
       }
       return false;
     } finally {
@@ -187,11 +213,14 @@ export class Approvals {
   }
 }
 
+/** Whether an answer was refused as it was for work that is there no more. */
+const changed = (error: unknown) => words(error).includes("has changed");
+
 /** Why an answer was refused, in the page's words. */
 export function refusal(error: unknown, waives: boolean, place: string): string {
   const said = words(error);
   const nothing = waives ? "nothing was waived" : "nothing was allowed";
-  if (said.includes("has changed")) return `The work changed after you opened this, so ${nothing}. This is how it stands now.`;
+  if (changed(error)) return `The work changed after you opened this, so ${nothing}. This is how it stands now.`;
   if (said.includes("no longer available")) return `This run has ended or its lead is gone from ${place}, so ${nothing}.`;
   if (said.includes("Only a paired phone")) return `${place} takes no answers from this phone, so ${nothing}. Answer on ${place}.`;
   if (said.includes("could not be recorded")) return `${place} could not save your answer, so ${nothing}. Try again.`;
