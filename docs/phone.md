@@ -5,7 +5,7 @@ needs Android 11 or later on an arm64 phone. Pair it with a desktop by
 scanning its code or typing it, then [start a session](reference/phone.md#start-a-session)
 in a project on a computer or server, follow sessions, send
 messages and answer what an agent asks. Before pairing, [try the demo](reference/phone.md#try-the-demo)
-to explore five sample sessions offline.
+to explore six sample sessions offline.
 
 In **New session**, tap **Project** to [make a folder or clone a
 repository](reference/phone.md#making-projects-from-a-phone). Send the
@@ -15,8 +15,10 @@ when the clone finishes. A computer that offers
 can open one as a project when the session starts.
 
 Every paired phone can [answer a team approval](reference/phone.md#team-approvals)
-that has used up its rounds. Allow another round or waive the approval
-with a reason while connected to the computer.
+that has used up its rounds. Tap **Reviewer waits for you** above the
+message box to read what was asked for, then allow another round or waive
+the approval with a reason. Tap the conversation's title to see the
+whole run. Answers need a connection to the computer.
 
 [The phone reference](reference/phone.md) covers installation, updates and
 the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
