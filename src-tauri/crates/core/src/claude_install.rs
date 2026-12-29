@@ -408,12 +408,14 @@ fn edit_trust(
     crate::hook::edit_checked_text(path, check, |text| {
         let mut state = crate::hook::settings_object(path, text)?;
         let key = target(&state)?;
-        let text = if text.trim().is_empty() { "{}" } else { text };
         if let Some(duplicate) = crate::json_text::twice(text, &["projects", &key, FLAG]) {
             return Err(format!("{} gives {duplicate:?} twice", path.display()));
         }
         if !accept_trust(&mut state, &key)? {
             return Ok(None);
+        }
+        if text.trim().is_empty() {
+            return crate::hook::settings_text(&state).map(Some);
         }
         crate::json_text::set(text, &["projects", &key], FLAG, &Value::Bool(true))
             .map(Some)

@@ -1162,7 +1162,7 @@ pub(crate) fn write_settings(path: &Path, settings: &Map<String, Value>) -> Resu
     write_whole(path, &settings_text(settings)?)
 }
 
-fn settings_text(settings: &Map<String, Value>) -> Result<String, String> {
+pub(crate) fn settings_text(settings: &Map<String, Value>) -> Result<String, String> {
     let mut text = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("could not write settings: {e}"))?;
     text.push('\n');
@@ -1313,6 +1313,16 @@ pub(crate) mod tests {
         if let Some(text) = AGENT_WRITES.with(|writes| writes.borrow_mut().pop()) {
             std::fs::write(path, text).unwrap();
         }
+    }
+
+    #[test]
+    fn new_claude_trust_files_use_the_settings_indentation() {
+        let (home, project) = fixture("trust-indent");
+        let state = claude_json_path(&home);
+        claude_trust(&state, &project).unwrap();
+        let text = std::fs::read_to_string(&state).unwrap();
+        assert!(text.starts_with("{\n  \"projects\": {\n"));
+        assert!(text.ends_with("}\n"));
     }
 
     #[test]
