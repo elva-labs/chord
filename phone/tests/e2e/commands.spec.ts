@@ -56,6 +56,28 @@ async function run(page: Page, words: string) {
   await rested(page);
 }
 
+/** Stops the page's clock, so that nothing comes of waiting. */
+async function freeze(page: Page) {
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+}
+
+/** A command that waits for the agent, started from here. */
+async function waiting(page: Page, became: NonNullable<ReturnType<typeof offering>["commands"]>["became"]) {
+  const conversation = offering({ snapshot: { turn: true, state: "working" }, commands: { reply: { state: "queued", reason: null }, became } });
+  await open(page, conversation);
+  await run(page, DRY);
+  const id = (await runs(page))[0].params.id as string;
+  await tellEvent(page, command(id, "queued", DRY));
+  await expect(says(page)).toContainText("Waiting for the agent");
+  await rested(page);
+  return id;
+}
+
+const DROPPED = { error: "The agent no longer offers this command." };
+
+/** What the phone's disk holds of the session's commands. */
+const saved = async (page: Page) => JSON.parse((await heard(page)).outgoing ?? "{}").boxes?.find((box: { token: string }) => box.token === "rel")?.commands ?? null;
+
 async function shoot(page: Page, name: string) {
   const folder = process.env.CHORD_PHONE_SHOTS;
   if (!folder) return;
@@ -159,6 +181,27 @@ test("a long command is read to its end before it can run", async ({ page }) => 
   await whole.evaluate((node) => node.scrollTo(0, node.scrollHeight));
   await expect(accept(page)).toHaveText("Run");
   await expect(accept(page)).toBeEnabled();
+});
+
+test("the command and the folder stand in the order they are written, in any script", async ({ page }) => {
+  const words = "echo \u05d0\u05d1\u05d2 1 && rm x";
+  await open(page, offering({ answer: `\`\`\`\n! ${words}\n\`\`\``, commands: { offers: [offer(words)], folder: "/work/\u05d0\u05d1\u05d2/1" } }));
+  await page.evaluate(() => { document.documentElement.dir = "rtl"; });
+  await look(page, words);
+  for (const id of ["command-whole", "command-folder"]) {
+    const lefts = await page.getByTestId(id).evaluate((node) => {
+      const text = node.firstChild!;
+      return [...text.textContent!].map((_, n) => {
+        const range = document.createRange();
+        range.setStart(text, n);
+        range.setEnd(text, n + 1);
+        return range.getBoundingClientRect().left;
+      });
+    });
+    expect(lefts.length).toBeGreaterThan(10);
+    expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
+  }
+  await expect(sheet(page).getByRole("group", { name: "The command" })).toHaveText(words);
 });
 
 test("signs that are not drawn show as their number", async ({ page }) => {
@@ -395,4 +438,155 @@ test("a turn that goes on from a run leaves its row where it stands", async ({ p
   await expect(page.getByTestId("conversation-card")).toContainText("The dry run is clean.");
   await expect(row(page)).toHaveCount(1);
   await expect(page.getByTestId("command-output")).toContainText("Dry run done.");
+});
+
+test("a command dropped after it waited is put away for good by Remove", async ({ page }) => {
+  const id = await waiting(page, NOT_RUN("offer"));
+  await tellEvent(page, command(id, "dropped", DRY, DROPPED));
+  await tellEvent(page, end);
+  await expect(says(page)).toContainText("Not run. The conversation went on while it waited.");
+  await rested(page);
+  await page.getByTestId("remove-command").click();
+  await expect(row(page)).toHaveCount(0);
+  // The computer tells of it once more, and the conversation is read again.
+  await tellEvent(page, command(id, "dropped", DRY, DROPPED));
+  await tellEvent(page, text("b2", "Something else."));
+  await expect(page.getByTestId("conversation-card")).toContainText("Something else.");
+  await expect(row(page)).toHaveCount(0);
+  await setConversation(page, "rel", offering({ more: [command(id, "dropped", DRY, DROPPED), text("b3", "Read again.")] }));
+  await tellAgain(page);
+  await expect(page.getByTestId("conversation-card")).toContainText("Read again.");
+  await expect(row(page)).toHaveCount(0);
+  await expect.poll(async () => (await saved(page)).away).toEqual([id]);
+});
+
+test("a new run stands in place of the one that was dropped", async ({ page }) => {
+  const id = await waiting(page, NOT_RUN("offer"));
+  await tellEvent(page, command(id, "dropped", DRY, DROPPED));
+  await tellEvent(page, end);
+  await expect(says(page)).toContainText("Not run.");
+  await setConversation(page, "rel", offering());
+  await rested(page);
+  await page.getByTestId("run-again").click();
+  await expect(sheet(page)).toBeVisible();
+  await rested(page);
+  await accept(page).click();
+  await expect(says(page)).toHaveText(/^\s*Running\s*Stop\s*$/);
+  await expect(row(page)).toHaveCount(1);
+});
+
+test("a dropped command says nothing it does not know while the computer is asked why", async ({ page }) => {
+  const id = await waiting(page, "lose");
+  await tellEvent(page, command(id, "dropped", DRY, DROPPED));
+  await tellEvent(page, end);
+  await expect(says(page)).toHaveText("Asking studio…");
+  await expect.poll(async () => { await page.clock.runFor(2100); return (await calls(page, "phone_command_state")).length; }).toBeGreaterThan(2);
+  await expect(says(page)).toHaveText("Asking studio…");
+  await setConversation(page, "rel", offering({ commands: { became: NOT_RUN("offer") } }));
+  await expect(says(page)).toContainText("Not run. The conversation went on while it waited.");
+});
+
+test("a command taken back is gone, though the computer does not answer for it", async ({ page }) => {
+  await waiting(page, "lose");
+  await page.evaluate(() => {
+    const seen: string[] = (window as unknown as { __SAID__: string[] }).__SAID__ = [];
+    new MutationObserver(() => { for (const node of document.querySelectorAll("[data-testid=command-state]")) seen.push(node.textContent!.trim()); })
+      .observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  await page.getByTestId("take-back-command").click();
+  await expect(row(page)).toHaveCount(0);
+  await page.clock.runFor(5000);
+  await expect(row(page)).toHaveCount(0);
+  expect((await page.evaluate(() => (window as unknown as { __SAID__: string[] }).__SAID__)).filter((said) => /Sending|Not known/.test(said))).toEqual([]);
+  await expect.poll(async () => (await saved(page)).runs).toEqual([]);
+});
+
+test("a command taken back elsewhere is asked for until the computer answers", async ({ page }) => {
+  const id = await waiting(page, "lose");
+  await tellEvent(page, command(id, "withdrawn", DRY));
+  await expect(says(page)).toHaveText("Asking studio…");
+  await expect.poll(async () => { await page.clock.runFor(2100); return (await calls(page, "phone_command_state")).length; }).toBeGreaterThan(2);
+  await expect(says(page)).toHaveText("Asking studio…");
+  await setConversation(page, "rel", offering({ commands: { became: NOT_RUN("withdrawn") } }));
+  await expect(row(page)).toHaveCount(0);
+});
+
+test("a run the computer had is never said to be sent again when the app opens", async ({ page }) => {
+  const had = { offer: "o", block: "b1", command: DRY, folder: FOLDER, id: "11111111-1111-4111-8111-111111111111", at: NOW - 60_000, phase: "taken" };
+  const outgoing = JSON.stringify({ version: 1, start: {}, boxes: [{ machine: offeringList().machines[0].device, token: "rel", text: "", images: [], unsent: [], doubts: [], missingImages: false, commands: { runs: [had], offers: null } }] });
+  await open(page, offering({ commands: { became: "lose" } }), { outgoing });
+  await expect(says(page)).toHaveText("Asking studio…");
+  await expect.poll(async () => { await page.clock.runFor(2100); return (await calls(page, "phone_command_state")).length; }).toBeGreaterThan(2);
+  await expect(says(page)).toHaveText("Asking studio…");
+  await lose(page);
+  await expect(says(page)).toHaveText(/^\s*studio got this\s*Asks studio when it is back\s*$/);
+  await setConversation(page, "rel", offering({ commands: { became: { state: "ended", reason: null } } }));
+  await setSessions(page, offeringList());
+  await expect(row(page)).toHaveCount(0);
+  expect(await runs(page)).toEqual([]);
+});
+
+for (const [name, list] of [
+  ["its session was removed", { ...offeringList({ removed: ["rel"] }), sessions: [] }],
+  ["its computer left the account", { ...offeringList(), machines: [], sessions: [] }],
+] as [string, SessionsList][]) test(`nothing offered stays on the phone once ${name}, and all of it while the computer is away`, async ({ page }) => {
+  await open(page);
+  await expect(marks(page)).toHaveCount(4);
+  await rested(page);
+  await page.goBack();
+  await expect(page.getByTestId("session-row").first()).toBeVisible();
+  await setSessions(page, gone());
+  await page.clock.runFor(8000);
+  await expect.poll(async () => (await saved(page))?.offers?.offers.length).toBe(4);
+  await setSessions(page, list);
+  await expect.poll(async () => { await page.clock.runFor(400); return saved(page); }).toBeNull();
+  expect((await heard(page)).outgoing).not.toContain(CI);
+  expect((await heard(page)).outgoing).not.toContain(FOLDER);
+});
+
+test("a computer that stops taking commands has its offers forgotten", async ({ page }) => {
+  await open(page);
+  await expect(marks(page)).toHaveCount(4);
+  await expect.poll(async () => { await page.clock.runFor(400); return (await saved(page))?.offers?.offers.length; }).toBe(4);
+  await setSessions(page, offeringList({ phoneCommands: undefined }));
+  await expect(marks(page)).toHaveCount(0);
+  await expect.poll(async () => { await page.clock.runFor(400); return saved(page); }).toBeNull();
+  // Away, it shows none of what it offered before.
+  await lose(page);
+  await expect(marks(page)).toHaveCount(0);
+});
+
+test("after a lost connection Run waits for the offers, and then half a second more", async ({ page }) => {
+  await open(page);
+  await look(page, CI);
+  await expect(accept(page)).toBeEnabled();
+  await lose(page);
+  await expect(page.getByTestId("command-off")).toHaveText("studio is away. Run it when it is back.");
+  const read = (await calls(page, "phone_command_offers")).length;
+  await setConversation(page, "rel", offering({ commands: { holdOffers: true } }));
+  await setSessions(page, offeringList());
+  await tellAgain(page);
+  await expect.poll(async () => { await page.clock.runFor(300); return (await calls(page, "phone_command_offers")).length; }).toBeGreaterThan(read);
+  await rested(page);
+  await expect(page.getByTestId("command-off")).toHaveText("Asking studio…");
+  await expect(accept(page)).toBeDisabled();
+  await freeze(page);
+  await setConversation(page, "rel", offering());
+  await endStarts(page);
+  await expect(page.getByTestId("command-off")).toHaveCount(0);
+  await expect(accept(page)).toBeDisabled();
+  await page.clock.runFor(600);
+  await expect(accept(page)).toBeEnabled();
+});
+
+for (const state of ["running", "waiting"] as const) test(`a note that the command is ${state} comes with a pause before Run`, async ({ page }) => {
+  await open(page, offering({ snapshot: { turn: true, state: "working" } }));
+  await look(page, DRY);
+  await expect(accept(page)).toBeEnabled();
+  await freeze(page);
+  await tellEvent(page, command("other", state === "running" ? "running" : "queued", DRY));
+  await expect(page.getByTestId("command-note")).toHaveText(`This is already ${state}.`);
+  await expect(accept(page)).toBeDisabled();
+  await page.clock.runFor(600);
+  await expect(accept(page)).toBeEnabled();
 });

@@ -95,13 +95,85 @@ it("a run on its way as the app ended is asked for once its computer is back", a
   expect(sent()).toEqual([]);
 });
 
-it("can't be told of once its computer left the account, or forgot it", async () => {
+it("can't be told of once its computer left the account", async () => {
   const { fake, store, move } = await ready();
   fake.answerCall("phone_command_run", () => { throw { message: "x", unsure: true }; });
   fake.answerCall("phone_command_state", () => { throw { message: "x", unsure: true }; });
   await store.start(fake.phone, ASK, false);
   move({ ...offeringList(), machines: [] });
   expect(store.runs[0].phase).toBe("unknown");
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const past = (days: number, over: Partial<Run> = {}): Run => ({ ...ASK, id: `11111111-1111-4111-8111-${String(days).padStart(12, "0")}`, at: Date.now() - days * DAY, phase: "lost", ...over });
+const disk = (runs: Run[], over = {}) => JSON.stringify({ version: 1, start: {}, boxes: [{ machine: STUDIO, token: "rel", text: "", images: [], unsent: [], doubts: [], missingImages: false,
+  commands: { runs, offers: { conversation: "c", run: null, folder: FOLDER, offers: [offer(CI)] }, away: ["x"], ...over } }] });
+
+it("is asked about for 30 days, and then can't be told of", async () => {
+  const [young, old] = [past(29), past(31, { command: "npm test" })];
+  const { fake, store, asked, move } = await ready({ words: disk([young, old]), list: gone() });
+  fake.answerCall("phone_command_state", () => ({ state: "running", reason: null }));
+  move(offeringList());
+  await vi.waitFor(() => expect(store.runs.map(({ phase }) => phase)).toEqual(["taken", "unknown"]));
+  expect(asked()).toEqual([young.id]);
+});
+
+it("one the computer had is asked about again after a question that failed", async () => {
+  const { fake, store, asked } = await ready();
+  fake.answerCall("phone_command_run", () => ({ state: "running", reason: null }));
+  await store.start(fake.phone, ASK, false);
+  let answers = 0;
+  fake.answerCall("phone_command_state", () => { answers += 1; if (answers === 1) throw { message: "The connection closed.", unsure: true }; return { state: "running", reason: null }; });
+  const { id } = store.runs[0];
+  await store.ask(fake.phone, id);
+  expect(store.runs).toMatchObject([{ phase: "taken" }]);
+  await vi.waitFor(() => expect(asked()).toEqual([id, id]), { timeout: 5000 });
+  expect(store.unanswered(id)).toBe(false);
+});
+
+for (const [why, list] of [
+  ["its session is removed", () => ({ ...offeringList({ removed: ["rel"] }), sessions: [] })],
+  ["its computer leaves the account", () => ({ ...offeringList(), machines: [], sessions: [] })],
+] as const) it(`keeps only the runs whose end is not known once ${why}`, async () => {
+  const runs = [past(1, { phase: "refused", why: "offer" }), past(2), past(3, { phase: "taken" }), past(4, { phase: "unknown" }), past(31, { phase: "unknown" })];
+  const { fake, store, move } = await ready({ words: disk(runs), list: gone() });
+  fake.answerCall("phone_command_state", () => { throw { message: "x", unsure: true }; });
+  expect(store.runs).toHaveLength(5);
+  expect(store.offers?.offers).toHaveLength(1);
+  // Neither says that the session or the computer is gone.
+  move({ ...gone({ removed: ["rel"] }), sessions: [] });
+  move({ ...offeringList(), machines: [], sessions: [], relay: { state: "connecting" } });
+  expect(store.runs).toHaveLength(5);
+  expect(store.offers?.offers).toHaveLength(1);
+  move(list());
+  expect(store.runs.map(({ id }) => id)).toEqual(runs.slice(1, 4).map(({ id }) => id));
+  expect(store.offers).toBeNull();
+  expect(store.away("x")).toBe(false);
+});
+
+it("a run of a removed session that is known to have come to nothing goes too", async () => {
+  const { fake, store, move } = await ready({ words: disk([past(2)]), list: gone() });
+  fake.answerCall("phone_command_state", () => NOT_RUN("session"));
+  move({ ...offeringList({ removed: ["rel"] }), sessions: [] });
+  await vi.waitFor(() => { flushSync(); expect(store.runs).toEqual([]); });
+});
+
+it("is known after all once the conversation has its end", async () => {
+  const { fake, store } = await ready({ words: disk([past(1, { phase: "unknown" })]) });
+  store.heard(fake.phone, store.runs[0].id, "running");
+  expect(store.runs).toHaveLength(1);
+  store.heard(fake.phone, store.runs[0].id, "done");
+  expect(store.runs).toEqual([]);
+});
+
+it("keeps which runs were put away, over a restart", async () => {
+  const { store } = await ready({ words: disk([past(1, { phase: "refused" })]) });
+  const { id } = store.runs[0];
+  store.remove(id);
+  store.remove("not a run");
+  expect(store.runs).toEqual([]);
+  expect(store.away(id)).toBe(true);
+  expect(restoredCommands({ runs: [], offers: null, away: ["a"] }, store.box.commands).away).toEqual(["a", "x", id]);
 });
 
 it("runs the same command no second time while the first is not known", async () => {

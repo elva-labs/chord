@@ -55,6 +55,8 @@ export interface FakeConversation {
     offers: { offer: string; block: string; command: string }[];
     reply?: "lose" | "hold" | "away" | PhoneCommandState;
     became?: "lose" | "hold" | PhoneCommandState;
+    /** What is offered is told once the spec says. */
+    holdOffers?: boolean;
   };
   /** Suppress one completed reply across a lock. */
   lockAfter?: string;
@@ -377,6 +379,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         }
         case "phone_command_offers":
           if (!followed.commands) throw { message: "This session takes no commands.", refused: true };
+          if (followed.commands.holdOffers) await new Promise<void>((resolve) => starts.push(resolve));
           return { conversation: "conv", run: followed.snapshot?.run ?? null, folder: followed.commands.folder, offers: followed.commands.offers.map((offer, index) => ({ ...offer, index })) };
         case "phone_command_run": {
           const { reply, offers = [] } = followed.commands ?? {};
