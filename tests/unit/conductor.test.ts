@@ -161,6 +161,7 @@ import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
 import { agentOfRow, agentStartsAt, forgetAgentRow, ownStartsAt } from "$lib/sessionAgents.svelte";
 import { agents } from "$lib/agents.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
+import { secrets } from "$lib/secrets.svelte";
 
 /** How long Claude Code rests before it is cold, and one another session
     started. */
@@ -6419,6 +6420,12 @@ describe("starting in a workflow's shape", () => {
       "running",
       "round 1 of 4, working",
     ]);
+    // One that waits for a secret asks here as it does in the lists.
+    secrets.asks.push({ request: { session: byKey(review.key)!.token } } as (typeof secrets.asks)[number]);
+    flushSync();
+    expect(getAllByTestId("started-state")[1].textContent?.trim()).toBe("round 1 of 4, asking");
+    expect(getAllByTestId("started-session")[1].querySelector(".dot")!.classList).toContain("asking");
+    secrets.asks.length = 0;
   });
 
   it("counts no round of work for a line while its review is still at it", async () => {
