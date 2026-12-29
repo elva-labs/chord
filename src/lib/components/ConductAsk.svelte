@@ -3,8 +3,8 @@
   import { onDestroy, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { aboveFoot } from "$lib/aboveFoot.svelte";
+  import { escapeGivesBack, keepsKeyboard } from "$lib/floatingKeyboard.svelte";
   import { answerConduct, conductor } from "$lib/conductor.svelte";
-  import { returnFocus } from "$lib/layout.svelte";
   import { askDockedIn } from "$lib/docked.svelte";
   import ConductCard from "$lib/components/ConductCard.svelte";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
@@ -22,6 +22,9 @@
   let ask = $derived(conductor.asking);
   let docked = $derived(askDockedIn() !== null);
   let shown = $derived(ask !== null && !docked ? ask : null);
+
+  let over = $state<HTMLDivElement | null>(null);
+  const giveBack = keepsKeyboard(() => shown, () => over);
 
   let armed = $state(false);
   let settling: ReturnType<typeof setTimeout> | null = null;
@@ -41,7 +44,7 @@
 
   /** The answer that starts nothing, as the card gives it. */
   function refuse() {
-    if (armed && shown !== null && answerConduct(shown, "no")) returnFocus();
+    if (armed && shown !== null && answerConduct(shown, "no")) giveBack();
   }
 
   onDestroy(() => {
@@ -51,7 +54,7 @@
 
 {#if shown !== null}
   {#key shown}
-    <div class="over" data-card {@attach windowDialog(refuse, { floats: true })} {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
+    <div class="over" bind:this={over} data-card {@attach windowDialog(refuse, { floats: true })} {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
       <ConductCard
         ask={shown}
         who={shown.caller}
@@ -60,7 +63,7 @@
         role="alertdialog"
         class="floating"
         testid="conduct-ask"
-        onAnswered={returnFocus}
+        onAnswered={giveBack}
       />
     </div>
   {/key}
