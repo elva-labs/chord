@@ -382,6 +382,42 @@ test.describe("the board for any session", () => {
     await expect(page.getByTestId("started-dots").locator(".dot")).toHaveClass(/permission/);
   });
 
+  test("gives the keyboard back when folded over a field or a question", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await toBoard(page);
+    const tree = page.getByTestId("file-tree");
+    const fold = page.getByTestId("board-fold");
+    await boardRows(page).first().hover();
+    await boardRows(page).first().getByTestId("board-send").click();
+    await expect(page.getByTestId("board-send-field")).toBeFocused();
+    await fold.click();
+    await expect(boardRows(page)).toHaveCount(0);
+    await expect(tree).toBeFocused();
+    await expect(tree).toHaveAttribute("aria-activedescendant", "started-fold");
+    await page.keyboard.press("ArrowDown");
+    await expect(tree).toHaveAttribute("aria-activedescendant", "processes-fold");
+
+    await fold.click();
+    await page.getByTestId("board-stop-all").click();
+    await expect(page.getByTestId("board-stop-all-ask-cancel")).toBeFocused();
+    await fold.click();
+    await expect(boardRows(page)).toHaveCount(0);
+    await expect(tree).toBeFocused();
+  });
+
+  test("opens and folds from the keyboard, and Delete on the folded header asks nothing", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await toStarter(page);
+    const tree = page.getByTestId("file-tree");
+    await tree.focus();
+    await cursorUpTo(page, "started-fold");
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Enter");
+    await expect(boardRows(page)).toHaveCount(1);
+    await expect(page.getByTestId("board-stop-all-ask")).toHaveCount(0);
+    await expect(tree).toBeFocused();
     await page.keyboard.press("ArrowLeft");
     await expect(boardRows(page)).toHaveCount(0);
     await page.keyboard.press("ArrowRight");

@@ -900,12 +900,15 @@
     setStartedOpen(!layout.startedOpen);
   }
 
-  /** Folded, the section puts away what was open in it. */
+  /** Folded, the section puts away what was open in it, and hands back the
+      keyboard if that held it. Focus anywhere else stays where it is. */
   function setStartedOpen(open: boolean) {
+    const held = document.activeElement?.closest("[data-testid='board-section']") != null;
     chooseStartedOpen(open);
     if (open) return;
     asked = null;
     closeSend();
+    if (held) keysBack();
   }
 
   /** A row opened by its click or Enter: the session it shows, with the
