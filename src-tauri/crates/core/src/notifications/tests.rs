@@ -1306,3 +1306,86 @@ fn closing_one_account_blocks_new_and_queued_alerts() {
     share(&host, account, true);
     drain(&host, |_| panic!("reopened host leaked an alert"));
 }
+
+#[test]
+fn team_approval_replaces_finished_and_only_notifies_once() {
+    let (home, _dir) = crate::run::tests::started(
+        "notify-approval",
+        crate::team::QUICK_FIX,
+        &[("rev", crate::team::REVIEWER, true)],
+    );
+    crate::run::tests::spend_rounds(&home, "rev");
+    let host = configured(&home, &Arc::new(AtomicU64::new(NOW)));
+    host.start(
+        "agent", "lead", "/project", None, None, None, false, "codex",
+    );
+    for _ in 0..2 {
+        host.integrated(
+            "agent",
+            &Event::Answered {
+                request: "r".into(),
+                choice: crate::integrated::Choice::Allow,
+                answers: None,
+                message: None,
+                in_chat: None,
+                by: None,
+            },
+        )
+        .unwrap();
+        host.integrated(
+            "agent",
+            &Event::TurnEnded {
+                outcome: crate::integrated::Outcome::Done,
+                error: None,
+                total_cost_usd: None,
+                duration_ms: None,
+                usage: None,
+                activity: None,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(count(&host), 1);
+    drain(&host, |op| {
+        let body = open(&host, &create(op));
+        assert_eq!(body.kind, NotificationKind::Permission);
+        assert_eq!(body.text.as_deref(), Some("Reviewer waits for you"));
+        assert_eq!(body.session, "lead");
+        Answer::Ok
+    });
+    let row = serde_json::from_value(
+        json!({"token":"lead","project":"/project","harness":"codex","run":"agent"}),
+    )
+    .unwrap();
+    host.team_approvals(&[row]).unwrap();
+    let pending: i64 = host
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT count(*) FROM waits", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(pending, 0);
+}
+
+impl Host {
+    /// Count new alerts for a held lead across successive list snapshots.
+    pub(crate) fn watch_test_approvals(&self) -> impl Fn() -> usize + '_ {
+        configure(self);
+        self.start(
+            "agent", "lead", "/project", None, None, None, false, "codex",
+        );
+        let sent = std::cell::Cell::new(0);
+        move || {
+            drain(self, |op| {
+                if let Operation::Create(event) = op {
+                    let body = open(self, &event);
+                    assert_eq!(body.kind, NotificationKind::Permission);
+                    assert_eq!(body.session, "lead");
+                    sent.set(sent.get() + 1);
+                }
+                Answer::Ok
+            });
+            sent.get()
+        }
+    }
+}

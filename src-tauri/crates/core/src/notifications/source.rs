@@ -269,11 +269,82 @@ impl Host {
         Ok(())
     }
 
+    fn approval(&self, session: &Session, text: String) -> Result<()> {
+        let open: bool = self.db.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM waits WHERE session=? AND turn IS NULL)",
+            [&session.token],
+            |row| row.get(0),
+        )?;
+        if open {
+            return Ok(());
+        }
+        self.resolve(&session.token, Some(""))?;
+        self.wait(Wait {
+            session: session.clone(),
+            kind: NotificationKind::Permission,
+            request: format!("team-approval-{}", uuid::Uuid::new_v4()),
+            text: Some(text),
+            presentation: None,
+        })
+    }
+
+    /// A lead may already be idle when its reviewer finishes. Keep one
+    /// request until all approvals that wait for the user are settled.
+    pub(crate) fn team_approvals(&self, rows: &[HeldRow]) -> Result<()> {
+        let runs = self.runs.lock().unwrap();
+        let pending = {
+            let db = self.db.lock().unwrap();
+            let mut query = db.prepare(
+                "SELECT session,request FROM waits WHERE request GLOB 'team-approval-*'",
+            )?;
+            let found = query.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            found.collect::<Result<HashMap<_, _>>>()?
+        };
+        for row in rows {
+            let waiting = row
+                .team_run
+                .as_ref()
+                .is_some_and(|team| team.lead == row.token && !team.waiting.is_empty());
+            if let Some(request) = pending.get(&row.token) {
+                if !waiting {
+                    self.resolve(&row.token, Some(request))?;
+                }
+            } else if waiting
+                && row.running != Some(true)
+                && row.conduct.is_empty()
+                && self.enabled()
+            {
+                if let Some(run) = row
+                    .run
+                    .as_ref()
+                    .and_then(|id| runs.get(id))
+                    .filter(|r| r.session.token == row.token && r.session.starter.is_none())
+                {
+                    if let Some(line) = &row.waits_for {
+                        self.approval(&run.session, line.as_str().to_owned())?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn finish(&self, run: &mut Run) -> Result<()> {
         run.terminal_request = None;
         let since = run.since.take();
         let delegated = run.owner.take().is_some() || run.session.starter.is_some();
         if std::mem::take(&mut run.user) && !delegated {
+            if self.enabled() {
+                if let Ok(Some(state)) = crate::run::state_at_once(&self.home, &run.session.token) {
+                    if let Some(line) = state.approval_wait().filter(|_| {
+                        crate::settings::agents_on(&crate::adapter::Registry::default(), &self.home)
+                    }) {
+                        return self.approval(&run.session, line);
+                    }
+                }
+            }
             let presentation = since.and_then(|since| {
                 let (presented, mut shown) = crate::presentations::recent(
                     &self.home,

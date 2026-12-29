@@ -8,7 +8,8 @@ import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.sv
 import { moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
 import { file, resetProjects } from "$lib/projects.svelte";
 import { keepRun } from "$lib/sessionModels";
-import type { RemoteState, SessionHereRow, SessionsHeldChanges } from "$lib/core";
+import { runs } from "$lib/runs.svelte";
+import type { RunState, RemoteState, SessionHereRow, SessionsHeldChanges } from "$lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 
 const A = "/home/ada/dev/one";
@@ -378,4 +379,23 @@ it("an unread mark applies only to the session on the named machine", async () =
     unreadMark({ token: session.token! });
     expect(session.unread).toBe(true);
   } finally { unfollow(); }
+});
+
+it("shares the reviewer's verdict through the lead without opening the reviewer", () => {
+  const lead = byKey(create(A, null, "claude-code", null).key)!;
+  const reviewer = byKey(create(A, null, "claude-code", null).key)!;
+  runs.of[lead.key] = {
+    run: { lead: lead.token, team: { name: "Checks" } },
+    plan: null, places: [], members: [{ token: reviewer.token, agent: "Reviewer" }],
+    gates: [{
+      gate: { id: 1, who: "Reviewer", when: "change" }, standing: "waiting",
+      verdict: { token: reviewer.token, approved: false, at: 1 },
+    }],
+  } as unknown as RunState;
+  try {
+    expect(runs.of[reviewer.key]).toBeUndefined();
+    expect(heldRowOf(reviewer).teamWords).toBe("asked for changes");
+  } finally {
+    delete runs.of[lead.key];
+  }
 });

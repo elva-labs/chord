@@ -118,6 +118,13 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     ),
     (
         "runs",
+        14,
+        "approval rounds",
+        "5523b3e3eeba94b4",
+        "c3cb08af5c035444",
+    ),
+    (
+        "runs",
         13,
         "untold messages",
         "c4a8a56286f0bb5a",
@@ -778,7 +785,12 @@ fn many_opening_a_store_at_once_change_it_once() {
 fn a_store_an_unfinished_build_recorded_is_given_what_it_lacks() {
     let (_dir, file) = kept("store-heals", beta_22());
     let conn = RUNS.open(&file).unwrap();
-    let whole = layout(&conn);
+    let mut whole = layout(&conn);
+    // SQLite appends a repaired column after the ones still present.
+    let runs = whole.0.get_mut("runs").unwrap();
+    let tips = runs.iter().position(|c| c.name == "branch_tips").unwrap();
+    let repaired = runs.remove(tips);
+    runs.push(repaired);
     conn.execute_batch(
         "ALTER TABLE verdicts DROP COLUMN tree_base;
          ALTER TABLE verdicts DROP COLUMN repository;
