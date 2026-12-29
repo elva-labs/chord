@@ -2,7 +2,8 @@ import { loginLabel, folderForAccount, resolveChoices } from "$lib/logins.svelte
 import { tick } from "svelte";
 import { asksThere } from "$lib/accountThere";
 import { ACTIONS, chordFor, describe, inMode, type ActionKey } from "$lib/keys.svelte";
-import { inEarlier } from "$lib/earlier.svelte";
+import { takeFromEarlier } from "$lib/earlier.svelte";
+import { asWindowRow, destinationsOf, drawnUnder, listedInEarlier, standsInEarlier } from "$lib/putAway.svelte";
 import { seenAt } from "$lib/seen.svelte";
 import { elsewhere } from "$lib/elsewhere.svelte";
 import { actionFor, type Action } from "$lib/keymap";
@@ -62,7 +63,6 @@ import {
   defaultAgent,
   hasName,
   historyLabel,
-  knownActive,
   lastActive,
   lastChanged,
   activeShown,
@@ -674,9 +674,19 @@ export function readPastForGoTo() {
 }
 
 const watched = $derived(machineGroups(ALL, machineView.machines, [], new Set(), () => null));
+const destinations = $derived(destinationsOf(watched.listed.values()));
+
+/** Whether the sessions list has this session in Earlier by hand. */
+const standsAway = (session: Session) =>
+  standsInEarlier(session, drawnUnder(session, machineView.pick === ALL, destinations));
+
+/** Whether a project has rows in the sessions list. */
+const drawn = (path: string) => watched.byPath.has(path) || workspace.open.some((project) => project.path === path);
+
 function watchedItems(query: string, now: number): Standing[] {
   const found: Standing[] = [];
-  for (const { id, row, path, machine } of watched.listed.values()) {
+  for (const listed of watched.listed.values()) {
+    const { id, row, path, machine } = listed;
     const move = movedAwayOf(row.token);
     if (move && movedHost(move) !== hostFor(machine)) continue;
     const label = row.title || "New session";
@@ -688,7 +698,7 @@ function watchedItems(query: string, now: number): Standing[] {
       token: row.token,
       changed: activeAt(row),
       asks: row.waits != null,
-      away: row.earlier === true || (held !== undefined && inEarlier(held, activeAt(row))),
+      away: asWindowRow(held, drawn) ? standsAway(held) : listedInEarlier(listed, held),
       item: { kind: "listed", id, label, machine: tag, group: SESSIONS, project,
         waiting: needs(row), when: row.running ? "now" : since(activeAt(row), now) },
     });
@@ -710,7 +720,7 @@ interface Standing {
   /** When it last changed. */
   changed: number;
   asks: boolean;
-  /** It was put away, and neither opened nor active since. */
+  /** It stands in Earlier because the user put it there. */
   away: boolean;
 }
 
@@ -762,7 +772,7 @@ export function goToItems(query: string): PaletteItem[] {
         token: session.token,
         changed: lastChanged(session),
         asks: session.needs !== null,
-        away: inEarlier(session, knownActive(session) ?? 0),
+        away: standsAway(session),
         item: {
           kind: "session",
           id: `session:${session.key}`,
@@ -1728,6 +1738,7 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
         type: "close",
         then: () => {
           revealMachine(item.session.project);
+          takeFromEarlier(item.session);
           if (goTo(item.session.key)) focusPane("agent");
         },
       };

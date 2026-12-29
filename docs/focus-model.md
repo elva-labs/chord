@@ -164,8 +164,10 @@ their latest change. What counts as on screen:
   second on screen or as soon as another is opened.
 - A session put away in Earlier or stopped is passed over until it is opened
   again. Typing finds it. One put away while it is on screen counts again once
-  you write in it there. One that is active again without being opened stands
-  under Not opened yet.
+  you write in it or answer what it asks there. One the sessions list shows
+  [out of Earlier](reference/sessions.md#what-a-row-says) without it being
+  opened stands under Not opened yet: it is active again, asks or is unread,
+  or one it started runs, asks or is unread.
 
 Once something is typed, the sessions that match stand under one heading in
 the same order, with the one on screen last. Every open project is listed, with how many of the

@@ -52,7 +52,7 @@ import { paletteChanged, resetPluginPalette } from "$lib/pluginPalette.svelte";
 import { flash } from "$lib/flash.svelte";
 import { resetChats } from "$lib/chats.svelte";
 import { cameOnScreen, resetSeen } from "$lib/seen.svelte";
-import { moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
+import { inEarlier, moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
 import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
 import { agents } from "$lib/agents.svelte";
 import { reset as resetTeams, teams } from "$lib/teams.svelte";
@@ -268,6 +268,46 @@ describe("go to", () => {
     const items = goToItems("");
     expect(sessionKeys(items)).toEqual([two.key, one.key]);
     expect(items[0]).toMatchObject({ group: "Not opened yet" });
+  });
+
+  it.each(["asks", "is unread", "started one that asks"])("lists one put away that the sessions list keeps out of Earlier, as it %s", (why) => {
+    const [away, other, kid] = [create(A), create(B), create(C)];
+    started(away.key, "pty-1", "sid-1");
+    started(kid.key, "pty-2", "sid-2");
+    for (const session of [away, other]) cameOnScreen(session.token);
+    select(other.key);
+    if (why === "asks") away.needs = "permission";
+    else if (why === "is unread") away.unread = true;
+    else {
+      conductor.startedBy[kid.key] = away.token;
+      kid.needs = "permission";
+    }
+    away.activeAt = Date.now();
+    moveToEarlier(away, away.activeAt);
+    const own = goToItems("").find((item) => item.kind === "session" && item.session.key === away.key);
+    expect(own).toMatchObject({ group: "Not opened yet" });
+    away.needs = null;
+    away.unread = false;
+    kid.needs = null;
+    kid.status = "exited";
+    expect(sessionKeys(goToItems(""))).not.toContain(away.key);
+  });
+
+  it("opens one put away that is found by typing, as a click on its row does", () => {
+    const [one, two] = [create(A), create(B)];
+    for (const session of [one, two]) {
+      session.activeAt = Date.now();
+      cameOnScreen(session.token);
+    }
+    select(two.key);
+    moveToEarlier(two);
+    const found = goToItems("two").find((item) => item.kind === "session")!;
+    const picked = pickItem(found);
+    if (picked.type === "close") picked.then?.();
+    expect(inEarlier(two, two.activeAt!)).toBe(false);
+    select(one.key);
+    cameOnScreen(one.token);
+    expect(goToItems("")[0]).toMatchObject({ group: "Last seen", session: { key: two.key } });
   });
 
   it("finds the one on screen by typing, after the others", () => {

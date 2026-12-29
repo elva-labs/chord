@@ -477,6 +477,23 @@ test("an unknown request counts once and has the same marks as a question", asyn
   await expect(chip(page, "Juniper")).toHaveText("Juniper1");
 });
 
+test("go to lists what another machine's list keeps out of Earlier, and not the rest", async ({ page }) => {
+  await boot(page, [computer("Juniper", [
+    row("Asks", { waits: "permission", earlier: true }),
+    row("Unread", { unread: true, earlier: true }),
+    row("Starter", { earlier: true }),
+    row("Kid", { starter: "Starter", waits: "permission" }),
+    row("Quiet", { earlier: true }),
+  ])]);
+  await page.getByTestId("sessions-nav").focus();
+  await page.keyboard.press("ControlOrMeta+p");
+  const found = page.locator("[data-testid='palette-row'][data-kind='session']");
+  await expect(found).toHaveCount(4);
+  for (const name of ["Asks", "Unread", "Starter", "Kid"]) await expect(found.filter({ hasText: name })).toHaveCount(1);
+  await page.keyboard.type("Quiet");
+  await expect(found).toHaveCount(1);
+});
+
 test("the folded Mac column shows its machine button above the folds", async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
   await boot(page, [juniper, attic]);
