@@ -40,7 +40,7 @@
   import { endDemo, followPairing, pairing } from "./pairing.svelte";
   import { phone } from "./phone";
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
-  import { current, followHistory, route } from "./route.svelte";
+  import { current, followHistory, route, startAtRoot, startup } from "./route.svelte";
   import { capturePlace, forgetPlace, restorePlace, savePlace } from "./place.svelte";
   import { followScreen, showStrip } from "./screen.svelte";
   import { accountCopy, followSettings, forgetSettings } from "./settings.svelte";
@@ -49,7 +49,7 @@
   import { closeTalk } from "./talk.svelte";
 
   onMount(() => {
-    const stops = [followScreen(phone()), followGate(phone()), followHistory()];
+    const stops = [followScreen(phone()), followGate(phone()), followHistory(), startAtRoot()];
     return () => stops.forEach((stop) => stop());
   });
 
@@ -129,10 +129,8 @@
       forgetPlace();
       return;
     }
-    if (started || !open || !follows || asking || paired.state !== "paired") return;
+    if (started || !open || !follows || asking || startup.rewinding || paired.state !== "paired") return;
     started = true;
-    // A reloaded web view can still be on the previous session's entry.
-    if (history.state?.depth || history.state?.covers) history.replaceState({ depth: 0 }, "");
     if (!window.ChordSystem?.pendingNotice?.()) untrack(() => restorePlace(device));
   });
   $effect(() => {
