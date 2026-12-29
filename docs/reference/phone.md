@@ -1426,8 +1426,10 @@ restart. One that a question takes the place of, or whose session leaves
 the list, stays closed. For half a second after a question has gone from
 the screen, only the bar at the top takes taps, so a quick second tap
 does not press what took its place. Nothing takes taps for the same half
-second after an unlock, or as **New session**, its list of folders or a
-sheet that asks for a yes comes up.
+second after an unlock, or as **New session** or its list of folders comes
+up. The same holds when that list changes to another place, reports a
+folder it could not open or closes its **In** sheet, and when a sheet that
+asks for a yes comes up or goes away.
 
 It keeps identifiers and positions in the web view. Opening something
 else is written at once, and a position at least every 300 milliseconds
@@ -2070,11 +2072,14 @@ holds your latest project, with Git repositories first. **In** changes the
 place. **Find a folder** searches every place at once and puts names that
 begin with your words first. Tapping an existing project chooses that
 project. Tapping another folder takes it to **New session**, where a line
-says that it becomes a project when you start.
+names the folder and its place and says that it becomes a project when you
+start. While the computer reads a folder you tapped, you can tap another,
+open **In** or search instead. The first folder is then no longer chosen.
 
 When you start, the phone asks whether you trust the folder for the
-selected agent and names the settings and instructions it found there.
-If those change before the session starts, it shows them and asks again.
+selected agent. It says which place the folder is in and names the settings
+and instructions it found there. If those change before the session starts,
+it shows them and asks again.
 **Not now** starts nothing and keeps your message.
 
 If a folder has gone, the phone says so and reads the list again. If it has
@@ -2087,9 +2092,10 @@ question of trust also stays through a lock. After a restart, start the
 session again to see it.
 
 A start that stops after the computer accepted it stays in the sessions
-list with its message. **Try again** looks at the folder afresh and takes
-the message back to **New session**. A folder that has gone offers only
-**Remove**.
+list with its message. **Try again** looks at the folder afresh and then
+takes the message back to **New session**. If the computer does not answer,
+the start and its message stay in the list. A folder that has gone offers
+only **Remove**.
 
 The computer offers the folders directly in each place. A folder that
 holds projects leads to its own list. It cannot itself be opened this

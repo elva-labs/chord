@@ -5,7 +5,7 @@ import { ASKS_TO_RUN, READY, relayHistory, relaySnapshot } from "../conversation
 import { machine, session, STUDIO } from "../lists";
 import type { SessionsList } from "../../src/phone";
 import type { Job } from "../../src/projects.svelte";
-import { heard, installFakePhone, setSessions, tellEvent, tellGate, type FakePhone } from "./fake";
+import { heard, holdRest, installFakePhone, letGo, setSessions, tellEvent, tellGate, type FakePhone } from "./fake";
 
 const walk = session("walk", "Walk", { held: true });
 const list = (sessions = [walk], over = {}): SessionsList => ({
@@ -80,21 +80,6 @@ for (const sheet of ["compact", "confirm"] as const) {
   });
 }
 
-/** Keeps the half second without taps from ending until it is let go, so a
-    slow machine cannot tap too late. */
-async function holdRest(page: Page) {
-  await page.evaluate(() => {
-    const real = window.setTimeout;
-    const held: (() => void)[] = [];
-    window.setTimeout = ((run: () => void, after?: number, ...rest: unknown[]) =>
-      after === 500 ? (held.push(run), 0) : real(run, after, ...rest)) as typeof window.setTimeout;
-    (window as unknown as { letGo: () => void }).letGo = () => {
-      window.setTimeout = real;
-      for (const run of held) run();
-    };
-  });
-}
-const letGo = (page: Page) => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
 const pressed = async (page: Page) => (await heard(page)).calls.map(call => call.method).filter(method => /answer|interrupt|send/.test(method));
 
 for (const [button, running] of [["Stop", true], ["Send", false]] as const) {

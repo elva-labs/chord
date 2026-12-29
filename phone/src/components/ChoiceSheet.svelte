@@ -19,7 +19,7 @@
     onPick: (value: string) => void;
     onClose: () => void;
     testid: string;
-    confirm?: { detail: string; items?: string[]; after?: string; scope?: string; cancel: string; accept: string };
+    confirm?: { place?: string; detail: string; items?: string[]; after?: string; scope?: string; cancel: string; accept: string };
   }
 
   let { title, choices, onPick, onClose, testid, confirm }: Props = $props();
@@ -40,6 +40,12 @@
     };
   });
 
+  /** What a question lay over is under the finger once it goes. */
+  function close() {
+    if (confirm) restTaps("page");
+    onClose();
+  }
+
   function pressed(event: KeyboardEvent) {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -56,21 +62,22 @@
 
 <svelte:window onkeydown={pressed} />
 
-<button class="shade" tabindex="-1" aria-label="Close" data-testid="{testid}-shade" onclick={onClose}></button>
+<button class="shade" tabindex="-1" aria-label="Close" data-testid="{testid}-shade" onclick={close}></button>
 <div bind:this={sheet} class="sheet" role="dialog" aria-modal="true" aria-label={title} tabindex="-1" data-testid={testid}>
   <div class="grip"></div>
   {#if confirm}
     <div class="ask">
       <section>
         <b>{title}</b>
+        {#if confirm.place}<p data-testid="{testid}-place">{confirm.place}</p>{/if}
         <p>{confirm.detail}</p>
         {#if confirm.items?.length}<ul data-testid="{testid}-items">{#each confirm.items as item (item)}<li>{item}</li>{/each}</ul>{/if}
         {#if confirm.after}<p>{confirm.after}</p>{/if}
         {#if confirm.scope}<p data-testid="{testid}-scope">{confirm.scope}</p>{/if}
       </section>
       <div>
-        <button onclick={onClose}>{confirm.cancel}</button>
-        <button class="accept" data-testid="{testid}-accept" onclick={() => { onClose(); onPick("accept"); }}>{confirm.accept}</button>
+        <button onclick={close}>{confirm.cancel}</button>
+        <button class="accept" data-testid="{testid}-accept" onclick={() => { close(); onPick("accept"); }}>{confirm.accept}</button>
       </div>
     </div>
   {:else}

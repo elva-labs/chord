@@ -1,6 +1,7 @@
 <script lang="ts">
   import { draft, unavailable } from "../newSession.svelte";
   import { saveStart } from "../outbox.svelte";
+  import { lookAgain, type PickedFolder } from "../folders.svelte";
   import { accountPhone, phone, words, type FollowedMachine } from "../phone";
   import { ProjectError, canRetryStart, problem, projectCall, repository, type Choices, type Job, type Tracked } from "../projects.svelte";
   import { current, push, sheetClosed } from "../route.svelte";
@@ -24,6 +25,7 @@
   let trusting = $state<string>();
   let busy = $state(false);
   let error = $state("");
+  let looking = $state(false);
 
   let place = $state("");
   $effect(() => {
@@ -53,6 +55,15 @@
     const { id, url, path, name, agent } = original;
     try {
       const reopens = action === "retry" && opens;
+      const where = label || place || path;
+      let folder: PickedFolder | undefined;
+      if (reopens) {
+        // The row and its message stay until the folder has answered.
+        looking = true;
+        folder = await lookAgain(scoped, machine, original, where);
+        looking = false;
+        if (draft.current !== form || current().screen !== "sessions") return;
+      }
       if (action === "retry" && !opens && canRetryStart(original)) {
         const result = await creation.retryStart(scoped, row, trust);
         if (result?.state === "failed") error = problem(result.kind ?? "startFailed");
@@ -71,7 +82,7 @@
       const open = await form.takeStopped(scoped, { ...source, job: stopped }, saveStart, action);
       if (!open || draft.current !== form) return;
       form.pickMachine(machine);
-      if (reopens) await form.reopen(scoped, machine, original, label || place || path);
+      if (reopens) form.reopen(original, where, folder);
       if (action === "retry" && url) {
         creation.editing = { clone: true, name, path, query: url, repo: repository(url) };
         creation.active = true;
@@ -95,7 +106,7 @@
         trusting = original.agent ?? undefined;
       } else error = words(e);
     } finally {
-      busy = false;
+      busy = looking = false;
     }
   }
 </script>
@@ -129,6 +140,7 @@
       </div>
     </div>
   {/if}
+  {#if looking}<p role="status">Looking for {job.name} on {computer}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if job.text}
     <div class={["row", { dim: away || failed }]}>

@@ -1,5 +1,5 @@
 import { words, type Phone } from "./phone";
-import { projectCall, ProjectError, type Choices, type Place, type Project } from "./projects.svelte";
+import { projectCall, ProjectError, type Choices, type Job, type Place, type Project } from "./projects.svelte";
 
 export interface Folder { name: string; kind: "git" | "folder" | "project" | "place"; count?: number }
 
@@ -12,8 +12,9 @@ export interface PickedFolder extends Project {
   has: Record<string, string[]>;
   trusted: string[];
   scope: Record<string, string>;
-  /** What it has for agents is no longer what the person was shown. */
-  changed?: boolean;
+  /** The agents it has other settings or instructions for than the person
+      was shown. */
+  changed?: string[];
 }
 
 export interface Shelf {
@@ -34,7 +35,10 @@ export interface SavedFinding { path: string; query: string }
 /** Whether `path` is the entry `name` of the folder `parent`. Paths are the
     computer's own, so they are compared here and never put together. */
 export function holds(parent: string, name: string, path: string) {
-  return path.startsWith(parent) && path.slice(parent.length).replace(/^[/\\]/, "") === name;
+  if (!path.startsWith(parent)) return false;
+  const rest = path.slice(parent.length);
+  // Only the top of a disk ends in a separator itself.
+  return /[/\\]$/.test(parent) ? rest === name : /^[/\\]/.test(rest) && rest.slice(1) === name;
 }
 
 /** One visit to Open a folder. A new visit is a new object, so an answer to
@@ -94,6 +98,13 @@ export class Finding {
   go(path: string) {
     this.path = path;
     this.query = "";
+    this.drop();
+  }
+
+  /** The person has moved on, so what a folder tapped before answers no
+      longer counts. */
+  drop() {
+    this.picking = undefined;
     this.missed = undefined;
   }
 
@@ -127,14 +138,17 @@ export class Finding {
     }
   }
 
-  /** The folder as it can be picked, or nothing where it cannot. */
+  /** The folder as it can be picked, or nothing where it cannot or where the
+      person moved on before the answer. The last tap wins. */
   async pick(phone: Phone, place: Place, name: string): Promise<PickedFolder | undefined> {
-    if (this.picking) return;
+    if (this.picking?.path === place.path && this.picking.name === name) return;
     this.missed = undefined;
-    this.picking = { path: place.path, name };
+    const mine = this.picking = { path: place.path, name };
     try {
-      return await inspect(phone, this.machine, place.path, name, place.label);
+      const folder = await inspect(phone, this.machine, place.path, name, place.label);
+      return this.picking === mine ? folder : undefined;
     } catch (error) {
+      if (this.picking !== mine) return;
       const kind = error instanceof ProjectError ? error.kind : "failed";
       this.missed = { kind, name, label: place.label, message: words(error) };
       if (kind === "gone" || kind === "invalidName" || kind === "invalidPlace") {
@@ -143,7 +157,7 @@ export class Finding {
         void this.look(phone, place.path);
       }
     } finally {
-      this.picking = undefined;
+      if (this.picking === mine) this.picking = undefined;
     }
   }
 }
@@ -152,4 +166,13 @@ export async function inspect(phone: Phone, machine: string, path: string, name:
   const { value, agents, signedOut, stamp, has, trusted, scope } =
     await projectCall<PickedFolder>(phone, machine, { op: "folder", path, name });
   return { path, name, label, value, agents, signedOut, stamp, has, trusted, scope };
+}
+
+/** The folder of a stopped start as it is now, or nothing where it has gone. */
+export async function lookAgain(phone: Phone, machine: string, job: Job, label: string) {
+  try {
+    return await inspect(phone, machine, job.path, job.name, label);
+  } catch (error) {
+    if (!(error instanceof ProjectError) || (error.kind !== "gone" && error.kind !== "invalidPlace")) throw error;
+  }
 }

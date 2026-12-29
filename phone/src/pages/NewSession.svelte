@@ -27,7 +27,17 @@
   const creation = form.creation;
   /** Neither the folders nor the project editor have its place. */
   const front = $derived(!form.finding && !(creation.active && creation.editing));
-  $effect(() => { if (front) restTaps("page"); });
+  let over = $state<HTMLElement>();
+  let fields = $state<HTMLElement>();
+  let wasFront = untrack(() => front);
+  $effect(() => {
+    if (front) restTaps("page");
+    if (front === wasFront) return;
+    wasFront = front;
+    // What had the focus has gone with its page.
+    const next = untrack(() => front ? fields?.querySelector<HTMLElement>("[data-testid=pick-Project]") : over);
+    next?.focus({ preventScroll: true });
+  });
   const blocked = $derived(reason ?? (!host?.phoneMakeProjects ? "Update Chord on this computer." : null));
   const noFolders = $derived(blocked ?? (!host?.phoneOpenFolders ? "Update Chord on this computer." : null));
   const held = $derived(form.opens ? noFolders : form.job ? blocked : null);
@@ -38,7 +48,7 @@
   const options = $derived({
     On: machines.map(m => ({ name: machineName(m), value: m.device, about: unavailable(m), off: !!unavailable(m), on: m === host })),
     Project: [...form.available.map(p => ({ name: p.name, value: "project:" + p.value, on: p.value === form.project,
-      about: form.available.some(other => other !== p && other.name === p.name) ? p.value : null })),
+      about: p === form.folder ? "In " + form.folder.label : form.available.some(other => other !== p && other.name === p.name) ? p.value : null })),
       { value: "make", name: "New project", icon: "plus", rule: true, off: !!blocked, about: blocked ?? "An empty folder on " + machineName(host) },
       { value: "clone", name: "Clone a repository", icon: "branch", off: !!blocked, about: blocked ?? "From GitHub or any Git address" },
       { value: "open", name: "Open a folder", icon: "folder", off: !!noFolders, about: noFolders ?? "One that is already on " + machineName(host) },
@@ -97,20 +107,20 @@
 {#snippet field(title: Field, choices: Choice[], empty: string)}
   {const canPick = $derived(choices.length > 1 || (choices.length === 1 && !choices[0].on))}
   <button class="field" data-testid="pick-{title}" disabled={!canPick || form.sending || form.taking || creation.making} onclick={() => show(title)}>
-    <span>{title}</span><b class={{ faint: !choices.some(c => c.on) }}>{choices.find(c => c.on)?.name ?? empty}</b>
+    <span>{title}</span><b class={{ faint: !choices.some(c => c.on) }}>{choices.find(c => c.on)?.name ?? empty}{#if title === "Project" && form.opens}{" "}<small>in {form.opens.label}</small>{/if}</b>
     {#if canPick}<Icon name="chev" size={16} />{/if}
   </button>
 {/snippet}
 
 {#if form.finding}
-  <FolderPicker {form} finding={form.finding} reason={noFolders} computer={machineName(host)} mac={host?.platform === "macos"} />
+  <FolderPicker bind:main={over} {form} finding={form.finding} reason={noFolders} computer={machineName(host)} mac={host?.platform === "macos"} />
 {:else if creation.active && creation.editing}
-  <ProjectEditor {form} bind:edit={creation.editing} {machines} reason={blocked} computer={machineName(host)} />
+  <ProjectEditor bind:main={over} {form} bind:edit={creation.editing} {machines} reason={blocked} computer={machineName(host)} />
 {:else}
 <main data-testid="new-session">
   <PushedBar title="New session" />
   <section>
-    <div class="picks">
+    <div class="picks" bind:this={fields}>
       {@render field("On", options.On, "No computers")}
       {@render field("Project", options.Project, unknown ? "–" : form.project || "Choose")}
       {@render field("Agent", options.Agent, unknown || !form.selected ? "–" : form.agent || "None available")}
@@ -138,7 +148,7 @@
       <p role="status">{form.selected?.signedOut ? "Sign in to an agent on this computer." : form.project ? "Install an agent on this computer." : "Open a project on this computer first."}</p>
     {/if}
     {#if form.opens && form.chosen && !reason && !held && !form.error && !form.uncertain && !form.projects.some(p => p.value === form.project)}
-      <p role="status" data-testid="becomes-project">{form.opens.name} becomes a project on {machineName(host)} when you start.</p>
+      <p role="status" data-testid="becomes-project">{form.opens.name} in {form.opens.label} becomes a project on {machineName(host)} when you start.</p>
     {/if}
     <button class="go" data-testid="start-session" disabled={!!reason || !!held || !form.canStart || creation.making} onclick={() => start()}>
       {form.sending ? "Starting…" : form.job?.state === "cloning" ? "Start when the clone is done" : host ? "Start on " + machineName(host) : "Start"}
@@ -149,8 +159,8 @@
   <ChoiceSheet title={sheet} choices={options[sheet]} testid="new-choices" onClose={() => page.choice = null} onPick={pick} />
 {/if}
 {#if form.opens && trusting === form.opens.value && form.chosen}
-  <TrustProject project={form.opens.name} agent={form.chosen.name} computer={machineName(host)}
-    has={form.opens.has[form.agent] ?? []} scope={form.opens.scope[form.agent]} changed={form.opens.changed}
+  <TrustProject project={form.opens.name} place={form.opens.label} agent={form.chosen.name} computer={machineName(host)}
+    has={form.opens.has[form.agent] ?? []} scope={form.opens.scope[form.agent]} changed={form.opens.changed?.includes(form.agent)}
     close={() => page.trusting = undefined} accept={() => start(true)} />
 {:else if form.job && trusting === form.job.id && form.chosen}
   <TrustProject project={form.job.name} agent={form.chosen.name} computer={machineName(host)}
@@ -159,6 +169,7 @@
 {/if}
 
 <style>
+  .field small { font-size: inherit; font-weight: 400; color: var(--ink-2); }
   .field b.faint { color: var(--quiet-ink); font-weight: 400; }
   main, section { display: flex; flex-direction: column; }
   main { height: 100dvh; padding-bottom: max(var(--inset-bottom), var(--inset-keyboard)); background: var(--deep); color: var(--ink); --bg: var(--deep); }

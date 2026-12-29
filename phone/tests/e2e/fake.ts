@@ -889,3 +889,19 @@ export async function setMail(page: Page, next: MailState | "held", all?: MailSt
 export async function setMoved(page: Page, moved: NonNullable<FakePhone["moved"]>) {
   await page.evaluate((moved) => (window as unknown as { __SET_MOVED__: (moved: unknown) => void }).__SET_MOVED__(moved), moved);
 }
+
+/** Keeps the half second without taps from ending until it is let go, so a
+    slow machine cannot tap too late. */
+export async function holdRest(page: Page) {
+  await page.evaluate(() => {
+    const real = window.setTimeout;
+    const held: (() => void)[] = [];
+    window.setTimeout = ((run: () => void, after?: number, ...rest: unknown[]) =>
+      after === 500 ? (held.push(run), 0) : real(run, after, ...rest)) as typeof window.setTimeout;
+    (window as unknown as { letGo: () => void }).letGo = () => {
+      window.setTimeout = real;
+      for (const run of held) run();
+    };
+  });
+}
+export const letGo = (page: Page) => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());

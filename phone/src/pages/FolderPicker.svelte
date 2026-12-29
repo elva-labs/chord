@@ -5,7 +5,7 @@
    * goes back to New session. Nothing changes on the computer until the
    * session starts.
    */
-  import { onMount, untrack } from "svelte";
+  import { untrack } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import ChoiceSheet from "../components/ChoiceSheet.svelte";
   import PushedBar from "../pairing/PushedBar.svelte";
@@ -19,7 +19,8 @@
   import { restTaps } from "../rest";
   import { following } from "../sessions.svelte";
 
-  let { form, finding, reason, computer, mac }: {
+  let { form, finding, reason, computer, mac, main = $bindable() }: {
+    main?: HTMLElement;
     form: NewSession; finding: Finding; reason: string | null; computer: string; mac: boolean;
   } = $props();
 
@@ -27,7 +28,13 @@
   ownSheet(page, "places", () => shelves.length ? true : null);
   // Before a sheet that is open already mounts, as Back puts the last away first.
   $effect.pre(() => untrack(() => covered(() => form.finding = undefined)));
-  onMount(() => restTaps("page"));
+  // Another place and a line above the rows both put a row under the finger
+  // that was not there.
+  $effect(() => {
+    void finding.path;
+    void finding.missed;
+    restTaps("page");
+  });
   $effect(() => {
     if (!reason) untrack(() => {
       finding.missed = undefined;
@@ -68,7 +75,7 @@
   }
 
   async function pick(row: Row) {
-    if (reason || finding.picking) return;
+    if (reason) return;
     const inside = (path: string) => holds(row.place.path, row.name, path);
     const sessions = following.list?.sessions ?? [];
     if (row.kind === "place") {
@@ -84,8 +91,19 @@
       }
     }
     const folder = await finding.pick(phone(), row.place, row.name);
-    // Back, or another computer, came first.
+    // Back, another computer or an existing project came first.
     if (folder && form.finding === finding) form.take(folder, following.list?.sessions ?? []);
+  }
+
+  /** Its button goes, and rows may come up where it was. */
+  function again(look: () => Promise<void>) {
+    restTaps("page");
+    void look();
+  }
+
+  function closePlaces() {
+    page.places = false;
+    restTaps("page");
   }
 
   let section = $state<HTMLElement>();
@@ -104,18 +122,19 @@
   <div class="picks"><div class="line" role="status"><i class="spin"></i><span>Looking in {label} on {computer}</span></div></div>
 {/snippet}
 
-<main data-testid="folder-picker">
+<main bind:this={main} tabindex="-1" aria-label="Open a folder" data-testid="folder-picker">
+  <p class="sr-only" role="status" data-testid="folder-reading">{finding.picking ? `Looking in ${finding.picking.name} on ${computer}` : ""}</p>
   <PushedBar title="Open a folder" />
   <div class="find">
     <div class="picks">
       <label class="entry"><Icon name="search" size={16} />
         <input bind:value={finding.query} data-testid="folder-query" placeholder="Find a folder" aria-label="Find a folder" autocomplete="off" enterkeyhint="search" {...searchTyping()}
-          oninput={() => finding.missed = undefined}
+          oninput={() => finding.drop()}
           onkeydown={e => { if (e.key === "Enter" && !e.isComposing) e.currentTarget.blur(); }} />
-        {#if finding.query}<button class="clear" aria-label="Clear" data-testid="folder-clear" onclick={() => finding.query = ""}><Icon name="x" size={16} /></button>{/if}
+        {#if finding.query}<button class="clear" aria-label="Clear" data-testid="folder-clear" onclick={() => { finding.query = ""; finding.drop(); }}><Icon name="x" size={16} /></button>{/if}
       </label>
       {#if !query}
-        <button class="field" data-testid="folder-place" disabled={!shelves.length} onclick={() => page.places = true}>
+        <button class="field" data-testid="folder-place" disabled={!shelves.length} onclick={() => { finding.drop(); page.places = true; }}>
           <span>In</span><b>{here?.place.label ?? "–"}</b><Icon name="chev" size={16} />
         </button>
       {/if}
@@ -135,7 +154,7 @@
   </div>
   <section bind:this={section} data-testid="folder-list" onscroll={() => { if (section && shown !== undefined) page.top = section.scrollTop; }}>
     {#each groups as group (group.title)}
-      <div class="sub"><b>{group.title}</b>{#if !query && group.order}<span>{group.rows.length}, {group.order}</span>{/if}</div>
+      <div class="sub"><h2>{group.title}</h2>{#if !query && group.order}<span>{group.rows.length}, {group.order}</span>{/if}</div>
       <div class="picks opts">
         {#each group.rows as row (row.place.path + "\n" + row.name)}
           {const busy = $derived(finding.picking?.name === row.name && finding.picking.path === row.place.path)}
@@ -155,7 +174,7 @@
     {:else if !shelves.length}
       {#if finding.error}
         <p role="alert">{finding.error}</p>
-        <button class="go" onclick={() => finding.load(phone())}>Try again</button>
+        <button class="go" onclick={() => again(() => finding.load(phone()))}>Try again</button>
       {:else}
         <div class="picks"><div class="line" role="status"><i class="spin"></i><span>Looking for folders on {computer}</span></div></div>
       {/if}
@@ -173,7 +192,7 @@
         </span></div></div>
         {#if mac && here.kind === "noAnswer"}<p>Answer it on {computer}. You can open folders in other places until then.</p>
         {:else if mac && here.kind === "noAccess"}<p>Open System Settings there, then Privacy &amp; Security, Files &amp; Folders, and turn it on for Chord. You can open folders in other places until then.</p>{/if}
-        <button class="go" onclick={() => finding.look(phone(), here.place.path)}>Try again</button>
+        <button class="go" onclick={() => again(() => finding.look(phone(), here.place.path))}>Try again</button>
       {:else if query && !rows.length && searched.length}
         <p class="none"><b>No folder called “{finding.query.trim()}”</b> in {list(searched.map(shelf => shelf.place.label))}.</p>
         <p>Folders further down are not listed. Open one once from Chord on a computer, and the folders beside it show up here too.</p>
@@ -193,7 +212,7 @@
   </section>
 </main>
 {#if page.places && shelves.length}
-  <ChoiceSheet title="In" testid="folder-places" onClose={() => page.places = false} onPick={go}
+  <ChoiceSheet title="In" testid="folder-places" onClose={closePlaces} onPick={go}
     choices={placeChoices(shelves.map(shelf => shelf.place), finding.path)} />
 {/if}
 
@@ -203,7 +222,8 @@
   .find { flex: none; gap: 8px; padding: 4px calc(14px + var(--inset-right)) 8px calc(14px + var(--inset-left)); }
   section { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; gap: 8px; padding: 0 calc(14px + var(--inset-right)) 8px calc(14px + var(--inset-left)); }
   section > * { flex: none; }
-  main { overflow-wrap: anywhere; }
+  main { overflow-wrap: anywhere; outline: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .picks { background: var(--surface); border-radius: var(--radius); box-shadow: inset 0 0 0 1px var(--rule); }
   button, input { background: none; border: 0; color: inherit; font: inherit; min-height: 48px; }
   button:disabled { opacity: .55; }
@@ -231,7 +251,7 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   .go { margin-top: auto; border-radius: var(--radius); font-weight: 600; background: var(--accent); color: var(--surface); padding: 0 12px; }
   .sub { display: flex; justify-content: space-between; gap: 10px; padding: 6px 4px 0; font-size: 13px; color: var(--ink-2); }
-  .sub b { font-weight: 600; }
+  h2 { margin: 0; font: inherit; font-weight: 600; }
   small { display: block; font-size: 13px; color: var(--ink-2); }
   .opts button { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 6px 14px; font-size: 15.5px; content-visibility: auto; contain-intrinsic-block-size: auto 48px; }
   .opts button + button { border-top: 1px solid var(--rule); }

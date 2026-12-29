@@ -1,5 +1,5 @@
 import { accountPhone, refused, words, type FollowedMachine, type ListedSession, type Phone, type SessionsList } from "./phone";
-import { Finding, inspect, type PickedFolder, type SavedFinding } from "./folders.svelte";
+import { Finding, type PickedFolder, type SavedFinding } from "./folders.svelte";
 import { Projects, projectCall, ProjectError, type Creation, type Job, type Project, type Tracked } from "./projects.svelte";
 
 export function unavailable(machine: FollowedMachine | undefined) {
@@ -245,20 +245,13 @@ export class NewSession {
     this.lost = `${folder.name} is no longer in ${folder.label ?? "its place"}. Nothing was started. Choose another project.`;
   }
 
-  /** Looks at the folder of a stopped start again, whose message is back in
-      the draft. What the computer now says of it is what the next start asks
-      trust for. */
-  async reopen(phone: Phone, machine: string, job: Job, label: string) {
-    try {
-      const folder = await inspect(phone, machine, job.path, job.name, label);
-      if (this.machine !== machine || this.project || this.text !== job.text) return;
-      this.take(folder, []);
-      if (this.agents.some(a => a.value === job.agent)) this.agent = job.agent!;
-    } catch (error) {
-      if (this.machine !== machine || this.project) return;
-      if (error instanceof ProjectError && (error.kind === "gone" || error.kind === "invalidPlace")) this.#lose({ name: job.name, label });
-      else this.lost = words(error);
-    }
+  /** Picks the folder of a stopped start again, whose message is back in the
+      draft. What the computer now says of it is what the next start asks
+      trust for. No `folder` means that it has gone. */
+  reopen(job: Job, label: string, folder?: PickedFolder) {
+    if (!folder) return this.#lose({ name: job.name, label });
+    this.take(folder, []);
+    if (this.agents.some(a => a.value === job.agent)) this.agent = job.agent!;
   }
 
   resume(machine: string, job: Job) {
@@ -358,9 +351,13 @@ export class NewSession {
           return;
         }
         if (error.kind === "trustRequired" && opens && this.folder === opens) {
+          // Trust can also have been taken back while the names are the same.
+          const seen = opens.has[agent] ?? [];
+          const has = error.has ?? seen;
+          const same = has.length === seen.length && has.every(name => seen.includes(name));
           this.folder = {
-            ...opens, changed: true, trusted: opens.trusted.filter(a => a !== agent),
-            has: { ...opens.has, [agent]: error.has ?? opens.has[agent] ?? [] },
+            ...opens, trusted: opens.trusted.filter(a => a !== agent), has: { ...opens.has, [agent]: has },
+            changed: [...(opens.changed ?? []).filter(a => a !== agent), ...(same ? [] : [agent])],
           };
           return { needsTrust: opens.value };
         }

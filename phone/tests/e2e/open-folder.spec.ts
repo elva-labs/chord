@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Job } from "../../src/projects.svelte";
-import { drawTextSize, endStarts, heard, installFakePhone, moveInsets, onIphone, setDisk, setSessions, sizeText, tellGate, type FakeDisk, type FakePhone } from "./fake";
+import { drawTextSize, endStarts, heard, holdRest, installFakePhone, letGo, moveInsets, onIphone, setDisk, setSessions, sizeText, tellGate, type FakeDisk, type FakePhone } from "./fake";
 import { relaySnapshot } from "../conversations";
 import { LAB, machine, session, STUDIO } from "../lists";
 
@@ -81,17 +81,40 @@ async function doubleTap(page: Page, on: Locator) {
   await page.touchscreen.tap(x, y);
   await page.touchscreen.tap(x, y);
 }
+/** What the computer says of a folder once a `hold` before it is let go. */
+const found = (path: string, name: string) => ({
+  state: "folder", value: path + "/" + name, name, agents, signedOut: false, stamp: "stamp-" + name, has: {}, trusted: [], scope: {},
+});
+/** Taps `on`, and the same spot again once `up` tells that something else has
+    come up there, before taps are taken again. */
+async function tapAgain(page: Page, on: Locator, up: () => Promise<void>) {
+  await on.click({ trial: true });
+  const box = (await on.boundingBox())!;
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.evaluate(() => {
+    const taps = window as unknown as { taps: number };
+    taps.taps = 0;
+    window.addEventListener("touchstart", () => { taps.taps += 1; }, true);
+  });
+  await holdRest(page);
+  await page.touchscreen.tap(x, y);
+  await up();
+  await page.touchscreen.tap(x, y);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { taps: number }).taps)).toBeGreaterThanOrEqual(2);
+  await letGo(page);
+}
 
 for (const look of ["modern", "terminal"]) for (const appearance of ["light", "dark"]) {
   test(`${look} ${appearance} pick a folder, trust it and start`, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     await picked(page, { appearance: { look: { look, appearance }, themes: [] } });
-    await expect(by(page, "becomes-project")).toHaveText("field-notes becomes a project on attic-server when you start.");
+    await expect(by(page, "becomes-project")).toHaveText("field-notes in ~/dev becomes a project on attic-server when you start.");
     expect(await calls(page, "open")).toEqual([]);
     await shot(page, `${look}-${appearance}-picked`);
     await by(page, "start-session").click();
     const sheet = by(page, "trust-project");
     await expect(sheet).toContainText("Trust field-notes in Claude Code?");
+    await expect(by(page, "trust-project-place")).toHaveText("In ~/dev on attic-server.");
     await expect(by(page, "trust-project-items").getByRole("listitem")).toHaveText([".claude", ".mcp.json", "CLAUDE.md"]);
     await expect(by(page, "trust-project-scope")).toHaveText("This includes folders inside it.");
     await expect(by(page, "trust-project-accept")).toBeInViewport({ ratio: 1 });
@@ -146,14 +169,14 @@ test("search looks in every place and a place leads to its own list", async ({ p
 
 test("a slow computer is waited for and a long list says it is cut", async ({ page }) => {
   await picker(page, { disk: at("/home/me/dev", "hold") });
-  await expect(page.getByRole("status")).toHaveText("Looking in ~/dev on attic-server");
+  await expect(by(page, "folder-list").getByRole("status")).toHaveText("Looking in ~/dev on attic-server");
   // Another place can be read meanwhile.
   await by(page, "folder-place").click();
   await page.getByRole("option", { name: /work/ }).click();
   await expect(row(page, "contracts")).toBeVisible();
   await by(page, "folder-query").fill("tide");
   await expect(row(page, "tide-board")).toBeVisible();
-  await expect(page.getByRole("status")).toContainText("~/dev");
+  await expect(by(page, "folder-list").getByRole("status")).toContainText("~/dev");
   await setDisk(page, { ...disk, cut: true });
   await endStarts(page);
   await expect(row(page, "tide-table")).toBeVisible();
@@ -259,6 +282,112 @@ test("a second tap that comes too soon does nothing", async ({ page }) => {
   await expect(by(page, "trust-project")).toBeVisible();
   await by(page, "trust-project-accept").click({ trial: true });
   expect(await calls(page, "open")).toEqual([]);
+});
+
+test("a second tap on what has gone never chooses the row that came up there", async ({ page }) => {
+  const crowd = (name: string) => Array.from({ length: 60 }, (_, i) => plain(`${name}-${i + 1}`));
+  await picker(page, { disk: { ...disk, at: {
+    ...disk.at, "/home/me/work": crowd("order"), "/home/me": [{ name: "work", kind: "place", count: 2 }, ...crowd("paper")],
+  } } });
+  await expect(row(page, "sketch-01")).toBeVisible();
+  const choose = async (name: RegExp, first: string) => {
+    await by(page, "folder-place").click();
+    await tapAgain(page, page.getByRole("option", { name }), async () => {
+      await expect(by(page, "folder-places")).toBeHidden();
+      await expect(row(page, first)).toBeVisible();
+    });
+  };
+  // The place in use goes away with its sheet as well.
+  await choose(/~\/dev/, "sketch-01");
+  await choose(/work/, "order-1");
+  await choose(/Home/, "paper-1");
+  await tapAgain(page, row(page, "work"), () => expect(row(page, "order-1")).toBeVisible());
+  await expect(by(page, "folder-place")).toContainText("~/work");
+  // The row under the finger goes, and a line above the others moves them.
+  await setDisk(page, at("/home/me/work", crowd("order").slice(3)));
+  await tapAgain(page, row(page, "order-1"), () => expect(page.getByRole("alert")).toHaveText("order-1 is no longer in ~/work."));
+  await expect(by(page, "folder-picker")).toBeVisible();
+  expect((await calls(page, "folder")).map(params => params.name)).toEqual(["order-1"]);
+});
+
+test("a second tap on Try again does not choose a folder", async ({ page }) => {
+  await picker(page, { disk: at("/home/me/dev", "noAccess") });
+  await by(page, "folder-list").getByText("Try again").waitFor();
+  await setDisk(page, disk);
+  await tapAgain(page, page.getByText("Try again"), () => expect(row(page, "sketch-01")).toBeVisible());
+  await expect(by(page, "folder-picker")).toBeVisible();
+  expect(await calls(page, "folder")).toEqual([]);
+});
+
+test("a second tap on Not now does not start again", async ({ page }) => {
+  await picked(page);
+  await by(page, "start-session").click();
+  await tapAgain(page, page.getByText("Not now"), () => expect(by(page, "trust-project")).toBeHidden());
+  await by(page, "start-session").click({ trial: true });
+  await expect(by(page, "trust-project")).toBeHidden();
+});
+
+test("the last tap wins over a slow answer", async ({ page }) => {
+  await picker(page, { projectReplies: { folder: ["hold", "hold", found("/home/me/dev", "field-notes"), found("/home/me/work", "price-list")] } });
+  await row(page, "field-notes").click();
+  await expect(by(page, "folder-reading")).toHaveText("Looking in field-notes on attic-server");
+  await by(page, "folder-place").click();
+  await page.getByRole("option", { name: /work/ }).click();
+  await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
+  await row(page, "price-list").click();
+  await expect(row(page, "price-list")).toHaveAttribute("aria-busy", "true");
+  await endStarts(page);
+  await expect(by(page, "pick-Project")).toContainText("price-list");
+  expect((await calls(page, "folder")).map(params => params.name)).toEqual(["field-notes", "price-list"]);
+});
+
+test("a search drops the folder tapped before it", async ({ page }) => {
+  await picker(page, { projectReplies: { folder: ["hold", found("/home/me/dev", "field-notes")] } });
+  await row(page, "field-notes").click();
+  await expect(row(page, "field-notes")).toHaveAttribute("aria-busy", "true");
+  await by(page, "folder-query").fill("price");
+  await expect(row(page, "price-list")).toHaveAttribute("aria-busy", "false");
+  await endStarts(page);
+  await row(page, "price-list").click();
+  await expect(by(page, "pick-Project")).toContainText("price-list");
+});
+
+test("a project is not taken for its neighbour with a longer place", async ({ page }) => {
+  await picker(page, { disk: {
+    ...at("/home/me/dev", [{ name: "2", kind: "project" }]),
+    projects: [...disk.projects, { value: "/home/me/dev2", name: "dev2", agents }, { value: "/home/me/dev/2", name: "2", agents }],
+  } });
+  await by(page, "folder").click();
+  await expect(by(page, "pick-Project").locator("b")).toHaveText("2");
+});
+
+test("folders of one name are told apart by their place", async ({ page }) => {
+  await picker(page, { disk: at("/home/me/work", [git("field-notes")]) });
+  await by(page, "folder-query").fill("field");
+  await by(page, "folder").filter({ hasText: "~/work" }).click();
+  await expect(by(page, "pick-Project").locator("b")).toHaveText("field-notes in ~/work");
+  await expect(by(page, "becomes-project")).toHaveText("field-notes in ~/work becomes a project on attic-server when you start.");
+  await by(page, "pick-Project").click();
+  await expect(page.getByRole("option", { name: /field-notes/ })).toContainText("In ~/work");
+  await page.goBack();
+  await by(page, "new-message").fill("Sort");
+  await by(page, "start-session").click();
+  await expect(by(page, "trust-project-place")).toHaveText("In ~/work on attic-server.");
+});
+
+test("the focus follows the pages over New session and the lists have headings", async ({ page }) => {
+  await news(page);
+  await by(page, "pick-Project").click();
+  await page.getByRole("option", { name: /Open a folder/ }).click();
+  await expect(by(page, "folder-picker")).toBeFocused();
+  await expect(page.getByRole("heading")).toHaveText(["Git repositories", "Other folders", "Already projects"]);
+  await row(page, "field-notes").click();
+  await expect(by(page, "pick-Project")).toBeFocused();
+  await by(page, "pick-Project").click();
+  await page.getByRole("option", { name: /New project/ }).click();
+  await expect(by(page, "project-editor")).toBeFocused();
+  await page.goBack();
+  await expect(by(page, "pick-Project")).toBeFocused();
 });
 
 test("a computer that goes away dims the names until it is back", async ({ page }) => {
@@ -401,6 +530,28 @@ test("a stopped start goes back to New session with its folder and message", asy
   await by(page, "start-session").click();
   await expect(by(page, "trust-project-items")).toHaveText("AGENTS.md");
   expect(await calls(page, "start")).toEqual([]);
+});
+
+test("a stopped start stays in the list until its folder has answered", async ({ page }) => {
+  const job: Job = {
+    id: "stopped", at: Date.now(), path: "/home/me/dev", name: "field-notes", project: "/home/me/dev/field-notes", url: null, state: "failed", percent: 100,
+    agent: "codex", text: "Sort the notes", token: null, kind: "trustRequired", agents, signedOut: false,
+  };
+  await installFakePhone(page, {
+    sessions: listOf({ ...attic, projectJobs: [job] }, mac), disk, projectReplies: { folder: [{ state: "error", kind: "noAnswer" }, "hold", found("/home/me/dev", "field-notes")] },
+  });
+  await page.goto("/");
+  const stopped = by(page, "project-job");
+  await stopped.getByRole("button", { name: "Try again" }).click();
+  await expect(stopped.getByRole("alert")).toContainText("doesn’t answer for this folder");
+  await expect(stopped).toContainText("Sort the notes");
+  await stopped.getByRole("button", { name: "Try again" }).click();
+  await expect(stopped.getByRole("status")).toHaveText("Looking for field-notes on attic-server");
+  await expect(stopped).toContainText("Sort the notes");
+  expect(await calls(page, "remove")).toEqual([]);
+  await endStarts(page);
+  await expect(by(page, "new-message")).toHaveValue("Sort the notes");
+  await expect(by(page, "pick-Project")).toContainText("field-notes");
 });
 
 test("large text on the smallest phone keeps every answer in reach", async ({ page }) => {

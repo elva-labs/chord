@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Finding, holds, type PickedFolder } from "../../src/folders.svelte";
+import { Finding, holds, lookAgain, type PickedFolder } from "../../src/folders.svelte";
 import { NewSession } from "../../src/newSession.svelte";
 import type { Job, Place } from "../../src/projects.svelte";
 import { fakePhone } from "./fakePhone";
@@ -32,6 +32,10 @@ test("a path is matched to its place on either kind of computer", () => {
   expect(holds("C:\\dev", "a", "C:\\dev\\a")).toBe(true);
   expect(holds("/dev", "a", "/dev/b/a")).toBe(false);
   expect(holds("/dev", "a", "/device/a")).toBe(false);
+  expect(holds("/dev", "2", "/dev2")).toBe(false);
+  expect(holds("C:\\dev", "2", "C:\\dev2")).toBe(false);
+  expect(holds("/", "a", "/a")).toBe(true);
+  expect(holds("C:\\", "a", "C:\\a")).toBe(true);
 });
 
 test("the place on screen is read first and is asked for once", async () => {
@@ -60,6 +64,29 @@ test("a place that has gone leads to one that is there", async () => {
   await expect.poll(() => finding.here?.folders).toHaveLength(1);
   expect(finding.here?.place).toEqual(dev);
   expect(finding.missed).toMatchObject({ kind: "place", name: "~/work" });
+});
+
+for (const how of ["folder", "error"]) test(`the last tap wins over a slow ${how}`, async () => {
+  const fake = fakePhone();
+  const waiting = new Map<unknown, (answer: unknown) => void>();
+  fake.answerCall("phone_project", ({ name }) => new Promise(resolve => waiting.set(name, resolve)));
+  const finding = new Finding(STUDIO);
+  const answer = (name: string) => how === "folder" || name === "b" ? { state: "folder", ...notes, name } : { state: "error", kind: "gone" };
+  const first = finding.pick(fake.phone, dev, "a");
+  const second = finding.pick(fake.phone, work, "b");
+  // The same folder is not asked for twice at once.
+  expect(await finding.pick(fake.phone, work, "b")).toBeUndefined();
+  await expect.poll(() => waiting.size).toBe(2);
+  waiting.get("a")!(answer("a"));
+  expect(await first).toBeUndefined();
+  expect(finding).toMatchObject({ picking: { name: "b" }, missed: undefined });
+  waiting.get("b")!(answer("b"));
+  expect(await second).toMatchObject({ name: "b", label: "~/work" });
+  const third = finding.pick(fake.phone, dev, "a");
+  finding.go(work.path);
+  waiting.get("a")!(answer("a"));
+  expect(await third).toBeUndefined();
+  expect(finding).toMatchObject({ picking: undefined, missed: undefined });
 });
 
 test("a lost connection leaves the names that were read", async () => {
@@ -118,12 +145,21 @@ for (const how of ["refusal", "failed job"]) test(`changed settings are shown an
     : how === "refusal" ? { state: "error", kind: "trustRequired", has } : job({ id: String(params.id), state: "failed", kind: "trustRequired", has, token: null }));
   const form = picked();
   expect(await form.start(fake.phone, save, true)).toEqual({ needsTrust: notes.value });
-  expect(form.opens).toMatchObject({ changed: true, has: { "claude-code": has } });
+  expect(form.opens).toMatchObject({ changed: ["claude-code"], has: { "claude-code": has } });
   fake.answerCall("phone_project", params => job({ id: String(params.id) }));
   await form.start(fake.phone, save, true);
   const [first, second] = ops(fake, "open");
   expect(second).toMatchObject({ seen: has, trust: true });
   expect(second.id).not.toBe(first.id);
+});
+
+test("trust taken back over the same names is asked for without calling them changed", async () => {
+  const fake = fakePhone();
+  fake.answerCall("phone_project", () => ({ state: "error", kind: "trustRequired", has: ["CLAUDE.md"] }));
+  const form = picked();
+  form.folder = { ...notes, trusted: ["claude-code", "codex"] };
+  expect(await form.start(fake.phone, save)).toEqual({ needsTrust: notes.value });
+  expect(form.opens).toMatchObject({ changed: [], trusted: ["codex"] });
 });
 
 test("a start the computer still works on waits in the list", async () => {
@@ -142,8 +178,9 @@ test("a stopped start is looked at again before it is tried again", async () => 
   form.creation.opening(failed.id);
   form.creation.remember(STUDIO, failed, "~/dev");
   fake.answerCall("phone_project", params => params.op === "remove" ? { state: "removed" } : { state: "folder", ...notes, stamp: "s2" });
+  const folder = await lookAgain(fake.phone, STUDIO, failed, "~/dev");
   expect(await form.takeStopped(fake.phone, form.creation.jobs[0], save, "retry")).toBe(true);
-  await form.reopen(fake.phone, STUDIO, failed, "~/dev");
+  form.reopen(failed, "~/dev", folder);
   expect(form).toMatchObject({ text: "Sort", agent: "codex", project: notes.value, folder: { stamp: "s2" } });
 });
 
