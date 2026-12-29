@@ -140,6 +140,16 @@ test("a conversation reloaded with nothing over it leaves no entry behind", asyn
   expect(page.url()).toBe("about:blank");
 });
 
+test("a sent picture in a session that is gone leads to the sessions", async ({ page }) => {
+  await start(page, { ...options(), sessions: list([]) }, { picture: "sent", attachment: 0 });
+  const picture = page.getByTestId("picture-viewer");
+  await expect(picture).toContainText("This session is no longer on Studio.", { timeout: 10_000 });
+  if (shots) await page.screenshot({ scale: "css", path: `${shots}/${test.info().project.name}-picture-gone.png` });
+  await picture.getByTestId("to-sessions").click();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await expect(picture).toHaveCount(0);
+});
+
 test("a document whose picture has not arrived is opened by the next start", async ({ page }) => {
   const phone = options("document", { holdResource: "path.svg" });
   await start(page, phone, { viewer: "guide", index: 0 });

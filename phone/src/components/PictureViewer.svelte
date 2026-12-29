@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, untrack, type Snippet } from "svelte";
   import ZoomImage from "./ZoomImage.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import { demo, strip } from "../demo/demo.svelte";
@@ -13,7 +13,8 @@
   import type { IntegratedImage } from "../core";
   import type { Position } from "../place.svelte";
 
-  let { reached, image, thumbnail, point, online, close }: {
+  let { gone, reason, reached, image, thumbnail, point, online, close }: {
+    /** The way on where the picture cannot come back, and why. */ gone?: Snippet; reason?: string;
     image?: IntegratedImage; thumbnail?: string; /** How far the picture has come. */ reached: (state: "opening" | "waiting" | "shown") => void; point: Position; online: boolean; close: () => void;
   } = $props();
   let full = $state<string>();
@@ -72,7 +73,9 @@
   {#if full || thumbnail}<ZoomImage {point} src={full ?? thumbnail!} shown={full ? () => reached("shown") : undefined} alt="Full size attachment" />{/if}
   <button aria-label="Close image" onclick={close} data-testid="close-image"><Icon name="x" size={22} /></button>
   {#if demo()}<Strip leave={endDemo} />{/if}
-  {#if status}<p role="status">{status}</p>{/if}
+  {#if gone && !full && !thumbnail}
+    <div class="gone"><span role="status">{reason}</span>{@render gone()}</div>
+  {:else if status}<p role="status">{status}</p>{/if}
 </dialog>
 
 <style>
@@ -92,6 +95,17 @@
     touch-action: none;
     user-select: none;
     -webkit-touch-callout: none;
+  }
+  .gone {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 0 30px;
+    text-align: center;
+    overflow-wrap: anywhere;
   }
   button, p {
     position: absolute;

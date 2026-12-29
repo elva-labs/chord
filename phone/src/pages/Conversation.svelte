@@ -785,7 +785,7 @@
 {#if page.picture}
   {const picture = $derived(page.picture)}
   <PictureViewer image={picture.image ?? (picture.message ? conversation?.messages[picture.message]?.images[picture.index] : undefined)}
-    thumbnail={picture.thumbnail} point={page.point} online={reachable} reached={state => page.reached(state)} close={() => page.picture = undefined} />
+    thumbnail={picture.thumbnail} gone={lost ? toSessions : undefined} reason={lost} point={page.point} online={reachable} reached={state => page.reached(state)} close={() => page.picture = undefined} />
 {/if}
 {#if talk && media}
   <Media reason={lost ?? reason} gone={lost ? toSessions : undefined} {talk} {subtitle} online={reachable && talk.followed} close={() => page.media = false} open={row => page.select(row)} />
