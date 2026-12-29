@@ -1353,8 +1353,23 @@ describe("SessionsPane", () => {
     here.background = ["npm test"];
     await tick();
     expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent(/^1 running, 1 asking, 1 done$/);
-    here.turnEnd = null;
     here.background = [];
+    // Nor while a session of its own works, whether it has been read or not.
+    const own = create("/repo", null, "claude-code", null, null, "sonnet");
+    started(own.key, "pty-5", "kid-4");
+    conductor.startedBy[own.key] = here.token;
+    own.working = true;
+    for (const unread of [false, true]) {
+      here.unread = unread;
+      await tick();
+      expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent(/^1 running, 1 asking, 1 done$/);
+    }
+    own.working = false;
+    await tick();
+    expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent(/^1 asking, 2 done$/);
+    closeStore(own.key);
+    here.unread = false;
+    here.turnEnd = null;
     await tick();
 
     const chevron = within(row()).getByTestId("collapse-started");
