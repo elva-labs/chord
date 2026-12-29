@@ -15,6 +15,7 @@
   import { untrack } from "svelte";
   import { AWAY_AFTER, EDGE_AFTER, EDGE_WIDTH, compact } from "$lib/compact.svelte";
   import { core } from "$lib/core";
+  import { isDrawn } from "$lib/drawn";
   import { layout, peekSessions } from "$lib/layout.svelte";
 
   interface Seen {
@@ -82,7 +83,7 @@
       window's own ground rather than a menu, its backdrop or anything else
       laid over it. */
   function edgeOpen(y: number): boolean {
-    if (document.querySelector('[aria-modal="true"]') !== null) return false;
+    if ([...document.querySelectorAll('[aria-modal="true"]')].some(isDrawn)) return false;
     const there = document.elementFromPoint(0, Math.min(Math.max(y, 0), window.innerHeight - 1));
     if (there === null || there.matches(GROUND)) return true;
     return there.closest("[data-testid='status-bar']") !== null && there.closest("[data-card]") === null;

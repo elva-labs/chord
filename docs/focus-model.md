@@ -277,6 +277,11 @@ do nothing either while a question in a strip holds the keyboard.
 Answering the question gives the keyboard back to
 the pane that has the focus.
 
+A plan or a review's record opened from a team's run belongs to its
+conversation. When another session comes to the front it goes out of sight with
+the conversation and holds nothing, and it is there again, with the keyboard,
+when that conversation comes back.
+
 ## Closing what is in front
 
 <kbd>Cmd</kbd><kbd>W</kbd> closes what is in front, wherever the keyboard is,

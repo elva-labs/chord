@@ -1,13 +1,15 @@
 import { untrack } from "svelte";
 import type { Attachment } from "svelte/attachments";
+import { isDrawn, onDrawn } from "$lib/drawn";
 
 /**
  * The dialogs that hold the window: everything drawn over it that the
  * shortcuts may not act behind, the settings, a sheet, a question, an
  * agent's ask that floats. Each puts itself here for as long as it is on
  * the page, with what closes it, so what is asked about dialogs is asked of
- * what is drawn. The palette, which has shortcuts of its own, and menus are
- * not among them.
+ * what is drawn. One in a conversation that is not in front is on the page
+ * and not drawn, and holds nothing until it is. The palette, which has
+ * shortcuts of its own, and menus are not among them.
  */
 export interface WindowDialog {
   /** What is drawn over the window, by whose z-index it stands. */
@@ -22,16 +24,19 @@ export interface WindowDialog {
   floats: boolean;
 }
 
-const drawn = $state({ all: [] as WindowDialog[] });
+const mounted = $state({ all: [] as WindowDialog[] });
 
-/** Holds the window for the dialog while it is on the page: put on its
-    outermost element with a z-index. */
+/** Holds the window for the dialog while it is drawn: put on its outermost
+    element with a z-index. */
 export function windowDialog(close: () => void, { yields = false, floats = false } = {}): Attachment<HTMLElement> {
   return (node) =>
     untrack(() => {
-      drawn.all = [...drawn.all, { node, close, yields, floats }];
+      mounted.all = [...mounted.all, { node, close, yields, floats }];
+      // A new list has whoever read it ask again which are drawn.
+      const unwatch = onDrawn(node, () => (mounted.all = [...mounted.all]));
       return () => {
-        drawn.all = drawn.all.filter((one) => one.node !== node);
+        unwatch();
+        mounted.all = mounted.all.filter((one) => one.node !== node);
       };
     });
 }
@@ -46,9 +51,9 @@ function height(node: HTMLElement): number {
 /** The dialogs that hold the window, the one in front first: the highest,
     and of two as high the later on the page. */
 export function windowDialogs(): WindowDialog[] {
-  const all = drawn.all;
+  const all = mounted.all.filter((one) => isDrawn(one.node));
   if (all.length < 2) return all;
-  return [...all].sort((a, b) => {
+  return all.sort((a, b) => {
     const [one, other] = [height(a.node), height(b.node)];
     if (one !== other) return one > other ? -1 : 1;
     return a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1;

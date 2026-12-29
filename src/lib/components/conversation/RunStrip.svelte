@@ -6,6 +6,7 @@
   import { coversBrowser } from "$lib/browser.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
   import { core, type GateStanding, type RunGateState, type RunSeen, type Team } from "$lib/core";
+  import { overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { clock } from "$lib/limits.svelte";
   import { allowRound, endRun, hadRun, leadGone, readRun, rereading, runs, seenOf, stepNow, unread, waive, workingOf } from "$lib/runs.svelte";
   import {
@@ -359,6 +360,16 @@
     await tick();
     sheet?.focus();
   }
+
+  // A sheet left open is there again when its conversation comes back to
+  // the front, and takes the keyboard after the composer has, unless
+  // another dialog holds it.
+  $effect(() => {
+    if (!active) return;
+    void tick().then(() => {
+      if (!overlayHoldsKeyboard()) sheet?.focus();
+    });
+  });
 
   function closePlan() {
     planOpen = false;
