@@ -138,3 +138,17 @@ it("does not hold a page ended while hidden or locked against the file", () => {
   lockPlace(false);
   expect(JSON.parse(localStorage.getItem(key)!).opening).toBeUndefined();
 });
+
+it("opens the team's run again at the view that was on top, and none it does not know", () => {
+  push({ screen: "session", machine: "desk", token: "walk" });
+  placeOf().run = ["run", "gate:4", "waive:4"];
+  savePlace("phone");
+  resetRoute();
+  restorePlace("phone");
+  expect(placeOf().run).toEqual(["run", "gate:4", "waive:4"]);
+  placeOf().run = ["run", "elsewhere"];
+  savePlace("phone");
+  resetRoute();
+  restorePlace("phone");
+  expect(placeOf().run).toBeNull();
+});
