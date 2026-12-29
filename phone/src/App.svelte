@@ -41,7 +41,7 @@
   import { phone } from "./phone";
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory, route, startAtRoot, startup } from "./route.svelte";
-  import { capturePlace, forgetPlace, lockPlace, placeRecord, restorePlace, savePlace } from "./place.svelte";
+  import { capturePlace, closeUnder, forgetPlace, lockPlace, placeRecord, restorePlace, savePlace, screenUsed } from "./place.svelte";
   import { followScreen, showStrip } from "./screen.svelte";
   import { accountCopy, followSettings, forgetSettings } from "./settings.svelte";
   import { display, followSessions, following } from "./sessions.svelte";
@@ -163,6 +163,18 @@
       document.removeEventListener("visibilitychange", leaving);
       window.removeEventListener("pagehide", gone);
     };
+  });
+  $effect(() => {
+    if (!open) return;
+    window.addEventListener("pointerdown", screenUsed, true);
+    window.addEventListener("keydown", screenUsed, true);
+    return () => {
+      window.removeEventListener("pointerdown", screenUsed, true);
+      window.removeEventListener("keydown", screenUsed, true);
+    };
+  });
+  $effect(() => {
+    if (route.stack.length > 1) untrack(closeUnder);
   });
   $effect.pre(()=>{
     if(!sample && open && paired.state==="paired" && follows && !asking)return untrack(()=>followNotices(phone()));

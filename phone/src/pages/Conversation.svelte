@@ -44,7 +44,7 @@
   import { MADE_ROOM } from "../attachments.svelte";
   import { core } from "../core";
   import { phone } from "../phone";
-  import { beforeLock, placeOf } from "../place.svelte";
+  import { beforeLock, ownSheet, placeOf } from "../place.svelte";
   import { back, current } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
   import { awayOf, display, following, machineName } from "../sessions.svelte";
@@ -469,6 +469,26 @@
   const asked = $derived(target ? toAnswer.find(ask => ask.request === target) ?? null : toAnswer.find((ask) => ask.request === chosen) ?? toAnswer.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? toAnswer[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
 
+  ownSheet(page, "menu", () => session ? true : null);
+  // Restored before the requests were read, or asked during the lock.
+  ownSheet(page, "sheet", () => asked || answered.length > 0 || terminal ? false : null);
+
+  /** The last press on a request. The second tap of a double tap comes once
+      something else stands there, and is no press on that. */
+  let press: { x: number; y: number; at: number; request: string } | undefined;
+  function secondTap(event: MouseEvent) {
+    if (event.detail === 0) return;
+    if (press && asked?.request !== press.request && event.timeStamp - press.at < SETTLE &&
+        Math.hypot(event.clientX - press.x, event.clientY - press.y) < 48) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (event.type !== "click") return;
+    press = asked && event.target instanceof Element && event.target.closest('[data-testid="conversation-ask"]')
+      ? { x: event.clientX, y: event.clientY, at: event.timeStamp, request: asked.request } : undefined;
+  }
+
   const closing = $derived((tapped || reply) && page.viewer && talk && conversation && !(notice?.request ?? reply?.request) && !asked && !media && !replied
     ? closingFor(conversation, talk.presented, shown ?? { id: page.viewer, row: viewing, finishedAt: reply?.finishedAt }) : null);
   const plain = $derived(closing !== null);
@@ -577,7 +597,7 @@
   }
 </script>
 
-<svelte:document bind:visibilityState={visibility} />
+<svelte:document bind:visibilityState={visibility} onmousedowncapture={secondTap} onclickcapture={secondTap} />
 
 <main class={["conversation", { pending: tapped && !talk && !terminal }]} data-testid="conversation" data-token={token}>
   <header class="top">

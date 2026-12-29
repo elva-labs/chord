@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   /** The phone's draft, attachments and session controls inside its card. */
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
@@ -13,7 +14,7 @@
 
   import { userRequest } from "$lib/userRequest";
 
-  import { Place } from "../place.svelte";
+  import { ownSheet, Place } from "../place.svelte";
   interface Props {
     page?: Place;
     conversation: Conversation;
@@ -40,6 +41,7 @@
 
   let field = $state<HTMLTextAreaElement | null>(null);
   let draft = $state<HTMLElement | null>(null);
+  untrack(() => ownSheet(page, "sheet"));
   const sheet = $derived(page.sheet);
   const pending = $derived(page.pending);
   let opener = $state<HTMLButtonElement | null>(null);

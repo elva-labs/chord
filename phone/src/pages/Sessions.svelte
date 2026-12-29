@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { placeOf, rememberScroll } from "../place.svelte";
+  import { ownSheet, placeOf, rememberScroll } from "../place.svelte";
   import {notice,message} from "../notifications.svelte";
   /**
    * The root of the app: the account's projects and sessions, as the
@@ -56,6 +56,7 @@
   }
 
   const page = placeOf();
+  ownSheet(page, "menu");
   let now = $state(Date.now());
 
   onMount(() => {

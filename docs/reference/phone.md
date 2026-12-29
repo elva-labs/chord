@@ -1402,7 +1402,10 @@ left closed at the next start, and Chord opens the session or **Media**
 under it.
 
 The phone also remembers open sheets, Settings pages and where you were
-writing a draft.
+writing a draft. A sheet or a menu comes back only after a lock or a
+restart. One that a question takes the place of, or whose session leaves
+the list, stays closed. A second tap right after an answer, on the same
+spot, does nothing.
 
 It keeps identifiers and positions in the web view, written when
 scrolling stops and before the app is hidden or locked.

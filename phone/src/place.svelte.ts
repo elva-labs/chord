@@ -1,5 +1,5 @@
 import { untrack } from "svelte";
-import { current, push, type Route } from "./route.svelte";
+import { current, push, route, type Route } from "./route.svelte";
 import type { Presentation } from "./presentations";
 import type { IntegratedImage } from "./core";
 import type { Spot } from "$lib/spot";
@@ -17,6 +17,14 @@ export class Position extends Zoom {
 
 const controls = ["model", "effort", "mode", "controls", "commands", "compact", "context", "confirm"] as const;
 type Control = typeof controls[number];
+
+/** What each sheet and menu is when it is closed. */
+const closed = {
+  menu: false, clone: undefined, steps: false, rowMenu: undefined, machines: false, rename: undefined,
+  confirming: false, choice: null, places: false, sheet: null,
+} as const;
+export type Sheet = keyof typeof closed;
+const sheets = Object.keys(closed) as Sheet[];
 
 /** The route outlives its components while App lock occupies the screen.
     A second visit to the same session has its own route and place. */
@@ -49,6 +57,18 @@ export class Place {
   opening = $state(false);
   /** The file came from storage and has not shown since. */
   restored = false;
+  /** The controls on screen that show each open sheet. */
+  owners = new Map<Sheet, Set<object>>();
+
+  forget(sheet: Sheet) {
+    Object.assign(this, { [sheet]: closed[sheet] });
+    if (sheet === "sheet") { this.pending = null; this.search = ""; }
+  }
+
+  /** Forgets the sheets that no control on screen shows. */
+  forgetHidden() {
+    for (const sheet of sheets) if (!this.owners.get(sheet)?.size) this.forget(sheet);
+  }
 
   /** How far a file from storage has come. The mark is on disk before the
       file is read, and is taken away once the file or words in its place
@@ -90,10 +110,54 @@ export function capturePlace(locking: boolean) {
   for (const read of readers) read(locking);
 }
 
+// Teardowns see state as it was before the change that runs them, so what
+// they need to know of the lock is no rune.
 let locked = false;
 
 export function lockPlace(now: boolean) {
   locked = now;
+}
+
+/** Ties an open sheet or menu to the control that shows it. Only a lock or
+    a restart keeps one whose control has left. `standing` says whether the
+    control is on screen: `false` once something else has its place, `null`
+    while that is not known yet. */
+export function ownSheet(page: Place, sheet: Sheet, standing: () => boolean | null = () => true) {
+  const owner = {};
+  $effect(() => {
+    const value = page[sheet];
+    const here = standing();
+    if (here === null || value === closed[sheet]) return;
+    if (!here) {
+      untrack(() => page.forget(sheet));
+      return;
+    }
+    let owners = page.owners.get(sheet);
+    if (!owners) page.owners.set(sheet, owners = new Set());
+    owners.add(owner);
+    return () => {
+      owners.delete(owner);
+      if (locked) return;
+      // One that moves on to another sheet, or stays, owns it again by then.
+      queueMicrotask(() => {
+        if (page[sheet] === value && !owners.has(owner)) page.forget(sheet);
+      });
+    };
+  });
+}
+
+/** What a lock or a restart kept comes back by itself only until the person
+    uses the screen, so nothing opens under a finger later. */
+export function screenUsed() {
+  for (const entry of route.stack) places.get(entry)?.forgetHidden();
+}
+
+/** A screen under another one has no sheet open. */
+export function closeUnder() {
+  for (const entry of route.stack.slice(0, -1)) {
+    const place = places.get(entry);
+    if (place) for (const sheet of sheets) place.forget(sheet);
+  }
 }
 
 let places = new WeakMap<Route, Place>();

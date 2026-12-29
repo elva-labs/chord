@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { placeOf } from "../place.svelte";
+  import { ownSheet, placeOf } from "../place.svelte";
   /**
    * One session in the list: its dot, its name and when it was last active
    * on the first line, and under it what the row needs to say. A row that
@@ -31,6 +31,7 @@
   const id = $props.id();
   const key = $derived(JSON.stringify([session.machine, session.token, pinned]));
   const menu = $derived(page.rowMenu === key);
+  ownSheet(page, "rowMenu", () => menu || null);
   let element = $state<HTMLElement | null>(null);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let suppress = false;

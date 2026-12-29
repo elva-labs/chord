@@ -16,8 +16,9 @@
   const away = $derived(!!unavailable(host) || !host.phoneMakeProjects);
   const folderMade = $derived(job.percent === 100 || job.kind === "startFailed");
   const failed = $derived(job.state === "failed" || job.state === "cancelled");
-  import { placeOf } from "../place.svelte";
+  import { ownSheet, placeOf } from "../place.svelte";
   const page = placeOf();
+  ownSheet(page, "clone", () => page.clone === job.id ? job.state === "cloning" : null);
   let trusting = $state<string>();
   let busy = $state(false);
   let error = $state("");

@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { placeOf } from "../place.svelte";
+  import { ownSheet, placeOf } from "../place.svelte";
   const page = placeOf();
+  ownSheet(page, "places", () => choices ? true : null);
   import { onMount, untrack } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import ChoiceSheet from "../components/ChoiceSheet.svelte";

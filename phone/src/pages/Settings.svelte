@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { placeOf, rememberScroll } from "../place.svelte";
+  import { ownSheet, placeOf, rememberScroll } from "../place.svelte";
   /** Account details and the phone's name, over the sessions list. */
   import { onMount, tick } from 'svelte';
   import AccountGlyph from '$lib/components/AccountGlyph.svelte';
@@ -14,6 +14,9 @@
   import { accountCopy, addedDate, computersOf, computerSummary, profilePicture, refreshSettings, renamePhone, signOutPhone } from '../settings.svelte';
   import { covered, push } from '../route.svelte';
   const page = placeOf();
+  ownSheet(page, "confirming");
+  ownSheet(page, "rename");
+  ownSheet(page, "machines");
   const says = platformWords();
   const source = phone();
   const status = accountCopy;

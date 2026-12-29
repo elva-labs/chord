@@ -8,7 +8,7 @@
   import StepLine from "$lib/components/conversation/StepLine.svelte";
   import StepList from "$lib/components/conversation/StepList.svelte";
   import type { Steps } from "$lib/steps.svelte";
-  import { placeOf } from "../place.svelte";
+  import { ownSheet, placeOf } from "../place.svelte";
   import { covered } from "../route.svelte";
 
   let { steps, onGone }: { steps: Steps; /** The line leaves with the focus in it. */ onGone: () => void } = $props();
@@ -22,12 +22,16 @@
   }
 
   const page = placeOf();
+  // A lock or a restart left the list open. It opens again with its line,
+  // unless a question has the place or the person has moved on.
   let restore = page.steps;
+  ownSheet(page, "steps", () => steps.line ? true : null);
   const open = $derived(steps.open);
   $effect(() => {
-    if (restore && !steps.line) return;
-    if (restore && !open && !steps.asked()) {
+    if (restore && page.steps && !steps.asked()) {
+      if (!steps.line) return;
       restore = false;
+      if (open) return;
       steps.toggle(false);
       return;
     }

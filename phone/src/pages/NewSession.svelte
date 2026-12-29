@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { placeOf } from "../place.svelte";
+  import { ownSheet, placeOf } from "../place.svelte";
   const page = placeOf();
+  ownSheet(page, "choice", () => !(form.creation.active && form.creation.editing));
   import { untrack } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Choice } from "$lib/runChoices";
