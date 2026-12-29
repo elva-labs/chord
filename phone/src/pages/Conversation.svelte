@@ -580,6 +580,11 @@
   /** Why nothing can be sent now, where nothing can. */
   const off = $derived(talk?.starting ? "Starting the session again" : null);
   $effect(() => {
+    // What a notification opened asks for an answer the session can no longer take.
+    if (shown && page.viewer === shown.id && (terminal || (expired && !listed))) {
+      untrack(closeViewer);
+      return;
+    }
     if (page.viewer || page.picture || media) return;
     if (opening && notice && followed && !listed?.held) {
       message(`This session is no longer on ${notice.name ?? place}.`);
