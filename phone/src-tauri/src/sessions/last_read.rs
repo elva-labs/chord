@@ -504,10 +504,12 @@ mod tests {
         let store = cache(&folder, 1);
         let mut list = live();
         let summary = serde_json::json!({
-            "lead":"lead","team":"Checks","waiting":[{"id":2}],"at":1217,
+            "lead":"lead","team":"Checks","waiting":[],"at":1217,
+            "planner":null,"builder":"Developer","hasPlan":true,"hasChange":true,
+            "handedOver":{"line":"Ready for review.","at":1216},
             "approvals":[
                 {"id":1,"who":"Planner","when":"plan","standing":"waived"},
-                {"id":2,"who":"Reviewer","when":"change","standing":"waiting"}
+                {"id":2,"who":"Reviewer","when":"change","standing":"approved"}
             ]
         });
         list.sessions[0].team_run = Some(summary.clone());

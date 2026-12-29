@@ -819,12 +819,16 @@ everywhere it still holds. An open question takes precedence. Reading
 the session leaves the approval waiting. The computer sends one permission
 notification for the wait in place of a notice that the lead finished.
 
-A server can report the count and what waits without a window. A window
-can also name the current step and what a member is doing. The phone
-keeps the team name and the standing of each approval in its sealed
-list. While the computer is away, the phone dates the list by the
-last time it heard from the computer. A computer without this
-capability still offers its usual question cards.
+A server can report the count and what waits without a window. With a
+window open the computer can tell the current step from the run and
+the sessions at work, even when the lead is out of view. A window
+following the run can also say what a member is doing.
+
+The sealed list on the phone keeps the team name, who plans and builds,
+whether there is a plan and a change, the standing of every approval
+and the hand-over line and time. While the computer is away, the phone
+dates the list by the last time it heard from the computer. A computer
+without this capability still offers its usual question cards.
 
 On a live connection, `phone_approvals` reads the plan, the approvals and the
 hand-over. Each approval has its last verdict, any follow-ups, the

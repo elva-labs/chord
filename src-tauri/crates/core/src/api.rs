@@ -6562,9 +6562,10 @@ impl Core {
     pub fn run_state(&self, token: &str) -> Result<Option<crate::run::View>, String> {
         let registry = self.registry.snapshot();
         let home = self.home.as_deref().ok_or("no home directory")?;
+        let began = self.team_summaries.lock().unwrap().begin();
         let _ = crate::run::refresh(&registry, home, token);
         Ok(crate::run::state_of(home, token)?.map(|state| {
-            self.remember_team(&state);
+            self.remember_team(began, &state);
             self.review_recover(&state.run.lead);
             let lead_reads_only = self.lead_held(&state.run.lead).is_some();
             crate::run::View {

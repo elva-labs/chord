@@ -1366,3 +1366,26 @@ fn team_approval_replaces_finished_and_only_notifies_once() {
         .unwrap();
     assert_eq!(pending, 0);
 }
+
+impl Host {
+    /// Count new alerts for a held lead across successive list snapshots.
+    pub(crate) fn watch_test_approvals(&self) -> impl Fn() -> usize + '_ {
+        configure(self);
+        self.start(
+            "agent", "lead", "/project", None, None, None, false, "codex",
+        );
+        let sent = std::cell::Cell::new(0);
+        move || {
+            drain(self, |op| {
+                if let Operation::Create(event) = op {
+                    let body = open(self, &event);
+                    assert_eq!(body.kind, NotificationKind::Permission);
+                    assert_eq!(body.session, "lead");
+                    sent.set(sent.get() + 1);
+                }
+                Answer::Ok
+            });
+            sent.get()
+        }
+    }
+}

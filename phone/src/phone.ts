@@ -96,6 +96,12 @@ export interface ApprovalSummary {
 
 export interface TeamRunSummary {
   team: string;
+  /** A null role belongs to the lead. */
+  planner: string | null;
+  builder: string | null;
+  hasPlan: boolean;
+  hasChange: boolean;
+  handedOver: PhoneApprovals["handedOver"];
   approvals: ApprovalSummary[];
   lead: string;
   agent: string | null;

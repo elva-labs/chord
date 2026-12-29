@@ -83,10 +83,22 @@ pub struct ApprovalSummary {
     pub standing: crate::run::Standing,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TeamHandOver {
+    pub line: String,
+    pub at: i64,
+}
+
 /// The core owns standings. A window may supply the step and member words.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TeamRun {
     pub team: String,
+    pub planner: Option<String>,
+    pub builder: Option<String>,
+    pub has_plan: bool,
+    pub has_change: bool,
+    pub handed_over: Option<TeamHandOver>,
     pub approvals: Vec<ApprovalSummary>,
     pub lead: String,
     pub agent: Option<String>,

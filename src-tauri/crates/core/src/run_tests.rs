@@ -9891,3 +9891,55 @@ fn a_missing_approval_epoch_leaves_the_run_readable() {
         .unwrap();
     assert_eq!(state(&home, "lead").unwrap().unwrap().approval_epoch, "");
 }
+
+#[test]
+fn the_windows_round_id_survives_a_clean_rebase_for_either_answer() {
+    for allow in [false, true] {
+        let (home, dir) = on_a_branch("round-rebase", &[("list.txt", LETTERS)]);
+        for n in 1..=ROUNDS {
+            write(
+                &dir,
+                "list.txt",
+                &LETTERS.replace("g\n", &format!("G{n}\n")),
+            );
+            commit(&dir);
+            given(&home, "rev", When::Change, false, "Fix it.", None).unwrap();
+        }
+        let before = state(&home, "lead").unwrap().unwrap();
+        let mut shown = before.seen();
+        shown.approvals = Some(View::from(before).approvals);
+        main_moves(&dir, &[("list.txt", &format!("top\n{LETTERS}"))]);
+        rebased(&dir, &[]);
+        if allow {
+            allow_round(&home, "lead", 1, &shown).unwrap();
+        } else {
+            waive(&home, "lead", 1, "Read before the rebase.", &shown).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_older_writer_reopening_or_replacing_a_run_retires_its_round_ids() {
+    let (home, _dir) = started("older-writer", QUICK_FIX, &[]);
+    let epoch = || state(&home, "lead").unwrap().unwrap().approval_epoch;
+    let runs = Runs::open(&home).unwrap();
+    let first = epoch();
+    runs.conn
+        .execute_batch(
+            "INSERT INTO ended (lead, at) VALUES ('lead', 1);
+         DELETE FROM ended WHERE lead='lead';",
+        )
+        .unwrap();
+    let second = epoch();
+    assert_ne!(first, second);
+    runs.conn
+        .execute_batch(
+            "CREATE TEMP TABLE saved AS
+            SELECT lead,team,folder,base,at,followed,checkouts,branch_tips FROM runs;
+         DELETE FROM runs WHERE lead='lead';
+         INSERT INTO runs (lead,team,folder,base,at,followed,checkouts,branch_tips)
+            SELECT * FROM saved;",
+        )
+        .unwrap();
+    assert_ne!(second, epoch());
+}

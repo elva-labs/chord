@@ -3,12 +3,14 @@
 use super::Core;
 use crate::caller;
 use crate::run::{self, GateState, State};
-use crate::sessions_held::{ApprovalSummary, HeldRow, TeamRun, WaitingApproval, Waits};
+use crate::sessions_held::{
+    ApprovalSummary, HeldRow, TeamHandOver, TeamRun, WaitingApproval, Waits,
+};
 use crate::team::When;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const CHANGED: &str = "That approval or the work has changed. Read the run again.";
@@ -46,6 +48,13 @@ fn seen(state: &State, gate: &GateState) -> Result<String, String> {
 
 fn cut(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
+}
+
+fn hand_over(state: &State) -> Option<TeamHandOver> {
+    state.handed_over.as_ref().map(|h| TeamHandOver {
+        line: cut(&h.line, run::HAND_OVER_MOST),
+        at: h.at,
+    })
 }
 
 fn detail(state: &State) -> Result<Value, String> {
@@ -86,12 +95,14 @@ fn detail(state: &State) -> Result<Value, String> {
         "lead":state.run.lead, "team":state.run.team.name, "planner":state.run.team.plan,
         "builder":state.run.team.build, "members":members, "reasonMost":run::REASON_MOST,
         "plan":state.plan.as_ref().map(|p| json!({"version":p.version,"text":cut(&p.text,run::PLAN_MOST),"at":p.at})),
-        "gates":gates, "handedOver":state.handed_over.as_ref().map(|h| json!({"line":cut(&h.line,run::HAND_OVER_MOST),"at":h.at})),
+        "gates":gates, "handedOver":hand_over(state),
     }))
 }
 
 struct Summary {
     read: Instant,
+    merged: bool,
+    started: bool,
     agents: HashMap<String, String>,
     line: Option<String>,
     data: TeamRun,
@@ -135,14 +146,34 @@ impl Summary {
             .filter(|g| g.standing.open())
             .map(|g| g.asks.saturating_add(u32::from(!g.at_limit)))
             .max();
-        let agents = state
+        let agents: HashMap<_, _> = state
             .members
             .iter()
             .map(|m| (m.token.clone(), m.agent.clone()))
             .collect();
+        let team = &state.run.team;
+        let has_change = state.places.iter().any(|place| {
+            place.merged || place.changed.as_ref().is_ok_and(|paths| !paths.is_empty())
+        });
+        let merged = has_change
+            && state.places.iter().all(|place| {
+                place.merged
+                    || (place.change.is_ok() && place.changed.as_ref().is_ok_and(Vec::is_empty))
+            });
+        let started = state.plan.is_some()
+            || has_change
+            || team
+                .build
+                .as_ref()
+                .is_some_and(|b| agents.values().any(|a| a == b))
+            || state.gates.iter().any(|g| g.verdict.is_some());
         let revision = digest((
             &state.approval_epoch,
-            &state.run.team.name,
+            &team.name,
+            &team.plan,
+            &team.build,
+            has_change,
+            merged,
             state.seen(),
             &state.plan,
             &state.gates,
@@ -155,10 +186,17 @@ impl Summary {
         ))?;
         Ok(Self {
             read: Instant::now(),
+            merged,
+            started,
             agents,
             line,
             data: TeamRun {
-                team: state.run.team.name.clone(),
+                team: team.name.clone(),
+                planner: team.plan.clone(),
+                builder: team.build.clone(),
+                has_plan: state.plan.is_some(),
+                has_change,
+                handed_over: hand_over(state),
                 approvals: state
                     .gates
                     .iter()
@@ -183,20 +221,120 @@ impl Summary {
             },
         })
     }
+    /// Use the same order as the window's stepOf when the lead is out
+    /// of view. Activity comes from the current list, not the last scan.
+    fn step(&self, running: &HashSet<&str>) -> Option<&'static str> {
+        let data = &self.data;
+        let active = |agent: &str| {
+            self.agents
+                .iter()
+                .any(|(token, name)| name == agent && running.contains(token.as_str()))
+        };
+        let lead = running.contains(data.lead.as_str());
+        let plan = data
+            .approvals
+            .iter()
+            .any(|g| g.when == When::Plan && g.standing.open());
+        let change = data
+            .approvals
+            .iter()
+            .any(|g| g.when == When::Change && g.standing.open());
+        if self.merged && !plan && !change {
+            return Some("done");
+        }
+        let building = data.builder.as_deref().is_some_and(active);
+        if !building && data.handed_over.is_some() {
+            return Some("done");
+        }
+        if !lead
+            && !self
+                .agents
+                .keys()
+                .any(|token| running.contains(token.as_str()))
+        {
+            return None;
+        }
+        if !self.started || (plan && !data.has_plan) {
+            return Some("plan");
+        }
+        if plan {
+            return Some("planGates");
+        }
+        if building || !data.has_change {
+            return Some("build");
+        }
+        if data
+            .approvals
+            .iter()
+            .any(|g| g.when == When::Change && g.standing.open() && active(&g.who))
+        {
+            return Some("changeGates");
+        }
+        let applicable = data
+            .approvals
+            .iter()
+            .any(|g| g.when == When::Change && g.standing != run::Standing::NotNeeded);
+        if data.builder.is_none() && lead && (change || !applicable) {
+            Some("build")
+        } else if change {
+            Some("changeGates")
+        } else {
+            Some("handOver")
+        }
+    }
+}
+
+/// A move makes the last good reading due, but keeps it visible.
+/// Only this lead's moves and accepted readings advance its cutoff.
+#[derive(Default)]
+struct Lead {
+    since: u64,
+    due: bool,
+    summary: Option<Summary>,
+}
+
+impl Lead {
+    fn replace(&mut self, began: u64, mut next: Summary) -> bool {
+        if began < self.since {
+            return false;
+        }
+        let same = self
+            .summary
+            .as_ref()
+            .filter(|old| old.data.revision == next.data.revision);
+        if let Some(old) = same {
+            next.data.at = old.data.at;
+        }
+        let changed = same.is_none();
+        self.since = began;
+        self.due = false;
+        self.summary = Some(next);
+        changed
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Summaries {
-    leads: HashMap<String, Summary>,
+    leads: HashMap<String, Lead>,
     teams: HashMap<String, String>,
-    generation: u64,
+    order: u64,
+    inventory: u64,
     stamp: Option<std::time::SystemTime>,
 }
 
 impl Summaries {
+    /// Order starts and moves even when the clock cannot distinguish them.
+    pub(super) fn begin(&mut self) -> u64 {
+        self.order += 1;
+        self.order
+    }
+
     pub(super) fn forget(&mut self, lead: &str) {
-        self.generation += 1;
-        self.leads.remove(lead);
+        let since = self.begin();
+        if let Some(entry) = self.leads.get_mut(lead) {
+            entry.since = since;
+            entry.due = true;
+        }
     }
 }
 
@@ -206,9 +344,9 @@ impl Core {
         !self.team_summaries.lock().unwrap().leads.is_empty()
     }
 
-    /// Reuse the window's fresh reading, including work that changed
-    /// without a write to the run database.
-    pub(super) fn remember_team(&self, state: &State) {
+    /// The window can read through a member, so the lead is known only
+    /// after the reading. Compare its start with that lead's last move.
+    pub(super) fn remember_team(&self, began: u64, state: &State) {
         if !self.sessions_held.window_tells() {
             return;
         }
@@ -216,25 +354,27 @@ impl Core {
             return;
         };
         let mut cache = self.team_summaries.lock().unwrap();
-        let lead = &state.run.lead;
-        if let Some(old) = cache
-            .leads
-            .get_mut(lead)
-            .filter(|s| s.data.revision == next.data.revision)
-        {
-            old.read = next.read;
-            return;
+        if let Some(entry) = cache.leads.get_mut(&state.run.lead) {
+            if !entry.replace(began, next) {
+                return;
+            }
         }
-        cache.leads.insert(lead.clone(), next);
         drop(cache);
         self.tell_sessions_held();
     }
 
+    pub(super) fn refresh_teams(&self) {
+        self.refresh_with(run::state_at_once);
+    }
+
     /// Reading a run hashes its working trees. Do that before taking
     /// the send lock and without holding the summary cache.
-    pub(super) fn refresh_teams(&self) {
+    fn refresh_with(
+        &self,
+        mut read: impl FnMut(&std::path::Path, &str) -> Result<Option<State>, String>,
+    ) {
         let Some(home) = self.home() else { return };
-        let generation = self.team_summaries.lock().unwrap().generation;
+        let inventory = self.team_summaries.lock().unwrap().begin();
         let Ok(store) = run::Runs::existing(home) else {
             return;
         };
@@ -248,7 +388,7 @@ impl Core {
         if !teams.is_empty() {
             if self.switched_on(|s| s.agents_on) {
                 let rows = self.held_rows();
-                let held: std::collections::HashSet<_> = rows.iter().map(|r| &r.token).collect();
+                let held: HashSet<_> = rows.iter().map(|r| &r.token).collect();
                 teams.retain(|token, _| held.contains(token));
             } else {
                 teams.clear();
@@ -259,67 +399,103 @@ impl Core {
             .metadata()
             .and_then(|m| m.modified())
             .ok();
-        let leads: std::collections::HashSet<_> = teams.values().cloned().collect();
         let mut cache = self.team_summaries.lock().unwrap();
-        if generation != cache.generation {
-            return;
+        if inventory > cache.inventory {
+            let leads: HashSet<_> = teams.values().cloned().collect();
+            cache.leads.retain(|lead, _| leads.contains(lead));
+            for lead in leads {
+                let changed = cache.stamp != stamp;
+                let entry = cache.leads.entry(lead).or_insert_with(|| Lead {
+                    since: inventory,
+                    ..Default::default()
+                });
+                entry.due |= changed;
+            }
+            cache.inventory = inventory;
+            cache.stamp = stamp;
+            cache.teams = teams;
         }
-        let changed = cache.stamp != stamp;
-        cache.stamp = stamp;
-        cache.teams = teams;
-        cache.leads.retain(|lead, _| leads.contains(lead));
-        let due: Vec<_> = leads
-            .into_iter()
-            .filter(|lead| {
-                changed
-                    || cache.leads.get(lead).is_none_or(|s| {
-                        s.read.elapsed()
-                            >= Duration::from_millis(crate::sessions_held::CHECK_EVERY_MS)
-                    })
+        let interval = Duration::from_millis(crate::sessions_held::CHECK_EVERY_MS);
+        let due: Vec<_> = cache
+            .leads
+            .iter()
+            .filter(|(_, entry)| {
+                entry.due
+                    || entry
+                        .summary
+                        .as_ref()
+                        .is_none_or(|s| s.read.elapsed() >= interval)
             })
+            .map(|(lead, _)| lead.clone())
             .collect();
         drop(cache);
         for lead in due {
-            let start = Instant::now();
-            let next = run::state_at_once(home, &lead)
-                .ok()
-                .flatten()
-                .and_then(|s| Summary::new(&s).ok());
-            let mut cache = self.team_summaries.lock().unwrap();
-            // An answer or a newer reading takes precedence over this read.
-            if cache.generation != generation
-                || !cache.teams.values().any(|l| *l == lead)
-                || cache.leads.get(&lead).is_some_and(|s| s.read >= start)
-            {
-                continue;
-            }
-            if let Some(mut new) = next {
-                if let Some(old) = cache
-                    .leads
-                    .get(&lead)
-                    .filter(|s| s.data.revision == new.data.revision)
-                {
-                    new.data.at = old.data.at;
+            loop {
+                let began = self.team_summaries.lock().unwrap().begin();
+                let next = read(home, &lead)
+                    .and_then(|state| state.as_ref().map(Summary::new).transpose());
+                let mut cache = self.team_summaries.lock().unwrap();
+                let Some(entry) = cache.leads.get_mut(&lead) else {
+                    break;
+                };
+                if began < entry.since {
+                    if entry.due {
+                        continue;
+                    }
+                    break;
                 }
-                cache.leads.insert(lead, new);
-            } else {
-                cache.leads.remove(&lead);
+                match next {
+                    Ok(Some(summary)) => {
+                        entry.replace(began, summary);
+                    }
+                    Ok(None) => {
+                        entry.since = began;
+                        entry.summary = None;
+                        entry.due = false;
+                    }
+                    Err(_) => entry.due = true,
+                }
+                break;
             }
         }
     }
 
     pub(super) fn team_rows(&self, rows: &mut [HeldRow]) {
+        let window = self.sessions_held.window_tells();
         let cache = self.team_summaries.lock().unwrap();
+        if cache.leads.is_empty() {
+            return;
+        }
+        let mut steps = HashMap::new();
+        if window {
+            let running = rows
+                .iter()
+                .filter(|row| row.running == Some(true))
+                .map(|row| row.token.as_str())
+                .collect();
+            for (lead, entry) in &cache.leads {
+                if let Some(step) = entry.summary.as_ref().and_then(|s| s.step(&running)) {
+                    steps.insert(lead, step);
+                }
+            }
+        }
         for row in rows {
             let Some(lead) = cache.teams.get(&row.token) else {
                 continue;
             };
-            let Some(summary) = cache.leads.get(lead) else {
+            let Some(summary) = cache
+                .leads
+                .get(lead)
+                .and_then(|entry| entry.summary.as_ref())
+            else {
                 continue;
             };
             let mut data = summary.data.clone();
             data.agent = summary.agents.get(&row.token).cloned();
-            data.step.clone_from(&row.team_step);
+            data.step = row
+                .team_step
+                .clone()
+                .or_else(|| steps.get(lead).map(|step| (*step).to_owned()));
             data.words.clone_from(&row.team_words);
             row.team_run = Some(data);
             if row.token == *lead && row.waits.is_none() && row.conduct.is_empty() {
@@ -800,6 +976,193 @@ mod tests {
         assert_eq!(
             saved[0].by.as_ref().unwrap().phone,
             saved[0].reason != "Window."
+        );
+    }
+
+    #[test]
+    fn a_move_during_refresh_keeps_the_wait_and_notifies_only_once() {
+        let (home, _dir, core) = setup("moving-wait");
+        spend_rounds(&home, "rev");
+        let sent = core
+            .integrated
+            .notifications
+            .as_ref()
+            .unwrap()
+            .watch_test_approvals();
+        core.run_changed("lead");
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"lead","project":"/project","harness":"codex","run":"agent","running":false
+        }))
+        .unwrap()]);
+        let check = || {
+            let row = core.held_snapshot().remove(0);
+            assert_eq!(row.team_run.unwrap().waiting.len(), 1);
+            assert_eq!(row.waits, Some(Waits::Permission));
+            assert_eq!(row.waits_for.unwrap().as_str(), "Reviewer waits for you");
+            assert_eq!(sent(), 1);
+        };
+        check();
+        core.run_changed("lead");
+        let mut reads = 0;
+        core.refresh_with(|home, lead| {
+            let state = run::state_at_once(home, lead)?;
+            reads += 1;
+            match reads {
+                1 => {
+                    core.run_changed(lead);
+                    check();
+                }
+                2 => core.run_changed("another-lead"),
+                _ => panic!("a different lead invalidated this reading"),
+            }
+            Ok(state)
+        });
+        assert_eq!(reads, 2);
+        check();
+
+        // A phone can also read while the first refresh is outstanding.
+        core.run_changed("lead");
+        core.refresh_with(|home, lead| {
+            let state = run::state_at_once(home, lead)?;
+            core.run_changed(lead);
+            let detail = call(
+                &core,
+                Some(peer(1)),
+                "phone_approvals",
+                json!({"token":"lead"}),
+            )
+            .unwrap();
+            assert_eq!(detail["gates"][0]["atLimit"], true);
+            Ok(state)
+        });
+        check();
+    }
+
+    #[test]
+    fn a_window_read_begun_before_a_waiver_cannot_restore_the_wait() {
+        let (home, _dir, core) = setup("late-window");
+        spend_rounds(&home, "rev");
+        let began = core.team_summaries.lock().unwrap().begin();
+        let old = run::state_of(&home, "rev").unwrap().unwrap();
+        assert!(old.gates[0].at_limit);
+        call(&core, Some(peer(1)), "phone_approvals_waive", answer(&core)).unwrap();
+        core.remember_team(began, &old);
+        let row = core.held_snapshot().remove(0);
+        assert!(row.waits.is_none() && row.waits_for.is_none());
+        assert_eq!(
+            row.team_run.unwrap().approvals[0].standing,
+            run::Standing::Waived
+        );
+    }
+
+    #[test]
+    fn an_undrawn_run_reports_building_and_the_complete_away_sheet() {
+        let (home, dir) = started(
+            "away-sheet",
+            team::QUICK_FIX,
+            &[("dev", team::DEVELOPER, false)],
+        );
+        let core = Core::in_home(crate::hub::Hub::new(Default::default()), home.to_path_buf());
+        let rows = |building| {
+            core.sessions_held_here(
+                ["lead", "dev"]
+                    .into_iter()
+                    .map(|token| {
+                        serde_json::from_value(json!({
+                            "token":token, "project":dir.path(),"harness":"test",
+                            "running": token == "dev" && building
+                        }))
+                        .unwrap()
+                    })
+                    .collect(),
+            );
+            json!(core.held_snapshot())[0]["teamRun"].clone()
+        };
+        let empty = rows(false);
+        assert_eq!(empty["hasPlan"], false);
+        assert_eq!(empty["hasChange"], false);
+        assert!(empty["step"].is_null());
+        run::plan(&home, "lead", "Check the change.", &[]).unwrap();
+        write(&dir, "src/main.rs", "fn main() { println!(); }");
+        core.run_changed("lead");
+        let build = rows(true);
+        assert_eq!(build["step"], "build");
+        assert_eq!(build["builder"], team::DEVELOPER);
+        assert!(build["planner"].is_null());
+        assert_eq!(build["hasPlan"], true);
+        assert_eq!(build["hasChange"], true);
+        assert!(build["handedOver"].is_null());
+        assert!(rows(false)["step"].is_null());
+        run::tests::waived(&home, 1, "Checked it.").unwrap();
+        let handed = run::test_hand_over(&home, "lead", "Ready for review.").unwrap();
+        core.run_changed("lead");
+        let done = rows(false);
+        assert_eq!(done["step"], "done");
+        assert_eq!(
+            done["handedOver"],
+            json!({"line":handed.line,"at":handed.at})
+        );
+        assert_ne!(done["revision"], build["revision"]);
+    }
+
+    #[test]
+    fn a_member_cannot_reach_an_unlisted_lead() {
+        let (home, dir, core) = setup("member-alone");
+        spend_rounds(&home, "rev");
+        let mut waive = answer(&core);
+        waive["token"] = json!("rev");
+        let mut allow = waive.clone();
+        allow.as_object_mut().unwrap().remove("reason");
+        let requests = [
+            ("phone_approvals", json!({"token":"rev"})),
+            ("phone_approvals_waive", waive),
+            ("phone_approvals_allow_round", allow),
+        ];
+        for (method, params) in &requests {
+            for caller in [
+                None,
+                Some(RelayDevice {
+                    platform: None,
+                    ..peer(3)
+                }),
+                Some(RelayDevice {
+                    platform: Some(Platform::Macos),
+                    ..peer(3)
+                }),
+            ] {
+                assert!(call(&core, caller, method, params.clone()).is_err());
+            }
+        }
+        core.sessions_held_here(vec![serde_json::from_value(
+            json!({"token":"rev","project":dir.path(),"harness":"test"}),
+        )
+        .unwrap()]);
+        for (method, params) in requests {
+            assert!(call(&core, Some(peer(1)), method, params).is_err());
+        }
+    }
+
+    #[test]
+    fn a_waiver_and_an_allowance_from_two_phones_have_one_winner() {
+        let (home, _dir, core) = setup("competing-round");
+        spend_rounds(&home, "rev");
+        let waive = answer(&core);
+        let mut allow = waive.clone();
+        allow.as_object_mut().unwrap().remove("reason");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                barrier.wait();
+                call(&core, Some(peer(1)), "phone_approvals_allow_round", allow).is_ok()
+            });
+            barrier.wait();
+            let waived = call(&core, Some(peer(2)), "phone_approvals_waive", waive).is_ok();
+            assert_ne!(waived, other.join().unwrap());
+        });
+        let store = run::Runs::open(&home).unwrap();
+        assert_eq!(
+            store.waivers("lead").unwrap().len() + store.allowances("lead").unwrap().len(),
+            1
         );
     }
 }
