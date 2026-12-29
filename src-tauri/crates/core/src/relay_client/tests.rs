@@ -2149,6 +2149,29 @@ mod through_the_broker {
     }
 
     #[test]
+    fn removal_discards_client_output_waiting_for_a_send_slot() {
+        let (world, connection) = opened_world();
+        let (reply, wait) = std::sync::mpsc::channel();
+        world.client.tell(Event::SessionsForTest(reply));
+        let sessions = wait.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(sessions.len(), 1);
+        world.client.pace_for_test(0);
+        let before = world.client.published().len();
+        let line = json!({"id":7,"method":"ping","params":{"blob":noise(8192)}}).to_string();
+        world.client.tell(Event::Line(sessions[0], line));
+        world.client.pace_for_test(0);
+        *world.reading.devices.lock().unwrap() = listed(&[&world.desktop]);
+        world.client.look();
+        until("the removed host is detached", || !connection.is_alive());
+        world.client.pace_for_test(80);
+        // The second event runs after the first one's flush.
+        world.client.pace_for_test(80);
+        assert!(world.client.published()[before..]
+            .iter()
+            .all(|(_, bytes)| *bytes < 4096));
+    }
+
+    #[test]
     fn another_network_connects_again_at_once_and_the_session_goes_on() {
         let (world, connection) = opened_world();
         let desktop = world.desktop.id.to_string();
@@ -2488,6 +2511,7 @@ mod through_the_broker {
     /// through the broker.
     struct Desktops {
         hosting_account: Arc<FakeAccount>,
+        opening_account: Arc<FakeAccount>,
         account_gate: Arc<AccountReadGate>,
         _broker: Broker,
         _scratch: Scratch,
@@ -2575,8 +2599,9 @@ mod through_the_broker {
         until("the hosting desktop is connected", || {
             hosting.standing() == Standing::Connected
         });
-        let (opening, _) = start(&there, "there-token", "there");
+        let (opening, opening_account) = start(&there, "there-token", "there");
         Desktops {
+            opening_account,
             hosting_account,
             account_gate,
             _broker: broker,
@@ -2635,6 +2660,50 @@ mod through_the_broker {
             assert_eq!(answer["account"], json!(account()));
             (connection, events)
         }
+    }
+
+    #[test]
+    fn removal_on_reconnect_delivers_the_close_reason() {
+        let world = desktops();
+        world.host();
+        let (_connection, events) = world.open();
+        *world.hosting_account.devices.lock().unwrap() = listed(&[&world.here]);
+        world._broker.drop_socket(world.here.id);
+        let why = closed_why(&events);
+        assert!(why.contains("no longer lets"), "{why}");
+    }
+
+    #[test]
+    fn repeated_host_reads_keep_the_waiting_close() {
+        let world = desktops();
+        world.host();
+        let (_connection, events) = world.open();
+        world.hosting.pace_for_test(0);
+        *world.hosting_account.devices.lock().unwrap() = listed(&[&world.here]);
+        world.hosting.look();
+        until("host detached", || world.served.hub.attached() == 0);
+        world.hosting.look();
+        world.hosting.pace_for_test(80);
+        let why = closed_why(&events);
+        assert!(why.contains("no longer lets"), "{why}");
+    }
+
+    #[test]
+    fn repeated_client_reads_keep_the_waiting_close() {
+        let world = desktops();
+        world.host();
+        let (connection, _) = world.open();
+        world.opening.pace_for_test(0);
+        *world.opening_account.devices.lock().unwrap() = listed(&[&world.there]);
+        world.opening.look();
+        until("client detached", || !connection.is_alive());
+        world.opening.look();
+        world.opening.pace_for_test(80);
+        let journal = world._scratch.path().join("here/remote/relay-events.log");
+        until("host heard the removal close", || {
+            std::fs::read_to_string(&journal)
+                .is_ok_and(|log| log.contains("session-ended authorization-changed"))
+        });
     }
 
     fn closed_why(events: &Mutex<Vec<(String, Value)>>) -> String {

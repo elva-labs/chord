@@ -9,7 +9,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::account_crypto::wire::{FrameHeader, Id, FRAME_HEADER_BYTES, NO_SESSION};
+use crate::account_crypto::wire::{FrameHeader, FrameKind, Id, FRAME_HEADER_BYTES, NO_SESSION};
 
 use super::pace::{BEHIND_BYTES, BEHIND_FRAMES};
 
@@ -80,6 +80,14 @@ impl Sent {
             return true;
         }
         false
+    }
+
+    /// Only an unsent sealed close survives revocation. A reserved copy
+    /// belongs to replay or repair, and a clear refusal has counter zero.
+    pub fn keep_on_removal(&mut self, peer: Id, frame: &[u8]) -> bool {
+        !self.discard_queued(peer, frame)
+            && FrameHeader::parse(frame)
+                .is_ok_and(|(header, _)| header.kind == FrameKind::Close && header.counter != 0)
     }
 
     /// Notes a publication, keeping each original just once.

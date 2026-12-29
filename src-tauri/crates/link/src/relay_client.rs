@@ -49,7 +49,7 @@ pub use answering::{NoRecords, RecordVersions};
 pub use hosts::{Hosted, Hosts, NoHost};
 pub use peers::{
     carried, chain_between, load_removals, read_log, read_log_with_own, read_peers, save_removals,
-    Identity, KeptRemovals, Peers,
+    Authority, Identity, KeptRemovals, Peers,
 };
 pub use run::{Event, PROBE_WAIT};
 

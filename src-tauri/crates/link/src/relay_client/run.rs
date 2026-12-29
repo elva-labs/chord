@@ -32,7 +32,7 @@ use super::answering::{self, Checks, RecordVersions};
 use super::bridge::{incoming_line, Lines, Writer};
 use super::lookup::{Lookup, Renewal};
 use super::{
-    carried, load_removals, lock, read_peers, save_removals, Carried, Heard, HostAccount, Hosted,
+    carried, load_removals, lock, save_removals, Authority, Carried, Heard, HostAccount, Hosted,
     Hosts, Identity, KeptRemovals, Peers, Shared, Standing, Unready, RANGE,
 };
 
@@ -209,6 +209,7 @@ pub(super) fn start<H: Hosts>(
                 seq: 0,
                 number: 0,
                 carrier: 0,
+                authority: Authority::default(),
                 peers_read: Instant::now(),
                 connections: HashMap::new(),
                 opening: HashMap::new(),
@@ -392,6 +393,7 @@ struct Running<H: Hosts> {
     seq: u64,
     number: u64,
     carrier: usize,
+    authority: Authority,
     peers_read: Instant,
     discovery: Option<Discovery>,
     /// The connection number of the last `here` taken from each device.
@@ -547,7 +549,12 @@ impl<H: Hosts> Running<H> {
             }
         }
         self.stand(Standing::Connecting);
-        if self.me.as_ref().is_some_and(|was| was.device != me.device) {
+        if self
+            .me
+            .as_ref()
+            .is_some_and(|was| was.device != me.device || was.account != me.account)
+        {
+            self.host_close_all(CloseReason::Removed, Instant::now());
             // Signed in again as another device: nothing of the old one goes on.
             self.wanted.clear();
             self.peers = Peers::default();
@@ -572,18 +579,23 @@ impl<H: Hosts> Running<H> {
         for (from, head) in waited {
             self.wanted.entry(from).or_insert(head);
         }
-        let (peers, withheld) = read_peers(&*self.account, &me, log, &mut self.wanted)?;
+        let (peers, withheld) = self
+            .authority
+            .read(&*self.account, &me, log, &mut self.wanted)?;
         self.keep_removals(&me, peers.removals());
         lock(&self.shared).roster = Some((me.account, peers.listed.clone()));
         self.peers = peers;
         self.withheld = withheld;
         self.peers_read = Instant::now();
 
-        let up = self.connect(me.account, me.device, None)?;
+        let (account, device) = (me.account, me.device);
+        self.me = Some(me);
+        // Hosted sessions survive a failed reconnect.
+        self.sync_host();
+        let up = self.connect(account, device, None)?;
         let number = up.number;
         self.up = Some(up);
         self.journal.record(Recorded::Connected);
-        self.me = Some(me);
         self.sync_host();
         self.say_here(number, false);
         self.discovery = Some(Discovery::new(Instant::now()));
@@ -1724,7 +1736,9 @@ impl<H: Hosts> Running<H> {
         }
         let Some(me) = self.me.take() else { return };
         let log = self.peers.removals().clone();
-        let read = read_peers(&*self.account, &me, log, &mut self.wanted);
+        let read = self
+            .authority
+            .read(&*self.account, &me, log, &mut self.wanted);
         let held = read.as_ref().map_or(&self.peers, |(peers, _)| peers);
         self.keep_removals(&me, held.removals());
         let owner = me.account;
@@ -1737,8 +1751,6 @@ impl<H: Hosts> Running<H> {
                 let added = peers.newly_allowed(&self.peers);
                 self.withheld = withheld;
                 self.peers = peers;
-                self.sent
-                    .keep_devices(|device| self.peers.allowed(device).is_ok());
                 let disallowed = {
                     let mut shared = lock(&self.shared);
                     let before = shared.heard.len();
@@ -1768,15 +1780,18 @@ impl<H: Hosts> Running<H> {
             }
             Err(Unready::SignedOut) => {
                 self.host_close_all(CloseReason::Removed, Instant::now());
+                self.withheld = true;
+                self.outbox.clear();
+                self.sent = Sent::default();
                 let closed = self.checks.close(|_| Some(CloseReason::Removed));
                 self.outbox.extend(closed);
+                let why = "this app signed out of your account";
+                for (_, pending) in self.opening.drain() {
+                    let _ = pending.reply.send(Err(why.to_owned()));
+                }
                 let ids: Vec<Id> = self.sessions.keys().copied().collect();
                 for id in ids {
-                    self.end(
-                        id,
-                        End::Close(CloseReason::Done),
-                        "this app signed out of your account",
-                    );
+                    self.end(id, End::Close(CloseReason::Done), why);
                 }
             }
             Err(Unready::RelayUnavailable(_)) => (),
@@ -1797,6 +1812,23 @@ impl<H: Hosts> Running<H> {
     /// otherwise those of every device the account no longer lets this one
     /// open.
     fn end_unallowed(&mut self) {
+        let allowed = |device: &Id| !self.withheld && self.peers.allowed(device).is_ok();
+        self.sent.keep_devices(allowed);
+        let mut position = self.published;
+        self.outbox.retain(|(to, frame)| {
+            if allowed(to) || self.sent.keep_on_removal(*to, frame) {
+                position += 1;
+                return true;
+            }
+            for session in self.sessions.values_mut() {
+                if let Some(Probe::Queued(left)) = &mut session.probed {
+                    if *left > position {
+                        *left -= 1;
+                    }
+                }
+            }
+            false
+        });
         let ending: Vec<(Id, CloseReason)> = self
             .sessions
             .iter()
@@ -1960,7 +1992,14 @@ impl<H: Hosts> Running<H> {
 
     fn quit(&mut self) {
         self.journal.record(Recorded::Stopped);
-        self.host_quit(Instant::now());
+        if self.quitting.is_none() {
+            self.outbox.clear();
+            self.sent = Sent::default();
+            self.host_close_all(CloseReason::Removed, Instant::now());
+            self.host.let_go();
+        } else {
+            self.host_quit(Instant::now());
+        }
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
         for id in ids {
             self.end(

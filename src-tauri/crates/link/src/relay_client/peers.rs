@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -173,6 +174,69 @@ pub fn read_log_with_own<E>(
     Ok(log.holds(&head))
 }
 
+/// Time since boot, including time spent suspended.
+#[cfg(unix)]
+fn continuous_time() -> Option<Duration> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let clock = libc::CLOCK_BOOTTIME;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let clock = libc::CLOCK_MONOTONIC;
+    let mut time = std::mem::MaybeUninit::uninit();
+    // SAFETY: clock_gettime initializes the timespec on success.
+    let time = unsafe {
+        if libc::clock_gettime(clock, time.as_mut_ptr()) != 0 {
+            return None;
+        }
+        time.assume_init()
+    };
+    Some(Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
+}
+
+#[cfg(windows)]
+fn continuous_time() -> Option<Duration> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount64() -> u64;
+    }
+    // SAFETY: GetTickCount64 takes no arguments and has no preconditions.
+    Some(Duration::from_millis(unsafe { GetTickCount64() }))
+}
+
+/// Last complete device and removal read for one local identity.
+/// Retry scheduling uses a separate clock.
+#[derive(Default)]
+pub struct Authority {
+    verified: Option<(Id, Id, Duration)>,
+}
+
+impl Authority {
+    pub fn now() -> Option<Duration> {
+        continuous_time()
+    }
+
+    pub fn last_verified(&self, me: &Identity) -> Option<Duration> {
+        self.verified
+            .filter(|&(account, device, _)| (account, device) == (me.account, me.device))
+            .map(|(_, _, at)| at)
+    }
+
+    pub fn read(
+        &mut self,
+        account: &dyn HostAccount,
+        me: &Identity,
+        log: RemovalLog,
+        wanted: &mut HashMap<Id, RemovalHead>,
+    ) -> Result<(Peers, bool), Unready> {
+        // The machine may sleep between the request and its verification.
+        let started = Self::now();
+        let (peers, withheld, complete) = read_list(account, me, log, wanted)?;
+        if complete && !withheld {
+            self.verified = started.map(|at| (me.account, me.device, at));
+        }
+        Ok((peers, withheld))
+    }
+}
+
 /// Reads the device list, and the removal log past what `log` holds, and
 /// says whether a removal is withheld. `wanted` holds the heads other
 /// devices said they hold, each by the device that said it; a head counts
@@ -183,12 +247,30 @@ pub fn read_log_with_own<E>(
 pub fn read_peers(
     account: &dyn HostAccount,
     me: &Identity,
-    mut log: RemovalLog,
+    log: RemovalLog,
     wanted: &mut HashMap<Id, RemovalHead>,
 ) -> Result<(Peers, bool), Unready> {
+    read_list(account, me, log, wanted).map(|(peers, withheld, _)| (peers, withheld))
+}
+
+fn read_list(
+    account: &dyn HostAccount,
+    me: &Identity,
+    mut log: RemovalLog,
+    wanted: &mut HashMap<Id, RemovalHead>,
+) -> Result<(Peers, bool, bool), Unready> {
     let list = account.devices()?;
+    let mut last = None;
     let holds_own = read_log_with_own(
-        |after| account.removals(after),
+        |after| {
+            let page = account.removals(after)?;
+            // A refused suffix leaves a usable prefix in the log.
+            last = page
+                .next
+                .is_none()
+                .then_some(after as usize + page.removals.len());
+            Ok::<_, Unready>(page)
+        },
         (&me.account, &me.device),
         &me.aspks,
         &mut log,
@@ -224,7 +306,11 @@ pub fn read_peers(
         .collect();
     wanted.retain(|from, head| peers.counted(from).is_some() && !peers.removals().holds(head));
     let withheld = !holds_own || !wanted.is_empty();
-    Ok((peers, withheld))
+    let complete = last == Some(peers.removals().hashes().len())
+        && peers.removals().unverified().next().is_none()
+        && peers.certificates.len() == list.devices.len()
+        && peers.allowed(&me.device).is_ok();
+    Ok((peers, withheld, complete))
 }
 
 /// The ASPKs the removals a host holds stand under once `device`, this

@@ -7,6 +7,7 @@
 //! channel, so the host is only ever touched from that thread.
 
 use chord_link::relay_client::lookup::{Lookup, Renewal};
+use chord_link::relay_client::Authority;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,9 +30,7 @@ use crate::relay::mqtt::{Carrier, Connection, Ending, Heard};
 
 use super::host::{Host, Out};
 use super::link::{update_answer as answer_line, Asked, Link};
-use super::{
-    carried, read_peers, save_removals, says_mail, HostAccount, KeptRemovals, Status, Unready,
-};
+use super::{carried, save_removals, says_mail, HostAccount, KeptRemovals, Status, Unready};
 
 /// How long the host waits before it reads the account again when the
 /// relay is off for it or the machine is not signed in.
@@ -214,6 +213,7 @@ struct Running {
     seq: u64,
     number: u64,
     carrier: usize,
+    authority: Authority,
     peers_read: Instant,
     lookup: Lookup,
     broker_since: u64,
@@ -251,6 +251,7 @@ impl Running {
             seq: 0,
             number: 0,
             carrier: 0,
+            authority: Authority::default(),
             peers_read: Instant::now(),
             lookup: Lookup::default(),
             broker_since: 0,
@@ -413,13 +414,11 @@ impl Running {
         for (from, head) in waited {
             self.wanted.entry(from).or_insert(head);
         }
-        let (peers, withheld) = read_peers(&*account, &me, log, &mut self.wanted)?;
+        let (peers, withheld) = self.authority.read(&*account, &me, log, &mut self.wanted)?;
         self.keep_removals(&me.account, &me.device, &me.aspks, peers.removals());
         self.peers_read = Instant::now();
 
-        let up = self.connect(me.account, me.device, None)?;
-        let now = Instant::now();
-        let unix = unix_now();
+        let identity = (me.account, me.device);
         let host = self.host.get_or_insert_with(|| {
             Host::new(
                 me,
@@ -432,8 +431,13 @@ impl Running {
             )
         });
         self.runner.served.core.phone_peers(&peers);
-        let mut out = host.set_peers(peers, withheld, now);
-        out.extend(host.connected(up.number, unix, false, now));
+        // Hosted sessions survive a failed reconnect.
+        let out = host.set_peers(peers, withheld, Instant::now());
+        self.apply(out);
+        let up = self.connect(identity.0, identity.1, None)?;
+        let out = self
+            .host_mut()
+            .connected(up.number, unix_now(), false, Instant::now());
         self.up = Some(up);
         self.record(chord_link::relay::journal::Event::Connected);
         self.apply(out);
@@ -748,8 +752,10 @@ impl Running {
         let Some(host) = &self.host else { return };
         let me = host.identity();
         let log: RemovalLog = host.removals().clone();
-        let read = followed
-            .and_then(|()| read_peers(&*self.runner.account, me, log.clone(), &mut self.wanted));
+        let read = followed.and_then(|()| {
+            self.authority
+                .read(&*self.runner.account, me, log.clone(), &mut self.wanted)
+        });
         let held = read.as_ref().map_or(&log, |(peers, _)| peers.removals());
         self.keep_removals(&me.account, &me.device, &me.aspks, held);
         match read {

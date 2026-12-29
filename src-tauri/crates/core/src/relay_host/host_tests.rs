@@ -411,7 +411,8 @@ fn a_here_that_asks_is_answered_and_a_head_beyond_the_hosts_reads_the_log() {
         from: world.client.id,
         head: ahead
     }));
-    let sent = published(&out);
+    assert!(published(&out).is_empty());
+    let sent = published(&world.host.poll(world.t0));
     assert_eq!(sent[0].0, Some(world.client.id));
     assert_eq!(sent[0].1.kind, FrameKind::Here);
 
@@ -859,7 +860,7 @@ fn what_went_on_a_session_that_ended_does_not_go_again() {
 }
 
 #[test]
-fn closing_every_session_on_a_shared_connection_publishes_the_closes_ahead_of_what_waits() {
+fn disabling_hosting_on_a_shared_connection_sends_only_the_closes() {
     let world = world();
     let mut world = World {
         host: world.host.on_shared_connection(),
@@ -893,7 +894,7 @@ fn closing_every_session_on_a_shared_connection_publishes_the_closes_ahead_of_wh
         .map(|(to, header, _)| (to, header.kind))
         .collect();
     assert_eq!(sent, [(Some(world.client.id), FrameKind::Close)]);
-    assert_eq!(world.host.waiting(now), waited);
+    assert!(world.host.waiting(now).is_none());
 }
 
 #[test]
@@ -1014,6 +1015,45 @@ fn only_a_verified_normal_hello_replaces_its_devices_previous_client() {
         check_ended(&mut check, &out, now),
         End::Closed(CloseReason::Done)
     );
+}
+
+#[test]
+fn forced_ends_discard_waiting_output_and_reserved_replays_before_the_close() {
+    for case in ["removed", "withheld", "signed out", "disabled"] {
+        let mut w = world();
+        let now = w.t0;
+        w.host.connected(1, UNIX, false, now);
+        let session = id(7);
+        let _phone = repairing(&mut w, session, false, true);
+        w.host = w.host.on_shared_connection();
+        w.host.send(session, r#"{"result":1}"#, now);
+        w.host.connected(2, UNIX, true, now);
+        assert!(w.host.waiting(now).is_some());
+        let out = match case {
+            "removed" => {
+                let list = listed(&[&w.host_machine]);
+                w.host
+                    .set_peers(peers(&w.ask, &list, RemovalLog::default()), false, now)
+            }
+            "withheld" => w.host.withhold(now),
+            "signed out" => w.host.close_all(CloseReason::Removed, now),
+            _ => w.host.close_all(CloseReason::NotAllowed, now),
+        };
+        let mut frames = published(&out)
+            .into_iter()
+            .map(|(_, h, _)| h.kind)
+            .collect::<Vec<_>>();
+        frames.extend(
+            std::iter::from_fn(|| w.host.take_waiting(now))
+                .map(|(_, f)| FrameHeader::parse(&f).unwrap().0.kind),
+        );
+        assert_eq!(frames.len(), 1, "{case}");
+        assert_eq!(frames[0], FrameKind::Close);
+        w.host.connected(3, UNIX, true, now);
+        while let Some((_, frame)) = w.host.take_waiting(now) {
+            assert_eq!(FrameHeader::parse(&frame).unwrap().0.kind, FrameKind::Close);
+        }
+    }
 }
 
 #[test]

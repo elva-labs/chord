@@ -50,6 +50,7 @@ struct FakeAccount {
     aspks: Mutex<Vec<SigningPublicKey>>,
     state: Mutex<RelayState>,
     address: Address,
+    requested: Mutex<Option<Duration>>,
     /// Switch the next lookup after this attempt has read the old address.
     switch_during_setup: Mutex<Option<(u16, bool)>>,
     devices: DeviceList,
@@ -104,6 +105,7 @@ impl HostAccount for FakeAccount {
     }
 
     fn devices(&self) -> Result<DeviceList, Unready> {
+        *self.requested.lock().unwrap() = chord_link::relay_client::Authority::now();
         if let Some((port, fail)) = self.switch_during_setup.lock().unwrap().take() {
             self.address.set(Some(port));
             if fail {
@@ -228,6 +230,7 @@ fn hosting_reading(
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
         aspks: Mutex::new(vec![ask.public()]),
+        requested: Mutex::default(),
         switch_during_setup: Mutex::default(),
         state: Mutex::new(RelayState::On),
         address: Address::new(broker.port),
@@ -899,6 +902,7 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
         aspks: Mutex::new(vec![ask(1).public()]),
+        requested: Mutex::default(),
         switch_during_setup: Mutex::default(),
         state: Mutex::new(RelayState::On),
         address: Address::new(0),
@@ -906,6 +910,50 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
         removals,
         mail: mpsc::channel().0,
     }
+}
+
+#[test]
+fn failed_incomplete_and_withheld_reads_leave_authority_at_the_last_good_read() {
+    use chord_link::relay_client::Authority;
+    let key = ask(1);
+    let host = machine(1, &key);
+    let client = machine(2, &key);
+    let list = listed(&[&host, &client]);
+    let fake = reading(&host, list.clone(), vec![]);
+    let me = fake.identity().unwrap();
+    let mut authority = Authority::default();
+    let mut wanted = Default::default();
+    authority
+        .read(&fake, &me, Default::default(), &mut wanted)
+        .unwrap();
+    let good = authority.last_verified(&me).unwrap();
+    assert!(good <= fake.requested.lock().unwrap().unwrap());
+    *fake.switch_during_setup.lock().unwrap() = Some((0, true));
+    assert!(authority
+        .read(&fake, &me, Default::default(), &mut wanted)
+        .is_err());
+    assert_eq!(authority.last_verified(&me), Some(good));
+    let statement = removal(&client, &id(3));
+    let head = statement.head(statement_hash(&account(), &statement));
+    let refused = reading(&host, list, vec![statement.clone(), statement]);
+    authority
+        .read(&refused, &me, Default::default(), &mut wanted)
+        .unwrap();
+    assert_eq!(authority.last_verified(&me), Some(good));
+    wanted.insert(client.id, head);
+    assert!(
+        authority
+            .read(&fake, &me, Default::default(), &mut wanted)
+            .unwrap()
+            .1
+    );
+    assert_eq!(authority.last_verified(&me), Some(good));
+    assert!(authority
+        .last_verified(&Identity {
+            device: client.id,
+            ..me
+        })
+        .is_none());
 }
 
 #[test]
