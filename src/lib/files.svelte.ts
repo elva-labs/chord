@@ -1027,7 +1027,6 @@ export function setView(view: View) {
   files.renderedFor = view === "rendered" ? files.selected : null;
 }
 
-/** The chord walks the views the file has, round and round. */
 /** The view the view key goes to, null while the file has only one. */
 export function nextView(): View | null {
   const own = views();
@@ -1035,6 +1034,7 @@ export function nextView(): View | null {
   return own[(own.indexOf(effectiveView()) + 1) % own.length];
 }
 
+/** The chord walks the views the file has, round and round. */
 export function toggleView() {
   const next = nextView();
   if (next !== null) setView(next);
