@@ -163,6 +163,7 @@ import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
 import { agentOfRow, agentStartsAt, forgetAgentRow, ownStartsAt } from "$lib/sessionAgents.svelte";
 import { agents } from "$lib/agents.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
+import { secrets } from "$lib/secrets.svelte";
 
 /** How long Claude Code rests before it is cold, and one another session
     started. */
@@ -2521,7 +2522,7 @@ describe("the account a started session runs under", () => {
       await question({ project: B, account: "Team" });
     });
 
-    it("keeps the pending id through settings news and never moves refusal onto key 2", async () => {
+    it("keeps the pending id through settings news and keeps allowing on 4 and refusing on 3", async () => {
       caller(A, "Work");
       const request = handle(call("start", { project: B, prompt: "More" }, { session: "caller-1" }));
       await settle();
@@ -2530,7 +2531,7 @@ describe("the account a started session runs under", () => {
       adoptAccounts(accountsSettings());
       flushSync();
       expect(standingChoice(conductor.asking!)!.answer.account).toBe(id);
-      expect(card.getByTestId("conduct-allow")).toHaveAttribute("aria-keyshortcuts", "2");
+      expect(card.getByTestId("conduct-allow")).toHaveAttribute("aria-keyshortcuts", "4");
       startAsk.every = true;
       flushSync();
       expect(card.queryByTestId("conduct-allow")).toBeNull();
@@ -6802,6 +6803,12 @@ describe("starting in a workflow's shape", () => {
       "running",
       "round 1 of 4, working",
     ]);
+    // One that waits for a secret asks here as it does in the lists.
+    secrets.asks.push({ request: { session: byKey(review.key)!.token } } as (typeof secrets.asks)[number]);
+    flushSync();
+    expect(getAllByTestId("started-state")[1].textContent?.trim()).toBe("round 1 of 4, asking");
+    expect(getAllByTestId("started-session")[1].querySelector(".dot")!.classList).toContain("asking");
+    secrets.asks.length = 0;
   });
 
   it("counts no round of work for a line while its review is still at it", async () => {

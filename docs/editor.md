@@ -128,8 +128,8 @@ in `.git` is. A save that cannot be made says why over that file's editor.
 
 ## Untitled files
 
-A file can be started before it has a name, with <kbd>Cmd</kbd><kbd>N</kbd>,
-New File in the File menu, New untitled file in the command palette, or a
+A file can be started before it has a name, with <kbd>Cmd</kbd><kbd>N</kbd>
+in the editor, New File in the File menu, New untitled file in the command palette, or a
 double-click on the tab row where no tab is or in the empty middle pane. From
 agent mode the window flips to the editor first. The file opens empty in a
 tab of its own after the one in front, with the keyboard in it, called
@@ -234,10 +234,13 @@ tab with the only copy of unsaved edits to the tabs shown next.
 
 ## The File menu
 
-On macOS a File menu holds New File, New File in Tree, New Shell, Save and
+On macOS a File menu holds New Session, New File, New File in Tree, New Shell, Save and
 Close, each showing and answering the shortcut its action has in the
 [shortcut table](focus-model.md): move a shortcut there and the menu's moves with
-it. New File starts an [untitled file](#untitled-files), and New File in
+it. The shortcut New Session and New File share shows at New Session in agent
+mode and at New File in the editor, and the other shows none. New Session
+opens the palette's [New session](focus-model.md#the-palettes), and is greyed
+out with no project open or no agent ready. New File starts an [untitled file](#untitled-files), and New File in
 Tree names one in the tree first. Save is greyed out outside editor mode,
 or without a file in front to save, and the new files and New Shell without
 a project. Close closes what is in front, as its shortcut does, and is named
@@ -246,7 +249,7 @@ for it: Close Tab, Close Shell, Close Viewer or Close Window; see
 menu is on <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>W</kbd> and asks first the same
 way, and Settings shows the shortcut the table gives it; when the table gives
 Shift+Cmd+W to an action, Close Window shows no chord. On Windows and Linux
-the menu button at the top left holds the same five items, named the same.
+the menu button at the top left holds the same six items, named the same.
 
 ## New files and the row menu
 

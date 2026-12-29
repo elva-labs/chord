@@ -348,6 +348,9 @@ for (const look of LOOKS)
       await conduct(page, "b-1", "start", { project: PROJECT, prompt: "Fix the flaky cache test", name: "Fix the cache" });
       await conduct(page, "b-2", "start", { project: PROJECT, prompt: "Bump the client", name: "Bump the client" });
       await page.locator("section[data-pane='sessions']").getByTestId("session-row").first().click();
+      await expect(page.getByTestId("board-counts")).toBeVisible();
+      await walk(page);
+      await page.getByTestId("board-fold").click();
       const rows = page.getByTestId("board-row");
       await expect(rows).toHaveCount(2);
       // A row with its buttons showing, and the field that sends it a line.

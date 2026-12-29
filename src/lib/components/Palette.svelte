@@ -29,7 +29,7 @@
   import { dotAge, isLive } from "$lib/sessions.svelte";
   import { teamByName, teamsFor } from "$lib/teams.svelte";
   import TeamFlow from "$lib/components/TeamFlow.svelte";
-  import { conducting } from "$lib/orchestrator.svelte";
+  import { conducting, isAsking } from "$lib/orchestrator.svelte";
   import { switches } from "$lib/switches.svelte";
 
   /**
@@ -188,6 +188,8 @@
         edge(e.key === "Home" ? 1 : -1);
         break;
       case "Enter":
+        // A session starts on a press of its own, never on a key held down.
+        if (e.repeat && items[cursor]?.kind === "ready") break;
         void run(items[cursor], isMac() ? e.metaKey : e.ctrlKey);
         break;
       case "Backspace":
@@ -236,6 +238,17 @@
                     ? AS_WHICH
                     : "How should it run",
   );
+  /** The placeholder, and on the line that starts a session the same in
+      fewer and fewer words, for a field too narrow for it. */
+  const hints = $derived(
+    palette.mode === "new" && palette.ready && !palette.as && placeholder.startsWith("Enter starts it, ")
+      ? [placeholder, "Enter starts it, or type to change", "Enter starts it"]
+      : [placeholder],
+  );
+  let fieldWidth = $state(0);
+  let hintWidths = $state<number[]>([]);
+  /** The first the field holds whole, else the shortest. */
+  const hint = $derived(hints.find((_, at) => (hintWidths[at] ?? 0) <= fieldWidth) ?? hints[hints.length - 1]);
   /** The palette asks for a new chat, which is in no project. */
   const chat = $derived(askingChat());
   /** The answers drawn as chips: a chat's folder is never one. */
@@ -320,8 +333,9 @@
       <input
         bind:this={field}
         value={palette.query}
+        bind:clientWidth={fieldWidth}
         oninput={onInput}
-        {placeholder}
+        placeholder={hint}
         autocomplete="off"
         spellcheck="false"
         role="combobox"
@@ -334,6 +348,9 @@
         aria-label={heading}
         data-testid="palette-field"
       />
+      {#each hints as words, at (at)}
+        <span class="measure" aria-hidden="true" bind:offsetWidth={hintWidths[at]}>{words}</span>
+      {/each}
     </div>
     <div class={["body", { split }]}>
     <div class="list" id="palette-list" role="listbox" aria-label={heading} bind:this={list}>
@@ -370,7 +387,7 @@
                     stale: dotAge(item.session, now) === "stale",
                     working: isLive(item.session) && conducting(item.session),
                     unread: item.session.unread,
-                    permission: item.session.needs === "permission",
+                    permission: isAsking(item.session),
                   }]}
                   data-testid="palette-dot"
                 ></span>
@@ -530,6 +547,7 @@
   }
 
   .entry {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -579,6 +597,14 @@
     background: none;
     color: var(--ink);
     outline: none;
+  }
+
+  /* As wide as the placeholder's words, to tell whether the field holds them. */
+  .measure {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+    white-space: nowrap;
   }
 
   input::placeholder {

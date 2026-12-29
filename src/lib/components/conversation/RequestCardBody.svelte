@@ -6,6 +6,7 @@
   import { effect, reviewerModel } from "$lib/permissionRules";
   import { aboutOf } from "$lib/subagents";
   import {
+    ANSWER_KEY,
     address,
     asks,
     choiceLabel,
@@ -18,7 +19,7 @@
     type Piece,
   } from "$lib/thread";
   import AskCard from "$lib/components/AskCard.svelte";
-  import AskChoices, { type AskChoice } from "$lib/components/AskChoices.svelte";
+  import AskChoices, { type AskChoice, type AskNote } from "$lib/components/AskChoices.svelte";
   import AskKey from "$lib/components/AskKey.svelte";
   import Icon from "./Icon.svelte";
   import Plain from "./Plain.svelte";
@@ -29,8 +30,8 @@
    * saying what it keeps; a page a server asks the user to open; or a
    * question, with its options and, where it takes them, room for the
    * user's own words, a secret one typed hidden. The choices are one stop
-   * for the keyboard: the arrows move between them, a digit picks one,
-   * and the first is the one that remembers nothing. A permission's
+   * for the keyboard: the arrows move between them, each kind of answer has
+   * its own digit, and the first is the one that remembers nothing. A permission's
    * answers that stand from now on, or stop the turn, wait behind More.
    *
    * What it holds is read from the request once, when it is made: the
@@ -126,6 +127,8 @@
   /** The choice the help line speaks of: the one with the keyboard or the
       pointer, else the first. */
   let pointed = $state<string | null>(null);
+  /** What the choices say of the digit last pressed. */
+  let note = $state<AskNote | null>(null);
   /** Deny was picked, and waits for the user's words to go with it. */
   let denying = $state<PermissionOffer | null>(keptDeny());
   let words = $state(keptWords());
@@ -189,11 +192,11 @@
   function pageOffered(asked: Permission, page: string): AskChoice[] {
     return asked.choices
       .filter((offer) => offer.choice === "allow" || offer.choice === "deny")
-      .map((offer, at) => ({
+      .map((offer) => ({
         id: offer.choice,
         label: offer.choice === "allow" ? "Open page" : "Skip",
         testid: `choice-${offer.choice}`,
-        key: at + 1,
+        key: ANSWER_KEY[offer.choice],
         primary: offer.choice === "allow",
         title: pageMeans(offer.choice),
         run: () => {
@@ -229,18 +232,16 @@
     return null;
   }
 
-  /** A permission's answers as the card shows them: those of this call
-      first, keyed in the order shown, and the rest behind More, keyed on
-      after them. */
+  /** A permission's answers as the card shows them, in the order of their
+      digits: those of this call first, and the rest behind More. */
   function offered(asked: Permission): AskChoice[] {
-    const front = asked.choices.filter((offer) => !BEHIND.has(offer.choice));
-    const hide = !asked.conduct && front.length > 0;
-    const back = hide ? asked.choices.filter((offer) => BEHIND.has(offer.choice)) : [];
-    return [...(hide ? front : asked.choices), ...back].map((offer, at) => ({
+    const hide = !asked.conduct && asked.choices.some((offer) => !BEHIND.has(offer.choice));
+    const inOrder = [...asked.choices].sort((one, other) => ANSWER_KEY[one.choice] - ANSWER_KEY[other.choice]);
+    return inOrder.map((offer, at) => ({
       id: offer.choice,
       label: offer.label ?? choiceLabel(offer),
       testid: `choice-${offer.choice}`,
-      key: at < 9 && !(touch && asked.conduct) ? at + 1 : null,
+      key: ANSWER_KEY[offer.choice],
       primary: at === 0,
       more: hide && BEHIND.has(offer.choice),
       title: asked.conduct ? undefined : means(offer),
@@ -255,14 +256,15 @@
     ...(touch ? [{ id: "back", label: "Back", testid: "deny-back", quiet: true, run: undeny }] : []),
   ]);
 
-  /** Back from a deny's words to the choices. */
+  /** Back from a deny's words to the choices, with the keyboard on the
+      card, so no key allows the call that was being refused. */
   function undeny() {
     denying = null;
     if (touch) {
       words = "";
       answers.keepDenyWords?.(request.request, null);
     }
-    void tick().then(() => element?.querySelector<HTMLButtonElement>("[data-choice]")?.focus());
+    element?.focus({ preventScroll: true });
   }
 
   /** What the answers on screen keep, one line each, for a screen with
@@ -276,7 +278,7 @@
 
   /** What More shows, or that it hides them again once open. */
   function behindSaid(choices: AskChoice[]): string {
-    if (moreOpen) return "Hides the answers it shows again.";
+    if (moreOpen) return "Hides the answers More showed.";
     const back = choices.filter((choice) => choice.more).map((choice) => choice.label);
     return `Shows ${back.length === 1 ? "one more answer" : `${back.length} more answers`}: ${back.join("; ")}.`;
   }
@@ -560,18 +562,32 @@
     send(questions);
   }
 
+  /** A digit picks the option it counts to. */
+  function onOptionDigit(e: KeyboardEvent, items: HTMLButtonElement[]): boolean {
+    if (!/^[1-9]$/.test(e.key) || e.metaKey || e.ctrlKey || e.altKey) return false;
+    const item = items[Number(e.key) - 1];
+    if (item !== undefined) {
+      e.preventDefault();
+      // A held digit picks once.
+      if (!e.repeat) item.click();
+    }
+    return true;
+  }
+
+  /** While the card itself has the keyboard a digit picks an option where
+      one question is asked; of several it would not say which it answers.
+      A key pressed further in may have sent the answer and taken the
+      request away, so the request is read only for the card's own keys. */
+  function onQuestionCardKey(e: KeyboardEvent) {
+    if (e.target !== element || e.isComposing) return;
+    if (request.asked.type !== "questionAsked" || request.asked.questions.length !== 1) return;
+    onOptionDigit(e, [...(element?.querySelectorAll<HTMLButtonElement>("[data-option]") ?? [])]);
+  }
+
   function onOptionsKey(e: KeyboardEvent) {
     const group = (e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>("[data-option]");
     const items = [...group];
-    if (/^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      const item = items[Number(e.key) - 1];
-      if (item !== undefined) {
-        e.preventDefault();
-        // A held digit picks once.
-        if (!e.repeat) item.click();
-      }
-      return;
-    }
+    if (onOptionDigit(e, items)) return;
     if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
     const at = items.indexOf(document.activeElement as HTMLButtonElement);
     const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
@@ -589,10 +605,10 @@
   {#snippet pageLine()}{@render asking(asked.parent)} asks you to open a page for {#if server === ""}an MCP server{:else}the <b
         ><Plain text={cut(server)} /></b
       >{@render cutOff(server)} MCP server{/if}{/snippet}
-  {#snippet pageSaid()}{pageMeans(pointed ?? "allow")}{/snippet}
+  {#snippet pageSaid()}{#if note?.instead}<Plain text={note.text} />{:else}{pageMeans(pointed ?? "allow")}{/if}{/snippet}
   {#snippet pageWords()}<Plain text={cut(asked.description ?? "")} />{@render cutOff(asked.description ?? "")}{/snippet}
   {#snippet pageAnswers()}
-    <AskChoices {choices} armed={takes(request)} bind:pointed label="Answers" describedby="means-{id}" />
+    <AskChoices {choices} armed={takes(request)} bind:pointed bind:note label="Answers" describedby="means-{id}" />
   {/snippet}
   <AskCard
     bind:element
@@ -621,12 +637,13 @@
   {const question = $derived(request.asked.conduct)}
   {const caller = $derived(question.caller ?? "")}
   {#snippet prompt()}<Plain text={question.prompt} />{/snippet}
+  {#snippet noted()}<Plain text={note?.text ?? ""} />{/snippet}
   <AskCard bind:element role="group" aria-label={question.title}
     class="conduct" data-testid="conduct-dock" {aside} error={request.error}
-    thing={question.prompt ? prompt : undefined} thingTestid="conduct-prompt">
+    thing={question.prompt ? prompt : undefined} thingTestid="conduct-prompt" means={note === null ? undefined : noted}>
     {#snippet what()}{#if caller}<b title={caller}><Plain text={caller} /></b>{/if}<Plain text={question.title.slice(caller.length)} />{/snippet}
     {#snippet fact()}<Plain text={question.fact} />{/snippet}
-    {#snippet actions()}<AskChoices choices={offered(asked)} armed={takes(request)} label="Answers" />{/snippet}
+    {#snippet actions()}<AskChoices choices={offered(asked)} armed={takes(request)} bind:note label="Answers" />{/snippet}
   </AskCard>
 {:else if request.asked.type === "permissionAsked"}
   {const asked = $derived(request.asked)}
@@ -639,7 +656,7 @@
   {const headAway = $derived(what.shape === "path" && what.object !== null && where(asked, what.object).where !== "inside")}
   {const cutHead = $derived(what.object !== null && what.shape !== "command" && !touch && long(what.object))}
   {const choices = $derived(offered(asked))}
-  {const pointedOffer = $derived(asked.choices.find((offer) => offer.choice === pointed) ?? asked.choices[0])}
+  {const pointedOffer = $derived(asked.choices.find((offer) => offer.choice === pointed) ?? asked.choices.find((offer) => offer.choice === choices[0]?.id))}
   {#snippet policyLine()}{#if asked.review}
     <span class="policy-label" data-testid="policy-label">{asked.review.modeLabel}{asked.review.mode === "askFirst" ? "" : " asks"} · {effect[asked.review.rule]}</span>
     {#if proposal !== null}Allow {asked.review.harness} to run this command?{:else}{@render permissionLine()}{/if}
@@ -682,14 +699,15 @@
         armed={takes(request)}
         bind:pointed
         bind:open={moreOpen}
+        bind:note
         label="Answers"
         describedby="means-{id}"
       />
     {/if}
   {/snippet}
-  {#snippet permissionSaid()}{#if touch}{#each kept(asked) as each (each.label)}<span class="keeps" data-testid="choice-keeps"
+  {#snippet permissionSaid()}{#if note?.instead}<Plain text={note.text} />{:else}{#if touch}{#each kept(asked) as each (each.label)}<span class="keeps" data-testid="choice-keeps"
           ><b>{each.label}</b>: <Plain text={each.means} /></span
-        >{/each}{:else if pointed === "more"}{behindSaid(choices)}{:else if pointedOffer !== undefined}{#if who === null || whoName === null}<Plain text={choiceMeans(pointedOffer)} />{:else}{const said = $derived(choiceMeansIn(pointedOffer, whoName, who.where))}<Plain text={said.join("")} />{/if}{/if}{/snippet}
+        >{/each}{:else if pointed === "more"}{behindSaid(choices)}{:else if pointedOffer !== undefined}{#if who === null || whoName === null}<Plain text={choiceMeans(pointedOffer)} />{:else}{const said = $derived(choiceMeansIn(pointedOffer, whoName, who.where))}<Plain text={said.join("")} />{/if}{/if}{#if note !== null}{" "}{note.text}{/if}{/if}{/snippet}
   <AskCard
     bind:element
     role="group"
@@ -705,7 +723,7 @@
     code={proposal !== null || !what.quoted}
     thingTestid="permission-object"
     actions={permissionAnswers}
-    means={denying === null && (!touch || kept(asked).length > 0) ? permissionSaid : undefined}
+    means={denying === null && (!touch || note !== null || kept(asked).length > 0) ? permissionSaid : undefined}
     meansId="means-{id}"
     error={request.error}
   >
@@ -812,6 +830,7 @@
     bind:element
     role="group"
     aria-label="{askerLabel(asked.parent)} is waiting for you"
+    onkeydown={onQuestionCardKey}
     data-testid="question-dock"
     data-asker={who === null ? "own" : "started"}
     data-restarted={asked.beforeRestart === true ? "" : undefined}
