@@ -76,6 +76,68 @@ for (const sheet of ["compact", "confirm"] as const) {
   });
 }
 
+/** Keeps the half second without taps from ending until it is let go, so a
+    slow machine cannot tap too late. */
+async function holdRest(page: Page) {
+  await page.evaluate(() => {
+    const real = window.setTimeout;
+    const held: (() => void)[] = [];
+    window.setTimeout = ((run: () => void, after?: number, ...rest: unknown[]) =>
+      after === 500 ? (held.push(run), 0) : real(run, after, ...rest)) as typeof window.setTimeout;
+    (window as unknown as { letGo: () => void }).letGo = () => {
+      window.setTimeout = real;
+      for (const run of held) run();
+    };
+  });
+}
+const letGo = (page: Page) => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+const pressed = async (page: Page) => (await heard(page)).calls.map(call => call.method).filter(method => /answer|interrupt|send/.test(method));
+
+for (const [button, running] of [["Stop", true], ["Send", false]] as const) {
+  test(`a quick tap on ${button} after Allow does nothing, wherever it is`, async ({ page }) => {
+    const phone = options();
+    phone.conversations!.walk.snapshot = relaySnapshot(running);
+    await open(page, phone);
+    if (!running) await page.getByTestId("composer-field").fill("Half a thought");
+    const last = page.getByTestId("composer").getByRole("button", { name: button });
+    const box = (await last.boundingBox())!;
+    const spot = [box.x + box.width / 2, box.y + box.height / 2] as const;
+    await tellEvent(page, ASKS_TO_RUN);
+    await expect(page.getByTestId("choice-allow")).toBeEnabled();
+    await holdRest(page);
+    await page.getByTestId("choice-allow").tap();
+    await expect(last).toBeVisible();
+    expect((await last.boundingBox())!.y).toBeCloseTo(box.y, 0);
+    await page.touchscreen.tap(...spot);
+    // The bar at the top has not moved, and still takes taps.
+    await page.getByTestId("top-menu").tap();
+    await expect(page.getByTestId("session-menu")).toBeVisible();
+    expect(await pressed(page)).toEqual(["integrated_answer"]);
+    await letGo(page);
+    await page.goBack();
+    await expect(page.getByTestId("session-menu")).toHaveCount(0);
+    await last.tap();
+    await expect.poll(() => pressed(page)).toEqual(["integrated_answer", running ? "integrated_interrupt" : "integrated_send"]);
+  });
+}
+
+test("a second tap on Unlock presses nothing in the sheet that comes back", async ({ page }) => {
+  await open(page);
+  await openSheet(page, "compact");
+  const cancel = page.getByTestId("compact-sheet").getByRole("button", { name: "Cancel" });
+  const box = (await cancel.boundingBox())!;
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("locked")).toBeVisible();
+  await holdRest(page);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(cancel).toBeVisible();
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(cancel).toBeVisible();
+  await letGo(page);
+  await cancel.tap();
+  await expect(page.getByTestId("compact-sheet")).toHaveCount(0);
+});
+
 test("a request asked before a restart takes the place of the sheet", async ({ page, context }) => {
   await open(page);
   await openSheet(page, "compact");

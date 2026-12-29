@@ -50,6 +50,11 @@ body {
   user-select: text;
 }
 
+/* rest.ts sets it for the moment after an answer or an unlock. */
+:root[data-rest] body * { pointer-events: none !important; }
+:root[data-rest="answer"] body :is(.conversation, dialog) > header,
+:root[data-rest="answer"] body :is(.conversation, dialog) > header * { pointer-events: auto !important; }
+
 :root[data-background] .sessions,
 :root[data-background] .settings {
   background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);

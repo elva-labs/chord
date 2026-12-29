@@ -42,6 +42,7 @@
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory, route, startAtRoot, startup } from "./route.svelte";
   import { capturePlace, closeUnder, forgetPlace, lockPlace, placeRecord, placeShown, restorePlace, savePlace, screenUsed } from "./place.svelte";
+  import { restTaps } from "./rest";
   import { followScreen, showStrip } from "./screen.svelte";
   import { accountCopy, followSettings, forgetSettings } from "./settings.svelte";
   import { display, followSessions, following } from "./sessions.svelte";
@@ -116,9 +117,12 @@
       return untrack(() => followOutgoing(phone(), () => following.list));
     }
   });
+  let wasLocked = false;
   $effect.pre(() => {
     const locked = lock.state === "locked";
     untrack(() => {
+      if (wasLocked && lock.state === "open") restTaps("lock");
+      wasLocked = locked;
       if (locked) capturePlace(true);
       lockPlace(locked);
       if (locked) keep();

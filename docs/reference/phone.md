@@ -1406,8 +1406,10 @@ under it.
 The phone also remembers open sheets, Settings pages and where you were
 writing a draft. A sheet or a menu comes back only after a lock or a
 restart. One that a question takes the place of, or whose session leaves
-the list, stays closed. A second tap right after an answer, on the same
-spot, does nothing.
+the list, stays closed. For half a second after a question has gone from
+the screen, only the bar at the top takes taps, so a quick second tap
+does not press what took its place. After an unlock nothing takes taps
+for the same half second.
 
 It keeps identifiers and positions in the web view. Opening something
 else is written at once, and a position at least every 300 milliseconds
