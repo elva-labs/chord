@@ -1,7 +1,7 @@
 //! ACP has no command record. A text block carries each result, with
 //! enough information to draw the command again when the agent replays it.
 
-use crate::integrated::{CommandState, Event, History, NoticeLevel, Ran, Said};
+use crate::integrated::{CommandState, Event, History, Ran, Said};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -54,12 +54,7 @@ pub(crate) fn read(mut text: &str) -> (Vec<Event>, &str) {
     {
         let mut data = serde_json::Deserializer::from_str(rest).into_iter::<Record>();
         let Some(Ok(record)) = data.next() else {
-            events.push(Event::Notice {
-                reviewer_outage: None,
-                level: NoticeLevel::Warning,
-                message: "The agent’s history has an incomplete command result.".into(),
-            });
-            return (events, "");
+            break;
         };
         let mut output = record.stdout;
         if !output.is_empty() && !output.ends_with('\n') && !record.stderr.is_empty() {
@@ -80,8 +75,12 @@ pub(crate) fn read(mut text: &str) -> (Vec<Event>, &str) {
     (events, text)
 }
 
+pub(crate) fn headed(text: &str) -> bool {
+    text.starts_with(OFFERED) || text.starts_with(TYPED) || text.starts_with(INSTRUCTIONS)
+}
+
 fn has_records(event: &Event) -> bool {
-    matches!(event, Event::Message { text: Some(text), .. } if text.starts_with(OFFERED) || text.starts_with(TYPED) || text.starts_with(INSTRUCTIONS))
+    matches!(event, Event::Message { text: Some(text), .. } if headed(text))
 }
 
 /// Size the results and the user's words separately once the complete

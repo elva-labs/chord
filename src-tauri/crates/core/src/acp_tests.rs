@@ -3842,3 +3842,47 @@ fn settling_a_changed_approval_returns_the_denial_and_reason_together() {
     assert!(why.unwrap().contains("changed"));
     assert!(d.asked.is_empty());
 }
+#[test]
+fn words_after_a_command_heading_stay_the_users() {
+    let typed = commands::block("c", &command_result(false))["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let head = typed.split_once('{').unwrap().0.to_owned();
+    let said = format!("{head}why does Chord write this?");
+    let updates = [
+        json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":said}}),
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}),
+    ];
+    let h = crate::manifest_records::replayed(crate::adapter::test_registry(), &updates, false);
+    assert!(matches!(&h.items[0].event, Event::Message { text: Some(text), .. } if text == &said));
+}
+
+#[test]
+fn a_cut_command_does_not_hide_the_users_first_or_last_words() {
+    let dir = crate::scratch::Scratch::new("probe-cut");
+    let path = dir.join("transcript.jsonl");
+    let out = "x".repeat(20_000);
+    let mut ran = command_result(false);
+    ran.stdout = &out;
+    let text = commands::block("c1", &ran)["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+        + "\nfix the importer";
+    let step = |c: &str| json!({"type":"USER_INPUT","step_index":0,"created_at":"2026-12-01T09:00:00Z","content":format!("<USER_REQUEST>\n{c}\n</USER_REQUEST>")});
+    let mut short = step(&text[..4000]);
+    short["truncated_fields"] = json!(["content"]);
+    std::fs::write(&path, short.to_string() + "\n").unwrap();
+    std::fs::write(
+        dir.join("transcript_full.jsonl"),
+        step(&text).to_string() + "\n",
+    )
+    .unwrap();
+    assert_eq!(
+        crate::antigravity_history::first_said(&path).as_deref(),
+        Some("fix the importer")
+    );
+    let last = crate::antigravity_history::last_said(&path, 3);
+    assert_eq!(last[0].text, "fix the importer");
+}
