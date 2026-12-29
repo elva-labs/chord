@@ -74,7 +74,7 @@ const server = createServer((request, response) => {
     const body = Buffer.concat(chunks);
     // iOS names the languages of its user in each request, the app in none.
     const by = request.headers["accept-language"] ? "iOS" : "the app";
-    asked.push({ by, method: request.method, url: request.url, body, headers: request.headers });
+    asked.push({ at: Date.now(), by, method: request.method, url: request.url, body, headers: request.headers });
     console.log(`  ${by}: ${request.method} ${request.url}, ${body.length} bytes`);
     const answer = () => {
       const [status, said] = answered(request, body);
@@ -106,8 +106,11 @@ function answered({ method, url }, body) {
   }];
 }
 
-async function until(what, true_, seconds = 180) {
-  for (const end = Date.now() + seconds * 1000; Date.now() < end; ) {
+/** Waits this long from now, or from the time `since` gives when that is
+    later. */
+async function until(what, true_, seconds = 180, since = () => 0) {
+  const from = Date.now();
+  while (Date.now() < Math.max(from, since()) + seconds * 1000) {
     if (await true_()) return console.log(`ok: ${what}`);
     await new Promise((done) => setTimeout(done, 200));
   }
@@ -148,10 +151,16 @@ async function check() {
   answering = ["iOS"];
   waiting.splice(0).forEach((answer) => answer());
   let second;
-  await until("iOS started the app again", async () => {
-    second = await running();
-    return second !== undefined && second !== first;
-  });
+  // iOS can take two minutes to ask again, and starts the app only after that.
+  await until(
+    "iOS started the app again",
+    async () => {
+      second = await running();
+      return second !== undefined && second !== first;
+    },
+    180,
+    () => by("iOS", "POST").at(-1).at,
+  );
   if (state !== "arriving") throw new Error("The message was there before the app started again");
   answering = ["iOS", "the app"];
   waiting.splice(0).forEach((answer) => answer());
@@ -181,9 +190,9 @@ try {
   console.log("Sealed messages leave with the app ended.");
 } catch (error) {
   console.error(error);
-  const said = `process == "Chord" OR (process == "nsurlsessiond" AND eventMessage CONTAINS "${BUNDLE}")`;
+  const said = `process == "Chord" OR (process IN {"nsurlsessiond", "runningboardd", "SpringBoard", "dasd"} AND eventMessage CONTAINS "${BUNDLE}")`;
   try {
-    console.error((await simctl("spawn", device, "log", "show", "--last", "5m", "--style", "compact", "--predicate", said)).split("\n").slice(-60).join("\n"));
+    console.error((await simctl("spawn", device, "log", "show", "--last", "5m", "--style", "compact", "--predicate", said)).split("\n").slice(-120).join("\n"));
   } catch {}
   process.exitCode = 1;
 }
