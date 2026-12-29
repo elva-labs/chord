@@ -26,8 +26,8 @@
     away: string;
     /** What the session holds its agent to, which holds no command. */
     holds: "reads" | "plan" | null;
-    /** The same command runs in this session. */
-    runs: boolean;
+    /** The same command runs in this session, or waits to. */
+    already: "running" | "waiting" | null;
     onClose: () => void;
     onLook: (ask: Ask) => void;
     onRun: (ask: Ask) => void;
@@ -35,7 +35,7 @@
     onGone: () => void;
   }
 
-  let { ask, store, place, agent, live, away, holds, runs, onClose, onLook, onRun, onGone }: Props = $props();
+  let { ask, store, place, agent, live, away, holds, already, onClose, onLook, onRun, onGone }: Props = $props();
 
   let sheet = $state<HTMLElement | null>(null);
   let heading = $state<HTMLElement | null>(null);
@@ -56,6 +56,8 @@
       : other ? (other.folder !== ask.folder ? "The session is now in another folder." : `Something changed on ${place} since you opened this.`)
       : null,
   );
+  const held = $derived(holds && `${holds === "reads" ? "This session reads only." : "This session only plans."} That holds ${agent}, not what you run, so this can change files.`);
+  const note = $derived(last?.phase === "unknown" ? `${place} can’t tell whether the last one ran.` : already && `This is already ${already}.`);
   const looks = $derived(other !== null && last?.phase !== "going" && last?.phase !== "lost");
 
   let seen = $state(false);
@@ -74,7 +76,7 @@
     void tick().then(look);
   });
   $effect(() => {
-    void ask; void off;
+    void ask; void off; void held; void note; void place;
     armed = false;
     const timer = setTimeout(() => { armed = true; }, SETTLE);
     return () => clearTimeout(timer);
@@ -125,14 +127,13 @@
     <h2 id="command-sheet-title" bind:this={heading} tabindex="-1">Run this on {place}?</h2>
     <!-- The keyboard scrolls it too. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <pre dir="ltr" tabindex="0" aria-label="The command" bind:this={whole} onscroll={look} class={{ more: !seen, tall }} data-testid="command-whole">{plain(ask.command)}</pre>
+    <pre dir="ltr" tabindex="0" role="group" aria-label="The command" bind:this={whole} onscroll={look} class={{ more: !seen, tall }} data-testid="command-whole">{plain(ask.command)}</pre>
     <p class="where"><Icon name="folder" size={14} /><span class="sr-only">In the folder </span><bdo dir="ltr" data-testid="command-folder">{plain(ask.folder)}</bdo></p>
     {#if off}
       <p class="off" role="status" data-testid="command-off">{off}</p>
     {:else}
-      {#if holds}<p data-testid="command-holds">{holds === "reads" ? "This session reads only." : "This session only plans."} That holds {agent}, not what you run, so this can change files.</p>{/if}
-      {#if last?.phase === "unknown"}<p class="off" data-testid="command-note">{place} can’t tell whether the last one ran.</p>
-      {:else if runs}<p class="off" data-testid="command-note">This is already running.</p>{/if}
+      {#if held}<p data-testid="command-holds">{held}</p>{/if}
+      {#if note}<p class="off" data-testid="command-note">{note}</p>{/if}
       <p>If it asks for something, answer on {place}.</p>
     {/if}
   </div>

@@ -358,6 +358,16 @@
     void commands.start(phone(), ask, talk?.run === null);
   }
 
+  /** The same command as on the sheet, where it runs in this session or
+      waits to. */
+  const already = $derived.by(() => {
+    const words = page.command?.command;
+    if (words === undefined) return null;
+    if (running?.text === words) return "running";
+    const waits = Object.values(conversation?.commands ?? {}).some(({ id, text, state }) => text === words && (state === "queued" || (state === "sending" && commands.run(id)?.waited)));
+    return waits ? "waiting" : null;
+  });
+
   /** What a command's row says that the thread does not know. */
   function says(command: Command): CommandLine | null {
     const { id, state, text } = command;
@@ -1066,7 +1076,7 @@
       : where?.state === "asleep" ? `${place} is asleep. Run it when ${place} is awake.`
       : away ? `${place} is away. Run it when it is back.` : `Connecting to ${place}…`}
     holds={conversation?.readsOnly ? "reads" : conversation?.settings?.mode === "plan" ? "plan" : null}
-    runs={running?.text === page.command.command}
+    {already}
     onClose={() => { restTaps("page"); page.command = null; }} onLook={lookAt} onRun={runCommand} onGone={toMark} />
 {/if}
 {#if menu && session}<SessionMenu onMedia={supported && talk ? () => page.media = true : undefined} session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (page.menu = false)} onUnread={leave} />{/if}
