@@ -9,8 +9,8 @@
    * for the phone to scan or type, what to do on the phone beside it, and
    * the time the code has left. Hide ends the code. One that ran out says
    * so and makes way for a new one, and an account service that takes no
-   * phones is said as such. Once a phone used the code its request is at
-   * the top of the list, and the row goes until that is settled.
+   * phones is said as such. Once a phone used the code its request
+   * stands above, and the row goes until that is settled.
    */
 
   let phone = $derived(chordAccount.overview.phone ?? null);

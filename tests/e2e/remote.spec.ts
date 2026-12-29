@@ -141,7 +141,7 @@ test.describe("a project kept from ssh", () => {
     const kept = page.getByTestId("leftover-project");
     await expect(kept).toContainText("demo");
     await expect(kept.getByTestId("project-host")).toHaveText("lab");
-    await expect(kept).toContainText("Chord no longer uses ssh. Run chord-remote sign-in on lab");
+    await expect(kept).toContainText("Chord no longer uses ssh. Run ~/.chord/bin/chord-remote sign-in on lab");
     await expect(kept.getByRole("button")).toHaveText(["Remove"]);
     await expect(page.locator(`[data-row="project:${HERE}"]`)).toHaveClass(/on/);
     const pane = (await page.locator(SESSIONS).boundingBox())!;

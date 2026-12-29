@@ -3,11 +3,12 @@
   import { onDestroy, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { aboveFoot } from "$lib/aboveFoot.svelte";
-  import { conductor } from "$lib/conductor.svelte";
+  import { answerConduct, conductor } from "$lib/conductor.svelte";
   import { returnFocus } from "$lib/layout.svelte";
   import { askDockedIn } from "$lib/docked.svelte";
   import ConductCard from "$lib/components/ConductCard.svelte";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * A session's question to the user, over the window: one that asks to
@@ -37,6 +38,12 @@
       }, SETTLE);
     });
   });
+
+  /** The answer that starts nothing, as the card gives it. */
+  function refuse() {
+    if (armed && shown !== null && answerConduct(shown, "no")) returnFocus();
+  }
+
   onDestroy(() => {
     if (settling !== null) clearTimeout(settling);
   });
@@ -44,7 +51,7 @@
 
 {#if shown !== null}
   {#key shown}
-    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
+    <div class="over" data-card {@attach windowDialog(refuse, { floats: true })} {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
       <ConductCard
         ask={shown}
         who={shown.caller}

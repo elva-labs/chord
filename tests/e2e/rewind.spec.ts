@@ -379,6 +379,18 @@ test.describe("going back to an earlier message", () => {
     await expect(field).toHaveValue("ok");
   });
 
+  test("You ends at the bubble's edge, beside the hidden actions too", async ({ page }) => {
+    await open(page);
+    await talk(page);
+    const message = page.getByTestId("user-message").filter({ hasText: "Add a retry" });
+    await expect(message.getByTestId("go-back-here")).toHaveCount(1);
+    const past = await message.evaluate((el) => {
+      const name = el.querySelector(".who b")!.getBoundingClientRect();
+      return el.querySelector(".bubble")!.getBoundingClientRect().right - name.right;
+    });
+    expect(Math.abs(past)).toBeLessThanOrEqual(1);
+  });
+
   test("Go back to here on a message, and the palette, open the list at it", async ({ page }) => {
     await open(page);
     await talk(page);
