@@ -319,7 +319,7 @@ with the pointer elsewhere, by a click or a shortcut, it goes back.
 
 ## Compact mode
 
-Compact mode, a setting under Appearance, takes the sessions pane out of
+Compact mode, the Compact window setting under Appearance, takes the sessions pane out of
 the layout: the other panes take the window's width, with the same gap of
 ground before the first card as after the last in the modern look, and
 only the frame's padding in the terminal look. The header that leads the
@@ -576,8 +576,13 @@ any other width garbles what it shows.
 the terminal the keyboard is in a pixel larger or smaller, from 8 to 24,
 and <kbd>Cmd</kbd><kbd>0</kbd> puts it back at 12. That terminal is the
 panel's shell when the panel has the keyboard, and the agent on screen
-otherwise. With an in-Chord conversation on screen they do nothing. On a keyboard where = needs Shift, or where + has a key of its
-own, <kbd>Cmd</kbd> with either zooms in as well.
+otherwise. On a keyboard where = needs Shift, or where + has a key of its
+own, <kbd>Cmd</kbd> with either makes the text larger as well.
+
+With an in-Chord conversation on screen, or the keyboard in a quick chat,
+the same shortcuts step the [conversation text
+size](settings.md#conversation-text-size), one size for every conversation,
+and the status bar says it in percent.
 
 While the editor has the keyboard the same shortcuts step its text, over the
 same range, and its size is kept in the window's storage.

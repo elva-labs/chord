@@ -32,9 +32,26 @@ or <kbd>Esc</kbd>, closes the dialog.
 
 ![The settings over the window: the tabs down the left, and the Appearance tab with its appearance, theme, font and colour choices.](../settings.png)
 
+## Finding a setting
+
+The [command palette](../focus-model.md#the-palettes) finds the settings by
+name from the second letter typed. An entry has the row's name, the tab it is on
+and, where a word says it, what it is set to. A setting is also found
+by other words for it, such as "dark" for Light or dark and "shortcut" for
+the Keys tab. Every tab is an entry, and so is every row with a name of its
+own. Projects, accounts, machines and agents are found by the tab
+or the heading they stand under, and each shortcut by the command it runs.
+A row that is not shown now is not found. Plugins, and the state of the
+programs on the Setup tab, are known once the settings have read them.
+
+Picking an entry changes nothing. It opens the settings on the tab with the
+row in view, lit, and the keyboard on the row's control. For a heading, the
+keyboard goes to the first choice under it, and for a tab to the tab. The
+light goes at the next key or click.
+
 ## Appearance
 
-The tab shows mode, theme, colour, compact mode, Wrap long lines in the editor and the two fonts, then
+The tab shows Light or dark, Look, Colour, Compact window, Wrap long lines in the editor, Conversation text size and the two fonts, then
 Background image and Custom styles. Background image is a row that opens
 the picker under it, says On or None at its end, and is open from the start
 while the colour in use has a background.
@@ -57,7 +74,7 @@ the appearance and the palette hold across either. The system's
 increase-contrast setting brings plain lines back in both: an outline round
 each card and box, and a line in each divider inside a pane.
 
-## Compact mode
+## Compact window
 
 On or off, off to begin with. On, the projects and sessions pane leaves
 the layout and slides in over the other panes from the window's left
@@ -83,6 +100,17 @@ shipped with the app. Each name is shown in its own face, and the row says under
 every open terminal at once, which measures its grid again and tells the
 process the size it now has, so there is nothing to restart, and the editor
 with them.
+
+## Conversation text size
+
+90, 100, 110, 125, 150, 175 or 200 % of the look's own size, 100 to begin
+with, one choice for every in-Chord conversation, quick chats among them. The
+row has a button for smaller and one for larger, and the
+[zoom shortcuts](layout.md#zoom) step through the same sizes. It sizes what is
+said, what stands beside it, the questions an agent asks and the field a
+message is written in. The controls under that field keep their size.
+Terminals and the editor have sizes of their own. The size is kept in the
+window's storage and not in the settings file, so each machine has its own.
 
 ## Colour
 

@@ -1,12 +1,12 @@
 # Settings
 
-<kbd>Cmd</kbd><kbd>,</kbd> opens the settings (<kbd>Ctrl</kbd><kbd>,</kbd> on Windows and Linux). A choice applies at once, and every window on the machine follows it. Each setting is its name, its control and at most one short line, and one you have changed shows Reset beside it. The [settings reference](reference/settings.md) describes each one in full.
+<kbd>Cmd</kbd><kbd>,</kbd> opens the settings (<kbd>Ctrl</kbd><kbd>,</kbd> on Windows and Linux). A choice applies at once, and every window on the machine follows it. Each setting is its name, its control and at most one short line, and one you have changed shows Reset beside it. The command palette finds a setting by its name and opens the settings at it; see [finding a setting](reference/settings.md#finding-a-setting). The [settings reference](reference/settings.md) describes each one in full.
 
 ![The settings over the window, open on the appearance settings.](settings.png)
 
 ## Appearance
 
-Mode is system, light or dark. System follows the desktop. The Appearance tab also holds the look, the colour, compact mode, wrapping of long lines in the editor and the two fonts, then the background image, which opens in place, and custom styles.
+Light or dark is system, light or dark. System follows the desktop. The Appearance tab also holds the look, the colour, the compact window, wrapping of long lines in the editor, the text size of conversations and the two fonts, then the background image, which opens in place, and custom styles.
 
 ## Theme
 
@@ -15,6 +15,10 @@ The look: modern, with rounded cards in a sans, or terminal, with square boxes i
 ## Font
 
 The terminal and the editor draw in one family, the rest of the app in another, each the system's own to begin with. The terminal can have IBM Plex Mono or JetBrains Mono, and the interface IBM Plex Sans or Inter. See [font](reference/settings.md#font).
+
+## Conversation text size
+
+From 90 to 200 % of the usual size, one choice for every conversation. The zoom shortcuts step it as well. See [conversation text size](reference/settings.md#conversation-text-size).
 
 ## Colour
 

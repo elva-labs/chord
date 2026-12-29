@@ -41,7 +41,7 @@ may hold <kbd>Ctrl</kbd> on macOS too. The default preset:
 | <kbd>Cmd</kbd><kbd>S</kbd>                                              | Save the file in front, in editor mode                      |
 | <kbd>Cmd</kbd><kbd>W</kbd>                                              | Close what is in front: see [closing](#closing-what-is-in-front) |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>T</kbd>                              | Cycle theme: light, dark, system                            |
-| <kbd>Cmd</kbd><kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd>                | Zoom the terminal, or the editor, that has focus in, out, or back |
+| <kbd>Cmd</kbd><kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd>                | Larger or smaller text, or its usual size, in the terminal, the editor or the conversations, by which has focus |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>C</kbd>                              | Show or hide quick chats; <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>M</kbd> off macOS, where <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> copies in a terminal |
 | <kbd>Cmd</kbd><kbd>P</kbd>                                              | Go to a session, chat or project                            |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd>                              | Open the command palette                                    |
@@ -222,6 +222,13 @@ label. None are listed while no project is on screen, and none can take a
 label the app's own commands use. Picking one puts the palette away and tells
 the plugin, which opens its page, an address or a new session's card; when
 the plugin is not running or does not answer, the status bar says so.
+
+From the second letter typed, the commands also find [settings by
+name](reference/settings.md#finding-a-setting), up to eight, under the heading
+Settings after the commands. When what is typed is part of a setting's name
+as it stands and of no command's, as "text size" is, the settings come first
+and the commands follow under a heading of their own. <kbd>Enter</kbd> opens the
+settings at the row and changes nothing.
 
 **A new session** is asked for in the same field. It is the one way a session
 is started: <kbd>Cmd</kbd><kbd>N</kbd> in agent mode, the + in the sessions
