@@ -43,6 +43,10 @@ export interface FakeConversation {
   holdStart?: boolean;
   /** The snapshot is answered only once the spec says so. */
   holdSnapshot?: boolean;
+  /** The run of the session's team as a read of it answers, and what
+      becomes of the user's answer: taken unless this says otherwise. */
+  approvals?: import("../../src/phone").PhoneApprovals;
+  decision?: "lose" | "hold" | "untold" | { error: string };
   /** Suppress one completed reply across a lock. */
   lockAfter?: string;
 }
@@ -358,6 +362,19 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           const bytes = atob(file.data);
           return { ...file, start, total: bytes.length, unchanged: params.knownDigest === file.digest,
             data: params.knownDigest === file.digest ? undefined : btoa(bytes.slice(start, start + 24576)) };
+        }
+        case "phone_approvals":
+          if (!followed.approvals) throw { message: "This team's run is no longer available.", refused: true };
+          return structuredClone(followed.approvals);
+        case "phone_approvals_allow_round":
+        case "phone_approvals_waive": {
+          const { decision } = followed;
+          if (decision === "lose") throw { message: "The connection closed.", unsure: true };
+          if (decision === "hold") await new Promise<void>((resolve) => starts.push(resolve));
+          if (typeof decision === "object") throw { message: decision.error, refused: true };
+          if (method === "phone_approvals_waive") return { waived: true };
+          const text = "I allowed Reviewer another round on the change.";
+          return { allowed: true, told: decision !== "untold", lead: followed.approvals?.lead, message: "8f14e45f-ceea-467f-a8d2-3e1b1c1d1a11", text };
         }
         case "history_images":
           if (followed.imageError) throw { message: followed.imageError };

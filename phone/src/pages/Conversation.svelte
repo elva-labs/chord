@@ -38,15 +38,20 @@
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
   import AnswerCard from "../components/AnswerCard.svelte";
+  import ApprovalCard from "../components/ApprovalCard.svelte";
+  import ApprovalsSheet from "../components/ApprovalsSheet.svelte";
   import StepsBox from "../components/StepsBox.svelte";
   import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, SESSION_MOVED, UNREADABLE, outboxOf, outgoing, type Standing, type Unsent } from "../outbox.svelte";
   import type { Unused } from "../answers.svelte";
+  import { approvalsOf } from "../approvals.svelte";
+  import { lineOf, waitWords } from "../teamRun";
+  import { screen } from "../screen.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
   import { core } from "../core";
   import { phone } from "../phone";
   import { beforeLock, ownSheet, placeOf } from "../place.svelte";
   import { restTaps } from "../rest";
-  import { back, current, home } from "../route.svelte";
+  import { back, current, home, push, sheetClosed } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
   import { awayOf, display, following, machineName } from "../sessions.svelte";
   import { onlyOnTheMachine, shownTalk, talkFor, type Talk } from "../talk.svelte";
@@ -129,6 +134,16 @@
   const harnessId = $derived(session?.harness ?? notice?.harness);
   const harness = $derived(harnessId == null ? null : (HARNESSES[harnessId] ?? { agent: harnessId, product: harnessId }));
   const agent = $derived(harness?.agent ?? "the agent");
+
+  /** The run of the team this session leads or is a member of, and whether
+      its computer tells it now. */
+  const run = $derived(!terminal && (!reachable || where?.phoneApprovals === true) ? session?.teamRun : undefined);
+  const lead = $derived(run?.lead);
+  const team = $derived(lead === undefined ? null : approvalsOf(machine, lead));
+  const waitsForYou = $derived(run && team ? team.waiting(run) : []);
+  const line = $derived(run && lineOf(run, waitsForYou, reachable));
+  /** An allowed round the lead has not been told of. */
+  const untold = $derived(run && team ? team.untold(run) : null);
 
   let talk = $state<Talk | null>(null);
   const media = $derived(page.media);
@@ -217,6 +232,43 @@
     void row.conduct;
     untrack(() => current.syncConduct(row));
   });
+
+  $effect(() => {
+    if (reachable && listed?.held) approvalsOf(machine, lead ?? token).tidy(run);
+  });
+
+  /** The run is read while its sheet is open, and until it is known what
+      became of an answer whose reply was lost. */
+  const revision = $derived(run?.revision);
+  const readsRun = $derived(run !== undefined && reachable && talk?.followed === true && (page.run !== null || team?.lost != null));
+  $effect(() => {
+    const store = team;
+    if (!readsRun || !store) return;
+    void revision;
+    void store.again;
+    untrack(() => void store.read(phone(), token, place));
+  });
+
+  // The sheet stays open over a run that ends, and says so.
+  let lastRun = $state.raw<{ run: NonNullable<typeof run>; team: NonNullable<typeof team> }>();
+  $effect(() => { if (run && team) lastRun = { run, team }; });
+  ownSheet(page, "run", () => run || lastRun ? true : reachable && listed ? false : null);
+
+  async function openSession(to: string) {
+    page.run = null;
+    await tick();
+    await sheetClosed();
+    push({ screen: "session", machine, token: to });
+  }
+
+  /** Sends the lead what the computer could not tell it, under the id the
+      computer gave it. */
+  function tellLead() {
+    if (!untold || !talk) return;
+    const { text, message } = untold;
+    team?.told();
+    void talk.send(text, [], message);
+  }
 
   let omitted = false;
   $effect(() => {
@@ -512,6 +564,25 @@
     return !!viewing && !!conversation && !!talk && questionFor(conversation, talk.presented, asked.request) === viewing.id;
   });
 
+  /** What waits for the user has a row where the composer shows. It takes
+      the place of a list of steps left from a turn that is over, and makes
+      room for the keyboard. */
+  const waitRow = $derived(run?.agent === null && asked === null && answered.length === 0 && !plain ? waitWords(waitsForYou) : null);
+  /** The approval the lead asks for one more round of. The run may say that
+      it waits later than the question comes. A computer that does not tell
+      its runs does not name the approval, and its question says all. */
+  const roundFor = $derived.by(() => {
+    const conduct = asked?.asked.type === "permissionAsked" ? asked.asked.conduct : undefined;
+    if (conduct?.kind !== "gate" || !(run || where?.phoneApprovals || conduct.who)) return null;
+    const of = ({ id }: { id: number }) => id === conduct.gate;
+    const known = run?.approvals.find(of);
+    return {
+      conduct, approval: run?.waiting.find(of) ?? null, who: conduct.who ?? known?.who ?? "An approver",
+      look: known ? () => { page.run = [`gate:${known.id}`]; } : null,
+    };
+  });
+  const typing = $derived((screen.insets.keyboard ?? 0) > 0);
+
   let card = $state<HTMLElement | null>(null);
   let stepsBox = $state<StepsBox | null>(null);
   // The composer is no place to put the focus here: it raises the keyboard.
@@ -544,7 +615,7 @@
   let before: { request: string; covered: boolean } | null = null;
   $effect.pre(() => {
     const request = asked?.request ?? null;
-    const covered = menu || media || !!page.picture || (!!page.viewer && !docked);
+    const covered = menu || media || page.run !== null || !!page.picture || (!!page.viewer && !docked);
     if (before && before.request !== request && !before.covered) restTaps("answer");
     before = request === null ? null : { request, covered };
   });
@@ -555,7 +626,7 @@
     // The page can retain an old row while the host is reconnecting.
     const live = following.list?.sessions.find(row => row.machine === machine && row.token === token);
     if (!live?.held) return "front";
-    const current = talk.caughtUp && !menu && !media && !page.picture && (!page.viewer || docked || plain);
+    const current = talk.caughtUp && !menu && !media && page.run === null && !page.picture && (!page.viewer || docked || plain);
     return {
       finished: current && !conversation.working && !live.running && !asked,
       request: current && !onlyThere ? asked?.request ?? null : null,
@@ -628,10 +699,17 @@
 <main class={["conversation", { pending: tapped && !talk && !terminal }]} data-testid="conversation" data-token={token}>
   <header class="top">
     <button class="ib" aria-label="Back" data-testid="back" onclick={leave}><Icon name="up" size={20} /></button>
+    {#if line}
+      <button class={["tt", { yours: line.yours }]} aria-haspopup="dialog" data-testid="run-line" onclick={() => (page.run = ["run"])}>
+        <b dir="auto" data-testid="conversation-title">{session?.title ?? harness?.product ?? "Session"}</b>
+        <small><span class="where" aria-hidden="true"><span class="st">{line.text}</span> · {[session?.projectName, place].filter(Boolean).join(" · ")}</span><Icon name="down" size={13} /><span class="sr-only">{line.spoken}. {[session?.projectName, place].filter(Boolean).join(", ")}. Opens the team’s run.</span></small>
+      </button>
+    {:else}
     <span class="tt">
       <b dir="auto" data-testid="conversation-title">{session?.title ?? notice?.title ?? harness?.product ?? "Session"}</b>
       <small>{[session?.projectName ?? notice?.project, where ? place : notice?.name ?? place, harness?.product].filter(Boolean).join(" · ")}</small>
     </span>
+    {/if}
     <button class="ib more" aria-label="Session menu" data-testid="top-menu" onclick={() => (page.menu = true)}>···</button>
   </header>
 
@@ -700,13 +778,20 @@
       {:else if showCatchUp()}
         <p class="note" data-testid="conversation-catching-up">Catching up…</p>
       {/if}
+      {#if untold}
+        <div class="undo untold" role="status" data-testid="lead-untold">
+          <span>The round is allowed, but the lead was not told.</span>
+          {#if token === lead}<button onclick={tellLead} data-testid="tell-lead">Tell the lead</button>
+          {:else}<button onclick={() => void openSession(lead!)} data-testid="to-lead">Open the lead</button>{/if}
+        </div>
+      {/if}
       {#if outbox.undoable}
         <div class="undo" role="status" data-testid="removed-message">
           Message removed
           <button onclick={() => talk?.undoRemoval()} data-testid="undo-remove">Undo</button>
         </div>
       {/if}
-      <StepsBox bind:this={stepsBox} {steps} onGone={toCard} />
+      {#if !waitRow || conversation.turn !== null}<StepsBox bind:this={stepsBox} {steps} onGone={toCard} />{/if}
       {#if answered.length > 0}
         <div class="answers">
           {#each answered as answer (answer.id)}
@@ -729,11 +814,16 @@
       {:else if answered.length === 0 && !plain}
         <div role="status">
           {#key hinted}
-            {#if hinted > 0 && !low}
+            {#if hinted > 0 && !low && !waitRow}
               <HintRow {writing} inView={visibility === "visible" && !covering} onLeft={toCard} />
             {/if}
           {/key}
         </div>
+        {#if waitRow && !typing}
+          <button class="wait-row" aria-haspopup="dialog" data-testid="approval-waits" onclick={() => (page.run = [waitsForYou.length === 1 ? `gate:${waitsForYou[0].id}` : "run"])}>
+            <i class="hole"></i><span><b>{waitRow.who}</b><em>{waitRow.rest}</em></span><Icon name="chev" size={14} />
+          </button>
+        {/if}
         {@render composer(false)}
       {/if}
       {#if outbox.notice || outgoing.error}<p class="note" role="status">{outbox.notice ?? outgoing.error}</p>{/if}
@@ -755,15 +845,21 @@
   {#if talk && conversation && asked}
     {#if secretAway}<p class="note" data-testid="secret-away">A secret answer is never left in your account. Answer when {place} is back.</p>{/if}
     <div class={["dock", { sheet: inside }]} {@attach fromAction(focusRequest)} data-testid="conversation-ask">
+      {const request = $derived(talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked)}
+      {const armed = $derived(settled && (reachable || restoring || leaves) && talk.run !== null && team?.busy == null)}
       {#key JSON.stringify([talk.instance, talk.run])}
+        {#if roundFor}
+        <ApprovalCard {request} {...roundFor} {armed} answer={(choice) => unanswered.answer(request.request, choice)} />
+        {:else}
         <RequestCard touch place={`In chord on ${place}.`}
-          request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked}
+          {request}
           {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""}
-          armed={settled && (reachable || restoring || leaves) && talk.run !== null}
+          {armed}
           id="phone-ask" answers={unanswered} onAnswered={inside ? sent : undefined}
           questionNote={inside ? answerNote : undefined}>
           {#snippet aside()}{#if toAnswer.length > 1}<span>{toAnswer.length - 1} more waiting</span>{/if}{/snippet}
         </RequestCard>
+        {/if}
       {/key}
     </div>
   {/if}
@@ -841,6 +937,13 @@
     {/snippet}
   </Viewer>
 {/if}
+{#if page.run && lastRun}
+  <ApprovalsSheet {page} store={lastRun.team} run={run ?? lastRun.run} ended={run === undefined && reachable} {token} {place}
+    sessions={following.list?.sessions.filter((row) => row.machine === machine) ?? []}
+    live={reachable && run !== undefined && talk?.followed === true}
+    away={away ? (relay === "connected" ? `${place} is away.` : "This phone is offline.") : null}
+    lastSeen={where?.lastSeen} openSession={(to) => void openSession(to)} />
+{/if}
 {#if menu && session}<SessionMenu onMedia={supported && talk ? () => page.media = true : undefined} session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (page.menu = false)} onUnread={leave} />{/if}
 
 <style>
@@ -879,6 +982,8 @@
     color: var(--accent);
     font: inherit;
   }
+  .untold { padding: 0 6px 0 16px; }
+  .untold button { flex: none; }
   .status { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
   .card.unread { box-shadow: var(--card-cast); }
   .status .line { flex: none; }
@@ -987,6 +1092,46 @@
     font-size: 12.5px;
     color: var(--ground-quiet);
   }
+
+  button.tt {
+    align-self: stretch;
+    justify-content: center;
+    padding: 0 4px 0 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+  }
+
+  button.tt small { display: flex; align-items: center; gap: 3px; }
+  .where { position: relative; overflow: hidden; text-overflow: ellipsis; }
+  .st { color: var(--ink-2); font-weight: 500; }
+  .yours .st { color: var(--accent); font-weight: 600; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+  .wait-row {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 48px;
+    margin: 0 10px 8px;
+    padding: 0 12px 0 14px;
+    border: 0;
+    border-radius: 14px;
+    background: var(--field-bg);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    color: var(--ink);
+    font: inherit;
+    font-size: 14.5px;
+    text-align: left;
+  }
+
+  .wait-row span { flex: 1; min-width: 0; display: flex; white-space: pre; }
+  .wait-row b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+  .wait-row em { flex: none; font-style: normal; }
+  .wait-row :global(svg) { color: var(--ink-3); }
+  .hole { flex: none; width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.75px var(--accent); }
 
   .card {
     --conv-gutter: 16px;
