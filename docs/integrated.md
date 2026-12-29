@@ -1820,6 +1820,12 @@ order sent. Each harness takes a command its own way.
   now stops the running turn. Should Claude Code drop the record,
   refusing, discarding or cancelling it, the window warns that the harness
   has not seen what the command printed.
+- **Antigravity CLI and added ACP harnesses** leave the command to the
+  core, which runs it as it does for Claude Code. ACP has no separate
+  command record, so Chord holds the results of commands the user typed.
+  It puts them in order before the user's next message, including one sent
+  into a running turn. Each result gives the command, its exit code and
+  both output streams. Chord tells the agent to treat the output as data.
 - **Codex** runs the command itself, as its own shell command, in a turn
   of its own that asks no model and is not told as one, and keeps it in
   its thread for the next turn to read. It is handed over only when no
@@ -1845,6 +1851,15 @@ once read back. A command the user typed on their own stays context.
   together in the next. Stopping the running turn does not drop such a
   record: it starts its turn right after, and it cannot be taken back,
   being written once the command ends.
+- **Antigravity CLI and added ACP harnesses** receive a prompt from Chord
+  asking the agent to go on from the result. Offered commands that finish
+  during one turn go together in the next, even when the user stops the
+  running turn. An agent in Chord's wait call hears the result when the
+  command ends. The prompt names each command by the window's id, so
+  Chord can draw it as a command again when it reads the conversation.
+  The thread warns when the agent rejects a prompt carrying results or
+  the session ends with results still waiting. Chord does not send those
+  results again on resume.
 - **Codex** keeps the command with its output and exit code in its thread
   already, so once the command's own turn ends the core starts a turn with
   a line from Chord, not the user, saying the user ran the command
@@ -1874,8 +1889,8 @@ the core finds the group of the shell Codex runs it in, and interrupts the
 turn it runs in as well, once Codex has named that turn. A command still
 running after ten minutes is stopped the same way, and ends as timed out;
 one meant to run on, such as a watch or a server, belongs in a terminal.
-Claude Code is told, after what the command printed, that the user stopped
-it or that it ran too long.
+Claude Code and ACP agents are told, after what the command printed, that
+the user stopped it or that it ran too long.
 
 A command that waits can be withdrawn, as a message can; one that runs
 cannot, and is stopped instead. Sending now is refused while a command

@@ -383,6 +383,7 @@ fn start_heard(
     crate::executable::write(dir.join("agy"), STAND_IN).unwrap();
     std::fs::write(dir.join("scenario"), scenario).unwrap();
     let vars = HashMap::from([
+        ("SHELL".to_string(), "/bin/sh".to_string()),
         (
             "PATH".to_string(),
             format!("{}:/usr/bin:/bin", dir.display()),
@@ -791,6 +792,104 @@ fn a_conversation_goes_on_by_load_and_its_history_sent_again_is_passed_over() {
     assert_eq!(h.sent("session/load")[0]["params"]["sessionId"], SESSION);
     assert_eq!(h.stop()["clean"], true);
     assert!(h.sent("session/close").is_empty());
+}
+
+#[test]
+fn offered_commands_wake_a_waiter_and_go_together_after_the_running_turn() {
+    let scenario = [
+        opened(),
+        prompted(),
+        chunk("agent_message_chunk", "Working"),
+        r#"expect "method":"session/cancel""#.to_string(),
+        stopped(PROMPT, "cancelled"),
+        prompted(),
+        chunk("agent_message_chunk", "Continuing"),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("offered", &scenario);
+    h.until_type("ready");
+    h.send("Start");
+    h.until_type("text");
+    for text in ["printf 'head%040000dtail' 0", "echo failed >&2; exit 17"] {
+        let id = uuid::Uuid::new_v4().to_string();
+        crate::integrated::run(&h.sessions, &h.id, &id, text, true).unwrap();
+        let events = h.until(|e| e["command"] == id && e["state"] == "done");
+        // The window wakes a waiting agent on this event.
+        assert_eq!(events.last().unwrap()["error"], Value::Null);
+    }
+    control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
+    let events = h.until(|e| e["type"] == "turnEnded" && e["outcome"] == "done");
+    assert_eq!(of_type(&events, "message").len(), 1);
+    let turns = of_type(&events, "turnStarted");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["messages"], json!([]));
+    h.stop();
+    let prompts = h.sent("session/prompt");
+    assert_eq!(prompts.len(), 2);
+    let prompt = &prompts[1]["params"]["prompt"];
+    let first = prompt[0]["text"].as_str().unwrap();
+    assert!(first.contains("head000") && first.contains("000tail"));
+    assert!(first.contains("lines truncated") && first.len() < 31_000);
+    let second = prompt[1]["text"].as_str().unwrap();
+    assert!(second.contains("failed") && second.contains("17"));
+}
+
+#[test]
+fn ending_with_results_waiting_warns_and_a_resume_does_not_send_them() {
+    let scenario = [
+        opened(),
+        prompted(),
+        chunk("agent_message_chunk", "Working"),
+        r#"expect "method":"session/close""#.to_string(),
+        stopped(PROMPT, "cancelled"),
+        r#"reply {"jsonrpc":"2.0","id":@ID@,"result":{}}"#.to_string(),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = begin("waiting-command", &scenario);
+    h.until_type("ready");
+    h.send("Start");
+    h.until_type("text");
+    for offered in [false, true] {
+        let id = uuid::Uuid::new_v4().to_string();
+        crate::integrated::run(&h.sessions, &h.id, &id, "echo pending", offered).unwrap();
+        h.until(|e| e["command"] == id && e["state"] == "done");
+    }
+    h.stop();
+    assert_eq!(h.sent("session/prompt").len(), 1);
+    assert!(h.events().iter().any(|event| event["type"] == "notice"
+        && event["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("command results"))));
+
+    let scenario = [
+        handshake(AGY_CAPS),
+        r#"expect "method":"session/resume""#.to_string(),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{}}}"#,
+            session_result()
+        ),
+        prompted(),
+        stopped(PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let resumed = start_on("resume-command", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.resume = true;
+        launch.session = Some(SESSION);
+    });
+    resumed.until_type("ready");
+    resumed.send("Continue");
+    resumed.until_type("turnEnded");
+    resumed.stop();
+    let prompts = resumed.sent("session/prompt");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(
+        prompts[0]["params"]["prompt"],
+        json!([{"type":"text","text":"Continue"}])
+    );
 }
 
 #[test]

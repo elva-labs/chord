@@ -1916,8 +1916,20 @@ pub trait Driver: Send {
     /// the agent reads with the next message and no turn of its own, or,
     /// for a command the agent offered, a turn after any that runs, in
     /// which the agent goes on from the result.
-    fn ran(&mut self, _command: &str, _ran: &Ran) -> Result<String, String> {
+    /// None means the driver holds the result for a prompt.
+    fn ran(&mut self, _command: &str, _ran: &Ran) -> Result<Option<String>, String> {
         Err("the agent takes no command".into())
+    }
+
+    /// Between turns, the prompt and events that start a turn for any
+    /// offered commands the driver held.
+    fn command_turn(&mut self) -> Option<(String, Vec<Event>)> {
+        None
+    }
+
+    /// Results the session would leave behind if it ended now.
+    fn pending_commands(&self) -> bool {
+        false
     }
 
     /// Whether a command the core ran is still being recorded, or the turn
@@ -4368,6 +4380,22 @@ impl Live {
                 machine.handed = None;
             }
         }
+        if self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        if machine.ready.is_none()
+            && !machine.tracker.turn
+            && machine.handed.is_none()
+            && !machine.driver.awaiting_hold()
+        {
+            if let Some((line, events)) = machine.driver.command_turn() {
+                // A failed write ends the session and fails the open turn.
+                let _ = self.enqueue(line);
+                for event in events {
+                    machine.tracker.observe(event, out);
+                }
+            }
+        }
         let holding = !machine.driver.takes_while_busy();
         let mut delivered = false;
         loop {
@@ -4800,7 +4828,8 @@ impl Live {
             offered: running.offered,
         };
         let error = match machine.driver.ran(command, &ran) {
-            Ok(line) => self
+            Ok(None) => None,
+            Ok(Some(line)) => self
                 .enqueue(line)
                 .err()
                 .map(|e| format!("the agent was not given the command: {e}")),
@@ -5841,6 +5870,13 @@ fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, sai
             }
             kept.push(message.clone());
         }
+    }
+    if machine.driver.pending_commands() {
+        out.push(Event::Notice {
+            reviewer_outage: None,
+            level: NoticeLevel::Warning,
+            message: "The session ended before Chord could confirm the agent received all your command results. Chord won’t send them on resume.".into(),
+        });
     }
     machine.tracker.end(&mut out);
     out.retain(|event| !matches!(event, Event::Message { message, .. } if kept.contains(message)));
@@ -8993,15 +9029,15 @@ pub(crate) mod tests {
             ))
         }
 
-        fn ran(&mut self, command: &str, ran: &Ran) -> Result<String, String> {
+        fn ran(&mut self, command: &str, ran: &Ran) -> Result<Option<String>, String> {
             self.recording = Some(command.to_string());
-            Ok(format!(
+            Ok(Some(format!(
                 "ran {command} {:?} {:?} {:?}{}",
                 ran.exit_code,
                 ran.stdout,
                 ran.stderr,
                 if ran.offered { " offered" } else { "" }
-            ))
+            )))
         }
 
         fn recording(&self) -> bool {

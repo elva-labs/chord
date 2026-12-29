@@ -328,7 +328,7 @@ impl Reader {
         self.items.push(Said {
             at: self.at,
             model: None,
-            event: History::kept(event),
+            event: crate::acp::commands::keep(event),
         });
     }
 
@@ -571,7 +571,7 @@ impl Reader {
                 }
                 _ => continue,
             }
-            said.event = History::kept(said.event.clone());
+            said.event = crate::acp::commands::keep(said.event.clone());
         }
     }
 
@@ -594,7 +594,7 @@ impl Reader {
             }
         }
         let mut history = History {
-            items: self.items,
+            items: crate::acp::commands::restore(self.items),
             cut,
         };
         keep_within(&mut history);
@@ -746,7 +746,10 @@ fn said_in(step: &Value) -> Option<Quoted> {
     }
     let content = step["content"].as_str()?;
     let (user, text) = match step["type"].as_str()? {
-        "USER_INPUT" => (true, request(content)),
+        "USER_INPUT" => (
+            true,
+            crate::acp::commands::read(&request(content)).1.to_owned(),
+        ),
         "PLANNER_RESPONSE" => (false, content.trim().to_string()),
         _ => return None,
     };

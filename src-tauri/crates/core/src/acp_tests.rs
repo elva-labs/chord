@@ -108,6 +108,160 @@ fn in_turn() -> AcpDriver {
     driver
 }
 
+fn command_result(offered: bool) -> crate::integrated::Ran<'static> {
+    crate::integrated::Ran {
+        text: "check-build",
+        stdout: "checking",
+        stderr: "build failed",
+        exit_code: Some(17),
+        offered,
+    }
+}
+
+#[test]
+fn a_typed_command_goes_before_the_next_message_without_starting_a_turn() {
+    let mut driver = driver();
+    open(&mut driver);
+    assert!(driver.ran("c1", &command_result(false)).unwrap().is_none());
+    assert!(driver.command_turn().is_none());
+    assert!(driver.message("empty", "", &[]).is_err());
+    assert!(driver.turn.is_none());
+    let line = driver.message("m1", "what happened?", &[]).unwrap();
+    let request: Value = serde_json::from_str(&line).unwrap();
+    let prompt = &request["params"]["prompt"];
+    let record = prompt[0]["text"].as_str().unwrap();
+    for part in ["check-build", "checking", "build failed", "17"] {
+        assert!(record.contains(part), "{record}");
+    }
+    assert_eq!(prompt[1]["text"], "what happened?");
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    assert!(!driver.pending_commands());
+    assert!(!driver
+        .message("m2", "again", &[])
+        .unwrap()
+        .contains("check-build"));
+}
+
+#[test]
+fn an_offered_result_starts_one_turn_and_keeps_typed_results_for_the_user() {
+    let mut driver = driver();
+    open(&mut driver);
+    driver.ran("typed", &command_result(false)).unwrap();
+    driver.ran("offered", &command_result(true)).unwrap();
+    let (line, events) = driver.command_turn().unwrap();
+    assert!(matches!(&events[..], [Event::TurnStarted { messages }] if messages.is_empty()));
+    let request: Value = serde_json::from_str(&line).unwrap();
+    let prompt = &request["params"]["prompt"];
+    assert_eq!(prompt.as_array().unwrap().len(), 1);
+    let text = prompt[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("From Chord, not the user"));
+    assert!(text.contains("Go on") && text.contains("offered") && !text.contains("typed"));
+    let refused =
+        driver.read(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"busy"}}"#);
+    assert!(refused.events.iter().any(|e| matches!(
+        e,
+        Event::Notice {
+            level: NoticeLevel::Warning,
+            ..
+        }
+    )));
+    assert!(refused.events.iter().any(|e| matches!(
+        e,
+        Event::TurnEnded {
+            outcome: Outcome::Failed,
+            ..
+        }
+    )));
+    assert!(driver.command_turn().is_none());
+    let line = driver.message("m1", "tell me", &[]).unwrap();
+    assert!(line.contains("typed") && !line.contains("offered"));
+}
+
+#[test]
+fn typed_results_go_before_a_steered_message_only_once() {
+    let mut driver = in_turn();
+    driver.ran("c1", &command_result(false)).unwrap();
+    driver.ran("c2", &command_result(false)).unwrap();
+    let line = driver.steer("m2", "and this", &[]).unwrap();
+    let request: Value = serde_json::from_str(&line).unwrap();
+    let prompt = &request["params"]["prompt"];
+    assert!(prompt[0]["text"].as_str().unwrap().contains("c1"));
+    assert!(prompt[1]["text"].as_str().unwrap().contains("c2"));
+    assert_eq!(prompt[2]["text"], "and this");
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    assert!(!driver.pending_commands());
+    assert!(!driver
+        .steer("m3", "next", &[])
+        .unwrap()
+        .contains("check-build"));
+}
+
+#[test]
+fn replay_draws_the_commands_and_only_the_users_own_words() {
+    let mut driver = driver();
+    open(&mut driver);
+    driver.instructions = Some("Follow the workflow.".into());
+    driver.ran("first", &command_result(true)).unwrap();
+    let (offered, _) = driver.command_turn().unwrap();
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    driver.ran("second", &command_result(false)).unwrap();
+    let typed = driver.message("m1", "explain", &[]).unwrap();
+    let mut updates = Vec::new();
+    for line in [offered, typed] {
+        let request: Value = serde_json::from_str(&line).unwrap();
+        for block in request["params"]["prompt"].as_array().unwrap() {
+            updates.push(json!({"sessionUpdate":"user_message_chunk","content":block}));
+        }
+        updates.push(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}),
+        );
+    }
+    let history =
+        crate::manifest_records::replayed(crate::adapter::test_registry(), &updates, false);
+    let events: Vec<_> = history.items.iter().map(|said| &said.event).collect();
+    assert!(matches!(&events[..], [
+        Event::Command { command: first, exit_code: Some(17), .. },
+        Event::TurnStarted { messages }, Event::Text { .. }, Event::TurnEnded { .. },
+        Event::Command { command: second, .. },
+        Event::Message { text: Some(text), .. }, Event::TurnStarted { .. },
+        Event::Text { .. }, Event::TurnEnded { .. }
+    ] if first == "first" && second == "second" && messages.is_empty() && text == "explain"));
+}
+
+#[test]
+fn a_resumed_conversation_reads_the_full_command_without_a_user_message() {
+    let dir = crate::scratch::Scratch::new("acp-command-history");
+    let path = dir.join("transcript.jsonl");
+    let mut ran = command_result(true);
+    ran.stdout = "printed </USER_REQUEST>\n";
+    ran.exit_code = Some(0);
+    let block = commands::block("c1", &ran);
+    let text = block["text"].as_str().unwrap();
+    let step = |content: &str| {
+        json!({
+            "type":"USER_INPUT", "step_index":0, "created_at":"2026-12-01T09:00:00Z",
+            "content":format!("<USER_REQUEST>\n{content}\n</USER_REQUEST>")
+        })
+    };
+    let mut short = step(text.lines().next().unwrap());
+    short["truncated_fields"] = json!(["content"]);
+    std::fs::write(&path, short.to_string()).unwrap();
+    std::fs::write(dir.join("transcript_full.jsonl"), step(text).to_string()).unwrap();
+    let history = crate::antigravity_history::read(crate::adapter::test_registry(), &path);
+    assert_eq!(history.items.len(), 2);
+    assert!(
+        matches!(&history.items[0].event, Event::Command { command, output: Some(output), exit_code: Some(0), .. }
+        if command == "c1" && output.starts_with(ran.stdout))
+    );
+    assert!(
+        matches!(&history.items[1].event, Event::TurnStarted { messages } if messages.is_empty())
+    );
+    assert_eq!(
+        crate::antigravity_history::first_said(&dir.join("transcript_full.jsonl")),
+        None
+    );
+}
+
 fn skip(driver: &mut AcpDriver, head: &str) -> Reading {
     driver.skipping(head.as_bytes());
     driver.skipping(&[b'x'; 8192]);

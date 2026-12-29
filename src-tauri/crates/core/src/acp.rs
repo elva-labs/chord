@@ -70,6 +70,8 @@ use crate::integrated::{
 
 #[path = "acp_asks.rs"]
 mod asks;
+#[path = "acp_commands.rs"]
+pub(crate) mod commands;
 #[path = "acp_config.rs"]
 mod config;
 #[path = "acp_permissions.rs"]
@@ -561,6 +563,8 @@ struct Turn {
     started: bool,
     /// The prompts in it the agent has not answered yet.
     open: BTreeSet<i64>,
+    /// Prompts carrying command results whose receipt is still uncertain.
+    command_prompts: BTreeSet<i64>,
     /// Messages steered into it, by their prompt, not yet named as taken.
     steered: Vec<(i64, String)>,
     /// Why the agent stopped, as the last answer said.
@@ -866,6 +870,9 @@ struct AcpDriver {
     /// What the session has cost so far, in dollars, where the agent says.
     cost: Option<f64>,
     turn: Option<Turn>,
+    /// Offered commands start a turn together. Typed commands wait for words.
+    offered: Vec<Value>,
+    typed: Vec<Value>,
     /// For an agent that aborts a turn for a prompt: the message steered,
     /// given back to the core once the turn it stopped has ended.
     after_cancel: Option<String>,
@@ -982,6 +989,8 @@ impl AcpDriver {
             context: (None, None),
             cost: None,
             turn: None,
+            offered: vec![],
+            typed: vec![],
             after_cancel: None,
             block: None,
             blocks: 0,
@@ -1895,6 +1904,13 @@ impl AcpDriver {
         if !turn.open.remove(&id) {
             return;
         }
+        if turn.command_prompts.remove(&id) && outcome.is_err() {
+            out.events.push(Event::Notice {
+                reviewer_outage: None,
+                level: NoticeLevel::Warning,
+                message: "The agent failed to answer a prompt with your command results. Chord won’t send them again.".into(),
+            });
+        }
         let steered = turn.steered.iter().position(|(sent, _)| *sent == id);
         match outcome {
             Err(error) if steered.is_some() => {
@@ -1956,7 +1972,8 @@ impl AcpDriver {
                     .into_iter()
                     .partition(|(sent, _)| *sent >= id);
                 turn.steered = waiting;
-                for (_, message) in taken {
+                for (sent, message) in taken {
+                    turn.command_prompts.remove(&sent);
                     out.events
                         .push(Event::message(&message, MessageState::Taken, None));
                 }
@@ -2192,9 +2209,28 @@ impl AcpDriver {
         }
     }
 
-    /// The line that sends a prompt, and the turn it opens.
-    fn prompt(&mut self, message: &str, prompt: Vec<Value>) -> Option<String> {
-        self.open_turn(vec![message.to_string()], prompt, false)
+    /// Instructions for agents without a system prompt go with the first
+    /// prompt, including one Chord sends for an offered command.
+    fn prompt(
+        &mut self,
+        messages: Vec<String>,
+        mut prompt: Vec<Value>,
+        commands: bool,
+    ) -> Option<String> {
+        if let Some(told) = self.instructions.take() {
+            let told = if commands {
+                format!("{}{told}\n", commands::INSTRUCTIONS)
+            } else {
+                told
+            };
+            prompt.insert(0, json!({ "type": "text", "text": told }));
+        }
+        let line = self.open_turn(messages, prompt, false)?;
+        if commands {
+            let turn = self.turn.as_mut().expect("the turn");
+            turn.command_prompts.clone_from(&turn.open);
+        }
+        Some(line)
     }
 
     /// The line that sends a prompt, and the turn it opens, which answers
@@ -2224,6 +2260,7 @@ impl AcpDriver {
             messages,
             started: false,
             open: BTreeSet::from([id]),
+            command_prompts: BTreeSet::new(),
             steered: vec![],
             stop: None,
             error: None,
@@ -2622,7 +2659,7 @@ impl AcpDriver {
         if let Some(error) = call.took(update) {
             let call = self.left.remove(id).expect("the call");
             self.finished.insert(id.to_owned());
-            self.ran(id, &call);
+            self.tool_ran(id, &call);
             out.events.push(finished(id, &call, error));
             self.reconsider(id, false, out);
         } else if self.policy.is_some() {
@@ -2633,7 +2670,7 @@ impl AcpDriver {
 
     /// A call finished. One that may have changed something leaves no
     /// earlier verdict to be used again.
-    fn ran(&mut self, id: &str, call: &Call) {
+    fn tool_ran(&mut self, id: &str, call: &Call) {
         let writer = self.writers.remove(&Some(id.to_owned())).is_some();
         if writer || !(call.read_only_tool || self.requested.contains(id)) {
             self.desk.get_mut().changed();
@@ -2690,7 +2727,7 @@ impl AcpDriver {
         if self.cancel_by.is_some() && !self.subagent_open() {
             self.cancel_by = None;
         }
-        self.ran(&id, &call);
+        self.tool_ran(&id, &call);
         self.finished.insert(id.clone());
         self.reconsider(&id, false, out);
         out.events.push(finished(&id, &call, error));
@@ -4327,11 +4364,11 @@ impl Driver for AcpDriver {
                 self.profile.label
             ));
         }
-        let mut prompt = self.content(text, images)?;
-        if let Some(told) = self.instructions.take() {
-            prompt.insert(0, json!({ "type": "text", "text": told }));
-        }
-        self.prompt(message, prompt)
+        let content = self.content(text, images)?;
+        let mut prompt = std::mem::take(&mut self.typed);
+        let commands = !prompt.is_empty();
+        prompt.extend(content);
+        self.prompt(vec![message.to_string()], prompt, commands)
             .ok_or_else(|| "there is no conversation".to_string())
     }
 
@@ -4349,13 +4386,19 @@ impl Driver for AcpDriver {
         }
         match self.profile.busy {
             Busy::Steers => {
+                let commands = !self.typed.is_empty();
+                let mut blocks = std::mem::take(&mut self.typed);
+                blocks.extend(prompt);
                 let (line, id) = self.rpc.request(
                     "session/prompt",
-                    json!({ "sessionId": session, "prompt": prompt }),
+                    json!({ "sessionId": session, "prompt": blocks }),
                     Sent::Prompt,
                 );
                 let turn = self.turn.as_mut().expect("the turn");
                 turn.open.insert(id);
+                if commands {
+                    turn.command_prompts.insert(id);
+                }
                 turn.steered.push((id, message.to_string()));
                 Ok(line)
             }
@@ -4367,6 +4410,50 @@ impl Driver for AcpDriver {
                 Ok(self.interrupt().join("\n"))
             }
         }
+    }
+
+    fn ran(
+        &mut self,
+        command: &str,
+        ran: &crate::integrated::Ran,
+    ) -> Result<Option<String>, String> {
+        if !self.ready || self.session.is_none() {
+            return Err("there is no open conversation".into());
+        }
+        if self.unheld {
+            return Err("the agent is outside the required read-only mode".into());
+        }
+        let queue = if ran.offered {
+            &mut self.offered
+        } else {
+            &mut self.typed
+        };
+        queue.push(commands::block(command, ran));
+        Ok(None)
+    }
+
+    fn recording(&self) -> bool {
+        !self.offered.is_empty()
+    }
+
+    fn command_turn(&mut self) -> Option<(String, Vec<Event>)> {
+        if self.offered.is_empty() || self.turn.is_some() || self.unheld || !self.ready {
+            return None;
+        }
+        let prompt = std::mem::take(&mut self.offered);
+        let line = self.prompt(vec![], prompt, true)?;
+        let mut out = Reading::default();
+        self.begin(&mut out);
+        Some((line, out.events))
+    }
+
+    fn pending_commands(&self) -> bool {
+        !self.typed.is_empty()
+            || !self.offered.is_empty()
+            || self
+                .turn
+                .as_ref()
+                .is_some_and(|t| !t.command_prompts.is_empty())
     }
 
     fn permission_host(

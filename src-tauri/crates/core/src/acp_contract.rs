@@ -568,9 +568,22 @@ impl Driver for Checked {
         self.line(line)
     }
 
-    fn ran(&mut self, command: &str, ran: &Ran) -> Result<String, String> {
-        let line = self.inner.ran(command, ran);
-        self.line(line)
+    fn ran(&mut self, command: &str, ran: &Ran) -> Result<Option<String>, String> {
+        let line = self.inner.ran(command, ran)?;
+        if let Some(line) = &line {
+            self.sent(line);
+        }
+        Ok(line)
+    }
+
+    fn command_turn(&mut self) -> Option<(String, Vec<Event>)> {
+        let (line, events) = self.inner.command_turn()?;
+        self.sent(&line);
+        Some((line, events))
+    }
+
+    fn pending_commands(&self) -> bool {
+        self.inner.pending_commands()
     }
 
     fn recording(&self) -> bool {
