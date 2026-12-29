@@ -1846,6 +1846,9 @@ const savedStarts = new SvelteMap<string | null, Map<string, string>>();
     the history, and are never written back as recorded. */
 let recordedStarts = $state.raw<ReadonlyMap<string, string>>(new Map());
 let startsRead = $state(false);
+/** Which of those the desktop recorded as still their starters', by a mark
+    kept beside them. A start with none was recorded before there were any. */
+let recordedLinks: ReadonlyMap<string, boolean> = new Map();
 
 const desktopDetachments = new SvelteMap<string | null, Set<string>>();
 
@@ -1904,6 +1907,7 @@ export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
   if (host === null) {
     const recorded = new Map([...starts].filter(([id]) => typeof data.desktop?.starters?.[id] === "string"));
     if (!sameStarts(recordedStarts, recorded)) recordedStarts = recorded;
+    recordedLinks = new Map(Object.entries(data.desktop?.links ?? {}).filter(([, linked]) => typeof linked === "boolean"));
     startsRead = true;
   }
   const previous = savedStarts.get(host);
@@ -1927,6 +1931,36 @@ export function sessionStoreRead(): boolean {
     record alone. */
 export function localStarts(): ReadonlyMap<string, string> {
   return recordedStarts;
+}
+
+export function localLinks(): ReadonlyMap<string, boolean> {
+  return recordedLinks;
+}
+
+/** What names a session of this window's own projects: its token, or its
+    id from before there were tokens. */
+const namedHere = $derived.by(() => {
+  const names = new Set<string>();
+  for (const [id, { token, project }] of Object.entries(sessions.tokens))
+    if (hostOf(project) === null) names.add(id).add(token);
+  for (const row of sessions.all) if (hostOf(row.project) === null) names.add(row.token);
+  return names;
+});
+
+/** Whether the user opened the session as one of their own. */
+export function isDetached(session: Session): boolean {
+  return session.detached ?? (session.id !== null && isDetachedIn(session.project, session.id));
+}
+
+export function isDetachedIn(project: string, id: string): boolean {
+  return detachedIn(project)?.has(id) === true;
+}
+
+/** Makes a local row the user's own, also once it has closed. */
+export function standAlone(session: Session) {
+  session.detached = true;
+  if (session.id === null || isDetachedIn(session.project, session.id)) return;
+  desktopDetachments.set(null, new Set(desktopDetachments.get(null)).add(session.id));
 }
 
 const savedHistory = $derived.by(() => {
@@ -1966,13 +2000,21 @@ export function starterName(owner: string): string {
   return id ? sessions.names[id] ?? id : "another session";
 }
 
-/** Display ownership never grants control of another machine's session. */
+/** Whose a row is drawn and counted as. A starter in this window goes by
+    its link alone, as its tools do, so a row they treat as the user's
+    stands by itself. A starter on another computer has its own list there,
+    and the record of who started the session says so here: that is display
+    alone and gives nothing control. An outside caller has no name in that
+    record, so a row with no link to one is the user's. */
 export function rowStarter(session: Session): string | null {
   const host = hostOf(session.project);
-  if (session.detached ?? (session.id !== null && detachedIn(session.project)?.has(session.id))) return null;
+  const linked = starterOf(session.key);
+  if (linked !== null) return linked;
+  if (session.id === null || isDetached(session)) return null;
   // An open row needs a direct link. A successor alone cannot identify
   // a manually opened earlier conversation as its child.
-  return starterOf(session.key) ?? (session.id === null ? null : savedStarts.get(host)?.get(session.id) ?? null);
+  const owner = savedStarts.get(host)?.get(session.id) ?? null;
+  return host === null && owner !== null && (owner === "" || namedHere.has(owner)) ? null : owner;
 }
 
 export function removedHere(session: Session): boolean {
@@ -5464,6 +5506,7 @@ export function reset() {
   mirrorFlushScheduled = false;
   savedStarts.clear();
   recordedStarts = new Map();
+  recordedLinks = new Map();
   startsRead = false;
   desktopDetachments.clear();
   remoteDetached.clear();

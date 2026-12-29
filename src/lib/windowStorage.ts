@@ -60,9 +60,9 @@ export interface WindowRecordsKeeper {
 
 const PREFIX = "chord.";
 
-/** Set in the write that first moves a full storage's keys to the core:
-    what the window kept there may lack what was written since it filled. */
-export const WAS_FULL = "chord.storageWasFull";
+/** Set once the core has had records, so a file that is empty after that is
+    one that was lost. */
+const IN_USE = "chord.recordsInUse";
 
 /** Set by a run that could not read the records. */
 export const UNREAD_RUN = "chord.recordsUnread";
@@ -74,7 +74,7 @@ const SMALL = new Set(
     "quickChatGeometry", "renderer", "sans", "theme", "themes", "userStyles", "wordWrap", "zoom",
     // Answers and choices of a fixed size.
     "clones", "desktopRun", "hooks", "hostingOffer", "notices", "orchestratorFolder",
-    "recordsUnread",
+    "recordsInUse", "recordsUnread",
     // One entry for each project, machine, account or plugin.
     "account.offered", "agents", "filed", "foldedProjects", "harnesses", "lastAgents",
     "machines.awayCardsClosed", "machines.desktops", "machines.seen", "pickedAccounts",
@@ -132,9 +132,9 @@ export const recordsUnread = () => unread !== null;
 
 /** What is wrong with what the window remembers: the core could not write
     it, which is tried again; there is no room and no core; it could not be
-    read, so the window started without it; or its file was damaged, set
-    aside, and a new one begun. */
-export type StorageTrouble = "unsaved" | "full" | "unread" | "damaged";
+    read, so the window started without it; its file was damaged, set aside,
+    and a new one begun; or the file was gone. */
+export type StorageTrouble = "unsaved" | "full" | "unread" | "damaged" | "gone";
 let trouble: StorageTrouble | null = null;
 let aside: string | null = null;
 let onTrouble: ((trouble: StorageTrouble, setAside: string | null) => void) | null = null;
@@ -212,19 +212,6 @@ export function joinRecords(key: string, kept: string, newer: string, keptStands
   return JSON.stringify(join(before.value, after.value, LEVELS[key] ?? 1, keptStands));
 }
 
-/** Whether there is so little room that writes have been refused. */
-function isFull(): boolean {
-  const key = `${PREFIX}machine.room`;
-  try {
-    localStorage.setItem(key, "x".repeat(64 * 1024));
-    return false;
-  } catch {
-    return true;
-  } finally {
-    localStorage.removeItem(key);
-  }
-}
-
 /** Asks for the records, again where the answer fails or does not come. */
 async function readRecords(from: WindowRecordsKeeper): Promise<WindowRecordsRead> {
   let why: unknown;
@@ -286,10 +273,7 @@ export async function openWindowStorage(given: WindowRecordsKeeper): Promise<voi
     taking.set(key, digest);
     dirty.add(key);
   }
-  if (taking.size > 0 && isFull()) {
-    records.set(WAS_FULL, "1");
-    dirty.add(WAS_FULL);
-  }
+  if (aside === null && Object.keys(kept).length === 0 && localStorage.getItem(IN_USE) !== null) inTrouble("gone", null);
   run = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   keeper = given;
   if (taking.size === 0) localStorage.removeItem(UNREAD_RUN);
@@ -316,6 +300,7 @@ async function send(): Promise<void> {
     await from.write({ run, turn, records: sent });
     if (from !== keeper) return;
     failures = 0;
+    markInUse();
     if (trouble === "unsaved") trouble = null;
     for (const [key, { taken }] of Object.entries(sent)) if (typeof taken === "string") takenIn(key, taken);
   } catch (error) {
@@ -332,6 +317,14 @@ async function send(): Promise<void> {
       writing -= 1;
       if (retry === null) void send();
     }
+  }
+}
+
+function markInUse() {
+  try {
+    if (localStorage.getItem(IN_USE) === null) localStorage.setItem(IN_USE, "1");
+  } catch {
+    // Non-fatal: a file that is lost is taken for a first start.
   }
 }
 

@@ -50,8 +50,7 @@ import {
   treesMadeBy,
   conductor,
   desktopStarters,
-  bringBackStarted,
-  noteTakenUp,
+  desktopLinks,
   handle,
   loadStarted,
   once,
@@ -99,6 +98,7 @@ import {
   forProject,
   historyFor,
   takeRemoteStarts,
+  isDetachedIn,
   rememberStart,
   leftOnLine,
   outsideFor,
@@ -579,6 +579,12 @@ describe("children with a starter on another machine", () => {
     return row;
   }
 
+  function childOf(parent: ReturnType<typeof leftover>) {
+    const row = leftover("nested", parent.token);
+    conductor.startedBy[row.key] = parent.token;
+    return row;
+  }
+
   async function settleWindow() {
     startup.settled = true;
     flushSync();
@@ -599,7 +605,7 @@ describe("children with a starter on another machine", () => {
     const parent = leftover();
     parent.status = "running";
     parent.ptyId = "pty-parent";
-    const kid = leftover("nested", parent.token);
+    const kid = childOf(parent);
     kid.status = "running";
     kid.ptyId = "pty-kid";
     await settleWindow();
@@ -618,7 +624,7 @@ describe("children with a starter on another machine", () => {
 
   it("keeps an ended unread child and its parent", async () => {
     const parent = leftover();
-    const child = leftover("nested", parent.token);
+    const child = childOf(parent);
     child.status = "exited";
     child.unread = true;
     await settleWindow();
@@ -650,7 +656,7 @@ describe("children with a starter on another machine", () => {
       if (reason === "active") sessions.active = row.key;
       if (reason === "local") rememberStart(A, "old", live(B,"pty-2","lead").token);
       if (reason === "core") closeIdleChild.mockResolvedValueOnce(false);
-      if (reason === "child") leftover("nested", row.token).working = true;
+      if (reason === "child") childOf(row).working = true;
       if (reason === "wake") {
         row.kind = "integrated";
         linkFor(row.key).conversation.entries.push({
@@ -734,289 +740,301 @@ it("shares put-away local starts without requiring the starter to be open or sha
   expect(desktopStarters()).toEqual({});
 });
 
-describe("a starter's list that lost what the core still knows", () => {
+describe("whose a started session is", () => {
   const T = "lead-token";
   const past = (id: string, more = {}) => ({
     id, title: id, agent: "claude-code", account: "Work", modified: 100, size: 1, ...more,
   });
-  const store = async (starters: Record<string, string>, more = {}) => {
+  type Desktop = Partial<NonNullable<import("$lib/core").SessionStoreData["desktop"]>>;
+  /** What the core's session store says at a start of the window. */
+  const store = async (desktop: Desktop, more = {}) => {
     const { emptySessionStore } = await import("$lib/sessionStore");
     onTestFinished(() => takeRemoteStarts(null, emptySessionStore()));
-    takeRemoteStarts(null, { ...emptySessionStore(), tokens: sessions.tokens, desktop: { rows: {}, waiting: {}, starters }, ...more });
+    takeRemoteStarts(null, { ...emptySessionStore(), tokens: sessions.tokens, desktop: { rows: {}, waiting: {}, ...desktop }, ...more });
+    flushSync();
   };
-  beforeEach(() => {
+  const kept = { id: "kept", project: A, worktree: null, agent: "claude-code", name: null };
+  const lists = (...ids: string[]) =>
+    localStorage.setItem("chord.started", JSON.stringify({ [T]: ids.map((id) => ({ ...kept, id })) }));
+  const listed = () => Object.values(conductor.started).flat().map(({ id }) => id).sort();
+  const seed = () => {
     sessions.tokens = {
       lead: { token: T, project: A },
       kept: { token: "k", project: A },
       lost: { token: "l", project: A },
       away: { token: "w", project: A },
     };
-    sessions.mine[A] = ["lead", "kept"];
     sessions.names = { lost: "Lost work" };
     sessions.history[A] = [
       past("kept"), past("lost", { modified: 300, cwd: "/tree" }), past("away", { modified: 200, account: null }), past("lead"),
     ];
+  };
+  /** What the window writes, as the core keeps it. */
+  const written = (): Desktop => ({
+    starters: desktopStarters(),
+    links: desktopLinks(),
+    detached: Object.fromEntries(Object.entries(sessions.tokens).filter(([id, { project }]) => isDetachedIn(project, id)).map(([id, { token }]) => [id, token])),
   });
-  const kept = { id: "kept", project: A, worktree: null, agent: "claude-code", name: null };
+  /** A start of the window on what the last one wrote. */
+  const again = async (desktop: Desktop) => {
+    restarted();
+    seed();
+    await store(desktop);
+  };
+  beforeEach(() => {
+    const previous = startup.settled;
+    startup.settled = true;
+    onTestFinished(() => {
+      startup.settled = previous;
+      for (const key of ["started", "startedAwaited", "startedLetGo"]) localStorage.removeItem(`chord.${key}`);
+    });
+    seed();
+  });
 
-  it("has them back, with where each ran, once", async () => {
-    localStorage.setItem("chord.startedLetGo", "[]");
-    localStorage.setItem("chord.started", JSON.stringify({ [T]: [kept] }));
+  /** One started session of each kind, and what its starter may do. */
+  const kinds: Record<string, { desktop: Desktop; listed: boolean; open: boolean; theirs: boolean }> = {
+    linked: { desktop: { links: { lost: true } }, listed: true, open: true, theirs: true },
+    "linked and closed": { desktop: { links: { lost: true } }, listed: true, open: false, theirs: true },
+    "lost and open": { desktop: {}, listed: false, open: true, theirs: false },
+    "lost and closed": { desktop: {}, listed: false, open: false, theirs: false },
+    "let go of": { desktop: { links: { lost: false } }, listed: true, open: true, theirs: false },
+    "let go of and closed": { desktop: { links: { lost: false } }, listed: true, open: false, theirs: false },
+    "taken up": { desktop: { links: { lost: true }, detached: { lost: "l" } }, listed: true, open: true, theirs: false },
+    "taken up and closed": { desktop: { links: { lost: true }, detached: { lost: "l" } }, listed: true, open: false, theirs: false },
+  };
+  it.each(Object.keys(kinds))("is the same to the pane, the count and the tools: %s", async (kind) => {
+    const { childrenOf, finishedBy, ownFor, summary } = await import("$lib/orchestrator.svelte");
+    const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+    const { desktop, listed: inList, open, theirs } = kinds[kind];
+    lists(...(inList ? ["lost"] : []));
     loadStarted();
-    await store({ kept: T, lost: T, away: T, outside: "", foreign: "someone-else" });
-    bringBackStarted();
-    bringBackStarted();
+    const lead = calling("lead");
+    expect(lead.token).toBe(T);
+    const row = open ? reopened(A, "lost", "claude-code", null, null, null) : null;
+    if (row !== null) Object.assign(row, { status: "running", ptyId: "pty-lost" });
+    sessions.active = lead.key;
+    await store({ starters: { lost: T }, ...desktop });
+    const drawn = childrenOf(lead).map(({ key }) => key);
+    expect(drawn).toEqual(open && theirs ? [row!.key] : []);
+    expect(summary(lead).running).toBe(open && theirs ? 1 : 0);
+    if (row !== null) {
+      expect(ownFor(A).includes(row)).toBe(!theirs);
+      expect(heldRowOf(row).starter).toBe(theirs ? T : null);
+      expect(finishedBy(lead)).toEqual([]);
+    }
+    await handle(call("sessions", { all: true }, { session: "lead" }));
+    expect(last().content!.includes("lost")).toBe(theirs);
+    for (const tool of ["read", "wait", "send", "start", "stop"] as const) {
+      if (theirs) continue;
+      await handle(call(tool, { session: "lost", text: "go on" }, { session: "lead" }));
+      expect(last().error).toMatch(/was not started by you|Chord has no session|is not one you started/);
+    }
+    if (row !== null && !theirs) expect(byKey(row.key)?.status).toBe("running");
+    if (!theirs) expect(desktopLinks().lost).toBe(false);
+  });
+
+  it("has the links back from the session store when the lists are gone, with where each ran", async () => {
+    loadStarted();
+    const row = reopened(A, "kept", "claude-code", "/kept-tree", null, null);
+    await store({ starters: { kept: T, lost: T, away: T, folder: "" }, links: { kept: true, lost: true, away: true, folder: true } });
     expect(conductor.started).toEqual({
       [T]: [
+        { id: "kept", project: A, worktree: "/kept-tree", agent: "claude-code", name: null, account: null },
         { id: "away", project: A, worktree: null, agent: "claude-code", name: null, account: null, left: "done" },
         { id: "lost", project: A, worktree: "/tree", agent: "claude-code", name: "Lost work", account: "Work", left: "done" },
-        kept,
       ],
     });
+    expect(startedFor(row.key)).toBe(T);
+    expect(row.detached).toBeUndefined();
     expect(JSON.parse(localStorage.getItem("chord.started")!)[T]).toHaveLength(3);
+    expect(localStorage.getItem("chord.startedAwaited")).toBeNull();
   });
 
-  it("leaves off one the caller stopped, also after a restart", async () => {
-    localStorage.setItem("chord.startedLetGo", "[]");
+  it("waits for a project's history, over a restart too, and gives nothing meanwhile", async () => {
     loadStarted();
-    const { token } = calling("lead");
-    await store({ lost: token });
-    bringBackStarted();
-    expect(conductor.started[token].map(({ id }) => id)).toEqual(["lost"]);
-    await handle(call("stop", { session: "lost" }, { session: "lead" }));
-    expect(conductor.started).toEqual({});
-    conductor.started = {};
-    loadStarted();
-    bringBackStarted();
-    expect(conductor.started).toEqual({});
-  });
-
-  it("takes what whole lists lack for let go of when the version before wrote them", async () => {
-    localStorage.setItem("chord.started", JSON.stringify({ [T]: [kept] }));
-    loadStarted();
-    await store({ kept: T, lost: T });
-    bringBackStarted();
-    bringBackStarted();
-    expect(conductor.started[T].map(({ id }) => id)).toEqual(["kept"]);
-    expect(JSON.parse(localStorage.getItem("chord.startedLetGo")!)).toEqual(["lost"]);
-  });
-
-  it("has them back when those lists were written in a full storage, or are gone", async () => {
-    await store({ kept: T, lost: T });
-    localStorage.setItem("chord.started", JSON.stringify({ [T]: [kept] }));
-    localStorage.setItem("chord.storageWasFull", "1");
-    loadStarted();
-    bringBackStarted();
-    expect(conductor.started[T].map(({ id }) => id)).toEqual(["lost", "kept"]);
-    localStorage.clear();
-    conductor.started = {};
-    sessions.mine[A] = ["lead"];
-    loadStarted();
-    bringBackStarted();
-    expect(conductor.started[T].map(({ id }) => id)).toEqual(["kept", "lost"]);
-  });
-
-  it("waits for a project's history, and leaves one the user took back", async () => {
-    localStorage.setItem("chord.startedLetGo", "[]");
-    loadStarted();
+    delete sessions.history[A];
+    const desktop = { starters: { lost: T, away: T }, links: { lost: true, away: false } };
+    await store(desktop);
+    calling("lead");
+    expect(listed()).toEqual([]);
+    expect(desktopLinks()).toMatchObject({ lost: true, away: false });
+    lists("kept");
+    restarted();
+    seed();
     const history = sessions.history[A];
     delete sessions.history[A];
-    await store({ lost: T, away: T }, { desktop: { rows: {}, waiting: {}, starters: { lost: T, away: T }, detached: { away: "w" } } });
-    bringBackStarted();
-    expect(conductor.started).toEqual({});
+    await store({ ...desktop, links: { ...desktop.links, kept: true } });
+    expect(listed()).toEqual(["kept"]);
     sessions.history[A] = history;
-    bringBackStarted();
-    expect(conductor.started[T].map(({ id }) => id)).toEqual(["lost"]);
-  });
-
-  /** The lists as a full storage leaves them: what was let go of is not known. */
-  const full = () => localStorage.setItem("chord.storageWasFull", "1");
-  const links = async (from: Record<string, string>) => {
-    const { emptySessionStore } = await import("$lib/sessionStore");
-    const { resetGoingOn, takeStoredContinuations } = await import("$lib/goingOn.svelte");
-    onTestFinished(() => {
-      takeStoredContinuations(null, emptySessionStore());
-      resetGoingOn();
-      for (const key of ["wentOn", "goneBack", "tookOver"]) localStorage.removeItem(`chord.${key}`);
-    });
-    takeStoredContinuations(null, { ...emptySessionStore(), tokens: sessions.tokens,
-      continuations: Object.fromEntries(Object.entries(from).map(([id, one]) => [id, { from: one, back: null, took: one }])) });
-  };
-  const listed = () => Object.values(conductor.started).flat().map(({ id }) => id).sort();
-
-  it("does not give a caller a session the user has open", async () => {
-    full();
-    loadStarted();
-    const { openPast } = await import("$lib/sessions.svelte");
-    const lead = calling("lead");
-    const row = openPast(A, sessions.history[A].find(({ id }) => id === "lost")!);
-    started(row.key, "pty-lost", "lost");
-    await store({ lost: lead.token, away: lead.token });
-    bringBackStarted();
-    expect(startedFor(row.key)).toBeNull();
-    expect(listed()).toEqual(["away"]);
-    for (const tool of ["stop", "read", "send"] as const) {
-      await handle(call(tool, { session: "lost", text: "go on" }, { session: "lead" }));
-      expect(last().error).toContain("was not started by you");
-    }
-    expect(byKey(row.key)?.status).toBe("running");
-  });
-
-  it("does not give a caller a session whose row the user has opened and not started yet", async () => {
-    full();
-    loadStarted();
-    const { openPast } = await import("$lib/sessions.svelte");
-    const row = openPast(A, sessions.history[A].find(({ id }) => id === "lost")!);
-    expect(sessions.mine[A]).not.toContain("lost");
-    await store({ lost: T, away: T });
-    bringBackStarted();
-    expect(startedFor(row.key)).toBeNull();
-    expect(listed()).toEqual(["away"]);
-  });
-
-  it("never gives a caller one the user had open once, closed and archived since", async () => {
-    const { disown, openPast } = await import("$lib/sessions.svelte");
-    localStorage.setItem("chord.startedLetGo", "[]");
-    loadStarted();
-    await store({ lost: T, away: T });
-    const row = openPast(A, sessions.history[A].find(({ id }) => id === "lost")!);
-    started(row.key, "pty-lost", "lost");
-    noteTakenUp();
-    expect(JSON.parse(localStorage.getItem("chord.startedLetGo")!)).toEqual(["lost"]);
-    close(row.key);
-    disown(A, "lost");
-    loadStarted();
-    bringBackStarted();
-    expect(listed()).toEqual(["away"]);
-  });
-
-  it("notes what the user has open by itself, and no session of a caller's", async () => {
-    const previous = startup.settled;
-    onTestFinished(() => { startup.settled = previous; });
-    localStorage.setItem("chord.startedLetGo", "[]");
-    localStorage.setItem("chord.started", JSON.stringify({ [T]: [kept] }));
-    loadStarted();
-    await store({ kept: T, lost: T });
-    startup.settled = true;
-    for (const id of ["kept", "lost", "of-the-users-own"]) live(A, `pty-${id}`, id);
     flushSync();
-    expect(JSON.parse(localStorage.getItem("chord.startedLetGo")!)).toEqual(["lost"]);
+    expect(listed()).toEqual(["kept", "lost"]);
   });
 
-  it("leaves off one among the project's own sessions, which the user may have taken up", async () => {
-    full();
+  it("brings nothing back that has no mark, from a version that kept none", async () => {
     loadStarted();
-    sessions.mine[A] = ["lead", "kept", "lost"];
-    await store({ lost: T, away: T });
-    bringBackStarted();
-    expect(listed()).toEqual(["away"]);
+    await store({ starters: { lost: T, away: T } }, { usageStarters: ["lost"], usageOwners: { lost: T } });
+    expect(listed()).toEqual([]);
+    expect(desktopLinks()).toEqual({ lost: false, away: false });
+    // They stay in the starter's history, which is display alone.
+    expect(historyFor(A)).toEqual([]);
+    expect(sessions.all).toEqual([]);
   });
 
-  it("does not give a caller what the user went on with after the caller stopped it", async () => {
-    localStorage.setItem("chord.startedLetGo", "[]");
+  it("goes by a list that is there where the store has no mark, and never adds to it", async () => {
+    lists("kept");
     loadStarted();
-    const { token } = calling("lead");
-    await store({ lost: token });
-    bringBackStarted();
-    await handle(call("stop", { session: "lost" }, { session: "lead" }));
-    // As the core tells it once a phone has read the store, and as an
-    // earlier version wrote it back.
-    sessions.tokens.next = { token: "l", project: A };
-    sessions.history[A] = [...sessions.history[A], past("next")];
-    await links({ next: "lost" });
-    await store({ lost: token }, { usageStarters: ["lost", "next"], usageOwners: { lost: token, next: token } });
-    bringBackStarted();
-    expect(listed()).toEqual([]);
-    expect(desktopStarters()).toEqual({ lost: token });
-    await store({ lost: token, next: token });
-    bringBackStarted();
-    expect(listed()).toEqual([]);
+    await store({ starters: { kept: T, lost: T, away: T }, links: { lost: true } });
+    expect(listed()).toEqual(["kept"]);
+    expect(desktopLinks()).toEqual({ kept: true, lost: false, away: false });
   });
 
   it("takes no link from the log alone, which only sorts the history", async () => {
-    localStorage.setItem("chord.startedLetGo", "[]");
     loadStarted();
     await store({}, { usageStarters: ["lost"], usageOwners: { lost: T } });
-    bringBackStarted();
     expect(listed()).toEqual([]);
     expect(desktopStarters()).toEqual({});
+    expect(desktopLinks()).toEqual({});
   });
 
-  it.each([["the earlier", "lost"], ["the later", "away"], ["neither", "kept"]])(
-    "keeps a chain off when %s conversation of it was let go of", async (_, gone) => {
-      localStorage.setItem("chord.startedLetGo", JSON.stringify([gone]));
-      loadStarted();
-      await links({ away: "lost" });
-      await store({ lost: T, away: T });
-      bringBackStarted();
-      // Of a chain that comes back, only the latest does.
-      expect(listed()).toEqual(gone === "kept" ? ["away"] : []);
-    },
-  );
-
-  it("keeps a chain off when the user has another conversation of it open", async () => {
-    full();
+  it("keeps one its starter stopped off when the lists are lost, or older", async () => {
+    lists("kept", "lost");
     loadStarted();
-    await links({ next: "lost" });
-    live(A, "pty-next", "next");
-    await store({ lost: T, away: T });
-    bringBackStarted();
-    expect(listed()).toEqual(["away"]);
+    calling("lead");
+    await store({ starters: { kept: T, lost: T } });
+    expect(desktopLinks()).toEqual({ kept: true, lost: true });
+    await handle(call("stop", { session: "lost" }, { session: "lead" }));
+    const after = written();
+    expect(after.links).toEqual({ kept: true, lost: false });
+    localStorage.removeItem("chord.started");
+    await again(after);
+    expect(listed()).toEqual(["kept"]);
+    lists("kept", "lost");
+    await again(after);
+    expect(listed()).toEqual(["kept"]);
+    expect(JSON.parse(localStorage.getItem("chord.started")!)[T]).toHaveLength(1);
   });
 
-  it("lets the earlier conversations of a stopped session go with it, and what goes on from it", async () => {
-    const { goOnAtFigure } = await import("$lib/goingOn.svelte");
-    localStorage.setItem("chord.startedLetGo", "[]");
+  it("never gives a starter one the user took up, though Chord put its row away and the lists are lost", async () => {
+    lists("kept", "lost");
     loadStarted();
-    const { token } = calling("lead");
-    await links({ away: "lost" });
-    await store({ lost: token, away: token });
-    bringBackStarted();
-    expect(listed()).toEqual(["away"]);
-    await handle(call("stop", { session: "away" }, { session: "lead" }));
-    expect(JSON.parse(localStorage.getItem("chord.startedLetGo")!).sort()).toEqual(["away", "lost"]);
-    const row = live(A, "pty-away", "away");
-    goOnAtFigure(row, "away", { context: 200_000, idle: 0, goesOn: true, briefing: null });
-    started(row.key, "pty-next", "next");
-    expect(JSON.parse(localStorage.getItem("chord.startedLetGo")!).sort()).toEqual(["away", "lost", "next"]);
-  });
-
-  it("gives nothing to a caller this machine does not know, or of a project on another", async () => {
-    localStorage.setItem("chord.startedLetGo", "[]");
-    loadStarted();
-    const there = `chord://lab${A}`;
-    sessions.tokens.away = { token: "w", project: there };
-    sessions.history[there] = [past("away")];
-    await store({ lost: "someone-else", away: T });
-    const { emptySessionStore } = await import("$lib/sessionStore");
-    onTestFinished(() => takeRemoteStarts("chord://lab", emptySessionStore()));
-    takeRemoteStarts("chord://lab", { ...emptySessionStore(), desktop: { rows: {}, waiting: {}, starters: { away: T } } });
-    bringBackStarted();
-    expect(conductor.started).toEqual({});
-  });
-
-  it("takes a session off the ones let go of when it is started again", async () => {
-    localStorage.setItem("chord.startedLetGo", '["again","lost"]');
-    loadStarted();
-    const { token } = calling("lead");
-    conductor.started[token] = [{ ...kept, id: "again" }];
-    const row = live(A, "pty-again", "again");
+    calling("lead");
+    await store({ starters: { kept: T, lost: T } });
+    await handle(call("stop", { session: "lost" }, { session: "lead" }));
+    const { disown, openPast } = await import("$lib/sessions.svelte");
+    const row = openPast(A, sessions.history[A].find(({ id }) => id === "lost")!);
+    started(row.key, "pty-lost", "lost");
+    flushSync();
+    expect(row.detached).toBe(true);
     close(row.key);
-    expect(JSON.parse(localStorage.getItem("chord.startedLetGo")!)).toEqual(["lost"]);
+    disown(A, "lost", false);
+    // Closed, it is still the user's to see.
+    expect(historyFor(A).concat(outsideFor(A)).map(({ id }) => id)).toContain("lost");
+    const after = written();
+    localStorage.removeItem("chord.started");
+    await again(after);
+    expect(listed()).toEqual(["kept"]);
+    calling("lead");
+    const reopened = openPast(A, sessions.history[A].find(({ id }) => id === "lost")!);
+    started(reopened.key, "pty-again", "lost");
+    flushSync();
+    expect(startedFor(reopened.key)).toBeNull();
+    await handle(call("stop", { session: "lost" }, { session: "lead" }));
+    expect(last().error).toContain("was not started by you");
+    expect(byKey(reopened.key)?.status).toBe("running");
   });
 
-  it("brings nothing back and saves nothing let go of in a run that could not read the lists", async () => {
-    const { flushWindowStorage, openWindowStorage, resetWindowStorage, windowStorage } = await import("$lib/windowStorage");
+  it("does not put away a row the user took up under a starter that is not running", async () => {
+    startup.settled = false;
+    closeIdleChild.mockClear().mockResolvedValue(true);
+    lists("kept");
+    loadStarted();
+    const row = reopened(A, "lost", "claude-code", null, null, null);
+    row.activeAt = Date.now() - 13 * 60 * 60_000;
+    sessions.active = null;
+    await store({ starters: { kept: T, lost: T } });
+    startup.settled = true;
+    flushSync();
+    await settle();
+    expect(closeIdleChild).not.toHaveBeenCalled();
+    expect(byKey(row.key)).toBe(row);
+  });
+
+  it("gives a starter nothing the user went on with after a stop", async () => {
+    const { goOnAtFigure, resetGoingOn } = await import("$lib/goingOn.svelte");
+    onTestFinished(() => {
+      resetGoingOn();
+      for (const key of ["wentOn", "tookOver"]) localStorage.removeItem(`chord.${key}`);
+    });
+    lists("lost");
+    loadStarted();
+    calling("lead");
+    await store({ starters: { lost: T } });
+    await handle(call("stop", { session: "lost" }, { session: "lead" }));
+    const row = live(A, "pty-lost", "lost");
+    flushSync();
+    goOnAtFigure(row, "lost", { context: 200_000, idle: 0, goesOn: true, briefing: null });
+    started(row.key, "pty-next", "next");
+    await store({ starters: { lost: T, next: T } }, { usageStarters: ["lost", "next"], usageOwners: { lost: T, next: T } });
+    expect(startedFor(row.key)).toBeNull();
+    expect(listed()).toEqual([]);
+    expect(desktopLinks()).toEqual({ lost: false, next: false });
+  });
+
+  it("takes a session off its starter's list once the user has it as their own", async () => {
+    lists("kept", "lost");
+    loadStarted();
+    calling("lead");
+    await store({ starters: { kept: T, lost: T }, links: { kept: true, lost: true } });
+    const row = live(A, "pty-lost", "lost");
+    conductor.startedBy[row.key] = T;
+    row.detached = true;
+    expect(startedFor(row.key)).toBeNull();
+    flushSync();
+    expect(listed()).toEqual(["kept"]);
+    expect(desktopLinks()).toEqual({ kept: true, lost: false });
+  });
+
+  it("follows a child that goes on from its notes, and lets its earlier conversation go", async () => {
+    const { goOnAtFigure, resetGoingOn } = await import("$lib/goingOn.svelte");
+    onTestFinished(() => {
+      resetGoingOn();
+      for (const key of ["wentOn", "tookOver"]) localStorage.removeItem(`chord.${key}`);
+    });
+    lists("lost");
+    loadStarted();
+    await store({ starters: { lost: T }, links: { lost: true } });
+    const row = live(A, "pty-lost", "lost");
+    goOnAtFigure(row, "lost", { context: 200_000, idle: 0, goesOn: true, briefing: null });
+    started(row.key, "pty-next", "next");
+    flushSync();
+    expect(startedFor(row.key)).toBe(T);
+    expect(desktopLinks()).toEqual({ lost: false, next: true });
+  });
+
+  it("has no word on a session of a project on another machine", async () => {
+    const there = `chord://lab${A}`;
+    localStorage.setItem("chord.started", JSON.stringify({ [T]: [{ ...kept, id: "away", project: there }] }));
+    loadStarted();
+    sessions.tokens.away = { token: "w", project: there };
+    sessions.history[A] = [];
+    await store({ starters: { away: T }, links: { away: false } });
+    expect(listed()).toEqual(["away"]);
+    expect(desktopLinks()).toEqual({});
+  });
+
+  it("changes no mark in a run that could not read the lists, and the next good start goes by them", async () => {
+    const { openWindowStorage, resetWindowStorage } = await import("$lib/windowStorage");
     onTestFinished(resetWindowStorage);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => void vi.restoreAllMocks());
     const disk: Record<string, { text?: string | null }> = {
-      "chord.started": { text: JSON.stringify({ [T]: [kept] }) },
-      "chord.startedLetGo": { text: '["lost"]' },
+      "chord.started": { text: JSON.stringify({ [T]: [kept, { ...kept, id: "lost" }] }) },
     };
-    const before = structuredClone(disk);
     let locked = true;
-    const begin = async () => {
+    const begin = async (desktop: Desktop) => {
       resetWindowStorage();
-      conductor.started = {};
+      resetSessions();
+      resetConductor();
       const opened = openWindowStorage({
         read: async () => {
           if (locked) throw new Error("locked");
@@ -1027,25 +1045,19 @@ describe("a starter's list that lost what the core still knows", () => {
       await vi.advanceTimersByTimeAsync(1000);
       await opened;
       loadStarted();
-      bringBackStarted();
-      noteTakenUp();
+      seed();
+      await store(desktop);
     };
-    await store({ kept: T, lost: T, away: T });
-    await begin();
-    expect(conductor.started).toEqual({});
-    expect(windowStorage.getItem("chord.startedLetGo")).toBeNull();
-    const { token } = calling("lead");
-    conductor.started[token] = [{ ...kept, id: "during" }];
-    await handle(call("stop", { session: "during" }, { session: "lead" }));
-    expect(windowStorage.getItem("chord.startedLetGo")).toBeNull();
-    expect(disk).toEqual(before);
+    const desktop = { starters: { kept: T, lost: T, away: T }, links: { kept: true, lost: false, away: false } };
+    await begin(desktop);
+    const row = live(A, "pty-kept", "kept");
+    flushSync();
+    expect(listed()).toEqual([]);
+    expect(row.detached).not.toBe(true);
+    expect(desktopLinks()).toEqual(desktop.links);
     locked = false;
-    await begin();
-    expect(listed()).toEqual(["away", "kept"]);
-    const flushed = flushWindowStorage();
-    await vi.advanceTimersByTimeAsync(10);
-    await flushed;
-    expect(JSON.parse(disk["chord.startedLetGo"].text!)).toContain("lost");
+    await begin({ ...desktop, links: desktopLinks() });
+    expect(listed()).toEqual(["kept"]);
   });
 });
 

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   UNREAD_RUN,
-  WAS_FULL,
   digestOf,
   flushWindowStorage,
   joinRecords,
@@ -72,6 +71,9 @@ function limited(limit: number) {
   });
 }
 
+/** What `localStorage` holds beside the mark that the core has records. */
+const left = () => Object.keys(localStorage).filter((key) => key !== "chord.recordsInUse");
+
 const names = (count: number) =>
   JSON.stringify(Object.fromEntries(Array.from({ length: count }, (_, n) => [`id-${n}`, `Work item ${n}`])));
 
@@ -100,11 +102,10 @@ it("empties a full storage of what grows and keeps every value", async () => {
   const held = names(1500);
   limited(sizeOf() + 10);
   await start(db);
-  expect(Object.keys(localStorage)).toEqual(["chord.layout"]);
+  expect(left()).toEqual(["chord.layout"]);
   expect(windowStorage.getItem("chord.names")).toBe(held);
   expect(db.text("chord.names")).toBe(held);
   expect(db.text("chord.unheard-of")).toBe("kept as well");
-  expect(db.text(WAS_FULL)).toBe("1");
   const more = names(3000);
   windowStorage.setItem("chord.names", more);
   windowStorage.setItem("chord.layout", '{"pane":2}');
@@ -114,12 +115,19 @@ it("empties a full storage of what grows and keeps every value", async () => {
   expect(localStorage.getItem("chord.layout")).toBe('{"pane":2}');
 });
 
-it("does not call a storage with room full", async () => {
+it.each([true, false])("says that the records are gone only where there were some (%s)", async (had) => {
   const db = database();
-  localStorage.setItem("chord.names", names(3));
+  if (had) windowStorage.setItem("chord.names", names(3));
   await start(db);
-  expect(db.text("chord.names")).toBe(names(3));
-  expect(db.text(WAS_FULL)).toBeNull();
+  for (const key of Object.keys(db.disk)) delete db.disk[key];
+  for (const told of [had ? [["gone", null]] : [], []]) {
+    await start(db);
+    const heard = vi.fn();
+    onStorageTrouble(heard);
+    expect(heard.mock.calls).toEqual(told);
+    windowStorage.setItem("chord.names", names(1));
+    await vi.runAllTimersAsync();
+  }
 });
 
 for (const stop of ["before", "after", "refused"] as const)
@@ -136,7 +144,7 @@ for (const stop of ["before", "after", "refused"] as const)
     await start(db);
     expect(db.text("chord.names")).toBe(names(20));
     expect(db.text("chord.media")).toBe('[{"id":"a"}]');
-    expect(localStorage.length).toBe(0);
+    expect(left()).toEqual([]);
   });
 
 it("does not take a value in twice when its removal never reached the disk", async () => {
@@ -148,7 +156,7 @@ it("does not take a value in twice when its removal never reached the disk", asy
   localStorage.setItem("chord.names", '{"a":"first"}');
   await start(db);
   expect(windowStorage.getItem("chord.names")).toBe('{"a":"renamed"}');
-  expect(localStorage.length).toBe(0);
+  expect(left()).toEqual([]);
 });
 
 it("takes in what the version before wrote since", async () => {
@@ -164,7 +172,7 @@ it("takes in what the version before wrote since", async () => {
     other: [{ id: "d" }],
   });
   expect(windowStorage.getItem("chord.open")).toBe('{"open":[3]}');
-  expect(localStorage.length).toBe(0);
+  expect(left()).toEqual([]);
 });
 
 it("joins a record entry by entry and never mixes two versions of one", () => {
@@ -268,7 +276,7 @@ it("joins what a run that could not read them wrote, and replaces no record with
   expect(windowStorage.getItem("chord.remoteShells")).toBe('[{"id":"x","at":1}]');
   expect(JSON.parse(windowStorage.getItem("chord.started")!)).toEqual({ lead: [{ id: "a", name: "good" }, { id: "b" }] });
   // Taken in, the mark is gone, and the version before is newer again.
-  expect(localStorage.length).toBe(0);
+  expect(left()).toEqual([]);
   localStorage.setItem("chord.waiting", '{"c":"later"}');
   await start(db);
   expect(windowStorage.getItem("chord.waiting")).toBe('{"c":"later"}');
@@ -287,7 +295,7 @@ it("keeps the mark until what the run wrote is on disk", async () => {
   db.stop = null;
   await start(db);
   expect(db.text("chord.waiting")).toBe('{"a":"good"}');
-  expect(localStorage.length).toBe(0);
+  expect(left()).toEqual([]);
 });
 
 it("does not let a small choice made in such a run replace one the core keeps", async () => {
@@ -346,7 +354,7 @@ it("leaves a text another window wrote while the one before it was taken in", as
   expect(localStorage.getItem("chord.names")).toBe('{"b":"2"}');
   await start(db);
   expect(windowStorage.getItem("chord.names")).toBe('{"a":"1","b":"2"}');
-  expect(localStorage.length).toBe(0);
+  expect(left()).toEqual([]);
 });
 
 it("holds the start up for ten seconds at most when the first write is not answered", async () => {

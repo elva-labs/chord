@@ -885,9 +885,9 @@ a line. The cap and the one-level rule apply, and a session whose
 worktree has since been cleaned up, or whose project is no longer open,
 is refused with the reason. A session the orchestrator stopped itself is
 not offered back: the stop said it was done with. The record lives with
-[the window's records](release.md#the-windows-records). A session missing
-from it comes back from the session store, which keeps who started each
-conversation, unless the user may have taken it up since.
+[the window's records](release.md#the-windows-records). If those are lost, it
+comes back from the session store, which marks the sessions that are still
+their starters'.
 
 A session from before there were tokens has its list under its id. When it
 is given a token, the list moves there. What it started is joined to the

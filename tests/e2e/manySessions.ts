@@ -19,8 +19,10 @@ export const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart
 export const FRONT = idOf(0);
 
 /** `putAway`: the finished sessions were put away, and are no longer among
-    the project's own. */
-export async function quitWithMany(page: Page, options: { scale?: number; putAway?: boolean } = {}) {
+    the project's own. `links`: the session store marks the started ones as
+    still the front session's. `openStarted`: the front session started the
+    three open rows after it as well. */
+export async function quitWithMany(page: Page, options: { scale?: number; putAway?: boolean; links?: boolean; openStarted?: boolean } = {}) {
   const scale = options.scale ?? 1;
   const now = Math.floor(Date.now() / 1000);
   const past = Array.from({ length: Math.round(KEPT.names * scale) }, (_, n) => ({
@@ -39,7 +41,7 @@ export async function quitWithMany(page: Page, options: { scale?: number; putAwa
   });
   await page.addInitScript(`window.__longHistory = ${longHistory.toString()};`);
   await page.addInitScript(
-    ({ project, OPEN, CHILDREN, KEPT, scale, putAway }) => {
+    ({ project, OPEN, CHILDREN, KEPT, scale, putAway, links, openStarted }) => {
       const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
       const tokenOf = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
       const upTo = (n: number) => Array.from({ length: Math.round(n * scale) }, (_, at) => at);
@@ -77,6 +79,7 @@ export async function quitWithMany(page: Page, options: { scale?: number; putAwa
         spoken: true,
         ran: true,
       });
+      const theirs = upTo(KEPT.starters).filter((n) => n >= OPEN || (openStarted && n > 0 && n < 4)).map(idOf);
       const store: Record<string, unknown> & { revision: number } = {
         version: 1,
         revision: 1,
@@ -103,7 +106,8 @@ export async function quitWithMany(page: Page, options: { scale?: number; putAwa
           rows: { open: upTo(OPEN / scale).map(row), active: idOf(0), waiting: true, version: "1.0.0-test", run: "run-before", savedAt: 1 },
           waiting: {},
           models: upTo(KEPT.models).map((n) => [idOf(n), "claude-code", "claude-opus-5-6", "high", {}, false, project]),
-          starters: Object.fromEntries(upTo(KEPT.starters).filter((n) => n >= OPEN).map((n) => [idOf(n), tokenOf(0)])),
+          starters: Object.fromEntries(theirs.map((id) => [id, tokenOf(0)])),
+          ...(links ? { links: Object.fromEntries(theirs.map((id) => [id, true])) } : {}),
         },
       };
       // Two long histories, the front one's among them, and the rest short.
@@ -213,6 +217,6 @@ export async function quitWithMany(page: Page, options: { scale?: number; putAwa
         return JSON.parse(text);
       }) as never;
     },
-    { project: PROJECT, OPEN, CHILDREN, KEPT, scale, putAway: options.putAway === true },
+    { project: PROJECT, OPEN, CHILDREN, KEPT, scale, putAway: options.putAway === true, links: options.links === true, openStarted: options.openStarted === true },
   );
 }

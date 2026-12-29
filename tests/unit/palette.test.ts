@@ -347,6 +347,7 @@ describe("past sessions in go to", () => {
     expect(child("reminders")).toMatchObject({ project: "one · Started by Billing" });
     expect(child("a-new")).toBeDefined();
     const held = create(A, "a-new");
+    conductor.startedBy[held.key] = "lead";
     held.title = "Invoice reminders";
     held.status = "exited";
     sessions.active = null;

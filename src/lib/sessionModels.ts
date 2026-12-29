@@ -66,11 +66,6 @@ export function choseDefault(id: string, agent: HarnessId) {
   return run?.agent === agent && run.choseDefault === true;
 }
 
-/** The harness the conversation last ran on, where that is kept. */
-export function harnessRanOn(id: string): string | null {
-  return read().get(id)?.agent ?? null;
-}
-
 export function pruneModels(gone: (id: string, project: string | undefined) => boolean) {
   const runs = read();
   const before = runs.size;

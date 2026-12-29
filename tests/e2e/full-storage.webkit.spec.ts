@@ -111,31 +111,33 @@ async function ask(page: Page, tool: string, args: Record<string, unknown>) {
 /** A started session the full storage no longer listed. */
 const LOST = idOf(24 + LISTED + 300);
 
-async function knowsAll(page: Page) {
+/** The lead has the sessions its list named, and none that it lacked: the
+    session store has no mark that those are still the lead's. */
+async function knowsListed(page: Page) {
   await expect(page.locator(`[data-pane="sessions"]`)).toBeVisible();
-  await expect.poll(() => ask(page, "read", { session: LOST }), { timeout: 20_000 }).not.toContain("Chord has no session");
+  await expect.poll(() => ask(page, "read", { session: idOf(24) }), { timeout: 20_000 }).not.toContain("Chord has no session");
   const list = await ask(page, "sessions", { all: true });
-  expect(list).toContain(LOST);
   expect(list).toContain(idOf(24));
+  expect(list).toContain(idOf(24 + LISTED - 1));
+  expect(list).not.toContain(LOST);
+  expect(await ask(page, "read", { session: LOST })).toContain("Chord has no session");
 }
 
 test.beforeEach(async ({ page }) => {
   await quitWithMany(page, { scale: 1, putAway: true });
 });
 
-test("a window starts with its storage full, has every session back and room again", async ({ page }) => {
+test("a window starts with its storage full, keeps every record it has and has room again", async ({ page }) => {
   const db = await records(page);
   await fill(page);
   await page.goto("/");
-  await knowsAll(page);
+  await knowsListed(page);
   await expect.poll(() => stored(page)).toBeLessThan(100_000);
   expect(JSON.parse(db.kept["chord.media"].text!)).toHaveLength(900);
   expect(JSON.parse(db.kept["chord.sent-at"].text!).filler.length).toBeGreaterThan(1_000_000);
-  expect(db.kept["chord.storageWasFull"].text).toBe("1");
-  const started = JSON.parse(db.kept["chord.started"].text!)[LEAD];
-  expect(started.length).toBeGreaterThan(1000);
+  expect(JSON.parse(db.kept["chord.started"].text!)[LEAD]).toHaveLength(LISTED);
   await page.reload();
-  await knowsAll(page);
+  await knowsListed(page);
   await expect(page.locator(`[data-session-id="${FRONT}"]`).or(page.locator('[data-pane="agent"]')).first()).toBeVisible();
 });
 
@@ -150,7 +152,7 @@ test("a window gone between the write and its answer starts again with nothing l
   expect(await stored(page)).toBeGreaterThan(2_000_000);
   db.silent = false;
   await page.reload();
-  await knowsAll(page);
+  await knowsListed(page);
   await expect.poll(() => stored(page)).toBeLessThan(100_000);
   expect(JSON.parse(db.kept["chord.media"].text!)).toHaveLength(900);
 });
@@ -159,7 +161,7 @@ test("the version before opens every session after the records have moved, and w
   const db = await records(page);
   await fill(page);
   await page.goto("/");
-  await knowsAll(page);
+  await knowsListed(page);
   await expect.poll(() => stored(page)).toBeLessThan(100_000);
   await page.evaluate(() => sessionStorage.setItem("version-before", "1"));
   await page.reload();
@@ -167,7 +169,7 @@ test("the version before opens every session after the records have moved, and w
   await expect.poll(() => page.evaluate(() => localStorage.getItem("chord.names")?.length ?? 0)).toBeGreaterThan(10_000);
   await page.evaluate(() => sessionStorage.removeItem("version-before"));
   await page.reload();
-  await knowsAll(page);
+  await knowsListed(page);
   expect(JSON.parse(db.kept["chord.media"].text!)).toHaveLength(900);
   await expect.poll(() => stored(page)).toBeLessThan(100_000);
 });
@@ -180,7 +182,7 @@ test("the welcome leaves a full storage for the main window to take in", async (
   expect(Object.keys(db.kept)).toHaveLength(0);
   expect(await stored(page)).toBeGreaterThan(2_000_000);
   await page.goto("/");
-  await knowsAll(page);
+  await knowsListed(page);
   expect(JSON.parse(db.kept["chord.media"].text!)).toHaveLength(900);
 });
 
@@ -189,9 +191,9 @@ test("a start that cannot read the records says so, and the next has them all, w
   const db = await records(page);
   await fill(page);
   await page.goto("/");
-  await knowsAll(page);
+  await knowsListed(page);
   expect(await ask(page, "stop", { session: idOf(24) })).toContain("off your list");
-  await expect.poll(() => JSON.parse(db.kept["chord.startedLetGo"]?.text ?? "[]")).toContain(idOf(24));
+  await expect.poll(() => JSON.parse(db.kept["chord.started"].text!)[LEAD].length).toBe(LISTED - 1);
   await expect.poll(() => stored(page)).toBeLessThan(100_000);
   const before = JSON.parse(db.kept["chord.started"].text!)[LEAD].length;
 
@@ -200,21 +202,45 @@ test("a start that cannot read the records says so, and the next has them all, w
   await expect(page.getByText("started without it")).toBeVisible();
   await expect(page.locator('[data-pane="sessions"]')).toBeVisible();
   expect(await ask(page, "read", { session: idOf(24) })).toContain("Chord has no session");
-  expect(await page.evaluate(() => localStorage.getItem("chord.startedLetGo"))).toBeNull();
 
   db.locked = false;
   await page.reload();
   await expect(page.locator('[data-pane="sessions"]')).toBeVisible();
-  await expect.poll(() => ask(page, "read", { session: LOST }), { timeout: 20_000 }).not.toContain("Chord has no session");
+  await expect.poll(() => ask(page, "read", { session: idOf(25) }), { timeout: 20_000 }).not.toContain("Chord has no session");
   expect(await ask(page, "read", { session: idOf(24) })).toContain("Chord has no session");
   expect(JSON.parse(db.kept["chord.started"].text!)[LEAD]).toHaveLength(before);
   await expect.poll(() => page.evaluate(() => localStorage.getItem("chord.recordsUnread"))).toBeNull();
 });
 
 test("a damaged file is told of, and the starters have their sessions back from the session store", async ({ page }) => {
+  await quitWithMany(page, { scale: 1, putAway: true, links: true });
   const db = await records(page);
   db.setAside = "window.damaged-1.db";
   await page.goto("/");
   await expect(page.getByText("It is kept as window.damaged-1.db")).toBeVisible();
   await expect.poll(() => ask(page, "read", { session: LOST }), { timeout: 20_000 }).not.toContain("Chord has no session");
 });
+
+for (const links of [true, false])
+  test(`an open started session is the same to the pane, the count and the tools, its link ${links ? "kept" : "lost"}`, async ({ page }) => {
+    await quitWithMany(page, { scale: 1, putAway: true, links, openStarted: true });
+    const db = await records(page);
+    if (!links) db.kept["chord.started"] = { text: "{}" };
+    await page.goto("/");
+    const rows = page.locator('[data-pane="sessions"] [data-testid="session-row"]');
+    const lead = rows.filter({ hasText: "Work item 0 with" });
+    // Under the lead a session is a line of its own kind, and no row.
+    for (const n of [1, 2, 3]) {
+      await expect(page.locator('[data-pane="sessions"]')).toContainText(`Work item ${n} with`, { timeout: 20_000 });
+      await expect(rows.filter({ hasText: `Work item ${n} with` })).toHaveCount(links ? 0 : 1);
+    }
+    if (links) await expect(lead).toContainText("3 running");
+    else await expect(lead).not.toContainText("running");
+    const list = await ask(page, "sessions", {});
+    for (const n of [1, 2, 3]) {
+      expect(list.includes(idOf(n))).toBe(links);
+      const read = await ask(page, "read", { session: idOf(n) });
+      if (links) expect(read).not.toContain("was not started by you");
+      else expect(read).toContain("was not started by you");
+    }
+  });

@@ -267,20 +267,22 @@ with a digest of the text it came from, and removed from local storage once
 the write is on disk. A start that was interrupted between these steps
 finishes them at the next one, and the digest keeps a text from being taken
 in twice. A text that does not parse gives way to one that does. When a
-write fails, the window says so once and tries again while it is open. When local storage refuses a small key, that key moves to the
-database too.
+write fails, the window says so once and tries again while it is open. When
+local storage refuses a small key, that key moves to the database too.
 
 When the database cannot be read, the window asks three times, for about ten
 seconds in all. It then starts without its records, says so, and marks the
 run in local storage, where that run keeps what it writes. Such a run brings
-no session back to its starter and saves nothing of which were stopped. The
+no session back to its starter and changes no mark of whose a session is. The
 next start that can read the database joins what the marked run wrote with
 it, and replaces no record the database has.
 
 A damaged database is set aside in the same folder as
 `window.damaged-<time>.db`, and a new one is begun. The user is told once.
 What each session started then comes back from the session store as below.
-What only the database had, such as what sessions presented, does not.
+What only the database had, such as what sessions presented, does not. A
+database that is gone, or cut to nothing, is begun anew in the same way, and
+the user is told where the window had kept records before.
 
 Each running copy of the app reads the database once, when its window
 starts, and writes a changed key whole. Two copies open at once, such as a
@@ -299,19 +301,25 @@ when a version with the database runs again, and nothing in the database is
 lost in between.
 
 The list of what each session started decides which sessions an agent may
-read, write to and stop. It is also filled in from the session store, by the
-starter the desktop recorded for each conversation. Links the core works out
-from its usage log only sort the history. A session its starter stopped is
-kept off the list by a record of its own, and so is one the user has opened
-since, and any conversation either went on from or that went on from it.
+read, write to and stop. The sessions pane and the count of running sessions
+go by the same list, so an open session its starter cannot reach stands as a
+row of its own and is not counted under the starter.
 
-A session comes back only when nothing says the user may have taken it up.
-One that is open with no link to a starter stays with the user, and so does
-one still listed among its project's own sessions, since neither can be told
-apart from a session the user took up. An agent can therefore lose a session
-it started. One that is over and was put away or stopped comes back as over.
-Where local storage was full or the database was damaged, which sessions
-were stopped cannot be known, so those are listed once more too.
+The session store keeps a mark beside each started session that says whether
+it is still its starter's. The mark is taken away when the starter stops the
+session or lets go of it, and when the user takes it up, which is to have it
+open while no starter holds it. One the user took up is also marked as the
+user's own and stays among their sessions after it closes. Where the list is
+older than the marks, the marks win. Where the list is gone, it is filled in
+from them. Links the core works out from its usage log only sort the history.
+
+A version from before the marks does not write them, and removes the ones it
+finds. Links that are missing from the list when such a version was the last
+to run stay missing, also those a full local storage lost: nothing tells a
+session whose link was lost from one the user has taken up since, so none is
+handed back to an agent. An open one becomes the user's. A finished one is
+still drawn in its starter's history, but the starter cannot read it, write
+to it or resume it. The user can open it, and it is then the user's.
 
 ## The protocol between the desktop and the daemon
 

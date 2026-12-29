@@ -107,6 +107,7 @@
           unread:
             "Chord could not read what it remembers of your sessions and started without it. Quit and open Chord to try again.",
           damaged: `Chord's file of what it remembers of your sessions was damaged. It is kept as ${setAside}, and Chord began a new one.`,
+          gone: "Chord's file of what it remembers of your sessions was missing, so Chord began a new one.",
         }[trouble],
       ),
     );

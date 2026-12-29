@@ -15,7 +15,7 @@ import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { heldHere, movedAwayOf } from "$lib/movedAway.svelte";
-import { cameBackOver, carryOver, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
+import { cameBackOver, carryOver, desktopLinks, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
 import { linkFor, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
@@ -572,7 +572,8 @@ function write(open: Open[], active: string | null, { version, run }: Writer): b
   };
   if (saveDesktop) {
     // A record that did not change is not written again.
-    saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), starters: desktopStarters() });
+    const starters = desktopStarters();
+    saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), starters, links: desktopLinks(starters) });
     return mirrored;
   }
   try {
