@@ -1082,7 +1082,7 @@
     align-items: center;
     gap: 6px;
     padding-right: 6px;
-    height: 32px;
+    height: calc(32px * max(1, var(--text-scale, 1)));
   }
 
   .gbox.open .gbar {
@@ -1656,7 +1656,7 @@
   }
 
   .acts button {
-    height: 26px;
+    height: calc(26px * max(1, var(--text-scale, 1)));
     padding: 0 10px;
     border-radius: var(--radius);
     font-weight: 500;
@@ -1858,7 +1858,7 @@
 
   .foot .btn {
     margin-left: auto;
-    height: 26px;
+    height: calc(26px * max(1, var(--text-scale, 1)));
     padding: 0 10px;
   }
 </style>

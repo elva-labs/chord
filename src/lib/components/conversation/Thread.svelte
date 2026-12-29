@@ -2799,7 +2799,7 @@
   /* The way to sign in again, on the note that says it is needed. */
   .note .act {
     flex: none;
-    height: 24px;
+    height: calc(24px * max(1, var(--text-scale, 1)));
     margin-left: 2px;
     padding: 0 9px;
     border: 0;
@@ -3065,7 +3065,7 @@
      ends at the bubble's edge whether or not it is offered. */
   .goback {
     flex: none;
-    height: 20px;
+    height: calc(20px * max(1, var(--text-scale, 1)));
     margin: -3px -4px;
     padding: 0 7px;
     border: 0;

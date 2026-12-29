@@ -1107,7 +1107,7 @@
   }
 
   .fork-acts button {
-    height: 24px;
+    height: calc(24px * max(1, var(--text-scale, 1)));
     padding: 0 10px;
     font-weight: 400;
   }
@@ -1198,7 +1198,7 @@
   }
 
   button {
-    height: 28px;
+    height: calc(28px * max(1, var(--text-scale, 1)));
     padding: 0 12px;
     border: 0;
     border-radius: var(--radius);
@@ -1248,7 +1248,7 @@
   .acct {
     display: inline-flex;
     align-items: center;
-    height: 19px;
+    height: calc(19px * max(1, var(--text-scale, 1)));
     padding: 0 7px;
     border-radius: 999px;
     background: var(--surface-2);

@@ -3522,8 +3522,8 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    max-width: 280px;
-    height: 40px;
+    max-width: calc(280px * max(1, var(--text-scale, 1)));
+    height: calc(40px * max(1, var(--text-scale, 1)));
     padding: 0 14px 0 10px;
     border-radius: var(--radius);
     background: var(--clear-surface);
@@ -3567,6 +3567,15 @@
   }
 
   /* The row's parts whole, for their widths alone. */
+  /* The controls under the field, and the copies their widths are read
+     from, keep their size whatever the conversation's text is drawn at. */
+  .bar,
+  .widths {
+    --text-scale: 1;
+    --conv-meta: var(--meta-size);
+    --conv-fine: calc(var(--meta-size) - 0.5px);
+  }
+
   .widths {
     position: absolute;
     inset: 0 0 auto;
@@ -3589,7 +3598,7 @@
     flex: none;
     align-items: center;
     gap: 5px;
-    height: 26px;
+    height: calc(26px * max(1, var(--text-scale, 1)));
     padding: 0 9px;
     border: 0;
     border-radius: calc(var(--radius) * 4);
