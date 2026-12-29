@@ -28,7 +28,7 @@
   } from "$lib/editor.svelte";
   import { capsOf, harnessLabel, isReady } from "$lib/harness.svelte";
   import { fork, forkGlyphTitle, forkOffer, isFork } from "$lib/forks.svelte";
-  import { accountLabel, accountOf, accountToStart, hasAccounts } from "$lib/accounts.svelte";
+  import { accountLabel, accountOf, hasAccounts } from "$lib/accounts.svelte";
   import type { ProjectInfo } from "$lib/core";
   import { busyGoing, closingAside, closingQuestion, type BusyShell, type Closed } from "$lib/leaving.svelte";
   import { closeOwner as closeShells } from "$lib/terminals.svelte";
@@ -40,10 +40,8 @@
     close as closeSession,
     closeHere,
     stopAndClose,
-    defaultAgent,
     drafting,
     forProject,
-    otherWay,
     otherWayFor,
     midTurn,
     reopenOtherWay,
@@ -88,7 +86,6 @@
     pick,
     projectLabel,
     projectLabelIn,
-    startSession,
     workspace,
   } from "$lib/workspace.svelte";
   import RunFollow from "$lib/components/RunFollow.svelte";
@@ -170,7 +167,6 @@
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
   import { openGoTo, openNew, projectForNew, resumePast } from "$lib/palette.svelte";
-  import { profileToStartHeard } from "$lib/codexProfiles.svelte";
   import { openSettings } from "$lib/settings.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
   import { tick, untrack } from "svelte";
@@ -566,35 +562,18 @@
       and its keyboard cursor walks the items while it is open. Which items
       it has is settled as it opens, so none moves under the cursor or the
       pointer; one that no longer applies is disabled. */
-  let projectMenu = $state<{ path: string; up: boolean; other: SessionKind | null; fileable: boolean } | null>(null);
+  let projectMenu = $state<{ path: string; up: boolean; fileable: boolean } | null>(null);
   let projectMenuAt = $state(0);
 
   let projectItems = $derived.by((): MenuItem[] => {
     if (projectMenu === null) return [];
-    const { path, other, fileable } = projectMenu;
-    const agent = defaultAgent(path);
+    const { path, fileable } = projectMenu;
     const heldBy = fileable ? holdingWords(path) : null;
     const searchOnly = !outsideFor(path).length && outsideFor(path, null, true).length > 0;
     return [
       ...(startsIn(path)
         ? [{ id: "project-menu-new", label: "New session", disabled: !isReady(), run: () => startIn(path) }]
         : []),
-      // One session the other way from New session, alone.
-      ...(other === null
-        ? []
-        : [
-            {
-              id: "project-menu-other",
-              label: other === "integrated" ? "New session in Chord" : "New session in a terminal",
-              disabled: !isReady(),
-              run: async () => {
-                const account = accountToStart(path);
-                const profile = capsOf(agent).hasProfiles ? await profileToStartHeard(path, account, agent) : null;
-                startSession(path, agent, account, null, other, profile);
-                void reveal(path);
-              },
-            },
-          ]),
       ...(searchOnly
         ? [{ id: "project-menu-past", label: "Search past sessions…", disabled: false, run: () => openResume(path) }]
         : []),
@@ -748,7 +727,7 @@
     menuOpen = false;
     sortOpen = false;
     sessionMenu = null;
-    projectMenu = { path, up, other: isOpenHere(path) && startsIn(path) ? otherWay(path) : null, fileable: canFile(path) };
+    projectMenu = { path, up, fileable: canFile(path) };
     projectMenuAt = 0;
     if (row?.dataset.row !== undefined) cursor = row.dataset.row;
     nav?.focus();

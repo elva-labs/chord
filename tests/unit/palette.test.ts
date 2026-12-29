@@ -13,7 +13,6 @@ import {
   goToItems,
   lastUsed,
   beginNew,
-  defaultsAskAs,
   defaultsFor,
   askedProfilesHeading,
   nextStep,
@@ -30,6 +29,7 @@ import {
   startingId,
   stepBack,
   stepItems,
+  startsNow,
   stepsLeft,
   type PaletteItem,
 } from "$lib/palette.svelte";
@@ -53,7 +53,8 @@ import { flash } from "$lib/flash.svelte";
 import { resetChats } from "$lib/chats.svelte";
 import { cameOnScreen, resetSeen } from "$lib/seen.svelte";
 import { inEarlier, moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
-import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
+import { resetSessionKinds, sessionKinds, setKind } from "$lib/sessionKind.svelte";
+import { pickWay, resetPickedWays, wayPickedIn, wayToStart } from "$lib/pickedWays.svelte";
 import { agents } from "$lib/agents.svelte";
 import { reset as resetTeams, teams } from "$lib/teams.svelte";
 import { choose as chooseLast, heardOffers, resetLastChosen } from "$lib/lastChosen.svelte";
@@ -117,6 +118,7 @@ beforeEach(() => {
   resetPalette();
   resetAccounts();
   resetProfiles();
+  resetPickedWays();
   resetChats();
   listed.profiles = [];
   listed.asked = [];
@@ -1167,7 +1169,7 @@ describe("how a new session runs, with agents and teams off", () => {
     expect(beginNew(A)).toEqual({ type: "stay" });
     const items = stepItems("");
     expect(items.map((item) => item.label)).toEqual(["New session"]);
-    expect(items[0].kind === "ready" && items[0].detail).toBe("Claude Code");
+    expect(items[0].kind === "ready" && items[0].detail).toBe("Claude Code · in a terminal");
     start();
     expect(sessions.all[0]).toMatchObject({ project: A, agent: "claude-code", workflow: null, model: null });
   });
@@ -1189,7 +1191,7 @@ describe("how a new session runs, with agents and teams off", () => {
     expect(stepsLeft([{ kind: "project", path: A }])).toEqual(["agent"]);
     beginNew(A);
     const [line] = stepItems("");
-    expect(line.kind === "ready" && line.detail).toBe("Build and review");
+    expect(line.kind === "ready" && line.detail).toBe("Build and review · in a terminal");
     choose("Change");
     const items = stepItems("");
     expect(items.map((item) => [item.group, item.label])).toEqual([
@@ -1261,7 +1263,7 @@ describe("how a new session runs, with agents and teams on", () => {
     adoptWorkflows({ list: [quick(), defaultWorkflow()], default: null, overrides: { [A]: "Build and review" } });
     beginNew(A);
     const [line] = stepItems("");
-    expect(line.kind === "ready" && line.detail).toBe("Claude Code");
+    expect(line.kind === "ready" && line.detail).toBe("Claude Code · in a terminal");
     // Typed on the line, a workflow's name finds nothing to change to.
     expect(stepItems("quick").filter((item) => item.kind === "choice")).toEqual([]);
     start();
@@ -1370,7 +1372,7 @@ describe("a new session", () => {
     expect(palette.steps).toEqual([{ kind: "project", path: B }]);
     // The project's account is the default, and Change offers the others.
     const [line] = stepItems("");
-    expect(line.kind === "ready" && line.detail).toBe("Work account · Claude Code · Work login");
+    expect(line.kind === "ready" && line.detail).toBe("Work account · Claude Code · in a terminal · Work login");
     choose("Change");
     expect(nextStep(palette.steps)).toBe("account");
     expect(stepItems("").map((item) => item.label)).toEqual(["Default", "Work"]);
@@ -1400,7 +1402,7 @@ describe("a new session", () => {
     choose("Work");
     expect(palette.steps.map((step) => step.kind)).toEqual(["project", "account"]);
     expect(stepItems("").map((item) => item.label)).toEqual(["Claude Code", "Codex"]);
-    expect(startingId()).toBe("agent:codex");
+    expect(startingId()).toBe("agent:codex:terminal");
     const outcome = choose("Claude Code");
     expect(outcome.type).toBe("close");
     if (outcome.type === "close") outcome.then();
@@ -1413,7 +1415,7 @@ describe("a new session", () => {
     beginNew(A);
     choose("Change");
     const marks = stepItems("").map((item) => (item.kind === "choice" ? item.end : null));
-    expect(marks).toEqual(["", "last used"]);
+    expect(marks).toEqual(["", "last picked"]);
   });
 
   it("clears the field at each step, and narrows only the question asked", () => {
@@ -1438,19 +1440,19 @@ describe("a new session", () => {
     // The next one starts there under Work, marked as the one picked last.
     beginNew(A);
     const [line] = stepItems("");
-    expect(line.kind === "ready" && line.detail).toBe("Work account · Claude Code · Work login");
+    expect(line.kind === "ready" && line.detail).toBe("Work account · Claude Code · in a terminal · Work login");
     choose("Change");
     expect(startingId()).toBe("account:Work");
     expect(stepItems("").map((item) => (item.kind === "choice" ? item.end : null))).toEqual(["", "last picked"]);
     // The pick is the project's own, not every project's.
     beginNew(B);
     const [other] = stepItems("");
-    expect(other.kind === "ready" && other.detail).toBe("Default account · Claude Code · Default login");
+    expect(other.kind === "ready" && other.detail).toBe("Default account · Claude Code · in a terminal · Default login");
     // A project's own word wins over the pick.
     accounts.overrides = { [A]: null };
     beginNew(A);
     const [own] = stepItems("");
-    expect(own.kind === "ready" && own.detail).toBe("Default account · Claude Code · Default login");
+    expect(own.kind === "ready" && own.detail).toBe("Default account · Claude Code · in a terminal · Default login");
   });
 
   it("names an account picked for another machine, and keeps it as the pick only once the start goes on", async () => {
@@ -1487,13 +1489,13 @@ describe("a new session", () => {
     expect(palette.ready).toBe(true);
     // Codex begins with it, so it comes before Claude Code and takes the cursor.
     expect(stepItems(palette.query).map((item) => [item.label, item.group])).toEqual([
-      ["Codex", "Which harness"],
-      ["Claude Code", "Which harness"],
+      ["Codex", "How it runs"],
+      ["Claude Code", "How it runs"],
     ]);
     setQuery("o");
     expect(stepItems(palette.query).map((item) => [item.label, item.group])).toEqual([
-      ["Claude Code", "Which harness"],
-      ["Codex", "Which harness"],
+      ["Claude Code", "How it runs"],
+      ["Codex", "How it runs"],
       ["Work", "Under which account"],
     ]);
     // Enter starts the one found, with the other defaults as they were.
@@ -1679,7 +1681,7 @@ describe("a Codex session's profile", () => {
     choose("one");
     await tick();
     await vi.waitFor(() => expect(listed.asked).toEqual([{ agent: "codex", project: A, configDir: undefined }]));
-    expect(defaultsFor(A)).toContainEqual({ kind: "agent", agent: "claude-code" });
+    expect(defaultsFor(A)).toContainEqual({ kind: "agent", agent: "claude-code", way: "terminal" });
   });
 
   it("is asked where the account has profiles, and the one picked is started under and offered next", async () => {
@@ -1688,7 +1690,7 @@ describe("a Codex session's profile", () => {
     await readProfiles(A, null);
     beginNew(A);
     expect(stepsLeft(palette.steps)).toEqual(["profile"]);
-    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Codex" });
+    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Codex · in a terminal" });
 
     choose("Change");
     expect(nextStep(palette.steps)).toBe("profile");
@@ -1703,7 +1705,7 @@ describe("a Codex session's profile", () => {
     expect(sessions.all[0]).toMatchObject({ project: A, agent: "codex", profile: "fast", model: null });
 
     beginNew(A);
-    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Codex · fast" });
+    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Codex · in a terminal · fast" });
     choose("Change");
     expect(startingId()).toBe("profile:fast");
     expect(ends()[1]).toEqual(["fast", "fast.config.toml", "gpt-6.1-terra · low · last used here"]);
@@ -1717,10 +1719,10 @@ describe("a Codex session's profile", () => {
     await readProfiles(A, null);
     const project = { kind: "project", path: A } as const;
     const personal = { kind: "account", account: null } as const;
-    expect(nextStep([project, personal, { kind: "agent", agent: "codex" }])).toBe("profile");
-    expect(nextStep([project, personal, { kind: "agent", agent: "claude-code" }])).toBeNull();
+    expect(nextStep([project, personal, { kind: "agent", agent: "codex", way: "terminal" }])).toBe("profile");
+    expect(nextStep([project, personal, { kind: "agent", agent: "claude-code", way: "terminal" }])).toBeNull();
     expect(nextStep([project, personal, { kind: "workflow", workflow: "Build and review" }])).toBeNull();
-    expect(nextStep([project, { kind: "account", account: "Work" }, { kind: "agent", agent: "codex" }])).toBeNull();
+    expect(nextStep([project, { kind: "account", account: "Work" }, { kind: "agent", agent: "codex", way: "terminal" }])).toBeNull();
   });
 
   it("names a profile's models, defaults and files from the harness that has profiles, not codex alone", async () => {
@@ -1777,7 +1779,7 @@ describe("a Codex session's profile", () => {
     listed.profiles = [fast];
     pickProfile(A, "fast");
     beginNew(A);
-    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Codex" });
+    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Codex · in a terminal" });
     expect(choose("New session")).toEqual({ type: "stay" });
     expect(sessions.all).toEqual([]);
     await heard();
@@ -1829,7 +1831,7 @@ describe("a Codex session's profile", () => {
     pickProfile(A, "fast");
     beginNew(A);
     await heard();
-    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Default account · Codex · fast · Default login" });
+    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Default account · Codex · in a terminal · fast · Default login" });
     listed.profiles = [local];
     setQuery("wor");
     expect(choose("Work")).toEqual({ type: "stay" });
@@ -1916,7 +1918,8 @@ describe("the agent a new session works as", () => {
   it("puts As under the line, naming no agent, and starts as none on Enter", () => {
     beginNew(A);
     expect(stepItems("")).toMatchObject([
-      { kind: "ready", detail: "Claude Code" },
+      { kind: "ready", detail: "Claude Code · in Chord" },
+      { kind: "change" },
       { kind: "as", label: "As", detail: "No agent", end: "", off: false },
     ]);
     start();
@@ -1961,7 +1964,7 @@ describe("the agent a new session works as", () => {
     accounts.overrides = { [A]: "Work" };
     beginNew(A);
     expect(stepItems("")).toMatchObject([
-      { kind: "ready", detail: "Work account · Claude Code · Reviewer · Work login" },
+      { kind: "ready", detail: "Work account · Claude Code · in Chord · Reviewer · Work login" },
       { kind: "change" },
       { kind: "as", detail: "Reviewer", end: "last picked" },
     ]);
@@ -1977,7 +1980,7 @@ describe("the agent a new session works as", () => {
     choose("As");
     stepBack();
     expect(palette).toMatchObject({ mode: "new", ready: true, as: false });
-    expect(stepItems("").map((item) => item.kind)).toEqual(["ready", "as"]);
+    expect(stepItems("").map((item) => item.kind)).toEqual(["ready", "change", "as"]);
   });
 
   it("forgets the agent on No agent, and leaves it as it was for a team", () => {
@@ -2012,33 +2015,17 @@ describe("the agent a new session works as", () => {
     expect(agentPickedIn(A)).toBe("chord:Researcher");
   });
 
-  it("asks it last through Change, after the harness, and starts on it", () => {
-    harnesses.installed = ["claude-code", "codex"];
-    beginNew(A);
-    choose("Change");
-    choose("Claude Code");
-    expect(nextStep(palette.steps)).toBe("as");
-    expect(stepsLeft(palette.steps)).toEqual(["as"]);
-    expect(labels()[0]).toBe("No agent");
-    const outcome = choose("Developer");
-    if (outcome.type === "close") outcome.then();
-    expect(sessions.all[0]).toMatchObject({ agent: "claude-code" });
-    expect(agentOfRow(sessions.all[0].key, null)?.title).toBe("Developer");
-  });
-
-  it("is off for a terminal, which finds no agent, and back for a harness in Chord", () => {
-    harnesses.installed = ["claude-code", "codex"];
-    sessionKinds.integrated = ["codex"];
+  it("asks no agent through Change, and starts in Chord as the one the line names", () => {
     pickAgentIn(A, "chord:Reviewer");
+    harnesses.installed = ["claude-code", "codex"];
     beginNew(A);
-    expect(row("as")).toMatchObject({ detail: "No agent", end: "in a terminal", off: true });
-    expect(pickable(row("as")!)).toBe(false);
-    expect(startingId()).toBeNull();
-    expect(stepItems("reviewer")).toEqual([]);
     choose("Change");
-    choose("Codex");
-    expect(nextStep(palette.steps)).toBe("as");
-    expect(startingId()).toBe("as:agent:chord:Reviewer");
+    const outcome = pickItem(row("agent:claude-code:integrated")!);
+    expect(outcome.type).toBe("close");
+    if (outcome.type === "close") outcome.then();
+    expect(sessions.all[0]).toMatchObject({ agent: "claude-code", kind: "integrated" });
+    expect(agentOfRow(sessions.all[0].key, null)?.title).toBe("Reviewer");
+    expect(agentPickedIn(A)).toBe("chord:Reviewer");
   });
 
   it("ignores the workflow a project follows, leaving As live and the line on the agent last picked", () => {
@@ -2046,12 +2033,12 @@ describe("the agent a new session works as", () => {
     pickAgentIn(A, "chord:Reviewer");
     beginNew(A);
     expect(stepItems("")).toMatchObject([
-      { kind: "ready", detail: "Claude Code · Reviewer" },
+      { kind: "ready", detail: "Claude Code · in Chord · Reviewer" },
+      { kind: "change" },
       { kind: "as", detail: "Reviewer", off: false },
     ]);
-    expect(stepItems("")[1]).not.toMatchObject({ end: "under a workflow" });
+    expect(stepItems("")[2]).not.toMatchObject({ end: "under a workflow" });
     expect(pickable(row("as")!)).toBe(true);
-    expect(defaultsAskAs()).toBe(true);
     start();
     expect(sessions.all[0]).toMatchObject({ agent: "claude-code", workflow: null });
     expect(agentOfRow(sessions.all[0].key, null)?.title).toBe("Reviewer");
@@ -2071,11 +2058,205 @@ describe("the agent a new session works as", () => {
     switches.agents = false;
     pickAgentIn(A, "chord:Reviewer");
     beginNew(A);
-    expect(stepItems("").map((item) => item.kind)).toEqual(["ready"]);
+    expect(stepItems("").map((item) => item.kind)).toEqual(["ready", "change"]);
     expect(stepItems("reviewer")).toEqual([]);
     start();
     expect(agentOfRow(sessions.all[0].key, null)).toBeNull();
     expect(agentPickedIn(A)).toBe("chord:Reviewer");
+  });
+});
+
+describe("the way a new session runs", () => {
+  const SHIP = { name: "Ship", members: ["Developer", "Reviewer"], gates: [] } as unknown as (typeof teams.inUse)[number];
+  const row = (id: string) => paletteItems().find((item) => item.id === id);
+  const line = () => {
+    beginNew(A);
+    const ready = row("ready");
+    return ready?.kind === "ready" ? ready.detail : null;
+  };
+  const rows = () =>
+    paletteItems().map((item) => (item.kind === "choice" ? [item.label, item.detail, item.end] : [item.label]));
+  const take = (item: PaletteItem | undefined) => {
+    const outcome = pickItem(item!);
+    expect(outcome.type).toBe("close");
+    if (outcome.type === "close") outcome.then();
+    return sessions.all.at(-1)!;
+  };
+  /** What Enter takes: the row the cursor starts on. */
+  const entered = () => row(startingId() ?? paletteItems()[0].id);
+  const TERMINAL = "agent:claude-code:terminal";
+  const CHORD = "agent:claude-code:integrated";
+
+  beforeEach(() => {
+    harnesses.integrable = ["claude-code", "codex"];
+    resetPickedAgents();
+    resetTeams();
+    agents.installed = { [A]: [] };
+    teams.byProject = { [A]: [SHIP] };
+  });
+
+  afterEach(() => {
+    for (const session of sessions.all) forgetAgentRow(session.key);
+    resetSessionKinds();
+    resetTeams();
+    agents.installed = {};
+  });
+
+  it("is on the line, and Change opens on it, with the two next to each other", () => {
+    expect(line()).toBe("Claude Code · in a terminal");
+    choose("Change");
+    expect(rows()).toEqual([
+      ["Claude Code", "in a terminal, its own interface", "your setting"],
+      ["Claude Code", expect.stringMatching(/^in Chord, with agents(, | and )teams/), ""],
+    ]);
+    expect(startingId()).toBe(TERMINAL);
+    setKind("claude-code", "integrated");
+    expect(line()).toBe("Claude Code · in Chord");
+    choose("Change");
+    expect(paletteItems().map((item) => item.id)).toEqual([TERMINAL, CHORD]);
+    expect(rows().map((each) => each[2])).toEqual(["", "your setting"]);
+    expect(startingId()).toBe(CHORD);
+    expect(take(entered())).toMatchObject({ kind: "integrated", ownWay: false });
+  });
+
+  it("is kept for the project once picked, and Change opens on it from then on", () => {
+    line();
+    choose("Change");
+    expect(take(row(CHORD))).toMatchObject({ kind: "integrated", workflow: null });
+    expect(line()).toBe("Claude Code · in Chord");
+    choose("Change");
+    expect(rows().map((each) => each[2])).toEqual(["", "last picked"]);
+    expect(startingId()).toBe(CHORD);
+    beginNew(B);
+    expect(row("ready")).toMatchObject({ detail: "Claude Code · in a terminal" });
+    beginNew(A);
+    expect(take(row("ready")).kind).toBe("integrated");
+  });
+
+  it("is under the cursor after the account, and after stepping back", () => {
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
+    setKind("claude-code", "integrated");
+    expect(line()).toBe("Default account · Claude Code · in Chord · Default login");
+    choose("Change");
+    expect(startsNow(row("account:Work")!)).toBe(false);
+    choose("Work");
+    expect(startingId()).toBe(CHORD);
+    expect(startsNow(row(CHORD)!)).toBe(true);
+    stepBack();
+    expect(nextStep(palette.steps)).toBe("account");
+    choose("Default");
+    expect(startingId()).toBe(CHORD);
+    stepBack();
+    stepBack();
+    expect(palette.ready).toBe(true);
+    choose("Change");
+    choose("Default");
+    expect(startingId()).toBe(CHORD);
+  });
+
+  it("is the harness's own among several, one of which runs only in a terminal", () => {
+    harnesses.installed = ["claude-code", "codex", "antigravity"];
+    sessions.preferred[A] = "codex";
+    pickWay(A, "codex", "integrated");
+    expect(line()).toBe("Codex · in Chord");
+    choose("Change");
+    expect(paletteItems().map((item) => item.id)).toEqual([
+      TERMINAL,
+      CHORD,
+      "agent:codex:terminal",
+      "agent:codex:integrated",
+      "agent:antigravity:terminal",
+    ]);
+    expect(rows().map((each) => each[2])).toEqual(["", "", "", "last picked", ""]);
+    expect(startingId()).toBe("agent:codex:integrated");
+  });
+
+  it("is found by its words, and typing the harness's name keeps the way it runs", () => {
+    setKind("claude-code", "integrated");
+    line();
+    setQuery("term");
+    expect(paletteItems().map((item) => item.id)).toEqual([TERMINAL]);
+    setQuery("chord");
+    expect(paletteItems().map((item) => item.id)).toEqual([CHORD]);
+    setQuery("claude");
+    expect(paletteItems().slice(0, 2)).toMatchObject([
+      { id: TERMINAL, group: "How it runs" },
+      { id: CHORD, group: "How it runs" },
+    ]);
+    expect(startingId()).toBe(CHORD);
+    setQuery("");
+    choose("Change");
+    setQuery("claude");
+    expect(startingId()).toBe(CHORD);
+  });
+
+  it("keeps another harness's own way when its name is typed", () => {
+    harnesses.installed = ["claude-code", "codex"];
+    setKind("codex", "integrated");
+    line();
+    setQuery("codex");
+    expect(startingId()).toBe("agent:codex:integrated");
+  });
+
+  it("goes back to the setting's once the setting is switched, and back again", () => {
+    line();
+    choose("Change");
+    take(row(CHORD));
+    setKind("claude-code", "integrated");
+    setKind("claude-code", "terminal");
+    expect(wayPickedIn(A, "claude-code")).toBeNull();
+    expect(line()).toBe("Claude Code · in a terminal");
+  });
+
+  it("forgets the agent when a terminal is picked, and when the setting becomes one", () => {
+    setKind("claude-code", "integrated");
+    pickAgentIn(A, "chord:Reviewer");
+    line();
+    choose("Change");
+    expect(take(row(TERMINAL))).toMatchObject({ kind: "terminal", ownWay: true });
+    expect(agentPickedIn(A)).toBeNull();
+    line();
+    choose("Change");
+    take(row(CHORD));
+    expect(line()).toBe("Claude Code · in Chord");
+    pickAgentIn(A, "chord:Reviewer");
+    setKind("claude-code", "terminal");
+    expect(agentPickedIn(A)).toBeNull();
+  });
+
+  it("is in Chord this once for an agent or a team picked from a terminal's line", () => {
+    line();
+    expect(row("as")).toMatchObject({ detail: "No agent", end: "", off: false });
+    choose("As");
+    expect(startingId()).toBe("as:");
+    expect(row("as:")).not.toMatchObject({ once: true });
+    expect(row("as:team:Ship")).toMatchObject({ once: true });
+    const reviewer = take(row("as:agent:chord:Reviewer"));
+    expect(reviewer).toMatchObject({ kind: "integrated", ownWay: true });
+    expect(agentOfRow(reviewer.key, null)?.title).toBe("Reviewer");
+    expect(agentPickedIn(A)).toBeNull();
+    expect(line()).toBe("Claude Code · in a terminal");
+    setQuery("ship");
+    expect(take(entered())).toMatchObject({ kind: "integrated", team: "Ship" });
+    expect(line()).toBe("Claude Code · in a terminal");
+    choose("As");
+    expect(take(row("as:")).kind).toBe("terminal");
+  });
+
+  it("leaves no way and no agent to choose on a harness that runs only in a terminal", () => {
+    harnesses.integrable = [];
+    line();
+    expect(row("change")).toBeUndefined();
+    expect(row("as")).toMatchObject({ off: true, end: "Claude Code runs only in a terminal" });
+    expect(pickable(row("as")!)).toBe(false);
+    expect(wayToStart(A, "claude-code")).toBe("terminal");
+  });
+
+  it("offers the command for the other way than the line's, for one session alone", () => {
+    activate(A);
+    pickWay(A, "claude-code", "integrated");
+    const command = commandItems("").find((item) => item.id === "command:newOther");
+    expect(command?.label).toBe("New session in a terminal in one");
   });
 });
 
@@ -2088,7 +2269,7 @@ describe("a harness the window knows by its description alone", () => {
     await readProfiles(A, null, profiled);
     const project = { kind: "project", path: A } as const;
     const personal = { kind: "account", account: null } as const;
-    expect(nextStep([project, personal, { kind: "agent", agent: plain }])).toBeNull();
-    expect(nextStep([project, personal, { kind: "agent", agent: profiled }])).toBe("profile");
+    expect(nextStep([project, personal, { kind: "agent", agent: plain, way: "terminal" }])).toBeNull();
+    expect(nextStep([project, personal, { kind: "agent", agent: profiled, way: "terminal" }])).toBe("profile");
   });
 });
