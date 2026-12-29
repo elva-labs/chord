@@ -92,7 +92,15 @@ leave() {
 }
 # A different PID means the app restarted instead of returning.
 return_to_app() {
-  test "$(simctl 60 launch "$device" "$bundle")" = "$launch"
+  local now
+  now=$(simctl 60 launch "$device" "$bundle")
+  if [ "$now" != "$launch" ]; then
+    echo "The app restarted instead of returning: it was \"$launch\" and is \"$now\". What the system said of its end:"
+    simctl 60 spawn "$device" log show --last 5m --style compact \
+      --predicate "process IN {\"runningboardd\", \"SpringBoard\", \"ReportCrash\", \"launchd_sim\"} AND eventMessage CONTAINS \"$bundle\"" |
+      grep -iE 'exit|terminat|kill|crash|watchdog|jetsam|0x8badf00d' | tail -n 40 || true
+    return 1
+  fi
 }
 
 # Waits for the prompt. iOS gives up on showing one that takes it more than
