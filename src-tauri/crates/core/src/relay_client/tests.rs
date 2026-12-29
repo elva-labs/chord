@@ -2380,10 +2380,13 @@ mod through_the_broker {
         assert_eq!(history["items"].as_array().unwrap().len(), 2975);
         assert!(history.to_string().len() > 4_000_000);
         assert!(pong.is_ok(), "a call queued behind history: {pong:?}");
+        // The probe is a ping of its own, and its reply can come after the call's.
+        until("the probe is answered", || {
+            std::fs::read_to_string(&journal).is_ok_and(|log| log.contains("probe-answered"))
+        });
         assert!(connection.is_alive());
         let log = std::fs::read_to_string(journal).unwrap();
         assert!(log.contains("check-queued") && log.contains("check-answered"));
-        assert!(log.contains("probe-answered"));
     }
 
     /// `bytes` that do not compress, the same for a seed.
