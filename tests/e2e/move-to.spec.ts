@@ -310,6 +310,25 @@ test("Undo on Juniper brings the live draft and the next send back here", async 
   })).toEqual([[ASKED, HARBOR, token], [draft, HARBOR, token]]);
 });
 
+test("a message refused as Juniper gives the session back returns ahead of the draft", async ({ page }) => {
+  await setup(page);
+  await moveToJuniper(page);
+  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Juniper");
+  await agent(page, fake => {
+    fake.send = () => { throw new Error("no such session"); };
+  }, null);
+  await composer(page).fill("Find the dock");
+  await composer(page).press("Enter");
+  await expect(page.getByTestId("put-back")).toBeVisible();
+  await composer(page).fill("And the berth");
+  await page.evaluate(() => {
+    const w = window as unknown as { __setAccountOverview(input: object): void };
+    w.__setAccountOverview({ signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, movedAway: [] });
+  });
+  await expect(page.getByTestId("elsewhere-machine")).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("Find the dock\n\nAnd the berth");
+});
+
 test("its first message there ends Undo, and it opens there again from its row", async ({ page }) => {
   await setup(page);
   await moveToJuniper(page);

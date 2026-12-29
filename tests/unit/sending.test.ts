@@ -16,6 +16,9 @@ import { followContinuing, nextMoveQuestion, dismissMove, answerMove, cancelMove
 import { elsewhere, closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
 import { bringUnsent, linkFor, resetIntegrated } from "$lib/integrated.svelte";
+import { outgoing } from "$lib/mention";
+import { mentionedIn } from "$lib/mentioned.svelte";
+import { sentBy, WORKBENCH } from "$lib/senders.svelte";
 import { relay } from "$lib/relay.svelte";
 import { reopen } from "$lib/reopen.svelte";
 import { askTargets, followSent, moveTo, opensThere, resetSending, sending, sendingAway, sentOf, targetsFor, undoSent, wentOnThere } from "$lib/sending.svelte";
@@ -655,6 +658,28 @@ describe("a session that went", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(resumed).not.toHaveBeenCalled();
       expect(linkFor(live.key).draft).toBe("still writing");
+    });
+
+    it.each(["here", "Juniper"])("recovers refused messages ahead of the draft on Undo from %s", async (from) => {
+      const { conversation } = linkFor(live.key);
+      const image = (data: string) => ({ mediaType: "image/png", data });
+      const first = outgoing("Check @a.ts", ["a.ts"], ["notes.md"]);
+      mentionedIn("first", first.mentions);
+      conversation.sending("first", first.text, [image("AAAA")]);
+      conversation.sending("other", "Not mine");
+      sentBy("other", WORKBENCH);
+      conversation.sending("second", "Then test", [image("BBBB")]);
+      for (const id of ["second", "other", "first"]) conversation.sendFailed(id, "no such session");
+      linkFor(live.key).images = [image("CCCC")];
+      if (from === "here") await undoSent(token);
+      else chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      const { draft, mentions, images } = linkFor(row.key);
+      expect({ draft, mentions, images }).toEqual({
+        draft: "Check @a.ts\n\n@notes.md\n\nThen test\n\nstill writing",
+        mentions: ["a.ts", "notes.md"],
+        images: [image("AAAA"), image("BBBB"), image("CCCC")],
+      });
     });
 
     it("resumes only once when this window starts Undo", async () => {

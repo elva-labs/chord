@@ -29,6 +29,7 @@ import {
   moving,
   nameOf,
   onScreen,
+  restoreFailed,
   resumeRow,
   rowHere,
   thereOf,
@@ -718,6 +719,7 @@ function comesBack(token: string) {
   const live = liveThere(token);
   const row = rowHere(token);
   if (live !== undefined && row !== undefined) {
+    restoreFailed(live.key);
     moveDrafts([live.key], row.key);
     forgetReturned(hostOf(live.project)!, token);
   }

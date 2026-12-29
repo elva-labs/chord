@@ -3954,7 +3954,9 @@ no answer to Undo comes back, Chord asks the account itself where the
 session is, not what this machine last read of it, and until the account
 answers the line goes on saying that it moves. When the session comes
 back, Undo on either computer returns the live view to the original row
-with its unsent draft. A different session on screen stays there.
+with its unsent draft. Messages refused during the return go back into the
+composer in the order sent, ahead of the draft, with their pictures and
+file mentions. A different session on screen stays there.
 When the session stays on the other computer, the line says so and the
 live view stays open there. Move here can bring it back once the other
 computer is reachable.

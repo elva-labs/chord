@@ -72,7 +72,7 @@ import { offeredModel, thoughtAnswers, waitLine } from "$lib/thread";
 import { heardLimits } from "$lib/limits.svelte";
 import { checkOutage, restoreOutage, reviewerOutages } from "./reviewers.svelte";
 import { hostOf, pathOn } from "$lib/remote.svelte";
-import { theOtherOn } from "$lib/computers.svelte";
+import { here, theOtherOn } from "$lib/computers.svelte";
 import {
   core,
   isUntrusted,
@@ -2667,7 +2667,18 @@ function putDraft(key: string, drafts: Unsent[]) {
   link.files = files.filter((file, at) => files.findIndex((other) => other.path === file.path) === at);
 }
 
-onDrafts({ take: takeDraft, put: putDraft });
+/** A refused send lives only in this window's thread. Restore prepends
+    each message, so start with the last one the user sent. */
+function restoreFailed(key: string) {
+  const conversation = links.get(key)?.conversation;
+  if (!conversation) return;
+  for (const id of [...conversation.order].reverse()) {
+    const said = conversation.messages[id];
+    if (said?.state === "failed" && senderOf(said) === null && here(said.by)) restore(key, said);
+  }
+}
+
+onDrafts({ take: takeDraft, put: putDraft, restoreFailed });
 
 /** The files a composer said stay here, by its row and their path. */
 const toldStays = new Set<string>();
