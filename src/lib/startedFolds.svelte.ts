@@ -7,6 +7,8 @@
  * `MOST_KEPT` folded most recently.
  */
 
+import { windowStorage } from "$lib/windowStorage";
+
 const KEY = "chord.foldedStarters";
 /** How many folded starters the storage keeps. */
 export const MOST_KEPT = 500;
@@ -22,7 +24,7 @@ export const startedFolds = $state({
 export function loadStartedFolds() {
   startedFolds.ids = [];
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (!Array.isArray(stored)) return;
@@ -36,7 +38,7 @@ export function loadStartedFolds() {
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(startedFolds.ids));
+    windowStorage.setItem(KEY, JSON.stringify(startedFolds.ids));
   } catch {
     // Non-fatal: the folds hold for this run and start open next.
   }

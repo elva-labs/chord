@@ -21,7 +21,7 @@ type Control = typeof controls[number];
 /** What each sheet and menu is when it is closed. */
 const closed = {
   menu: false, clone: undefined, steps: false, rowMenu: undefined, machines: false, rename: undefined,
-  confirming: false, choice: null, places: false, trusting: undefined, sheet: null,
+  confirming: false, choice: null, places: false, trusting: undefined, sheet: null, run: null,
 } as const;
 export type Sheet = keyof typeof closed;
 const sheets = Object.keys(closed) as Sheet[];
@@ -44,6 +44,9 @@ export class Place {
   /** The job or the folder New session asks trust for. */
   trusting = $state<string>();
   sheet = $state<Control | null>(null);
+  /** What the sheet of the team's run shows, from its first view to the
+      one on top: the run, the plan, an approval or waiving one, by its id. */
+  run = $state.raw<string[] | null>(null);
   pending = $state<string | null>(null);
   search = $state("");
   writing = $state(false);
@@ -189,7 +192,7 @@ function recordOf(device: string | null) {
   const p = placeOf(route);
   const { screen } = route;
   let destination;
-  if (screen === "session" && (p.viewer || p.picture || p.steps || p.media || p.menu || p.sheet || p.writing)) {
+  if (screen === "session" && (p.viewer || p.picture || p.steps || p.media || p.menu || p.sheet || p.run || p.writing)) {
     const { scale, x, y, inline, detail } = p.point;
     destination = {
       machine: route.machine, token: route.token, viewer: p.viewer, index: p.index,
@@ -199,6 +202,7 @@ function recordOf(device: string | null) {
       folded: p.folded, media: p.media, mediaTop: p.mediaTop, menu: p.menu,
       picture: p.picture?.message, attachment: p.picture?.index, steps: p.steps,
       sheet: p.sheet === "confirm" ? "mode" : p.sheet,
+      run: p.run,
       // The system ends hidden pages for its own reasons, not the file's.
       opening: (p.opening && !locked && !document.hidden) || undefined,
     };
@@ -237,6 +241,10 @@ function id(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 1024;
 }
 
+function runView(value: unknown) {
+  return typeof value === "string" && /^(run|plan|hand|(gate|waive):\d{1,15})$/.test(value);
+}
+
 function pixels(value: unknown) {
   return typeof value === "number" && Math.abs(value) <= 1e8 ? value : 0;
 }
@@ -264,6 +272,7 @@ function open(device: string | null) {
       p.mediaTop = pixels(saved.mediaTop);
       p.steps = saved.steps === true;
       p.sheet = controls.find(value => value !== "confirm" && value === saved.sheet) ?? null;
+      if (Array.isArray(saved.run) && saved.run.length > 0 && saved.run.length <= 3 && saved.run.every(runView)) p.run = saved.run;
       // A file that ended the page before it showed would end it again.
       if (saved.opening === true) return;
       if (id(saved.viewer) && Number.isSafeInteger(saved.index) && saved.index >= 0) {

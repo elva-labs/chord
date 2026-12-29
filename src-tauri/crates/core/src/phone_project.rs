@@ -4,7 +4,8 @@
 mod folders;
 use super::{device, Core, Receipts, Request, LIFETIME, LIMIT};
 use crate::{cloning, project, session_store, Sink};
-pub(super) use folders::{Listings, Private};
+pub(super) use folders::Listings;
+use folders::{Private, Probe, WAIT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -82,6 +83,15 @@ fn address(raw: &str, complete: bool) -> bool {
     })
 }
 
+fn repository(path: &Path) -> Option<Value> {
+    let id = project::identify(path).ok()?;
+    let remote = id.remote();
+    let a = cloning::address::known(remote).ok()?;
+    let url = if remote.contains('@') { a.ssh } else { a.https };
+    let name = path.file_name()?.to_str()?;
+    address(&url, true).then(|| json!({"name":name,"remote":remote,"address":url}))
+}
+
 fn child(path: &str, name: &str) -> Option<PathBuf> {
     project::folder_name(name).ok()?;
     #[cfg(windows)]
@@ -98,7 +108,7 @@ fn child(path: &str, name: &str) -> Option<PathBuf> {
     Some(Path::new(path).join(name))
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 struct Identity {
     created: Option<std::time::SystemTime>,
     file: (u64, u64),
@@ -252,6 +262,16 @@ impl Job {
             && identity(project).as_ref() == Some(saved)
     }
 
+    fn replay_start(&self, core: &Core, agent: &str, text: &str) -> Value {
+        if self.agent.as_deref() == Some(agent)
+            && (self.text.as_deref() == Some(text) || self.digest.as_ref() == Some(&digest(text)))
+        {
+            self.view(core)
+        } else {
+            error("conflict")
+        }
+    }
+
     fn unused(&self) -> bool {
         self.state == State::Ready && self.agent.is_none()
     }
@@ -290,19 +310,14 @@ impl Job {
         self.state = State::Failed;
         self.kind = Some(kind.into());
     }
-    fn installed(&mut self, core: &Core) {
-        let path = self.project();
-        if let Some(id) = identity(&path) {
-            let _ = core.record_open(&path, &id);
-            self.folder = Some(JobFolder::Installed(id));
-            self.state = State::Ready;
-        } else {
-            self.fail("invalidPlace");
-        }
+    fn installed(&mut self, core: &Core, id: Identity) {
+        let _ = core.save_open(&self.project(), &id);
+        self.folder = Some(JobFolder::Installed(id));
+        self.state = State::Ready;
     }
     fn recover(&mut self, home: &Path) -> Result<(), String> {
         match self.state {
-            State::Cloning | State::Starting
+            State::Making | State::Cloning | State::Starting
                 if self.lease.as_ref().is_some_and(|path| {
                     File::options()
                         .read(true)
@@ -474,6 +489,11 @@ impl Book {
     }
 }
 
+fn installed_folder(path: &Path) -> Option<Identity> {
+    let stamp = identity(path)?;
+    (identity(path).as_ref() == Some(&stamp)).then_some(stamp)
+}
+
 struct Progress {
     core: Arc<Core>,
     device: String,
@@ -487,6 +507,16 @@ impl Sink for Progress {
             self.core.jobs_changed();
             return;
         }
+        // Git has already installed the checkout. Its worker owns the
+        // lease and can wait for the disk without holding the job lock.
+        let installed = if update["state"] == "complete" {
+            update["path"]
+                .as_str()
+                .map(Path::new)
+                .and_then(|path| installed_folder(path).map(|id| (path, id)))
+        } else {
+            None
+        };
         if let Ok(mut book) = Book::open(&self.core) {
             if let Some(i) = book.find(&self.device, &self.id) {
                 let job = &mut book.jobs[i];
@@ -494,7 +524,10 @@ impl Sink for Progress {
                     return;
                 }
                 match update["state"].as_str() {
-                    Some("complete") => job.installed(&self.core),
+                    Some("complete") => match installed {
+                        Some((path, id)) if path == job.project() => job.installed(&self.core, id),
+                        _ => job.fail("invalidPlace"),
+                    },
                     Some("cancelled") if self.core.clones.stopping() => job.fail("interrupted"),
                     Some("cancelled") => job.state = State::Cancelled,
                     _ if update["message"].as_str().is_some_and(cloning::unreachable) => {
@@ -576,6 +609,7 @@ impl Core {
         }
         if changed {
             let _ = book.save();
+            drop(book);
             self.jobs_changed();
         }
     }
@@ -630,10 +664,25 @@ impl Core {
         }
     }
     pub fn phone_opened_projects(&self) -> Result<Vec<String>, String> {
-        Ok(self
+        let paths = self
             .opened(false)?
             .into_iter()
-            .filter_map(|(path, stamp)| (identity(Path::new(&path)) == Some(stamp)).then_some(path))
+            .map(|(p, id)| (PathBuf::from(p), Some(id)))
+            .collect();
+        Ok(self
+            .project_reads(paths, folders::ProjectQuery::List)?
+            .rows
+            .into_iter()
+            .map(|(p, _)| p.to_string_lossy().into_owned())
+            .collect())
+    }
+
+    pub(super) fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
+        Ok(self
+            .available_projects(None, false)?
+            .rows
+            .into_iter()
+            .map(|(p, _)| p)
             .collect())
     }
     pub(crate) fn phone_adopted(&self, paths: &[String]) {
@@ -656,15 +705,19 @@ impl Core {
         }
     }
     fn record_open(&self, path: &Path, id: &Identity) -> Result<(), String> {
-        let current = identity(path)
-            .filter(|current| current == id)
-            .ok_or("gone")?;
+        if identity(path).as_ref() != Some(id) {
+            return Err("gone".into());
+        }
+        self.save_open(path, id)
+    }
+
+    fn save_open(&self, path: &Path, id: &Identity) -> Result<(), String> {
         let file = self.opened_path()?;
         let _lock = session_store::lock_resolved(&file)?;
         let mut opened = self.opened(true)?;
         let key = path.to_string_lossy().into_owned();
         if opened.get(&key) != Some(id) {
-            opened.insert(key, current);
+            opened.insert(key, id.clone());
             session_store::write_atomic_resolved(&file, &json!(opened).to_string())?;
             drop(_lock);
             self.sink.emit("phone_project_opened", json!(path));
@@ -698,26 +751,38 @@ impl Core {
         ))
     }
 
-    fn places(&self) -> Result<(Vec<PathBuf>, Vec<Value>), String> {
+    fn choices(&self, owner: &str) -> Result<Value, String> {
         let home =
             dunce::canonicalize(self.home().ok_or("Missing home")?).map_err(|e| e.to_string())?;
         let private = Private::new(&home);
-        let mut folders = self.phone_folders()?;
+        let folders::Projects {
+            rows: mut folders,
+            cut,
+        } = self.available_projects(None, true)?;
+        if !self.phone_allowed(owner) {
+            return Ok(error("refused"));
+        }
         let mut recent = std::collections::HashMap::new();
-        for row in self.sessions_held() {
-            let time = row.last_turn.or(row.started).unwrap_or_default();
-            let latest = recent.entry(PathBuf::from(row.project)).or_insert(0);
+        for (project, time) in self.sessions_held.recent_projects() {
+            let latest = recent.entry(PathBuf::from(project)).or_insert(0);
             *latest = time.max(*latest);
         }
-        folders.sort_by_key(|p| std::cmp::Reverse(recent.get(p).copied().unwrap_or_default()));
+        for run in self.runs_here() {
+            if let (Some(project), Some(time)) = (run.project, run.started) {
+                let latest = recent.entry(PathBuf::from(project)).or_insert(0);
+                *latest = time.max(*latest);
+            }
+        }
+        folders.sort_by_key(|(p, _)| std::cmp::Reverse(recent.get(p).copied().unwrap_or_default()));
         let mut places: Vec<Value> = Vec::new();
-        for folder in &folders {
-            let Some(parent) = folder.parent() else {
+        let mut repositories = vec![];
+        for (folder, details) in folders {
+            if !details["repository"].is_null() {
+                repositories.push(details["repository"].clone());
+            }
+            let Some(parent) = folder.parent().filter(|_| details["place"] == true) else {
                 continue;
             };
-            if !private.place(parent, &home) || identity(folder).is_none() {
-                continue;
-            }
             if let Some(place) = places
                 .iter_mut()
                 .find(|p| p["path"].as_str() == parent.to_str())
@@ -735,28 +800,12 @@ impl Core {
         if !places.iter().any(|p| p["home"] == true) && private.place(&home, &home) {
             places.push(json!({"path":home,"label":"~","count":0,"home":true}));
         }
-        Ok((folders, places))
-    }
-
-    fn target(&self, path: &str, name: &str) -> Result<Value, String> {
-        let Some(dest) = child(path, name) else {
-            return Ok(error("invalidName"));
-        };
-        let (folders, places) = self.places()?;
-        if !places.iter().any(|p| p["path"] == path) {
-            return Ok(error("invalidPlace"));
+        let mut answer =
+            json!({"places":places,"repositories":repositories,"jobs":self.phone_jobs()?});
+        if cut {
+            answer["cut"] = json!(true);
         }
-        Ok(match dest.symlink_metadata() {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"state":"free"}),
-            Ok(m)
-                if m.is_dir()
-                    && folders.iter().any(|p| p.as_os_str() == dest.as_os_str())
-                    && identity(&dest).is_some() =>
-            {
-                json!({"state":"project","project":dest})
-            }
-            _ => error("taken"),
-        })
+        Ok(answer)
     }
 
     pub(crate) fn phone_project(&self, params: Value) -> Result<Value, String> {
@@ -779,29 +828,23 @@ impl Core {
                 .map(|(answer, _)| answer)
                 .unwrap_or_else(|e| e)),
             Call::Open(open) => self.open_folder(owner, open),
-            Call::Choices => {
-                let (folders, places) = self.places()?;
-                let repositories: Vec<_> = folders
-                    .iter()
-                    .filter_map(|path| {
-                        let id = project::identify(path).ok()?;
-                        let remote = id.remote();
-                        let a = cloning::address::known(remote).ok()?;
-                        let url = if remote.contains('@') { a.ssh } else { a.https };
-                        let name = path.file_name()?.to_str()?;
-                        address(&url, true)
-                            .then(|| json!({"name":name,"remote":remote,"address":url}))
-                    })
-                    .collect();
-                Ok(json!({"places":places,"repositories":repositories,"jobs":self.phone_jobs()?}))
+            Call::Choices => self.choices(&owner),
+            Call::Target { path, name } => {
+                let target = self.target(&path, Some(&name), false);
+                if !self.phone_allowed(&owner) {
+                    return Ok(error("refused"));
+                }
+                Ok(target.map(|(answer, _)| answer).unwrap_or_else(|e| e))
             }
-            Call::Target { path, name } => self.target(&path, &name),
             Call::Check { path, address: raw } => {
                 if !address(&raw, false) {
                     return Ok(error("invalidAddress"));
                 }
-                if !self.places()?.1.iter().any(|p| p["path"] == path) {
-                    return Ok(error("invalidPlace"));
+                if let Err(why) = self.target(&path, None, false) {
+                    return Ok(why);
+                }
+                if !self.phone_allowed(&owner) {
+                    return Ok(error("refused"));
                 }
                 let mut answer = cloning::with_sink(
                     self,
@@ -834,8 +877,11 @@ impl Core {
                 if !address(&url, true) {
                     return Ok(error("invalidAddress"));
                 }
-                if !self.places()?.1.iter().any(|p| p["path"] == path) {
-                    return Ok(error("invalidPlace"));
+                if let Err(why) = self.target(&path, None, false) {
+                    return Ok(why);
+                }
+                if !self.phone_allowed(&owner) {
+                    return Ok(error("refused"));
                 }
                 if cloning::ssh::published(
                     host.trim_end_matches('.').to_ascii_lowercase().as_str(),
@@ -848,13 +894,14 @@ impl Core {
                 let receipt = digest(&json!([owner, input]).to_string());
                 let accepted = session_store::store_path(self.home().ok_or("Missing home")?)
                     .with_file_name("phone-host-keys.json");
-                let _lock = session_store::lock_resolved(&accepted)?;
-                let mut keys: Vec<String> = match fs::read(&accepted) {
-                    Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string())?,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-                    Err(e) => return Err(e.to_string()),
+                let keys = || -> Result<Vec<String>, String> {
+                    match fs::read(&accepted) {
+                        Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string()),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+                        Err(e) => Err(e.to_string()),
+                    }
                 };
-                if !keys.contains(&receipt) {
+                if !keys()?.contains(&receipt) {
                     if let Err(why) =
                         cloning::with_sink(self, input, self.sink.clone(), Some(&owner))
                     {
@@ -866,7 +913,11 @@ impl Core {
                             _ => "refused",
                         }));
                     }
-                    keys.push(receipt);
+                    let _lock = session_store::lock_resolved(&accepted)?;
+                    let mut keys = keys()?;
+                    if !keys.contains(&receipt) {
+                        keys.push(receipt);
+                    }
                     session_store::write_atomic_resolved(&accepted, &json!(keys).to_string())?;
                 }
                 Ok(json!({"state":"trusted"}))
@@ -883,10 +934,10 @@ impl Core {
                 if !self.phone_allowed(&owner) {
                     return Ok(error("refused"));
                 }
-                let Some(i) = book.find(&owner, id) else {
+                let Some(mut i) = book.find(&owner, id) else {
                     return Ok(error("unknownJob"));
                 };
-                let job = &mut book.jobs[i];
+                let mut job = &mut book.jobs[i];
                 match call {
                     Call::Start {
                         agent, text, trust, ..
@@ -897,27 +948,50 @@ impl Core {
                         if job.url.is_some() && !trust {
                             return Ok(error("trustRequired"));
                         }
-                        if job.state == State::Failed
+                        let retry = job.state == State::Failed
                             && job.folder.is_some()
-                            && job.matches_folder(&job.project())
-                            && matches!(job.kind.as_deref(), Some("interrupted" | "startFailed"))
-                        {
+                            && matches!(job.kind.as_deref(), Some("interrupted" | "startFailed"));
+                        if retry || (!trust && job.state == State::Ready && job.agent.is_none()) {
+                            let start = job.start.clone();
+                            let state = job.state;
+                            let snapshot = book.jobs.swap_remove(i);
+                            drop(book);
+                            let path = snapshot.path.clone();
+                            let check =
+                                self.probe(&path, Probe::Start(start.clone()), WAIT, move |core| {
+                                    if !snapshot.matches_folder(&snapshot.project()) {
+                                        return Err(error("invalidPlace"));
+                                    }
+                                    Ok((json!(snapshot.made_with_settings(core)), None))
+                                });
+                            book = Book::open(self)?;
+                            if !self.phone_allowed(&owner) {
+                                return Ok(error("refused"));
+                            }
+                            let Some(row) = book.find(&owner, id) else {
+                                return Ok(error("unknownJob"));
+                            };
+                            i = row;
+                            job = &mut book.jobs[i];
+                            if job.start != start || job.state != state {
+                                return Ok(job.replay_start(self, &agent, &text));
+                            }
+                            match check {
+                                Err(e) => return Ok(e),
+                                Ok((foreign, _)) if !trust && foreign == true => {
+                                    return Ok(error("trustRequired"))
+                                }
+                                _ => (),
+                            }
+                        }
+                        if retry {
                             job.start = uuid::Uuid::new_v4().to_string();
                             job.state = State::Ready;
                             job.agent = None;
                             job.kind = None;
                         }
                         if job.agent.is_some() {
-                            return Ok(
-                                if job.agent.as_ref() == Some(&agent)
-                                    && (job.text.as_ref() == Some(&text)
-                                        || job.digest.as_ref() == Some(&digest(&text)))
-                                {
-                                    job.view(self)
-                                } else {
-                                    error("conflict")
-                                },
-                            );
+                            return Ok(job.replay_start(self, &agent, &text));
                         }
                         if !matches!(job.state, State::Cloning | State::Ready)
                             || text.trim().is_empty()
@@ -931,12 +1005,6 @@ impl Core {
                             .is_some_and(|agents| agents.iter().any(|a| a["value"] == agent))
                         {
                             return Ok(error("agentUnavailable"));
-                        }
-                        if !trust
-                            && job.matches_folder(&job.project())
-                            && job.made_with_settings(self)
-                        {
-                            return Ok(error("trustRequired"));
                         }
                         job.confirmed = trust;
                         job.agent = Some(agent);
@@ -963,6 +1031,7 @@ impl Core {
                         job.state = State::Removed;
                         job.text = None;
                         book.save()?;
+                        drop(book);
                         self.jobs_changed();
                         return Ok(json!({"state":"removed"}));
                     }
@@ -984,52 +1053,64 @@ impl Core {
         if uuid::Uuid::parse_str(&id).is_err() {
             return Ok(error("conflict"));
         }
-        let mut book = Book::open(self)?;
-        if !self.phone_allowed(&owner) {
-            return Ok(error("refused"));
-        }
-        if let Some(j) = book.jobs.iter().find(|j| j.id == id) {
-            if j.device != owner {
-                return Ok(error("unknownJob"));
+        let prior = |book: &Book| {
+            if !self.phone_allowed(&owner) {
+                return Some(error("refused"));
             }
-            return Ok(
-                if !j.existing()
-                    && j.path == path
-                    && j.name == name
-                    && j.url == url
-                    && j.state != State::Removed
+            if let Some(j) = book.jobs.iter().find(|j| j.id == id) {
+                return Some(if j.device != owner {
+                    error("unknownJob")
+                } else if j.existing()
+                    || j.path != path
+                    || j.name != name
+                    || j.url != url
+                    || j.state == State::Removed
                 {
-                    j.view(self)
-                } else {
                     error("conflict")
-                },
-            );
-        }
-        let own = book
-            .jobs
-            .iter()
-            .filter(|j| j.device == owner && j.state != State::Removed);
-        if own.clone().count() >= LIMIT
-            || (url.is_some() && own.filter(|j| j.state == State::Cloning).count() >= 3)
-        {
-            return Ok(error("tooMany"));
+                } else if j.state == State::Making {
+                    error("noAnswer")
+                } else {
+                    j.view(self)
+                });
+            }
+            let own = book
+                .jobs
+                .iter()
+                .filter(|j| j.device == owner && j.state != State::Removed);
+            if own.clone().count() >= LIMIT
+                || (url.is_some()
+                    && own
+                        .filter(|j| {
+                            j.state == State::Cloning
+                                || (j.state == State::Making && j.url.is_some())
+                        })
+                        .count()
+                        >= 3)
+            {
+                return Some(error("tooMany"));
+            }
+            None
+        };
+        if let Some(reply) = prior(&Book::open(self)?) {
+            return Ok(reply);
         }
         if url.as_ref().is_some_and(|s| !address(s, true)) {
             return Ok(error("invalidAddress"));
         }
-        let target = self.target(&path, &name)?;
-        if target["state"] != "free" {
-            return Ok(if target["state"] == "project" {
-                error("taken")
-            } else {
-                target
-            });
+        let deadline = std::time::Instant::now() + WAIT;
+        let target = self.target(&path, Some(&name), true);
+        let mut book = Book::open(self)?;
+        if let Some(reply) = prior(&book) {
+            return Ok(reply);
         }
-        let parent = identity(Path::new(&path)).ok_or("Missing parent")?;
-        let offered = self
-            .project_choices(vec![Path::new(&path).join(&name)])?
-            .remove(0);
-        let i = book.jobs.len();
+        let (offered, parent) = match target {
+            Ok((offered, Some(parent))) => (offered, parent),
+            Ok(_) => return Ok(error("invalidPlace")),
+            Err(e) => return Ok(e),
+        };
+        let lease = tempfile::NamedTempFile::new_in(book.path.parent().unwrap())
+            .map_err(|e| e.to_string())?;
+        lease.as_file().try_lock().map_err(|e| e.to_string())?;
         let mut job = Job::new(
             owner.clone(),
             id.clone(),
@@ -1038,11 +1119,26 @@ impl Core {
             &offered,
         );
         job.url = url.clone();
+        job.lease = Some(lease.path().to_owned());
+        let start = job.start.clone();
         book.jobs.push(job);
         book.save()?;
+        let job = book.jobs.pop().unwrap();
+        drop(book);
+
+        let result = self.install(&job, parent, deadline);
+        let mut book = Book::open(self)?;
+        let i = book.find(&owner, &id).ok_or("Missing job")?;
         let job = &mut book.jobs[i];
-        if identity(Path::new(&path)) != Some(parent) {
-            job.fail("invalidPlace");
+        if job.state != State::Making || job.start != start {
+            return Ok(job.view(self));
+        }
+        if !self.phone_allowed(&owner) {
+            job.fail("refused");
+        } else if let Err(why) = result {
+            job.fail(why["kind"].as_str().unwrap_or("failed"));
+        } else if url.is_some() && std::time::Instant::now() >= deadline {
+            job.fail("noAnswer");
         } else if let Some(url) = url {
             let core = self
                 .phone_starts
@@ -1050,10 +1146,6 @@ impl Core {
                 .get()
                 .and_then(|w| w.upgrade())
                 .ok_or("Missing host")?;
-            let lease = tempfile::NamedTempFile::new_in(book.path.parent().unwrap())
-                .map_err(|e| e.to_string())?;
-            lease.as_file().try_lock().map_err(|e| e.to_string())?;
-            job.lease = Some(lease.path().to_owned());
             let sink = Arc::new(Progress {
                 core,
                 device: owner.clone(),
@@ -1072,12 +1164,10 @@ impl Core {
                 }
                 Err(_) => job.fail("cloneFailed"),
             }
+        } else if let Ok((_, Some(stamp))) = result {
+            job.installed(self, stamp);
         } else {
-            match self.create_project(&path, &name) {
-                Ok(result) if !result.taken => job.installed(self),
-                Ok(_) => job.fail("taken"),
-                Err(_) => job.fail("failed"),
-            }
+            job.fail("invalidPlace");
         }
         book.finish(self, i)
     }
@@ -1553,6 +1643,7 @@ mod job_tests {
             crate::api::tests::phone_test_registry(),
             true,
         ));
+        core.serve_phone_projects();
         let job = call(
             &core,
             1,

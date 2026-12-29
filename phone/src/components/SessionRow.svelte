@@ -12,7 +12,7 @@
   import SessionMenu from "./SessionMenu.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import type { ListedSession } from "../phone";
-  import { dotOf, needsWords, timeWords } from "../sessions.svelte";
+  import { dotOf, needsWords, timeWords, waitsOn } from "../sessions.svelte";
 
   interface Props {
     session: ListedSession;
@@ -46,7 +46,7 @@
   const dot = $derived(dotOf(session, now));
   const asks = $derived(needsWords(session));
   const name = $derived(session.title ?? session.harness ?? "Untitled session");
-  const strong = $derived(session.unread || session.waits !== null);
+  const strong = $derived(session.unread || waitsOn(session) !== null);
 </script>
 
 <div class="session-item">
@@ -77,12 +77,12 @@
       <span class="second">
         <MachineTag name={session.projectName} />
         {#if machine}<MachineTag name={machine} />{/if}
-        {#if asks}<em class={{ asks: session.waits !== null }}>{asks}</em>{/if}
+        {#if asks}<em class={{ asks: waitsOn(session) !== null }}>{asks}</em>{/if}
       </span>
     {:else if session.terminal}
       <span class="second"><MachineTag name="Terminal" /><em>Read on the desktop</em></span>
     {:else if asks}
-      <span class="second"><em class={{ asks: session.waits !== null }}>{asks}</em></span>
+      <span class="second"><em class={{ asks: waitsOn(session) !== null }}>{asks}</em></span>
     {/if}
   </span>
 </button>

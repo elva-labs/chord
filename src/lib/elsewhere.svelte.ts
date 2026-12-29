@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { apart } from "$lib/relay.svelte";
 import {
   chordAccount,
@@ -40,7 +41,7 @@ const HOSTED_KEY = "chord.openedForSession";
 
 function readHosted(): string[] {
   try {
-    const kept: unknown = JSON.parse(localStorage.getItem(HOSTED_KEY) ?? "[]");
+    const kept: unknown = JSON.parse(windowStorage.getItem(HOSTED_KEY) ?? "[]");
     return Array.isArray(kept) ? kept.filter((path) => typeof path === "string") : [];
   } catch {
     return [];
@@ -50,7 +51,7 @@ function readHosted(): string[] {
 function setHosted(paths: string[]) {
   elsewhere.hosted = paths;
   try {
-    localStorage.setItem(HOSTED_KEY, JSON.stringify(paths));
+    windowStorage.setItem(HOSTED_KEY, JSON.stringify(paths));
   } catch {
     // Non-fatal: the project is listed again after a restart.
   }

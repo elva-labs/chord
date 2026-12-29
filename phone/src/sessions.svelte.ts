@@ -28,6 +28,7 @@ import { projectSummary, type ProjectActivity } from "$lib/projectSummary";
 import { sessionForest, type SessionTree as Tree } from "$lib/sessionForest";
 import { splitEarlier } from "$lib/sessionFold";
 import { Display } from "./recovery.svelte";
+import { waitWords } from "./teamRun";
 import type { Tracked } from "./projects.svelte";
 import type { FollowedMachine, ListedSession, Phone, SessionsList } from "./phone";
 
@@ -209,9 +210,19 @@ export function activeAt(session: ListedSession, now: number): number {
   return session.lastTurn ?? session.started ?? 0;
 }
 
+/** What a session waits on. A computer that is away keeps no questions in
+    the list, but an approval that waited for the user still does. */
+export function waitsOn(session: ListedSession): ListedSession["waits"] {
+  return session.waits ?? (savedWait(session) ? "permission" : null);
+}
+
+function savedWait({ held, teamRun }: ListedSession) {
+  return held || teamRun?.agent !== null ? null : waitWords(teamRun.waiting);
+}
+
 /** Whether a session needs the person: it asks, or it finished unread. */
 export function needsYou(session: ListedSession): boolean {
-  return session.waits !== null || session.unread;
+  return waitsOn(session) !== null || session.unread;
 }
 
 /** The dot's classes, as the desktop's: a ring while it asks, the accent
@@ -220,7 +231,7 @@ export function needsYou(session: ListedSession): boolean {
     session of a machine away, which only its records tell, is an open
     circle. */
 export function dotOf(session: ListedSession, now: number): string {
-  if (session.waits !== null) return "permission";
+  if (waitsOn(session) !== null) return "permission";
   if (session.unread) return "unread";
   if (!session.held) return session.running ? "away working" : "away";
   if (session.running) return "live working";
@@ -250,6 +261,8 @@ export function needsWords(session: ListedSession): string | null {
   if (session.waits !== null && session.waitsFor) return session.waitsFor;
   if (session.waits === "permission") return "Wants your permission";
   if (session.waits === "question") return "Has a question";
+  const saved = savedWait(session);
+  if (saved) return saved.who + saved.rest;
   if (session.unread) return "Finished";
   return null;
 }
@@ -615,7 +628,7 @@ export function summaryOf(group: ProjectGroup, now: number) {
   function* activities(nodes: SessionTree[], earlier: boolean): Generator<ProjectActivity> {
     for (const { session, children } of nodes) {
       yield {
-        asking: session.waits !== null,
+        asking: waitsOn(session) !== null,
         unread: session.unread,
         working: session.running === true,
         recent: now - activeAt(session, now) <= GREEN_FOR,
