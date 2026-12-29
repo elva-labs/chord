@@ -153,20 +153,6 @@ export function isDone(session: Session): boolean {
   );
 }
 
-/** Whether a started session was put away under its starter's Done: it is
-    moved away, has nothing to do, and neither it nor a session it started
-    asks or is unread. */
-export function isPutAway(session: Session): boolean {
-  const asks = (row: Session) => row.unread || row.needs !== null || isAsking(row);
-  return (
-    inEarlier(session, knownActive(session) ?? 0) &&
-    parentOf(session) !== null &&
-    isDone(session) &&
-    !asks(session) &&
-    !childrenOf(session).some(asks)
-  );
-}
-
 /** What a session is doing, in the words every place that says it uses:
     the status bar, a row's words and its dot's hover, a started session's
     line. It decides as the dot does, so a session at rest while
@@ -269,6 +255,20 @@ const finished = $derived.by(() => {
 export function finishedBy(starter: Session | HistoryEntry): FinishedChild[] {
   const token = "key" in starter ? starter.token : sessions.tokens[starter.id]?.token;
   return token ? finished.get(token) ?? [] : [];
+}
+
+/** Whether a started session was put away under its starter's Done: it is
+    moved away, has nothing to do, and neither it nor a session it started
+    asks or is unread. */
+export function isPutAway(session: Session): boolean {
+  const asks = (row: Session) => row.unread || row.needs !== null || isAsking(row);
+  return (
+    inEarlier(session, knownActive(session) ?? 0) &&
+    parentOf(session) !== null &&
+    isDone(session) &&
+    !asks(session) &&
+    !childrenOf(session).some(asks)
+  );
 }
 
 /** The chat that started a session drawn in its own project, while the
