@@ -214,17 +214,32 @@ export function startsSession(call: ToolCall): boolean {
 
 /** A time the agent waited on the user: from when it asked, null where that
     was not heard, to when it had its answer, while one is still due without
-    an end. */
+    an end. `joined` is when the window first heard of one it did not hear
+    asked. */
 export interface Wait {
   at: number | null;
+  joined?: number;
   until?: number;
 }
 
-/** How much of a stretch of time the waits cover, each moment counted once. */
-function waited(waits: Wait[], from: number, to: number, unheard: number): number {
+/** When a wait the window did not hear begin is taken to have begun, for a
+    stretch of work: at the last the window knows of the work before it
+    joined, where the stretch still ran then. Any other stretch waited only
+    from when the window joined, if at all. */
+function unheard({ joined = Infinity }: Wait, parts: (ToolCall | TextPart)[], to: number): number {
+  if (to <= joined) return joined;
+  const known = parts.filter((part) => part.at <= joined);
+  if (known.length === 0) return joined;
+  return Math.max(...known.map((part) => (part.done && part.until <= joined ? part.until : part.at)));
+}
+
+/** How much of a stretch of work the waits cover, each moment counted once. */
+function waited(waits: Wait[], parts: (ToolCall | TextPart)[], from: number, to: number): number {
   let covered = 0;
   let reached = from;
-  const spans = waits.map(({ at, until }) => ({ at: at ?? unheard, until: until ?? to })).sort((a, b) => a.at - b.at);
+  const spans = waits
+    .map((wait) => ({ at: wait.at ?? unheard(wait, parts, to), until: wait.until ?? to }))
+    .sort((a, b) => a.at - b.at);
   for (const { at, until } of spans) {
     const start = Math.max(at, reached);
     const end = Math.min(until, to);
@@ -249,7 +264,7 @@ export function workSummary(
   const from = Math.min(...parts.map((part) => part.at));
   const to = running ? now : Math.max(...parts.map((part) => part.until));
   const waiting = running && waits.some((wait) => wait.until === undefined);
-  const worked = to - from - waited(waits, from, to, Math.max(...parts.map((part) => part.at)));
+  const worked = to - from - waited(waits, parts, from, to);
   const files = new Set<string>();
   let commands = 0;
   let reads = 0;

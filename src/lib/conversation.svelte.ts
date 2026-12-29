@@ -421,6 +421,8 @@ export interface Request {
   /** Why the core refused this window's answer. */
   error: string | null;
   at: number | null;
+  /** When this window heard of it, where it was asked before that. */
+  joined?: number;
   /** When it was answered or withdrawn, once it was. */
   until?: number;
 }
@@ -2299,6 +2301,7 @@ export class Conversation {
       answering: false,
       error: null,
       at: now,
+      ...(now === null ? { joined: this.#clock() } : {}),
     });
     if (asked.type === "questionAsked") {
       const at = now ?? this.#clock();

@@ -175,6 +175,25 @@ describe("the line a stretch of work folds into", () => {
     expect(workSummary(parts, 300_000, false, waits).head).toBe("Working for 2m");
   });
 
+  it("takes a wait it did not hear begin only from the stretch that ran when the window joined", () => {
+    const MIN = 60_000;
+    const over = [call({ at: 0, until: MIN }), call({ at: MIN, until: 11 * MIN })];
+    const running = [call({ at: 12 * MIN, until: 13 * MIN }), call({ at: 13 * MIN, done: false })];
+    const open = [{ at: null, joined: 20 * MIN }];
+    const answered = [{ at: null, joined: 20 * MIN, until: 25 * MIN }];
+    for (const waits of [open, answered]) {
+      expect(workSummary(over, 30 * MIN, false, waits).head).toBe("Worked for 11m");
+      expect(workSummary([over[1]], 30 * MIN, false, waits).head).toBe("Worked for 10m");
+    }
+    expect(workSummary(running, 24 * MIN, false, open)).toMatchObject({ waiting: true, head: "Working for 1m" });
+    expect(workSummary(running, 26 * MIN, false, answered).head).toBe("Working for 2m");
+    // Steps after the answer, and the end of the stretch, leave the wait out still.
+    const went = [running[0], call({ at: 13 * MIN, until: 27 * MIN }), call({ at: 27 * MIN, until: 28 * MIN })];
+    expect(workSummary(went, 40 * MIN, false, answered).head).toBe("Worked for 4m");
+    // Work begun after the answer has no part in it.
+    expect(workSummary([call({ at: 26 * MIN, until: 29 * MIN })], 40 * MIN, false, answered).head).toBe("Worked for 3m");
+  });
+
   it("says a stretch of thinking alone is thought", () => {
     expect(workSummary([text({ kind: "thinking", at: 0, until: 5000 })], 0).head).toBe("Thought for 5s");
     expect(workSummary([text({ kind: "thinking", done: false })], 0).head).toBe("Thinking");

@@ -1289,7 +1289,8 @@ that started it. The changes pane stays the place to review changes. While a
 turn runs, a line at its foot says what the agent is doing now: running a
 command, reading a file, thinking, waiting for an answer. The time a stretch
 of work counts stands still while the agent waits for your answer, and leaves
-the wait out afterwards. Chord's own
+the wait out afterwards. A window that opens or reloads after the answer does
+not know of the wait and counts it. Chord's own
 tools are worded for a person, by the session's name in the sessions list
 where a call names one, between quotes: starting a session, writing to it,
 reading what it did, and the same in the past tense once the call is done,
