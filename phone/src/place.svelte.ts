@@ -45,6 +45,20 @@ export class Place {
   row = $state.raw<Presentation>();
   index = $state(0);
   point = $state(new Position());
+  /** The file is being opened again and nothing of it shows yet. */
+  opening = $state(false);
+  /** The file came from storage and has not shown since. */
+  restored = false;
+
+  /** How far a file from storage has come. The mark is on disk before the
+      file is read, and is taken away once the file or words in its place
+      show. */
+  reached(state: "opening" | "waiting" | "shown") {
+    if (!this.restored) return;
+    if (state === "shown") this.restored = false;
+    this.opening = state === "opening";
+    savePlace(device);
+  }
 
   select(row?: Presentation) {
     this.viewer = row?.id;
@@ -57,20 +71,29 @@ export class Place {
   choose(index: number) {
     this.index = index;
     this.point = new Position();
+    this.opening = this.restored = false;
   }
 }
 
 // Only App still runs its effects when the lock replaces the page.
 // Read positions while the outgoing elements are still laid out.
-const readers = new Set<() => void>();
+type Reader = (locking: boolean) => void;
+const readers = new Set<Reader>();
 
-export function beforeLock(read: () => void) {
+export function beforeLock(read: Reader) {
   readers.add(read);
   return () => { readers.delete(read); };
 }
 
-export function capturePlace() {
-  for (const read of readers) read();
+/** Reads every position, as the app is locked or only hidden. */
+export function capturePlace(locking: boolean) {
+  for (const read of readers) read(locking);
+}
+
+let locked = false;
+
+export function lockPlace(now: boolean) {
+  locked = now;
 }
 
 let places = new WeakMap<Route, Place>();
@@ -85,6 +108,8 @@ export function placeOf(route = current()) {
 }
 
 const key = "chord-phone-place-v1";
+/** The device the stored place belongs to. */
+let device: string | null = null;
 
 export function forgetPlace() {
   places = new WeakMap();
@@ -93,7 +118,7 @@ export function forgetPlace() {
 
 /** Only destinations, identifiers and positions belong here. Rows, notice
     payloads and editable text can all contain private words. */
-export function savePlace(device: string | null) {
+export function placeRecord(device: string | null) {
   const route = current();
   const p = placeOf(route);
   const { screen } = route;
@@ -108,6 +133,8 @@ export function savePlace(device: string | null) {
       folded: p.folded, media: p.media, mediaTop: p.mediaTop, menu: p.menu,
       picture: p.picture?.message, attachment: p.picture?.index, steps: p.steps,
       sheet: p.sheet === "confirm" ? "mode" : p.sheet,
+      // The system ends hidden pages for its own reasons, not the file's.
+      opening: (p.opening && !locked && !document.hidden) || undefined,
     };
   } else if (screen === "settings" || screen === "notifications") {
     destination = { machines: p.machines, top: p.top };
@@ -116,8 +143,14 @@ export function savePlace(device: string | null) {
   } else if (screen === "sessions" && (p.menu || p.rowMenu || p.clone)) {
     destination = { menu: p.menu, rowMenu: p.rowMenu, clone: p.clone, top: p.top };
   }
+  return destination ? JSON.stringify({ device, screen, ...destination }) : null;
+}
+
+export function savePlace(of: string | null) {
+  device = of;
+  const record = placeRecord(of);
   try {
-    if (destination) localStorage.setItem(key, JSON.stringify({ device, screen, ...destination }));
+    if (record) localStorage.setItem(key, record);
     else localStorage.removeItem(key);
   } catch { /* The in-memory route still survives a lock. */ }
 }
@@ -133,6 +166,12 @@ function pixels(value: unknown) {
 /** Rebuild the parent screens first. Each mounted sheet adds its own Back
     step, just as on a tap. A fresh web view may have no browser history. */
 export function restorePlace(device: string | null) {
+  open(device);
+  // On disk before anything of the file is read.
+  if (placeOf().restored) savePlace(device);
+}
+
+function open(device: string | null) {
   if (current().screen !== "sessions") return;
   let saved;
   try { saved = JSON.parse(localStorage.getItem(key) ?? "null"); } catch { return; }
@@ -147,6 +186,8 @@ export function restorePlace(device: string | null) {
       p.mediaTop = pixels(saved.mediaTop);
       p.steps = saved.steps === true;
       p.sheet = controls.find(value => value !== "confirm" && value === saved.sheet) ?? null;
+      // A file that ended the page before it showed would end it again.
+      if (saved.opening === true) return;
       if (id(saved.viewer) && Number.isSafeInteger(saved.index) && saved.index >= 0) {
         p.viewer = saved.viewer;
         p.index = saved.index;
@@ -165,6 +206,7 @@ export function restorePlace(device: string | null) {
         p.picture = { message: saved.picture, index: saved.attachment };
       }
       if (p.picture || p.viewer) {
+        p.restored = p.opening = true;
         const scale = pixels(saved.scale);
         p.point.scale = scale >= 1 && scale <= 8 ? scale : 1;
         p.point.x = pixels(saved.x);
@@ -198,16 +240,20 @@ export function rememberScroll(node: HTMLElement) {
   const top = untrack(() => page.top);
   const scroll = () => { page.top = window.scrollY; };
   let observer: ResizeObserver | undefined;
+  let there = !top;
+  const arrived = () => { there = true; observer?.disconnect(); };
   if (top) {
     observer = new ResizeObserver(() => {
-      if (window.scrollY > 0) { observer?.disconnect(); return; }
+      if (window.scrollY > 0) return arrived();
       window.scrollTo(0, top);
-      if (window.scrollY >= top) observer?.disconnect();
+      if (window.scrollY >= top) arrived();
     });
     observer.observe(node);
   }
   window.addEventListener("scroll", scroll);
+  const stop = beforeLock(() => { if (there) scroll(); });
   return () => {
+    stop();
     observer?.disconnect();
     window.removeEventListener("scroll", scroll);
   };

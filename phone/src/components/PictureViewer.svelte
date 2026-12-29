@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import ZoomImage from "./ZoomImage.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import { demo, strip } from "../demo/demo.svelte";
@@ -13,14 +13,15 @@
   import type { IntegratedImage } from "../core";
   import type { Position } from "../place.svelte";
 
-  let { image, thumbnail, point, online, close }: {
-    image?: IntegratedImage; thumbnail?: string; point: Position; online: boolean; close: () => void;
+  let { reached, image, thumbnail, point, online, close }: {
+    image?: IntegratedImage; thumbnail?: string; /** How far the picture has come. */ reached: (state: "opening" | "waiting" | "shown") => void; point: Position; online: boolean; close: () => void;
   } = $props();
   let full = $state<string>();
   let status = $state<string>();
   $effect(() => {
     if (full) return;
     const source = image;
+    untrack(() => reached(source ? "opening" : "waiting"));
     if (!source) { status = "Image unavailable."; return; }
     const scope = accountPhone(phone());
     const connected = online;
@@ -35,9 +36,11 @@
           : thumbnail || (!connected && !image.data) ? null : await whole(image);
         if (signal.aborted) return;
         if (part) full = `data:${part.mediaType};base64,${part.data}`;
+        else reached("waiting");
         status = part || (!image.picture && thumbnail) ? undefined : "Image unavailable while offline.";
       } catch (error) {
         if (signal.aborted) return;
+        reached("waiting");
         if (error instanceof MissingHistoryImage) status = "Gone from computer.";
         else if (words(error) === UNSHOWABLE) status = "This image can’t be shown.";
         else {
@@ -66,7 +69,7 @@
 
 <dialog bind:this={dialog} aria-label="Sent image" data-testid="picture-viewer"
   oncancel={(event) => { event.preventDefault(); close(); }}>
-  {#if full || thumbnail}<ZoomImage {point} src={full ?? thumbnail!} alt="Full size attachment" />{/if}
+  {#if full || thumbnail}<ZoomImage {point} src={full ?? thumbnail!} shown={full ? () => reached("shown") : undefined} alt="Full size attachment" />{/if}
   <button aria-label="Close image" onclick={close} data-testid="close-image"><Icon name="x" size={22} /></button>
   {#if demo()}<Strip leave={endDemo} />{/if}
   {#if status}<p role="status">{status}</p>{/if}

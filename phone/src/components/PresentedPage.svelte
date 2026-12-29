@@ -5,7 +5,9 @@
   import type { Files, Presented, Swipe } from "../presentations";
 
   import { beforeLock, type Position } from "../place.svelte";
-  let { point, html, files, id, file, online, swipe }: {
+  let { shown, point, html, files, id, file, online, swipe }: {
+    /** The page is up. */
+    shown: () => void;
     point: Position;
     html: string; files: Files; id: string; file: Presented; online: boolean; swipe: Swipe;
   } = $props();
@@ -29,8 +31,10 @@
     const clear = supported && markPage(JSON.stringify([id,file.index]), retry);
     link = unavailable = missed = false;
     stopped = !clear;
+    frame.onload = null;
     if (!clear) {
       frame.setAttribute("sandbox", "");
+      frame.onload = shown;
       frame.srcdoc = staticPage(source);
       return;
     }
@@ -56,6 +60,8 @@
       port.onmessage = receive;
       const { scale, x, y } = location;
       if (scale !== 1 || x || y) port.postMessage({ restore: { scale, x, y } });
+      // A page that ends the app from here on opens with its scripts off.
+      shown();
     });
     frame.removeAttribute("srcdoc");
     return () => {

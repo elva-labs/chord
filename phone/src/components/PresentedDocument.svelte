@@ -2,6 +2,7 @@
   import { fromAction } from "svelte/attachments";
   import ZoomImage from "./ZoomImage.svelte";
   import MediaScreen from "./MediaScreen.svelte";
+  import { painted } from "../painted";
   import { drawFences } from "../drawFences";
   import { drawDocument, type ProjectImage } from "$lib/markdown";
   import { resolvedTheme } from "$lib/themePaint.svelte";
@@ -9,7 +10,9 @@
   import { dataUrl, relativeImage, type Files, type Presented } from "../presentations";
 
   import { beforeLock, Zoom, type Position } from "../place.svelte";
-  let { point, step, text, diagram, files, id, file, online }: {
+  let { shown, point, step, text, diagram, files, id, file, online }: {
+    /** The document is on screen with its pictures. */
+    shown: () => void;
     point: Position;
     step?: (by: number) => void; text: string; diagram: boolean; files: Files; id: string; file: Presented; online: boolean;
   } = $props();
@@ -45,9 +48,10 @@
 
     // Display cache hits while other images are still being checked.
     let frame: number | undefined;
+    const reads: Promise<void>[] = [];
 
     for (const [path, names] of paths) {
-      void files.open(id, file, online, controller.signal, copy => {
+      reads.push(files.open(id, file, online, controller.signal, copy => {
         const size = atob(copy.data).length;
         const total = state.bytes - (images.get(names[0])?.size ?? 0) + size;
         if (total > 16 * 1024 * 1024) return;
@@ -58,8 +62,12 @@
           frame = undefined;
           loaded = render(source, images).html;
         });
-      }, false, path).catch(() => { /* Keep the image’s alt text on refusal. */ });
+      }, false, path).then(() => {}, () => { /* Keep the image’s alt text on refusal. */ }));
     }
+    read = false;
+    void Promise.all(reads).then(() => new Promise(requestAnimationFrame)).then(() => {
+      if (!controller.signal.aborted) read = true;
+    });
     return () => {
       controller.abort();
       if (frame !== undefined) cancelAnimationFrame(frame);
@@ -70,8 +78,17 @@
     void html;
     void text;
     standalone = null;
+    fenced = false;
     article.querySelectorAll("img").forEach(img => { img.tabIndex = 0; img.setAttribute("role", "button"); });
-    return drawFences(article, dark, diagram ? image => standalone = image : undefined);
+    return drawFences(article, dark, diagram ? image => standalone = image : undefined, () => fenced = true);
+  });
+
+  // A picture or a diagram in it can still end the page once the text shows.
+  let read = $state(false);
+  let fenced = $state(false);
+  $effect(() => {
+    if (diagram && standalone) return;
+    if (read && fenced) return painted([...article.querySelectorAll("img")], shown);
   });
 
   // A diagram occupies its code block's place until it finishes drawing.
@@ -149,7 +166,7 @@
   {/key}
 </article>
 {#if standalone}
-  <div class="zoom" data-zoom><ZoomImage {point} src={standalone.src} alt={standalone.alt} {step} diagram /></div>
+  <div class="zoom" data-zoom><ZoomImage {point} src={standalone.src} alt={standalone.alt} {shown} {step} diagram /></div>
 {/if}
 {#if point.inline !== undefined}
   <MediaScreen title={zoom?.alt || "Image"} subtitle={file.name ?? ""} close={() => { point.inline = undefined; zoom = null; }}>

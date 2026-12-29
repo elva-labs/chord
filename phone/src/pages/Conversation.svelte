@@ -278,8 +278,8 @@
     // a reader at the foot keeps their place through one.
     const spot = page.spot;
     current.canCutHistory = () => !page.spot && !view.spot();
-    const stop = beforeLock(() => {
-      page.spot ??= view.spot();
+    const stop = beforeLock(locking => {
+      if (locking) page.spot ??= view.spot();
     });
     let active = true;
     if (spot) void tick().then(async () => {
@@ -744,7 +744,7 @@
 {#if page.picture}
   {const picture = $derived(page.picture)}
   <PictureViewer image={picture.image ?? (picture.message ? conversation?.messages[picture.message]?.images[picture.index] : undefined)}
-    thumbnail={picture.thumbnail} point={page.point} online={reachable} close={() => page.picture = undefined} />
+    thumbnail={picture.thumbnail} point={page.point} online={reachable} reached={state => page.reached(state)} close={() => page.picture = undefined} />
 {/if}
 {#if talk && media}
   <Media {reason} {talk} {subtitle} online={reachable} close={() => page.media = false} open={row => page.select(row)} />

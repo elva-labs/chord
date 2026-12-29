@@ -1,5 +1,5 @@
 import { current, push, resetRoute, route } from "../../src/route.svelte";
-import { beforeLock, capturePlace, forgetPlace, placeOf, restorePlace, savePlace } from "../../src/place.svelte";
+import { beforeLock, capturePlace, forgetPlace, lockPlace, placeOf, restorePlace, savePlace } from "../../src/place.svelte";
 
 afterEach(() => {
   forgetPlace();
@@ -12,10 +12,10 @@ it("captures the underlying thread and only the viewer that is still open", () =
   const close = beforeLock(() => reads.push("first"));
   close();
   const done = beforeLock(() => reads.push("second"));
-  capturePlace();
+  capturePlace(true);
   done();
   leave();
-  capturePlace();
+  capturePlace(true);
   expect(reads).toEqual(["thread", "second"]);
 });
 
@@ -77,4 +77,49 @@ it("ignores unreadable storage and never revives a confirmation from disk", () =
   resetRoute();
   restorePlace(null);
   expect(placeOf().sheet).toBe("mode");
+});
+
+it("restores a file once more only after it has shown", () => {
+  const key = "chord-phone-place-v1";
+  const start = () => { resetRoute(); restorePlace("phone"); };
+  const marked = () => JSON.parse(localStorage.getItem(key)!).opening;
+  push({ screen: "session", machine: "desk", token: "walk" });
+  placeOf().media = true;
+  placeOf().viewer = "guide";
+  savePlace("phone");
+  expect(marked()).toBeUndefined();
+  for (let i = 0; i < 3; i++) {
+    start();
+    expect(placeOf().viewer).toBe("guide");
+    expect(marked()).toBe(true);
+    placeOf().reached("opening");
+    placeOf().reached("shown");
+    expect(marked()).toBeUndefined();
+  }
+  start();
+  placeOf().reached("waiting");
+  expect(marked()).toBeUndefined();
+  placeOf().reached("opening");
+  expect(marked()).toBe(true);
+  start();
+  expect(current().screen).toBe("session");
+  expect(placeOf().viewer).toBeUndefined();
+  expect(placeOf().media).toBe(true);
+});
+
+it("does not hold a page ended while hidden or locked against the file", () => {
+  const key = "chord-phone-place-v1";
+  push({ screen: "session", machine: "desk", token: "walk" });
+  placeOf().viewer = "guide";
+  savePlace("phone");
+  resetRoute();
+  restorePlace("phone");
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  savePlace("phone");
+  expect(JSON.parse(localStorage.getItem(key)!).opening).toBeUndefined();
+  hidden.mockRestore();
+  lockPlace(true);
+  savePlace("phone");
+  lockPlace(false);
+  expect(JSON.parse(localStorage.getItem(key)!).opening).toBeUndefined();
 });

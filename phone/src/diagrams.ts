@@ -5,9 +5,9 @@ import boot from "./diagram.js?url&no-inline";
 /** Only the two bundled scripts carry the nonce. The opaque frame cannot
     reach the app or load a diagram's external resources. Its output is
     an image, so SVG markup never enters the phone's document. */
-export function diagrams(node: HTMLElement, dark: boolean, ready?: (image: HTMLImageElement) => void) {
+export function diagrams(node: HTMLElement, dark: boolean, ready?: (image: HTMLImageElement) => void, done?: () => void) {
   const blocks = [...node.querySelectorAll<HTMLElement>("pre > code.language-mermaid")].slice(0, 64);
-  if (!blocks.length) return;
+  if (!blocks.length) { done?.(); return; }
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
   frame.tabIndex = -1;
@@ -32,6 +32,7 @@ export function diagrams(node: HTMLElement, dark: boolean, ready?: (image: HTMLI
       }
     });
     destroy();
+    done?.();
   }
   function destroy() {
     window.removeEventListener("message", receive);

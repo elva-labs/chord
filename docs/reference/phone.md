@@ -1397,8 +1397,15 @@ file there. A refresh of either list leaves the viewer open. When a file
 cannot be read, the viewer says so and stays open. Tapping a notification
 opens its destination instead.
 
+A file that ended the app before it could be shown again is
+left closed at the next start, and Chord opens the session or **Media**
+under it.
+
 The phone also remembers open sheets, Settings pages and where you were
-writing a draft. It keeps identifiers and positions in the web view.
+writing a draft.
+
+It keeps identifiers and positions in the web view, written when
+scrolling stops and before the app is hidden or locked.
 It reads the file again from the saved copy or the computer and the draft
 from [sealed storage](#privacy). Signing out or removing the screen lock
 clears the remembered place.

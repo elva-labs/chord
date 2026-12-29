@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { dataUrl, pageExcerpt, title, type Files, type Presentation } from "../presentations";
   import type { Place } from "../place.svelte";
   import MediaScreen from "./MediaScreen.svelte";
@@ -17,6 +17,10 @@
   // Media omits unavailable files without renumbering the rest.
   const index = $derived(row?.files.findIndex(file => file.index === visit.index) ?? -1);
   const total = $derived(row?.files.length ?? 0);
+  // Without its row nothing of the file is read.
+  $effect(() => {
+    if (!row?.files[index]) untrack(() => visit.reached("waiting"));
+  });
   function step(by: number) {
     if (!row || !total) return;
     const next = Math.max(0, Math.min(total - 1, index + by));
@@ -89,7 +93,7 @@
         <p role="alert">This file is no longer available.</p>
       {:else}
         {#key index}
-          <PresentedFile point={visit.point} {swipe} {reason} {row} file={row.files[index]} {files} {online} {place} {step} />
+          <PresentedFile reached={state => visit.reached(state)} point={visit.point} {swipe} {reason} {row} file={row.files[index]} {files} {online} {place} {step} />
         {/key}
       {/if}
     </div>

@@ -41,7 +41,7 @@
   import { phone } from "./phone";
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory, route, startAtRoot, startup } from "./route.svelte";
-  import { capturePlace, forgetPlace, restorePlace, savePlace } from "./place.svelte";
+  import { capturePlace, forgetPlace, lockPlace, placeRecord, restorePlace, savePlace } from "./place.svelte";
   import { followScreen, showStrip } from "./screen.svelte";
   import { accountCopy, followSettings, forgetSettings } from "./settings.svelte";
   import { display, followSessions, following } from "./sessions.svelte";
@@ -117,11 +117,16 @@
     }
   });
   $effect.pre(() => {
-    if (lock.state === "locked") untrack(capturePlace);
+    const locked = lock.state === "locked";
+    untrack(() => {
+      if (locked) capturePlace(true);
+      lockPlace(locked);
+      if (locked) keep();
+    });
   });
   // Only a new web view needs to rebuild history. An explicit tap takes
   // precedence, including one waiting behind the unlock prompt.
-  let started = false;
+  let started = $state(false);
   const device = $derived(accountCopy.data?.devices.find(d => d.current)?.id ?? null);
   $effect.pre(() => {
     if (sample) return;
@@ -133,8 +138,31 @@
     started = true;
     if (!window.ChordSystem?.pendingNotice?.()) untrack(() => restorePlace(device));
   });
+  const keeps = $derived(started && !sample && follows && paired.state === "paired" && !asking && !notice.resolving && (open || lock.state === "locked"));
+  function keep() {
+    if (keeps) savePlace(device);
+  }
+  // Written once a scroll or a pinch has come to rest. What hides or locks
+  // the app writes it at once.
   $effect(() => {
-    if (!sample && follows && paired.state === "paired" && !asking && !notice.resolving && (open || lock.state === "locked")) savePlace(device);
+    if (!keeps) return;
+    void placeRecord(device);
+    if (lock.state === "locked" || document.hidden) return untrack(keep);
+    const timer = setTimeout(keep, 300);
+    return () => clearTimeout(timer);
+  });
+  $effect(() => {
+    const leaving = () => {
+      if (document.hidden) capturePlace(false);
+      keep();
+    };
+    const gone = () => { capturePlace(false); keep(); };
+    document.addEventListener("visibilitychange", leaving);
+    window.addEventListener("pagehide", gone);
+    return () => {
+      document.removeEventListener("visibilitychange", leaving);
+      window.removeEventListener("pagehide", gone);
+    };
   });
   $effect.pre(()=>{
     if(!sample && open && paired.state==="paired" && follows && !asking)return untrack(()=>followNotices(phone()));

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { placeOf } from "../place.svelte";
+  import { beforeLock, placeOf } from "../place.svelte";
   import { untrack } from "svelte";
   import type { Talk } from "../talk.svelte";
   import type { Presentation } from "../presentations";
@@ -18,6 +18,8 @@
       positioned = true;
     }
   });
+  // The gate can close before the browser delivers the last scroll event.
+  $effect(() => beforeLock(() => { if (positioned && list.isConnected) page.mediaTop = list.scrollTop; }));
   let phase = $state("loading");
   let attempt = $state(0);
   const rows = $derived(talk.media ?? (!online ? talk.presentations.slice().reverse() : []));

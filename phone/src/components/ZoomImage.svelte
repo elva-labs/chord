@@ -1,12 +1,21 @@
 <script lang="ts">
   import { Zoom } from "../place.svelte";
+  import { painted } from "../painted";
   const local = new Zoom();
-  let { point = local, src, alt, diagram = false, failed }: {
+  let { point = local, src, alt, diagram = false, failed, shown }: {
     point?: Zoom; diagram?: boolean; src: string; alt: string; step?: (by: number) => void; failed?: () => void;
+    /** The picture is on screen. */
+    shown?: () => void;
   } = $props();
   let box: HTMLDivElement;
 
   let picture: HTMLImageElement;
+
+  $effect(() => {
+    void src;
+    if (!shown) return;
+    return painted([picture], shown);
+  });
 
   const pointers = new Map<number, PointerEvent>();
 
