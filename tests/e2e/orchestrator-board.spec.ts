@@ -454,7 +454,8 @@ test.describe("the board for any session", () => {
     await expect.poll(() => countShown(page, "1 running")).toBe(false);
     const box = (await counts.boundingBox())!;
     const head = (await section(page).boundingBox())!;
-    expect(head.width).toBeLessThanOrEqual(260);
+    // Where the app draws the window's own buttons, the pane keeps 60px for them.
+    expect(head.width).toBeLessThanOrEqual(320);
     expect(box.x + box.width).toBeLessThanOrEqual(head.x + head.width + 0.5);
     const title = page.getByTestId("board-fold").locator(".fold-title");
     expect(await title.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
