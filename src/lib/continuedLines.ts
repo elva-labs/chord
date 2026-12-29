@@ -18,6 +18,8 @@
  * take the line ahead of its first message.
  */
 
+import { windowStorage } from "$lib/windowStorage";
+
 const KEY = "chord.continuedLines";
 
 interface Held {
@@ -35,7 +37,7 @@ function all(): Record<string, Held> {
   if (held !== null) return held;
   held = {};
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     const read: unknown = raw === null ? null : JSON.parse(raw);
     if (read !== null && typeof read === "object") {
       for (const [token, one] of Object.entries(read as Record<string, unknown>)) {
@@ -55,7 +57,7 @@ function all(): Record<string, Held> {
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(all()));
+    windowStorage.setItem(KEY, JSON.stringify(all()));
   } catch {
     // Non-fatal: the line lasts while the window does.
   }

@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { folderForAccount, resolveChoices } from "$lib/logins.svelte";
 import type { SessionLogin } from "$lib/core";
 import { HARNESSES, capsOf } from "$lib/harness.svelte";
@@ -144,7 +145,7 @@ export function pickProfile(project: string, profile: string | null, agent: Harn
   if (profiles.picked[pickedKey(project, agent)] === profile) return;
   profiles.picked[pickedKey(project, agent)] = profile;
   try {
-    localStorage.setItem(PICKED_KEY, JSON.stringify(profiles.picked));
+    windowStorage.setItem(PICKED_KEY, JSON.stringify(profiles.picked));
   } catch {
     // Non-fatal: the pick does not survive a restart.
   }
@@ -153,7 +154,7 @@ export function pickProfile(project: string, profile: string | null, agent: Harn
 /** The picks kept from the last run. One that does not read is dropped. */
 export function loadPickedProfiles() {
   try {
-    const raw = localStorage.getItem(PICKED_KEY);
+    const raw = windowStorage.getItem(PICKED_KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return;

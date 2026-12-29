@@ -70,6 +70,7 @@
     startedBy,
     stopStarted,
   } from "$lib/conductor.svelte";
+  import { goesToDone, setAside } from "$lib/putAway.svelte";
   import { isInstalled } from "$lib/hook.svelte";
   import {
     listed as presentedFor,
@@ -80,6 +81,7 @@
   import {
     boardOf,
     canSend,
+    isPutAway,
     cleanQuestion,
     cleanWorktrees,
     madeTrees,
@@ -122,6 +124,7 @@
     activeSession,
     close as closeSession,
     isLive,
+    isStopping,
     type Session,
   } from "$lib/sessions.svelte";
   import {
@@ -323,7 +326,9 @@
         return true;
       }
       if (!deleting) return false;
-      askStop(session);
+      // On one that is finished it does what the row's × does.
+      if (goesToDone(session)) toDone(session);
+      else askStop(session);
       return true;
     },
     fold: (index, open) => {
@@ -766,7 +771,7 @@
       them in a section at the foot of the tree's column, beside Processes
       and Browser, walked by the tree's cursor as they are. */
   let board = $derived(boardOf(activeSession()));
-  let started = $derived(board === null ? [] : startedBy(board.token));
+  let started = $derived(board === null ? [] : startedBy(board.token).filter((row) => !isPutAway(row)));
   let counts = $derived(startedCounts(started));
   let paneMeta = $derived(worktree === null ? undefined : `worktree ${worktree}`);
   /** While editing the pane is named for the project, heading the tree's
@@ -807,9 +812,21 @@
     revoke(board.token, project);
   }
 
-  function stopRow(session: Session) {
-    if (sending === session.key) sending = null;
-    stopStarted(session.key);
+  /** The sessions whose stop failed, by row, until one is tried again or
+      the row is put away. */
+  let notStopped = $state<string[]>([]);
+
+  /** Stops a session. The line half written to it is kept until it has
+      stopped, and where the stop fails its row says so. */
+  async function stopRow({ key }: Session) {
+    notStopped = notStopped.filter((one) => one !== key);
+    if (!(await stopStarted(key))) notStopped.push(key);
+    else if (sending === key) closeSend();
+  }
+
+  function toDone(session: Session) {
+    notStopped = notStopped.filter((one) => one !== session.key);
+    setAside(session);
   }
 
   function openSend(session: Session) {
@@ -935,14 +952,12 @@
 
   function askStopAll() {
     if (board === null || !started.some(isLive)) return;
-    closeSend();
     asked = { kind: "stop-all", starter: board.key, keys: started.map((row) => row.key) };
   }
 
-  /** Stopping one from the keyboard asks first, under its row. */
+  /** Stopping one asks first, under its row. */
   function askStop(session: Session) {
-    if (board === null) return;
-    closeSend();
+    if (board === null || isStopping(session.key)) return;
     asked = { kind: "stop-one", starter: board.key, keys: [session.key] };
   }
 
@@ -960,13 +975,15 @@
     asked = null;
     if (was === null || board === null || was.starter !== board.key) return;
     if (was.kind === "clean") void cleanUp(board, trees);
-    else for (const row of rows) stopRow(row);
+    else for (const row of rows) void stopRow(row);
     keysBack();
   }
 
+  /** A line being written has the keyboard again, else the tree. */
   function cancelAsked() {
     asked = null;
-    keysBack();
+    if (sending === null) keysBack();
+    else sendField?.focus();
   }
 
   // A question or a send field is about the session it was opened for:
@@ -983,7 +1000,7 @@
   $effect(() => {
     if (
       (asked?.kind === "stop-all" && !askedRows.some(isLive)) ||
-      (asked?.kind === "stop-one" && askedRows.length === 0) ||
+      (asked?.kind === "stop-one" && !askedRows.some((row) => !isStopping(row.key))) ||
       (asked?.kind === "clean" && askedTrees.length === 0)
     )
       untrack(() => (asked = null));
@@ -1350,6 +1367,7 @@
                       data-row={session.key}
                       data-testid="board-row"
                     >
+                      {const done = $derived(goesToDone(session))}
                       <div class="row-box">
                         <button
                           class="media-row"
@@ -1382,15 +1400,31 @@
                             title="Send this session a line (Shift+Enter)"
                             data-testid="board-send">Send</button
                           >
-                          <button
-                            class="icon"
-                            tabindex="-1"
-                            onpointerdown={(e) => e.preventDefault()}
-                            onclick={() => stopRow(session)}
-                            aria-label="Stop {quotedStarted(session)}"
-                            title="Stop (Delete asks first)"
-                            data-testid="board-stop">×</button
-                          >
+                          {#if isLive(session) && !isStopping(session.key)}
+                            <button
+                              class={["icon word", { spare: done }]}
+                              tabindex="-1"
+                              onpointerdown={(e) => e.preventDefault()}
+                              onclick={() => {
+                                sectionCursor = sectionEntries.findIndex((entry) => entry.id === startedRowId(session.key));
+                                askStop(session);
+                              }}
+                              aria-label="Stop {quotedStarted(session)}"
+                              title={done ? "Stop this session" : "Stop this session (Delete)"}
+                              data-testid="board-stop">Stop</button
+                            >
+                          {/if}
+                          {#if done}
+                            <button
+                              class="icon"
+                              tabindex="-1"
+                              onpointerdown={(e) => e.preventDefault()}
+                              onclick={() => toDone(session)}
+                              aria-label="Move {quotedStarted(session)} to Done"
+                              title="Move to Done (Delete)"
+                              data-testid="board-done">×</button
+                            >
+                          {/if}
                         </span>
                       </div>
                       {#if sending === session.key}
@@ -1398,6 +1432,7 @@
                           class="send"
                           bind:this={sendField}
                           bind:value={sendLine}
+                          disabled={isStopping(session.key)}
                           onkeydown={(e) => onSendKeydown(e, session)}
                           placeholder="a line to send…"
                           aria-label="Send a line to {quotedStarted(session)}"
@@ -1405,6 +1440,9 @@
                           autocomplete="off"
                           data-testid="board-send-field"
                         />
+                      {/if}
+                      {#if notStopped.includes(session.key)}
+                        <p class="section-notice" role="alert" data-testid="board-stop-failed">It did not stop. It goes on as it was.</p>
                       {/if}
                       {#if asked?.kind === "stop-one" && asked.keys[0] === session.key}
                         {const ask = $derived(stopOneQuestion(session))}
@@ -2379,6 +2417,18 @@
     font-size: var(--label-size);
     letter-spacing: var(--label-track-fine);
     text-transform: var(--label-case);
+  }
+
+  /* A finished session has × and Stop. In a column too narrow for both
+     beside its name × stands alone. */
+  .board-section .row-box {
+    container-type: inline-size;
+  }
+
+  @container (max-width: 210px) {
+    .icon.spare {
+      display: none;
+    }
   }
 
   .icon:hover:not(:disabled) {

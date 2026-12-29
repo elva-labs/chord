@@ -39,8 +39,10 @@ Open project and New project.
 Under it sits a field, `Go to a session or project` with the shortcut of go to (in the
 terminal look the words take the shortcut's room), which opens
 [go to](../focus-model.md#the-palettes), and beside it a button in the accent
-that opens the palette's New session. With one computer and several
-projects open, it asks for the project first. With no project open, the list is empty and the
+that opens the palette's New session, as <kbd>Cmd</kbd><kbd>N</kbd> does in
+agent mode, with the project on screen filled in. It asks for the project
+first where none is on screen, or where the one on screen is not on the
+computer the list shows. With no project open, the list is empty and the
 agent pane also offers Open project.
 
 Each project starts with a header: its name, the account it runs under as a
@@ -104,20 +106,56 @@ share it. Closing or cancelling the last one stops the clone.
 
 A row's own button takes the place of its time while the pointer is on the
 row, so it never covers a word of the name. On a session's row it is ×,
-which moves the session into its project's Earlier fold and stops nothing,
-as [what a row says](#what-a-row-says) describes; a chat's × stops it, and
-a row already behind the fold has no ×. On a past row it is archive, which
-files the session with the earlier ones, behind their row. On the keyboard,
-Delete does the same for the row under the cursor. Stop, or Close on a row
-with nothing running, in the row's menu stops the session and leaves it
-under the project's own past.
+which puts the session away and stops nothing, whether it works, is
+finished or is unread. A session of your own moves into its project's
+Earlier fold, as [what a row says](#what-a-row-says) describes. A finished
+session that another one started moves to Done under its starter. Putting a
+session away marks it as read, and the sessions it started with it. Its
+starter is told nothing, and a line the starter sends brings it back.
 
-When another window or device starts a run on a remote machine, Close
-here in the row's menu and closing the project both leave the run going.
-Stop on the named machine stops it for everyone. This also applies to a
-terminal and after this app restarts. On the machine running the session,
-closing its row or project stops it even when a phone resumed it. An
-agent stopping a session it started always ends the run.
+A row has no × while its session, or a session it started, asks for
+something. Neither has a started session at work, which its starter waits
+on, one under the line of its stopped starter, a row already behind the
+fold, nor a past session. On the keyboard,
+Delete does what × does for the row under the cursor, and nothing on a row
+without one.
+
+A line takes the place of the row, saying Moved to Earlier or Moved to
+Done, with Undo beside it. Undo brings the session back as it was, unread
+if it was unread. On the keyboard, Enter on the line is Undo, and Delete
+steps to the next row that can be put away. The line stays until the
+pointer or the keyboard leaves the list, or you type to an agent. If its
+session asks for something or finishes first, the row comes back in place.
+A click on × or Stop session gives the list the keyboard, so Enter takes it
+back at once.
+
+Stop session, last in the row's menu, ends the run and leaves the session
+among the project's past ones. It is there only while the session runs. It
+stops a session on another machine for everyone, also one another window or
+device started, and is off while that machine cannot be reached. The line
+in the row's place says Stopped, with Resume, which goes on with the same
+conversation in the same way of running. The step the agent was in the
+middle of is not finished. The sessions it started go on: they stay under
+the line while it stands, and become rows of their own once it goes. When
+the starter is resumed they stand under it again, with the line of any that
+was stopped meanwhile.
+
+Until its machine answers the stop, the row says Stopping and has no ×, and
+its composer keeps what you write rather than sending it. In a conversation
+drawn in Chord, messages the agent had not taken and what the composer held
+go back into the composer when the session is resumed, from the line, from
+its past row, from its machine's row or by its starter, until the app quits.
+Where nothing was said to it yet there is no past row to resume: once its
+line goes, those words go into the composer of the next new session in Chord
+you start in that project. What was typed in a
+terminal agent's own prompt goes with its terminal. When a stop fails, the
+row stays, the session goes on, and the pane says so. All of this holds as
+well for a session stopped from the board in the changes pane or by the
+session that started it, except that no line takes its place.
+
+Closing a project stops its local sessions, also one a phone resumed, and
+leaves running those another window or device started on a remote machine.
+An agent stopping a session it started always ends the run.
 
 Closing the session on screen leaves none selected, and the agent pane shows
 its empty state with the New session button. No other row takes its place,
@@ -133,10 +171,7 @@ first, at the top of the pane; see
 [the editor](../editor.md#nothing-unsaved-goes-unasked). So does closing one
 while a shell that goes with it has something running, naming what runs.
 
-Stopping a terminal ends its process and clears the id. Close here
-disconnects this window from its output. Picking that session from
-Earlier opens the same terminal, even when new sessions use the
-conversation view. Resuming just after Stop gives the old process up
+Stopping a terminal ends its process and clears the id. Resuming just after Stop gives the old process up
 to two seconds to exit before Chord tries again.
 
 The terminal view itself sends no signal on teardown. On shutdown the
@@ -283,7 +318,7 @@ on it, opens the same menu as a header's. Its New session does what a
 header's does, and the project stands among the active ones once the
 session starts.
 
-Make inactive, in a header's menu, folds a project under Inactive at once,
+Move to Inactive, in a header's menu, folds a project under Inactive at once,
 whatever the span, Never included. After that only what happens later makes it
 active: it is back once it is used, a session under it works, asks or becomes
 unread, a turn of one of its sessions ends, or a transcript of its own is
@@ -583,7 +618,7 @@ or is opened from the fold. It keeps its place there when the session takes
 another id, as when it goes on as a fresh conversation, goes back to an
 earlier message or resumes the whole conversation; a fork is a new row and
 starts in its own place. While the session asks, is unread, or a session it
-started runs, asks or is unread, the row stands out of Earlier like any other
+started asks or is unread, the row stands out of Earlier like any other
 that needs the user, and goes back once that is over unless the session
 was active since the move. Every window of the app sees the same moves. A row that is unread never folds away, however old it is: it stands
 and counts as one of the two until it is read, and with more than two
@@ -1023,8 +1058,8 @@ A session's row has a menu, opened with a right click on the row, or with
 the menu key or Shift+F10 on the row under the pane's cursor. Its arrows
 walk it, Enter picks and Escape puts it away. It holds Mark as unread, or
 Mark as read on a row that is unread, as described under
-[what a row says](#what-a-row-says); Stop, or Close for a
-row with nothing running; and for a session whose harness runs both ways and
+[what a row says](#what-a-row-says); Stop session for a
+row that runs; and for a session whose harness runs both ways and
 whose conversation's id is known, Reopen as a conversation for a terminal
 session and Reopen in a terminal for an in-Chord one. Reopening stops the
 session and, once its process has ended, resumes the same conversation the
@@ -3706,10 +3741,8 @@ while it is open. The row's menu can mark a session read or unread on its
 machine. Where a move is available, Move here appears in that menu, in
 the menu of the tag in the conversation's header and in the command palette.
 For a session another session started, only the tag offers Move here.
-For an open session,
-Close here leaves it running there. Stop on its machine, named as in
-“Stop on Studio”, ends its run there. While the session is
-moving here, the menu has no Stop, since the move ends the run itself.
+For an open session, Stop session ends its run there. While the session is
+moving here, the menu has no Stop session, since the move ends the run itself.
 
 Sessions of Claude Code, Codex and Antigravity CLI can move. For any other
 agent the move stops and offers to start a new session from the notes

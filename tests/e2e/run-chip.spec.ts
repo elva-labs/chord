@@ -283,8 +283,8 @@ test.describe("the run's chip", () => {
     await event(page, "session-3", "prompt");
     // Closed by the user while at work: its round has not finished.
     const row = page.getByTestId("started-session").filter({ hasText: "Review the cache fix" });
-    await row.hover();
-    await row.locator("..").getByTestId("close-session").click();
+    await row.click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     await expect(row).toHaveCount(0);
     await event(page, "session-1", "stop");
     await expect(words(page)).toHaveText("Review, round 1 of 4");

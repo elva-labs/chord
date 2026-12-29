@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { core, type MachineList } from "$lib/core";
 import { hostFor } from "$lib/machineGroups";
 import { machineLists } from "$lib/machineLists.svelte";
@@ -24,9 +25,9 @@ export function cancelTransfer(key: string) {
 export function emptyDraft(token: string, value?: boolean) {
   const key = "chord.emptyDraft." + token;
   try {
-    if (value === true) localStorage.setItem(key, "1");
-    if (value === false) localStorage.removeItem(key);
-    return localStorage.getItem(key) === "1";
+    if (value === true) windowStorage.setItem(key, "1");
+    if (value === false) windowStorage.removeItem(key);
+    return windowStorage.getItem(key) === "1";
   } catch { return false; }
 }
 
@@ -37,19 +38,19 @@ export function deferStop(project: string, token: string, handle: string) {
   if (!host) return;
   const key = prefix + token;
   const record = JSON.stringify({ host, handle });
-  localStorage.setItem(key, record);
+  windowStorage.setItem(key, record);
   return () => {
-    if (localStorage.getItem(key) === record) localStorage.removeItem(key);
+    if (windowStorage.getItem(key) === record) windowStorage.removeItem(key);
   };
 }
 
 /** A restarted machine may have a different run. Only stop the exact empty run left behind. */
 export async function retryStops(machines: MachineList[]) {
-  for (const key of Object.keys(localStorage).filter(key => key.startsWith(prefix))) {
+  for (const key of windowStorage.keys(prefix)) {
     if (retrying.has(key)) continue;
     retrying.add(key);
     try {
-      const { host, handle } = JSON.parse(localStorage.getItem(key)!);
+      const { host, handle } = JSON.parse(windowStorage.getItem(key)!);
       const machine = machines.find(m => m.state === "online" && hostFor(m) === host);
       if (!machine || (await core().relayOpen(machine.device)).host !== host) continue;
       const { rows } = await core().sessionsHeld(host);
@@ -58,7 +59,7 @@ export async function retryStops(machines: MachineList[]) {
         if (row.running) continue;
         await core().integratedStop(handle);
       }
-      localStorage.removeItem(key);
+      windowStorage.removeItem(key);
     } catch { /* Retry when the machine answers again. */ }
     finally { retrying.delete(key); }
   }

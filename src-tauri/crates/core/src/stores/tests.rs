@@ -68,6 +68,13 @@ const RELEASED: &[(&Store, &str, &str)] = &[
 /// [`digests`] gives.
 const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     (
+        "window",
+        1,
+        "records",
+        "4c6bffedd2457818",
+        "797f03e0ce4a4dc3",
+    ),
+    (
         "notes",
         2,
         "brief history",
@@ -204,7 +211,8 @@ fn beta_22() -> &'static str {
         .2
 }
 
-const ALL: [(&str, &Store); 3] = [
+const ALL: [(&str, &Store); 4] = [
+    ("window", &WINDOW),
     ("notifications", &NOTIFICATIONS),
     ("runs", &RUNS),
     ("notes", &NOTES),

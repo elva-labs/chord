@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { elsewhere } from "$lib/computers.svelte";
 import { YELLOW_FOR } from "$lib/sessionFold";
 export { earlierLabel, YELLOW_FOR } from "$lib/sessionFold";
@@ -54,6 +55,7 @@ import { backstopFor, backstopsOn, compactFigure } from "$lib/compactAt.svelte";
 import { switches } from "$lib/switches.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
 import { earlierIdChanged, earlierRowGone } from "$lib/earlier.svelte";
+import { cameBack, forgetSeen, usedOnScreen } from "$lib/seen.svelte";
 import {
   HARNESSES,
   capsOf,
@@ -1007,8 +1009,8 @@ function prefer(project: string, agent: HarnessId) {
   sessions.preferred[project] = agent;
   try {
     const kept = JSON.stringify(sessions.preferred);
-    localStorage.setItem(PREFERRED_KEY, kept);
-    localStorage.setItem(PREFERRED_KEY_BEFORE, kept);
+    windowStorage.setItem(PREFERRED_KEY, kept);
+    windowStorage.setItem(PREFERRED_KEY_BEFORE, kept);
   } catch {
     // Non-fatal: the choice does not survive a restart.
   }
@@ -1144,7 +1146,7 @@ export function loadRemembered() {
   inheritNames(false, false);
   loadWaiting();
   try {
-    const raw = localStorage.getItem(WORKFLOWS_KEY);
+    const raw = windowStorage.getItem(WORKFLOWS_KEY);
     if (raw !== null) {
       const stored: unknown = JSON.parse(raw);
       if (typeof stored === "object" && stored !== null) {
@@ -1170,9 +1172,9 @@ export function loadRemembered() {
     // No session follows a workflow, then.
   }
   try {
-    const before = localStorage.getItem(PREFERRED_KEY_BEFORE);
-    if (before !== null && localStorage.getItem(PREFERRED_KEY) === null) localStorage.setItem(PREFERRED_KEY, before);
-    const raw = localStorage.getItem(PREFERRED_KEY);
+    const before = windowStorage.getItem(PREFERRED_KEY_BEFORE);
+    if (before !== null && windowStorage.getItem(PREFERRED_KEY) === null) windowStorage.setItem(PREFERRED_KEY, before);
+    const raw = windowStorage.getItem(PREFERRED_KEY);
     if (raw !== null) {
       const stored: unknown = JSON.parse(raw);
       if (typeof stored === "object" && stored !== null) {
@@ -1215,7 +1217,7 @@ export function rememberWorkflow(session: Session) {
 
 function saveKept() {
   try {
-    localStorage.setItem(WORKFLOWS_KEY, JSON.stringify(sessions.workflows));
+    windowStorage.setItem(WORKFLOWS_KEY, JSON.stringify(sessions.workflows));
   } catch {
     // Non-fatal: a resumed session follows no workflow.
   }
@@ -1839,6 +1841,16 @@ export function everyPast(project: string): HistoryEntry[] {
     window no control over the sessions on that list. */
 const savedStarts = new SvelteMap<string | null, Map<string, string>>();
 
+/** The starts this machine's desktop recorded from its callers' own lists.
+    `savedStarts` also has what the core reads from its log and follows to
+    later conversations, which may be the user's by then: those only sort
+    the history, and are never written back as recorded. */
+let recordedStarts = $state.raw<ReadonlyMap<string, string>>(new Map());
+let startsRead = $state(false);
+/** Which of those the desktop recorded as still their starters', by a mark
+    kept beside them. A start with none was recorded before there were any. */
+let recordedLinks: ReadonlyMap<string, boolean> = new Map();
+
 const desktopDetachments = new SvelteMap<string | null, Set<string>>();
 
 // A window can open a remote conversation independently without changing
@@ -1866,6 +1878,10 @@ function sameIds(previous: Set<string> | undefined, next: Set<string>): boolean 
   return previous?.size === next.size && [...next].every(id => previous.has(id));
 }
 
+function sameStarts(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  return a.size === b.size && [...b].every(([id, owner]) => a.get(id) === owner);
+}
+
 export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
   if (host === null) {
     for (const [project, marks] of Object.entries(data.desktop?.remoteDetached ?? {}))
@@ -1889,8 +1905,14 @@ export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
   for (const [id, starter] of Object.entries(data.desktop?.starters ?? {}))
     if (typeof starter === "string") starts.set(id, starter);
   for (const id of data.quarantined ?? []) starts.delete(id);
+  if (host === null) {
+    const recorded = new Map([...starts].filter(([id]) => typeof data.desktop?.starters?.[id] === "string"));
+    if (!sameStarts(recordedStarts, recorded)) recordedStarts = recorded;
+    recordedLinks = new Map(Object.entries(data.desktop?.links ?? {}).filter(([, linked]) => typeof linked === "boolean"));
+    startsRead = true;
+  }
   const previous = savedStarts.get(host);
-  if (previous?.size !== starts.size || [...starts].some(([id, owner]) => previous.get(id) !== owner))
+  if (previous === undefined || !sameStarts(previous, starts))
     savedStarts.set(host, starts);
 }
 
@@ -1898,10 +1920,48 @@ export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
 export function rememberStart(project: string, id: string, owner: string) {
   const host = hostOf(project);
   savedStarts.set(host, new Map(savedStarts.get(host)).set(id, owner));
+  if (host === null) recordedStarts = new Map(recordedStarts).set(id, owner);
 }
 
+/** Whether this machine's session store has been read. */
+export function sessionStoreRead(): boolean {
+  return startsRead;
+}
+
+/** Who started each conversation of this machine, from the desktop's own
+    record alone. */
 export function localStarts(): ReadonlyMap<string, string> {
-  return savedStarts.get(null) ?? new Map();
+  return recordedStarts;
+}
+
+export function localLinks(): ReadonlyMap<string, boolean> {
+  return recordedLinks;
+}
+
+/** What names a session of this window's own projects: its token, or its
+    id from before there were tokens. */
+const namedHere = $derived.by(() => {
+  const names = new Set<string>();
+  for (const [id, { token, project }] of Object.entries(sessions.tokens))
+    if (hostOf(project) === null) names.add(id).add(token);
+  for (const row of sessions.all) if (hostOf(row.project) === null) names.add(row.token);
+  return names;
+});
+
+/** Whether the user opened the session as one of their own. */
+export function isDetached(session: Session): boolean {
+  return session.detached ?? (session.id !== null && isDetachedIn(session.project, session.id));
+}
+
+export function isDetachedIn(project: string, id: string): boolean {
+  return detachedIn(project)?.has(id) === true;
+}
+
+/** Makes a local row the user's own, also once it has closed. */
+export function standAlone(session: Session) {
+  session.detached = true;
+  if (session.id === null || isDetachedIn(session.project, session.id)) return;
+  desktopDetachments.set(null, new Set(desktopDetachments.get(null)).add(session.id));
 }
 
 const savedHistory = $derived.by(() => {
@@ -1941,13 +2001,23 @@ export function starterName(owner: string): string {
   return id ? sessions.names[id] ?? id : "another session";
 }
 
-/** Display ownership never grants control of another machine's session. */
+/** Whose a row is drawn and counted as. A starter in this window goes by
+    its link alone, as its tools do, whichever machine the row is on, so a
+    row they treat as the user's stands by itself. A starter on another
+    computer has its own list there, and the record of who started the
+    session says so here: that is display alone and gives nothing control.
+    An outside caller has no name in that record. On this machine a row with
+    no link to one is the user's; on another it may be another computer's,
+    so it is still told as started, under no row. */
 export function rowStarter(session: Session): string | null {
   const host = hostOf(session.project);
-  if (session.detached ?? (session.id !== null && detachedIn(session.project)?.has(session.id))) return null;
+  const linked = starterOf(session.key);
+  if (linked !== null) return linked;
+  if (session.id === null || isDetached(session)) return null;
   // An open row needs a direct link. A successor alone cannot identify
   // a manually opened earlier conversation as its child.
-  return starterOf(session.key) ?? (session.id === null ? null : savedStarts.get(host)?.get(session.id) ?? null);
+  const owner = savedStarts.get(host)?.get(session.id) ?? null;
+  return owner !== null && (owner === "" ? host === null : namedHere.has(owner)) ? null : owner;
 }
 
 export function removedHere(session: Session): boolean {
@@ -2722,14 +2792,59 @@ export function create(
   if (missing !== null) live.error = missing;
   live.ownWay = runsAs !== kindFor(runs);
   if (resolving) pending.add(live.key);
+  if (resumedFrom !== null) resumed(live, resumedFrom);
   sessions.active = live.key;
   return live;
 }
 
+/** Whether anything was said in a row's conversation, so there is one to
+    resume. */
+export function resumable(session: Session): boolean {
+  return session.id !== null && (session.kind === "integrated" ? saidIn(session) : saidInTerminal(session));
+}
+
+/** Puts a session started in the place of one that was stopped where that
+    one's row stood. What is on screen stays, unless `front` says it was the
+    one there. */
+function inPlaceOf(make: () => Session, at: number, front: boolean): Session {
+  const active = sessions.active;
+  const session = make();
+  placeAt(session.key, at);
+  if (!front) sessions.active = active;
+  return session;
+}
+
+/** Starts a session like one that was stopped before anything was said to
+    it, which left no conversation to resume. */
+export function startLike(stopped: Session, at: number, front: boolean): Session {
+  const { project, agent, startIn, model, account, workflow, kind } = stopped;
+  return inPlaceOf(() => create(project, null, agent, startIn, null, model, account, workflow, kind), at, front);
+}
+
+/** Goes on with a session that was stopped, run the way it ran, in the
+    place its row had among the rows. What is on screen stays, unless
+    `front` says it was the one there. */
+export function resumeStopped(stopped: Session, at: number, front: boolean): Session | null {
+  const { id } = stopped;
+  if (id === null) return null;
+  const project = stopped.project;
+  const entry = sessions.history[project]?.find((one) => one.id === id && one.agent === stopped.agent);
+  const session = inPlaceOf(() => openPast(
+    project,
+    entry ?? { id, title: null, modified: Math.floor(lastActive(stopped) / 1000), size: 0, agent: stopped.agent, account: stopped.account },
+    stopped.startIn,
+    stopped.kind,
+  ), at, front);
+  session.madeTree = stopped.madeTree;
+  // It hangs under its starter again if it did.
+  session.detached = stopped.detached;
+  return session;
+}
+
 /** A user opening an earlier transcript creates an independent row.
     Resuming a whole conversation in its existing row keeps its starter. */
-export function openPast(project: string, entry: HistoryEntry, startIn = entry.cwd ?? null): Session {
-  const session = create(project, entry.id, entry.agent, startIn, null, null, entry.account);
+export function openPast(project: string, entry: HistoryEntry, startIn = entry.cwd ?? null, kind?: SessionKind): Session {
+  const session = create(project, entry.id, entry.agent, startIn, null, null, entry.account, undefined, kind);
   if (wentOnFromConversation(project, entry.id)) session.detached = true;
   return session;
 }
@@ -3188,6 +3303,8 @@ export function reopened(
   );
   live.ownWay = ownWay;
   if (resolve && id !== null) pending.add(live.key);
+  if (id !== null) resumed(live, id);
+  cameBack(live.token);
   return live;
 }
 
@@ -3497,12 +3614,12 @@ export function loadWaiting(snapshot?: SessionStoreData["desktop"]) {
   restoringRows.clear();
   restoredWaiting.clear();
   try {
-    const open: unknown = snapshot?.rows ?? JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null");
+    const open: unknown = snapshot?.rows ?? JSON.parse(windowStorage.getItem(OPEN_KEY) ?? "null");
     if (typeof open !== "object" || open === null || (open as Record<string, unknown>).waiting !== true) return;
     const rows = (open as Record<string, unknown>).open;
     if (Array.isArray(rows)) for (const row of rows)
       if (typeof row?.id === "string") restoringRows.add(row.id);
-    const stored: unknown = snapshot?.waiting ?? JSON.parse(localStorage.getItem(WAITING_KEY) ?? "null");
+    const stored: unknown = snapshot?.waiting ?? JSON.parse(windowStorage.getItem(WAITING_KEY) ?? "null");
     if (typeof stored !== "object" || stored === null) return;
     const now = Date.now();
     for (const [id, kept] of Object.entries(stored)) {
@@ -3628,7 +3745,7 @@ export function followWaiting(): () => void {
     $effect(() => {
       const record = waitingRecord();
       try {
-        localStorage.setItem(WAITING_KEY, JSON.stringify(record));
+        windowStorage.setItem(WAITING_KEY, JSON.stringify(record));
       } catch {
         // Non-fatal: the rows come back read after a restart.
       }
@@ -3899,6 +4016,8 @@ export function bringBack(key: string) {
 /** The conversation each closed row's run had, by its pty, until that run
     is heard to end. */
 const closedRuns = new Map<string, string>();
+/** The ptys of rows that close once their stop is answered. */
+const stoppingRows = new Set<string>();
 
 /** The exit of an agent that shut down on a hang-up, as Claude Code does:
     128 and the signal's number. */
@@ -3924,6 +4043,13 @@ export function ended(event: SessionEnded): boolean {
   const session = sessions.all.find(
     (candidate) => candidate.ptyId === event.id,
   );
+  if (session !== undefined && stoppingRows.has(event.id)) {
+    // Its row closes as soon as the stop is answered.
+    closedRuns.delete(event.id);
+    session.ptyId = null;
+    if (session.id !== null) terminalEnded(session.id, shutDown(event));
+    return true;
+  }
   if (session === undefined) {
     // The run of a row closed while it went on.
     const id = closedRuns.get(event.id);
@@ -4007,6 +4133,40 @@ let startingAgain: (key: string) => boolean = () => false;
 
 export function onStartingAgain(handler: (key: string) => boolean) {
   startingAgain = handler;
+}
+
+/** What has the core stop an integrated session's run before its row
+    closes, and answers whether it did. */
+let stopIntegratedFirst: (session: Session) => Promise<boolean> = async () => true;
+
+export function onIntegratedStopFirst(handler: (session: Session) => Promise<boolean>) {
+  stopIntegratedFirst = handler;
+}
+
+/** Hears of each row that resumes a past conversation. */
+let resumed: (session: Session, id: string) => void = () => {};
+
+export function onResumed(handler: (session: Session, id: string) => void) {
+  resumed = handler;
+}
+
+/** Hears of each new session the user starts in a project. */
+let startedNew: (session: Session) => void = () => {};
+
+export function onStartedNew(handler: (session: Session) => void) {
+  startedNew = handler;
+}
+
+export function userStarted(session: Session) {
+  startedNew(session);
+}
+
+/** The rows whose stop the core has been asked for and has not answered.
+    Nothing is sent to one, since its run would not take it. */
+const stopsAsked = new SvelteSet<string>();
+
+export function isStopping(key: string): boolean {
+  return stopsAsked.has(key);
 }
 
 /** What stops an integrated session's agent and keeps its row, whose run
@@ -4313,11 +4473,75 @@ async function letGoOf(project: string, request: string) {
   }
 }
 
-/** The explicit Stop action also stops a run another window started. */
-export function stopAndClose(key: string) {
+/** Whether the core refused a stop because the run has ended already. */
+export function runGone(error: unknown): boolean {
+  return /no such session/i.test(String(error));
+}
+
+/** Has the core stop a terminal row's agent. False when it goes on. */
+async function stopTerminalFirst(session: Session): Promise<boolean> {
+  const pty = session.ptyId;
+  if (pty === null) return true;
+  if (session.id !== null) closedRuns.set(pty, session.id);
+  stoppingTerminal(pty, session.token);
+  stoppingRows.add(pty);
+  try {
+    await core().kill(pty);
+  } catch (error) {
+    // Null once its end was heard.
+    if (session.ptyId !== null && !runGone(error)) {
+      stoppedTerminal(pty);
+      closedRuns.delete(pty);
+      return false;
+    }
+    stoppedTerminal(pty);
+    closedRuns.delete(pty);
+  } finally {
+    stoppingRows.delete(pty);
+  }
+  session.ptyId = null;
+  return true;
+}
+
+/** Stops a session, whichever window started its run, and closes its row
+    once the core has the stop. False when the stop failed: the run goes on
+    and its row stands as it was. `closed` runs as the row goes, before
+    anything is drawn without it. A stop asked for while one is on its way
+    shares its answer. */
+export async function stopSession(key: string, closed?: () => void): Promise<boolean> {
   const session = byKey(key);
-  if (session) session.following = false;
+  if (session === null) return true;
+  const asked = stopsGoing.get(key);
+  if (asked !== undefined) {
+    const stopped = await asked;
+    if (stopped) closed?.();
+    return stopped;
+  }
+  const going = stopAndClose(session, closed);
+  stopsGoing.set(key, going);
+  try {
+    return await going;
+  } finally {
+    stopsGoing.delete(key);
+  }
+}
+
+/** The stops on their way, by row. */
+const stopsGoing = new Map<string, Promise<boolean>>();
+
+async function stopAndClose(session: Session, closed?: () => void): Promise<boolean> {
+  const { key } = session;
+  stopsAsked.add(key);
+  try {
+    const stopped = session.kind === "integrated" ? await stopIntegratedFirst(session) : await stopTerminalFirst(session);
+    if (!stopped) return false;
+  } finally {
+    stopsAsked.delete(key);
+  }
+  session.following = false;
   close(key);
+  closed?.();
+  return true;
 }
 
 /** Closes a row of a session on another machine, which runs on there. */
@@ -4405,6 +4629,9 @@ export function close(key: string, keepShells = false, pruned = false) {
   // The browser tabs opened for the session go with the row.
   void closeOwner({ kind: "session", key });
   earlierRowGone(key);
+  // A row closed for one that takes its place hands its place in the order
+  // on, by the token.
+  if (!keepShells && !heldElsewhere) forgetSeen(session.token);
 
   const at = sessions.all.indexOf(session);
   sessions.all.splice(at, 1);
@@ -4477,6 +4704,7 @@ export function unprompted(session: Session): boolean {
 /** The word shown in the pane header. */
 export function statusLabel(session: Session | null): string {
   if (session === null) return "no session";
+  if (isStopping(session.key)) return "stopping";
   // A session whose workflow is lost has not started: it waits on the
   // user to say how it goes on.
   if (session.workflowLost !== null) return "waiting for your choice";
@@ -4663,6 +4891,11 @@ const EMPTIES = "\x03";
 /** The keys that stop the turn an agent in a terminal is taking, sent
     alone: Escape and Ctrl+C. */
 const INTERRUPTS = new Set(["\x1b", "\x03"]);
+/** What answers a prompt in a terminal: anything with an Enter, a key of
+    its own such as the number of a choice, or Escape, its No. The arrows
+    and Tab only move in it. */
+// eslint-disable-next-line no-control-regex
+const ANSWERS = /[\r\n]|^(?:\x1b|[^\x00-\x20\x7f])$/u;
 
 /** The user typed into a pty. A line sent is the agent spoken to: from
     then on what it writes back can be work. A key while the agent asks
@@ -4686,8 +4919,12 @@ export function typed(ptyId: string, data: string) {
     stirred(session);
     // A line sent is the user's activity, which a slash command is too
     // though the agent fires no prompt hook for it.
-    if (session.needs === null && (worded.has(session.key) || /\S/u.test(data))) touched(session);
+    if (session.needs === null && (worded.has(session.key) || /\S/u.test(data))) {
+      touched(session);
+      usedOnScreen(session.token);
+    }
   }
+  if (session.needs !== null && ANSWERS.test(data)) usedOnScreen(session.token);
   pressed.set(session.key, Date.now());
   const hooked = session.exact && capsOf(session.agent).turnSource === "hooks";
   if (hooked && session.needs === "permission") {
@@ -5098,6 +5335,30 @@ export function markRead(key: string) {
   if (atRest(session)) rested.add(key);
 }
 
+/** Marks a session read, and hands back what makes it wait for the user
+    again just as it did. */
+export function readForNow(key: string): () => void {
+  const session = byKey(key);
+  if (session === null) return () => {};
+  const { unread, note, notice, seenTurn, changedAt } = session;
+  const mark = marks.get(key);
+  const restored = restoredWaiting.get(key);
+  const held = markedOnScreen === key;
+  const wasRested = rested.has(key);
+  markRead(key);
+  return () => {
+    const row = byKey(key);
+    if (row === null) return;
+    Object.assign(row, { unread, note, notice, seenTurn, changedAt });
+    if (restored !== undefined) restoredWaiting.set(key, restored);
+    if (!wasRested) rested.delete(key);
+    if (held) markedOnScreen = key;
+    if (mark === undefined) return;
+    marks.set(key, mark);
+    marksChanged();
+  };
+}
+
 /** The line the row shows under the name, kept as its notice too. */
 function leaveLine(session: Session, line: string) {
   session.note = line;
@@ -5393,6 +5654,7 @@ export function reset() {
   onStart.clear();
   endings.clear();
   closedRuns.clear();
+  stoppingRows.clear();
   pressed.clear();
   lastKeys.clear();
   for (const key of Object.keys(drafts)) delete drafts[key];
@@ -5438,6 +5700,9 @@ export function reset() {
   dirtyMirror.clear();
   mirrorFlushScheduled = false;
   savedStarts.clear();
+  recordedStarts = new Map();
+  recordedLinks = new Map();
+  startsRead = false;
   desktopDetachments.clear();
   remoteDetached.clear();
   resetSessionStore();

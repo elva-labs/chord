@@ -232,7 +232,9 @@ pub(crate) fn with_sink(
         } => {
             let dest = destination(&path, &name)?;
             let remote = full(&url)?.remote;
-            if target(&dest, &remote)? != "absent" {
+            // The phone checks the destination before taking the job
+            // lock. Installation always claims it by exclusive rename.
+            if phone.is_none() && target(&dest, &remote)? != "absent" {
                 return Err("That name is taken".into());
             }
             let subpath = subpath

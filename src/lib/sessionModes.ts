@@ -23,6 +23,8 @@
  * The newest few hundred are kept.
  */
 
+import { windowStorage } from "$lib/windowStorage";
+
 const KEY = "chord.modes";
 const MOST = 500;
 /** How a record a terminal run holds is marked where it is stored. */
@@ -40,7 +42,7 @@ function read(): Map<string, Kept> {
   kept = new Map();
   let lapsed = false;
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     if (Array.isArray(stored))
       for (const entry of stored) {
@@ -60,7 +62,7 @@ function read(): Map<string, Kept> {
 
 function write(modes: Map<string, Kept>) {
   try {
-    localStorage.setItem(
+    windowStorage.setItem(
       KEY,
       JSON.stringify([...modes].map(([id, { mode, held }]) => (held ? [id, mode, HELD] : [id, mode]))),
     );

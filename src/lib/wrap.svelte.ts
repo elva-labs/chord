@@ -8,6 +8,7 @@
  * opens as the last one was drawn.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import type { Settings } from "$lib/core";
 import { persist } from "$lib/persist";
 
@@ -25,7 +26,7 @@ export function wrapSettings(): Pick<Settings, "wordWrap"> {
 
 function remember() {
   try {
-    localStorage.setItem(KEY, wrap.on ? "on" : "off");
+    windowStorage.setItem(KEY, wrap.on ? "on" : "off");
   } catch {
     // Non-fatal: the next start draws the default until the core answers.
   }
@@ -34,7 +35,7 @@ function remember() {
 /** Reads the window's own copy, for the first frame. */
 export function loadWrap() {
   try {
-    wrap.on = localStorage.getItem(KEY) === "on";
+    wrap.on = windowStorage.getItem(KEY) === "on";
   } catch {
     wrap.on = false;
   }

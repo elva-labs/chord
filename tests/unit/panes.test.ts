@@ -21,6 +21,10 @@ import { files, refresh, select as selectFile, treeSettled, clear as clearFiles 
 
 /** Stands in for git. Reassigned per test rather than mocked per call. */
 const fake = {
+  killed: [] as string[],
+  kill: async (id: string): Promise<void> => {
+    fake.killed.push(id);
+  },
   status: [] as {
     path: string;
     status: string;
@@ -98,7 +102,7 @@ vi.mock("$lib/core", () => ({
     onGitChanged: async () => () => {},
     watchShown: async () => {},
     onShownChanged: async () => () => {},
-    kill: async () => {},
+    kill: async (id: string) => fake.kill(id),
     transcripts: async (_project: string, agent: string) =>
       agent === "claude-code" ? fake.transcripts : fake.codexTranscripts,
     transcriptsMany: async (projects: string[], agent: string) => {
@@ -880,7 +884,7 @@ describe("SessionsPane", () => {
     expect(screen.queryByTestId("project-menu")).toBeNull();
   });
 
-  it("keeps an open menu's items in place, Make inactive disabled once something holds the project", async () => {
+  it("keeps an open menu's items in place, Move to Inactive disabled once something holds the project", async () => {
     workspace.open.push(repo("/repo", "repo"), repo("/other", "other"));
     workspace.active = "/repo";
     touch("/other");
@@ -893,7 +897,7 @@ describe("SessionsPane", () => {
     const items = () => within(head).getAllByRole("menuitem").map((one) => one.querySelector("span")!.textContent!.trim());
     const before = items();
     const pane = head.closest<HTMLElement>(".nav")!;
-    for (let at = 0; at < before.indexOf("Make inactive"); at += 1) await fireEvent.keyDown(pane, { key: "ArrowDown" });
+    for (let at = 0; at < before.indexOf("Move to Inactive"); at += 1) await fireEvent.keyDown(pane, { key: "ArrowDown" });
 
     const live = create("/other");
     started(live.key, "pty-1", "s-1");
@@ -908,7 +912,7 @@ describe("SessionsPane", () => {
     expect(within(head).getByTestId("project-menu-inactive-detail")).toHaveTextContent("A session is working");
   });
 
-  it("offers Make inactive for a listed project, disabled with the reason while something holds it", async () => {
+  it("offers Move to Inactive for a listed project, disabled with the reason while something holds it", async () => {
     workspace.open.push(repo("/repo", "repo"), repo("/old", "old"));
     workspace.active = "/repo";
     touch("/old", Date.now() - 30 * 24 * 3600 * 1000);
@@ -917,7 +921,7 @@ describe("SessionsPane", () => {
     const head = document.querySelector<HTMLElement>('[data-row="project:/repo"]')!;
     await fireEvent.click(within(head).getByTestId("project-more"));
     const item = within(head).getByTestId("project-menu-inactive");
-    expect(item).toHaveTextContent("Make inactive");
+    expect(item).toHaveTextContent("Move to Inactive");
     expect(item).not.toHaveClass("destructive");
     expect(item.nextElementSibling).toHaveAttribute("role", "separator");
 
@@ -931,7 +935,7 @@ describe("SessionsPane", () => {
       const held = within(head).getByTestId("project-menu-inactive");
       expect(held).toBeDisabled();
       expect(within(head).getByTestId("project-menu-inactive-detail")).toHaveTextContent(words);
-      expect(held).toHaveAccessibleName("Make inactive");
+      expect(held).toHaveAccessibleName("Move to Inactive");
       expect(held).toHaveAccessibleDescription(words);
       row.status = "exited";
       row.working = false;
@@ -1504,6 +1508,7 @@ describe("SessionsPane", () => {
     expect(x).toHaveAttribute("title", "Move to Earlier");
     expect(x.getAttribute("aria-label")).toMatch(/^Move .* to Earlier$/);
     await fireEvent.click(x);
+    await fireEvent.focusOut(screen.getByTestId("sessions-nav"));
     await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1"));
     expect(row()).toBeNull();
     expect(sessions.all.map((session) => session.key)).toContain(one.key);
@@ -1530,6 +1535,7 @@ describe("SessionsPane", () => {
       await fireEvent.keyDown(nav, { key: "ArrowDown" });
     expect(at()).toBe(`session:${one.key}`);
     await fireEvent.keyDown(nav, { key: "Delete" });
+    await fireEvent.focusOut(nav);
     await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1"));
     expect(sessions.all.map((session) => session.key)).toContain(one.key);
   });
@@ -1578,7 +1584,7 @@ describe("SessionsPane", () => {
 
   // A moved row that needs the user stands out of Earlier while it does,
   // and goes back once that is over unless it was active since the move.
-  it("keeps a moved row visible while it needs attention or a child runs or asks", async () => {
+  it("keeps a moved row visible while it needs attention or a child asks, not while one runs", async () => {
     workspace.open.push(repo("/repo", "repo"));
     workspace.active = "/repo";
     const one = create("/repo", null, "claude-code");
@@ -1603,16 +1609,16 @@ describe("SessionsPane", () => {
     byKey(one.key)!.unread = false;
     await waitFor(() => expect(fold()).toHaveTextContent("Earlier · 1"));
 
-    // A running child holds its starter out of Earlier, as does a pending request.
+    // A child at work goes along with its starter; one that asks holds it out.
     const kid = create("/repo", null, "claude-code");
     conductor.startedBy[kid.key] = one.token;
     started(kid.key, "pty-3", "session-3");
     sessions.active = two.key;
-    await waitFor(() => expect(fold()).toBeNull());
-    byKey(kid.key)!.needs = "permission";
-    byKey(kid.key)!.status = "dormant";
+    byKey(kid.key)!.working = true;
     await tick();
-    expect(fold()).toBeNull();
+    expect(fold()).toHaveTextContent("Earlier · 1");
+    byKey(kid.key)!.needs = "permission";
+    await waitFor(() => expect(fold()).toBeNull());
     byKey(kid.key)!.needs = null;
     await waitFor(() => expect(fold()).toHaveTextContent("Earlier · 1"));
 
@@ -1625,66 +1631,245 @@ describe("SessionsPane", () => {
     expect(fold()).toBeNull();
   });
 
-  // The row's menu stops a live session, which leaves it under the
-  // project's own past; a past row's archive button files it with the
-  // sessions to resume. Two steps, never both at once.
-  it("closes a live session, then archives it from its past row", async () => {
+  /** Opens one project with a session of its own running, and the pane. */
+  function leaving() {
+    fake.killed = [];
+    fake.kill = async (id) => {
+      fake.killed.push(id);
+    };
     workspace.open.push(repo("/repo", "repo"));
     workspace.active = "/repo";
-    const one = create("/repo", null, "claude-code");
-    started(one.key, "pty-1", "session-1");
-    fake.transcripts = [
-      { id: "session-1", title: "first", modified: recent(), size: 400 },
-      { id: "session-3", title: "third", modified: recent(200), size: 400 },
-    ];
-    layout.focus = "sessions";
-
+    const mine = create("/repo", null, "claude-code");
+    started(mine.key, "pty-1", "session-1");
+    byKey(mine.key)!.activeAt = Date.now() - 2000;
+    layout.focus = "agent";
     render(SessionsPane);
-    expect(screen.queryByTestId("archive-past")).toBeNull();
-    await fireEvent.contextMenu(screen.getByTestId("session-row"));
+    const row = (key: string) => document.querySelector<HTMLElement>(`[data-row="session:${key}"]`);
+    const x = (key: string) => within(row(key)!).queryByTestId("close-session");
+    const child = (turnEnd: "completed" | null = "completed") => {
+      const kid = create("/repo", null, "claude-code");
+      conductor.startedBy[kid.key] = mine.token;
+      started(kid.key, `pty-${kid.key}`, `session-${kid.key}`);
+      sessions.active = mine.key;
+      Object.assign(byKey(kid.key)!, { activeAt: Date.now() - 2000, turnEnd, working: turnEnd === null });
+      return byKey(kid.key)!;
+    };
+    return { mine: byKey(mine.key)!, row, x, child };
+  }
+
+  it("puts a working session away with ×, unread or not, and stops nothing", async () => {
+    const { mine, x } = leaving();
+    mine.working = true;
+    mine.unread = true;
+    await tick();
+    expect(x(mine.key)).toHaveAttribute("title", "Move to Earlier");
+    await fireEvent.click(x(mine.key)!);
+    await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1"));
+    expect(mine).toMatchObject({ unread: false, working: true, status: "running", ptyId: "pty-1" });
+    expect(fake.killed).toEqual([]);
+  });
+
+  it("gives no × to a session that asks, nor to the starter of one, and Delete leaves both", async () => {
+    const { mine, x, row, child } = leaving();
+    mine.needs = "permission";
+    await tick();
+    expect(x(mine.key)).toBeNull();
+    mine.needs = null;
+    const kid = child();
+    kid.needs = "permission";
+    await tick();
+    expect(x(mine.key)).toBeNull();
+    expect(x(kid.key)).toBeNull();
+    await fireEvent.keyDown(screen.getByTestId("sessions-nav"), { key: "Delete" });
+    await tick();
+    expect(row(mine.key)).not.toBeNull();
+    expect(screen.queryByTestId("earlier-fold")).toBeNull();
+  });
+
+  it("puts a finished started session in Done under its starter, and gives one at work no ×", async () => {
+    const { x, row, child } = leaving();
+    const kid = child(null);
+    await waitFor(() => expect(row(kid.key)).not.toBeNull());
+    expect(x(kid.key)).toBeNull();
+    Object.assign(kid, { working: false, turnEnd: "completed", unread: true });
+    await waitFor(() => expect(x(kid.key)).toHaveAttribute("title", "Move to Done"));
+    await fireEvent.click(x(kid.key)!);
+    await waitFor(() => expect(screen.getByTestId("finished-fold")).toHaveTextContent("Done · 1"));
+    expect(kid).toMatchObject({ status: "running", unread: false });
+    expect(fake.killed).toEqual([]);
+    // What it says next brings it back under its starter.
+    kid.unread = true;
+    await waitFor(() => expect(row(kid.key)).not.toBeNull());
+    expect(screen.queryByTestId("finished-fold")).toBeNull();
+  });
+
+  it("puts a starter away with the sessions it started that are at work", async () => {
+    const { mine, x, child } = leaving();
+    child(null);
+    await tick();
+    await fireEvent.click(x(mine.key)!);
+    await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1"));
+    expect(fake.killed).toEqual([]);
+  });
+
+  it("stops a session from its menu, which leaves it among the past ones with no ×", async () => {
+    fake.transcripts = [{ id: "session-1", title: "first", modified: recent(), size: 400 }];
+    const { mine, row } = leaving();
+    await fireEvent.contextMenu(within(row(mine.key)!).getByTestId("session-row"));
+    expect(screen.getByTestId("session-menu-stop")).toHaveTextContent("Stop session");
     await fireEvent.click(screen.getByTestId("session-menu-stop"));
-    expect(sessions.all).toHaveLength(0);
-    await waitFor(() =>
-      expect(screen.getByTestId("past-session")).toBeInTheDocument(),
-    );
-    await waitFor(() =>
-      expect(screen.getByTestId("earlier-fold")).toHaveTextContent(
-        "Earlier · 1",
-      ),
-    );
-
-    await fireEvent.click(screen.getByTestId("archive-past"));
-    await waitFor(() =>
-      expect(screen.queryByTestId("past-session")).not.toBeInTheDocument(),
-    );
-    await waitFor(() =>
-      expect(screen.getByTestId("earlier-fold")).toHaveTextContent(
-        "Earlier · 2",
-      ),
-    );
-
-    // Delete on a past row under the cursor archives it the same way.
-    const two = create("/repo", null, "claude-code");
-    started(two.key, "pty-2", "session-2");
-    fake.transcripts.push({
-      id: "session-2",
-      title: "second",
-      modified: recent(300),
-      size: 400,
-    });
-    closeStore(two.key);
-    await waitFor(() =>
-      expect(screen.getByTestId("past-session")).toBeInTheDocument(),
-    );
+    await waitFor(() => expect(sessions.all).toHaveLength(0));
+    expect(fake.killed).toEqual(["pty-1"]);
+    await fireEvent.focusOut(screen.getByTestId("sessions-nav"));
+    const past = await screen.findByTestId("past-session");
+    expect(within(past.closest<HTMLElement>(".session")!).queryByRole("button", { name: /Archive|Move to/ })).toBeNull();
     const nav = screen.getByTestId("sessions-nav");
     await fireEvent.keyDown(nav, { key: "ArrowDown" });
-    expect(screen.getByTestId("past-session").closest(".session")).toHaveClass(
-      "cursor",
-    );
     await fireEvent.keyDown(nav, { key: "Delete" });
-    await waitFor(() =>
-      expect(screen.queryByTestId("past-session")).not.toBeInTheDocument(),
-    );
+    await tick();
+    expect(screen.getByTestId("past-session")).toBeInTheDocument();
+  });
+
+  it("keeps the row and says so when a stop fails, and closes it when the run had gone", async () => {
+    const { mine, row } = leaving();
+    const stop = async () => {
+      await fireEvent.contextMenu(within(row(mine.key)!).getByTestId("session-row"));
+      await fireEvent.click(screen.getByTestId("session-menu-stop"));
+    };
+    fake.kill = async () => {
+      throw "could not stop the agent: denied";
+    };
+    await stop();
+    await waitFor(() => expect(screen.getByTestId("reopen-error")).toHaveTextContent("did not stop. It goes on as it was."));
+    expect(mine).toMatchObject({ status: "running", ptyId: "pty-1" });
+    expect(row(mine.key)).not.toBeNull();
+    fake.kill = async () => {
+      throw "no such session";
+    };
+    await stop();
+    await waitFor(() => expect(sessions.all).toHaveLength(0));
+    expect(screen.queryByTestId("reopen-error")).toBeNull();
+  });
+
+  /** The pane with the pointer in it, which keeps the lines up. */
+  async function leavingHere() {
+    const made = leaving();
+    const pane = document.querySelector<HTMLElement>('[data-pane="sessions"]')!;
+    await fireEvent.pointerEnter(pane);
+    const line = () => screen.queryByTestId("left-line");
+    const nav = screen.getByTestId("sessions-nav");
+    return { ...made, pane, line, nav };
+  }
+
+  it("leaves a line where the row stood, whose Undo brings the unread row back just as it was", async () => {
+    const { mine, x, row, line, nav } = await leavingHere();
+    Object.assign(mine, { unread: true, note: "All done", notice: "All done", changedAt: 1234 });
+    await tick();
+    await fireEvent.click(x(mine.key)!);
+    await waitFor(() => expect(line()).toHaveTextContent("Moved to Earlier"));
+    expect(screen.queryByTestId("earlier-fold")).toBeNull();
+    expect(x(mine.key)).toBeNull();
+    expect(mine).toMatchObject({ unread: false, note: null });
+    await fireEvent.click(screen.getByTestId("left-line-back"));
+    await waitFor(() => expect(line()).toBeNull());
+    expect(mine).toMatchObject({ unread: true, note: "All done", notice: "All done", changedAt: 1234, status: "running" });
+    expect(row(mine.key)).toHaveTextContent("All done");
+    // The second click of a double click does not open the row it lands on.
+    const before = sessions.active;
+    sessions.active = null;
+    await fireEvent.click(within(row(mine.key)!).getByTestId("session-row"), { detail: 2 });
+    expect(sessions.active).toBeNull();
+    sessions.active = before;
+    expect(nav).toBeInTheDocument();
+  });
+
+  it("closes the line once the pointer leaves, and shows the row at once when its session asks", async () => {
+    const { mine, x, row, line, pane } = await leavingHere();
+    await fireEvent.click(x(mine.key)!);
+    await waitFor(() => expect(line()).not.toBeNull());
+    mine.needs = "permission";
+    await waitFor(() => expect(within(row(mine.key)!).queryByTestId("session-row")).not.toBeNull());
+    expect(line()).toBeNull();
+    mine.needs = null;
+    await waitFor(() => expect(line()).not.toBeNull());
+    await fireEvent.pointerLeave(pane);
+    await waitFor(() => expect(line()).toBeNull());
+    expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1");
+  });
+
+  it("closes the line on typing to an agent, not on a key held alone", async () => {
+    const { mine, x, line } = await leavingHere();
+    const agent = document.createElement("section");
+    agent.dataset.pane = "agent";
+    document.body.append(agent);
+    await fireEvent.click(x(mine.key)!);
+    await waitFor(() => expect(line()).not.toBeNull());
+    await fireEvent.keyDown(agent, { key: "Shift" });
+    expect(line()).not.toBeNull();
+    await fireEvent.keyDown(agent, { key: "a" });
+    await waitFor(() => expect(line()).toBeNull());
+    agent.remove();
+  });
+
+  it("walks from line to line with Delete, and takes one back with Enter", async () => {
+    const { mine, line, nav, row } = await leavingHere();
+    const two = create("/repo", null, "claude-code");
+    started(two.key, "pty-2", "session-2");
+    byKey(two.key)!.activeAt = Date.now() - 5000;
+    sessions.active = mine.key;
+    await waitFor(() => expect(row(two.key)).not.toBeNull());
+    await fireEvent.keyDown(nav, { key: "Delete" });
+    await waitFor(() => expect(row(mine.key)).toHaveTextContent("Moved to Earlier"));
+    // Held down, the key does nothing more.
+    await fireEvent.keyDown(nav, { key: "Delete", repeat: true });
+    expect(row(mine.key)).toHaveClass("cursor");
+    // On the line it steps on, and only the next press puts that one away.
+    await fireEvent.keyDown(nav, { key: "Delete" });
+    await waitFor(() => expect(row(two.key)).toHaveClass("cursor"));
+    expect(row(two.key)).not.toHaveTextContent("Moved to Earlier");
+    await fireEvent.keyDown(nav, { key: "Delete" });
+    await waitFor(() => expect(row(two.key)).toHaveTextContent("Moved to Earlier"));
+    await fireEvent.keyDown(nav, { key: "Delete" });
+    expect(row(two.key)).toHaveClass("cursor");
+    await fireEvent.keyDown(nav, { key: "Enter" });
+    await waitFor(() => expect(row(two.key)).not.toHaveTextContent("Moved to Earlier"));
+    expect(line()).toHaveTextContent("Moved to Earlier");
+  });
+
+  it("takes a started session back from Done to its place on the rail", async () => {
+    const { x, row, child, line } = await leavingHere();
+    const one = child();
+    const two = child();
+    await waitFor(() => expect(row(two.key)).not.toBeNull());
+    await fireEvent.click(x(one.key)!);
+    await waitFor(() => expect(line()).toHaveTextContent("Moved to Done"));
+    expect(screen.queryByTestId("finished-fold")).toBeNull();
+    const order = () => [...document.querySelectorAll<HTMLElement>(".session.kid")].map((each) => each.dataset.row);
+    expect(order()).toEqual([`session:${one.key}`, `session:${two.key}`]);
+    await fireEvent.click(screen.getByTestId("left-line-back"));
+    await waitFor(() => expect(line()).toBeNull());
+    expect(order()).toEqual([`session:${one.key}`, `session:${two.key}`]);
+    expect(within(row(one.key)!).getByTestId("started-session")).toBeInTheDocument();
+  });
+
+  it("resumes a stopped session from its line, off screen as it was", async () => {
+    const { mine, row, child, line } = await leavingHere();
+    const one = child();
+    const two = child(null);
+    const token = one.token;
+    one.turns = 1;
+    await waitFor(() => expect(row(two.key)).not.toBeNull());
+    fake.transcripts = [{ id: one.id!, title: "first", modified: recent(), size: 400 }];
+    await fireEvent.contextMenu(within(row(one.key)!).getByTestId("started-session"));
+    await fireEvent.click(screen.getByTestId("session-menu-stop"));
+    await waitFor(() => expect(line()).toHaveTextContent("Stopped"));
+    expect(byKey(one.key)).toBeNull();
+    expect(screen.queryByTestId("finished-fold")).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: /^Resume/ }));
+    await waitFor(() => expect(line()).toBeNull());
+    const again = sessions.all.find((each) => each.id === one.id || each.resumedFrom === one.id)!;
+    expect(again).toMatchObject({ token, status: "starting" });
+    expect(sessions.active).toBe(mine.key);
   });
 
   it("starts a new session from the keyboard", async () => {
@@ -1843,9 +2028,9 @@ describe("SessionsPane", () => {
     expect(screen.getByTestId("new-session")).toBeDisabled();
   });
 
-  // One new-session button in the head, which asks in the palette which
-  // project, and one in each project's header, which asks for a session in
-  // that project.
+  // One new-session button in the head, which asks in the palette with the
+  // project on screen filled in, and one in each project's header, which
+  // asks for a session in that project.
   it("offers a new session from the head and from each project's header", async () => {
     workspace.open.push(repo("/one", "one"), repo("/two", "two"));
     workspace.active = "/one";
@@ -1856,7 +2041,7 @@ describe("SessionsPane", () => {
     await fireEvent.click(screen.getByTestId("new-session"));
     expect(palette.open).toBe(true);
     expect(palette.mode).toBe("new");
-    expect(palette.steps).toEqual([]);
+    expect(palette.steps).toEqual([{ kind: "project", path: "/one" }]);
     expect(sessions.all).toHaveLength(0);
     resetPalette();
 
@@ -1872,6 +2057,13 @@ describe("SessionsPane", () => {
     startReady();
     expect(workspace.active).toBe("/two");
     expect(sessions.all.map((session) => session.project)).toEqual(["/two"]);
+
+    // With no project on screen the head's asks which.
+    resetPalette();
+    workspace.active = null;
+    await tick();
+    await fireEvent.click(screen.getByTestId("new-session"));
+    expect(palette.steps).toEqual([]);
   });
 
   // A session asked for from a project's + starts through the palette's own

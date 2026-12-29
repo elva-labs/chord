@@ -585,11 +585,11 @@ test.describe("the orchestrator", () => {
     await page.keyboard.press("Backspace");
     await expect(started).toHaveCount(1);
 
-    // Its own × still stops it.
-    const stop = page.locator(".session.kid").getByTestId("close-session");
+    // At work it has no ×, since its starter waits on it. Its menu stops it.
     await page.locator(".session.kid").hover();
-    await expect(stop).toBeVisible();
-    await stop.click();
+    await expect(page.locator(".session.kid").getByTestId("close-session")).toHaveCount(0);
+    await started.click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     await expect(page.getByTestId("started-session")).toHaveCount(0);
   });
 
@@ -1001,8 +1001,8 @@ test.describe("a started session in a project of its own", () => {
   });
 
   // With that session on screen its starter's project is the one on
-  // screen, for the palette as for the pane: the head's + asks which
-  // project with the starter's first and under the cursor, though the
+  // screen, for the palette as for the pane: the head's + fills it in, and
+  // the question which project has it first and under the cursor, though the
   // project in front is still the one the session runs in.
   test("offers the starter's project first for a new session from the head", async ({ page }) => {
     await installFakeCore(page, {
@@ -1027,6 +1027,8 @@ test.describe("a started session in a project of its own", () => {
 
     await page.getByTestId("new-session").click();
     await expect(page.getByTestId("palette")).toHaveAttribute("data-mode", "new");
+    await expect(page.locator("[data-testid='palette-row'][data-kind='ready']")).toBeVisible();
+    await page.keyboard.press("Backspace");
     const options = page.getByTestId("palette-row");
     await expect(options).toHaveCount(2);
     await expect(options.first()).toContainText("demo");

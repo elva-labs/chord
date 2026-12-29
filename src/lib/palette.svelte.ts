@@ -1,7 +1,11 @@
 import { loginLabel, folderForAccount, resolveChoices } from "$lib/logins.svelte";
 import { tick } from "svelte";
 import { asksThere } from "$lib/accountThere";
-import { ACTIONS, chordFor, describe, type ActionKey } from "$lib/keys.svelte";
+import { ACTIONS, chordFor, describe, inMode, type ActionKey } from "$lib/keys.svelte";
+import { takeFromEarlier } from "$lib/earlier.svelte";
+import { asWindowRow, destinationsOf, drawnUnder, listedInEarlier, standsInEarlier } from "$lib/putAway.svelte";
+import { seenAt } from "$lib/seen.svelte";
+import { elsewhere } from "$lib/elsewhere.svelte";
 import { actionFor, type Action } from "$lib/keymap";
 import {
   canPreview,
@@ -120,8 +124,12 @@ import { lead, workAs } from "$lib/integrated.svelte";
  * action the keys can do and the few that have no chord. A `>` typed first
  * in go to switches to commands.
  *
- * A session is listed by when it last changed, with its state, its project
- * and the time. A project is listed with how many sessions are live in it,
+ * With nothing typed, go to lists the sessions in the order they were last
+ * on screen, without the one that is, so the first is the one before it.
+ * The ones not opened yet follow, one that asks first, and with them one put
+ * away that is active again. One put away or closed is otherwise found by
+ * typing alone, until it is opened again. A session is
+ * listed with its state, its project and the time. A project is listed with how many sessions are live in it,
  * or when it was last used. An action is listed with its chord. Going to
  * the next session that needs you leads the commands, since it is what the
  * palette is opened for most.
@@ -331,6 +339,8 @@ const JUMP = ACTIONS.find(({ key }) => key === "session.attention")!;
 export const ATTENTION_LABEL = JUMP.label;
 
 export const SESSIONS = "Sessions";
+export const LAST_SEEN = "Last seen";
+export const NOT_OPENED = "Not opened yet";
 export const CHATS = "Chats";
 export const PROJECTS = "Projects";
 
@@ -574,10 +584,11 @@ function wrapCommand(): PaletteItem | null {
   };
 }
 
-/** The chats a query leaves, open and past, the latest changed first. A
+/** The chats a query leaves, open and past, the latest changed first. With
+    nothing typed, those last on screen are among the sessions instead. A
     chat matches on its name and on the word chat, which lists them all. */
 function chatItems(query: string, now: number): PaletteItem[] {
-  const rows = chatRows().map((session) => ({
+  const rows = chatRows().filter((session) => query.trim() !== "" || seenAt(session.token) === null).map((session) => ({
     at: lastActive(session),
     item: {
       kind: "session",
@@ -663,25 +674,74 @@ export function readPastForGoTo() {
 }
 
 const watched = $derived(machineGroups(ALL, machineView.machines, [], new Set(), () => null));
-function watchedItems(query: string, now: number): PaletteItem[] {
-  const found: PaletteItem[] = [];
-  for (const { id, row, path, machine } of watched.listed.values()) {
+const destinations = $derived(destinationsOf(watched.listed.values()));
+
+/** Whether the sessions list has this session in Earlier by hand. */
+const standsAway = (session: Session) =>
+  standsInEarlier(session, drawnUnder(session, machineView.pick === ALL, destinations));
+
+/** Whether a project has rows in the sessions list. */
+const drawn = (path: string) => watched.byPath.has(path) || workspace.open.some((project) => project.path === path);
+
+function watchedItems(query: string, now: number): Standing[] {
+  const found: Standing[] = [];
+  for (const listed of watched.listed.values()) {
+    const { id, row, path, machine } = listed;
     const move = movedAwayOf(row.token);
     if (move && movedHost(move) !== hostFor(machine)) continue;
     const label = row.title || "New session";
     const tag = machineLabel(machine);
     const project = watched.byPath.get(path)!.project.name;
     if (!matches([label, tag, project].join(" "), query)) continue;
-    found.push({ kind: "listed", id, label, machine: tag, group: SESSIONS, project,
-      waiting: needs(row), when: row.running ? "now" : since(activeAt(row), now) });
+    const held = sessions.all.find((session) => session.project === path && session.token === row.token);
+    found.push({
+      token: row.token,
+      changed: activeAt(row),
+      asks: row.waits != null,
+      away: asWindowRow(held, drawn) ? standsAway(held) : listedInEarlier(listed, held),
+      item: { kind: "listed", id, label, machine: tag, group: SESSIONS, project,
+        waiting: needs(row), when: row.running ? "now" : since(activeAt(row), now) },
+    });
   }
   return found;
 }
 
-function changedAt(item: PaletteItem) {
-  if (item.kind === "session") return lastChanged(item.session);
-  if (item.kind === "listed") return activeAt(watched.listed.get(item.id)!.row);
-  return 0;
+/** The token of the session on screen, another machine's shown in its
+    place included. */
+export function tokenOnScreen(): string | null {
+  if (elsewhere.open !== null) return elsewhere.open;
+  return sessions.active === null ? null : (byKey(sessions.active)?.token ?? null);
+}
+
+/** What orders a session's row in go to. */
+interface Standing {
+  item: PaletteItem;
+  token: string;
+  /** When it last changed. */
+  changed: number;
+  asks: boolean;
+  /** It stands in Earlier because the user put it there. */
+  away: boolean;
+}
+
+/** The sessions a query leaves. With nothing typed, those that were on
+    screen, the latest first, and then those not opened yet, one that asks
+    before the rest and the latest changed first. The one on screen is not
+    among them, nor one put away. A query finds them all, in the same order,
+    with the one on screen last. */
+function sessionRows(found: Standing[], query: string): PaletteItem[] {
+  const current = tokenOnScreen();
+  const typed = query.trim() !== "";
+  const place = ({ token }: Standing) => (token === current ? Infinity : (seenAt(token) ?? Number.MAX_SAFE_INTEGER));
+  const order = (a: Standing, b: Standing) => {
+    const [first, second] = [place(a), place(b)];
+    if (first !== second) return first < second ? -1 : 1;
+    return Number(b.asks) - Number(a.asks) || b.changed - a.changed;
+  };
+  return found
+    .filter((row) => typed || (row.token !== current && (seenAt(row.token) !== null || !row.away)))
+    .sort(order)
+    .map(({ item, token }) => (typed ? item : ({ ...item, group: seenAt(token) === null ? NOT_OPENED : LAST_SEEN } as PaletteItem)));
 }
 
 /** The sessions, the chats and the projects a query leaves, in that order,
@@ -690,31 +750,43 @@ function changedAt(item: PaletteItem) {
     lists no commands otherwise. */
 export function goToItems(query: string): PaletteItem[] {
   const now = Date.now();
-  const rows = sessions.all
-    .filter(session => !isChat(session) && !removedHere(session))
-    .flatMap((session): PaletteItem[] => {
+  const typed = query.trim() !== "";
+  const found = sessions.all
+    .flatMap((session): Standing[] => {
+      const wasSeen = seenAt(session.token) !== null;
+      const chat = isChat(session);
+      if (removedHere(session)) return [];
+      // A chat not seen in the main window has its own heading.
+      if (chat && (typed || !wasSeen)) return [];
       const source = machineView.machines.find(m => hostFor(m) === hostOf(session.project));
       if (source && watched.listed.has(rowId(source, session))) return [];
       const owner = mainOrActive(session) ? null : rowStarter(session);
-      const project = projectLabel(session.project);
+      const project = chat ? "chat" : projectLabel(session.project);
       const name = rowName(session);
-      const label = name ?? "New session";
+      const label = name ?? (chat ? "New chat" : "New session");
+      // A finished session another started is found by its own name or id,
+      // or by having been on screen.
       if (owner === null ? !matches(label + " " + project, query)
-        : !query.trim() || !matches([name, session.id].join(" "), query)) return [];
+        : typed ? !matches([name, session.id].join(" "), query) : !wasSeen) return [];
       return [{
-        kind: "session",
-        id: `session:${session.key}`,
-        ...(source ? { machine: machineLabel(source) } : {}),
-        label,
-        unnamed: name === null,
-        group: SESSIONS,
-        session,
-        project: owner === null ? project : project + " · Started by " + starterName(owner),
-        when: since(activeShown(session, now), now),
+        token: session.token,
+        changed: lastChanged(session),
+        asks: session.needs !== null,
+        away: standsAway(session),
+        item: {
+          kind: "session",
+          id: `session:${session.key}`,
+          ...(source ? { machine: machineLabel(source) } : {}),
+          label,
+          unnamed: name === null,
+          group: SESSIONS,
+          session,
+          project: owner === null ? project : project + " · Started by " + starterName(owner),
+          when: since(activeShown(session, now), now),
+        },
       }];
     });
-  rows.push(...watchedItems(query, now));
-  rows.sort((a, b) => changedAt(b) - changedAt(a));
+  const rows = sessionRows([...found, ...watchedItems(query, now)], query);
   const earlier = pastItems(query, now);
   const talks = chatItems(query, now);
   const projects = projectsByUse()
@@ -749,6 +821,12 @@ export function goToItems(query: string): PaletteItem[] {
   return first ? [...shown, ...rows, ...earlier, ...talks, ...projects] : [...rows, ...earlier, ...talks, ...projects, ...shown];
 }
 
+/** An action's chord as the window's mode has it: none for the one of a new
+    session and a new untitled file that the chord they share is not now. */
+function chordNow(action: ActionKey): string {
+  return inMode(action, layout.mode === "editing") === action ? describe(chordFor(action)) : "";
+}
+
 /** The commands a query leaves: the jump to who needs you, then the ones
     with no chord, then every action the keys can do. */
 export function commandItems(query: string): PaletteItem[] {
@@ -776,16 +854,19 @@ export function commandItems(query: string): PaletteItem[] {
   // Nothing new starts in the orchestrator folder, so with it on screen
   // only New session is offered, which asks for the project.
   const here = startsIn(onScreen()) ? onScreen() : null;
+  // The chord that starts a session is on the command that does the same.
+  const start = chordNow("session.new");
+  const known = projectForNew() !== null;
   const other = here === null ? null : otherWay(here);
   const view = viewCommand();
   const wrapping = wrapCommand();
   const move = moveCommand();
   const commands: PaletteItem[] = [
-    ...(workspace.open.length === 0 ? [] : [command("new", COMMAND_LABELS.new)]),
+    ...(workspace.open.length === 0 ? [] : [command("new", COMMAND_LABELS.new, known ? "" : start)]),
     ...(chats.dir === null ? [] : [command("newChat", "New chat")]),
     ...(here === null
       ? []
-      : [command("newHere", `${COMMAND_LABELS.new} in ${projectLabel(here)}`)]),
+      : [command("newHere", `${COMMAND_LABELS.new} in ${projectLabel(here)}`, known ? start : "")]),
     // The other way from New session's, for one session in the project on
     // screen, alone.
     ...(other === null
@@ -820,7 +901,7 @@ export function commandItems(query: string): PaletteItem[] {
   ];
   const actions = ACTIONS.filter(
     ({ key }) =>
-      key !== "palette" && key !== "session.attention" && key !== "editor.wrap" &&
+      key !== "palette" && key !== "session.attention" && key !== "session.new" && key !== "editor.wrap" &&
       (key !== "chat.new" || chats.dir !== null),
   ).map(({ key, label }): PaletteItem => ({
     kind: "action",
@@ -828,7 +909,7 @@ export function commandItems(query: string): PaletteItem[] {
     label,
     group: null,
     action: key,
-    chord: describe(chordFor(key)),
+    chord: chordNow(key),
   }));
   const app = [attention, ...commands, ...actions];
   const taken = new Set(app.map((item) => normal(item.label)));
@@ -1374,22 +1455,12 @@ export function pickable(item: PaletteItem): boolean {
   return true;
 }
 
-/** The entry the cursor starts on when the list is not narrowed: in go to,
-    the first session that is not the one on screen; in a new session, the
-    account the project runs under, the harness it used last, or the agent
+/** The entry the cursor starts on when the list is not narrowed: in a new
+    session, the account the project runs under, the harness it used last, or the agent
     last picked there. Null leaves it to the first entry that does
     something. */
 export function startingId(): string | null {
   if (palette.query.trim() !== "") return null;
-  if (palette.mode === "goto") {
-    const active = sessions.active === null ? null : byKey(sessions.active);
-    return goToItems("").find(item => {
-      if (item.kind === "session") return item.session.key !== sessions.active;
-      if (item.kind !== "listed") return false;
-      const listed = watched.listed.get(item.id)!;
-      return active?.project !== listed.path || active.token !== listed.row.token;
-    })?.id ?? null;
-  }
   if (palette.mode !== "new") return null;
   const project = projectOfSteps(palette.steps);
   if (palette.ready) return palette.as && project !== null ? asStart(project) : null;
@@ -1560,6 +1631,13 @@ export function openNew(path: string | null, scope: ProjectScope | null = null) 
   beginNew(path, scope);
 }
 
+/** The project a new session is for unless another is picked: the one on
+    screen, and none while that is the orchestrator folder or a chat. */
+export function projectForNew(): string | null {
+  const here = onScreen();
+  return startsIn(here) && !isChatsFolder(here) ? here : null;
+}
+
 /** Starts asking for a new chat: its defaults' line, which one Enter
     starts. Nothing while the chats folder is not known. */
 export function beginChat(): Outcome {
@@ -1660,6 +1738,7 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
         type: "close",
         then: () => {
           revealMachine(item.session.project);
+          takeFromEarlier(item.session);
           if (goTo(item.session.key)) focusPane("agent");
         },
       };

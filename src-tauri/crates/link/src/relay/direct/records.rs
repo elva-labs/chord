@@ -7,7 +7,6 @@ use zeroize::Zeroizing;
 
 use crate::account_crypto::wire::{write_record, DataRecord, RecordType};
 
-const DIRECT: u8 = 5;
 const VERSION: u8 = 1;
 const ASK: u8 = 1;
 const OFFER: u8 = 2;
@@ -76,7 +75,7 @@ impl Record {
         body.extend_from_slice(&address.port().to_be_bytes());
 
         let mut out = Zeroizing::new(Vec::new());
-        write_record(&mut out, RecordType::from(DIRECT), &body);
+        write_record(&mut out, RecordType::Direct, &body);
         Some(out)
     }
 
@@ -84,7 +83,7 @@ impl Record {
     /// peer against the current local network and the outstanding attempt.
     pub fn decode(record: DataRecord<'_>) -> Option<Self> {
         let mut bytes = record.bytes;
-        if record.kind != RecordType::from(DIRECT) || bytes.len() > MAX_BODY {
+        if record.kind != RecordType::Direct || bytes.len() > MAX_BODY {
             return None;
         }
         let [version, kind] = take(&mut bytes)?;
