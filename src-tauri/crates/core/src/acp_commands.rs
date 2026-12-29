@@ -38,6 +38,7 @@ pub(super) fn block(id: &str, ran: &Ran) -> Value {
 /// Agents can join the prompt's text blocks or replay them in pieces.
 /// Read the records only at the head of the assembled message.
 pub(crate) fn read(mut text: &str) -> (Vec<Event>, &str) {
+    let original = text;
     let mut events = Vec::new();
     if let Some(instructions) = text.strip_prefix(INSTRUCTIONS) {
         if let Some(at) = [OFFERED, TYPED]
@@ -72,7 +73,9 @@ pub(crate) fn read(mut text: &str) -> (Vec<Event>, &str) {
         });
         text = rest[data.byte_offset()..].trim_start_matches(['\r', '\n']);
     }
-    (events, text)
+    // A heading alone does not establish that the instructions were ours.
+    let words = if events.is_empty() { original } else { text };
+    (events, words)
 }
 
 pub(crate) fn headed(text: &str) -> bool {

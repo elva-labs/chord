@@ -1923,13 +1923,23 @@ pub trait Driver: Send {
 
     /// Between turns, the prompt and events that start a turn for any
     /// offered commands the driver held.
-    fn command_turn(&mut self) -> Option<(String, Vec<Event>)> {
+    fn command_turn(&mut self, _next: Option<&str>) -> Option<(String, Vec<Event>)> {
         None
     }
 
     /// Results the session would leave behind if it ended now.
     fn pending_commands(&self) -> bool {
         false
+    }
+
+    /// Work for the writer when a prompt carries saved results.
+    fn before_prompt(&mut self) -> Option<BeforePrompt> {
+        None
+    }
+
+    /// Saved results that move with the conversation.
+    fn command_queue(&self) -> Result<Vec<Value>, String> {
+        Ok(vec![])
     }
 
     /// Whether a command the core ran is still being recorded, or the turn
@@ -2108,6 +2118,54 @@ impl History {
     pub(crate) const KEEP: usize = 32 * 1024 * 1024;
     #[cfg(test)]
     pub(crate) const KEEP: usize = 64 * 1024;
+
+    /// Leaves out the first turns of a history longer than it may hold, so
+    /// that what is left starts where a turn does. The last turn is kept
+    /// whatever its size, each of its items being cut down already.
+    pub(crate) fn keep_within(&mut self) {
+        // How much the items before each one take.
+        let mut before = Vec::with_capacity(self.items.len() + 1);
+        let mut total = 0;
+        for said in &self.items {
+            before.push(total);
+            total += said.size();
+        }
+        if total <= History::KEEP {
+            return;
+        }
+        // Where a turn starts: at the message it answers, or at its start.
+        let starts: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, said)| matches!(said.event, Event::TurnStarted { .. }))
+            .map(|(at, _)| {
+                let message = at > 0
+                    && matches!(
+                        self.items[at - 1].event,
+                        Event::Message {
+                            state: MessageState::Sent,
+                            ..
+                        }
+                    );
+                if message {
+                    at - 1
+                } else {
+                    at
+                }
+            })
+            .collect();
+        let from = starts
+            .iter()
+            .copied()
+            .find(|&start| total - before[start] <= History::KEEP)
+            .or_else(|| starts.last().copied())
+            .unwrap_or(0);
+        if from > 0 {
+            self.items.drain(..from);
+            self.cut = true;
+        }
+    }
 
     /// An event cut down to what a history holds of it.
     pub(crate) fn kept(mut event: Event) -> Event {
@@ -3273,7 +3331,11 @@ fn asked_by(event: &Event) -> Option<&str> {
 }
 
 /// A line for the writer thread, and where to say whether it went.
-type Line = (String, Sender<Result<(), String>>);
+type Line = (String, Sender<Result<(), String>>, Option<BeforePrompt>);
+
+/// Records delivery and writes the newline that makes this prompt
+/// readable by the agent. A failed newline puts the result back.
+pub type BeforePrompt = Box<dyn FnOnce(&mut dyn Write) -> std::io::Result<()> + Send>;
 
 /// What goes out of a session, in order, through the thread that talks to
 /// the sink: events, the replies they explain, a mark answered with the
@@ -3917,13 +3979,21 @@ impl Live {
     /// went. Called under the machine's lock, so lines go in the order the
     /// state changed.
     fn enqueue(&self, line: String) -> Result<Receiver<Result<(), String>>, String> {
+        self.queue_line(line, None)
+    }
+
+    fn queue_line(
+        &self,
+        line: String,
+        before: Option<BeforePrompt>,
+    ) -> Result<Receiver<Result<(), String>>, String> {
         let (sent, went) = mpsc::channel();
         self.writer
             .lock()
             .expect("writer lock")
             .as_ref()
             .ok_or("the session is closing")?
-            .send((line, sent))
+            .send((line, sent, before))
             .map_err(|_| "the agent is gone".to_string())?;
         Ok(went)
     }
@@ -4160,7 +4230,7 @@ impl Live {
                         self.tell(&[event]);
                     }
                     machine.wake_after_interrupt();
-                    went = Some(self.enqueue(line)?);
+                    went = Some(self.queue_line(line, machine.driver.before_prompt())?);
                     machine.handed_request(&held.message);
                     // Given the time a message handed over has to be named,
                     // so that one the agent never answers holds up nothing.
@@ -4388,9 +4458,10 @@ impl Live {
             && machine.handed.is_none()
             && !machine.driver.awaiting_hold()
         {
-            if let Some((line, events)) = machine.driver.command_turn() {
+            let next = machine.held.front().map(|held| held.message.as_str());
+            if let Some((line, events)) = machine.driver.command_turn(next) {
                 // A failed write ends the session and fails the open turn.
-                let _ = self.enqueue(line);
+                let _ = self.queue_line(line, machine.driver.before_prompt());
                 for event in events {
                     machine.tracker.observe(event, out);
                 }
@@ -4446,7 +4517,7 @@ impl Live {
             {
                 Ok(line) => {
                     // A failure to write shows as the session ending.
-                    let _ = self.enqueue(line);
+                    let _ = self.queue_line(line, machine.driver.before_prompt());
                     machine.handed_request(&held.message);
                     if holding {
                         machine.hand(held.message);
@@ -5493,10 +5564,13 @@ fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
 }
 
 fn write_lines(mut stdin: ChildStdin, lines: Receiver<Line>) {
-    for (line, went) in lines {
+    for (line, went, before) in lines {
         let result = stdin
             .write_all(line.as_bytes())
-            .and_then(|_| stdin.write_all(b"\n"))
+            .and_then(|_| match before {
+                Some(commit) => commit(&mut stdin),
+                None => stdin.write_all(b"\n"),
+            })
             .and_then(|_| stdin.flush())
             .map_err(|e| format!("could not write to the agent: {e}"));
         let failed = result.is_err();
@@ -5871,11 +5945,11 @@ fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, sai
             kept.push(message.clone());
         }
     }
-    if machine.driver.pending_commands() {
+    if !machine.frozen && machine.driver.pending_commands() {
         out.push(Event::Notice {
             reviewer_outage: None,
             level: NoticeLevel::Warning,
-            message: "The session ended before Chord could confirm the agent received all your command results. Chord won’t send them on resume.".into(),
+            message: "The session ended with command results outstanding. Only results still waiting to be written can go on resume.".into(),
         });
     }
     machine.tracker.end(&mut out);
@@ -6472,7 +6546,7 @@ fn deliver_as(
             let sent = machine
                 .handing(message, text)
                 .and_then(|text| machine.driver.message(message, &text, images))
-                .and_then(|line| live.enqueue(line));
+                .and_then(|line| live.queue_line(line, machine.driver.before_prompt()));
             match sent {
                 Ok(went) => {
                     machine.handed_request(message);
@@ -7373,6 +7447,9 @@ fn asked(
             Sending::Local { reply, events } => {
                 for event in events {
                     machine.tracker.observe(bounded(event), &mut out);
+                }
+                if matches!(control, Control::SetReadsOnly(_)) {
+                    live.release(&mut machine, &mut out);
                 }
                 live.emit(&out);
                 // Through the outbox like the agent's own replies, so that
@@ -9271,7 +9348,7 @@ pub(crate) mod tests {
                 move || send_out("int-bench", &sink, &outbox)
             });
             std::thread::spawn(move || {
-                for (line, went) in queued {
+                for (line, went, _) in queued {
                     let _ = went.send(Ok(()));
                     let _ = seen.send(line);
                 }

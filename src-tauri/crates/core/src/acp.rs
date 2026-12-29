@@ -76,6 +76,8 @@ pub(crate) mod commands;
 mod config;
 #[path = "acp_permissions.rs"]
 mod permissions;
+#[path = "acp_results.rs"]
+pub(crate) mod results;
 #[path = "acp_review.rs"]
 mod review;
 #[path = "acp_reviewer.rs"]
@@ -563,8 +565,8 @@ struct Turn {
     started: bool,
     /// The prompts in it the agent has not answered yet.
     open: BTreeSet<i64>,
-    /// Prompts carrying command results whose receipt is still uncertain.
-    command_prompts: BTreeSet<i64>,
+    /// The prompt that began the turn, before any steering.
+    initial: i64,
     /// Messages steered into it, by their prompt, not yet named as taken.
     steered: Vec<(i64, String)>,
     /// Why the agent stopped, as the last answer said.
@@ -870,9 +872,9 @@ struct AcpDriver {
     /// What the session has cost so far, in dollars, where the agent says.
     cost: Option<f64>,
     turn: Option<Turn>,
-    /// Offered commands start a turn together. Typed commands wait for words.
-    offered: Vec<Value>,
-    typed: Vec<Value>,
+    results: results::Queue,
+    /// The message for which an aborting agent stopped its turn.
+    combine: Option<String>,
     /// For an agent that aborts a turn for a prompt: the message steered,
     /// given back to the core once the turn it stopped has ended.
     after_cancel: Option<String>,
@@ -989,8 +991,8 @@ impl AcpDriver {
             context: (None, None),
             cost: None,
             turn: None,
-            offered: vec![],
-            typed: vec![],
+            results: results::Queue::new(launch.home),
+            combine: None,
             after_cancel: None,
             block: None,
             blocks: 0,
@@ -1151,6 +1153,9 @@ impl AcpDriver {
                 .filter(|mode| table(self.profile, mode).is_some());
         }
         self.ready = true;
+        if let Some(session) = self.session.as_deref() {
+            self.results.open(self.profile.name, session, out);
+        }
         let ready = self.ready_event();
         out.events.push(ready);
         if let Some(policy) = self.policy_state() {
@@ -1904,14 +1909,12 @@ impl AcpDriver {
         if !turn.open.remove(&id) {
             return;
         }
-        if turn.command_prompts.remove(&id) && outcome.is_err() {
-            out.events.push(Event::Notice {
-                reviewer_outage: None,
-                level: NoticeLevel::Warning,
-                message: "The agent failed to answer a prompt with your command results. Chord won’t send them again.".into(),
-            });
-        }
         let steered = turn.steered.iter().position(|(sent, _)| *sent == id);
+        if outcome.is_err() {
+            self.results.refused(id, steered.is_some(), out);
+        } else {
+            self.results.confirm(id, out);
+        }
         match outcome {
             Err(error) if steered.is_some() => {
                 let (_, message) = turn.steered.remove(steered.expect("steered"));
@@ -1973,7 +1976,7 @@ impl AcpDriver {
                     .partition(|(sent, _)| *sent >= id);
                 turn.steered = waiting;
                 for (sent, message) in taken {
-                    turn.command_prompts.remove(&sent);
+                    self.results.confirm(sent, out);
                     out.events
                         .push(Event::message(&message, MessageState::Taken, None));
                 }
@@ -2215,10 +2218,11 @@ impl AcpDriver {
         &mut self,
         messages: Vec<String>,
         mut prompt: Vec<Value>,
-        commands: bool,
+        batch: Vec<Value>,
     ) -> Option<String> {
+        prompt.splice(0..0, batch.iter().map(|e| e["commandResult"].clone()));
         if let Some(told) = self.instructions.take() {
-            let told = if commands {
+            let told = if !batch.is_empty() {
                 format!("{}{told}\n", commands::INSTRUCTIONS)
             } else {
                 told
@@ -2226,10 +2230,8 @@ impl AcpDriver {
             prompt.insert(0, json!({ "type": "text", "text": told }));
         }
         let line = self.open_turn(messages, prompt, false)?;
-        if commands {
-            let turn = self.turn.as_mut().expect("the turn");
-            turn.command_prompts.clone_from(&turn.open);
-        }
+        self.results
+            .track(self.turn.as_ref().expect("the turn").initial, batch);
         Some(line)
     }
 
@@ -2260,7 +2262,7 @@ impl AcpDriver {
             messages,
             started: false,
             open: BTreeSet::from([id]),
-            command_prompts: BTreeSet::new(),
+            initial: id,
             steered: vec![],
             stop: None,
             error: None,
@@ -2321,6 +2323,17 @@ impl AcpDriver {
             line,
             events: out.events,
         })
+    }
+
+    fn listed(&self, text: &str) -> bool {
+        text.split_whitespace()
+            .next()
+            .and_then(|word| word.strip_prefix('/'))
+            .is_some_and(|name| {
+                self.commands
+                    .iter()
+                    .any(|c| c.name == name || c.aliases.iter().any(|a| a == name))
+            })
     }
 
     /// A message as a prompt's content blocks: its text, then its images.
@@ -2434,6 +2447,16 @@ impl AcpDriver {
                 return;
             }
             _ => {}
+        }
+        if matches!(
+            kind,
+            "agent_message_chunk"
+                | "agent_thought_chunk"
+                | "tool_call"
+                | "tool_call_update"
+                | "plan"
+        ) {
+            self.confirm_initial(out);
         }
         match kind {
             "agent_message_chunk" => self.chunk(false, update, out),
@@ -2775,6 +2798,14 @@ impl AcpDriver {
         }
     }
 
+    /// Work on this turn confirms its first prompt. A steer still needs
+    /// the agent's acknowledgement because the work can predate it.
+    fn confirm_initial(&mut self, out: &mut Reading) {
+        if let Some(turn) = &self.turn {
+            self.results.confirm(turn.initial, out);
+        }
+    }
+
     // The agent's requests of the client.
 
     fn asked(&mut self, id: Value, method: &str, params: &Value, out: &mut Reading) {
@@ -2791,6 +2822,15 @@ impl AcpDriver {
         // Nobody is to answer a request outside a turn, or in one being
         // stopped: the protocol has those answered cancelled.
         let live = self.ready && self.turn.as_ref().is_some_and(|turn| !turn.cancelling);
+        if live
+            && !self.foreign(params)
+            && matches!(method, "session/request_permission" | "elicitation/create")
+        {
+            // A request can be the first sign that the agent took the
+            // prompt. A move at that request must leave the prompt here.
+            self.begin(out);
+            self.confirm_initial(out);
+        }
         match method {
             "session/request_permission" if !live => {
                 self.log("cancelled a permission request that came with no turn to ask in");
@@ -4365,16 +4405,23 @@ impl Driver for AcpDriver {
             ));
         }
         let content = self.content(text, images)?;
-        let mut prompt = std::mem::take(&mut self.typed);
-        let commands = !prompt.is_empty();
-        prompt.extend(content);
-        self.prompt(vec![message.to_string()], prompt, commands)
+        let combine = self.combine.take().as_deref() == Some(message);
+        if self.listed(text) {
+            return self
+                .open_turn(vec![message.to_string()], content, false)
+                .ok_or_else(|| "there is no conversation".into());
+        }
+        let batch = self.results.take(true, combine);
+        self.prompt(vec![message.to_string()], content, batch)
             .ok_or_else(|| "there is no conversation".to_string())
     }
 
     fn steer(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String> {
         if self.awaiting_hold() {
             return Err("waiting for native mode confirmation".into());
+        }
+        if self.unheld {
+            return Err("the agent is outside the required read-only mode".into());
         }
         let prompt = self.content(text, images)?;
         let session = self.session.clone().ok_or("there is no conversation")?;
@@ -4386,9 +4433,9 @@ impl Driver for AcpDriver {
         }
         match self.profile.busy {
             Busy::Steers => {
-                let commands = !self.typed.is_empty();
-                let mut blocks = std::mem::take(&mut self.typed);
-                blocks.extend(prompt);
+                let batch = self.results.take(!self.listed(text), false);
+                let mut blocks = prompt;
+                blocks.splice(0..0, batch.iter().map(|e| e["commandResult"].clone()));
                 let (line, id) = self.rpc.request(
                     "session/prompt",
                     json!({ "sessionId": session, "prompt": blocks }),
@@ -4396,9 +4443,7 @@ impl Driver for AcpDriver {
                 );
                 let turn = self.turn.as_mut().expect("the turn");
                 turn.open.insert(id);
-                if commands {
-                    turn.command_prompts.insert(id);
-                }
+                self.results.track(id, batch);
                 turn.steered.push((id, message.to_string()));
                 Ok(line)
             }
@@ -4407,6 +4452,7 @@ impl Driver for AcpDriver {
                     return Err("a message waits for the turn to stop already".into());
                 }
                 self.after_cancel = Some(message.to_string());
+                self.combine = Some(message.to_string());
                 Ok(self.interrupt().join("\n"))
             }
         }
@@ -4423,37 +4469,39 @@ impl Driver for AcpDriver {
         if self.unheld {
             return Err("the agent is outside the required read-only mode".into());
         }
-        let queue = if ran.offered {
-            &mut self.offered
-        } else {
-            &mut self.typed
-        };
-        queue.push(commands::block(command, ran));
+        self.results.push(command, ran)?;
         Ok(None)
     }
 
     fn recording(&self) -> bool {
-        !self.offered.is_empty()
+        !self.unheld && self.combine.is_none() && self.results.offered()
     }
 
-    fn command_turn(&mut self) -> Option<(String, Vec<Event>)> {
-        if self.offered.is_empty() || self.turn.is_some() || self.unheld || !self.ready {
+    fn command_turn(&mut self, next: Option<&str>) -> Option<(String, Vec<Event>)> {
+        // The core can have withdrawn the message the agent stopped for.
+        if self.turn.is_none() && self.combine.as_deref() != next {
+            self.combine = None;
+        }
+        if !self.recording() || self.turn.is_some() || !self.ready {
             return None;
         }
-        let prompt = std::mem::take(&mut self.offered);
-        let line = self.prompt(vec![], prompt, true)?;
+        let batch = self.results.take(false, true);
+        let line = self.prompt(vec![], vec![], batch)?;
         let mut out = Reading::default();
         self.begin(&mut out);
         Some((line, out.events))
     }
 
+    fn before_prompt(&mut self) -> Option<crate::integrated::BeforePrompt> {
+        self.results.writing()
+    }
+
+    fn command_queue(&self) -> Result<Vec<Value>, String> {
+        self.results.carried()
+    }
+
     fn pending_commands(&self) -> bool {
-        !self.typed.is_empty()
-            || !self.offered.is_empty()
-            || self
-                .turn
-                .as_ref()
-                .is_some_and(|t| !t.command_prompts.is_empty())
+        self.results.pending()
     }
 
     fn permission_host(

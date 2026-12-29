@@ -2742,6 +2742,7 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
             reports_failure: true,
             takes_notes: Some(true),
             takes_messages: true,
+            takes_command_results: true,
         };
         let answer = source.hold(&req, &row, |save| {
             save(
@@ -2897,6 +2898,7 @@ impl Two {
             reports_failure: true,
             takes_notes: Some(true),
             takes_messages: true,
+            takes_command_results: true,
         }
     }
 
@@ -6413,4 +6415,41 @@ fn an_archived_session_that_cannot_be_reclaimed_does_not_stop_the_list() {
         .unwrap()
         .archived_here
         .is_empty());
+}
+
+#[test]
+fn command_results_move_only_to_a_machine_that_takes_them() {
+    use crate::acp::results;
+    for takes in [true, false] {
+        let two = Two::new("move-command-results");
+        two.local_conversation();
+        let source = two.source();
+        let mut req = two.request(two.engine().this_device().unwrap());
+        req.takes_command_results = takes;
+        let here = results::file(two._a_home.path(), HARNESS, "c0ffee");
+        let entry =
+            json!({"message":"command:c", "commandResult":{"text":"result"}, "offered":true});
+        results::import(&here, std::slice::from_ref(&entry)).unwrap();
+        two.held(&source, &two.request(id(9)), vec![]);
+        assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
+        assert_eq!(results::load(&here).unwrap(), std::slice::from_ref(&entry));
+        assert!(queued_in(two._a_home.path()).is_empty());
+        two.held(&source, &req, vec![message("typed")]);
+        let ContinueOutcome::Continued(continued) = two.take_here(Some(&req.claim)) else {
+            panic!("the session was not carried");
+        };
+        let there = two._home._home.path();
+        assert_eq!(queued_in(there), ["typed"]);
+        let received =
+            results::load(&results::file(there, HARNESS, &continued.placed.session)).unwrap();
+        assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+        let left = results::load(&here).unwrap();
+        if takes {
+            assert_eq!(received, [entry]);
+            assert!(left.is_empty());
+        } else {
+            assert!(received.is_empty());
+            assert_eq!(left[0]["warning"], results::LEFT);
+        }
+    }
 }

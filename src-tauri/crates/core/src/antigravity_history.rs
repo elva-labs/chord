@@ -36,7 +36,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::claude_history::{
-    keep_within, last_exchanges, lines, millis, Quoted, Span, Standing, HEAD_KEEP, TAIL_KEEP,
+    last_exchanges, lines, millis, Quoted, Span, Standing, HEAD_KEEP, TAIL_KEEP,
 };
 use crate::integrated::{Event, History, MessageState, NoticeLevel, Outcome, Said, ToolKind};
 
@@ -533,8 +533,22 @@ impl Reader {
             return;
         }
         let whole = whole_steps(full, &self.cut);
-        for (index, kind, created_at, at) in std::mem::take(&mut self.cut) {
+        // Insert notices from the end so earlier item indices stay valid.
+        for (index, kind, created_at, at) in std::mem::take(&mut self.cut).into_iter().rev() {
             let Some(content) = whole.get(&(index, kind, created_at)) else {
+                let item = &self.items[at];
+                if matches!(&item.event, Event::Message { text: Some(text), .. } if crate::acp::commands::headed(text))
+                {
+                    self.items.insert(at, Said {
+                        at: item.at,
+                        model: None,
+                        event: Event::Notice {
+                            level: NoticeLevel::Warning,
+                            message: "The agent’s transcript cut this message short. Only the available text is shown.".into(),
+                            reviewer_outage: None,
+                        },
+                    });
+                }
                 continue;
             };
             let said = &mut self.items[at];
@@ -577,7 +591,7 @@ impl Reader {
             items: crate::acp::commands::restore(self.items),
             cut,
         };
-        keep_within(&mut history);
+        history.keep_within();
         if self.broken > 0 {
             let lines = if self.broken == 1 { "line" } else { "lines" };
             history.items.insert(
@@ -784,7 +798,8 @@ fn said(path: &Path, span: Span) -> Vec<Quoted> {
                     step["created_at"].as_str().unwrap_or_default().into(),
                     said.len(),
                 ));
-                said.push(None);
+                // Keep the readable words when the full transcript is absent.
+                said.push(said_in(&step));
                 return;
             }
         }
@@ -795,9 +810,7 @@ fn said(path: &Path, span: Span) -> Vec<Quoted> {
         for (index, kind, time, at) in cut {
             if let Some(content) = whole.get(&(index, kind, time)) {
                 let text = crate::acp::commands::read(&request(content)).1.to_owned();
-                if !text.is_empty() {
-                    said[at] = Some(Quoted { user: true, text });
-                }
+                said[at] = (!text.is_empty()).then_some(Quoted { user: true, text });
             }
         }
     }

@@ -2025,7 +2025,14 @@ impl Inner {
                 &continued.placed.session,
                 &ticket.asks,
             )?;
-            crate::held_moves::take_in(&self.home, &continued.token, &ticket.id, &ticket.queue)?;
+            crate::held_moves::take_transfer(
+                &self.home,
+                &continued.token,
+                &continued.harness,
+                &continued.placed.session,
+                &ticket.id,
+                &ticket.queue,
+            )?;
         }
         Ok(())
     }

@@ -379,6 +379,17 @@ fn start_heard(
     adjust: impl FnOnce(&mut Launch),
     heard: impl FnOnce(Arc<Recorder>, &Arc<Sessions>) -> Arc<dyn crate::events::Sink>,
 ) -> Harness {
+    start_at(name, protocol, scenario, None, adjust, heard)
+}
+
+fn start_at(
+    name: &str,
+    protocol: &'static Acp,
+    scenario: &str,
+    home: Option<&Path>,
+    adjust: impl FnOnce(&mut Launch),
+    heard: impl FnOnce(Arc<Recorder>, &Arc<Sessions>) -> Arc<dyn crate::events::Sink>,
+) -> Harness {
     let dir = Arc::new(Scratch::new(&format!("acp-{name}")));
     crate::executable::write(dir.join("agy"), STAND_IN).unwrap();
     std::fs::write(dir.join("scenario"), scenario).unwrap();
@@ -422,7 +433,7 @@ fn start_heard(
         resume_at: None,
         fork: None,
         reads_only: false,
-        home: None,
+        home,
         start: &crate::adapter::NO_START,
         agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
@@ -837,34 +848,69 @@ fn offered_commands_wake_a_waiter_and_go_together_after_the_running_turn() {
 }
 
 #[test]
-fn ending_with_results_waiting_warns_and_a_resume_does_not_send_them() {
+fn waiting_results_survive_a_stop_and_go_once_on_resume() {
+    let home = Scratch::new("acp-quit");
     let scenario = [
         opened(),
         prompted(),
         chunk("agent_message_chunk", "Working"),
-        r#"expect "method":"session/close""#.to_string(),
-        stopped(PROMPT, "cancelled"),
-        r#"reply {"jsonrpc":"2.0","id":@ID@,"result":{}}"#.to_string(),
-        "drain".to_string(),
+        closed(),
     ]
     .join("\n");
-    let h = begin("waiting-command", &scenario);
-    h.until_type("ready");
+    let h = with_home("waiting-command", &scenario, &home, false);
     h.send("Start");
     h.until_type("text");
     for offered in [false, true] {
         let id = uuid::Uuid::new_v4().to_string();
-        crate::integrated::run(&h.sessions, &h.id, &id, "echo pending", offered).unwrap();
+        crate::integrated::run(
+            &h.sessions,
+            &h.id,
+            &id,
+            if offered {
+                "echo offered"
+            } else {
+                "echo typed"
+            },
+            offered,
+        )
+        .unwrap();
         h.until(|e| e["command"] == id && e["state"] == "done");
     }
     h.stop();
     assert_eq!(h.sent("session/prompt").len(), 1);
-    assert!(h.events().iter().any(|event| event["type"] == "notice"
-        && event["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("command results"))));
+    let resumed = resume_commands(&home, true);
+    let prompts = resumed.sent("session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[0].to_string().contains("echo offered"));
+    assert!(prompts[1].to_string().contains("echo typed"));
+    assert_eq!(prompts[1]["params"]["prompt"][1]["text"], "Continue");
+    assert!(results::load(&result_file(&home)).unwrap().is_empty());
+}
 
-    let scenario = [
+fn result_file(home: &Path) -> PathBuf {
+    results::file(home, crate::antigravity_acp::ANTIGRAVITY.name, SESSION)
+}
+
+fn with_home(name: &str, scenario: &str, home: &Path, resume: bool) -> Harness {
+    let h = start_at(
+        name,
+        &ANTIGRAVITY_ACP,
+        scenario,
+        Some(home),
+        |launch| {
+            launch.token = None;
+            launch.mode = Some("default");
+            launch.resume = resume;
+            launch.session = resume.then_some(SESSION);
+        },
+        |recorder, _| recorder,
+    );
+    h.until_type("ready");
+    h
+}
+
+fn resume_commands(home: &Path, offered: bool) -> Harness {
+    let mut scenario = vec![
         handshake(AGY_CAPS),
         r#"expect "method":"session/resume""#.to_string(),
         format!(
@@ -873,23 +919,166 @@ fn ending_with_results_waiting_warns_and_a_resume_does_not_send_them() {
         ),
         prompted(),
         stopped(PROMPT, "end_turn"),
-        closed(),
+    ];
+    if offered {
+        scenario.extend([prompted(), stopped(SECOND_PROMPT, "end_turn")]);
+    }
+    scenario.push(closed());
+    let h = with_home("resume-command", &scenario.join("\n"), home, true);
+    if offered {
+        h.until_type("turnEnded");
+    }
+    h.send("Continue");
+    h.until_type("turnEnded");
+    h.stop();
+    h
+}
+
+#[test]
+fn an_idle_stop_keeps_a_typed_result_for_the_next_message() {
+    let home = Scratch::new("acp-idle");
+    let h = with_home(
+        "idle-command",
+        &[opened(), "drain".into()].join("\n"),
+        &home,
+        false,
+    );
+    let id = uuid::Uuid::new_v4().to_string();
+    crate::integrated::run(&h.sessions, &h.id, &id, "echo built", false).unwrap();
+    h.until(|e| e["command"] == id && e["state"] == "done");
+    assert_eq!(results::load(&result_file(&home)).unwrap().len(), 1);
+    assert!(crate::integrated::stop_idle(&h.sessions, &h.id, SESSION));
+    h.until_type("ended");
+    let core = crate::Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+    for read in [
+        crate::Core::integrated_history,
+        crate::Core::integrated_history_apart,
+    ] {
+        let history = read(&core, "antigravity", &h.dir, None, SESSION, None)
+            .unwrap()
+            .unwrap();
+        assert!(history.items.iter().any(|said| matches!(&said.event,
+            Event::Command { command, output: Some(output), .. } if command == &id && output.trim() == "built"
+        )));
+    }
+    let resumed = resume_commands(&home, false);
+    let prompts = resumed.sent("session/prompt");
+    assert!(prompts[0]["params"]["prompt"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("echo built"));
+    assert_eq!(prompts[0]["params"]["prompt"][1]["text"], "Continue");
+}
+
+#[test]
+fn a_move_armed_while_an_offered_command_runs_carries_the_result() {
+    let home = Scratch::new("acp-move");
+    let h = with_home(
+        "move-command",
+        &[opened(), "drain".into()].join("\n"),
+        &home,
+        false,
+    );
+    let id = uuid::Uuid::new_v4().to_string();
+    crate::integrated::run(
+        &h.sessions,
+        &h.id,
+        &id,
+        "while [ ! -e gate ]; do sleep 0.05; done; echo built",
+        true,
+    )
+    .unwrap();
+    h.until(|e| e["command"] == id && e["state"] == "running");
+    let mut saved = vec![];
+    let mut freeze = || {
+        crate::integrated::moving::freeze(&h.sessions, &h.id, "claim", false, false, |queue, _| {
+            saved = queue;
+            Ok(())
+        })
+        .unwrap()
+    };
+    assert!(!freeze());
+    std::fs::write(h.dir.join("gate"), "").unwrap();
+    h.until(|e| e["command"] == id && e["state"] == "done");
+    assert!(freeze());
+    h.until_type("ended");
+    assert!(h.sent("session/prompt").is_empty());
+    assert_eq!(saved.len(), 1);
+    let there = Scratch::new("acp-destination");
+    let take = || {
+        crate::held_moves::take_transfer(
+            &there,
+            "token",
+            crate::antigravity_acp::ANTIGRAVITY.name,
+            SESSION,
+            "claim",
+            &saved,
+        )
+        .unwrap()
+    };
+    take();
+    assert!(crate::held_moves::queued(&there, "token")
+        .unwrap()
+        .is_empty());
+    let resumed = resume_commands(&there, true);
+    assert!(resumed.sent("session/prompt")[0]
+        .to_string()
+        .contains("built"));
+    take();
+    assert!(results::load(&result_file(&there)).unwrap().is_empty());
+}
+
+#[test]
+fn a_move_at_a_permission_carries_typed_and_offered_results() {
+    let home = Scratch::new("acp-asking");
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        "drain".into(),
     ]
     .join("\n");
-    let resumed = start_on("resume-command", &ANTIGRAVITY_ACP, &scenario, |launch| {
-        launch.resume = true;
-        launch.session = Some(SESSION);
-    });
-    resumed.until_type("ready");
-    resumed.send("Continue");
-    resumed.until_type("turnEnded");
-    resumed.stop();
+    let h = with_home("asking", &scenario, &home, false);
+    let initial = uuid::Uuid::new_v4().to_string();
+    crate::integrated::run(&h.sessions, &h.id, &initial, "echo initial", false).unwrap();
+    h.until(|event| event["command"] == initial && event["state"] == "done");
+    h.send("Start");
+    h.asked("permissionAsked", 1);
+    assert!(results::load(&result_file(&home)).unwrap().is_empty());
+    for (line, offered) in [("echo typed", false), ("echo offered", true)] {
+        let id = uuid::Uuid::new_v4().to_string();
+        crate::integrated::run(&h.sessions, &h.id, &id, line, offered).unwrap();
+        h.until(|event| event["command"] == id && event["state"] == "done");
+    }
+    let there = Scratch::new("acp-asking-there");
+    assert!(crate::integrated::moving::freeze(
+        &h.sessions,
+        &h.id,
+        "claim",
+        false,
+        false,
+        |queue, requests| {
+            assert_eq!(requests.len(), 1);
+            assert_eq!(queue.len(), 2);
+            crate::held_moves::take_transfer(
+                &there,
+                "token",
+                "antigravity",
+                SESSION,
+                "claim",
+                &queue,
+            )
+        }
+    )
+    .unwrap());
+    h.until_type("ended");
+    assert_eq!(h.sent("session/prompt").len(), 1);
+    let resumed = resume_commands(&there, true);
     let prompts = resumed.sent("session/prompt");
-    assert_eq!(prompts.len(), 1);
-    assert_eq!(
-        prompts[0]["params"]["prompt"],
-        json!([{"type":"text","text":"Continue"}])
-    );
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[0].to_string().contains("echo offered"));
+    assert!(prompts[1].to_string().contains("echo typed"));
+    assert!(results::load(&result_file(&there)).unwrap().is_empty());
 }
 
 #[test]
@@ -991,6 +1180,9 @@ fn a_message_sent_now_stops_the_turn_and_follows_it_for_an_agent_that_aborts() {
     h.until_type("ready");
     let first = h.send("First");
     h.until_type("text");
+    let id = uuid::Uuid::new_v4().to_string();
+    crate::integrated::run(&h.sessions, &h.id, &id, "echo offered", true).unwrap();
+    h.until(|event| event["command"] == id && event["state"] == "done");
     let second = h.send("Second");
     h.until(|event| event["message"] == second.as_str() && event["state"] == "queued");
     let reply = control(&h.sessions, &h.id, &Control::SendNow).unwrap();
@@ -1019,6 +1211,11 @@ fn a_message_sent_now_stops_the_turn_and_follows_it_for_an_agent_that_aborts() {
     let prompts = h.sent("session/prompt");
     assert_eq!(prompts.len(), 2);
     assert_eq!(prompts[1]["id"], SECOND_PROMPT);
+    assert!(prompts[1]["params"]["prompt"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("echo offered"));
+    assert_eq!(prompts[1]["params"]["prompt"][1]["text"], "Second");
     h.stop();
 }
 
@@ -2403,11 +2600,13 @@ fn a_mode_the_agent_raises_itself_to_is_told_and_kept_only_where_the_user_allowe
 }
 
 #[test]
-fn reading_only_the_agent_cannot_be_put_back_in_stops_the_turn_and_holds_messages() {
+fn a_mode_refusal_stops_the_turn_and_releasing_the_mode_sends_the_waiting_result() {
     let scenario = [
         opened(),
         configured("gemini-4-neon", "high", "plan"),
         prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
         update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"default"}"#),
         mode_refused(),
         r#"expect "method":"session/cancel""#.to_string(),
@@ -2422,6 +2621,11 @@ fn reading_only_the_agent_cannot_be_put_back_in_stops_the_turn_and_holds_message
     });
     h.until_type("ready");
     h.send("Tidy up");
+    h.asked("permissionAsked", 1);
+    let id = uuid::Uuid::new_v4().to_string();
+    crate::integrated::run(&h.sessions, &h.id, &id, "echo waiting", true).unwrap();
+    h.until(|event| event["command"] == id && event["state"] == "done");
+    h.answer(&h.key(1), Choice::Deny);
     let events = h.until_type("turnEnded");
     assert_eq!(events.last().unwrap()["outcome"], "interrupted");
     assert!(of_type(&events, "notice")
@@ -2435,10 +2639,11 @@ fn reading_only_the_agent_cannot_be_put_back_in_stops_the_turn_and_holds_message
     assert!(held.contains("sends it nothing"), "{held}");
     control(&h.sessions, &h.id, &Control::SetReadsOnly(false)).unwrap();
     h.until(|event| event["type"] == "readsOnly" && event["on"] == false);
-    h.send("Now");
     let ended = h.until_type("turnEnded").pop().unwrap();
     assert_eq!(ended["outcome"], "done");
-    assert_eq!(h.sent("session/prompt").len(), 2);
+    let prompts = h.sent("session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].to_string().contains("echo waiting"));
     h.stop();
 }
 

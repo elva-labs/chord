@@ -576,10 +576,18 @@ impl Driver for Checked {
         Ok(line)
     }
 
-    fn command_turn(&mut self) -> Option<(String, Vec<Event>)> {
-        let (line, events) = self.inner.command_turn()?;
+    fn command_turn(&mut self, next: Option<&str>) -> Option<(String, Vec<Event>)> {
+        let (line, events) = self.inner.command_turn(next)?;
         self.sent(&line);
         Some((line, events))
+    }
+
+    fn before_prompt(&mut self) -> Option<crate::integrated::BeforePrompt> {
+        self.inner.before_prompt()
+    }
+
+    fn command_queue(&self) -> Result<Vec<Value>, String> {
+        self.inner.command_queue()
     }
 
     fn pending_commands(&self) -> bool {

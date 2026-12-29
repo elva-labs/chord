@@ -35,6 +35,8 @@ pub struct Request {
     /// earlier Chord does not say so.
     #[serde(default)]
     pub takes_messages: bool,
+    #[serde(default)]
+    pub takes_command_results: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -421,6 +423,21 @@ impl AccountHere {
                     queue = taken.leaves_behind(&req.token, &row.harness, queue)?;
                 }
             }
+            // The session may have stopped before the hold was requested.
+            let results = crate::acp::results::load(&crate::acp::results::file(
+                &inner.home,
+                &row.harness,
+                conversation,
+            ))?;
+            queue = held_moves::joined(&queue, &results);
+            let mut extra = extra.clone();
+            if queue.iter().any(crate::acp::results::result) {
+                extra.insert("resultsHarness".into(), row.harness.clone().into());
+                extra.insert(
+                    "takesCommandResults".into(),
+                    req.takes_command_results.into(),
+                );
+            }
             let path = crate::kept_asks::path(&inner.home);
             for request in requests {
                 crate::kept_asks::keep(&path, conversation, request)?
@@ -593,7 +610,10 @@ impl Inner {
         let asks =
             crate::kept_asks::carried(&crate::kept_asks::path(&self.home), &mark.conversation);
         let snapshot = snapshots::for_move(engine, built, now, files, &active)?;
-        let queue = self.still_goes(&mark.queue)?;
+        let mut queue = self.still_goes(&mark.queue)?;
+        if mark.extra.get("takesCommandResults") != Some(&Value::Bool(true)) {
+            queue.retain(|entry| !crate::acp::results::result(entry));
+        }
         let mut ticket = Transfer {
             id: mark.claim.clone(),
             from: mark.source.clone(),

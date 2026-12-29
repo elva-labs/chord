@@ -1225,6 +1225,13 @@ desktops must support the transfer. The destination saves the queue
 before claiming the home. The claim clears the queue from the account
 record and the source deletes the streams made for the move.
 
+The queue also carries [ACP command results](#commands-the-user-runs)
+when the destination says it understands them. The destination keeps
+them under the conversation it placed before it acknowledges the queue.
+Taking the same claim in again adds nothing. Undoing the move leaves the
+results on the source. When an older destination cannot take them, the
+source keeps them with a warning in the conversation.
+
 A message that is still `held` on the source once the session is on another
 machine becomes `refused`, so that its phone says that it was not sent. This
 happens to one that came after the session was frozen, to those left behind
@@ -1824,8 +1831,11 @@ order sent. Each harness takes a command its own way.
   core, which runs it as it does for Claude Code. ACP has no separate
   command record, so Chord holds the results of commands the user typed.
   It puts them in order before the user's next message, including one sent
-  into a running turn. Each result gives the command, its exit code and
-  both output streams. Chord tells the agent to treat the output as data.
+  into a running turn. A refused message that waits again keeps its
+  results. A slash command the agent lists goes alone and leaves the
+  results for the next message. Each result gives the command, its exit
+  code and both output streams. Chord tells the agent to treat the output
+  as data.
 - **Codex** runs the command itself, as its own shell command, in a turn
   of its own that asks no model and is not told as one, and keeps it in
   its thread for the next turn to read. It is handed over only when no
@@ -1854,12 +1864,11 @@ once read back. A command the user typed on their own stays context.
 - **Antigravity CLI and added ACP harnesses** receive a prompt from Chord
   asking the agent to go on from the result. Offered commands that finish
   during one turn go together in the next, even when the user stops the
-  running turn. An agent in Chord's wait call hears the result when the
-  command ends. The prompt names each command by the window's id, so
+  running turn. Where sending a message now stops the turn, the agent
+  takes the offered results with that message. A listed slash command
+  goes first on its own. An agent in Chord's wait call hears the result
+  when the command ends. The prompt names each command by the window's id, so
   Chord can draw it as a command again when it reads the conversation.
-  The thread warns when the agent rejects a prompt carrying results or
-  the session ends with results still waiting. Chord does not send those
-  results again on resume.
 - **Codex** keeps the command with its output and exit code in its thread
   already, so once the command's own turn ends the core starts a turn with
   a line from Chord, not the user, saying the user ran the command
@@ -1876,6 +1885,25 @@ once read back. A command the user typed on their own stays context.
   stopped before Codex recorded anything of it, starts no turn. Should
   Codex refuse the turn, it ends as failed, saying the agent did not go on
   from the command and why.
+
+Chord saves each ACP result with its conversation before it tells the
+window the command ended. An idle stop, a quit or a crash leaves unsent
+results for the next run. Offered results start a turn once the agent is
+ready. Typed results still wait for a message. The thread shows the saved
+commands even before the agent has them in its history.
+
+Just before finishing the line that sends the prompt, Chord marks the
+results as sent. A failed write puts them back in the queue. The agent's
+answer or its first work on a turn confirms receipt of the opening prompt.
+A message sent into a running turn needs its own acknowledgement. When
+delivery remains uncertain, the thread keeps a warning with the command
+and Chord does not send the result again.
+
+Chord reads a command from a recorded prompt only when the heading and
+the result both parse. Other text stays in the user’s message. When
+Antigravity CLI cuts the prompt short, Chord looks up the full step for
+the thread and the briefing. Without a matching step, the
+thread warns that the text is incomplete and shows what remains.
 
 What a command prints streams to the window as it comes, up to a megabyte.
 The harness is given at most thirty thousand bytes of each stream, standard

@@ -53,12 +53,25 @@ fn expire(live: std::sync::Weak<Live>, claim: String) {
 }
 
 /// Each poll renews the arm. A frozen run never expires on a timer.
+#[cfg(test)]
 pub(crate) fn freeze(
     sessions: &Sessions,
     id: &str,
     claim: &str,
     now: bool,
     children_busy: bool,
+    save: impl FnOnce(Vec<Value>, &[Event]) -> Result<(), String>,
+) -> Result<bool, String> {
+    freeze_for(sessions, id, claim, now, children_busy, true, save)
+}
+
+pub(crate) fn freeze_for(
+    sessions: &Sessions,
+    id: &str,
+    claim: &str,
+    now: bool,
+    children_busy: bool,
+    takes_command_results: bool,
     save: impl FnOnce(Vec<Value>, &[Event]) -> Result<(), String>,
 ) -> Result<bool, String> {
     let live = sessions.get(id)?;
@@ -125,7 +138,7 @@ pub(crate) fn freeze(
         return Ok(false);
     }
     // Those marked late went to the agent, so they are not sent again.
-    let queue = machine
+    let mut queue: Vec<Value> = machine
         .tracker
         .pending
         .iter()
@@ -148,7 +161,17 @@ pub(crate) fn freeze(
             Ok::<_, String>(entry)
         })
         .collect::<Result<_, _>>()?;
+    let results = machine.driver.command_queue()?;
+    let stays = !takes_command_results && !results.is_empty();
+    queue.extend(results);
     save(queue, &snap.requests)?;
+    if stays {
+        live.emit(&[Event::Notice {
+            level: NoticeLevel::Warning,
+            message: "The other computer’s version of Chord cannot take this session’s saved command results. They will stay here.".into(),
+            reviewer_outage: None,
+        }]);
+    }
     machine.frozen = true;
     if let Some(keeping) = &mut machine.tracker.keeping {
         keeping.leaving = Some(Shutdown::Move);

@@ -4705,7 +4705,7 @@ export async function installFakeCore(
           const there = w.__takeIn?.[host];
           if (there?.state !== undefined) return { state: there.state };
           if (request.claim === undefined)
-            return { state: "checks", device: `id-${host}`, notesOn: there?.notesOn, signedOut: there?.signedOut, prerequisites: there?.prerequisites, checks: there?.unlisted ? null : {
+            return { state: "checks", device: `id-${host}`, takesCommandResults: true, notesOn: there?.notesOn, signedOut: there?.signedOut, prerequisites: there?.prerequisites, checks: there?.unlisted ? null : {
               token: request.token, project: request.folder,
               lines: request.folder ? there?.lines?.filter(line => (line as {kind: string}).kind !== "noProject") ?? [] : there?.lines ?? [],
             } };

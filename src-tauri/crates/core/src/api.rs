@@ -4920,7 +4920,10 @@ impl Core {
         let Some((records, ctx)) = self.records(&registry, agent, config_dir) else {
             return Ok(None);
         };
-        let mut history = records.history(&ctx, project, cwd, session)?;
+        let mut history = crate::acp::results::with_history(
+            &crate::acp::results::file(ctx.home, agent, session),
+            records.history(&ctx, project, cwd, session),
+        )?;
         self.history_senders(&mut history);
         self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
@@ -4945,7 +4948,10 @@ impl Core {
             return Ok(None);
         };
         ctx.images_apart = true;
-        let mut history = records.history(&ctx, project, cwd, session)?;
+        let mut history = crate::acp::results::with_history(
+            &crate::acp::results::file(ctx.home, agent, session),
+            records.history(&ctx, project, cwd, session),
+        )?;
         self.history_senders(&mut history);
         self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
