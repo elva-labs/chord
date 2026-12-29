@@ -170,7 +170,7 @@
   import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
-  import { openGoTo, openNew, resumePast } from "$lib/palette.svelte";
+  import { openGoTo, openNew, projectForNew, resumePast } from "$lib/palette.svelte";
   import { profileToStartHeard } from "$lib/codexProfiles.svelte";
   import { openSettings } from "$lib/settings.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
@@ -1158,17 +1158,19 @@
     item.run();
   }
 
-  /** The header starts in the current project on the chosen computer,
-      falling back to its first available project. */
+  /** The projects the header's + can start in, on the chosen computer. */
   const startPaths = $derived(machine
     ? [...split.active, ...split.inactive].map(p => p.path).filter(startsIn)
     : workspace.open.map(p => p.path).filter(p => (!machines.length || !hostOf(p)) && startsIn(p))
       .sort((a, b) => (lastUsed(b) ?? 0) - (lastUsed(a) ?? 0)));
   function newFromHead() {
     if (!isReady() || !startPaths.length) return;
-    if (!machines.length) return openNew(null);
+    // The project on screen is filled in where it is one of them.
+    const here = projectForNew();
+    const path = here !== null && startPaths.includes(here) ? here : null;
+    if (!machines.length) return openNew(path);
     if (startPaths.length === 1) void offer(startPaths[0]);
-    else openNew(null, { paths: startPaths, prepare: ensureProject });
+    else openNew(path, { paths: startPaths, prepare: ensureProject });
   }
 
   /** What the sessions a session started are doing, in words, each counted

@@ -2734,13 +2734,15 @@ test.describe("a new session from the palette", () => {
     await expect(field(page)).toBeFocused();
   });
 
-  // The + beside it is the palette's New session: with two projects open
-  // it asks which, then offers the defaults.
-  test("asks which project from the sessions pane's +, and starts there", async ({ page }) => {
+  // The + beside it is the palette's New session with the project on screen
+  // filled in: Backspace takes it out to pick another.
+  test("fills in the project on screen from the sessions pane's +, and starts in another picked instead", async ({ page }) => {
     await open(page, { open: [ONE, TWO] });
     await page.getByTestId("new-session").click();
     await expect(page.getByTestId("palette")).toHaveAttribute("data-mode", "new");
     await expect(field(page)).toBeFocused();
+    await expect(ready(page)).toBeVisible();
+    await page.keyboard.press("Backspace");
     await expect(field(page)).toHaveAttribute("placeholder", "Which project");
     await expect(entries(page)).toHaveCount(2);
     await page.keyboard.type("tw");

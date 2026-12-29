@@ -1560,6 +1560,13 @@ export function openNew(path: string | null, scope: ProjectScope | null = null) 
   beginNew(path, scope);
 }
 
+/** The project a new session is for unless another is picked: the one on
+    screen, and none while that is the orchestrator folder or a chat. */
+export function projectForNew(): string | null {
+  const here = onScreen();
+  return startsIn(here) && !isChatsFolder(here) ? here : null;
+}
+
 /** Starts asking for a new chat: its defaults' line, which one Enter
     starts. Nothing while the chats folder is not known. */
 export function beginChat(): Outcome {

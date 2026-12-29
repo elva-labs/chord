@@ -363,12 +363,17 @@ test("pressing an unopened project toggles it without replacing the draft", asyn
   await expect(page.getByTestId("composer-input")).toHaveValue("Keep this");
 });
 
-test("the header asks for a project within each machine", async ({ page }) => {
+test("the header starts in the project on screen and offers the others within each machine", async ({ page }) => {
   await boot(page, [juniper], [path, "/local-only"]);
   for (const name of ["This", "All", "Juniper"]) {
     await chip(page, name).click();
     await page.getByTestId("new-session").click();
     const choices = page.locator('[data-testid="palette-row"][data-kind="choice"]');
+    // The project on screen is on this computer, so it is filled in there.
+    if (name !== "Juniper") {
+      await expect(page.locator('[data-testid="palette-row"][data-kind="ready"]')).toBeVisible();
+      await page.keyboard.press("Backspace");
+    }
     await expect(choices.filter({ hasText: "local-only" })).toHaveCount(name === "Juniper" ? 0 : 1);
     await expect(choices.filter({ hasText: "kiln-log" })).toHaveCount(name === "Juniper" ? 1 : 0);
     if (name === "Juniper") {
