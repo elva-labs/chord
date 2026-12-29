@@ -92,6 +92,21 @@ test("an unread answer and a permission mark only their chat", async ({ page }) 
   await expect(panel).toBeVisible();
 });
 
+test("a file an answer names stays text", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: NO_WORKFLOW });
+  await page.goto("/");
+  await page.getByTestId("quick-chats-bubble").click();
+  const panel = page.getByTestId("quick-chats-window");
+  await expect(panel.getByTestId("composer-input")).toBeFocused();
+  await expect.poll(() => page.evaluate(() => (window as any).__integrated.calls.filter((c: any) => c.method === "start").length)).toBe(1);
+  await page.evaluate(() => {
+    const fake = (window as any).__integrated;
+    fake.turn(fake.calls.find((c: any) => c.method === "start").id, "In `src/lib.rs` and `README.md`.");
+  });
+  await expect(panel.locator("code")).toHaveCount(2);
+  await expect(panel.locator("code[data-file-link]")).toHaveCount(0);
+});
+
 test("the global chord, local new, full size and Float preserve drafts", async ({ page }) => {
   await installFakeCore(page, { open: [PROJECT], settings: NO_WORKFLOW });
   await page.goto("/");

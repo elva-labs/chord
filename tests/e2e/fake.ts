@@ -3855,14 +3855,18 @@ export async function installFakeCore(
           };
         },
         // As the core does: the index and what is untracked, so a file
-        // deleted from the tree but not from the index is still listed.
-        gitFiles: async () =>
-          [
+        // deleted from the tree but not from the index is still listed. The
+        // reads are counted in `__filesReads`.
+        gitFiles: async () => {
+          const w = window as unknown as { __filesReads?: number };
+          w.__filesReads = (w.__filesReads ?? 0) + 1;
+          return [
             ...new Set([
               ...state.fixture.files,
               ...state.fixture.status.filter((file) => file.status === "D").map((file) => file.path),
             ]),
-          ].sort(),
+          ].sort();
+        },
         // As the core does: what changed since the versions the window
         // holds, or everything when it holds another. The entries sent are
         // counted, for a spec to see what a refresh carried.
@@ -3961,7 +3965,8 @@ export async function installFakeCore(
         }),
         // A range of commits: a branch's own changes touch the export and
         // its download, a commit only the export. Each diff names the file
-        // and the range it is of.
+        // and the range it is of. A test gives a commit's own lines by its
+        // sha in `__commitDiffs`.
         gitRangeStatus: async (_root: string, range: { type: string; branch?: string; sha?: string }) =>
           range.type === "base"
             ? [
@@ -3970,7 +3975,7 @@ export async function installFakeCore(
               ]
             : [{ path: "src/export/csv.ts", status: "M", add: 12, del: 2, binary: false }],
         gitRangeDiff: async (_root: string, range: { type: string; branch?: string; sha?: string }, file: string) => ({
-          lines: [
+          lines: (window as unknown as { __commitDiffs?: Record<string, unknown[]> }).__commitDiffs?.[range.sha ?? ""] ?? [
             { kind: "hunk", text: "@@ -40,3 +40,4 @@", old: null, new: null },
             { kind: "ctx", text: "export function toCsv(rows) {", old: 40, new: 40 },
             { kind: "del", text: "  return rows.join(',');", old: 41, new: null },

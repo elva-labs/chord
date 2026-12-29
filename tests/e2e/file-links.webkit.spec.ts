@@ -22,11 +22,35 @@ function answers(page: Page, text: string, edits = "") {
   );
 }
 
-async function open(page: Page, files: string[] = []) {
+/** The commits the core lists, each with the lines its diff has, made a
+    moment from now, or `ago` seconds before. */
+function commits(page: Page, diffs: Record<string, [kind: "add" | "del", text: string][]>, ago = -1) {
+  return page.evaluate(
+    ([diffs, ago]) => {
+      const w = window as unknown as { __reviewTargets: unknown; __commitDiffs: unknown };
+      const time = Math.floor(Date.now() / 1000) - ago;
+      w.__reviewTargets = { branch: "b", defaultBranch: "main", branches: [], commits: Object.keys(diffs).map((sha) => ({ sha, subject: sha, time })) };
+      w.__commitDiffs = Object.fromEntries(Object.entries(diffs).map(([sha, lines]) => [sha, lines.map(([kind, text]) => ({ kind, text, old: null, new: null }))]));
+    },
+    [diffs, ago] as const,
+  );
+}
+
+/** Changes the working tree, as something other than the agent would. */
+function tree(page: Page, change: { status?: unknown[]; files?: string[] }) {
+  return page.evaluate(({ status, files }) => {
+    const w = window as unknown as { __fixture: { fixture: { status: unknown[]; files: string[] } }; __gitChanged: (root: string) => void };
+    const now = w.__fixture.fixture;
+    w.__fixture.fixture = { status: [...now.status, ...(status ?? [])], files: [...now.files, ...(files ?? [])] };
+    w.__gitChanged("/home/ada/dev/demo");
+  }, change);
+}
+
+async function open(page: Page, files: string[] = [], status: typeof DEFAULT_FIXTURE.status = []) {
   await installFakeCore(page, {
     open: [PROJECT],
     settings: { integrated: ["claude-code"] },
-    fixture: { ...DEFAULT_FIXTURE, files: [...DEFAULT_FIXTURE.files, ...files] },
+    fixture: { status: [...DEFAULT_FIXTURE.status, ...status], files: [...DEFAULT_FIXTURE.files, ...files] },
   });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
@@ -120,7 +144,7 @@ test("shows an unchanged file whole with Diff dimmed, and a deleted one by its d
   await expect(path(page)).toHaveText("src/main.rs");
   await expect(view(page, "content")).toHaveAttribute("aria-checked", "true");
   await expect(view(page, "diff")).toBeDisabled();
-  await expect(view(page, "diff")).toHaveAttribute("title", "Not changed");
+  await expect(view(page, "diff")).toHaveAttribute("title", "No uncommitted changes");
   await expect(page.getByTestId("viewer-unchanged")).toHaveCount(0);
   await expect(page.getByTestId("viewer").locator("tr.target")).toHaveAttribute("data-line", "3");
   await link(page, "src/token_cache.rs").click();
@@ -182,6 +206,7 @@ test("shows what the turn did to a file committed since, and not a change that w
     "`src/git/diff.rs` and `src/git/status.rs`.",
     EDIT(`${PROJECT}/src/git/diff.rs`, ["-gone", "+// src/git/diff.rs"], 3) + EDIT(`${PROJECT}/src/git/status.rs`, ["-old", "+undone since"]),
   );
+  await commits(page, { sha1: [["del", "gone"], ["add", "// src/git/diff.rs"]] });
   await link(page, "src/git/diff.rs").click();
   await expect(page.getByTestId("viewer-turn")).toHaveText("Committed since. This is what this turn changed.");
   await expect(page.getByTestId("viewer").locator("tr.add")).toHaveAttribute("data-line", "3");
@@ -262,4 +287,284 @@ test("keeps the file's name whole in a narrow viewer", async ({ page }) => {
     expect(box.x + box.width).toBeLessThanOrEqual(bar.x + bar.width + 0.5);
   }
   expect(await name.evaluate((node) => node.scrollWidth <= node.clientWidth || getComputedStyle(node).display === "inline")).toBe(true);
+});
+
+const TURN = "This is what this turn changed.";
+
+test("does not say committed of a file that may be the new end of a rename", async ({ page }) => {
+  await open(page, ["src/renamed.rs"], [{ path: "src/before.rs", status: "R", add: 1, del: 1, binary: false }]);
+  await answers(page, "`src/renamed.rs` and `src/main.rs`", EDIT(`${PROJECT}/src/renamed.rs`, ["-gone", "+// src/renamed.rs"], 3));
+  await commits(page, { sha1: [["del", "gone"], ["add", "// src/renamed.rs"]] });
+  await link(page, "src/renamed.rs").click();
+  await expect(path(page)).toHaveText("src/renamed.rs");
+  await expect(page.getByTestId("viewer-turn")).toHaveText(TURN);
+  await link(page, "src/main.rs").click();
+  await expect(path(page)).toHaveText("src/main.rs");
+  await expect(view(page, "diff")).toHaveAttribute("title", "No diff to show");
+});
+
+test("says no more than that the turn changed it when no commit since is seen to hold it", async ({ page }) => {
+  await open(page);
+  await answers(page, "`src/git/diff.rs`", EDIT(`${PROJECT}/src/git/diff.rs`, ["-gone", "+// src/git/diff.rs"], 3));
+  await commits(page, { sha1: [["del", "gone"], ["add", "// src/git/diff.rs"]] }, 60);
+  await link(page, "src/git/diff.rs").click();
+  await expect(page.getByTestId("viewer-turn")).toHaveText(TURN);
+});
+
+test("does not show a change that was undone for a line the file has elsewhere", async ({ page }) => {
+  await open(page);
+  await answers(page, "`src/git/status.rs`", EDIT(`${PROJECT}/src/git/status.rs`, ["-    return cached;", "+use std::collections::HashMap;"], 80));
+  await link(page, "src/git/status.rs").click();
+  await expect(path(page)).toHaveText("src/git/status.rs");
+  await expect(view(page, "content")).toHaveAttribute("aria-checked", "true");
+  await expect(view(page, "diff")).toHaveAttribute("title", "No uncommitted changes");
+  await expect(page.getByTestId("viewer-turn")).toHaveCount(0);
+});
+
+test("shows what the turn left of a line it changed twice", async ({ page }) => {
+  await open(page);
+  const file = `${PROJECT}/src/git/diff.rs`;
+  await answers(page, "`src/git/diff.rs`", EDIT(file, ["-gone", "+first try"], 3) + EDIT(file, ["-first try", "+// src/git/diff.rs"], 3));
+  await commits(page, { sha1: [["del", "gone"], ["add", "// src/git/diff.rs"]] });
+  await link(page, "src/git/diff.rs").click();
+  await expect(page.getByTestId("viewer-turn")).toHaveText(`Committed since. ${TURN}`);
+  await expect(view(page, "diff")).toHaveAttribute("aria-checked", "true");
+});
+
+test("shows each answer its own turn's change", async ({ page }) => {
+  await open(page);
+  const file = `${PROJECT}/src/git/diff.rs`;
+  await answers(page, "First `src/git/diff.rs`", EDIT(file, ["-gone", "+use std::collections::HashMap;"], 1));
+  await answers(page, "Second `src/git/diff.rs`", EDIT(file, ["-old", "+// src/git/diff.rs"], 3));
+  const added = page.getByTestId("viewer").locator("tr.add");
+  await link(page, "src/git/diff.rs").first().click();
+  await expect(added).toHaveCount(1);
+  await expect(added).toContainText("HashMap");
+  await link(page, "src/git/diff.rs").last().click();
+  await expect(added).toContainText("// src/git/diff.rs");
+  await expect(added).toHaveCount(1);
+});
+
+test("shows a file's own changes before the turn's, also once it changes while open", async ({ page }) => {
+  await open(page);
+  await answers(page, "`src/lib.rs` and `src/git/diff.rs`", EDIT(`${PROJECT}/src/lib.rs`, ["-a", "+// src/lib.rs"], 3) + EDIT(`${PROJECT}/src/git/diff.rs`, ["-gone", "+// src/git/diff.rs"], 3));
+  await link(page, "src/lib.rs").click();
+  await expect(page.getByTestId("viewer").locator("tr.add").first()).toContainText("pub struct Cache {");
+  await expect(page.getByTestId("viewer-turn")).toHaveCount(0);
+  await link(page, "src/git/diff.rs").click();
+  await expect(page.getByTestId("viewer-turn")).toBeVisible();
+  await tree(page, { status: [{ path: "src/git/diff.rs", status: "M", add: 1, del: 0, binary: false }] });
+  await expect(page.getByTestId("viewer-turn")).toHaveCount(0);
+  await expect(page.getByTestId("viewer").locator("tr.add").first()).toContainText("pub struct Cache {");
+});
+
+test("keeps a deleted file on its diff, and the view picked for the next", async ({ page }) => {
+  await open(page);
+  await answers(page, "`src/lib.rs`, `src/token_cache.rs` and `src/cache/mod.rs`.");
+  await link(page, "src/lib.rs").click();
+  await view(page, "content").click();
+  await link(page, "src/token_cache.rs").click();
+  await expect(path(page)).toHaveText("src/token_cache.rs");
+  await expect(view(page, "diff")).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("ControlOrMeta+e");
+  await expect(view(page, "diff")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("viewer").locator("tr.del").first()).toBeVisible();
+  await link(page, "src/cache/mod.rs").click();
+  await expect(path(page)).toHaveText("src/cache/mod.rs");
+  await expect(view(page, "content")).toHaveAttribute("aria-checked", "true");
+});
+
+/** Puts a name in the middle of the thread, left there by the user, and
+    gives its height. */
+async function placed(page: Page, name: Locator) {
+  await still(page, name);
+  // The wheel is the user leaving the foot.
+  await page.getByTestId("thread").hover();
+  await page.mouse.wheel(0, -300);
+  await still(page, name);
+  await name.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await still(page, name);
+  return top(name);
+}
+
+const NAMED = `${LONG}\n\n\`src/cache/mod.rs:5\` holds the cache.\n\n${LONG}\n\n${LONG}`;
+
+for (const width of [1200, 1050, 1000, 760])
+  for (const pane of ["shown", "hidden"])
+    test(`leads back to the name at its height at ${width} px with the pane ${pane}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await open(page);
+      await answers(page, NAMED);
+      const changes = page.locator("section[data-pane='changes']");
+      if (pane === "hidden" && (await changes.count()) > 0) await page.getByTestId("toggle-right").click();
+      if (pane === "hidden") await expect(changes).toHaveCount(0);
+      const name = link(page, "src/cache/mod.rs:5");
+      const before = await placed(page, name);
+      await name.click();
+      await expect(path(page)).toHaveText("src/cache/mod.rs");
+      if (width > 1000) {
+        await still(page, name);
+        expect(Math.abs((await top(name)) - before)).toBeLessThan(2);
+      } else await expect(name).toBeHidden();
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("viewer")).toHaveCount(0);
+      await expect(name).toBeFocused();
+      await still(page, name);
+      expect(Math.abs((await top(name)) - before)).toBeLessThan(2);
+    });
+
+test("leads back to the name in a narrow window when more was said meanwhile", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 760, height: 800 });
+  await open(page);
+  await answers(page, `${LONG}\n\n\`src/cache/mod.rs\` holds the cache.`);
+  const name = link(page, "src/cache/mod.rs");
+  await still(page, name);
+  const before = await top(name);
+  await name.click();
+  await expect(name).toBeHidden();
+  await answers(page, LONG);
+  await page.keyboard.press("Escape");
+  await expect(name).toBeFocused();
+  await still(page, name);
+  expect(Math.abs((await top(name)) - before)).toBeLessThan(2);
+});
+
+test("takes a double click for one, with the name where it stands and the keyboard in the pane", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await open(page);
+  await answers(page, NAMED);
+  await page.getByTestId("toggle-right").click();
+  const name = link(page, "src/cache/mod.rs:5");
+  const before = await placed(page, name);
+  await name.dblclick();
+  await expect(path(page)).toHaveText("src/cache/mod.rs");
+  await still(page, name);
+  expect(Math.abs((await top(name)) - before)).toBeLessThan(2);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("viewer")).toHaveCount(0);
+  await expect(name).toBeFocused();
+  await still(page, name);
+  expect(Math.abs((await top(name)) - before)).toBeLessThan(2);
+});
+
+test("counts hiding the pane as closing the viewer", async ({ page }) => {
+  await open(page);
+  await answers(page, "`src/lib.rs` and `src/cache/mod.rs`.");
+  await link(page, "src/lib.rs").click();
+  await view(page, "content").click();
+  await page.getByTestId("toggle-right").click();
+  await expect(page.getByTestId("viewer")).toHaveCount(0);
+  await link(page, "src/cache/mod.rs").click();
+  await expect(path(page)).toHaveText("src/cache/mod.rs");
+  await expect(view(page, "diff")).toHaveAttribute("aria-checked", "true");
+  // The way back goes with it: a file opened from the tree leads there.
+  await page.getByTestId("toggle-right").click();
+  await page.getByTestId("toggle-right").click();
+  await page.getByTestId("tree-column").getByText("lib.rs", { exact: true }).click();
+  await expect(path(page)).toHaveText("src/lib.rs");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("viewer")).toHaveCount(0);
+  await expect(page.locator("section[data-pane='changes']")).toHaveClass(/focused/);
+});
+
+test("opens an unchanged Markdown file rendered, and in its source at a line named", async ({ page }) => {
+  await open(page);
+  await answers(page, "`README.md:2`, `docs/adapters.md` and `docs/architecture.md:3`.");
+  await link(page, "README.md:2").click();
+  await expect(path(page)).toHaveText("README.md");
+  await expect(view(page, "content")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("viewer").locator("tr.target")).toHaveAttribute("data-line", "2");
+  await link(page, "docs/adapters.md").click();
+  await expect(path(page)).toHaveText("docs/adapters.md");
+  await expect(view(page, "rendered")).toHaveAttribute("aria-checked", "true");
+});
+
+test("opens a picture that has not changed as the picture", async ({ page }) => {
+  await open(page, ["art/logo.png"]);
+  await answers(page, "`art/logo.png`");
+  await link(page, "art/logo.png").click();
+  await expect(path(page)).toHaveText("art/logo.png");
+  await expect(view(page, "rendered")).toHaveAttribute("aria-checked", "true");
+  await expect(view(page, "content")).toBeDisabled();
+  await expect(page.getByTestId("viewer")).not.toContainText("Binary file, not shown.");
+});
+
+test("leads back to the name after going to another session and back", async ({ page }) => {
+  await open(page);
+  await answers(page, "`src/lib.rs` holds it.");
+  const name = link(page, "src/lib.rs");
+  await name.click();
+  await expect(path(page)).toHaveText("src/lib.rs");
+  await page.keyboard.press("ControlOrMeta+n");
+  await startNew(page);
+  await expect(name).toBeHidden();
+  await expect(page.getByTestId("viewer")).toHaveCount(0);
+  await page.getByTestId("session-row").last().click();
+  await expect(name).toBeVisible();
+  await expect(path(page)).toHaveText("src/lib.rs");
+  await page.getByTestId("viewer").locator(".bar .path").click();
+  await page.getByTestId("file-tree").focus();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("viewer")).toHaveCount(0);
+  await expect(name).toBeFocused();
+});
+
+test("reads the names again when files come or go, not at every change", async ({ page }) => {
+  await open(page);
+  await answers(page, "`src/lib.rs` and `src/made.rs`");
+  await expect(link(page, "src/lib.rs")).toHaveCount(1);
+  const reads = () => page.evaluate(() => (window as unknown as { __filesReads?: number }).__filesReads ?? 0);
+  const before = await reads();
+  for (let n = 1; n <= 5; n++) {
+    await page.evaluate((add) => {
+      const w = window as unknown as { __fixture: { fixture: { status: { path: string; add: number }[] } }; __gitChanged: (root: string) => void };
+      const now = w.__fixture.fixture;
+      w.__fixture.fixture = { ...now, status: now.status.map((file) => (file.path === "src/lib.rs" ? { ...file, add } : file)) };
+      w.__gitChanged("/home/ada/dev/demo");
+    }, 700 + n);
+    await expect(page.getByTestId("file-tree")).toContainText(`+${700 + n}`);
+  }
+  expect(await reads()).toBe(before);
+  await tree(page, { files: ["src/made.rs"], status: [{ path: "src/made.rs", status: "A", add: 1, del: 0, binary: false }] });
+  await expect(link(page, "src/made.rs")).toHaveCount(1);
+  await expect.poll(reads).toBe(before + 1);
+});
+
+test("makes no links while an answer is being written, nor in a subagent's run", async ({ page }) => {
+  await open(page);
+  const text = (block: string, parent: string, done: boolean) =>
+    `f.emit("${H}", { type: "text", block: "${block}", parent: ${parent}, text: "In \`src/lib.rs\`.", done: ${done} });`;
+  await agent(page, `f.send("${H}", crypto.randomUUID(), "look"); f.startTurn("${H}"); ${text("main", "null", false)}`);
+  await expect(code(page, "src/lib.rs")).toHaveCount(1);
+  // Read by now: the names of a whole text beside it are links.
+  await agent(page, text("whole", "null", true));
+  await expect(link(page, "src/lib.rs")).toHaveCount(1);
+  await expect(code(page, "src/lib.rs")).toHaveCount(2);
+  await agent(page, `const call = f.startTool("${H}", "Agent", { description: "Read it", subagent_type: "Explore", prompt: "go" }, { kind: "agent" }); ${text("nested", "call", true)}`);
+  await page.getByTestId("work-line").last().click();
+  await page.locator("[data-testid='step-head']").last().click();
+  await expect(code(page, "src/lib.rs")).toHaveCount(3);
+  await expect(link(page, "src/lib.rs")).toHaveCount(1);
+});
+
+test("opens once for a held Enter, and not for a name that is selected", async ({ page }) => {
+  await open(page);
+  await answers(page, "`src/lib.rs` holds it.");
+  const name = link(page, "src/lib.rs");
+  // The press that selects it ends on it, as a drag across it does.
+  await name.evaluate((node) => {
+    document.getSelection()!.selectAllChildren(node);
+    node.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  });
+  await page.evaluate(() => document.getSelection()!.removeAllRanges());
+  await name.evaluate((node) => {
+    (node as HTMLElement).focus();
+    node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, repeat: true }));
+  });
+  // Neither opened it: the one after them is the first the viewer shows.
+  await page.waitForFunction(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))));
+  await expect(page.getByTestId("viewer")).toHaveCount(0);
+  await name.press("Enter");
+  await expect(path(page)).toHaveText("src/lib.rs");
 });
