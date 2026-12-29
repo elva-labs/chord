@@ -885,7 +885,7 @@ takes over those of its `config.toml`. Where the account a new Codex
 session starts under has profiles on the project's machine, the session's
 line in the palette names the profile it starts under, and Change asks
 which, under `With which Codex profile`, after the account and the
-harness, and before the agent the session works as.
+harness.
 No profile comes first, with the model and the effort the session would
 start on without one, where those are known. Each profile follows by name,
 with its file's name and the model, the effort and the provider the file
@@ -1001,21 +1001,23 @@ worktree.
 
 ## Sessions in Chord
 
-How a harness's sessions run is a setting per harness, a terminal to begin
-with; see [settings](settings.md#sessions). Switching it moves the
+How a harness's sessions run is a setting per harness, in Chord to begin with
+on a new install; see [settings](settings.md#sessions). Switching it moves the
 sessions already open, as [when the setting is
 switched](#when-the-setting-is-switched) describes. A harness runs
 in Chord only where the core says it can drive it in messages, and the
 rest run in a terminal. A session under a
 [workflow](../orchestrator.md#following-a-workflow) runs the way the setting
 of its orchestrator's harness says, as any session does, and is told the
-workflow either way; so does a resumed one. A single new
-session can be started the other way from New session's, for the harness the
-project used last: from the project's ⋯ menu, under its New session; and from
-the palette, beside New session in the project on screen.
-Started the other way, a session is a pick, as a harness picked is, and
-runs alone whatever the project follows. The + and
-New session start the harness's own way, or with agents and teams off the project's workflow, so
+workflow either way; so does a resumed one. The line a
+new session starts from says which way it runs, and Change on it, with the way
+in use under the cursor, starts it the other way. The way picked is the
+project's for that harness from then on, until the harness's setting is
+switched. The palette also has a command, beside New session in the project on
+screen, that starts one at once the other way than the line would, for the
+harness the project used last. Started either way, a session is a pick, as a
+harness picked is, and runs alone whatever the project follows. The + and
+New session start the way the line says, or with agents and teams off the project's workflow, so
 nothing is asked of someone who never changes it. An in-Chord session is
 driven through the core in messages, as [sessions in Chord](../integrated.md)
 describes, and is a row like any other: it is listed, stopped from its menu,

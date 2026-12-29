@@ -321,14 +321,18 @@ tools they bring the agent, is in [hooks](../hooks.md).
 ## Sessions
 
 How each harness's sessions run: in a terminal, the harness's own
-interface, or in Chord, the conversation drawn by the window, a terminal to
-begin with. A harness the core says it can drive in messages offers the
+interface, or in Chord, the conversation drawn by the window. A new install
+begins with every harness that can in Chord, written down at its first launch.
+An install that was used before the choice was written, its welcome gone
+through or a session kept, begins with a terminal. A harness the core says it can drive in messages offers the
 choice, and the tab says a harness that runs only in a terminal does. A
 session that follows a workflow runs the way its orchestrator's harness is
 set, as any other does. A change moves the sessions already open as well, each
 once it is at rest and opened, as [sessions](sessions.md#when-the-setting-is-switched)
 describes, and the tab says so under the choice. A single new session can be
-started the other way from a project's ⋯ menu or the palette. What an
+started the other way under Change, as [the palettes](../focus-model.md#the-palettes)
+describes, and the project's next ones start that way until this choice is
+switched. What an
 in-Chord session is like is in
 [sessions](sessions.md#sessions-in-chord), and the mode it starts in,
 which is the one the harness's own settings name as for a terminal session,
