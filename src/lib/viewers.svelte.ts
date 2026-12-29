@@ -22,7 +22,9 @@ import {
 } from "$lib/browser.svelte";
 import type { BrowserOwner } from "$lib/core";
 import {
+  comeBackTo,
   files,
+  leadsBackTo,
   pickedView,
   putViewerAway,
   select,
@@ -32,6 +34,7 @@ import {
   showPluginView,
   treeSettled,
   type View,
+  type WayBack,
 } from "$lib/files.svelte";
 import { enterReview, layout, togglePane } from "$lib/layout.svelte";
 import { byKey } from "$lib/sessions.svelte";
@@ -45,6 +48,8 @@ export type Viewed =
       view: View;
       target: NonNullable<typeof files.target> | null;
       picked: NonNullable<typeof files.picked> | null;
+      /** Where closing it leads the keyboard. */
+      back: WayBack | null;
     }
   | { kind: "media"; project: string; item: MediaItem }
   | {
@@ -90,6 +95,7 @@ export function snapshot(
     view: pickedView(),
     target: files.target?.path === files.selected ? files.target : null,
     picked: files.picked?.path === files.selected ? files.picked : null,
+    back: leadsBackTo(),
   };
 }
 
@@ -105,6 +111,8 @@ async function restore(what: Viewed) {
     putViewerAway();
     return;
   }
+  // The way back of the session left is not this one's.
+  comeBackTo(what.kind === "file" ? what.back : null);
   if (what.project !== workspace.active) return;
   await treeSettled();
   if (what.project !== workspace.active) return;

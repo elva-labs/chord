@@ -375,9 +375,10 @@ export function mentionOpener(key: string, path: string): (() => void) | null {
 /** Opens a file an answer of the session on screen names, by its path in
     the folder the session works in: in the viewer, in the view the user has
     on, or in editor mode as a tab, on its diff when it has changed. The
-    keyboard goes to the pane it opens in, where Escape closes it, and
-    `back` leads it to the name again. Does nothing once the user has gone
-    to another session. */
+    keyboard goes to the viewer's pane, where Escape closes it and `back`
+    leads the keyboard to the name again; in editor mode it stays on the
+    name. The name is held once, before anything moves it. Does nothing once
+    the user has gone to another session. */
 export async function openNamed(
   key: string,
   file: NamedFile,
@@ -385,6 +386,7 @@ export async function openNamed(
   back: WayBack,
 ) {
   const wanted = () => sessions.active === key;
+  if (layout.mode !== "editing") back.hold();
   unfollow();
   await settled();
   if (!wanted()) return;
@@ -395,16 +397,14 @@ export async function openNamed(
       files.target = { path: file.path, line: file.lines.from, to: file.lines.to };
     return;
   }
-  const opening = () => void back.hold();
   // A pane that is not drawn comes out first: it reads its folder as it
   // comes, and holds nothing before that.
   if (!changesVisible()) {
-    opening();
     if (!layout.changesChosen) togglePane("changes");
     enterReview();
     await settled();
   }
-  if (!(await showNamed(file.path, { lines: file.lines, turn, wanted, opening }))) return;
+  if (!(await showNamed(file.path, { lines: file.lines, turn, wanted }))) return;
   comeBackTo(back);
   focusPane("changes");
 }

@@ -717,8 +717,6 @@ export async function showNamed(
     turn: () => Promise<TurnChange | null>;
     /** Whether the answer is still the one on screen. */
     wanted: () => boolean;
-    /** Runs just before the viewer opens. */
-    opening: () => void;
   },
 ): Promise<boolean> {
   const asked = ++asks;
@@ -731,7 +729,6 @@ export async function showNamed(
   files.target = { path, line: named.lines?.from ?? 0, to: named.lines?.to, turn };
   await choose(path);
   if (!wanted()) return false;
-  named.opening();
   enterReview();
   return true;
 }
@@ -1062,8 +1059,9 @@ export async function newBrowserTab() {
 }
 
 /** Where the keyboard goes back to when the viewer closes, for a file
-    opened from a name in an answer. `hold` runs before the viewer goes and
-    says whether what was clicked is still in view; `focus` after. */
+    opened from a name in an answer. `hold` runs before the viewer comes, and
+    before it goes, and says whether what was clicked is still there to go
+    back to; `focus` runs after it has gone. */
 export interface WayBack {
   hold: () => boolean;
   focus: () => void;
@@ -1073,8 +1071,13 @@ let wayBack: WayBack | null = null;
 
 /** The viewer was opened from a name in an answer: closing it leads back
     there. */
-export function comeBackTo(back: WayBack) {
+export function comeBackTo(back: WayBack | null) {
   wayBack = back;
+}
+
+/** Where closing the viewer leads the keyboard, null for the tree. */
+export function leadsBackTo(): WayBack | null {
+  return wayBack;
 }
 
 /** The viewer has closed: it opens on the diff the next time, and leads
@@ -1086,7 +1089,8 @@ export function viewerGone() {
 
 /** Done reading: the file is let go and the viewer closes, if it was open.
     The keyboard goes back to the name in an answer it was opened from, when
-    the keyboard is in the pane and the name still in view. */
+    the keyboard is in the pane and the name still in view, or was as the
+    viewer took the conversation's place. */
 export function closeViewer() {
   const back = wayBack;
   const held = layout.mode === "reviewing" && layout.focus === "changes" && back?.hold() === true;

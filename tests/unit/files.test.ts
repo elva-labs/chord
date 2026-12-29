@@ -634,7 +634,6 @@ describe("the search field", () => {
       lines: null,
       turn: vi.fn(async () => null),
       wanted: () => true,
-      opening: vi.fn(),
       ...over,
     });
 
@@ -646,7 +645,6 @@ describe("the search field", () => {
       expect(effectiveView()).toBe("diff");
       expect(files.scope).toBe("changed");
       expect(ask.turn).not.toHaveBeenCalled();
-      expect(ask.opening).toHaveBeenCalledOnce();
       expect(layout.mode).toBe("reviewing");
     });
 
@@ -679,7 +677,6 @@ describe("the search field", () => {
       const ask = named({ wanted: () => false });
       expect(await showNamed("src/lib.rs", ask)).toBe(false);
       expect(files.selected).toBeNull();
-      expect(ask.opening).not.toHaveBeenCalled();
     });
 
     it("leads back to the name on closing, once, and only from the pane", async () => {

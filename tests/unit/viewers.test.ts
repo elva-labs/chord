@@ -4,6 +4,7 @@ import { resetViewers, sessionShown, snapshot, unfoldSessions } from "$lib/viewe
 import {
   clear,
   closeViewer,
+  comeBackTo,
   effectiveView,
   files,
   refresh,
@@ -125,6 +126,7 @@ describe("what a session had in the viewer", () => {
       view: "diff",
       target: { path: "docs/a.md", line: 2, to: 3, note: "Here.", view: "content" },
       picked: null,
+      back: null,
     });
   });
 
@@ -185,6 +187,22 @@ describe("switching sessions", () => {
     await sessionShown("a");
     expect(files.media).toBeNull();
     expect(files.selected).toBe("docs/a.md");
+  });
+
+  it("leads back to the name each session's file was opened from", async () => {
+    await sessionShown("a");
+    await showRange("docs/a.md", 2, 2, null);
+    const back = { hold: () => true, focus: vi.fn() };
+    comeBackTo(back);
+    await sessionShown("b");
+    await showRange("docs/a.md", 1, 1, null);
+    layout.focus = "changes";
+    closeViewer();
+    expect(back.focus).not.toHaveBeenCalled();
+    await sessionShown("a");
+    layout.focus = "changes";
+    closeViewer();
+    expect(back.focus).toHaveBeenCalledOnce();
   });
 
   it("leaves the keyboard where picking the session put it", async () => {

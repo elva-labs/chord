@@ -411,27 +411,32 @@
 
   /** The name of a file the user opened or came back from, kept at the
       height it stands at as the viewer beside the thread changes the
-      thread's width, until they scroll or anything else moves the thread. */
-  let holding: { node: HTMLElement; top: number } | null = null;
+      thread's width, until they scroll or anything else moves the thread.
+      `away` once the thread has gone out of view with it, where the viewer
+      took its place or another session came to the front. */
+  let holding: { node: HTMLElement; top: number; away: boolean } | null = null;
 
   /** Keeps `node` at the height it stands at while the thread's width
-      changes; false when it is out of view. */
+      changes, or at the one it is held at already; false when it is out of
+      view. Out of view itself, the thread keeps what it held. */
   export function hold(node: HTMLElement): boolean {
+    if (scroller === null || !scroller.contains(node)) return false;
+    if (holding?.node === node) return true;
+    if (!shown()) return false;
     holding = null;
-    if (scroller === null || !scroller.contains(node) || !shown()) return false;
     heard();
     const view = scroller.getBoundingClientRect();
     const box = node.getBoundingClientRect();
     if (box.bottom <= view.top || box.top >= view.bottom) return false;
-    holding = { node, top: box.top - view.top };
+    holding = { node, top: box.top - view.top, away: false };
     return true;
   }
 
   /** Puts the name held back at its height once the thread has another
-      width. The thread follows its foot from there only if that is where
+      width, or is back in view. The thread follows its foot from there only if that is where
       the view then stands. */
   function settle(held: { node: HTMLElement; top: number }) {
-    if (scroller === null) return;
+    if (scroller === null || !scroller.contains(held.node)) return;
     scroller.scrollTop += held.node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.top;
     ownTop = scroller.scrollTop;
     lastTop = scroller.scrollTop;
@@ -445,9 +450,11 @@
   $effect(() => {
     pulse();
     untrack(() => {
-      holding = null;
       heard();
-      if (!pinned) behind = true;
+      // What comes moves the thread only where it follows its foot, and
+      // not while it is out of view.
+      if (pinned && shown()) holding = null;
+      if (!pinned || holding !== null) behind = true;
       // In a long thread its size changes as rows are drawn around the
       // view, so new content is followed here rather than by its size.
       else if (windowed)
@@ -470,8 +477,12 @@
       // Out of view, the thread has no size to follow. Back in view, the
       // browser puts the view where it was, and from there it goes on as
       // for any change of size: to the foot, if it followed its foot.
-      if (!shown()) return;
-      if (holding !== null && scrolled.clientWidth !== across) {
+      if (!shown()) {
+        if (holding !== null) holding.away = true;
+        return;
+      }
+      if (holding !== null && (holding.away || scrolled.clientWidth !== across)) {
+        holding.away = false;
         across = scrolled.clientWidth;
         settle(holding);
         if (windowed) requestAnimationFrame(look);
@@ -510,6 +521,7 @@
     const now = conversation.sentHere;
     untrack(() => {
       if (now > lastSent && scroller !== null) {
+        holding = null;
         pinned = true;
         behind = false;
         void tick().then(() => {
@@ -1564,7 +1576,6 @@
   }}
   onpointerdown={(e) => {
     touched = performance.now();
-    holding = null;
     // A press on the scrollbar itself scrolls, until it is let go. The
     // scrollbar is at the thread's right edge, over it where it overlays;
     // a press on the thread's own margin elsewhere scrolls nothing.
@@ -1580,6 +1591,11 @@
       window.addEventListener("pointerup", up);
       window.addEventListener("pointercancel", up);
     }
+  }}
+  onmousedown={(e) => {
+    // The second press of a double click is no new one: the thread may be
+    // on its way to the width the first one gave it.
+    if (e.detail < 2) holding = null;
   }}
   onkeydown={onThreadKey}
   onwheel={userScrolls}

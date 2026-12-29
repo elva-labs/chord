@@ -1621,7 +1621,10 @@ export function leaveEditor() {
 /** The right pane's button, or its chord: shows or hides the right pane,
     and says so when the window is too narrow to show it at all. */
 export function toggleRight() {
-  if (toggleRightPane() !== "no room") return;
+  const now = toggleRightPane();
+  // The viewer goes with the changes pane.
+  if (now === "hidden" && layout.mode !== "editing") viewerGone();
+  if (now !== "no room") return;
   say(
     layout.mode === "editing"
       ? "The window is too narrow for the agent beside the editor"
