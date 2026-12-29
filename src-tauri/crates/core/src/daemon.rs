@@ -520,7 +520,10 @@ impl Served {
         let runs =
             !self.core.integrated_standings().is_empty() || !self.core.pty_standings().is_empty();
         let recheck = if connected { clients } else { alone };
-        if recheck.due(runs, self.core.sessions_held_store_stamp()) {
+        if recheck.due(
+            runs || self.core.teams_held(),
+            self.core.sessions_held_store_stamp(),
+        ) {
             if connected {
                 self.core.tell_sessions_held();
             } else {

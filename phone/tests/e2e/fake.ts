@@ -49,8 +49,24 @@ export interface FakeConversation {
 /** The code the fake account knows. */
 export const GOOD_CODE = "HX4F9KQ2";
 
+/** The folders on the machines, for Open a folder. */
+export interface FakeDisk {
+  places: import("../../src/projects.svelte").Place[];
+  /** What is in each place: its folders, the kind of its refusal, or `hold`,
+      which answers once the spec says so. */
+  at: Record<string, import("../../src/folders.svelte").Folder[] | string>;
+  cut?: boolean;
+  projects: import("../../src/projects.svelte").Project[];
+  agents: import("../../src/projects.svelte").Option[];
+  /** What a folder has for each agent, by its name; `none` for the others. */
+  has: Record<string, Record<string, string[]>>;
+  trusted?: string[];
+  scope: Record<string, string>;
+}
+
 /** What a spec sets of the fake phone before the page loads. */
 export interface FakePhone {
+  disk?: FakeDisk;
   projectReplies?: Record<string, unknown[]>;
   noProjects?: boolean;
   holdNew?: boolean;
@@ -222,6 +238,37 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         if (reply === "drop") throw { message: "The connection closed.", unsure: true };
         const lose = reply === "lose";
         if (reply && !lose) return reply;
+        const disk = options.disk;
+        if (disk && params.op === "choices") return { places: disk.places, repositories: [], jobs: [] };
+        if (disk && params.op === "folders") {
+          if (disk.at[String(params.path)] === "hold") await new Promise<void>(resolve => starts.push(resolve));
+          const at = disk.at[String(params.path)];
+          return at === undefined ? { state: "error", kind: "invalidPlace" } : typeof at === "string" ? { state: "error", kind: at } : { folders: at, cut: disk.cut === true };
+        }
+        if (disk && params.op === "folder") {
+          const at = disk.at[String(params.path)];
+          if (!Array.isArray(at) || !at.some(folder => folder.name === params.name)) return { state: "error", kind: "gone" };
+          return {
+            state: "folder", value: params.path + "/" + params.name, name: params.name, agents: disk.agents, signedOut: false,
+            stamp: "stamp-" + params.name, has: disk.has[String(params.name)] ?? disk.has.none, trusted: disk.trusted ?? [], scope: disk.scope,
+          };
+        }
+        if (disk && params.op === "open") {
+          const token = "opened-" + params.id;
+          if (!sessions.sessions.some(row => row.token === token)) {
+            sessions.sessions.unshift({
+              token, machine: device, project: params.path + "/" + params.name, projectName: String(params.name), title: String(params.text),
+              harness: String(params.agent), started: Date.now(), lastTurn: Date.now(), running: true, live: true, unread: false, terminal: false,
+              waits: null, waitsFor: null, held: true,
+            });
+            const run = Object.values(conversations)[0];
+            if (run) conversations[token] = structuredClone(run);
+          }
+          for (const listener of sessionListeners) listener(structuredClone(sessions));
+          if (lose) throw { message: "The connection closed.", unsure: true };
+          return { id: params.id, at: Date.now(), path: params.path, name: params.name, project: params.path + "/" + params.name, url: null,
+            state: "started", percent: 100, agent: params.agent, text: null, token, kind: null, agents: disk.agents, signedOut: false };
+        }
         if (params.op === "trustKey") return { state: "trusted" };
         if (params.op === "target") return { state: "free" };
         if (params.op === "choices") return {
@@ -254,6 +301,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         if (lose) throw { message: "The connection closed.", unsure: true };
         return params.op === "remove" ? { state: "removed" } : job;
       }
+      if (method === "phone_projects" && options.disk) return options.disk.projects;
       if (method === "phone_projects") {
         const jobs = sessions.machines.find(m => m.device === device)?.projectJobs ?? [];
         return [
@@ -710,6 +758,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       options.settingsHeld = false;
       held.splice(0).forEach((end) => end());
     };
+    page.__SET_DISK__ = (disk: FakeDisk) => { options.disk = disk; };
     page.__END_STARTS__ = () => starts.splice(0).forEach((end) => end());
     page.__SET_PAIRING__ = tellPairing;
     page.__SET_APPEARANCE__ = (value: AccountAppearance) => {
@@ -801,6 +850,10 @@ export async function tellAgain(page: Page) {
 }
 
 /** Lets go the starts and snapshots the machine holds. */
+export async function setDisk(page: Page, disk: FakeDisk) {
+  await page.evaluate((disk) => (window as unknown as { __SET_DISK__: (disk: FakeDisk) => void }).__SET_DISK__(disk), disk);
+}
+
 export async function endStarts(page: Page) {
   await page.evaluate(() => (window as unknown as { __END_STARTS__: () => void }).__END_STARTS__());
 }
@@ -836,3 +889,19 @@ export async function setMail(page: Page, next: MailState | "held", all?: MailSt
 export async function setMoved(page: Page, moved: NonNullable<FakePhone["moved"]>) {
   await page.evaluate((moved) => (window as unknown as { __SET_MOVED__: (moved: unknown) => void }).__SET_MOVED__(moved), moved);
 }
+
+/** Keeps the half second without taps from ending until it is let go, so a
+    slow machine cannot tap too late. */
+export async function holdRest(page: Page) {
+  await page.evaluate(() => {
+    const real = window.setTimeout;
+    const held: (() => void)[] = [];
+    window.setTimeout = ((run: () => void, after?: number, ...rest: unknown[]) =>
+      after === 500 ? (held.push(run), 0) : real(run, after, ...rest)) as typeof window.setTimeout;
+    (window as unknown as { letGo: () => void }).letGo = () => {
+      window.setTimeout = real;
+      for (const run of held) run();
+    };
+  });
+}
+export const letGo = (page: Page) => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());

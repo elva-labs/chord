@@ -72,6 +72,7 @@ mod runs_0010_messages_that_moved;
 mod runs_0011_taken_answers;
 mod runs_0012_taken_parts;
 mod runs_0013_untold_messages;
+mod runs_0014_approval_rounds;
 mod window_0001_records;
 
 /// The table in a store that says which migrations it has had.
@@ -189,6 +190,12 @@ pub static RUNS: Store = Store::new(
             name: "untold messages",
             breaking: false,
             run: runs_0013_untold_messages::run,
+        },
+        Migration {
+            number: 14,
+            name: "approval rounds",
+            breaking: false,
+            run: runs_0014_approval_rounds::run,
         },
     ],
 );
