@@ -1,3 +1,4 @@
+import type { Choice } from "$lib/runChoices";
 import { accountPhone, type FollowedMachine, type ListedSession, type Phone } from "./phone";
 
 export interface Option { value: string; name: string; unverified?: boolean }
@@ -19,6 +20,8 @@ export interface Job {
   kind: string | null;
   agents: Option[];
   signedOut: boolean;
+  /** What the folder has for the agent now, when that needs trust. */
+  has?: string[];
 }
 
 export interface Choices { places: Place[]; repositories: Repository[]; jobs: Job[] }
@@ -45,7 +48,7 @@ export function canRetryStart(job: Job) {
 }
 
 export class ProjectError extends Error {
-  constructor(public kind: string, message?: string) {
+  constructor(public kind: string, message?: string, public has?: string[]) {
     super(message || problem(kind));
   }
 }
@@ -67,17 +70,29 @@ export function problem(kind: string) {
     case "conflict": return "This request has already been used. Check the session list.";
     case "cloneFailed": return "Check access to the repository on the computer and try again.";
     case "interrupted": return "Chord stopped before the clone was done.";
+    case "gone": return "The folder is no longer there.";
+    case "noAccess": return "Chord may not look in this folder on the computer.";
+    case "noAnswer": return "The computer doesn’t answer for this folder. Try again.";
+    case "refused": return "The computer refused this request.";
     case "startFailed": return "The session could not start.";
     default: return "The request failed. Try again.";
   }
 }
 
 export async function projectCall<T>(phone: Phone, machine: string, params: Record<string, unknown>) {
-  const result = await accountPhone(phone).conversationCall<T & { state?: string; kind?: string; message?: string }>(
+  const result = await accountPhone(phone).conversationCall<T & { state?: string; kind?: string; message?: string; has?: string[] }>(
     machine, "", "phone_project", params,
   );
-  if (result.state === "error") throw new ProjectError(result.kind ?? "failed", result.message);
+  if (result.state === "error") throw new ProjectError(result.kind ?? "failed", result.message, result.has);
   return result as T;
+}
+
+/** The places as a sheet offers them. The first has the latest project. */
+export function placeChoices(places: Place[], path: string): Choice[] {
+  return places.map((place, i) => ({
+    name: place.label, value: place.path, on: place.path === path,
+    about: i === 0 && place.count ? "Your latest project is here" : place.home ? "Home folder" : place.count + (place.count === 1 ? " project" : " projects"),
+  }));
 }
 
 export function repository(address: string): Repository | undefined {
@@ -123,6 +138,18 @@ export class Projects {
   editing = $state<Creation>();
   active = $state(false);
   making = $state(false);
+  /** The jobs that open a folder which was there before. A Job does not say
+      so, and one of these is asked for again in another way. */
+  opened = $state.raw<{ id: string; at: number }[]>([]);
+
+  opens(job: Job) {
+    return job.kind === "gone" || job.kind === "trustRequired" || this.opened.some(({ id }) => id === job.id);
+  }
+
+  opening(id: string) {
+    // The computer keeps a job for 30 days.
+    this.opened = [...this.opened.filter(old => old.id !== id && Date.now() - old.at < 31 * 86400_000), { id, at: Date.now() }];
+  }
 
   begin(clone: boolean) {
     if (this.editing?.clone !== clone) this.editing = { clone, name: "", path: "", query: "" };
@@ -130,16 +157,18 @@ export class Projects {
   }
 
   forget(machine: string, id: string) {
+    this.opened = this.opened.filter(job => job.id !== id);
     this.jobs = this.jobs.filter(row => row.machine !== machine || row.job.id !== id);
   }
 
   // Keep the sealed message available for another Remove after a lost reply.
   keepStopped(row: Tracked) {
-    this.forget(row.machine, row.job.id);
+    this.jobs = this.jobs.filter(old => old.machine !== row.machine || old.job.id !== row.job.id);
     this.jobs = [{ ...row, removing: true }, ...this.jobs];
   }
 
   remember(machine: string, job: Job, label?: string) {
+    if (job.state === "started") this.forget(machine, job.id);
     const old = this.jobs.find(row => row.machine === machine && row.job.id === job.id);
     const rest = this.jobs.filter(row => row !== old);
     this.jobs = job.state === "started" ? rest : [
